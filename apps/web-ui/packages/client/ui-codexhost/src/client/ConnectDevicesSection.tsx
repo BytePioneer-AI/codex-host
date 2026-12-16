@@ -28,6 +28,8 @@ import {
   type ConnectDevicesHostAdapter,
 } from "./connect-devices-host-adapter.ts";
 import { relayPreparing } from "./RelayControl.tsx";
+import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
+import { RelayMigrationModal } from "./RelayMigrationModal.tsx";
 import { ConnectionCard } from "./ConnectionCard.tsx";
 import { MobileGuideCard } from "./MobileGuideCard.tsx";
 import {
@@ -37,27 +39,19 @@ import {
 } from "./RemotePeersPanel.tsx";
 import css from "./ConnectDevicesSection.module.css";
 
-export type ConnectDevicesTab = "share" | "peers";
+import {
+  getConnectDevicesTab,
+  setConnectDevicesTab,
+  subscribeConnectDevicesTab,
+  type ConnectDevicesTab,
+} from "./connect-devices-tab.ts";
 
-let activeConnectDevicesTab: ConnectDevicesTab = "share";
-const connectDevicesTabListeners = new Set<() => void>();
-
-export function setConnectDevicesTab(tab: ConnectDevicesTab): void {
-  if (activeConnectDevicesTab === tab) return;
-  activeConnectDevicesTab = tab;
-  for (const listener of connectDevicesTabListeners) listener();
-}
-
-export function subscribeConnectDevicesTab(listener: () => void): () => void {
-  connectDevicesTabListeners.add(listener);
-  return () => {
-    connectDevicesTabListeners.delete(listener);
-  };
-}
-
-export function getConnectDevicesTab(): ConnectDevicesTab {
-  return activeConnectDevicesTab;
-}
+export {
+  getConnectDevicesTab,
+  setConnectDevicesTab,
+  subscribeConnectDevicesTab,
+  type ConnectDevicesTab,
+};
 
 type Translate = PropsLocale<"codexhostImport">["t"];
 type ConfirmKind = "regenerate" | "stop" | "signOut";
@@ -139,6 +133,11 @@ function ShareThisComputerPanel({
   const [view, setView] = useState<View>({ kind: "loading" });
   const [remote, setRemote] = useState(false);
   const [confirming, setConfirming] = useState<ConfirmKind | null>(null);
+  const [v2MigrationOpen, setV2MigrationOpen] = useState(false);
+  const [peerMigrationCounts, setPeerMigrationCounts] = useState<{
+    online: number;
+    offline: number;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tokenCopied, setTokenCopied] = useState(false);
@@ -179,6 +178,34 @@ function ShareThisComputerPanel({
   }, [adapter, onWebNotRunning]);
   const relayState = view.kind === "ready" ? view.data.relay?.state : undefined;
   const relaySettling = relayState !== undefined && relayPreparing(relayState);
+  const connectedLegacyRelayV1 =
+    view.kind === "ready" &&
+    view.data.relay?.enabled === true &&
+    view.data.relay.state.status === "connected" &&
+    view.data.relay.state.protocol !== "v2" &&
+    view.data.relay.protocol !== "v2";
+  useEffect(() => {
+    if (!connectedLegacyRelayV1) {
+      setPeerMigrationCounts(null);
+      return;
+    }
+    let cancelled = false;
+    void adapter.remotePeers.list().then(
+      (result) => {
+        if (cancelled) return;
+        const enabled = result.peers.filter((peer) => peer.enabled);
+        const online = enabled.filter((peer) => peer.state === "connected").length;
+        const offline = enabled.length - online;
+        setPeerMigrationCounts({ online, offline });
+      },
+      () => {
+        if (!cancelled) setPeerMigrationCounts(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [adapter, connectedLegacyRelayV1]);
   useEffect(() => {
     if (!relaySettling) return;
     // Registration and the first certificate finish in the background; follow them until they settle.
@@ -282,8 +309,25 @@ function ShareThisComputerPanel({
   );
   const used = lastUsedAt === null ? undefined : relativeTime(lastUsedAt, Date.now());
   const shownError = error ?? restart.error;
+  const v2MigrationPeerHint =
+    peerMigrationCounts === null ||
+    (peerMigrationCounts.online === 0 && peerMigrationCounts.offline === 0)
+      ? undefined
+      : peerMigrationCounts.online > 0 && peerMigrationCounts.offline > 0
+        ? t("connectDevices.relay.v2Upgrade.peersSummary", {
+            online: peerMigrationCounts.online,
+            offline: peerMigrationCounts.offline,
+          })
+        : peerMigrationCounts.online > 0
+          ? t("connectDevices.relay.v2Upgrade.peersOnlineOnly", {
+              online: peerMigrationCounts.online,
+            })
+          : t("connectDevices.relay.v2Upgrade.peersOfflineOnly", {
+              offline: peerMigrationCounts.offline,
+            });
   return (
     <div className={css.shareContent}>
+      <RelayMigrationBanner variant="inline" accessState={data} t={t} />
       <header className={css.header}>
         <div className={css.headerText}>
           <h3 className={css.subTitle}>{t("connectDevices.title")}</h3>
@@ -315,6 +359,15 @@ function ShareThisComputerPanel({
             await refresh();
           });
         }}
+        onOpenV2Migration={
+          adapter.accessToken.migrateToV2 !== undefined
+            ? () => {
+                setError(null);
+                setV2MigrationOpen(true);
+              }
+            : undefined
+        }
+        v2MigrationPeerHint={v2MigrationPeerHint}
         t={t}
       />
       {confirming === null && shownError != null && (
@@ -446,6 +499,19 @@ function ShareThisComputerPanel({
           </div>
         </div>
       </details>
+      {data.relay !== undefined && (
+        <RelayMigrationModal
+          open={v2MigrationOpen}
+          relay={data.relay}
+          remoteSession={remote}
+          onClose={() => setV2MigrationOpen(false)}
+          onCompleted={async () => {
+            clearRemotePeersCache();
+            await refresh().catch(() => undefined);
+          }}
+          t={t}
+        />
+      )}
       {confirming !== null &&
         (() => {
           const modal =

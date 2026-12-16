@@ -221,6 +221,8 @@ Mac·Linux·Windows를 원클릭 양방향으로 연결해 서로 다른 머신�
 
 Windows WinGet: `winget install --id BytePioneer-AI.CodexHost --exact`
 
+Windows에서 CodexHost로 실행하는 공식 Codex Desktop에 [별도의 프록시를 설정](../platforms/windows/desktop-proxy.md)할 수 있습니다.
+
 macOS 원라인 설치 (권장, Gatekeeper 경고 없음):
 
 ```bash

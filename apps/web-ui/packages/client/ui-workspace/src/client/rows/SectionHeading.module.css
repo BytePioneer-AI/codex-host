@@ -2,6 +2,8 @@
    sidebar sections read as one list of peers. The family is inherited: the
    sidebar shell owns the Codex text face. */
 .heading {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -12,13 +14,16 @@
   font-size: 14px;
   font-weight: 500;
   line-height: 21px;
+  transition:
+    background-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .heading[data-row-key] {
   cursor: pointer;
 }
 
-.heading[data-row-key]:hover {
+:global([role="tree"]:not([data-glide-active="true"])) .heading[data-row-key]:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -49,6 +54,7 @@
 .chevron,
 .collapsed {
   flex-shrink: 0;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .collapsed {
@@ -74,6 +80,10 @@
   color: inherit;
   background: transparent;
   cursor: pointer;
+  transition:
+    background-color 130ms ease,
+    color 130ms ease,
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .actionAfterTrailing {
@@ -83,6 +93,10 @@
 .action:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.action:active {
+  transform: scale(0.9);
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -107,4 +121,17 @@
   height: 44px;
   min-width: 44px;
   min-height: 44px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heading,
+  .chevron,
+  .collapsed,
+  .action {
+    transition: none;
+  }
+
+  .action:active {
+    transform: none;
+  }
 }

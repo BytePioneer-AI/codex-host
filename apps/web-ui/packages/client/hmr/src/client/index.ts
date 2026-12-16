@@ -13,6 +13,25 @@ export const inject = ["modules"];
 
 const LOCK_AND_CHANNEL_NAME = "codexhost:client-hmr:v1";
 
+function scopedHmrChannelName(): string {
+  const g = (
+    globalThis as {
+      __CODEXHOST_RELAY_V2__?: { hostId?: unknown; getState?: () => { hostId?: unknown } };
+    }
+  ).__CODEXHOST_RELAY_V2__;
+  if (typeof g !== "object" || g === null) return LOCK_AND_CHANNEL_NAME;
+  let hostId = typeof g.hostId === "string" ? g.hostId.trim() : "";
+  if (!hostId) {
+    try {
+      const fromState = g.getState?.()?.hostId;
+      hostId = typeof fromState === "string" ? fromState.trim() : "";
+    } catch {
+      hostId = "";
+    }
+  }
+  return hostId ? `${LOCK_AND_CHANNEL_NAME}:${encodeURIComponent(hostId)}` : LOCK_AND_CHANNEL_NAME;
+}
+
 type HmrBroadcastPayload = { readonly type: "frame"; readonly raw: string };
 
 function canCoordinateAcrossTabs(): boolean {
@@ -88,7 +107,8 @@ export function apply(ctx: Context): void {
     // Coordinate across same-origin tabs via Web Locks + BroadcastChannel so N open
     // tabs never exhaust the browser's 6-connection per-origin HTTP/1.1 pool.
     const doc = typeof document === "undefined" ? undefined : document;
-    const channel = new BroadcastChannel(LOCK_AND_CHANNEL_NAME);
+    const lockAndChannelName = scopedHmrChannelName();
+    const channel = new BroadcastChannel(lockAndChannelName);
     let disposed = false;
     let isLeader = false;
     let lockAbort: AbortController | undefined;
@@ -117,7 +137,7 @@ export function apply(ctx: Context): void {
       const controller = new AbortController();
       lockAbort = controller;
       void navigator.locks
-        .request(LOCK_AND_CHANNEL_NAME, { signal: controller.signal }, async () => {
+        .request(lockAndChannelName, { signal: controller.signal }, async () => {
           if (disposed || controller.signal.aborted || doc?.visibilityState === "hidden") return;
           isLeader = true;
           closeSources = openSources((event) => {

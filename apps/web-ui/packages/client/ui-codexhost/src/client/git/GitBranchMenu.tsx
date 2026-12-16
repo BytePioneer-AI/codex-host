@@ -1,7 +1,14 @@
-/** Top toolbar: branch switcher popover + pull / push / refresh controls. */
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+/** Top toolbar: unified search-or-create branch switcher with Worktree switching + pull / push / refresh controls. */
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-locale/client";
-import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Tooltip, useBackDismiss } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { GitBusyAction } from "./git-store.ts";
 import {
   CheckIcon,
@@ -13,12 +20,73 @@ import {
   PushIcon,
   RefreshIcon,
   SearchIcon,
+  StageIcon,
 } from "./git-workbench-icons.tsx";
-import type { WebGitBranchesResult, WebGitStatusResult } from "./git-workbench-types.ts";
+import type {
+  GitRepoDescriptor,
+  WebGitBranchesResult,
+  WebGitStatusResult,
+} from "./git-workbench-types.ts";
 import css from "./GitBranchMenu.module.css";
+
+/**
+ * Lightweight client-side Git branch name validation (mirrors `git check-ref-format --branch`).
+ */
+export function isValidNewBranchName(rawName: string): boolean {
+  const name = rawName.trim();
+  if (!name || name === "@" || name === "HEAD") return false;
+  if (name.startsWith("-") || name.startsWith(".") || name.startsWith("/")) return false;
+  if (name.endsWith(".") || name.endsWith("/") || name.endsWith(".lock")) return false;
+  if (
+    name.includes("..") ||
+    name.includes("//") ||
+    name.includes("@{") ||
+    name.includes("/.") ||
+    name.includes(".lock/")
+  ) {
+    return false;
+  }
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return false;
+    const ch = name[i]!;
+    if (
+      ch === "~" ||
+      ch === "^" ||
+      ch === ":" ||
+      ch === "?" ||
+      ch === "*" ||
+      ch === "[" ||
+      ch === "\\"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Find another Worktree repository in `repos` that already has `branchName` checked out.
+ */
+export function findWorktreeForBranch(
+  repos: readonly GitRepoDescriptor[] | undefined,
+  activeRepoRoot: string | undefined,
+  branchName: string,
+): GitRepoDescriptor | undefined {
+  if (!repos || repos.length === 0 || !branchName) return undefined;
+  return repos.find(
+    (repo) =>
+      repo.repoRoot !== activeRepoRoot &&
+      (repo.kind === "worktree" || repo.isMainWorktree === true) &&
+      !repo.detached &&
+      repo.branch === branchName,
+  );
+}
 
 export interface GitBranchMenuProps {
   readonly status: WebGitStatusResult | undefined;
+  readonly repos?: readonly GitRepoDescriptor[];
+  readonly activeRepoRoot?: string;
   readonly activeRepoName?: string;
   readonly branches: WebGitBranchesResult | undefined;
   readonly branchesLoading: boolean;
@@ -29,6 +97,7 @@ export interface GitBranchMenuProps {
   readonly t: TranslateNS<"codexhostGit">;
   readonly onOpenBranches: () => void;
   readonly onOpenAddRepo?: () => void;
+  readonly onSelectWorktree?: (repo: GitRepoDescriptor) => void;
   readonly onCheckout: (branch: string, create?: boolean) => Promise<boolean>;
   readonly onPull: () => void;
   readonly onPush: () => void;
@@ -37,6 +106,8 @@ export interface GitBranchMenuProps {
 
 export function GitBranchMenu({
   status,
+  repos,
+  activeRepoRoot,
   activeRepoName,
   branches,
   branchesLoading,
@@ -47,6 +118,7 @@ export function GitBranchMenu({
   t,
   onOpenBranches,
   onOpenAddRepo,
+  onSelectWorktree,
   onCheckout,
   onPull,
   onPush,
@@ -54,9 +126,10 @@ export function GitBranchMenu({
 }: GitBranchMenuProps): ReactNode {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [newBranchName, setNewBranchName] = useState("");
   const containerRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  useBackDismiss(popoverRef, open, () => setOpen(false));
 
   const isRepo = status?.isGitRepo === true;
   const canWrite = isRepo && status.canWrite;
@@ -95,7 +168,9 @@ export function GitBranchMenu({
     };
   }, [open]);
 
-  const normalizedQuery = query.trim().toLowerCase();
+  const trimmedQuery = query.trim();
+  const normalizedQuery = trimmedQuery.toLowerCase();
+
   const filteredLocal = useMemo(() => {
     const items = branches?.local ?? [];
     if (!normalizedQuery) return items;
@@ -108,6 +183,14 @@ export function GitBranchMenu({
     return items.filter((item) => item.name.toLowerCase().includes(normalizedQuery));
   }, [branches, normalizedQuery]);
 
+  const exactLocalMatch = useMemo(
+    () => (branches?.local ?? []).some((item) => item.name === trimmedQuery),
+    [branches, trimmedQuery],
+  );
+
+  const canCreateFromQuery =
+    canWrite && trimmedQuery.length > 0 && !exactLocalMatch && isValidNewBranchName(trimmedQuery);
+
   const branchLabel = useMemo(() => {
     if (!isRepo) return t("branch.unknown");
     if (status.detached) {
@@ -117,6 +200,13 @@ export function GitBranchMenu({
   }, [isRepo, status, t]);
 
   const handleSelectBranch = async (name: string): Promise<void> => {
+    const wtRepo = findWorktreeForBranch(repos, activeRepoRoot, name);
+    if (wtRepo && onSelectWorktree) {
+      onSelectWorktree(wtRepo);
+      setOpen(false);
+      setQuery("");
+      return;
+    }
     if (!canWrite || isBusy) return;
     if (status?.branch === name && !status.detached) {
       setOpen(false);
@@ -129,15 +219,25 @@ export function GitBranchMenu({
     }
   };
 
-  const handleCreateBranch = async (event: FormEvent): Promise<void> => {
-    event.preventDefault();
-    const trimmed = newBranchName.trim();
-    if (!trimmed || !canWrite || isBusy) return;
-    const ok = await onCheckout(trimmed, true);
+  const handleCreateFromQuery = async (): Promise<void> => {
+    if (!canCreateFromQuery || isBusy) return;
+    const ok = await onCheckout(trimmedQuery, true);
     if (ok) {
-      setNewBranchName("");
       setQuery("");
       setOpen(false);
+    }
+  };
+
+  const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+    if (event.nativeEvent.isComposing) return;
+    if (
+      event.key === "Enter" &&
+      canCreateFromQuery &&
+      filteredLocal.length === 0 &&
+      filteredRemote.length === 0
+    ) {
+      event.preventDefault();
+      void handleCreateFromQuery();
     }
   };
 
@@ -174,7 +274,12 @@ export function GitBranchMenu({
         </Tooltip>
 
         {open && (
-          <div className={css.popover} role="dialog" aria-label={t("branch.switchTitle")}>
+          <div
+            ref={popoverRef}
+            className={css.popover}
+            role="dialog"
+            aria-label={t("branch.switchTitle")}
+          >
             <div className={css.searchRow}>
               <div className={css.searchInputWrap}>
                 <SearchIcon size={13} className={css.searchIcon} />
@@ -184,7 +289,9 @@ export function GitBranchMenu({
                   className={css.searchInput}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={handleSearchKeyDown}
                   placeholder={t("branch.searchPlaceholder")}
+                  aria-label={t("branch.searchPlaceholder")}
                 />
                 {query && (
                   <button
@@ -199,29 +306,6 @@ export function GitBranchMenu({
               </div>
             </div>
 
-            {canWrite && (
-              <form className={css.createForm} onSubmit={(event) => void handleCreateBranch(event)}>
-                <label className={css.createLabel}>{t("branch.createLabel")}</label>
-                <div className={css.createRow}>
-                  <input
-                    type="text"
-                    className={css.createInput}
-                    value={newBranchName}
-                    onChange={(event) => setNewBranchName(event.target.value)}
-                    placeholder={t("branch.createPlaceholder")}
-                    disabled={isBusy}
-                  />
-                  <button
-                    type="submit"
-                    className={css.createButton}
-                    disabled={isBusy || newBranchName.trim().length === 0}
-                  >
-                    {t("branch.createAction")}
-                  </button>
-                </div>
-              </form>
-            )}
-
             <div className={css.branchList}>
               {branchesLoading && !branches && (
                 <div className={css.emptyText}>{t("branch.loading")}</div>
@@ -231,30 +315,40 @@ export function GitBranchMenu({
               {filteredLocal.length > 0 && (
                 <div className={css.branchSection}>
                   <div className={css.sectionHeader}>{t("branch.local")}</div>
-                  {filteredLocal.map((branch) => (
-                    <button
-                      key={branch.name}
-                      type="button"
-                      className={
-                        branch.current
-                          ? `${css.branchItem} ${css.branchItemActive}`
-                          : css.branchItem
-                      }
-                      disabled={!canWrite || isBusy}
-                      onClick={() => void handleSelectBranch(branch.name)}
-                    >
-                      <span className={css.branchItemCheck} aria-hidden="true">
-                        {branch.current ? <CheckIcon size={12} /> : null}
-                      </span>
-                      <span className={css.branchItemName}>{branch.name}</span>
-                      {(branch.ahead ?? 0) > 0 || (branch.behind ?? 0) > 0 ? (
-                        <span className={css.branchCounters}>
-                          {(branch.ahead ?? 0) > 0 ? `+${branch.ahead}` : ""}
-                          {(branch.behind ?? 0) > 0 ? ` -${branch.behind}` : ""}
+                  {filteredLocal.map((branch) => {
+                    const wtRepo = findWorktreeForBranch(repos, activeRepoRoot, branch.name);
+                    const disabled = wtRepo ? false : !canWrite || isBusy;
+                    return (
+                      <button
+                        key={branch.name}
+                        type="button"
+                        className={
+                          branch.current
+                            ? `${css.branchItem} ${css.branchItemActive}`
+                            : css.branchItem
+                        }
+                        title={
+                          wtRepo ? t("branch.switchToWorktree", { name: wtRepo.name }) : branch.name
+                        }
+                        disabled={disabled}
+                        onClick={() => void handleSelectBranch(branch.name)}
+                      >
+                        <span className={css.branchItemCheck} aria-hidden="true">
+                          {branch.current ? <CheckIcon size={12} /> : null}
                         </span>
-                      ) : null}
-                    </button>
-                  ))}
+                        <span className={css.branchItemName}>{branch.name}</span>
+                        {wtRepo && (
+                          <span className={css.worktreeBadge}>{t("branch.worktreeBadge")}</span>
+                        )}
+                        {(branch.ahead ?? 0) > 0 || (branch.behind ?? 0) > 0 ? (
+                          <span className={css.branchCounters}>
+                            {(branch.ahead ?? 0) > 0 ? `+${branch.ahead}` : ""}
+                            {(branch.behind ?? 0) > 0 ? ` -${branch.behind}` : ""}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
@@ -279,10 +373,25 @@ export function GitBranchMenu({
               {!branchesLoading &&
                 !branchesError &&
                 filteredLocal.length === 0 &&
-                filteredRemote.length === 0 && (
-                  <div className={css.emptyText}>{t("branch.empty")}</div>
-                )}
+                filteredRemote.length === 0 &&
+                !canCreateFromQuery && <div className={css.emptyText}>{t("branch.empty")}</div>}
             </div>
+
+            {canCreateFromQuery && (
+              <div className={css.createFooter}>
+                <button
+                  type="button"
+                  className={css.createActionRow}
+                  disabled={isBusy}
+                  onClick={() => void handleCreateFromQuery()}
+                >
+                  <StageIcon size={13} className={css.createActionIcon} />
+                  <span className={css.createActionText}>
+                    {t("branch.createAndSwitch", { name: trimmedQuery })}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

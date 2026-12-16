@@ -24,6 +24,7 @@ export interface RoleBadgeCardData {
   readonly accentColor: RoleAccentColor;
   readonly harnessLabel: string;
   readonly modelLabel?: string | undefined;
+  readonly thinkingLabel?: string | undefined;
   readonly slug?: string | undefined;
   readonly harnessId?: string | undefined;
   readonly instructions?: string | undefined;
@@ -119,9 +120,10 @@ export function RoleBadgeCard({
   const isPlaceholderDesc = role.description.trim().length === 0;
   const trimmedInstructions = (role.instructions ?? "").trim();
   const trimmedModelLabel = role.modelLabel?.trim();
-  const engineLine = trimmedModelLabel
-    ? `${trimmedModelLabel} · ${role.harnessLabel}`
-    : role.harnessLabel;
+  const trimmedThinkingLabel = role.thinkingLabel?.trim();
+  const engineLine = [trimmedModelLabel, trimmedThinkingLabel, role.harnessLabel]
+    .filter((part): part is string => Boolean(part))
+    .join(" · ");
   const primaryEngineLabel = trimmedModelLabel || role.harnessLabel;
 
   const resetTilt = useCallback(() => {
@@ -365,6 +367,15 @@ export function RoleBadgeCard({
                     <RoleHarnessIcon harnessId={role.harnessId} size={14} />
                   </span>
                   <span className={css.engine}>{primaryEngineLabel}</span>
+                  {trimmedThinkingLabel && (
+                    <span
+                      className={css.thinkingBadge}
+                      title={t("card.thinkingSpec", { level: trimmedThinkingLabel })}
+                      data-role-thinking-badge=""
+                    >
+                      {trimmedThinkingLabel}
+                    </span>
+                  )}
                 </div>
 
                 {onStartChat && (
@@ -441,6 +452,15 @@ export function RoleBadgeCard({
                 {role.modelLabel && (
                   <span className={css.specChip} title={role.modelLabel}>
                     <span>{role.modelLabel}</span>
+                  </span>
+                )}
+                {trimmedThinkingLabel && (
+                  <span
+                    className={css.specChip}
+                    title={t("card.thinkingSpec", { level: trimmedThinkingLabel })}
+                    data-role-thinking-spec=""
+                  >
+                    <span>{t("card.thinkingSpec", { level: trimmedThinkingLabel })}</span>
                   </span>
                 )}
               </div>

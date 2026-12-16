@@ -321,7 +321,7 @@ export function ResponseAnnotationPopover({
     if (controlledRef.current) onOpenChangeRef.current?.(!open);
     else setUncontrolledOpen((current) => !current);
   }, [open]);
-  useDismissOnOutsidePointer(anchorRef, open, close, cardRef);
+  useDismissOnOutsidePointer(anchorRef, open && position !== null, close, cardRef);
   useEffect(() => {
     if (!open) return;
     const dismiss = (event: KeyboardEvent): void => {

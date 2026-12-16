@@ -15,9 +15,11 @@ mod preview_window;
 mod readiness;
 mod sidebar_webview;
 mod startup_log;
+mod system_fonts;
 mod tray;
 mod visibility;
 mod web_content_recovery;
+mod window_state;
 #[cfg(target_os = "windows")]
 mod windows_file_drop;
 mod zoom;
@@ -44,7 +46,7 @@ use notifications::{
     NotificationStatePayload,
 };
 use readiness::{ShellReady, WebEvent, WebReady};
-use visibility::{WindowVisibility, WindowVisibilityState, compute_window_hidden};
+use visibility::{WindowVisibility, WindowVisibilityState, compute_window_hidden_with_occlusion};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use web_content_recovery::RecoveryAction;
 use web_content_recovery::WebContentRecovery;
@@ -115,8 +117,14 @@ struct Shell {
     view: Mutex<View>,
     ensure_web: Sender<()>,
     locale: String,
+    boot_id: String,
+    #[cfg(target_os = "macos")]
+    drop_path: Option<std::ffi::CString>,
+    #[cfg(target_os = "macos")]
+    occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
     theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
+    window_state: Arc<window_state::Store>,
     zoom: Arc<Mutex<ZoomController>>,
     zoom_op: tauri::async_runtime::Mutex<()>,
     zoom_persist: Arc<Mutex<Option<u16>>>,
@@ -127,6 +135,9 @@ struct Shell {
 }
 
 fn allow_navigation(page: &Page, last_login: Option<&Url>, url: &Url) -> Navigation {
+    if matches!(page, Page::Dormant) && url.as_str() == "about:blank" {
+        return Navigation::Embedded;
+    }
     match classify(url, last_login) {
         // A queued redirect from the previous service must not open a browser
         // while the window is switching back to the embedded loading page.
@@ -217,6 +228,12 @@ fn navigate_onboarding(app: &AppHandle) {
     let mut url = embedded(ONBOARDING);
     url.set_query(Some(&format!("zoom={zoom}")));
     navigate(app, url);
+}
+
+fn navigate_dormant(app: &AppHandle) {
+    if let Ok(blank) = Url::parse("about:blank") {
+        navigate(app, blank);
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -415,13 +432,39 @@ fn sync_window_hidden_explicit(app: &AppHandle, hidden: bool) {
     }
 }
 
+fn window_is_occluded(window: &tauri::Window) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        visibility::macos_occlusion::is_window_occluded(window)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn handle_macos_occlusion_change(app: &AppHandle) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    if shell.launcher.is_stopping() {
+        return;
+    }
+    if let Some(window) = app.get_window(MAIN) {
+        refresh_window_hidden(&window);
+    }
+}
+
 fn reconcile_window_hidden(app: &AppHandle, generation: u64) {
     let Some(window) = app.get_window(MAIN) else {
         return;
     };
     let visible = window.is_visible().unwrap_or(true);
     let minimized = window.is_minimized().unwrap_or(false);
-    let hidden = compute_window_hidden(visible, minimized);
+    let occluded = window_is_occluded(&window);
+    let hidden = compute_window_hidden_with_occlusion(visible, minimized, occluded);
     let next = {
         let shell = app.state::<Shell>();
         let mut visibility = shell.visibility.lock().unwrap();
@@ -473,9 +516,10 @@ fn schedule_window_hidden_refresh(app: &AppHandle) {
 fn refresh_window_hidden(window: &tauri::Window) {
     let visible = window.is_visible().unwrap_or(true);
     let minimized = window.is_minimized().unwrap_or(false);
+    let occluded = window_is_occluded(window);
     sync_window_hidden(
         window.app_handle(),
-        compute_window_hidden(visible, minimized),
+        compute_window_hidden_with_occlusion(visible, minimized, occluded),
     );
 }
 
@@ -489,11 +533,13 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
             let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
             apply_macos_dock_icon();
         }
-        let _ = window.show();
+        let shown = window.show().is_ok();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
     } else {
+        app.state::<Shell>().window_state.set_shown(false);
         let _ = window.hide();
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
@@ -503,12 +549,168 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
     }
 }
 
+fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> {
+    let shell = app.state::<Shell>();
+    let (initial_zoom_percent, initial_scale) = {
+        let zoom = shell.zoom.lock().unwrap();
+        (zoom.percent(), zoom.scale())
+    };
+    let boot_id = shell.boot_id.clone();
+    #[cfg(target_os = "macos")]
+    let drop_path = shell.drop_path.clone();
+
+    let popup_app = app.clone();
+    let navigation_app = app.clone();
+    let page_load_app = app.clone();
+    let permission_app = app.clone();
+    let builder = WebviewWindowBuilder::new(
+        app,
+        MAIN,
+        WebviewUrl::App(initial_path.trim_start_matches('/').into()),
+    )
+    .title("CodexHost")
+    .user_agent(&desktop_shell_user_agent())
+    .inner_size(1140.0, 800.0)
+    .min_inner_size(400.0, 320.0)
+    .visible(false)
+    // Keep HTML5 drag-and-drop active in WKWebView/WebView2 (thread references, row reorder, file drops).
+    .disable_drag_drop_handler()
+    .initialization_script(navigation::initialization_script(
+        initial_zoom_percent,
+        &boot_id,
+    ));
+    #[cfg(target_os = "windows")]
+    let builder = builder.decorations(false).shadow(true);
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    let window = builder
+        .on_permission_request(move |_, kind| {
+            let shell = permission_app.state::<Shell>();
+            let view = shell.view.lock().unwrap();
+            permission_response(&view.page, kind)
+        })
+        .on_navigation(move |url| match navigation_for(&navigation_app, url) {
+            Navigation::Embedded | Navigation::Web | Navigation::WebPreviewResource => true,
+            Navigation::Browser => {
+                open_browser(url);
+                false
+            }
+            Navigation::Block => false,
+        })
+        .on_page_load(move |window, payload| {
+            if window.label() != MAIN || !matches!(payload.event(), PageLoadEvent::Started) {
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            if let Err(error) = menu::set_accelerators_suppressed(&page_load_app, false) {
+                eprintln!("CodexHost: could not restore menu accelerators: {error}");
+            }
+            let recovery = {
+                let shell = page_load_app.state::<Shell>();
+                shell.sidebar_browser.close_all(&page_load_app);
+                let view = shell.view.lock().unwrap();
+                main_page_recovery_url(&view.page, view.last_login.as_ref(), payload.url())
+            };
+            if let Some(login) = recovery {
+                let app = page_load_app.clone();
+                let _ = page_load_app.run_on_main_thread(move || {
+                    navigate(&app, login);
+                });
+            }
+        })
+        .on_new_window(move |url, features| {
+            let (action, login_url) = new_window_action_for(&popup_app, &url);
+            match action {
+                NewWindowAction::Browser => {
+                    open_browser(&url);
+                    NewWindowResponse::Deny
+                }
+                NewWindowAction::PreviewWindow => {
+                    let (locale, theme) = {
+                        let shell = popup_app.state::<Shell>();
+                        (shell.locale.clone(), *shell.theme.lock().unwrap())
+                    };
+                    preview_window::open(&popup_app, &url, features, login_url, &locale, theme)
+                }
+                NewWindowAction::MainWeb => {
+                    let app = popup_app.clone();
+                    let _ = popup_app.run_on_main_thread(move || {
+                        if new_window_action_for(&app, &url).0 == NewWindowAction::MainWeb {
+                            navigate(&app, url);
+                        }
+                    });
+                    NewWindowResponse::Deny
+                }
+                NewWindowAction::Deny => NewWindowResponse::Deny,
+            }
+        })
+        .on_download(download::handler)
+        .build()?;
+    shell.window_state.restore(&window);
+    context_menu::install(&window)?;
+    // With Tauri's `unstable` multi-webview feature enabled, the initial
+    // webview is built as a child webview and skips initial undecorated
+    // resize subclassing on Windows; explicitly re-applying resizable
+    // restores edge resizing without altering window style.
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window.set_resizable(true);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(path) = drop_path {
+        let install = window.with_webview(move |webview| {
+            unsafe extern "C" {
+                fn codexhost_install_file_drop(
+                    webview: *mut std::ffi::c_void,
+                    directory: *const std::ffi::c_char,
+                );
+            }
+            // Tauri provides the live WKWebView here. The receiver copies the directory path.
+            unsafe { codexhost_install_file_drop(webview.inner(), path.as_ptr()) };
+        });
+        if install.is_err() {
+            eprintln!("CodexHost: could not enable macOS file drop staging");
+        }
+    }
+    // Dropped folders' absolute paths (macOS reports them from the hook above).
+    #[cfg(target_os = "linux")]
+    if window
+        .with_webview(|webview| linux_file_drop::install(&webview.inner()))
+        .is_err()
+    {
+        eprintln!("CodexHost: could not watch dropped folder paths");
+    }
+    #[cfg(target_os = "windows")]
+    if window
+        .with_webview(|webview| {
+            if let Err(error) = windows_file_drop::install(&webview.controller()) {
+                eprintln!("CodexHost: could not answer dropped folder paths: {error}");
+            }
+        })
+        .is_err()
+    {
+        eprintln!("CodexHost: could not answer dropped folder paths");
+    }
+    if let Err(error) = window.set_zoom(initial_scale) {
+        eprintln!("CodexHost: could not apply initial desktop shell zoom: {error}");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        *shell.occlusion_observer.lock().unwrap() =
+            visibility::macos_occlusion::observe_window(&window, app.clone());
+    }
+    Ok(())
+}
+
 pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     let shell = app.state::<Shell>();
     if shell.launcher.is_stopping() {
         return;
     }
-    let current_url = if route.is_none() {
+    let has_window = app.get_window(MAIN).is_some();
+    let current_url = if route.is_none() && has_window {
         app.get_webview(MAIN).and_then(|webview| webview.url().ok())
     } else {
         None
@@ -516,6 +718,14 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     let mut view = shell.view.lock().unwrap();
     let begin = matches!(view.page, Page::Dormant)
         || (matches!(view.page, Page::Onboarding) && route.is_some());
+    let previous_page = if !has_window && begin {
+        Some(std::mem::replace(
+            &mut view.page,
+            Page::Loading(Status::Starting, None),
+        ))
+    } else {
+        None
+    };
     if begin {
         view.web_content_recovery.reset();
     }
@@ -535,8 +745,20 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         target = main_page_recovery_url(&view.page, view.last_login.as_ref(), current_url);
     }
     drop(view);
+    let created_window = if !has_window {
+        if let Err(error) = create_main_window(app, LOADING) {
+            eprintln!("CodexHost: could not create the desktop window: {error}");
+            if let Some(previous) = previous_page {
+                shell.view.lock().unwrap().page = previous;
+            }
+            return;
+        }
+        true
+    } else {
+        false
+    };
     if begin {
-        begin_web(app, true);
+        begin_web(app, !created_window);
     } else if let Some(url) = target {
         navigate(app, url);
     }
@@ -548,13 +770,29 @@ pub(crate) fn show_onboarding(app: &AppHandle) {
     if shell.launcher.is_stopping() {
         return;
     }
+    let has_window = app.get_window(MAIN).is_some();
     let mut view = shell.view.lock().unwrap();
-    view.page = Page::Onboarding;
+    let previous_page = if !has_window {
+        Some(std::mem::replace(&mut view.page, Page::Onboarding))
+    } else {
+        view.page = Page::Onboarding;
+        None
+    };
     view.pending_route = None;
     view.web_content_recovery.reset();
     drop(view);
     shell.sidebar_browser.close_all(app);
-    navigate_onboarding(app);
+    if !has_window {
+        if let Err(error) = create_main_window(app, ONBOARDING) {
+            eprintln!("CodexHost: could not create the desktop window: {error}");
+            if let Some(previous) = previous_page {
+                shell.view.lock().unwrap().page = previous;
+            }
+            return;
+        }
+    } else {
+        navigate_onboarding(app);
+    }
     set_visible(app, true);
 }
 
@@ -698,6 +936,7 @@ async fn choose_surface(
             }
             Surface::CodexDesktop => {
                 shell.view.lock().unwrap().page = Page::Dormant;
+                navigate_dormant(&on_main);
                 set_visible(&on_main, false);
             }
         }
@@ -787,9 +1026,10 @@ fn window_visibility_get(
     shell: State<'_, Shell>,
 ) -> WindowVisibilityState {
     let window = webview.window();
-    let hidden = compute_window_hidden(
+    let hidden = compute_window_hidden_with_occlusion(
         window.is_visible().unwrap_or(true),
         window.is_minimized().unwrap_or(false),
+        window_is_occluded(&window),
     );
     let mut visibility = shell.visibility.lock().unwrap();
     let _ = visibility.update(hidden);
@@ -1216,12 +1456,25 @@ fn sidebar_browser_close(
     shell.sidebar_browser.close(&app, &tab_id)
 }
 
+#[tauri::command]
+async fn list_system_fonts(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<Vec<String>, String> {
+    require_live_web_window(&webview, &shell)?;
+    tauri::async_runtime::spawn_blocking(system_fonts::list_system_font_families)
+        .await
+        .map_err(|error| format!("System font enumeration task failed: {error}"))?
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--extension-window")) {
         return extension_window::run();
     }
     let options = Options::from_env()?;
-    let activation = if options.onboarding {
+    let activation = if options.tray {
+        Activation::Tray
+    } else if options.onboarding {
         Activation::Onboarding
     } else if let Some(route) = &options.route {
         Activation::Route(route.clone())
@@ -1269,6 +1522,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let locale = sys_locale::get_locale().unwrap_or_else(|| "en".into());
     let (ensure_web, requests) = mpsc::channel();
     let onboarding = options.onboarding;
+    let tray_only = options.tray;
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_notification::init());
@@ -1279,7 +1533,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .manage(Shell {
             launcher: launcher.clone(),
             view: Mutex::new(View {
-                page: if onboarding {
+                page: if tray_only {
+                    Page::Dormant
+                } else if onboarding {
                     Page::Onboarding
                 } else {
                     Page::Loading(Status::Starting, None)
@@ -1290,8 +1546,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }),
             ensure_web,
             locale: locale.clone(),
+            boot_id,
+            #[cfg(target_os = "macos")]
+            drop_path,
+            #[cfg(target_os = "macos")]
+            occlusion_observer: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
+            window_state: window_state::Store::load(&launcher.data_dir),
             zoom,
             zoom_op: tauri::async_runtime::Mutex::new(()),
             zoom_persist,
@@ -1334,7 +1596,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             sidebar_browser_navigate,
             sidebar_browser_set_bounds,
             sidebar_browser_nav_action,
-            sidebar_browser_close
+            sidebar_browser_close,
+            list_system_fonts
         ])
         .on_window_event(|window, event| {
             if window.label() != MAIN {
@@ -1363,6 +1626,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
+                    let store = &window.state::<Shell>().window_state;
+                    store.capture(window);
+                    store.flush();
                     set_visible(window.app_handle(), false);
                 }
                 // Reconcile actual OS visibility/minimized state on resize or focus
@@ -1370,11 +1636,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // report visible=true and minimized=false, so they stay unpaused.
                 WindowEvent::Resized(_) => {
                     refresh_window_hidden(window);
+                    window.state::<Shell>().window_state.capture(window);
+                }
+                WindowEvent::Moved(_) => {
+                    window.state::<Shell>().window_state.capture(window);
                 }
                 WindowEvent::Focused(true) => {
                     let visible = window.is_visible().unwrap_or(true);
                     let minimized = window.is_minimized().unwrap_or(false);
-                    let hidden = compute_window_hidden(visible, minimized);
+                    let occluded = window_is_occluded(window);
+                    let hidden = compute_window_hidden_with_occlusion(visible, minimized, occluded);
                     sync_window_hidden_explicit(window.app_handle(), hidden);
                     if hidden {
                         let app = window.app_handle().clone();
@@ -1399,6 +1670,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 WindowEvent::Destroyed => {
                     if let Some(shell) = window.app_handle().try_state::<Shell>() {
+                        #[cfg(target_os = "macos")]
+                        {
+                            *shell.occlusion_observer.lock().unwrap() = None;
+                        }
                         shell.sidebar_browser.close_all(window.app_handle());
                     }
                 }
@@ -1412,164 +1687,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 apply_macos_dock_icon();
             }
             let app_handle = app.handle().clone();
-            let popup_app = app_handle.clone();
-            let navigation_app = app_handle.clone();
-            let page_load_app = app_handle.clone();
-            let permission_app = app_handle.clone();
-            let path = if onboarding { ONBOARDING } else { LOADING };
-            let builder = WebviewWindowBuilder::new(
-                app,
-                MAIN,
-                WebviewUrl::App(path.trim_start_matches('/').into()),
-            )
-            .title("CodexHost")
-            .user_agent(&desktop_shell_user_agent())
-            .inner_size(1140.0, 800.0)
-            .min_inner_size(400.0, 320.0)
-            .visible(false)
-            // Keep HTML5 drag-and-drop active in WKWebView/WebView2 (thread references, row reorder, file drops).
-            .disable_drag_drop_handler()
-            .initialization_script(navigation::initialization_script(
-                initial_zoom_percent,
-                &boot_id,
-            ));
-            #[cfg(target_os = "windows")]
-            let builder = builder.decorations(false).shadow(true);
-            #[cfg(target_os = "macos")]
-            let builder = builder
-                .title_bar_style(tauri::TitleBarStyle::Overlay)
-                .hidden_title(true);
-            let window = builder
-                .on_permission_request(move |_, kind| {
-                    let shell = permission_app.state::<Shell>();
-                    let view = shell.view.lock().unwrap();
-                    permission_response(&view.page, kind)
-                })
-                .on_navigation(move |url| match navigation_for(&navigation_app, url) {
-                    Navigation::Embedded | Navigation::Web | Navigation::WebPreviewResource => true,
-                    Navigation::Browser => {
-                        open_browser(url);
-                        false
-                    }
-                    Navigation::Block => false,
-                })
-                .on_page_load(move |window, payload| {
-                    if window.label() != MAIN || !matches!(payload.event(), PageLoadEvent::Started)
-                    {
-                        return;
-                    }
-                    #[cfg(target_os = "macos")]
-                    if let Err(error) = menu::set_accelerators_suppressed(&page_load_app, false) {
-                        eprintln!("CodexHost: could not restore menu accelerators: {error}");
-                    }
-                    let recovery = {
-                        let shell = page_load_app.state::<Shell>();
-                        shell.sidebar_browser.close_all(&page_load_app);
-                        let view = shell.view.lock().unwrap();
-                        main_page_recovery_url(&view.page, view.last_login.as_ref(), payload.url())
-                    };
-                    if let Some(login) = recovery {
-                        let app = page_load_app.clone();
-                        let _ = page_load_app.run_on_main_thread(move || {
-                            navigate(&app, login);
-                        });
-                    }
-                })
-                .on_new_window(move |url, features| {
-                    let (action, login_url) = new_window_action_for(&popup_app, &url);
-                    match action {
-                        NewWindowAction::Browser => {
-                            open_browser(&url);
-                            NewWindowResponse::Deny
-                        }
-                        NewWindowAction::PreviewWindow => {
-                            let (locale, theme) = {
-                                let shell = popup_app.state::<Shell>();
-                                (shell.locale.clone(), *shell.theme.lock().unwrap())
-                            };
-                            preview_window::open(
-                                &popup_app, &url, features, login_url, &locale, theme,
-                            )
-                        }
-                        NewWindowAction::MainWeb => {
-                            let app = popup_app.clone();
-                            let _ = popup_app.run_on_main_thread(move || {
-                                if new_window_action_for(&app, &url).0 == NewWindowAction::MainWeb {
-                                    navigate(&app, url);
-                                }
-                            });
-                            NewWindowResponse::Deny
-                        }
-                        NewWindowAction::Deny => NewWindowResponse::Deny,
-                    }
-                })
-                .on_download(download::handler)
-                .build()?;
-            context_menu::install(&window)?;
-            // With Tauri's `unstable` multi-webview feature enabled, the initial
-            // webview is built as a child webview and skips initial undecorated
-            // resize subclassing on Windows; explicitly re-applying resizable
-            // restores edge resizing without altering window style.
-            #[cfg(target_os = "windows")]
-            {
-                let _ = window.set_resizable(true);
-            }
-            #[cfg(target_os = "macos")]
-            if let Some(path) = drop_path {
-                let install = window.with_webview(move |webview| {
-                    unsafe extern "C" {
-                        fn codexhost_install_file_drop(
-                            webview: *mut std::ffi::c_void,
-                            directory: *const std::ffi::c_char,
-                        );
-                    }
-                    // Tauri provides the live WKWebView here. The receiver copies the directory path.
-                    unsafe { codexhost_install_file_drop(webview.inner(), path.as_ptr()) };
-                });
-                if install.is_err() {
-                    eprintln!("CodexHost: could not enable macOS file drop staging");
-                }
-            }
-            // Dropped folders' absolute paths (macOS reports them from the hook above).
-            #[cfg(target_os = "linux")]
-            if window
-                .with_webview(|webview| linux_file_drop::install(&webview.inner()))
-                .is_err()
-            {
-                eprintln!("CodexHost: could not watch dropped folder paths");
-            }
-            #[cfg(target_os = "windows")]
-            if window
-                .with_webview(|webview| {
-                    if let Err(error) = windows_file_drop::install(&webview.controller()) {
-                        eprintln!("CodexHost: could not answer dropped folder paths: {error}");
-                    }
-                })
-                .is_err()
-            {
-                eprintln!("CodexHost: could not answer dropped folder paths");
-            }
-            let initial_scale = app.state::<Shell>().zoom.lock().unwrap().scale();
-            if let Err(error) = window.set_zoom(initial_scale) {
-                eprintln!("CodexHost: could not apply initial desktop shell zoom: {error}");
+            if !tray_only {
+                let path = if onboarding { ONBOARDING } else { LOADING };
+                create_main_window(&app_handle, path)?;
             }
             notifications::ensure_windows_aumid();
             notifications::install_action_handler(&app_handle);
-            {
-                let sync_app = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let permission = query_notification_permission(&sync_app).await;
-                    if let Some(shell) = sync_app.try_state::<Shell>()
-                        && !shell.launcher.is_stopping()
-                    {
-                        shell
-                            .notifications
-                            .lock()
-                            .unwrap()
-                            .sync_background_activity(permission);
-                    }
-                });
-            }
             tray::install(&app_handle, &locale)?;
             #[cfg(target_os = "macos")]
             menu::install(&app_handle, &locale)?;
@@ -1584,9 +1707,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = worker_app.run_on_main_thread(move || web_event(&app, event));
                     });
                 })?;
-            show_main(&app_handle, None);
-            if !onboarding {
-                begin_web(&app_handle, false);
+            if !tray_only {
+                show_main(&app_handle, None);
+                if !onboarding {
+                    begin_web(&app_handle, false);
+                }
             }
             Ok(())
         })
@@ -1596,11 +1721,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .name("instance-activations".into())
         .spawn(move || {
             while let Ok(activation) = activations.recv() {
+                if matches!(activation, Activation::Tray) {
+                    continue;
+                }
                 let handle = activation_app.clone();
                 let delivered = activation_app.run_on_main_thread(move || match activation {
                     Activation::Onboarding => relaunch_onboarding(&handle),
                     Activation::Show => show_main(&handle, None),
                     Activation::Route(route) => show_main(&handle, Some(&route)),
+                    Activation::Tray => (),
                 });
                 if delivered.is_err() {
                     eprintln!("CodexHost: could not deliver a desktop window activation");
@@ -1613,7 +1742,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             drop(drop_staging.take());
             if let Some(shell) = app.try_state::<Shell>() {
+                #[cfg(target_os = "macos")]
+                {
+                    *shell.occlusion_observer.lock().unwrap() = None;
+                }
                 shell.sidebar_browser.close_all(app);
+                shell.window_state.flush();
                 // Flush any queued or in-flight zoom update before exiting (no-op if unchanged).
                 persist_latest_zoom(&shell.zoom, &shell.zoom_persist, &shell.launcher.data_dir);
                 persist_latest_notifications(
@@ -1681,6 +1815,37 @@ mod tests {
         assert!(
             include_str!("../build.rs").contains("\"startup_diagnostic_report\""),
             "the command must be listed for the generated permission"
+        );
+    }
+
+    #[test]
+    fn declares_system_fonts_for_the_main_web_window_only() {
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/system-fonts.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-list-system-fonts"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        assert_eq!(
+            capabilities["remote"]["urls"],
+            serde_json::json!(["http://127.0.0.1:*/*", "http://localhost:*/*"])
+        );
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "system-fonts"),
+            "tauri.conf.json must enable the system-fonts capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"list_system_fonts\""),
+            "list_system_fonts must be listed for the generated permission"
         );
     }
 
@@ -1821,6 +1986,22 @@ mod tests {
         );
         assert_eq!(
             allow_navigation(&Page::Dormant, Some(&login), &onboarding),
+            Navigation::Block
+        );
+        assert_eq!(
+            allow_navigation(
+                &Page::Dormant,
+                Some(&login),
+                &Url::parse("about:blank").unwrap()
+            ),
+            Navigation::Embedded
+        );
+        assert_eq!(
+            allow_navigation(
+                &Page::Web,
+                Some(&login),
+                &Url::parse("about:blank").unwrap()
+            ),
             Navigation::Block
         );
     }

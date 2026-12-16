@@ -6,9 +6,9 @@ export const COMPRESSION_THRESHOLD = 1024;
 const brotliAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
 const MAX_COMPRESSED_CACHE_ENTRIES = 64;
-const MAX_COMPRESSED_CACHE_BYTES = 8 * 1024 * 1024;
-/** Large immutable chunks are cached by browsers; skip pinning compressed copies in Node memory. */
-const MAX_CACHED_UNCOMPRESSED_BYTES = 512 * 1024;
+const MAX_COMPRESSED_CACHE_BYTES = 16 * 1024 * 1024;
+/** Cache compressed variants for assets up to 4 MiB so large chunks avoid repeated compression. */
+const MAX_CACHED_UNCOMPRESSED_BYTES = 4 * 1024 * 1024;
 const compressedAssets = new Map<string, Buffer>();
 const inFlightCompressed = new Map<string, Promise<Buffer>>();
 let compressedAssetBytes = 0;
@@ -46,14 +46,21 @@ function isCompressible(contentType: string): boolean {
   );
 }
 
-function negotiate(acceptEncoding: string | undefined): "br" | "gzip" | undefined {
+export function acceptedEncodings(acceptEncoding: string | undefined): readonly ("br" | "gzip")[] {
   const encodings = (acceptEncoding ?? "").split(",").flatMap((entry) => {
     const [encoding, ...parameters] = entry.toLowerCase().split(";");
     return parameters.some((parameter) => /^q\s*=\s*0(?:\.0*)?$/u.test(parameter.trim()))
       ? []
       : [encoding?.trim()];
   });
-  return encodings.includes("br") ? "br" : encodings.includes("gzip") ? "gzip" : undefined;
+  const supported: ("br" | "gzip")[] = [];
+  if (encodings.includes("br")) supported.push("br");
+  if (encodings.includes("gzip")) supported.push("gzip");
+  return supported;
+}
+
+function negotiate(acceptEncoding: string | undefined): "br" | "gzip" | undefined {
+  return acceptedEncodings(acceptEncoding)[0];
 }
 
 /** Reuse compressed bytes when the cache key identifies immutable content. */

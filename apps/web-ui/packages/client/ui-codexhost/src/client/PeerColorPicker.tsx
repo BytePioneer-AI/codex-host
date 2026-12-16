@@ -1,7 +1,7 @@
 /** macOS Finder-style restrained 7-color tag swatch picker for remote hosts. */
 import type { ReactNode } from "react";
 import clsx from "clsx";
-import { REMOTE_PEER_COLORS, type RemotePeerColor } from "@codexhost/shared-contracts";
+import { REMOTE_PEER_COLORS, type RemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import css from "./RemotePeersPanel.module.css";
 

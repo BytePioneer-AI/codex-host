@@ -212,21 +212,24 @@ export class SessionKeepalive {
   }
 
   /**
-   * Sessions held by any active view (e.g. `mainView`, `sidebarView`) are never
-   * evicted by warm-session budgets. When a minimal `ISessions` double does not
-   * track reference sources at all, fall back to protecting the latest `visit`.
+   * Sessions held by an active foreground/operation view (e.g. `mainView`) are never
+   * evicted by warm-session budgets. Background `sidebarView` holds follow normal
+   * warm-session budgets so retained right-sidebar tabs cannot permanently pin WS streams.
+   * When a minimal `ISessions` double does not track reference sources at all, fall back
+   * to protecting the latest `visit`.
    */
   private isProtectedView(id: SessionId, list: SessionListState): boolean {
     let hasTrackedSource = false;
     for (const retainedBy of [
-      this.sessions.retainInfo?.(id)?.getSnapshot().retainedBy,
       list.byId[id]?.retainedBy,
+      this.sessions.retainSnapshot?.(id)?.retainedBy ??
+        this.sessions.retainInfo?.(id)?.getSnapshot().retainedBy,
     ]) {
       if (retainedBy === undefined) continue;
       for (const [source, count] of Object.entries(retainedBy)) {
         if ((count ?? 0) <= 0) continue;
         hasTrackedSource = true;
-        if (source !== "backgroundWarm") return true;
+        if (source !== "backgroundWarm" && source !== "sidebarView") return true;
       }
     }
     if (hasTrackedSource) return false;

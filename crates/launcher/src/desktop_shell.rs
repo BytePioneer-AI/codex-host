@@ -28,10 +28,27 @@ struct ReadyOwner {
     version: String,
 }
 
-fn spawn_command(shell: &Path, data: &Path, onboarding: bool) -> Result<Command, Box<dyn Error>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchMode {
+    Main,
+    Onboarding,
+    Tray,
+}
+
+impl LaunchMode {
+    fn argument(self) -> Option<&'static str> {
+        match self {
+            Self::Main => None,
+            Self::Onboarding => Some("--onboarding"),
+            Self::Tray => Some("--tray"),
+        }
+    }
+}
+
+fn spawn_command(shell: &Path, data: &Path, mode: LaunchMode) -> Result<Command, Box<dyn Error>> {
     let mut command = Command::new(shell);
-    if onboarding {
-        command.arg("--onboarding");
+    if let Some(argument) = mode.argument() {
+        command.arg(argument);
     }
     for (key, value) in shell_environment(data)? {
         command.env(key, value);
@@ -45,13 +62,17 @@ fn spawn_command(shell: &Path, data: &Path, onboarding: bool) -> Result<Command,
 }
 
 fn shell_environment(data: &Path) -> Result<Vec<(OsString, OsString)>, Box<dyn Error>> {
+    let launcher_executable = std::env::current_exe()?.canonicalize()?;
     let mut environment = vec![
         (
             LAUNCHER_EXECUTABLE_ENV.into(),
-            std::env::current_exe()?.canonicalize()?.into_os_string(),
+            launcher_executable.clone().into_os_string(),
         ),
         (DATA_DIRECTORY_ENV.into(), data.as_os_str().to_owned()),
     ];
+    if !crate::installation_layout::is_source_checkout_build(&launcher_executable) {
+        environment.extend(crate::npm_update_runtime_environment(std::env::vars_os()));
+    }
     if let Some(dev_web_ui) = crate::web_service::dev_web_ui_from_env() {
         environment.push((
             crate::web_service::DEV_WEB_UI_ENV.into(),
@@ -87,7 +108,7 @@ fn app_bundle(shell: &Path) -> Option<&Path> {
 fn launch_services_command(
     bundle: &Path,
     data: &Path,
-    onboarding: bool,
+    mode: LaunchMode,
 ) -> Result<Command, Box<dyn Error>> {
     let mut command = Command::new("/usr/bin/open");
     // -n keeps the old semantics of starting a new shell process, which hands off
@@ -99,8 +120,8 @@ fn launch_services_command(
         assignment.push(value);
         command.arg("--env").arg(assignment);
     }
-    if onboarding {
-        command.args(["--args", "--onboarding"]);
+    if let Some(argument) = mode.argument() {
+        command.args(["--args", argument]);
     }
     command.stdin(Stdio::null());
     Ok(command)
@@ -125,11 +146,11 @@ impl StartedShell {
     }
 }
 
-fn start(shell: &Path, data: &Path, onboarding: bool) -> Result<StartedShell, Box<dyn Error>> {
+fn start(shell: &Path, data: &Path, mode: LaunchMode) -> Result<StartedShell, Box<dyn Error>> {
     #[cfg(target_os = "macos")]
     if let Some(bundle) = app_bundle(shell) {
         let started_after_micros = now_micros();
-        let output = launch_services_command(bundle, data, onboarding)?.output()?;
+        let output = launch_services_command(bundle, data, mode)?.output()?;
         if !output.status.success() {
             return Err(format!(
                 "LaunchServices could not open the desktop shell ({}): {}",
@@ -143,7 +164,7 @@ fn start(shell: &Path, data: &Path, onboarding: bool) -> Result<StartedShell, Bo
         });
     }
     Ok(StartedShell::Child(
-        spawn_command(shell, data, onboarding)?.spawn()?,
+        spawn_command(shell, data, mode)?.spawn()?,
     ))
 }
 
@@ -157,14 +178,27 @@ fn now_micros() -> u64 {
 }
 
 pub fn spawn(shell: &Path, data: &Path, onboarding: bool) -> Result<(), Box<dyn Error>> {
-    start(shell, data, onboarding)?;
+    let mode = if onboarding {
+        LaunchMode::Onboarding
+    } else {
+        LaunchMode::Main
+    };
+    start(shell, data, mode)?;
+    Ok(())
+}
+
+pub fn ensure_tray(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>> {
+    if running(data).unwrap_or(false) {
+        return Ok(());
+    }
+    start(shell, data, LaunchMode::Tray)?;
     Ok(())
 }
 
 pub fn spawn_for_update(shell: &Path, data: &Path) -> Result<(), Box<dyn Error>> {
     // Keep the detached long-lived GUI shell on null stdio so it never retains
     // the Updater's desktop-shell-restart.log handle across its lifetime.
-    let mut started = start(shell, data, false)?;
+    let mut started = start(shell, data, LaunchMode::Main)?;
     let deadline = Instant::now() + Duration::from_secs(45);
     loop {
         if let Some(child) = started.child()
@@ -440,7 +474,9 @@ mod tests {
             None
         );
 
-        let command = launch_services_command(bundle, Path::new("/tmp/data"), true).unwrap();
+        let command =
+            launch_services_command(bundle, Path::new("/tmp/data"), LaunchMode::Onboarding)
+                .unwrap();
         assert_eq!(command.get_program(), "/usr/bin/open");
         let args = command
             .get_args()
@@ -455,6 +491,14 @@ mod tests {
             pair[0] == "--env" && pair[1].starts_with("CODEXHOST_LAUNCHER_EXECUTABLE=/")
         }));
         assert_eq!(&args[args.len() - 2..], ["--args", "--onboarding"]);
+
+        let tray_command =
+            launch_services_command(bundle, Path::new("/tmp/data"), LaunchMode::Tray).unwrap();
+        let tray_args = tray_command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(&tray_args[tray_args.len() - 2..], ["--args", "--tray"]);
     }
 
     #[cfg(target_os = "macos")]
@@ -500,7 +544,8 @@ mod tests {
         const MARKER: &str = "CODEXHOST_TEST_DESKTOP_SHELL_MACOS_PATH";
         if let Some(root) = std::env::var_os(MARKER) {
             let root = PathBuf::from(root);
-            let command = spawn_command(&root.join("codexhost-shell"), &root, false).unwrap();
+            let command =
+                spawn_command(&root.join("codexhost-shell"), &root, LaunchMode::Main).unwrap();
             let path = command
                 .get_envs()
                 .find_map(|(key, value)| (key == "PATH").then_some(value))
@@ -540,5 +585,39 @@ mod tests {
             .unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert!(status.success());
+    }
+
+    #[test]
+    fn spawn_command_passes_mode_flag_and_ensure_tray_skips_running_shell() {
+        let data =
+            std::env::temp_dir().join(format!("codexhost-shell-tray-mode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&data);
+        fs::create_dir_all(&data).unwrap();
+        let missing_shell = data.join("missing-codexhost-shell");
+
+        for (mode, expected) in [
+            (LaunchMode::Main, Vec::<&str>::new()),
+            (LaunchMode::Onboarding, vec!["--onboarding"]),
+            (LaunchMode::Tray, vec!["--tray"]),
+        ] {
+            let command = spawn_command(&missing_shell, &data, mode).unwrap();
+            let args = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            assert_eq!(args, expected);
+        }
+
+        let current = codexhost_platform::process_snapshot(std::process::id()).unwrap();
+        let record = ReadyOwner {
+            pid: current.id,
+            started_at_micros: current.started_at_micros,
+            executable: current.executable,
+            version: env!("CARGO_PKG_VERSION").into(),
+        };
+        fs::write(data.join(READY), serde_json::to_vec(&record).unwrap()).unwrap();
+        // A live ready record must short-circuit before spawning `missing_shell`.
+        ensure_tray(&missing_shell, &data).unwrap();
+        fs::remove_dir_all(&data).unwrap();
     }
 }

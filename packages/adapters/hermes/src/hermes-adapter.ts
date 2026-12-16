@@ -2,6 +2,7 @@ import { HERMES_COMMAND_CATALOG } from "./hermes-commands.js";
 import { createHash } from "node:crypto";
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessError,
   HarnessInspection,
   HarnessResult,
@@ -11,7 +12,11 @@ import type {
   InspectHarnessInput,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
-import { harnessIdSchema, type HarnessId } from "@codexhost/shared-contracts";
+import {
+  harnessIdSchema,
+  type HarnessId,
+  type HarnessThinkingOption,
+} from "@codexhost/shared-contracts";
 import { HermesTransportError } from "./hermes-transport.js";
 import type { HermesSessionListOptions } from "./gateway-session-list.js";
 import {
@@ -31,9 +36,13 @@ import { GatewayTransportPool, startGatewayTransport } from "./gateway-transport
 import type { HermesPythonRuntime } from "./hermes-runtime.js";
 import { HermesGatewayHistoryError } from "./gateway-history.js";
 import { normalizeStoredHermesModelRef } from "./hermes-models.js";
-import { hermesGatewayThinkingOptions } from "./gateway-session-transport.js";
+import {
+  hermesGatewayThinkingOptions,
+  hermesThinkingOptionsForEfforts,
+} from "./gateway-session-transport.js";
 import type { HarnessUsageStatisticsCapability } from "@codexhost/harness-adapter";
 import { createHermesUsageStatistics } from "./usage-statistics.js";
+import { createHermesAuthCapability } from "./auth.js";
 import {
   gatewayCapabilities,
   gatewayPermissionModes,
@@ -48,6 +57,7 @@ export interface HermesAdapterOptions {
   commandTimeoutMs?: number;
 }
 const IMPORT_TIMEOUT_MS = 20_000;
+const HERMES_GOOGLE_PROVIDER_ID = "google-ai-ultra";
 
 export class HermesAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredHermesModelRef;
@@ -75,10 +85,28 @@ export class HermesAdapter implements HarnessAdapter {
   #gatewayProbes = new Map<string, Promise<HermesPythonRuntime | null>>();
   #openingNativeIds = new Set<string>();
   readonly usageStatistics: HarnessUsageStatisticsCapability;
+  readonly auth: HarnessAuthCapability;
   constructor(options: HermesAdapterOptions = {}) {
     this.#options = options;
     // Read-only over Hermes' own state database for global usage statistics; no CLI is started.
     this.usageStatistics = createHermesUsageStatistics(options.environment ?? process.env);
+    const onAuthMutated = () => {
+      this.#invalidateRuntimeCaches();
+    };
+    this.auth = createHermesAuthCapability({
+      ...(options.command ? { command: options.command } : {}),
+      ...(options.environment ? { environment: options.environment } : {}),
+      onMutated: onAuthMutated,
+    });
+  }
+
+  #invalidateRuntimeCaches(): void {
+    this.#inspectionCache = null;
+    this.#inspectionCacheScope = null;
+    this.#lastInventory = null;
+    this.#inventoryRead = null;
+    this.#gatewayProbes.clear();
+    void this.#gatewayPool.drain();
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
@@ -96,7 +124,17 @@ export class HermesAdapter implements HarnessAdapter {
       const inspection: HarnessInspection = {
         status: "ready",
         catalog: {
-          models: catalog.models.map(({ ref, label }) => ({ ref, label })),
+          models: catalog.models.map(({ ref, label, reasoningEfforts }) => ({
+            ref,
+            label,
+            ...(Array.isArray(reasoningEfforts)
+              ? {
+                  supportedThinkingOptionIds: hermesThinkingOptionsForEfforts(reasoningEfforts).map(
+                    ({ id }) => id,
+                  ),
+                }
+              : {}),
+          })),
           thinkingOptions: hermesGatewayThinkingOptions,
           ...(catalog.defaultModel ? { defaultModel: catalog.defaultModel } : {}),
         },
@@ -119,10 +157,11 @@ export class HermesAdapter implements HarnessAdapter {
       ...(this.#options.command ? { command: this.#options.command } : {}),
       ...(this.#options.environment ? { environment: this.#options.environment } : {}),
     });
-    this.#inventoryRead = readHermesModelInventory(executable, 20_000, {
+    const read = readHermesModelInventory(executable, 20_000, {
       ...(this.#options.environment ? { environment: this.#options.environment } : {}),
     })
       .then((inventory) => {
+        if (this.#inventoryRead !== read) return inventory;
         if (inventory.configured === false) {
           this.#lastInventory = null;
           this.#inspectionCache = null;
@@ -139,9 +178,12 @@ export class HermesAdapter implements HarnessAdapter {
         throw error;
       })
       .finally(() => {
-        this.#inventoryRead = null;
+        if (this.#inventoryRead === read) {
+          this.#inventoryRead = null;
+        }
       });
-    return this.#inventoryRead;
+    this.#inventoryRead = read;
+    return read;
   }
 
   async #gatewayModelSelection(
@@ -149,6 +191,11 @@ export class HermesAdapter implements HarnessAdapter {
     environment: NodeJS.ProcessEnv,
   ): Promise<HermesGatewayModelSelection | undefined> {
     if (!modelId.includes(":")) return undefined;
+    // Hermes rewrites a qualified Google pick to google-ai-ultra/<model>.
+    // Its explicit provider route preserves the literal Gemini model name.
+    const googlePrefix = `${HERMES_GOOGLE_PROVIDER_ID}:`;
+    if (modelId.startsWith(googlePrefix) && modelId.length > googlePrefix.length)
+      return { provider: HERMES_GOOGLE_PROVIDER_ID, model: modelId.slice(googlePrefix.length) };
     const base = this.#effectiveEnvironment();
     const sameProfile = [
       "HOME",
@@ -175,6 +222,32 @@ export class HermesAdapter implements HarnessAdapter {
     )
       throw new HermesInventoryError("Hermes Model matches multiple Provider routes");
     return selection;
+  }
+
+  #thinkingOptionsForModel(modelId: string): HarnessThinkingOption[] | undefined {
+    const models = this.#lastInventory?.models;
+    if (!models) return undefined;
+    const matches = models.filter(
+      (row) =>
+        row.available !== false &&
+        (row.modelId === modelId || row.modelIdAliases?.includes(modelId)),
+    );
+    const first = matches[0];
+    if (!first || !Array.isArray(first.reasoningEfforts)) return undefined;
+    const resolved = hermesThinkingOptionsForEfforts(first.reasoningEfforts);
+    const key = resolved.map(({ id }) => id).join(",");
+    if (
+      matches.some(
+        (row) =>
+          !Array.isArray(row.reasoningEfforts) ||
+          hermesThinkingOptionsForEfforts(row.reasoningEfforts)
+            .map(({ id }) => id)
+            .join(",") !== key,
+      )
+    ) {
+      return undefined;
+    }
+    return resolved;
   }
 
   async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
@@ -294,6 +367,7 @@ export class HermesAdapter implements HarnessAdapter {
         },
         inheritedMode,
         (modelId) => this.#gatewayModelSelection(modelId, environment),
+        (modelId) => this.#thinkingOptionsForModel(modelId),
       );
       if (this.#closed) {
         await session.close();
@@ -319,10 +393,13 @@ export class HermesAdapter implements HarnessAdapter {
     if (this.#closed) return;
     this.#closed = true;
     this.#inspectionCache = null;
+    this.#inspectionCacheScope = null;
     this.#lastInventory = null;
+    this.#inventoryRead = null;
     this.#gatewayProbes.clear();
     const readers = [...this.#importReads];
     for (const [controller] of readers) controller.abort();
+    await this.auth.dispose?.();
     await Promise.all(readers.map(([, settled]) => settled));
     this.#importReads.clear();
     const sessions = [...this.#sessions];

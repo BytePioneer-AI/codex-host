@@ -361,6 +361,113 @@ describe("AppServerHost HarnessAdapter projection", () => {
     }
   });
 
+  it("queries adapter.subagents.readStatus on cold thread/list so running native subagents report active", async () => {
+    const storeDirectory = mkdtempSync(path.join(tmpdir(), "codexhost-cold-subagent-status-"));
+    try {
+      let parentId: string;
+      let childId: string;
+      const firstFixture = createFixture({
+        mappingStoreDirectory: storeDirectory,
+        closeMappingStoreOnExit: true,
+      });
+      try {
+        parentId = await startPiThread(firstFixture);
+        const turnId = await startPiTurn(firstFixture, parentId);
+        await firstFixture.collector.waitFor((message) =>
+          turnEvent(message, "turn/started", turnId),
+        );
+        const session = firstFixture.adapter.sessions[0];
+        if (!session) throw new Error("Missing fixture Session");
+        const itemId = session.startSubagentDelegation({
+          subagentId: "call-cold-child",
+          nativeSubagentId: "native-cold-child",
+          description: "Cold background worker",
+          role: "explorer",
+          background: true,
+          status: "running",
+        });
+        const started = await firstFixture.collector.waitFor(
+          (message) =>
+            method(message, "thread/started") &&
+            (messageParams(message).thread as JsonObject | undefined)?.parentThreadId === parentId,
+        );
+        childId = (messageParams(started).thread as JsonObject).id as string;
+        session.completeItem(itemId, { status: "succeeded" });
+        session.succeedTurn();
+        await firstFixture.collector.waitFor((message) =>
+          turnEvent(message, "turn/completed", turnId),
+        );
+      } finally {
+        await closeFixture(firstFixture);
+      }
+
+      let liveStatus: "running" | "completed" = "running";
+      let shouldThrow = false;
+      const readStatus = vi.fn(async () => {
+        if (shouldThrow) throw new Error("transient sqlite error");
+        return liveStatus;
+      });
+      const coldAdapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+        subagents: {
+          readSnapshot: async () => ({ ok: true as const, value: { turns: [] } }),
+          readStatus,
+        },
+      });
+      const coldFixture = createFixture({
+        mappingStoreDirectory: storeDirectory,
+        externalAdapters: new Map([["pi", coldAdapter]]),
+      });
+      try {
+        await coldFixture.ready;
+        const listSubagents = async (id: number) => {
+          writeRequest(coldFixture.desktopInput, {
+            id,
+            method: "thread/list",
+            params: {
+              limit: 50,
+              parentThreadId: parentId,
+              sourceKinds: ["subAgentThreadSpawn"],
+            },
+          });
+          const official = await readJsonLine(coldFixture.official.stdin);
+          expect(official.method).toBe("thread/list");
+          writeRequest(coldFixture.official.stdout, {
+            id: requiredMessageId(official),
+            result: { data: [], nextCursor: null },
+          });
+          return coldFixture.collector.waitFor((message) => requestId(message, id));
+        };
+
+        // Failure in readStatus falls back quietly without failing thread/list.
+        shouldThrow = true;
+        expect(await listSubagents(201)).toMatchObject({
+          result: { data: [{ id: childId, status: { type: "notLoaded" } }] },
+        });
+
+        // When readStatus returns running, cold thread/list projects status as active.
+        shouldThrow = false;
+        expect(await listSubagents(202)).toMatchObject({
+          result: { data: [{ id: childId, status: { type: "active" } }] },
+        });
+        expect(readStatus).toHaveBeenCalledWith({
+          parent: expect.objectContaining({ harnessId: "pi" }),
+          nativeSubagentId: "native-cold-child",
+          cwd: "/synthetic",
+        });
+
+        // When the native subagent later finishes without a loaded parent, thread/list reflects idle.
+        liveStatus = "completed";
+        expect(await listSubagents(203)).toMatchObject({
+          result: { data: [{ id: childId, status: { type: "idle" } }] },
+        });
+      } finally {
+        await stopFixture(coldFixture);
+      }
+    } finally {
+      rmSync(storeDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("materializes a Subagent receiver as a readable Child Host Thread", async () => {
     const base = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     let subagentPhase: "started" | "temporarily-empty" | "working" | "completed" = "started";
@@ -777,6 +884,104 @@ describe("AppServerHost HarnessAdapter projection", () => {
       expect.objectContaining({ id: childThreadId, status: { type: "idle" } }),
     );
     await stopFixture(fixture);
+  });
+
+  it("emits related-threads-changed when snapshot alignment retroactively materializes a subagent", async () => {
+    const adapter = Object.assign(new FakeHarnessAdapter(harnessIdSchema.parse("pi")), {
+      subagents: { readSnapshot: async () => ({ ok: true as const, value: { turns: [] } }) },
+    });
+    const fixture = createFixture({
+      externalAdapters: new Map([["pi", adapter]]) as ReadonlyMap<
+        ExternalHarnessId,
+        FakeHarnessAdapter
+      >,
+    });
+    const relatedEvents: Array<{ parentId?: string; kind?: string; childId?: string }> = [];
+    const unsubscribe = fixture.host.clientEvents.subscribe((event) => {
+      if (event.type === "related-threads-changed") {
+        relatedEvents.push({
+          parentId: event.parentId,
+          kind: event.kind,
+          childId: event.childId,
+        });
+      }
+    });
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId);
+      const session = adapter.sessions[0];
+      if (!session) throw new Error("Fake Session was not opened");
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
+      // Simulate a live spawn that omitted nativeSubagentId, followed by history replay that has it.
+      const nativeSessionId = session.initialState.nativeRef?.nativeSessionId;
+      if (!nativeSessionId) throw new Error("Missing native session ID");
+      vi.spyOn(session, "readSnapshot").mockResolvedValue({
+        ok: true,
+        value: {
+          turns: [
+            {
+              nativeTurnRef: {
+                harnessId: harnessIdSchema.parse("pi"),
+                nativeSessionId,
+                nativeTurnKey: "retro-turn-1",
+                formatVersion: 1,
+              },
+              input: [{ type: "text", text: "Run child" }],
+              items: [
+                {
+                  item: {
+                    type: "subagentDelegation",
+                    itemId: hostItemIdSchema.parse("retro-spawn"),
+                    operation: "spawn",
+                    subagents: [
+                      {
+                        subagentId: "native-retro-child",
+                        nativeSubagentId: "native-retro-child",
+                        description: "Retroactive Child",
+                        role: "research",
+                        background: true,
+                        status: "completed",
+                      },
+                    ],
+                  },
+                  outcome: { status: "succeeded" },
+                },
+              ],
+              outcome: { status: "succeeded" },
+            },
+          ],
+        },
+      });
+      session.succeedTurn();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+
+      writeRequest(fixture.desktopInput, {
+        id: 201,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 201));
+
+      expect(relatedEvents).toEqual([
+        {
+          parentId: threadId,
+          kind: "subagent",
+          childId: expect.any(String),
+        },
+      ]);
+
+      // A second read of the same snapshot must not emit a duplicate notification.
+      writeRequest(fixture.desktopInput, {
+        id: 202,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 202));
+      expect(relatedEvents).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      await stopFixture(fixture);
+    }
   });
 
   it("accepts confirmed graceful EOF shutdown without signaling the exited process", async () => {

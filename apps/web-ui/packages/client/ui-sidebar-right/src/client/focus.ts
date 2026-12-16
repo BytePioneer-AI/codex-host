@@ -30,9 +30,12 @@ export function sidebarTargetFromElement(
   if (element === null || !element.isConnected) return undefined;
   const owner = element.closest<HTMLElement>("[data-sidebar-right-session]");
   if (owner?.dataset.sidebarRightSession !== sessionId) return undefined;
-  const container = element.closest<HTMLElement>("[data-dockkit-pane], [data-dockkit-float]");
-  const paneId = (container?.dataset.dockkitPane ?? container?.dataset.dockkitFloat) as
-    PaneId | undefined;
+  const container = element.closest<HTMLElement>(
+    "[data-dockkit-pane], [data-dockkit-pane-header], [data-dockkit-float]",
+  );
+  const paneId = (container?.dataset.dockkitPane ??
+    container?.dataset.dockkitPaneHeader ??
+    container?.dataset.dockkitFloat) as PaneId | undefined;
   if (paneId === undefined || container?.closest('[hidden], [aria-hidden="true"]') !== null)
     return undefined;
   const pane = layout.nodes[paneId];
@@ -124,17 +127,24 @@ export function observeSidebarFocus(document: Document): () => void {
     removal.disconnect();
     focused = undefined;
     const element = document.activeElement;
-    const pane = element?.closest<HTMLElement>("[data-dockkit-pane], [data-dockkit-float]");
+    const pane = element?.closest<HTMLElement>(
+      "[data-dockkit-pane], [data-dockkit-pane-header], [data-dockkit-float]",
+    );
     if (element === null || pane === undefined || pane === null) return;
     const owner = pane.closest<HTMLElement>("[data-sidebar-right-session]");
     const sessionId = owner?.dataset.sidebarRightSession as SessionId | undefined;
-    const paneId = (pane.dataset.dockkitPane ?? pane.dataset.dockkitFloat) as PaneId | undefined;
+    const paneId = (pane.dataset.dockkitPane ??
+      pane.dataset.dockkitPaneHeader ??
+      pane.dataset.dockkitFloat) as PaneId | undefined;
     if (owner === null || sessionId === undefined || paneId === undefined) return;
     const tab =
       element.closest<HTMLElement>("[data-dockkit-tab]") ??
       pane.querySelector<HTMLElement>(
         '[role="tab"][aria-selected="true"], [data-dockkit-float-title]',
-      );
+      ) ??
+      [...owner.querySelectorAll<HTMLElement>("[data-dockkit-pane-header]")]
+        .find((header) => header.dataset.dockkitPaneHeader === paneId)
+        ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     const marker =
       element.closest<HTMLElement>("[data-sidebar-right-occurrence]") ??
       tab?.querySelector<HTMLElement>("[data-sidebar-right-occurrence]");
@@ -153,7 +163,7 @@ export function observeSidebarFocus(document: Document): () => void {
     const element = event.composedPath().find((value) => value instanceof Element);
     if (!(element instanceof Element)) return;
     const pane = element.closest<HTMLElement>(
-      "[data-sidebar-right-session] [data-dockkit-pane], [data-sidebar-right-session] [data-dockkit-float]",
+      "[data-sidebar-right-session] [data-dockkit-pane], [data-sidebar-right-session] [data-dockkit-pane-header], [data-sidebar-right-session] [data-dockkit-float]",
     );
     if (pane === null) {
       focused = undefined;

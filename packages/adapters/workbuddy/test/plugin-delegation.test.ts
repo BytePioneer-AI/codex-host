@@ -3,8 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { createHarnessAdapter as createAntigravity } from "@codexhost/adapter-antigravity/plugin";
+import { createHarnessAdapter as createClaudeCode } from "@codexhost/adapter-claude-code/plugin";
+import { createHarnessAdapter as createCodeBuddy } from "@codexhost/adapter-codebuddy/plugin";
+import { createHarnessAdapter as createCursor } from "@codexhost/adapter-cursor-cli/plugin";
+import type { HarnessPluginContext } from "@codexhost/harness-adapter/plugin";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
-import { startHarnessBrokerServer } from "@codexhost/harness-broker";
+import { BrokeredHarnessAdapter, startHarnessBrokerServer } from "@codexhost/harness-broker";
 import { harnessIdSchema } from "@codexhost/shared-contracts";
 import { describe, expect, it, vi } from "vitest";
 
@@ -16,6 +21,38 @@ const delegationEnvironment = {
   CODEXHOST_RUNTIME_TOKEN: "private-runtime-token",
   CODEXHOST_THREAD_ID: "workbuddy-child",
 };
+
+describe("managed macOS plugin availability budgets", () => {
+  it.each([
+    ["codebuddy", createCodeBuddy, 75_000],
+    ["workbuddy", createHarnessAdapter, 75_000],
+    [
+      "workbuddy-cn",
+      (context: HarnessPluginContext) => createHarnessAdapter(context, "cn"),
+      75_000,
+    ],
+    ["claude-code", createClaudeCode, undefined],
+    ["cursor-cli", createCursor, undefined],
+    ["antigravity", createAntigravity, undefined],
+  ] as const)(
+    "exposes the broker probe budget for %s to the Host",
+    async (harnessId, create, timeoutMs) => {
+      const adapter = await create({
+        environment: {},
+        platform: "darwin",
+        managedRemoteHost: true,
+        brokerDescriptorPath: path.resolve(".missing-fixture", "broker.json"),
+      });
+      try {
+        expect(adapter).toBeInstanceOf(BrokeredHarnessAdapter);
+        expect(adapter.harnessId).toBe(harnessId);
+        expect(adapter.availabilityTimeoutMs).toBe(timeoutMs);
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+});
 
 describe("WorkBuddy managed broker delegation", () => {
   it("forwards only scoped CODEXHOST variables on create and resume", async () => {

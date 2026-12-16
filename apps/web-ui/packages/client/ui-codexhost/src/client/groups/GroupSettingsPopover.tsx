@@ -4,10 +4,10 @@ import clsx from "clsx";
 import {
   MAX_GROUP_AGENT_HOPS,
   resolveGroupMaxAgentHops,
-  type GroupMember,
-  type GroupRoom,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/group-chat";
+import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -26,7 +26,7 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
-import { parseGroupMaxAgentHopsInput } from "./derive.ts";
+import { parseGroupMaxAgentHopsInput, type RemotePeerSummaryLike } from "./derive.ts";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
@@ -54,6 +54,10 @@ export interface GroupSettingsPopoverProps {
   readonly onSelectLeader: (nextLeaderId: string | null) => void;
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
+  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
+  readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
+  readonly reconnectingPeerIds?: ReadonlySet<string> | undefined;
+  readonly onReconnectPeer?: ((peerId: string) => Promise<void>) | undefined;
   readonly groupStore: GroupStore;
   readonly harnessLabelOf: (harnessId: string) => string;
   readonly memberSidebarVisibilitySupported: boolean;
@@ -81,6 +85,10 @@ export function GroupSettingsPopover({
   onSelectLeader,
   sessionList,
   sessionStatuses,
+  workspacesSnapshot,
+  peersByHostId,
+  reconnectingPeerIds,
+  onReconnectPeer,
   groupStore,
   harnessLabelOf,
   memberSidebarVisibilitySupported,
@@ -760,6 +768,10 @@ export function GroupSettingsPopover({
                   effectiveLeaderMemberId={effectiveLeaderMemberId}
                   sessionList={sessionList}
                   sessionStatuses={sessionStatuses}
+                  workspacesSnapshot={workspacesSnapshot}
+                  peersByHostId={peersByHostId}
+                  reconnectingPeerIds={reconnectingPeerIds}
+                  onReconnectPeer={onReconnectPeer}
                   groupStore={groupStore}
                   harnessLabelOf={harnessLabelOf}
                   active={open && activeTab === "members"}

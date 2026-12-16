@@ -15,8 +15,8 @@
   resize: none;
   outline: none;
   transition:
-    border-color 140ms ease,
-    box-shadow 140ms ease;
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .resizeVertical {
@@ -45,5 +45,11 @@
 @media (pointer: coarse) {
   .textarea {
     font-size: 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .textarea {
+    transition: none;
   }
 }

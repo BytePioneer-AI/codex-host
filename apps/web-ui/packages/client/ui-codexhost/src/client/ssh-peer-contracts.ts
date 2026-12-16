@@ -2,21 +2,33 @@
  * SSH remote peer RPC / event contracts and display helpers for the Web UI.
  */
 import {
+  REMOTE_PEER_COLORS,
+  REMOTE_PEER_ID_PATTERN,
+  REMOTE_PEER_UPGRADE_PHASES,
   REMOTE_PEERS_METHODS,
   REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT,
-  remotePeerSummarySchema,
   type RemotePeerColor,
-  type RemotePeerSshAuthMode,
-  type RemotePeerSshAuthPrompt,
-  type RemotePeerSshConnectParams,
-  type RemotePeerSshInstallResult,
-  type RemotePeerSshRespondAuthParams,
-  type RemotePeerSshSummary,
-  type RemotePeerSshTestResult,
-  type RemotePeerSummary,
-  type RemotePeerTransportKind,
-  type SshConfigHostEntry,
+  type RemotePeerUpgradePhase,
+} from "@codexhost/shared-contracts/remote-peers";
+import type {
+  RemotePeerRelayV2Config,
+  RemotePeerShareOrigin,
+  RemotePeerShareOriginKind,
+  RemotePeerSshAuthMode,
+  RemotePeerSshAuthPrompt,
+  RemotePeerSshConnectParams,
+  RemotePeerSshInstallResult,
+  RemotePeerSshRespondAuthParams,
+  RemotePeerSshSummary,
+  RemotePeerSshTestResult,
+  RemotePeerState,
+  RemotePeerSummary,
+  RemotePeerTransportKind,
+  RemotePeerUpgradePath,
+  RemotePeerUpgradeState,
+  SshConfigHostEntry,
 } from "@codexhost/shared-contracts";
+import { isOfficialRelayV2Host } from "./relay-v2-link.ts";
 
 export const REMOTE_PEER_SSH_METHODS = {
   listConfigHosts: REMOTE_PEERS_METHODS.listSshConfigHosts,
@@ -176,11 +188,51 @@ export function formatSshEndpoint(
   return `${userPrefix}${hostPart}${portSuffix}`;
 }
 
+function extractRelayV2Host(
+  peer: Pick<RemotePeerSummaryWithSsh, "origin" | "relayV2">,
+): string | undefined {
+  if (peer.relayV2?.relayUrl) {
+    try {
+      return new URL(peer.relayV2.relayUrl.trim()).host;
+    } catch {
+      return peer.relayV2.relayUrl.trim();
+    }
+  }
+  const trimmed = peer.origin.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.hash.length > 1) {
+      const relayParam = new URLSearchParams(parsed.hash.slice(1)).get("relay")?.trim();
+      if (relayParam) {
+        try {
+          return new URL(relayParam).host;
+        } catch {
+          return relayParam;
+        }
+      }
+    }
+    if (parsed.host) return parsed.host;
+  } catch {
+    // Fall through to raw check below.
+  }
+  return undefined;
+}
+
 export function formatPeerEndpointDisplay(
-  peer: Pick<RemotePeerSummaryWithSsh, "origin" | "transportKind" | "ssh">,
+  peer: Pick<RemotePeerSummaryWithSsh, "origin" | "transportKind" | "ssh" | "relayV2">,
+  options?: { readonly officialRelayLabel?: string | undefined },
 ): string {
   if (peer.ssh?.host) {
     return formatSshEndpoint(peer.ssh);
+  }
+  if (peer.transportKind === "relay-v2") {
+    const relayHost = extractRelayV2Host(peer);
+    if (relayHost !== undefined) {
+      if (isOfficialRelayV2Host(relayHost)) {
+        return options?.officialRelayLabel ?? "";
+      }
+      return relayHost;
+    }
   }
   const trimmed = peer.origin.trim();
   if (peer.transportKind === "ssh" && trimmed.toLowerCase().startsWith("ssh://")) {
@@ -195,66 +247,357 @@ export function formatPeerEndpointDisplay(
   }
 }
 
+const REMOTE_PEER_HOST_ID_PATTERN = /^remote-peer:[a-zA-Z0-9_-]{1,64}$/u;
+const RELAY_V2_HOST_ID_PATTERN = /^[a-z2-7]{26}$/;
+const RELAY_V2_PIN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+const REMOTE_PEER_COLOR_SET: ReadonlySet<string> = new Set(REMOTE_PEER_COLORS);
+const REMOTE_PEER_TRANSPORT_KINDS: ReadonlySet<string> = new Set([
+  "relay",
+  "relay-v2",
+  "tailscale",
+  "lan",
+  "ssh",
+  "custom",
+]);
+const REMOTE_PEER_STATES: ReadonlySet<string> = new Set([
+  "connected",
+  "connecting",
+  "auth-error",
+  "offline",
+  "disabled",
+]);
+const REMOTE_PEER_SHARE_ORIGIN_KINDS: ReadonlySet<string> = new Set([
+  "public",
+  "relay",
+  "tailscale-funnel",
+  "tailscale-https",
+  "lan",
+]);
+const REMOTE_PEER_UPGRADE_PHASE_SET: ReadonlySet<string> = new Set(REMOTE_PEER_UPGRADE_PHASES);
+const REMOTE_PEER_UPGRADE_PATHS: ReadonlySet<string> = new Set(["peer-api", "ssh"]);
+const REMOTE_PEER_SSH_AUTH_PROMPT_KINDS: ReadonlySet<string> = new Set([
+  "host-key",
+  "password",
+  "passphrase",
+  "otp",
+  "generic",
+]);
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === "boolean";
+}
+
+function isStringWithLength(value: unknown, min: number, max: number): value is string {
+  return typeof value === "string" && value.length >= min && value.length <= max;
+}
+
+function isStringMax(max: number): (value: unknown) => value is string {
+  return (value: unknown): value is string => isStringWithLength(value, 0, max);
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
+function isValidPortNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+function isRemotePeerId(value: unknown): value is string {
+  return typeof value === "string" && REMOTE_PEER_ID_PATTERN.test(value);
+}
+
+function isRemotePeerColor(value: unknown): value is RemotePeerColor {
+  return typeof value === "string" && REMOTE_PEER_COLOR_SET.has(value);
+}
+
+function isRemotePeerTransportKind(value: unknown): value is RemotePeerTransportKind {
+  return typeof value === "string" && REMOTE_PEER_TRANSPORT_KINDS.has(value);
+}
+
+function isRemotePeerState(value: unknown): value is RemotePeerState {
+  return typeof value === "string" && REMOTE_PEER_STATES.has(value);
+}
+
+function isRemotePeerShareOriginKind(value: unknown): value is RemotePeerShareOriginKind {
+  return typeof value === "string" && REMOTE_PEER_SHARE_ORIGIN_KINDS.has(value);
+}
+
+function isRemotePeerUpgradePhase(value: unknown): value is RemotePeerUpgradePhase {
+  return typeof value === "string" && REMOTE_PEER_UPGRADE_PHASE_SET.has(value);
+}
+
+function isRemotePeerUpgradePath(value: unknown): value is RemotePeerUpgradePath {
+  return typeof value === "string" && REMOTE_PEER_UPGRADE_PATHS.has(value);
 }
 
 function isSshAuthMode(value: unknown): value is RemotePeerSshAuthMode {
   return value === "auto" || value === "key" || value === "password";
 }
 
-function parseSshSummary(value: unknown): RemotePeerSshSummary | undefined {
-  if (!isRecord(value) || typeof value.host !== "string" || value.host === "") {
+function isSshAuthPromptKind(value: unknown): value is RemotePeerSshAuthPromptKind {
+  return typeof value === "string" && REMOTE_PEER_SSH_AUTH_PROMPT_KINDS.has(value);
+}
+
+function copyOptional<T extends object, K extends keyof T & string>(
+  target: T,
+  raw: Record<string, unknown>,
+  key: K,
+  guard: (value: unknown) => value is Exclude<T[K], undefined>,
+  fail: () => never,
+): void {
+  const value = raw[key];
+  if (value === undefined) return;
+  if (!guard(value)) fail();
+  target[key] = value;
+}
+
+function parseRelayV2Config(value: unknown): RemotePeerRelayV2Config | undefined {
+  if (!isRecord(value) || typeof value.relayUrl !== "string") {
     return undefined;
   }
-  const authMode: RemotePeerSshAuthMode = isSshAuthMode(value.authMode) ? value.authMode : "auto";
-  const result: RemotePeerSshSummary = {
-    host: value.host,
-    authMode,
+  const relayUrl = value.relayUrl.trim();
+  if (relayUrl.length < 1 || relayUrl.length > 1024) {
+    return undefined;
+  }
+  if (typeof value.hostId !== "string" || !RELAY_V2_HOST_ID_PATTERN.test(value.hostId)) {
+    return undefined;
+  }
+  if (
+    value.pin !== undefined &&
+    (typeof value.pin !== "string" || !RELAY_V2_PIN_PATTERN.test(value.pin))
+  ) {
+    return undefined;
+  }
+  return {
+    relayUrl,
+    hostId: value.hostId,
+    ...(value.pin !== undefined ? { pin: value.pin } : {}),
   };
-  if (typeof value.port === "number" && Number.isInteger(value.port)) {
-    result.port = value.port;
+}
+
+function parseShareOrigin(value: unknown): RemotePeerShareOrigin | undefined {
+  if (
+    !isRecord(value) ||
+    !isStringWithLength(value.origin, 1, 2048) ||
+    !isRemotePeerShareOriginKind(value.kind)
+  ) {
+    return undefined;
   }
-  if (typeof value.user === "string" && value.user !== "") {
-    result.user = value.user;
+  let relayV2: RemotePeerRelayV2Config | undefined;
+  if (value.relayV2 !== undefined) {
+    relayV2 = parseRelayV2Config(value.relayV2);
+    if (relayV2 === undefined) return undefined;
   }
-  if (typeof value.keyInstalled === "boolean") {
-    result.keyInstalled = value.keyInstalled;
+  return {
+    origin: value.origin,
+    kind: value.kind,
+    ...(relayV2 !== undefined ? { relayV2 } : {}),
+  };
+}
+
+function parseSshSummary(value: unknown): RemotePeerSshSummary | undefined {
+  if (
+    !isRecord(value) ||
+    !isStringWithLength(value.host, 1, 255) ||
+    !isSshAuthMode(value.authMode)
+  ) {
+    return undefined;
+  }
+  if (value.port !== undefined && !isValidPortNumber(value.port)) {
+    return undefined;
+  }
+  if (value.user !== undefined && !isStringWithLength(value.user, 1, 128)) {
+    return undefined;
+  }
+  if (value.keyInstalled !== undefined && typeof value.keyInstalled !== "boolean") {
+    return undefined;
+  }
+  return {
+    host: value.host,
+    authMode: value.authMode,
+    ...(value.port !== undefined ? { port: value.port } : {}),
+    ...(value.user !== undefined ? { user: value.user } : {}),
+    ...(value.keyInstalled !== undefined ? { keyInstalled: value.keyInstalled } : {}),
+  };
+}
+
+function parseUpgradeState(value: unknown): RemotePeerUpgradeState | undefined {
+  if (
+    !isRecord(value) ||
+    !isRemotePeerUpgradePhase(value.phase) ||
+    !isRemotePeerUpgradePath(value.path) ||
+    !isNonNegativeInt(value.updatedAt)
+  ) {
+    return undefined;
+  }
+  const result: RemotePeerUpgradeState = {
+    phase: value.phase,
+    path: value.path,
+    updatedAt: value.updatedAt,
+  };
+  if (value.targetVersion !== undefined) {
+    if (!isStringWithLength(value.targetVersion, 0, 128)) return undefined;
+    result.targetVersion = value.targetVersion;
+  }
+  if (value.previousVersion !== undefined) {
+    if (!isStringWithLength(value.previousVersion, 0, 128)) return undefined;
+    result.previousVersion = value.previousVersion;
+  }
+  if (value.updatedVersion !== undefined) {
+    if (!isStringWithLength(value.updatedVersion, 0, 128)) return undefined;
+    result.updatedVersion = value.updatedVersion;
+  }
+  if (value.installation !== undefined) {
+    if (!isStringWithLength(value.installation, 0, 64)) return undefined;
+    result.installation = value.installation;
+  }
+  if (value.downloadedBytes !== undefined) {
+    if (!isNonNegativeInt(value.downloadedBytes)) return undefined;
+    result.downloadedBytes = value.downloadedBytes;
+  }
+  if (value.totalBytes !== undefined) {
+    if (!isPositiveInt(value.totalBytes)) return undefined;
+    result.totalBytes = value.totalBytes;
+  }
+  if (value.npmDownload !== undefined) {
+    if (
+      !isRecord(value.npmDownload) ||
+      !isNonNegativeInt(value.npmDownload.completed) ||
+      !isPositiveInt(value.npmDownload.total)
+    ) {
+      return undefined;
+    }
+    result.npmDownload = {
+      completed: value.npmDownload.completed,
+      total: value.npmDownload.total,
+    };
+  }
+  if (value.error !== undefined) {
+    if (!isStringWithLength(value.error, 0, 1000)) return undefined;
+    result.error = value.error;
   }
   return result;
 }
 
-/**
- * Parse a `RemotePeerSummary` while gracefully tolerating `transportKind: "ssh"` and optional `ssh`
- * metadata even before `@codexhost/shared-contracts` adds the SSH enum value.
- */
+/** Validate and normalize a `RemotePeerSummary` payload matching `remotePeerSummarySchema` without Zod. */
 export function parseRemotePeerSummaryWithSsh(value: unknown): RemotePeerSummaryWithSsh {
-  if (!isRecord(value)) {
+  const fail = (): never => {
     throw new TypeError("Invalid remote peer summary");
-  }
-  const isSsh = value.transportKind === "ssh";
-  const ssh = parseSshSummary(value.ssh);
-  const baseCandidate = isSsh ? { ...value, transportKind: "custom" } : value;
-  const parsed = remotePeerSummarySchema.parse(baseCandidate);
-  return {
-    ...parsed,
-    transportKind: isSsh ? "ssh" : parsed.transportKind,
-    ...(ssh !== undefined ? { ssh } : {}),
   };
+  if (
+    !isRecord(value) ||
+    !isRemotePeerId(value.peerId) ||
+    typeof value.hostId !== "string" ||
+    !REMOTE_PEER_HOST_ID_PATTERN.test(value.hostId) ||
+    !isStringWithLength(value.name, 1, 120) ||
+    !isStringWithLength(value.origin, 1, 2048) ||
+    !isRemotePeerTransportKind(value.transportKind) ||
+    typeof value.encrypted !== "boolean" ||
+    typeof value.enabled !== "boolean" ||
+    !isRemotePeerState(value.state) ||
+    !isNonNegativeInt(value.projectCount) ||
+    typeof value.createdAt !== "string" ||
+    typeof value.updatedAt !== "string"
+  ) {
+    fail();
+  }
+  const raw = value as Record<string, unknown>;
+  const result: RemotePeerSummary = {
+    peerId: raw.peerId as string,
+    hostId: raw.hostId as string,
+    name: raw.name as string,
+    origin: raw.origin as string,
+    transportKind: raw.transportKind as RemotePeerTransportKind,
+    encrypted: raw.encrypted as boolean,
+    enabled: raw.enabled as boolean,
+    state: raw.state as RemotePeerState,
+    projectCount: raw.projectCount as number,
+    createdAt: raw.createdAt as string,
+    updatedAt: raw.updatedAt as string,
+  };
+  copyOptional(result, raw, "nodeId", isRemotePeerId, fail);
+  copyOptional(result, raw, "color", isRemotePeerColor, fail);
+  if (raw.shareOrigins !== undefined) {
+    if (!Array.isArray(raw.shareOrigins) || raw.shareOrigins.length > 16) fail();
+    const shareOrigins: RemotePeerShareOrigin[] = [];
+    for (const item of raw.shareOrigins as unknown[]) {
+      const parsedOrigin = parseShareOrigin(item);
+      if (parsedOrigin === undefined) fail();
+      shareOrigins.push(parsedOrigin as RemotePeerShareOrigin);
+    }
+    result.shareOrigins = shareOrigins;
+  }
+  if (raw.ssh !== undefined) {
+    const ssh = parseSshSummary(raw.ssh);
+    if (ssh === undefined) fail();
+    result.ssh = ssh as RemotePeerSshSummary;
+  }
+  if (raw.relayV2 !== undefined) {
+    const relayV2 = parseRelayV2Config(raw.relayV2);
+    if (relayV2 === undefined) fail();
+    result.relayV2 = relayV2 as RemotePeerRelayV2Config;
+  }
+  copyOptional(result, raw, "supportsPeerPairing", isBoolean, fail);
+  copyOptional(result, raw, "supportsSshPeerPairing", isBoolean, fail);
+  copyOptional(result, raw, "supportsSelfUpdate", isBoolean, fail);
+  copyOptional(result, raw, "supportsRelayV2", isBoolean, fail);
+  copyOptional(result, raw, "pairedBack", isBoolean, fail);
+  if (raw.linkedPeerIds !== undefined) {
+    if (!Array.isArray(raw.linkedPeerIds) || raw.linkedPeerIds.length > 128) fail();
+    const linkedPeerIds: string[] = [];
+    for (const item of raw.linkedPeerIds as unknown[]) {
+      if (!isRemotePeerId(item)) fail();
+      linkedPeerIds.push(item as string);
+    }
+    result.linkedPeerIds = linkedPeerIds;
+  }
+  copyOptional(result, raw, "latencyMs", isNonNegativeInt, fail);
+  copyOptional(result, raw, "version", isStringMax(128), fail);
+  copyOptional(result, raw, "platform", isStringMax(64), fail);
+  copyOptional(result, raw, "hostname", isStringMax(255), fail);
+  copyOptional(result, raw, "homeDir", isStringMax(4096), fail);
+  copyOptional(result, raw, "lastError", isStringMax(1000), fail);
+  if (raw.upgrade !== undefined) {
+    const upgrade = parseUpgradeState(raw.upgrade);
+    if (upgrade === undefined) fail();
+    result.upgrade = upgrade as RemotePeerUpgradeState;
+  }
+  return result;
 }
 
 export function parseRemotePeerListResultWithSsh(value: unknown): RemotePeerListResultWithSsh {
   if (!isRecord(value) || !Array.isArray(value.peers)) {
     throw new TypeError("Invalid remote peer list result");
   }
+  if (value.localPlatform !== undefined && !isStringWithLength(value.localPlatform, 0, 64)) {
+    throw new TypeError("Invalid remote peer list result");
+  }
+  if (value.localVersion !== undefined && !isStringWithLength(value.localVersion, 0, 128)) {
+    throw new TypeError("Invalid remote peer list result");
+  }
+  if (
+    value.latestVersion !== undefined &&
+    value.latestVersion !== null &&
+    !isStringWithLength(value.latestVersion, 0, 128)
+  ) {
+    throw new TypeError("Invalid remote peer list result");
+  }
   const peers = value.peers.map((item) => parseRemotePeerSummaryWithSsh(item));
   return {
     peers,
-    ...(typeof value.localPlatform === "string" ? { localPlatform: value.localPlatform } : {}),
-    ...(typeof value.localVersion === "string" ? { localVersion: value.localVersion } : {}),
-    ...(typeof value.latestVersion === "string" || value.latestVersion === null
-      ? { latestVersion: value.latestVersion }
-      : {}),
+    ...(value.localPlatform !== undefined ? { localPlatform: value.localPlatform } : {}),
+    ...(value.localVersion !== undefined ? { localVersion: value.localVersion } : {}),
+    ...(value.latestVersion !== undefined ? { latestVersion: value.latestVersion } : {}),
   };
 }
 
@@ -264,12 +607,19 @@ export function parseSshListConfigHostsResult(value: unknown): RemotePeerSshList
   }
   const hosts: RemotePeerSshConfigHost[] = [];
   for (const item of value.hosts) {
-    if (!isRecord(item) || typeof item.alias !== "string" || item.alias.trim() === "") continue;
+    if (
+      !isRecord(item) ||
+      typeof item.alias !== "string" ||
+      item.alias.trim() === "" ||
+      item.alias.length > 255
+    ) {
+      continue;
+    }
     const entry: RemotePeerSshConfigHost = { alias: item.alias };
-    if (typeof item.hostName === "string" && item.hostName !== "") entry.hostName = item.hostName;
-    if (typeof item.user === "string" && item.user !== "") entry.user = item.user;
-    if (typeof item.port === "number" && Number.isInteger(item.port)) entry.port = item.port;
-    if (typeof item.identityFile === "string" && item.identityFile !== "") {
+    if (isStringWithLength(item.hostName, 1, 255)) entry.hostName = item.hostName;
+    if (isStringWithLength(item.user, 1, 128)) entry.user = item.user;
+    if (isValidPortNumber(item.port)) entry.port = item.port;
+    if (isStringWithLength(item.identityFile, 1, 1024)) {
       entry.identityFile = item.identityFile;
     }
     hosts.push(entry);
@@ -278,52 +628,69 @@ export function parseSshListConfigHostsResult(value: unknown): RemotePeerSshList
 }
 
 export function parseSshTestResult(value: unknown): RemotePeerSshTestResult {
-  if (!isRecord(value)) {
+  const fail = (): never => {
     throw new TypeError("Invalid SSH test result");
-  }
-  return {
-    ok: value.ok === true,
-    codexhostInstalled: value.codexhostInstalled === true,
-    ...(typeof value.version === "string" ? { version: value.version } : {}),
-    ...(typeof value.nodeId === "string" ? { nodeId: value.nodeId } : {}),
-    ...(typeof value.platform === "string" ? { platform: value.platform } : {}),
-    ...(typeof value.hostname === "string" ? { hostname: value.hostname } : {}),
-    ...(typeof value.latencyMs === "number" ? { latencyMs: value.latencyMs } : {}),
-    ...(typeof value.errorCode === "string" ? { errorCode: value.errorCode } : {}),
-    ...(typeof value.error === "string" ? { error: value.error } : {}),
   };
+  if (
+    !isRecord(value) ||
+    typeof value.ok !== "boolean" ||
+    typeof value.codexhostInstalled !== "boolean"
+  ) {
+    fail();
+  }
+  const raw = value as Record<string, unknown>;
+  const result: RemotePeerSshTestResult = {
+    ok: raw.ok as boolean,
+    codexhostInstalled: raw.codexhostInstalled as boolean,
+  };
+  copyOptional(result, raw, "version", isStringMax(128), fail);
+  copyOptional(result, raw, "nodeId", isRemotePeerId, fail);
+  copyOptional(result, raw, "platform", isStringMax(64), fail);
+  copyOptional(result, raw, "hostname", isStringMax(255), fail);
+  copyOptional(result, raw, "latencyMs", isNonNegativeInt, fail);
+  copyOptional(result, raw, "errorCode", isStringMax(128), fail);
+  copyOptional(result, raw, "error", isStringMax(1000), fail);
+  return result;
 }
 
 export function parseSshInstallResult(value: unknown): RemotePeerSshInstallResult {
-  if (!isRecord(value)) {
+  const fail = (): never => {
     throw new TypeError("Invalid SSH install result");
-  }
-  return {
-    ok: value.ok === true,
-    ...(typeof value.version === "string" ? { version: value.version } : {}),
-    ...(typeof value.message === "string" ? { message: value.message } : {}),
   };
+  if (!isRecord(value) || typeof value.ok !== "boolean") {
+    fail();
+  }
+  const raw = value as Record<string, unknown>;
+  const result: RemotePeerSshInstallResult = {
+    ok: raw.ok as boolean,
+  };
+  copyOptional(result, raw, "version", isStringMax(128), fail);
+  copyOptional(result, raw, "message", isStringMax(1000), fail);
+  return result;
 }
 
 export function parseSshAuthPromptEvent(value: unknown): RemotePeerSshAuthPromptEvent | null {
   if (!isRecord(value)) return null;
-  if (typeof value.promptId !== "string" || value.promptId.trim() === "") return null;
-  if (typeof value.host !== "string" || typeof value.prompt !== "string") return null;
-  const kind: RemotePeerSshAuthPromptKind =
-    value.kind === "host-key" ||
-    value.kind === "password" ||
-    value.kind === "passphrase" ||
-    value.kind === "otp" ||
-    value.kind === "generic"
-      ? value.kind
-      : "generic";
+  if (
+    typeof value.promptId !== "string" ||
+    value.promptId.trim() === "" ||
+    value.promptId.length > 128
+  ) {
+    return null;
+  }
+  if (!isStringWithLength(value.host, 1, 255)) return null;
+  if (!isSshAuthPromptKind(value.kind)) return null;
+  if (!isStringWithLength(value.prompt, 1, 1000)) return null;
+  if (typeof value.echo !== "boolean") return null;
+  if (value.sessionId !== undefined && !isStringWithLength(value.sessionId, 1, 128)) return null;
+  if (value.peerId !== undefined && !isRemotePeerId(value.peerId)) return null;
   return {
     promptId: value.promptId,
     host: value.host,
-    kind,
+    kind: value.kind,
     prompt: value.prompt,
-    echo: value.echo === true,
-    ...(typeof value.sessionId === "string" ? { sessionId: value.sessionId } : {}),
-    ...(typeof value.peerId === "string" ? { peerId: value.peerId } : {}),
+    echo: value.echo,
+    ...(value.sessionId !== undefined ? { sessionId: value.sessionId } : {}),
+    ...(value.peerId !== undefined ? { peerId: value.peerId } : {}),
   };
 }

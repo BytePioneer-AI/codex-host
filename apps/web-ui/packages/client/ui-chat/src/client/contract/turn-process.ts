@@ -74,20 +74,3 @@ export function isSubagentDelegationTool(name: string): boolean {
 export function isIndependentProcessTool(name: string): boolean {
   return name === "compact_context";
 }
-
-/**
- * Keep live, stopped, failed, and source-unconfirmed Turns open.
- * @param node - Node carrying the owning Turn.
- * @returns whether whole-Turn collapse is unavailable.
- */
-export function turnProcessAlwaysOpen(node: ChatNode | undefined): boolean {
-  const location = node?.location;
-  if (location?.kind !== "turn" && location?.kind !== "step") return false;
-  const reason = location.turn.end?.data.reason.kind;
-  return (
-    location.turn.status === "open" ||
-    location.turn.end?.data.finalAssistantStep === null ||
-    reason === "aborted" ||
-    reason === "error"
-  );
-}

@@ -294,6 +294,34 @@ describe("WorkBuddy release data roots", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "keeps the bundled CN CLI on the migrated auth path across logout",
+    async () => {
+      const root = await realpath(await mkdtemp(path.join(tmpdir(), "wb-cn-auth-")));
+      roots.push(root);
+      const auth = path.join(root, "auth", "workbuddy-desktop.info");
+      await mkdir(path.dirname(auth), { mode: 0o700 });
+      const environment = { WORKBUDDYCN_CONFIG_DIR: root };
+      const child = (overrides: NodeJS.ProcessEnv = {}) =>
+        workBuddyInvocation({ ...environment, ...overrides }, true, {
+          ...layout("darwin", installs),
+          distribution: "cn",
+        }).environment;
+
+      expect(child().CODEBUDDY_AUTH_FILE_PATH).toBeUndefined();
+      await writeFile(auth, "fixture", { mode: 0o600 });
+      expect(child().CODEBUDDY_AUTH_FILE_PATH).toBe(auth);
+      const explicit = "/custom/auth.info";
+      expect(child({ CODEBUDDY_AUTH_FILE_PATH: explicit }).CODEBUDDY_AUTH_FILE_PATH).toBe(explicit);
+      await rm(auth);
+      for (const marker of [`${auth}.migrated`, `${auth}.logged-out`]) {
+        await writeFile(marker, "fixture", { mode: 0o600 });
+        expect(child().CODEBUDDY_AUTH_FILE_PATH).toBe(auth);
+        await rm(marker);
+      }
+    },
+  );
+
   // An international root override must not reach CN's child, snapshot or history.
   it("keeps the China default root when only the international root is overridden", () => {
     const environment = { HOME: "/Users/test", WORKBUDDY_CONFIG_DIR: "/Users/test/.workbuddy-ai" };
@@ -712,10 +740,14 @@ describe("WorkBuddy release Harness identity", () => {
   ] as const)(
     "keeps %s Sessions and Native Refs in their own identity",
     async (distribution, id, foreign) => {
+      let handlers: Parameters<CodeBuddyClientFactory>[0]["handlers"] | undefined;
       const adapter = new WorkBuddyAdapter({
         distribution,
         environment: { HOME: tmpdir() },
-        clientFactory: fakeClient(`${id}-native`),
+        clientFactory: (context) => {
+          handlers = context.handlers;
+          return fakeClient(`${id}-native`)(context);
+        },
       });
       adapters.push(adapter);
       expect(adapter.harnessId).toBe(id);
@@ -728,7 +760,18 @@ describe("WorkBuddy release Harness identity", () => {
         rollbackLastTurn: true,
       });
       expect(created.value.capabilities.autonomousTurns).toEqual({ observe: true });
+      handlers?.update({
+        sessionId: `${id}-native`,
+        update: { sessionUpdate: "session_info_update", title: "Review changes" },
+      });
       await created.value.close();
+      const titles = [];
+      for await (const output of created.value.outputs) {
+        if (output.kind === "event" && output.event.type === "session.title.changed")
+          titles.push(output.event.title);
+      }
+      expect(titles).toEqual(["Review changes"]);
+      expect(created.value.capabilities.nativeAutoTitle).toBe(true);
 
       const foreignRef = nativeSessionRefSchema.parse({
         harnessId: foreign,

@@ -2,26 +2,26 @@ import {
   DEFAULT_HARNESS_DISPLAY_ORDER,
   type HarnessDisplayEntries,
 } from "@codexhost/shared-contracts";
-import type { ExternalRendererAgent, RendererAgent } from "./agent-selection-state.js";
+import type { RendererAgent } from "./agent-selection-state.js";
 
 /** Display-only grouping; never affects installation or availability. */
 export type AgentGroupSection = "main" | "more";
 export interface AgentGroupEntry {
-  readonly agent: ExternalRendererAgent;
+  readonly agent: RendererAgent;
   readonly section: AgentGroupSection;
 }
 export type AgentGroupSyncStatus = "loading" | "ready" | "saving" | "error";
 type AgentDisplayCatalog = readonly { readonly id: RendererAgent; readonly name: string }[];
 export interface AgentGroupPreferenceStore {
   list(
-    notInstalled?: ReadonlySet<ExternalRendererAgent>,
+    notInstalled?: ReadonlySet<RendererAgent>,
     catalog?: AgentDisplayCatalog,
   ): readonly AgentGroupEntry[];
-  sectionOf(agent: ExternalRendererAgent, notInstalled?: boolean): AgentGroupSection;
+  sectionOf(agent: RendererAgent, notInstalled?: boolean): AgentGroupSection;
   moveAgent(
-    agent: ExternalRendererAgent,
+    agent: RendererAgent,
     section: AgentGroupSection,
-    beforeAgent?: ExternalRendererAgent | null,
+    beforeAgent?: RendererAgent | null,
     catalog?: AgentDisplayCatalog,
   ): void;
   resetToDefault(): void;
@@ -60,8 +60,9 @@ export function createAgentGroupPreferenceStore(
   };
   const withDefaults = (catalog: AgentDisplayCatalog = []): HarnessDisplayEntries => {
     const recorded = new Set(entries.map(({ agent }) => agent));
+    const unrecordedCodex = !recorded.has("codex") && catalog.some(({ id }) => id === "codex");
     const missing = catalog
-      .filter(({ id }) => id !== "codex" && !recorded.has(id))
+      .filter(({ id }) => !recorded.has(id) && !(unrecordedCodex && id === "codex"))
       .slice()
       .sort((left, right) => {
         const rank =
@@ -69,6 +70,7 @@ export function createAgentGroupPreferenceStore(
         return rank || left.name.localeCompare(right.name) || left.id.localeCompare(right.id);
       });
     return normalize([
+      ...(unrecordedCodex ? [{ agent: "codex", section: "auto" as const }] : []),
       ...entries,
       ...missing.map(({ id }) => ({ agent: id, section: "auto" as const })),
     ]);
@@ -126,12 +128,12 @@ export function createAgentGroupPreferenceStore(
     list(notInstalled, catalog) {
       const available = catalog && new Set(catalog.map(({ id }) => id));
       return withDefaults(catalog)
-        .filter((entry) => entry.agent !== "codex" && (!available || available.has(entry.agent)))
+        .filter((entry) => !available || available.has(entry.agent))
         .map((entry) => ({
-          agent: entry.agent as ExternalRendererAgent,
+          agent: entry.agent as RendererAgent,
           section:
             entry.section === "auto"
-              ? notInstalled?.has(entry.agent as ExternalRendererAgent)
+              ? notInstalled?.has(entry.agent as RendererAgent)
                 ? "more"
                 : "main"
               : entry.section,
@@ -142,7 +144,6 @@ export function createAgentGroupPreferenceStore(
       return section && section !== "auto" ? section : notInstalled ? "more" : "main";
     },
     moveAgent(agent, section, beforeAgent = null, catalog) {
-      if (agent === "codex") return;
       const next = withDefaults(catalog).filter((entry) => entry.agent !== agent);
       const index =
         beforeAgent && beforeAgent !== agent
@@ -164,8 +165,52 @@ export function createAgentGroupPreferenceStore(
     },
   };
 }
-let sharedStore: AgentGroupPreferenceStore | null = null;
+// Each Host owns its own `harness-display-settings-v1.json`, so each Host has its own store.
+const hostStores = new Map<string, AgentGroupPreferenceStore>();
+export function getAgentGroupPreferenceStore(hostId = "local"): AgentGroupPreferenceStore {
+  let store = hostStores.get(hostId);
+  if (!store) {
+    store = createAgentGroupPreferenceStore();
+    hostStores.set(hostId, store);
+    store.subscribe(() => {
+      if (hostId === composerHostId) notifyComposerStore();
+    });
+  }
+  return store;
+}
+
+let composerHostId = "local";
+const composerListeners = new Set<() => void>();
+function notifyComposerStore(): void {
+  for (const listener of [...composerListeners]) listener();
+}
+/** Points the shared store at the Composer's Host; the local Host when none is connected. */
+export function setComposerAgentGroupHost(hostId: string): void {
+  if (hostId === composerHostId) return;
+  composerHostId = hostId;
+  notifyComposerStore();
+}
+
+const current = () => getAgentGroupPreferenceStore(composerHostId);
+const composerStore: AgentGroupPreferenceStore = {
+  list: (notInstalled, catalog) => current().list(notInstalled, catalog),
+  sectionOf: (agent, notInstalled) => current().sectionOf(agent, notInstalled),
+  moveAgent: (agent, section, beforeAgent, catalog) =>
+    current().moveAgent(agent, section, beforeAgent, catalog),
+  resetToDefault: () => current().resetToDefault(),
+  subscribe(listener) {
+    composerListeners.add(listener);
+    return () => {
+      composerListeners.delete(listener);
+    };
+  },
+  legacyEntries: () => current().legacyEntries(),
+  replace: (entries) => current().replace(entries),
+  syncStatus: () => current().syncStatus(),
+  setSyncStatus: (status) => current().setSyncStatus(status),
+  setWriter: (writer) => current().setWriter(writer),
+};
+/** Follows the Composer's Host store, so the quick menu shows that Host's order. */
 export function getSharedAgentGroupPreferenceStore(): AgentGroupPreferenceStore {
-  if (!sharedStore) sharedStore = createAgentGroupPreferenceStore();
-  return sharedStore;
+  return composerStore;
 }

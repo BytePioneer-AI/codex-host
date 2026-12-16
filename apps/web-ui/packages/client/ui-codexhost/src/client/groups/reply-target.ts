@@ -1,12 +1,16 @@
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   formatGroupMemberMentionLink,
+  isEscapedGroupMention,
   maskGroupMentionCode,
+  maskGroupMentionLinks,
   splitGroupMentionSegments,
-  type GroupMember,
-  type GroupRoom,
-  type GroupUnmentionedPolicy,
-  type GroupsUpdateParams,
+} from "@codexhost/shared-contracts/group-chat";
+import type {
+  GroupMember,
+  GroupRoom,
+  GroupUnmentionedPolicy,
+  GroupsUpdateParams,
 } from "@codexhost/shared-contracts";
 
 export interface ComposerMentionSpan {
@@ -390,7 +394,8 @@ function isIndentedCodeLine(line: string): boolean {
 
 function serializeSpans(draft: MentionDraft): string {
   const sorted = [...draft.spans].sort((a, b) => a.start - b.start);
-  const prose = sorted.length > 0 ? maskGroupMentionCode(draft.text) : draft.text;
+  const prose =
+    sorted.length > 0 ? maskGroupMentionLinks(maskGroupMentionCode(draft.text)) : draft.text;
   let output = "";
   let cursor = 0;
   for (const span of sorted) {
@@ -431,7 +436,7 @@ export function serializeMentionDraft(
   }
   tokens.sort((a, b) => b.length - a.length);
   const pattern = new RegExp(
-    `(?<![A-Za-z0-9_+./@-])@(${tokens.map(escapeRegex).join("|")})`,
+    `(?<![A-Za-z0-9_+./@-])@(!?)(${tokens.map(escapeRegex).join("|")})`,
     "giu",
   );
 
@@ -443,8 +448,10 @@ export function serializeMentionDraft(
       offset += segment.raw.length;
       continue;
     }
-    for (const match of segment.text.matchAll(pattern)) {
-      const label = match[1]!;
+    for (const match of maskGroupMentionLinks(segment.text).matchAll(pattern)) {
+      const steer = match[1] === "!";
+      if (steer && isEscapedGroupMention(segment.text, match.index)) continue;
+      const label = match[2]!;
       const end = match.index + match[0].length;
       const nextChar = segment.text[end];
       if (
@@ -455,14 +462,24 @@ export function serializeMentionDraft(
         continue;
       }
       const target = targets.get(label.toLowerCase());
-      if (target === undefined) continue;
+      if (target === undefined || (steer && target === GROUP_MEMBER_MENTION_ALL_TARGET)) continue;
       output += message.slice(cursor, offset + match.index);
-      output += formatGroupMemberMentionLink(label, target);
+      output += formatGroupMemberMentionLink((steer ? "!" : "") + label, target);
       cursor = offset + end;
     }
     offset += segment.text.length;
   }
   return output + message.slice(cursor);
+}
+
+/** Explicit same-turn corrections bypass the unsent queue, even if all targets are busy. */
+export function hasGroupSteerMention(content: string): boolean {
+  return splitGroupMentionSegments(maskGroupMentionCode(content)).some(
+    (segment) =>
+      segment.kind === "mention" &&
+      segment.label.startsWith("!") &&
+      segment.target !== GROUP_MEMBER_MENTION_ALL_TARGET,
+  );
 }
 
 /** Resolve the live indicator from the same serialized content that will be posted to the Host. */
@@ -546,4 +563,9 @@ export function deriveGroupComposerReplyTarget({
       : { kind: "none", source: "default", members: [], reason: "no_last_speaker" };
   }
   return { kind: "none", source: "default", members: [] };
+}
+
+/** True when the message explicitly @mentions at least one active member and never @all. */
+export function isValidPrivateReplyTarget(reply: GroupReplyTargetResolution): boolean {
+  return reply.source === "explicit" && reply.kind === "members" && reply.members.length > 0;
 }

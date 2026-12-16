@@ -109,36 +109,72 @@ test.each([
 
 test.each([
   { name: "formal", overrides: {}, status: 200, available: true },
-  { name: "draft", overrides: { draft: true }, status: 200, available: false },
+  { name: "bad schema", overrides: { schemaVersion: 2 }, status: 200, available: false },
   { name: "prerelease", overrides: { prerelease: true }, status: 200, available: false },
-  { name: "wrong tag", overrides: { tag_name: "v0.25.0" }, status: 200, available: false },
-  {
-    name: "wrong link",
-    overrides: { html_url: url.replace(version, "0.25.0") },
-    status: 200,
-    available: false,
-  },
+  { name: "wrong tag", overrides: { tagName: "v0.25.0" }, status: 200, available: false },
+  { name: "wrong version", overrides: { version: "0.25.0" }, status: 200, available: false },
   { name: "missing", overrides: {}, status: 404, available: false },
-])("reads the exact tag's $name response", async ({ overrides, status, available }) => {
-  const fetch = vi.fn(async () =>
-    Response.json(
-      {
-        tag_name: `v${version}`,
-        html_url: url,
-        published_at: publishedAt,
-        draft: false,
-        prerelease: false,
-        body: markdown,
-        ...overrides,
-      },
-      { status },
-    ),
-  );
+])(
+  "reads the exact tag's $name manifest without calling api.github.com",
+  async ({ overrides, status, available }) => {
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const requestUrl = String(input);
+      expect(requestUrl).not.toContain("api.github.com");
+      if (requestUrl.includes("cnb.cool")) {
+        return new Response(null, { status: 404 });
+      }
+      return Response.json(
+        {
+          schemaVersion: 1,
+          tagName: `v${version}`,
+          version,
+          publishedAt,
+          prerelease: false,
+          body: markdown,
+          assets: [],
+          ...overrides,
+        },
+        { status },
+      );
+    });
+    const announcement = await fetchGitHubReleaseAnnouncement(version, { fetch });
+    expect(fetch).toHaveBeenCalledWith(
+      `https://github.com/BytePioneer-AI/codex-host/releases/download/v${version}/release-manifest.json`,
+      expect.objectContaining({ redirect: "manual", signal: expect.any(AbortSignal) }),
+    );
+    if (available) expect(announcement).toMatchObject({ version, publishedAt, url });
+    else expect(announcement).toBeNull();
+  },
+);
+
+test("falls back to CNB tag manifest and preserves untruncated body beyond 20,000 chars", async () => {
+  const paddedBody = `${zh}\n\n${"x".repeat(21_000)}\n\n---\n\n${en}`;
+  const fetch = vi.fn(async (input: string | URL | Request) => {
+    const requestUrl = String(input);
+    expect(requestUrl).not.toContain("api.github.com");
+    if (requestUrl.startsWith("https://github.com/")) {
+      return new Response(null, { status: 503 });
+    }
+    if (
+      requestUrl ===
+      `https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v${version}/release-manifest.json`
+    ) {
+      return Response.json(
+        {
+          schemaVersion: 1,
+          tagName: `v${version}`,
+          version,
+          publishedAt,
+          prerelease: false,
+          body: paddedBody,
+          assets: [],
+        },
+        { status: 200 },
+      );
+    }
+    throw new Error(`unexpected URL: ${requestUrl}`);
+  });
   const announcement = await fetchGitHubReleaseAnnouncement(version, { fetch });
-  expect(fetch).toHaveBeenCalledWith(
-    `https://api.github.com/repos/BytePioneer-AI/codex-host/releases/tags/v${version}`,
-    expect.objectContaining({ redirect: "error", signal: expect.any(AbortSignal) }),
-  );
-  if (available) expect(announcement).toMatchObject({ version, publishedAt, url });
-  else expect(announcement).toBeNull();
+  expect(announcement).toMatchObject({ version, publishedAt, url });
+  expect(announcement?.en?.themes[0]?.title).toBe("Plugins on both Desktop and Web");
 });

@@ -11,12 +11,14 @@ export const QODER_RUNTIMES = {
     sdk: globalSdk,
     commandEnvironmentVariable: "CODEXHOST_QODER_COMMAND",
     accessTokenEnvironmentVariable: "QODER_PERSONAL_ACCESS_TOKEN",
+    exposeTokenUsageEnvironmentVariable: "QODER_EXPOSE_TOKEN_USAGE",
   },
   cn: {
     harnessId: "qoder-cn",
     sdk: cnSdk,
     commandEnvironmentVariable: "CODEXHOST_QODERCN_COMMAND",
     accessTokenEnvironmentVariable: "QODERCN_PERSONAL_ACCESS_TOKEN",
+    exposeTokenUsageEnvironmentVariable: "QODERCN_EXPOSE_TOKEN_USAGE",
   },
 } as const;
 

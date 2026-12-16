@@ -118,13 +118,17 @@ export function MarkdownBody({
   if (content.kind !== "text") return null;
   return (
     <div className={css.document} data-document-markdown>
-      {split === undefined ? null : <FrontmatterBox source={split.source} />}
-      <MarkdownText
-        text={split?.body ?? text}
-        streaming={!content.eof}
-        labels={labels}
-        pathImages={pathImages}
-      />
+      <div className={css.paper}>
+        {split === undefined ? null : <FrontmatterBox source={split.source} />}
+        <div className={css.prose}>
+          <MarkdownText
+            text={split?.body ?? text}
+            streaming={!content.eof}
+            labels={labels}
+            pathImages={pathImages}
+          />
+        </div>
+      </div>
     </div>
   );
 }

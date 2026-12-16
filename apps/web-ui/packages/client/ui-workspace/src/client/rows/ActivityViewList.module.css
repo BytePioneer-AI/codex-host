@@ -56,7 +56,8 @@
   transition:
     background-color 120ms ease,
     color 120ms ease,
-    opacity 120ms ease;
+    opacity 120ms ease,
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .markAllReadButton:hover:not(:disabled) {
@@ -65,6 +66,7 @@
 
 .markAllReadButton:active:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+  transform: scale(0.96);
 }
 
 .markAllReadButton:disabled {
@@ -138,5 +140,9 @@
   .markAllReadButton,
   .backButton {
     transition: none;
+  }
+
+  .markAllReadButton:active:not(:disabled) {
+    transform: none;
   }
 }

@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -13,10 +14,38 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import ai.bytepioneer.codexhost.android.core.SystemBarAppearancePolicy
 
 internal abstract class NativeActivity : AppCompatActivity() {
     protected val store by lazy { HostStore(this) }
     protected val uiExecutor by lazy { ContextCompat.getMainExecutor(this) }
+
+    protected fun isSystemNightMode(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    @Suppress("DEPRECATION")
+    protected fun applySystemBarAppearance(
+        lightSystemBars: Boolean,
+        backgroundColor: Int? = null,
+    ) {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = lightSystemBars
+            isAppearanceLightNavigationBars = lightSystemBars
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        } else {
+            SystemBarAppearancePolicy.resolveLegacyWindowColors(
+                sdkInt = Build.VERSION.SDK_INT,
+                lightSystemBars = lightSystemBars,
+                backgroundColor = backgroundColor,
+            )?.let { colors ->
+                window.statusBarColor = colors.statusBarColor
+                window.navigationBarColor = colors.navigationBarColor
+            }
+        }
+    }
 
     protected fun installEdgeToEdge(
         root: View,
@@ -25,12 +54,10 @@ internal abstract class NativeActivity : AppCompatActivity() {
         includeIme: Boolean = false,
     ) {
         enableEdgeToEdge()
-        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = !night
-            isAppearanceLightNavigationBars = !night
-        }
+        applySystemBarAppearance(
+            lightSystemBars = !isSystemNightMode(),
+            backgroundColor = ContextCompat.getColor(this, R.color.canvas_bg),
+        )
 
         val initialRootLeft = root.paddingLeft
         val initialRootRight = root.paddingRight

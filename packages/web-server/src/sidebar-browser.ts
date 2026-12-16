@@ -9,7 +9,7 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 
-import { chromium, type BrowserContext, type Page } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   SIDEBAR_BROWSER_TAB_PARAM,
@@ -210,6 +210,7 @@ async function launch(
   deviceScale: number,
   knownUserAgent: string | undefined,
 ): Promise<{ context: BrowserContext; userAgent: string | undefined }> {
+  const { chromium } = await import("playwright-core");
   const executable = process.env.CODEXHOST_BROWSER_EXECUTABLE;
   const candidates: Array<{ channel?: string; executablePath?: string }> =
     executable === undefined || executable === ""

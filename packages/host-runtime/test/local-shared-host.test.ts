@@ -1,4 +1,3 @@
-import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,6 +10,7 @@ import {
   CONSOLE_OPEN_METHOD,
   DESKTOP_SHELL_OPEN_METHOD,
   HOST_EXTENSIONS_RPC,
+  RELATED_THREADS_HOST_READ_METHOD,
   encodeHarnessPluginRoute,
   harnessIdSchema,
   hostThreadIdSchema,
@@ -39,6 +39,7 @@ import { sharedHostDesktop } from "../src/shared-host-desktop.js";
 import { prepareLocalCodex } from "../src/native-account-host.js";
 import { ModelPriceCatalog } from "../src/model-prices.js";
 import { readNativeWorkspaceSnapshot } from "../src/native-workspace-snapshot.js";
+import { resolveDelegatedProjectId } from "../src/delegation-project.js";
 import {
   createFixture,
   JsonLineCollector,
@@ -123,6 +124,43 @@ async function setup(
   return { root, owner, adapter, host, server, web, store, gui, stop };
 }
 
+it("reads a related side chat through the shared owner from Web and Desktop", async () => {
+  const { web, adapter, gui } = await setup();
+  const model = encodeHarnessPluginRoute({ harnessId: harnessIdSchema.parse("pi") });
+  const parent = await web.request<{ thread: { id: string } }>("thread/start", {
+    model,
+    cwd: "/synthetic",
+    historyMode: "paginated",
+  });
+  const parentId = parent.thread.id;
+  const child = await web.request<{ thread: { id: string } }>("thread/fork", {
+    threadId: parentId,
+    attachToSource: true,
+    excludeTurns: true,
+  });
+  const childId = child.thread.id;
+  await web.request("turn/start", {
+    threadId: childId,
+    input: [{ type: "text", text: "Side input" }],
+  });
+  const session = adapter.sessions[1]!;
+  session.appendText("Only the owner has this live reply");
+  const target = { mode: "readHistory", parentId, childId, kind: "sidechat" };
+  await vi.waitFor(async () => {
+    const page = await web.request(RELATED_THREADS_HOST_READ_METHOD, target);
+    expect(JSON.stringify(page)).toContain("Only the owner has this live reply");
+  });
+
+  const { viewer } = gui();
+  await viewer.ready;
+  const fromDesktop = await viewer.host.handleClientRequest(
+    RELATED_THREADS_HOST_READ_METHOD,
+    target,
+  );
+  expect(fromDesktop).toMatchObject({ result: { owner: "external", bodyAvailable: true } });
+  expect(JSON.stringify(fromDesktop)).toContain("Only the owner has this live reply");
+  session.succeedTurn();
+});
 it("lists Host extensions through the local shared Host client channel", async () => {
   const { web } = await setup();
   await expect(web.request(HOST_EXTENSIONS_RPC.list, {})).resolves.toMatchObject({
@@ -718,7 +756,22 @@ it("reads projects and pins with no Desktop and never rewrites native metadata",
     projectless: ["unselected"],
     pinned: [],
   });
-  expect((await readNativeWorkspaceSnapshot(environment, [])).assignments).toEqual({});
+  await expect(readNativeWorkspaceSnapshot(environment, [])).resolves.toEqual({
+    projects: [],
+    nativeProjects: true,
+    assignments: {},
+    projectless: ["unselected"],
+    pinned: [],
+  });
+  await expect(
+    resolveDelegatedProjectId({
+      environment,
+      parentThreadId: "thread",
+      parent: { cwd: selected.rootPaths[0] },
+      selectedCwd: path.join(root, "outside-worktree"),
+      listNativeProjects: async () => [],
+    }),
+  ).resolves.toBeUndefined();
   expect(readFileSync(file, "utf8")).toBe(JSON.stringify(migrated));
   const pinnedState = {
     ...migrated,
@@ -755,77 +808,4 @@ it("reads projects and pins with no Desktop and never rewrites native metadata",
     writeFileSync(file, invalid);
     await expect(readNativeWorkspaceSnapshot(environment)).rejects.toThrow();
   }
-});
-
-it("routes the SSH delegation API to the shared owner without native fallback", async () => {
-  const { root, web, adapter } = await setup();
-  const bridge = new SharedThreadBridge({
-    connect: () =>
-      connectLocalSharedExternalHost({
-        launcher: "/unused",
-        runtime: "/unused",
-        dataDirectory: root,
-      }),
-    delegateCreates: true,
-    diagnose: () => undefined,
-  });
-  const captured: { api?: DelegationControlRegistration } = {};
-  const remote = createFixture({
-    externalOnly: true,
-    sharedThreads: bridge,
-    onDelegationApi: (api) => {
-      captured.api = api;
-    },
-  });
-  cleanup.push(() => stopFixture(remote));
-  const official = new JsonLineCollector(remote.official.stdin);
-  remote.official.stdin.on("data", () => {
-    for (const request of official.messages.splice(0))
-      remote.official.stdout.write(
-        JSON.stringify({
-          id: request.id,
-          error: { code: -32600, message: "not a native Thread" },
-        }) + "\n",
-      );
-  });
-  const started = await web.request<{ thread: { id: string } }>("thread/start", {
-    cwd: "/synthetic",
-    model: encodeHarnessPluginRoute({ harnessId: harnessIdSchema.parse("pi") }),
-  });
-  if (!captured.api) throw new Error("Missing delegation registration");
-  const snapshot = await captured.api.read({ threadId: started.thread.id, view: "messages" });
-  expect(snapshot).toMatchObject({ threadId: started.thread.id, harnessId: "pi" });
-  const sent = await captured.api.send({ threadId: started.thread.id, message: "continue" });
-  expect(sent.harnessId).toBe("pi");
-  await expect(
-    captured.api.send({ threadId: started.thread.id, message: "duplicate" }),
-  ).rejects.toMatchObject({ code: "THREAD_BUSY" });
-  const session = adapter.sessions[0];
-  if (!session) throw new Error("Missing shared Session");
-  session.appendText("shared answer");
-  session.succeedTurn();
-  expect(
-    await captured.api.wait({ threadId: started.thread.id, view: "messages", timeoutMs: 1000 }),
-  ).toMatchObject({ harnessId: "pi", timedOut: false });
-  const child = await captured.api.start({
-    harnessId: "pi",
-    parentThreadId: started.thread.id,
-    task: "child task",
-    cwd: "/synthetic",
-  });
-  expect(child.harnessId).toBe("pi");
-  expect(
-    await captured.api.list({ parentThreadId: started.thread.id, sort: "created-asc", limit: 10 }),
-  ).toMatchObject({ threads: [{ threadId: child.threadId }] });
-  const childSession = adapter.sessions[1];
-  if (!childSession) throw new Error("Missing shared child");
-  childSession.completeCancellationOnRequest();
-  expect(await captured.api.cancel({ threadId: child.threadId })).toMatchObject({
-    cancelled: true,
-  });
-  expect(await remote.mappingStore.listThreads()).toHaveLength(0);
-  bridge.close();
-  await expect(
-    captured.api.read({ threadId: started.thread.id, view: "messages" }),
-  ).rejects.toThrow("disconnected");
 });

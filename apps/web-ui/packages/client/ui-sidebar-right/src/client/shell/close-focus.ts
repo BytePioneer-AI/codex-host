@@ -38,10 +38,14 @@ export function closeWithPaneFocus(
 ): void {
   const before = document.activeElement;
   const owner = before?.closest<HTMLElement>("[data-sidebar-right-session]");
-  const source = before?.closest<HTMLElement>("[data-dockkit-pane], [data-dockkit-float]");
+  const source = before?.closest<HTMLElement>(
+    "[data-dockkit-pane], [data-dockkit-pane-header], [data-dockkit-float]",
+  );
   const retain =
     owner?.dataset.sidebarRightSession === sessionId &&
-    (source?.dataset.dockkitPane ?? source?.dataset.dockkitFloat) === paneId;
+    (source?.dataset.dockkitPane ??
+      source?.dataset.dockkitPaneHeader ??
+      source?.dataset.dockkitFloat) === paneId;
   flushSync(close);
   if (!retain || (document.activeElement !== document.body && document.activeElement !== before))
     return;

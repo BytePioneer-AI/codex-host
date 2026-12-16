@@ -1,9 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { JSDOM } from "jsdom";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   creditsPeriodLabel,
   formatRendererBalance,
   formatRendererCreditsReset,
+  mountRendererCreditsControl,
   productLabel,
   rendererCreditsTone,
   renderRendererCreditsControl,
@@ -34,148 +36,6 @@ describe("Renderer credits control", () => {
     expect(formatRendererBalance({ amount: 12.34, currency: "CNY" }, "zh-CN")).toBe("¥12.34");
     expect(formatRendererBalance({ amount: 3, currency: "USD" })).toBe("$3.00");
     expect(formatRendererBalance({ amount: 1.5, currency: "not-a-code" })).toBe("1.50 not-a-code");
-  });
-
-  it("shows a balance chip without a ring or percentage when no quota is reported", () => {
-    interface FakeElement {
-      style: Record<string, string>;
-      textContent: string;
-      children: FakeElement[];
-      attributes: Record<string, string>;
-      append(...nodes: FakeElement[]): void;
-      replaceChildren(...nodes: FakeElement[]): void;
-      setAttribute(name: string, value: string): void;
-    }
-    const element = (): FakeElement => {
-      const node: FakeElement = {
-        style: {},
-        textContent: "",
-        children: [],
-        attributes: {},
-        append: (...nodes) => node.children.push(...nodes),
-        replaceChildren: (...nodes) => {
-          node.children = [...nodes];
-        },
-        setAttribute: (name, value) => {
-          node.attributes[name] = value;
-        },
-      };
-      return node;
-    };
-    const text = (node: FakeElement): string =>
-      node.textContent + node.children.map((child) => text(child)).join("");
-    vi.stubGlobal("document", { createElement: element });
-    try {
-      const ring = element();
-      ring.children.push(element());
-      const label = element();
-      const trigger = Object.assign(element(), {
-        title: "",
-        querySelector: (selector: string) =>
-          selector.includes("ring") ? ring : selector.includes("label") ? label : null,
-      });
-      const popover = element();
-      const root = element();
-      const control = {
-        root,
-        trigger,
-        popover,
-        anchor: { parentElement: {} },
-      } as unknown as RendererCreditsControl;
-
-      expect(
-        renderRendererCreditsControl(control, null, "zh-CN", {
-          amount: 12.34,
-          currency: "CNY",
-          label: "DeepSeek API",
-        }),
-      ).toBe(true);
-      expect(root.style.display).toBe("inline-flex");
-      expect(label.textContent).toBe("¥12.34");
-      expect(ring.children).toEqual([]);
-      expect(ring.style.display).toBe("none");
-      expect(root.attributes["data-codexhost-credits-mode"]).toBe("balance");
-      expect(root.style.flex).toBe("0 0 auto");
-      expect(root.style.minWidth).toBe("auto");
-      expect(root.style.maxWidth).toBe("min(112px, 24vw)");
-      expect(trigger.title).toBe("DeepSeek API 余额 ¥12.34");
-      expect(popover.attributes["aria-label"]).toBe("账号余额详情");
-      expect(text(popover)).toContain("DeepSeek API");
-      expect(text(popover)).toContain("¥12.34");
-      expect(text(popover)).not.toContain("%");
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("keeps percentage credits non-shrinking and restores the ring after balance mode", () => {
-    interface FakeElement {
-      style: Record<string, string>;
-      dataset: Record<string, string>;
-      hidden: boolean;
-      textContent: string;
-      children: FakeElement[];
-      attributes: Record<string, string>;
-      append(...nodes: FakeElement[]): void;
-      replaceChildren(...nodes: FakeElement[]): void;
-      setAttribute(name: string, value: string): void;
-    }
-    const element = (): FakeElement => {
-      const node: FakeElement = {
-        style: {},
-        dataset: {},
-        hidden: false,
-        textContent: "",
-        children: [],
-        attributes: {},
-        append: (...nodes) => node.children.push(...nodes),
-        replaceChildren: (...nodes) => {
-          node.children = [...nodes];
-        },
-        setAttribute: (name, value) => {
-          node.attributes[name] = value;
-        },
-      };
-      return node;
-    };
-    vi.stubGlobal("document", { createElement: element, createElementNS: () => element() });
-    try {
-      const ring = element();
-      const label = element();
-      const trigger = Object.assign(element(), {
-        title: "",
-        querySelector: (selector: string) =>
-          selector.includes("ring") ? ring : selector.includes("label") ? label : null,
-      });
-      const popover = element();
-      const root = element();
-      const control = {
-        root,
-        trigger,
-        popover,
-        anchor: { parentElement: {} },
-      } as unknown as RendererCreditsControl;
-
-      expect(
-        renderRendererCreditsControl(control, null, "en", { amount: 123.45, currency: "USD" }),
-      ).toBe(true);
-      expect(ring.hidden).toBe(true);
-      expect(ring.style.display).toBe("none");
-
-      expect(renderRendererCreditsControl(control, { usedPercent: 5, periodType: "weekly" })).toBe(
-        true,
-      );
-      expect(ring.hidden).toBe(false);
-      expect(ring.style.display).toBe("inline-flex");
-      expect(ring.children).toHaveLength(1);
-      expect(label.textContent).toBe("95%");
-      expect(root.attributes["data-codexhost-credits-mode"]).toBe("percent");
-      expect(root.style.flex).toBe("0 0 auto");
-      expect(root.style.minWidth).toBe("auto");
-      expect(root.style.maxWidth).toBe("min(96px, 22vw)");
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 
   it("maps used percent into a status tone", () => {
@@ -260,5 +120,64 @@ describe("Renderer credits control", () => {
         minute: "2-digit",
       }),
     );
+  });
+
+  describe("Desktop injected credits popover with monthly limit and creditBalance", () => {
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+
+    afterEach(() => {
+      globalThis.window = originalWindow;
+      globalThis.document = originalDocument;
+    });
+
+    it("renders monthly window with coexisting Credits balance and credits-only mode", () => {
+      const dom = new JSDOM(
+        "<!doctype html><html><body><div id='host'><span id='anchor'></span></div></body></html>",
+      );
+      globalThis.window = dom.window as unknown as Window & typeof globalThis;
+      globalThis.document = dom.window.document;
+
+      const control = mountRendererCreditsControl("composer-1");
+      const anchor = dom.window.document.getElementById("anchor")!;
+      control.place(anchor);
+
+      expect(
+        renderRendererCreditsControl(
+          control,
+          {
+            usedPercent: 0,
+            periodType: "monthly",
+            resetsAt: "2026-12-23T12:00:00.000Z",
+            creditBalance: { balance: 62103.09905 },
+          },
+          "zh-CN",
+        ),
+      ).toBe(true);
+      expect(control.trigger.textContent).toContain("100%");
+      expect(control.popover.textContent).toContain("月额度");
+      expect(
+        control.popover.querySelector("[data-codexhost-credit-balance]")?.textContent,
+      ).toContain("62,104");
+
+      // Credits-only account (no percentage window) renders balance mode without hiding.
+      expect(
+        renderRendererCreditsControl(
+          control,
+          {
+            periodType: "unknown",
+            creditBalance: { unlimited: true },
+          },
+          "en",
+        ),
+      ).toBe(true);
+      expect(control.root.getAttribute("data-codexhost-credits-mode")).toBe("balance");
+      expect(control.trigger.textContent).toContain("Unlimited");
+      expect(
+        control.popover.querySelector("[data-codexhost-credit-balance]")?.textContent,
+      ).toContain("Unlimited");
+
+      control.dispose();
+    });
   });
 });

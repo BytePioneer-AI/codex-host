@@ -13,7 +13,7 @@ import {
   type HarnessSessionCapabilities,
 } from "@codexhost/shared-contracts";
 import {
-  getSharedAgentGroupPreferenceStore,
+  getAgentGroupPreferenceStore,
   type AgentGroupPreferenceStore,
 } from "../agent-group-preference.js";
 import { createRendererAgentIcon, rendererAgentLabel } from "../renderer-agent-icon.js";
@@ -279,7 +279,7 @@ export function createDelegationSettingsPage(
   messages: RendererSettingsMessages,
   getDiagnostics: () => RendererConnectionDiagnostics | null = () => null,
   getClient: () => RendererDelegationClient | null = () => null,
-  groupPreference: AgentGroupPreferenceStore = getSharedAgentGroupPreferenceStore(),
+  groupPreference: AgentGroupPreferenceStore = getAgentGroupPreferenceStore("local"),
   options: DelegationSettingsPageOptions = {},
 ): RendererSettingsPageDefinition {
   const copy = messages.delegation;

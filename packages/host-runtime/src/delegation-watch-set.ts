@@ -9,6 +9,7 @@ import {
 } from "./delegation-types.js";
 import { parseThreadReferenceInput, isRemotePeerHostId } from "./remote-peer-delegation.js";
 import { memberFailures, type PersistedWatchSet } from "./delegation-watch-set-store.js";
+import { isSyntheticOrigin } from "./external-client-origin.js";
 export type WatchSetMember = PersistedWatchSet["members"][number];
 const memberKey = (m: { hostId?: string | undefined; threadId: string }) =>
   JSON.stringify([m.hostId ?? "local", m.threadId]);
@@ -56,6 +57,38 @@ export function settlement(members: WatchSetMember[], deadline: number) {
   if (members.every((m) => m.state === "completed")) return "allCompleted";
   if (Date.now() >= deadline) return "watchTimedOut";
   return undefined;
+}
+
+export function isActiveWatchSet(record: PersistedWatchSet, now: number): boolean {
+  return (
+    (record.deliveryState === "watching" && record.deadline > now) ||
+    (record.deliveryState === "pendingDelivery" && (record.deliveryDeadline ?? 0) > now) ||
+    record.deliveryState === "inFlight"
+  );
+}
+
+export function watchSetSuppressesTurn(
+  record: PersistedWatchSet,
+  threadId: string,
+  turnId: string,
+  status: "completed" | "failed",
+  now: number,
+  held: boolean,
+): boolean {
+  if (isSyntheticOrigin(record.notifyThreadId)) return false;
+  const active = isActiveWatchSet(record, now);
+  if (record.notifyThreadId === threadId) return status === "completed" && active;
+  if (!active && record.deliveryState !== "delivered") return false;
+  return record.members.some((member) => {
+    if (member.hostId || member.threadId !== threadId) return false;
+    if (member.state === "pending" || member.state === "running")
+      return (
+        record.deliveryState === "watching" &&
+        !held &&
+        (!member.requestedTurnId || member.requestedTurnId === turnId)
+      );
+    return member.turnId === turnId && member.state === status;
+  });
 }
 
 export type WatchSetSnapshot = PersistedWatchSet & { completedCount: number };

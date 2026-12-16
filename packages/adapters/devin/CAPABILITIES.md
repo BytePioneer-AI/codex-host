@@ -69,7 +69,7 @@
 - 原生未验证假设：listSteps 的 `{steps:[{kind,stepId,userMessageId}]}` 结构及 prompt ID 对齐；forkFromStep 的 `{sessionId,stepId}` 入参与完整 Turn 的包含边界；fork 不改文件；子身份、同 cwd 的 session/list 确认、独立继续与空 Session 持久性。3000.11.205 已观测协商和只读参数解析，静态字段不能当作 mutation 成功。假设不符必须运行时失败，不尝试其他 RPC；详见集成记录「History derivation」。B6 仍 false。无 execute(skipFileUndo)、/revert、prompt 重放、数据库复制或摘要替代。
 - B10：未映射的扩展明确报错，不自动代答；原生提问协议需进一步核实。
 - B11–B16/C7：未验证的原生能力不等于原生不支持；完整委派、用量、自主 Turn、Subagent 不作完成声明。
-- C8：与 CLI 相同调用 `GetUserStatus`（Connect JSON），仅 `BILLING_STRATEGY_QUOTA` 展示日/周窗口并遵守 `hideDailyQuota`/`hideWeeklyQuota`；credits（旧 Windsurf）与 ACU（Devin Enterprise）计费的额度单位未核实，不展示。日额度用 `periodType: "unknown"` 加原生标签（共享枚举无 daily）。proto3 省略 0 值，仅有重置时间的窗口按已用 100% 展示。设置了 `CODEXHOST_DEVIN_API_KEY`、`DEVIN_API_KEY` 或 `WINDSURF_API_KEY` 时不展示，避免把已保存登录的额度归给其他账号。Team/Max 套餐、自建 `api_server_url`、macOS/Linux 未实测。
+- C8：与 CLI 相同调用 `GetUserStatus`（Connect JSON），仅 `BILLING_STRATEGY_QUOTA` 展示日/周窗口并遵守 `hideDailyQuota`/`hideWeeklyQuota`；credits（旧 Windsurf）与 ACU（Devin Enterprise）计费的额度单位未核实，不展示。日、周额度分别使用 `daily`、`weekly` 周期。proto3 省略 0 值，仅有重置时间的窗口按已用 100% 展示。设置了 `CODEXHOST_DEVIN_API_KEY`、`DEVIN_API_KEY` 或 `WINDSURF_API_KEY` 时不展示，避免把已保存登录的额度归给其他账号。Team/Max 套餐、自建 `api_server_url`、macOS/Linux 未实测。
 - C3：缺少版本检查与更新，仍是 P1 交付缺口。C5 仅支持环境变量命令覆盖。
 - D4/D5：集成记录和插件清单不替代完整产品文档与 Desktop 验收。
 

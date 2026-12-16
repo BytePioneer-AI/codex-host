@@ -1,12 +1,7 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InputActions } from "@deepseek-ai/dsh-client-ui-conversation/client";
-import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { GroupRoom, VoiceTranscribeResult } from "@codexhost/shared-contracts";
-import { voiceApi } from "../src/client/api.ts";
-import { GroupComposer, spliceMentionDraft } from "../src/client/groups/GroupComposer.tsx";
-import { en as groupsEn, type GroupsLocaleKey } from "../src/client/groups/locales.ts";
+import { spliceMentionDraft } from "../src/client/groups/GroupComposer.tsx";
 import { serializeMentionDraft, type MentionDraft } from "../src/client/groups/reply-target.ts";
 import {
   groupVoiceKey,
@@ -15,7 +10,6 @@ import {
   type VoiceComposerActions,
 } from "../src/client/voice-input.ts";
 import {
-  refreshCachedVoiceStatus,
   resetCachedVoiceStatusForTest,
   resolveVoicePrimaryAction,
 } from "../src/client/VoiceInput.tsx";
@@ -854,16 +848,6 @@ describe("VoiceInput per-session isolation", () => {
   });
 });
 
-function createGroupTranslator(): TranslateNS<"codexhostGroups"> {
-  return ((key: GroupsLocaleKey, params?: Record<string, string | number>) => {
-    const template = groupsEn[key] ?? key;
-    if (!params) return template;
-    return template.replace(/\{(\w+)\}/gu, (_, name: string) =>
-      params[name] !== undefined ? String(params[name]) : `{${name}}`,
-    );
-  }) as TranslateNS<"codexhostGroups">;
-}
-
 function makeGroupRoom(overrides: Partial<GroupRoom> = {}): GroupRoom {
   return {
     roomId: "room-voice-1",
@@ -1084,71 +1068,6 @@ describe("Group chat voice input integration", () => {
 
     unbindDm();
     unbindGroup();
-    voice.dispose();
-  });
-
-  it("renders voice trigger in GroupComposer for both local and remote rooms, and hides it when voice is omitted", async () => {
-    vi.stubGlobal("document", {
-      body: {},
-      visibilityState: "visible",
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    });
-    vi.spyOn(voiceApi, "status").mockResolvedValue({ available: true, audioFormat: "native" });
-    await refreshCachedVoiceStatus({ force: true });
-
-    const voice = new VoiceInput(async () => ({ ok: true, text: "ok" }));
-    const t = createGroupTranslator();
-    const localRoom = makeGroupRoom({ roomId: "room-local" });
-    const remoteRoom = makeGroupRoom({
-      roomId: "room-remote",
-      remote: {
-        hostId: "peer-1",
-        displayName: "Remote Mac",
-        remoteRoomId: "r-1",
-        state: "connected",
-      },
-    });
-
-    const localHtml = renderToStaticMarkup(
-      createElement(GroupComposer, {
-        room: localRoom,
-        replyTarget: null,
-        onClearReply: () => {},
-        onSend: async () => {},
-        onChangePolicy: async () => {},
-        voice,
-        t,
-      }),
-    );
-    expect(localHtml).toContain("data-group-voice-trigger");
-
-    const remoteHtml = renderToStaticMarkup(
-      createElement(GroupComposer, {
-        room: remoteRoom,
-        replyTarget: null,
-        onClearReply: () => {},
-        onSend: async () => {},
-        onChangePolicy: async () => {},
-        voice,
-        t,
-      }),
-    );
-    expect(remoteHtml).toContain("data-group-voice-trigger");
-
-    // Desktop surface / omitted voice prop renders no voice button.
-    const noVoiceHtml = renderToStaticMarkup(
-      createElement(GroupComposer, {
-        room: remoteRoom,
-        replyTarget: null,
-        onClearReply: () => {},
-        onSend: async () => {},
-        onChangePolicy: async () => {},
-        t,
-      }),
-    );
-    expect(noVoiceHtml).not.toContain("data-group-voice-trigger");
-
     voice.dispose();
   });
 

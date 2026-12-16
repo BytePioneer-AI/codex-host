@@ -16,6 +16,16 @@ function rectOf(element: Element | null): Rect {
   return element === null ? NO_RECT : element.getBoundingClientRect();
 }
 
+function unionRect(a: Rect, b: Rect): Rect {
+  if (!(a.width > 0) || !(a.height > 0)) return b;
+  if (!(b.width > 0) || !(b.height > 0)) return a;
+  const left = Math.min(a.x, b.x);
+  const top = Math.min(a.y, b.y);
+  const right = Math.max(a.x + a.width, b.x + b.width);
+  const bottom = Math.max(a.y + a.height, b.y + b.height);
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 function px(value: string): number {
   const parsed = Number.parseFloat(value);
   return Number.isFinite(parsed) ? parsed : 0;
@@ -38,6 +48,23 @@ export function paneElements(root: HTMLElement): readonly (readonly [PaneId, HTM
     panes.push([paneId, pane]);
   }
   return panes;
+}
+
+/**
+ * Resolve a docked pane's strip element, whether it lives inside the pane
+ * (`TabPanel`) or as a persistent row-1 sibling (`TabLayout`).
+ */
+export function stripElementForPane(
+  root: HTMLElement,
+  paneId: PaneId,
+  pane: HTMLElement,
+): HTMLElement | null {
+  const nested = pane.querySelector<HTMLElement>("[data-dockkit-strip]");
+  if (nested !== null) return nested;
+  for (const strip of root.querySelectorAll<HTMLElement>("[data-dockkit-strip]")) {
+    if (strip.dataset.dockkitStrip === paneId) return strip;
+  }
+  return null;
 }
 
 /**
@@ -70,18 +97,17 @@ function dividerSize(root: HTMLElement): number {
 }
 
 /**
- * The rendered split control's footprint in the strip's fixed part: its box
- * plus the strip's own gap, both of which the strip sheds when the control
- * hides. 0 while the control is hidden or unmeasured.
+ * Footprint of an optional strip control (its box plus one strip gap) that
+ * disappears on a newly split half, so its transient presence does not shrink
+ * the room reading.
  */
-function splitControlFootprint(pane: HTMLElement): number {
-  const control = pane.querySelector("[data-dockkit-split-button]");
+function stripControlFootprint(strip: HTMLElement | null, selector: string): number {
+  if (strip === null) return 0;
+  const control = strip.querySelector(selector);
   if (control === null) return 0;
   const width = control.getBoundingClientRect().width;
   if (!(width > 0)) return 0;
-  const strip = pane.querySelector("[data-dockkit-strip]");
-  /* v8 ignore next -- the control only renders inside a strip. */
-  return width + (strip === null ? 0 : px(getComputedStyle(strip).columnGap));
+  return width + px(getComputedStyle(strip).columnGap);
 }
 
 /**
@@ -104,15 +130,23 @@ export function measurePaneFits(
   };
   const fits = new Map<PaneId, HalvesFit>();
   for (const [paneId, pane] of paneElements(root)) {
+    const strip = stripElementForPane(root, paneId, pane);
+    const paneRect =
+      strip !== null && !pane.contains(strip)
+        ? unionRect(rectOf(pane), rectOf(strip.parentElement ?? strip))
+        : rectOf(pane);
+    const excludedControlWidth =
+      (splitHiddenWhenBlocked ? stripControlFootprint(strip, "[data-dockkit-split-button]") : 0) +
+      stripControlFootprint(strip, "[data-dockkit-overflow-button]");
     fits.set(
       paneId,
       halvesFit(
         {
-          pane: rectOf(pane),
-          strip: rectOf(pane.querySelector("[data-dockkit-strip]")),
-          chipsWidth: rectOf(pane.querySelector("[data-dockkit-strip-tabs]")).width,
-          fillWidth: rectOf(pane.querySelector("[data-dockkit-strip-fill]")).width,
-          splitControlWidth: splitHiddenWhenBlocked ? splitControlFootprint(pane) : 0,
+          pane: paneRect,
+          strip: rectOf(strip),
+          chipsWidth: rectOf(strip?.querySelector("[data-dockkit-strip-tabs]") ?? null).width,
+          fillWidth: rectOf(strip?.querySelector("[data-dockkit-strip-fill]") ?? null).width,
+          splitControlWidth: excludedControlWidth,
         },
         minimums,
       ),

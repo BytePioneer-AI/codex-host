@@ -57,12 +57,16 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .choice:active:not([aria-disabled="true"]) {
   background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale));
 }
 
 .choice[aria-pressed="true"],
@@ -70,7 +74,7 @@
   background: var(--dsw-alias-bg-layer-2);
   border-color: var(--dsw-alias-border-l2);
   color: var(--dsw-alias-label-primary);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
+  box-shadow: var(--dsw-control-shadow);
 }
 
 .choice[aria-disabled="true"] {

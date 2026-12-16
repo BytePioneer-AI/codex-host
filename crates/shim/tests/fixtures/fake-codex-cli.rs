@@ -98,6 +98,50 @@ fn run_signal_observer() -> bool {
     false
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[allow(clippy::zombie_processes)] // The test intentionally kills the parent before its child exits.
+fn run_failure_probe(arguments: &[String]) -> bool {
+    use signal_hook::consts::SIGTERM;
+    use signal_hook::flag::register_usize;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    let Some(ready_path) = env::var_os("FAILURE_READY").map(PathBuf::from) else {
+        return false;
+    };
+    if arguments
+        .first()
+        .is_some_and(|value| value == "--failure-probe-detached")
+    {
+        nix::unistd::setsid().expect("detach failure probe session");
+        let pending = Arc::new(AtomicUsize::new(0));
+        let _sigterm =
+            register_usize(SIGTERM, pending, SIGTERM as usize).expect("ignore SIGTERM in probe");
+        let parent_pid = env::var("FAILURE_PARENT_PID").expect("failure probe parent pid");
+        write_ready_file(&ready_path, &format!("{parent_pid}\n{}", process::id()));
+        loop {
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+    let _child = Command::new(env::current_exe().expect("failure probe executable"))
+        .arg("--failure-probe-detached")
+        .env("FAILURE_READY", &ready_path)
+        .env("FAILURE_PARENT_PID", process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn detached failure probe");
+    loop {
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn run_failure_probe(_arguments: &[String]) -> bool {
+    false
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[allow(clippy::zombie_processes)]
 fn run_orphan_shim_launcher() -> bool {
@@ -244,6 +288,9 @@ fn main() {
         return;
     }
     if run_signal_observer() {
+        return;
+    }
+    if run_failure_probe(&arguments) {
         return;
     }
     if run_orphan_shim_launcher() {

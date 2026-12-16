@@ -4,16 +4,13 @@
  */
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import {
-  INITIAL_GIT_SESSION_STATE,
-  type GitSessionState,
-  type GitWorkbenchStore,
-} from "../git/git-store.ts";
+import { INITIAL_GIT_SESSION_STATE, type GitSessionState } from "../git/git-initial-state.ts";
+import type { GitSummaryStoreLike } from "../git/git-store-loader.ts";
 
 const noopUnsubscribe = (): void => {};
 
 export function useGitSummaryStatus(options: {
-  readonly gitStore?: GitWorkbenchStore | undefined;
+  readonly gitStore?: GitSummaryStoreLike | undefined;
   readonly sessionId?: SessionId | undefined;
   readonly enabled: boolean;
   readonly refreshToken?: string | number | boolean | undefined;

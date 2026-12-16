@@ -14,7 +14,11 @@ import type {
   SessionTarget,
   SessionListState,
 } from "@deepseek-ai/dsh-api-session-controller/client";
-import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import {
+  createSnapshotStore,
+  scopeRelayV2StorageKey,
+  type ObservableSnapshot,
+} from "@deepseek-ai/dsh-client-store";
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
 import type {
   IWorkspaces,
@@ -31,6 +35,21 @@ import { pinOrderAccounts, pinOrderSource } from "./pin-order.ts";
 import type { WorkspaceViewStoreActions } from "./stores.ts";
 import { SessionKeepalive } from "./session-keepalive.ts";
 import { RecentVisits } from "./recent-visits.ts";
+
+type HiddenRelatedThread =
+  | {
+      readonly hostId: string;
+      readonly parentId: string;
+      readonly childId: string;
+      readonly kind: "subagent" | "sidechat";
+    }
+  | { readonly kind: "unavailable"; readonly childId: string; readonly reason?: string };
+
+type RelatedThreadRedirect = (
+  target: HiddenRelatedThread,
+  navigation: AbortSignal,
+  onUnavailable?: (offline?: { message: string }) => void,
+) => void;
 
 interface MainSelection {
   readonly sessionId?: SessionId;
@@ -103,8 +122,11 @@ export interface UiWorkspace {
    * Select a Session and show its Conversation as one UI navigation action.
    * Unknown IDs resolve through their own summary read; failures surface in `opening`.
    * @param target - Session identity or durable direct-parent subagent address to display.
+   * @param continuation - existing layout navigation when revealing the verified parent of a related Thread.
    */
-  openSession(target: SessionTarget): void;
+  openSession(target: SessionTarget, continuation?: AbortSignal): void;
+  /** Replace the selected conversation tab after a confirmed handoff. */
+  continueSession?(sourceId: SessionId, targetId: SessionId): Promise<void>;
   /** Read-only single-slot speculative prewarm for pointerdown/hover; never alters selection. */
   prewarmSession?(target: SessionTarget): void;
   /** Cancel any active speculative prewarm lease (e.g. on dragstart). */
@@ -208,7 +230,20 @@ export interface UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
   ): () => void;
+  /** Open a Group Chat member Thread via the bound group sidebar opener, falling back to `openSession`. */
+  openGroupMemberThread(roomId: string, threadId: SessionId): void;
+  /**
+   * Register a redirect handler for hidden related Threads (direct subagents & persistent Side Chats)
+   * intercepted before `replaceMain()` on cached, sync, or cold `openSession()` paths.
+   */
+  setRelatedThreadRedirect?(handler: RelatedThreadRedirect): () => void;
+  /**
+   * Register a global search overlay handler invoked by the sidebar search button
+   * (falls back to inline sidebar search when unregistered). Returns a disposer.
+   */
+  setGlobalSearchHandler?(handler: () => void): () => void;
 }
 
 declare module "@deepseek-ai/cordis" {
@@ -232,9 +267,11 @@ export class DirectoryBrowseError extends Error {
 class UiWorkspaceService extends Service implements UiWorkspace {
   private readonly connecting = new Map<WorkspaceId, Promise<SessionId>>();
   private readonly lifetime = new AbortController();
+  private relatedThreadRedirect?: RelatedThreadRedirect;
+  private globalSearchHandler?: () => void;
   private readonly selection = createSnapshotStore<MainSelection>(
     {},
-    { persist: { name: "dsh.sessions.current" } },
+    { persist: { name: scopeRelayV2StorageKey("dsh.sessions.current") } },
   );
   private mainReference: SessionReference | undefined;
   private mainIsRemote = false;
@@ -260,6 +297,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     failedHostIds: [],
   });
   private disposeGroupRoomsSource: (() => void) | undefined;
+  private groupMemberOpener: ((roomId: string, threadId: SessionId) => void) | undefined;
   /** Blanks this client pointed at a section; a plain New Session reusing one clears it. */
   private readonly sectionTargetedDrafts = new Set<SessionId>();
 
@@ -316,8 +354,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   setGroupSidebarSource(
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
+    onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
   ): () => void {
     this.disposeGroupRoomsSource?.();
+    this.groupMemberOpener = onOpenMemberThread;
     const syncRooms = (): void => {
       this.groupRooms.set(source.getSnapshot());
     };
@@ -338,12 +378,21 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       unsubStatus?.();
       if (this.disposeGroupRoomsSource === dispose) {
         this.disposeGroupRoomsSource = undefined;
+        this.groupMemberOpener = undefined;
         this.groupRooms.set([]);
         this.groupListStatus.set({ loading: false, listError: false, failedHostIds: [] });
       }
     };
     this.disposeGroupRoomsSource = dispose;
     return dispose;
+  }
+
+  openGroupMemberThread(roomId: string, threadId: SessionId): void {
+    if (this.groupMemberOpener !== undefined) {
+      this.groupMemberOpener(roomId, threadId);
+      return;
+    }
+    this.openSession(threadId);
   }
 
   async connectWorkspace(workspaceId: WorkspaceId): Promise<SessionId> {
@@ -569,7 +618,28 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     return sessionId;
   }
 
-  openSession(target: SessionTarget): void {
+  setRelatedThreadRedirect(handler: RelatedThreadRedirect): () => void {
+    this.relatedThreadRedirect = handler;
+    return () => {
+      if (this.relatedThreadRedirect === handler) this.relatedThreadRedirect = undefined;
+    };
+  }
+
+  setGlobalSearchHandler(handler: () => void): () => void {
+    this.globalSearchHandler = handler;
+    return () => {
+      if (this.globalSearchHandler === handler) this.globalSearchHandler = undefined;
+    };
+  }
+
+  openGlobalSearch(): boolean {
+    if (this.globalSearchHandler === undefined) return false;
+    this.globalSearchHandler();
+    return true;
+  }
+
+  openSession(target: SessionTarget, continuation?: AbortSignal): void {
+    if (continuation?.aborted) return;
     if (
       typeof target === "string" &&
       this.workspaces.list.getSnapshot().archivedSessionIds.includes(target)
@@ -577,15 +647,43 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.notify({ kind: "archivedNotOpenable" });
       return;
     }
-    const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
-    this.opening.set({ state: "idle" });
-    this.retryOpen = undefined;
+    const navigation = AbortSignal.any([
+      continuation ?? this.ctx.layout.beginNavigation(),
+      this.lifetime.signal,
+    ]);
+    const openInMain = (): void => {
+      this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
+      if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);
+    };
+    this.clearOpening();
     if (
       typeof target !== "string" ||
       this.sessions.list.getSnapshot().byId[target] !== undefined ||
       this.sessions.syncSummary?.(target) === true
     ) {
-      this.replaceMain(target, navigation, "reveal");
+      if (
+        typeof target === "string" &&
+        !target.startsWith("web-remote:") &&
+        this.relatedThreadRedirect !== undefined
+      ) {
+        const cached = this.sessions.list.getSnapshot().byId[target];
+        if (cached?.origin === "subagent") {
+          const parentId = cached.parentId;
+          if (typeof parentId === "string" && parentId.length > 0 && parentId !== target) {
+            this.relatedThreadRedirect(
+              { hostId: "local", parentId, childId: target, kind: "subagent" },
+              navigation,
+            );
+          } else {
+            this.relatedThreadRedirect(
+              { kind: "unavailable", childId: target, reason: "missing-parent" },
+              navigation,
+            );
+          }
+          return;
+        }
+      }
+      openInMain();
       return;
     }
     void this.resolveSession(
@@ -596,10 +694,36 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           this.notify({ kind: "archivedNotOpenable" });
           return;
         }
-        this.replaceMain(target, navigation, "reveal");
+        openInMain();
       },
       () => this.openSession(target),
     );
+  }
+
+  async continueSession(sourceId: SessionId, targetId: SessionId): Promise<void> {
+    const isCurrent = () =>
+      this.mainReference?.sessionId === sourceId &&
+      this.ctx.layout.panelInfo.getSnapshot().activePanelId === null;
+    if (!isCurrent() || sourceId === targetId) return;
+    const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
+    const open = (): void => {
+      if (navigation.aborted || !isCurrent()) return;
+      if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(targetId)) {
+        this.notify({ kind: "archivedNotOpenable" });
+        return;
+      }
+      this.replaceMain(targetId, navigation, "preserve", undefined, false, sourceId);
+    };
+    if (
+      this.sessions.list.getSnapshot().byId[targetId] !== undefined ||
+      this.sessions.syncSummary?.(targetId) === true
+    ) {
+      open();
+      return;
+    }
+    await this.resolveSession(targetId, navigation, open, () => {
+      void this.continueSession(sourceId, targetId);
+    });
   }
 
   prewarmSession(target: SessionTarget): void {
@@ -627,6 +751,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   retryCreating(): void {
     this.retryCreate?.();
+  }
+
+  private clearOpening(): void {
+    this.openingLoad?.stop();
+    this.openingLoad = undefined;
+    this.retryOpen = undefined;
+    this.opening.set({ state: "idle" });
   }
 
   private async resolveSession(
@@ -667,6 +798,25 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       clear();
     } catch (error: unknown) {
       if (signal.aborted || this.openingLoad !== load) return;
+      const hiddenOutcome = hiddenRelatedThreadOf(error, sessionId);
+      if (hiddenOutcome !== undefined && this.relatedThreadRedirect !== undefined) {
+        clear();
+        if (hiddenOutcome.kind === "unavailable") {
+          onMissing?.();
+          this.relatedThreadRedirect(hiddenOutcome, signal);
+          return;
+        }
+        this.relatedThreadRedirect(
+          hiddenOutcome,
+          signal,
+          onMissing === undefined
+            ? undefined
+            : (offline) => {
+                if (!signal.aborted) onMissing(offline);
+              },
+        );
+        return;
+      }
       const offline = remoteFailureCode(error) === "remote/offline";
       if (onMissing !== undefined && (offline || isMissingSessionError(error))) {
         clear();
@@ -1056,6 +1206,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
                 // Reusing a draft still needs authoritative Workspace membership/writer checks.
                 initial = "waiting";
                 reconcile();
+              } else if (this.workspaces.list.getSnapshot().archivedSessionIds.includes(id)) {
+                if (this.selection.getSnapshot().sessionId === id) this.selection.set({});
+                initial = "waiting";
+                reconcile();
               } else {
                 this.replaceMain(id, navigation, "preserve");
                 initial = "done";
@@ -1107,7 +1261,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       summary === undefined
         ? undefined
         : workspaceItems.find((item) => item.sessionIds.includes(summary.id));
-    if (summary !== undefined && (!summary.blank || workspace === undefined)) {
+    if (
+      summary !== undefined &&
+      !workspaces.archivedSessionIds.includes(summary.id) &&
+      (!summary.blank || workspace === undefined)
+    ) {
       if (summary.blank) this.openProjectlessBlank(summary.id, navigation, "preserve");
       else this.replaceMain(summary.id, navigation, "preserve");
       return true;
@@ -1262,6 +1420,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     panel: "reveal" | "preserve",
     beforeOpen?: (sessionId: SessionId) => void,
     preserveSavedSelection = false,
+    replaceTab?: SessionId,
   ): void {
     signal.throwIfAborted();
     const reference = this.sessions.retain(target, { source: "mainView" });
@@ -1296,7 +1455,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
           })
         : undefined;
     this.keepalive.visit(reference, target);
-    this.recentVisits.visit(reference.sessionId, target);
+    if (replaceTab !== undefined) {
+      this.recentVisits.replace(replaceTab, reference.sessionId);
+    } else {
+      this.recentVisits.visit(reference.sessionId, target);
+    }
     previous?.release();
     if (panel === "reveal") this.ctx.layout.selectPanel(null);
   }
@@ -1311,6 +1474,51 @@ function sessionCreateErrorOf(error: unknown): SessionCreateError | undefined {
   return error instanceof Error && error.name === "SessionCreateError"
     ? (error as SessionCreateError)
     : undefined;
+}
+
+function hiddenRelatedThreadOf(error: unknown, sessionId: string): HiddenRelatedThread | undefined {
+  if (remoteFailureCode(error) !== "session/related-thread-hidden") return undefined;
+  const details =
+    typeof error === "object" && error !== null && "details" in error
+      ? (error as { details?: unknown }).details
+      : undefined;
+  const target =
+    typeof details === "object" && details !== null && "relatedThread" in details
+      ? (details as { relatedThread?: unknown }).relatedThread
+      : undefined;
+  const reason =
+    typeof details === "object" &&
+    details !== null &&
+    "reason" in details &&
+    typeof (details as { reason?: unknown }).reason === "string"
+      ? (details as { reason: string }).reason
+      : undefined;
+  if (typeof target !== "object" || target === null) {
+    return {
+      kind: "unavailable",
+      childId: sessionId,
+      ...(reason ? { reason } : {}),
+    };
+  }
+  const record = target as Record<string, unknown>;
+  if (
+    typeof record.hostId === "string" &&
+    typeof record.parentId === "string" &&
+    typeof record.childId === "string" &&
+    (record.kind === "subagent" || record.kind === "sidechat")
+  ) {
+    return {
+      hostId: record.hostId,
+      parentId: record.parentId,
+      childId: record.childId,
+      kind: record.kind,
+    };
+  }
+  return {
+    kind: "unavailable",
+    childId: sessionId,
+    ...(reason ? { reason } : {}),
+  };
 }
 
 function remoteFailureCode(error: unknown): unknown {
@@ -1328,6 +1536,7 @@ function isMissingSessionError(error: unknown): boolean {
   const code = remoteFailureCode(error);
   return (
     code === "session/not-found" ||
+    code === "session/related-thread-hidden" ||
     code === "remote/not-found" ||
     code === "remote/identity-invalid"
   );

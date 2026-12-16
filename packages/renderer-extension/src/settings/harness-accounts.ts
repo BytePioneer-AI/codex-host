@@ -5,6 +5,7 @@ import type {
   HarnessAccountListResult,
   HarnessAccountSourceListResult,
   HarnessAccountsChanged,
+  HarnessId,
 } from "@codexhost/shared-contracts";
 
 export interface RendererHarnessAccountClient {
@@ -35,13 +36,21 @@ function sortedAccounts(accounts: Iterable<HarnessAccount>): HarnessAccount[] {
   });
 }
 
+export interface HarnessAccountsInitialSnapshot {
+  readonly accounts?: readonly HarnessAccount[];
+  readonly sourceHarnessIds?: readonly HarnessId[];
+  readonly shouldSkipHarness?: (harnessId: HarnessId) => boolean;
+}
+
 /** Read-only telemetry, deliberately separate from Codex Account IDs and mutations. */
 export function createHarnessAccounts(
   signal: AbortSignal,
   getClient: () => RendererHarnessAccountClient | null,
   onChange: () => void,
+  initial?: HarnessAccountsInitialSnapshot,
 ) {
-  let accounts: HarnessAccount[] = [];
+  let accounts: HarnessAccount[] = initial?.accounts ? sortedAccounts(initial.accounts) : [];
+  let sourceHarnessIds = new Set<HarnessId>(initial?.sourceHarnessIds ?? []);
   let refreshing = false;
   let silentRefreshing = false;
   /** The newest refresh owns the list; a superseded refresh discards its late results. */
@@ -63,9 +72,12 @@ export function createHarnessAccounts(
       return false;
     }
     if (!isCurrent()) return true;
+    sourceHarnessIds = new Set(sources.sources.map((source) => source.harnessId));
+    onChange();
     const byAccount = new Map(accounts.map((account) => [accountKey(account), account]));
     await Promise.all(
       sources.sources.map(async (source) => {
+        if (initial?.shouldSkipHarness?.(source.harnessId)) return;
         try {
           const result = await client.inspectHarnessAccount({
             harnessId: source.harnessId,
@@ -98,6 +110,19 @@ export function createHarnessAccounts(
         }
       }),
     );
+    if (isCurrent()) {
+      let pruned = false;
+      for (const [key, row] of [...byAccount.entries()]) {
+        if (!sourceHarnessIds.has(row.harnessId)) {
+          byAccount.delete(key);
+          pruned = true;
+        }
+      }
+      if (pruned) {
+        accounts = sortedAccounts(byAccount.values());
+        onChange();
+      }
+    }
     return true;
   };
 
@@ -120,7 +145,6 @@ export function createHarnessAccounts(
     if (silent) silentRefreshing = true;
     else refreshing = true;
     if (!silent) {
-      accounts = [];
       onChange();
     }
     try {
@@ -137,6 +161,7 @@ export function createHarnessAccounts(
             )
           : false;
       if (progressive || !isCurrent()) return;
+      sourceHarnessIds.clear();
       if (!client.listHarnessAccounts) return;
       const result = await client.listHarnessAccounts({
         ...(force ? { refresh: true } : {}),
@@ -158,7 +183,44 @@ export function createHarnessAccounts(
     }
   };
 
+  const refreshHarness = async (harnessId: HarnessId, force = false): Promise<void> => {
+    if (signal.aborted) return;
+    const client = getClient();
+    if (!client?.inspectHarnessAccount) {
+      await refresh(force, { silent: true });
+      return;
+    }
+    try {
+      const result = await client.inspectHarnessAccount({
+        harnessId,
+        ...(force ? { refresh: true } : {}),
+      });
+      if (signal.aborted || result.harnessId !== harnessId) return;
+      const byAccount = new Map(accounts.map((account) => [accountKey(account), account]));
+      for (const key of [...byAccount.keys()]) {
+        if (byAccount.get(key)?.harnessId === harnessId) byAccount.delete(key);
+      }
+      const reported = result.accounts ?? (result.account ? [result.account] : []);
+      for (const account of reported) {
+        const row = {
+          ...account,
+          harnessId: result.harnessId,
+          harnessName: result.harnessName,
+        };
+        byAccount.set(accountKey(row), row);
+      }
+      sourceHarnessIds.add(harnessId);
+      accounts = sortedAccounts(byAccount.values());
+      onChange();
+    } catch {
+      // Keep existing cached rows on single-harness resume failure.
+    }
+  };
+
   return {
+    get sourceHarnessIds(): ReadonlySet<HarnessId> {
+      return sourceHarnessIds;
+    },
     get accounts(): readonly HarnessAccount[] {
       return accounts;
     },
@@ -166,5 +228,6 @@ export function createHarnessAccounts(
       return refreshing;
     },
     refresh,
+    refreshHarness,
   };
 }

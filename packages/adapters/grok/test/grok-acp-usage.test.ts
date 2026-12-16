@@ -82,7 +82,7 @@ createInterface({input:process.stdin}).on('line', line => {
         ]);
       } finally {
         await transport.close();
-        await rm(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     },
   );

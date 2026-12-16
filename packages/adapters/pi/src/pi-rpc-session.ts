@@ -1378,9 +1378,11 @@ export class PiRpcSession {
       this.#closed = true;
       this.#rejectAll(new Error("Pi RPC Session closed"));
     }
-    // Closed admission is not proof of process exit. Every caller awaits the same cleanup,
-    // including calls racing cancellation or a timed-out Prompt.
-    this.#closePromise ??= this.#stopProcess();
+    // Share in-flight cleanup, but let a later call recheck exit after a failed attempt.
+    this.#closePromise ??= this.#stopProcess().catch((error: unknown) => {
+      this.#closePromise = null;
+      throw error;
+    });
     return this.#closePromise;
   }
 
@@ -2253,10 +2255,15 @@ export class PiRpcSession {
     }
 
     active.failure = failure;
-    if (active.origin === "autonomous" && piAssistantWasAborted(value)) {
+    const nativeAborted = piAssistantWasAborted(value);
+    if (active.origin === "autonomous" && nativeAborted) {
       active.nativeCancellationObserved = true;
     }
-    this.#latestCacheHitRatePercent = cacheHitRatePercent;
+    // An aborted Assistant is a partial request, not a completed model response. Its usage can
+    // carry cacheRead=0 and would otherwise overwrite the last completed request's cache hit rate.
+    if (!nativeAborted && cacheHitRatePercent !== null) {
+      this.#latestCacheHitRatePercent = cacheHitRatePercent;
+    }
     const messageId = this.#ensureAssistantMessage(active, value);
     const content = (value as { content: unknown[] }).content;
     if (failure === null || !active.sawStreamedMessageReasoning) {

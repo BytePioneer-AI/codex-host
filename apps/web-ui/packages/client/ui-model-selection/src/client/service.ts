@@ -41,15 +41,27 @@ export class ModelDirectoryResolver extends Service {
 
   private readonly live: LiveState = { directories: new WeakMapWithValues() };
   private readonly catalog: ModelCatalogDirectory;
-  private readonly remoteCatalogs = new Set<ModelCatalogDirectory>();
+  private readonly sessionCatalogs = new Map<SessionId, ModelCatalogDirectory>();
 
   /** Existing ready Harness groups, shared with discovery surfaces without another catalog read. */
   get harnessCatalog() {
     return this.catalog.store;
   }
 
-  /** Page-wide Role directory shared by the Roles gallery, Harness picker, and `@` menu. */
+  /** Page-wide local Host Role directory shared by the Roles gallery, Harness picker, and `@` menu. */
   readonly roles = new AgentRoleStore();
+  private readonly remoteRoles = new Map<string, AgentRoleStore>();
+
+  /** Host-scoped Role directory; remote Peers stay isolated from the local Host Role registry. */
+  rolesForHost(hostId: string): AgentRoleStore {
+    if (hostId === "local") return this.roles;
+    let store = this.remoteRoles.get(hostId);
+    if (store === undefined) {
+      store = new AgentRoleStore(hostId);
+      this.remoteRoles.set(hostId, store);
+    }
+    return store;
+  }
 
   /**
    * Resolve the ready model selection for a Role before creating a blank draft.
@@ -94,8 +106,20 @@ export class ModelDirectoryResolver extends Service {
     void this.migrateLegacyFavorites().catch(() => {});
     ctx.remote.$on("codexhost/preferences-changed", () => this.refreshCatalogs());
     ctx.remote.$on("codexhost/display-settings-changed", () => this.refreshCatalogs());
-    ctx.remote.$on("codexhost/harness-inspection-changed", () => this.catalog.refresh());
-    ctx.remote.$on("codexhost/roles/changed", () => {
+    ctx.remote.$on("codexhost/harness-inspection-changed", () => {
+      this.catalog.refresh();
+      for (const [id, catalog] of this.sessionCatalogs) {
+        if (!String(id).startsWith("web-remote:")) catalog.refresh();
+      }
+    });
+    ctx.remote.$on("codexhost/roles/changed", (payload) => {
+      const hostId = payload?.hostId;
+      if (typeof hostId === "string" && hostId !== "local") {
+        const store = this.remoteRoles.get(hostId);
+        if (store !== undefined && store.store.getSnapshot().status !== "idle")
+          void store.refresh().catch(() => undefined);
+        return;
+      }
       void this.roles.refresh().catch(() => undefined);
     });
     ctx.effect(() => {
@@ -109,8 +133,8 @@ export class ModelDirectoryResolver extends Service {
         window.removeEventListener("focus", focus);
         document.removeEventListener("visibilitychange", visible);
         this.catalog.dispose();
-        for (const catalog of this.remoteCatalogs) catalog.dispose();
-        this.remoteCatalogs.clear();
+        for (const catalog of this.sessionCatalogs.values()) catalog.dispose();
+        this.sessionCatalogs.clear();
       };
     }, "ui-model-selection: catalog lifecycle");
     void this.catalog.load().catch(() => {
@@ -120,7 +144,11 @@ export class ModelDirectoryResolver extends Service {
       this.catalog.resetGeneration();
       if (this.roles.store.getSnapshot().status !== "idle")
         void this.roles.refresh().catch(() => undefined);
-      for (const catalog of this.remoteCatalogs) catalog.resetGeneration();
+      for (const store of this.remoteRoles.values()) {
+        if (store.store.getSnapshot().status !== "idle")
+          void store.refresh().catch(() => undefined);
+      }
+      for (const catalog of this.sessionCatalogs.values()) catalog.resetGeneration();
       for (const directory of this.live.directories.values) directory.resetConnected();
     });
     ctx.remote.$on("llm/adapters-updated", () => {
@@ -138,7 +166,7 @@ export class ModelDirectoryResolver extends Service {
   }
   private refreshCatalogs(): void {
     this.catalog.refresh();
-    for (const catalog of this.remoteCatalogs) catalog.refresh();
+    for (const catalog of this.sessionCatalogs.values()) catalog.refresh();
   }
   private async migrateLegacyFavorites() {
     const grouped = new Map<string, string[]>();
@@ -166,8 +194,24 @@ export class ModelDirectoryResolver extends Service {
     });
     this.refreshCatalogs();
   }
-  async refreshModels(harnessId?: string): Promise<void> {
-    await this.catalog.refreshModels(harnessId);
+  async refreshModels(harnessId?: string, sessionId?: SessionId): Promise<void> {
+    const sessionCatalog =
+      sessionId === undefined ? undefined : this.sessionCatalogs.get(sessionId);
+    if (sessionCatalog === undefined) {
+      await this.catalog.refreshModels(harnessId);
+      return;
+    }
+    let globalError: unknown;
+    try {
+      await this.catalog.refreshModels(harnessId);
+    } catch (error) {
+      globalError = error;
+    }
+    try {
+      await sessionCatalog.refreshModels(harnessId);
+    } catch (sessionError) {
+      throw sessionError ?? globalError;
+    }
   }
 
   async setFavorite(provider: string, modelId: string, enabled: boolean) {
@@ -195,10 +239,13 @@ export class ModelDirectoryResolver extends Service {
       throw new Error(`ui-model-selection: session "${String(sessionId)}" resolved no binding`);
     const existing = live.directories.get(binding);
     if (existing !== undefined) return existing;
-    // Remote identities must never consume the local Host's model catalog.
+    // Remote and existing non-blank sessions isolate their per-session catalog from the global one.
     const remote = String(sessionId).startsWith("web-remote:");
-    const catalog = remote ? new ModelCatalogDirectory(this.ctx, sessionId) : this.catalog;
-    if (remote) this.remoteCatalogs.add(catalog);
+    const useSessionCatalog = remote || !binding.session.getSnapshot().blank;
+    const catalog = useSessionCatalog
+      ? new ModelCatalogDirectory(this.ctx, sessionId)
+      : this.catalog;
+    if (useSessionCatalog) this.sessionCatalogs.set(sessionId, catalog);
     const directory = new ModelDirectory(
       this.ctx.remote.session,
       sessionId,
@@ -212,15 +259,17 @@ export class ModelDirectoryResolver extends Service {
     actx.effect(
       () => () => {
         directory.dispose();
-        if (remote) {
+        if (useSessionCatalog) {
           catalog.dispose();
-          this.remoteCatalogs.delete(catalog);
+          if (this.sessionCatalogs.get(sessionId) === catalog) {
+            this.sessionCatalogs.delete(sessionId);
+          }
         }
         live.directories.delete(binding);
       },
       "ui-model-selection: session directory",
     );
-    if (remote) {
+    if (useSessionCatalog) {
       void catalog.load().catch(() => {
         /* The directory exposes the failure; opening its menu can retry. */
       });

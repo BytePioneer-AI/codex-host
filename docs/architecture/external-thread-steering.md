@@ -24,6 +24,10 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 
 原生同轮插入成功后，Host 在当前 Turn 发布 `userMessage` Item。Desktop 提交带 `clientUserMessageId` 时，投影把它写入 Item 的 `clientId`，用于结算 Desktop 的乐观 steer 消息；Adapter 不发布这条 Host Item。Host 会让并发的 Turn 终态投影等待这条已接受输入完成实时投影，避免 Harness 接受输入后立刻结束时遗漏乐观消息结算。刷新后的历史仍完全按 Adapter 的原生历史解析，不把不同的原生 Turn 强行合并。
 
+### 群聊插话
+
+群聊仅在当前 Session 的 `steer` 为真且 Adapter 声明 `confirmedSteer` 时请求原生同轮插入。`text` 表示能确认文字已进入本轮，`textAndImages` 还要求把 `turn.steer.imagePaths` 中的所有图片作为原生图片发送。只拿到请求已提交的回执时，Adapter 应省略该能力。无法完整送入的消息继续排队。跨机调用要求对端支持明确区分接收、拒绝和回执不明，回执不明时禁止自动重发。详见[群聊插话](multi-harness-group-chat.md#steering-an-active-group-turn)。
+
 ### 后续 Adapter 接入
 
 已有原生同轮插入能力的 Harness，只需在自己的 Adapter 中声明能力、处理 `turn.steer`、保证写入前校验与失败语义，并适配本 Harness 的原生历史读取。Host、Broker 和 Renderer 不按 Harness ID 增加分支。公共输入目前仅支持文本；只有原生控制流能证明输入会进入尚未结束的当前 Turn 时，才可声明此能力；单纯 queued／入队回执不足。真实原生执行、取消和历史行为仍需由各 Adapter 验证。
@@ -34,8 +38,8 @@ codexhost 对外部 Harness Thread 保留一个「调整方向」操作，按当
 
 - Fork 先解析请求的实际 Checkpoint 边界，再检查该边界的 Host Turn；省略 `lastTurnId` 或使用 `beforeTurnId` 不会绕过保护。
 - 对 steered 边界的 Fork，以及撤销范围内包含 steered Turn 的撤销，返回 `-32080` 并要求重新打开 Thread。原生历史只会在 steered Turn 内多分出一轮，它之后的 Turn 仍与原生 Turn 一一对应，所以只撤销之后的 Turn 不受限制。
-- 空闲释放只卸载 Native Session，不等于 Desktop 已读取历史；Session 恢复后继续使用同一组未读标记。
-- Desktop 重新读取历史并成功收到 Turn 边界后，只清除实际返回的已结束 Turn 的标记。只读取 Items 或未包含该 Turn 的分页不会解除保护。
+- 空闲释放只卸载 Native Session，不等于客户端已读取历史；Session 恢复后继续使用同一组未读标记。
+- Desktop 重新读取历史（含冷态无状态快照的 `thread/read` 与 `thread/turns/list`），或 Web 端历史视图通过 `clientSnapshot({ acknowledgeHistory: true })` 同步历史并成功收到 Turn 边界后，只清除实际返回的已结束 Turn 的标记。只读取 Items、未包含该 Turn 的分页，或未声明 `acknowledgeHistory` 的后台快照（如推送通知、交互/群聊状态同步）不会解除保护。
 - 标记不落盘；Host 进程重启后自然消失。
 
 这项保护只覆盖 Desktop 视图与原生历史暂时不一致的窗口，不改变 Fork 或回退的持久化格式。

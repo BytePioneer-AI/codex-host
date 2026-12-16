@@ -15,6 +15,10 @@ export async function readNativeWorkspaceSnapshot(
   environment: NodeJS.ProcessEnv,
   nativeProjects?: ClientWorkspaceSnapshot["projects"],
 ): Promise<ClientWorkspaceSnapshot> {
+  return workspaceSnapshot(await readDesktopWorkspaceState(environment), nativeProjects);
+}
+
+async function readDesktopWorkspaceState(environment: NodeJS.ProcessEnv) {
   const codexHome = environment.CODEX_HOME ?? path.join(homedir(), ".codex");
   const parsed = await readDesktopGlobalState(codexHome);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
@@ -35,17 +39,24 @@ export async function readNativeWorkspaceSnapshot(
   )
     throw new Error("Invalid native project metadata");
   const scope = `local:${path.resolve(codexHome)}`;
-  const ids = new Set(nativeProjects?.map((project) => project.id));
   const migration = state["app-server-project-id-by-legacy-project-id-by-host"];
   const aliases =
     migration && typeof migration === "object"
       ? (migration as Record<string, Record<string, unknown>>)[scope]
       : undefined;
+  return { state, assigned, scope, aliases, local };
+}
+
+function workspaceSnapshot(
+  { state, assigned, scope, aliases, local }: Awaited<ReturnType<typeof readDesktopWorkspaceState>>,
+  nativeProjects?: ClientWorkspaceSnapshot["projects"],
+): ClientWorkspaceSnapshot {
+  const nativeById = new Map(nativeProjects?.map((project) => [project.id, project]));
   const projectId = (id: unknown): string | undefined => {
-    if (typeof id !== "string") return undefined;
-    if (!nativeProjects || ids.has(id)) return id;
+    if (typeof id !== "string" || id === "") return undefined;
+    if (!nativeProjects || nativeById.has(id)) return id;
     const mapped = aliases?.[id];
-    return typeof mapped === "string" && ids.has(mapped) ? mapped : undefined;
+    return typeof mapped === "string" && nativeById.has(mapped) ? mapped : undefined;
   };
   const sectionProjects = Object.fromEntries(
     Object.entries(desktopSectionProjects(state)).map(([sectionId, projects]) => [
@@ -53,20 +64,30 @@ export async function readNativeWorkspaceSnapshot(
       projects.flatMap((id) => projectId(id) ?? []),
     ]),
   );
-  const rawPinnedProjects = state["pinned-project-ids"];
-  const pinnedProjects = Array.isArray(rawPinnedProjects)
-    ? [
-        ...new Set(
-          rawPinnedProjects.flatMap((id) => {
-            if (typeof id !== "string" || id === "") return [];
-            const resolved = projectId(id);
-            return resolved ? [resolved] : [];
-          }),
-        ),
-      ]
-    : undefined;
+  const pinnedProjects = desktopPinnedProjects(state, projectId);
+  // Use Desktop labels only for the same project and root when project/list still shows
+  // the folder name. A distinct native name may be a newer rename.
+  const labels = new Map<string, string | undefined>();
+  if (nativeProjects) {
+    for (const row of Object.values(local)) {
+      const parsed = clientWorkspaceSnapshotSchema.shape.projects.element.safeParse(row);
+      if (!parsed.success) continue;
+      const { id, name, rootPaths } = parsed.data;
+      const resolved = projectId(id);
+      const native = resolved && nativeById.get(resolved);
+      const root = rootPaths[0];
+      if (!native || !root || native.rootPaths[0] !== root || !name.trim()) continue;
+      if (native.name !== path.basename(root)) continue;
+      // Multiple legacy IDs can map to one native project. Don't guess between aliases.
+      labels.set(native.id, labels.has(native.id) ? undefined : name);
+    }
+  }
   return clientWorkspaceSnapshotSchema.parse({
-    projects: nativeProjects ?? desktopProjectDefinitions(state, scope),
+    projects:
+      nativeProjects?.map((project) => {
+        const name = labels.get(project.id);
+        return name ? { ...project, name } : project;
+      }) ?? desktopProjectDefinitions(state, scope),
     ...(nativeProjects ? { nativeProjects: true } : {}),
     assignments: Object.fromEntries(
       Object.entries(assigned).flatMap(([id, value]) => {
@@ -85,6 +106,37 @@ export async function readNativeWorkspaceSnapshot(
 
 const PROJECT_ITEM_PREFIX = "codex:project:";
 
+function desktopOwnerAtom(state: Record<string, unknown>, key: string): unknown {
+  const owner = state["electron-renderer-content-owner"];
+  const atoms = typeof owner === "string" ? state[`electron-owner-atoms:${owner}`] : undefined;
+  return atoms && typeof atoms === "object" && !Array.isArray(atoms)
+    ? (atoms as Record<string, unknown>)[key]
+    : undefined;
+}
+
+/** The sidebar orders pins, but only pinned-project-ids grants membership. */
+function desktopPinnedProjects(
+  state: Record<string, unknown>,
+  projectId: (id: unknown) => string | undefined,
+): string[] | undefined {
+  const pins = state["pinned-project-ids"];
+  if (!Array.isArray(pins)) return undefined;
+  const remaining = new Set<string>();
+  for (const raw of pins) {
+    const id = projectId(raw);
+    if (id) remaining.add(id);
+  }
+  const order = desktopOwnerAtom(state, "unified-sidebar-pinned-order-v1");
+  if (!Array.isArray(order)) return [...remaining];
+  const ordered: string[] = [];
+  for (const key of order) {
+    if (typeof key !== "string" || !key.startsWith(PROJECT_ITEM_PREFIX)) continue;
+    const id = projectId(key.slice(PROJECT_ITEM_PREFIX.length));
+    if (id && remaining.delete(id)) ordered.push(id);
+  }
+  return [...ordered, ...remaining];
+}
+
 /**
  * Projects in each Desktop custom section, keyed by the section's official ID.
  *
@@ -98,9 +150,7 @@ const PROJECT_ITEM_PREFIX = "codex:project:";
 function desktopSectionProjects(state: Record<string, unknown>): Record<string, string[]> {
   const record = (value: unknown): value is Record<string, unknown> =>
     value !== null && typeof value === "object" && !Array.isArray(value);
-  const owner = state["electron-renderer-content-owner"];
-  const atoms = typeof owner === "string" ? state[`electron-owner-atoms:${owner}`] : undefined;
-  const accounts = record(atoms) ? atoms["sidebar-custom-sections-v3"] : undefined;
+  const accounts = desktopOwnerAtom(state, "sidebar-custom-sections-v3");
   const sections: Record<string, string[]> = Object.create(null);
   if (!record(accounts)) return sections;
   for (const account of Object.values(accounts)) {
@@ -138,22 +188,41 @@ export async function readExternalWorkspaceSnapshot(
   nativeThreadIds: readonly string[] = [],
   nativeProjects?: ClientWorkspaceSnapshot["projects"],
   extraProjectlessThreadIds: readonly string[] = [],
+  allowEmptyNativeFallback = false,
 ): Promise<ClientWorkspaceSnapshot> {
-  const snapshot = await readNativeWorkspaceSnapshot(environment, nativeProjects);
+  const desktop = await readDesktopWorkspaceState(environment);
+  const legacy =
+    allowEmptyNativeFallback && nativeProjects?.length === 0
+      ? workspaceSnapshot(desktop)
+      : undefined;
+  const fallback = legacy && legacy.projects.length > 0 ? legacy : undefined;
+  const snapshot = fallback ?? workspaceSnapshot(desktop, nativeProjects);
   const owned = new Set([
     ...threads.map((thread) => String(thread.hostThreadId)),
     ...nativeThreadIds,
   ]);
   const assignments = Object.fromEntries(
-    Object.entries(snapshot.assignments).filter(([id]) => nativeProjects || owned.has(id)),
+    Object.entries(snapshot.assignments).filter(([id]) => snapshot.nativeProjects || owned.has(id)),
   );
   const projectless = new Set(
     snapshot.projectless.filter((id) => owned.has(id) && !assignments[id]),
   );
-  const nativeIds = new Set(nativeProjects?.map((project) => project.id));
+  const projectIds = new Set(snapshot.projects.map((project) => project.id));
+  const legacyByNativeId = new Map<string, string | undefined>();
+  const { aliases } = desktop;
+  if (fallback && aliases && typeof aliases === "object" && !Array.isArray(aliases)) {
+    for (const { id } of fallback.projects) {
+      const nativeId = aliases[id];
+      if (typeof nativeId === "string" && nativeId)
+        legacyByNativeId.set(nativeId, legacyByNativeId.has(nativeId) ? undefined : id);
+    }
+  }
   for (const thread of threads) {
-    if (thread.projectId && (!nativeProjects || nativeIds.has(thread.projectId))) {
-      assignments[thread.hostThreadId] = thread.projectId;
+    let projectId = thread.projectId;
+    if (projectId && (snapshot.nativeProjects || fallback) && !projectIds.has(projectId))
+      projectId = legacyByNativeId.get(projectId);
+    if (projectId) {
+      assignments[thread.hostThreadId] = projectId;
       projectless.delete(thread.hostThreadId);
     } else if (thread.projectlessWorkspace && !assignments[thread.hostThreadId]) {
       projectless.add(thread.hostThreadId);
@@ -166,6 +235,7 @@ export async function readExternalWorkspaceSnapshot(
   }
   return {
     ...snapshot,
+    ...(fallback ? { nativeProjectsEmpty: true } : {}),
     assignments,
     projectless: [...projectless],
     pinned: externalPinIds(threads, placements),

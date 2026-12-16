@@ -33,6 +33,8 @@ export interface BrowserControllerState {
   readonly frame: BrowserFrameState;
   /** Saved address offered for explicit restoration before any page has been requested. */
   readonly restoreTarget: BrowserTarget | undefined;
+  /** Uncommitted address-bar input persisted across React view unmount/remount. */
+  readonly addressDraft: string | undefined;
   readonly addressFailure: BrowserAddressFailure | undefined;
   readonly addressRevision: number;
 }
@@ -88,6 +90,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
     this.store = createSnapshotStore({
       frame: this.page.frame.getSnapshot(),
       restoreTarget: currentBrowserTarget(this.checkpoint),
+      addressDraft: undefined,
       addressFailure: undefined,
       addressRevision: 0,
     });
@@ -100,6 +103,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
         frame,
         restoreTarget:
           frame.target === undefined ? currentBrowserTarget(this.checkpoint) : undefined,
+        addressDraft: changed ? undefined : current.addressDraft,
         addressFailure: changed ? undefined : current.addressFailure,
         addressRevision: current.addressRevision + Number(changed),
       });
@@ -152,6 +156,14 @@ export class BrowserController implements HostObservable<BrowserControllerState>
     this.command(() => {
       this.page.frame.loadUrl(parsed.target);
     });
+  }
+
+  /** Persist uncommitted address-bar text for the lifetime of this tab occurrence. */
+  setAddressDraft(value: string): void {
+    if (this.disposed) return;
+    const current = this.store.getSnapshot();
+    if (current.addressDraft === value) return;
+    this.store.set({ ...current, addressDraft: value });
   }
 
   /**
@@ -258,6 +270,7 @@ export class BrowserController implements HostObservable<BrowserControllerState>
     const current = this.store.getSnapshot();
     this.store.set({
       ...current,
+      addressDraft: undefined,
       addressFailure: undefined,
       addressRevision: current.addressRevision + 1,
     });
@@ -287,6 +300,8 @@ export interface BrowserInjected {
   dispose(): Promise<void>;
   /** @param actions - writer from a recreated Session binding. */
   rebind(actions: BoundActions<BrowserStore>): void;
+  /** @param tabId - owning tab. @param value - uncommitted address-bar text. */
+  setAddressDraft(tabId: TabId, value: string): void;
   /** @param tabId - owning tab. @param value - address-bar entry, opened where the user prefers. */
   submitAddress(tabId: TabId, value: string): void;
   /** @param tabId - tab whose saved address the user requested to restore. */
@@ -368,6 +383,9 @@ export function createBrowserControllers(
     rebind: (actions) => {
       currentActions = actions;
       for (const { controller } of controllers.values()) controller.rebind(actions);
+    },
+    setAddressDraft: (id, value) => {
+      controller(id)?.setAddressDraft(value);
     },
     submitAddress: (id, value) => {
       controller(id)?.submit(value);

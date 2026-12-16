@@ -150,6 +150,242 @@ it("persists migrated Model Refs and retries only Harnesses without a catalog", 
 });
 
 describe("AppServerHost idle resource release", () => {
+  it("keeps an archived Session loaded when an interrupted Turn leaves queued input", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId);
+      const session = fixture.adapter.sessions[0];
+      if (!session) throw new Error("Missing source Session");
+      const execute = vi.spyOn(session, "execute");
+      const close = vi.spyOn(session, "close");
+      writeRequest(fixture.desktopInput, {
+        id: 950,
+        method: "thread/queue/add",
+        params: {
+          threadId,
+          input: [{ type: "text", text: "after stop" }],
+          clientUserMessageId: "message-1",
+        },
+      });
+      expect(
+        await fixture.collector.waitFor((message) => requestId(message, 950)),
+      ).not.toHaveProperty("error");
+      writeRequest(fixture.desktopInput, {
+        id: 951,
+        method: "turn/interrupt",
+        params: { threadId, turnId },
+      });
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledWith({ type: "turn.cancel", turnId }));
+      session.completeCancellation();
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+      const queue = (await fixture.host.clientSnapshot(threadId)).queue;
+      expect(queue).toMatchObject({ pausedReason: "interrupted", items: [expect.anything()] });
+
+      writeRequest(fixture.desktopInput, {
+        id: 952,
+        method: "thread/archive",
+        params: { threadId },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 952)),
+      ).resolves.toEqual({
+        id: 952,
+        result: {},
+      });
+      await fixture.collector.waitFor((message) => method(message, "thread/archived"));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      writeRequest(fixture.desktopInput, {
+        id: 953,
+        method: "codexhost/sessions/loaded/list",
+        params: {},
+      });
+      const loaded = await fixture.collector.waitFor((message) => requestId(message, 953));
+      expect(loaded.result).toEqual([expect.objectContaining({ threadId, state: "busy" })]);
+      expect(close).not.toHaveBeenCalled();
+      expect(
+        await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId)),
+      ).toMatchObject({
+        archived: true,
+      });
+      expect((await fixture.host.clientSnapshot(threadId)).queue).toEqual(queue);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
+  it("releases an idle Session after an archive response with automatic release off, then resumes it", async () => {
+    const fixture = createFixture();
+    const closeGate = Promise.withResolvers<undefined>();
+    try {
+      const threadId = await startPiThread(fixture);
+      const source = fixture.adapter.sessions[0];
+      if (!source) throw new Error("Missing source Session");
+      const snapshot = await source.readSnapshot();
+      if (!snapshot.ok) throw new Error(snapshot.error.message);
+      const nativeSessionRef = source.initialState.nativeRef;
+      const close = vi.spyOn(source, "close").mockImplementation(async () => {
+        await closeGate.promise;
+        await FakeHarnessSession.prototype.close.call(source);
+      });
+      const nativeOpen = fixture.adapter.open.bind(fixture.adapter);
+      let resumed: FakeHarnessSession | undefined;
+      const open = vi.spyOn(fixture.adapter, "open").mockImplementation(async (input) => {
+        if (input.kind !== "resume") return nativeOpen(input);
+        resumed = new FakeHarnessSession(
+          fixture.adapter.harnessId,
+          fixture.adapter.catalog,
+          undefined,
+          input.nativeRef,
+          snapshot.value,
+        );
+        return { ok: true, value: resumed };
+      });
+      writeRequest(fixture.desktopInput, {
+        id: 930,
+        method: "codexhost/settings/idle-release/set",
+        params: { enabled: false, timeoutMinutes: 10 },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 930));
+
+      writeRequest(fixture.desktopInput, {
+        id: 931,
+        method: "thread/archive",
+        params: { threadId },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 931)),
+      ).resolves.toEqual({ id: 931, result: {} });
+      await fixture.collector.waitFor((message) => method(message, "thread/archived"));
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+      expect(
+        await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId)),
+      ).toMatchObject({ archived: true, nativeSessionRef });
+
+      closeGate.resolve(undefined);
+      writeRequest(fixture.desktopInput, {
+        id: 932,
+        method: "thread/unarchive",
+        params: { threadId },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 932));
+      await fixture.collector.waitFor((message) => method(message, "thread/unarchived"));
+      writeRequest(fixture.desktopInput, {
+        id: 933,
+        method: "thread/read",
+        params: { threadId, includeTurns: true },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 933)),
+      ).resolves.not.toHaveProperty("error");
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "resume", nativeRef: nativeSessionRef }),
+      );
+      expect(resumed).toBeDefined();
+    } finally {
+      closeGate.resolve(undefined);
+      await stopFixture(fixture);
+    }
+  });
+
+  it("serializes client archive and unarchive persistence before releasing the Session", async () => {
+    const fixture = createFixture();
+    const archiveEntered = Promise.withResolvers<undefined>();
+    const archiveGate = Promise.withResolvers<undefined>();
+    const unarchiveEntered = Promise.withResolvers<undefined>();
+    const unarchiveGate = Promise.withResolvers<undefined>();
+    const writes: boolean[] = [];
+    const pending: Promise<unknown>[] = [];
+    const persist = fixture.mappingStore.setArchived.bind(fixture.mappingStore);
+    const setArchived = vi
+      .spyOn(fixture.mappingStore, "setArchived")
+      .mockImplementation(async (id, archived) => {
+        writes.push(archived);
+        if (archived) {
+          archiveEntered.resolve(undefined);
+          await archiveGate.promise;
+        } else {
+          unarchiveEntered.resolve(undefined);
+          await unarchiveGate.promise;
+        }
+        return persist(id, archived);
+      });
+    try {
+      const threadId = await startPiThread(fixture);
+      const source = fixture.adapter.sessions[0];
+      if (!source) throw new Error("Missing source Session");
+      const close = vi.spyOn(source, "close");
+      const archive = fixture.host.handleClientRequest("thread/archive", { threadId });
+      pending.push(archive);
+      await archiveEntered.promise;
+      const unarchive = fixture.host.handleClientRequest("thread/unarchive", { threadId });
+      pending.push(unarchive);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(writes).toEqual([true]);
+
+      archiveGate.resolve(undefined);
+      await expect(archive).resolves.toEqual({ result: {} });
+      await unarchiveEntered.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(close).not.toHaveBeenCalled();
+      unarchiveGate.resolve(undefined);
+      await expect(unarchive).resolves.not.toHaveProperty("error");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(writes).toEqual([true, false]);
+      expect(close).not.toHaveBeenCalled();
+      expect(
+        await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId)),
+      ).toMatchObject({
+        archived: false,
+      });
+    } finally {
+      archiveGate.resolve(undefined);
+      unarchiveGate.resolve(undefined);
+      await Promise.allSettled(pending);
+      setArchived.mockRestore();
+      await stopFixture(fixture);
+    }
+  });
+
+  it("cancels a pending archive release when unarchive follows immediately", async () => {
+    const fixture = createFixture();
+    try {
+      const threadId = await startPiThread(fixture);
+      const source = fixture.adapter.sessions[0];
+      if (!source) throw new Error("Missing source Session");
+      const close = vi.spyOn(source, "close");
+
+      writeRequest(fixture.desktopInput, {
+        id: 940,
+        method: "thread/archive",
+        params: { threadId },
+      });
+      writeRequest(fixture.desktopInput, {
+        id: 941,
+        method: "thread/unarchive",
+        params: { threadId },
+      });
+      await fixture.collector.waitFor((message) => requestId(message, 940));
+      await fixture.collector.waitFor((message) => requestId(message, 941));
+      await fixture.collector.waitFor((message) => method(message, "thread/unarchived"));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(close).not.toHaveBeenCalled();
+      expect(
+        await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId)),
+      ).toMatchObject({ archived: false, nativeSessionRef: source.initialState.nativeRef });
+      writeRequest(fixture.desktopInput, {
+        id: 942,
+        method: "codexhost/sessions/loaded/list",
+        params: {},
+      });
+      const loaded = await fixture.collector.waitFor((message) => requestId(message, 942));
+      expect(loaded.result).toEqual([expect.objectContaining({ threadId, state: "idle" })]);
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
+
   it.each(["auto", "default"] as const)(
     "resumes delegated Claude with its saved %s permission after idle release",
     async (expectedMode) => {
@@ -312,7 +548,7 @@ describe("AppServerHost idle resource release", () => {
       writeRequest(fixture.desktopInput, {
         id: 900,
         method: "codexhost/settings/idle-release/set",
-        params: { enabled: true, timeoutMinutes: 4 },
+        params: { enabled: true, timeoutMinutes: 0 },
       });
       expect(await fixture.collector.waitFor((message) => requestId(message, 900))).toMatchObject({
         error: { code: -32602 },

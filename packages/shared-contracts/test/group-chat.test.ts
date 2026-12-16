@@ -8,6 +8,7 @@ const createdAt = "2026-01-01T00:00:00.000Z";
 const member = {
   memberId,
   threadId: "thread-1",
+  formerThreadIds: [],
   harnessId: "pi",
   handle: "reviewer",
   displayName: "Reviewer",
@@ -93,7 +94,7 @@ describe("Group Chat contracts", () => {
       memoryVersion,
       ...withoutDefaults
     } = room;
-    const { lastMemoryVersion, ...memberWithoutDefault } = member;
+    const { lastMemoryVersion, formerThreadIds, ...memberWithoutDefault } = member;
     expect(
       contracts.groupRoomSummarySchema.parse({
         ...withoutDefaults,
@@ -102,6 +103,7 @@ describe("Group Chat contracts", () => {
     ).toEqual(room);
     expect(memoryVersion).toBe(0);
     expect(lastMemoryVersion).toBe(0);
+    expect(formerThreadIds).toEqual([]);
     const duplicate = { ...member, memberId: "e6b27a12-47ef-49cc-8781-dd2d6164b877" };
     expect(
       contracts.groupRoomSchema.safeParse({ ...room, members: [member, duplicate] }).success,
@@ -112,6 +114,15 @@ describe("Group Chat contracts", () => {
         members: [member, { ...duplicate, status: "removed" }],
       }).success,
     ).toBe(true);
+  });
+
+  it("keeps the last 32 distinct former threads per seat in order", () => {
+    const threads = Array.from({ length: 33 }, (_, i) => `former-${i}`);
+    const parsed = contracts.groupMemberSchema.parse({
+      ...member,
+      formerThreadIds: [...threads, threads[0]],
+    });
+    expect(parsed.formerThreadIds).toEqual([...threads.slice(2), threads[0]]);
   });
 
   it("keeps pinned default member forward-compatible with v0.34.0 rooms and normalizes legacy reads", () => {
@@ -222,6 +233,14 @@ describe("Group Chat contracts", () => {
       { roomId },
       contracts.groupsStopResultSchema,
       { room: { ...room, relayPaused: true }, clearedPendingMemberIds: [memberId] },
+    ],
+    [
+      "wake/steer",
+      contracts.GROUPS_STEER_WAKE_METHOD,
+      contracts.groupsSteerWakeParamsSchema,
+      { roomId, memberId, expectedTurnId: "turn-1", triggerSeq: 2 },
+      contracts.groupsSteerWakeResultSchema,
+      { room, steered: true },
     ],
     [
       "wake/cancel",
@@ -391,6 +410,44 @@ describe("Group Chat contracts", () => {
           effectiveThinkingOptionId: "high",
           effectivePermissionModeId: ":workspace",
         },
+      },
+    ],
+    [
+      "usage/inspect",
+      contracts.GROUPS_INSPECT_USAGE_METHOD,
+      contracts.groupsInspectUsageParamsSchema,
+      { roomId, memberId },
+      contracts.groupsInspectUsageResultSchema,
+      {
+        roomId,
+        members: [
+          {
+            memberId,
+            threadId: "thread-1",
+            harnessId: "codex",
+            usage: {
+              contextUsedTokens: 120_000,
+              contextWindowTokens: 200_000,
+              totalCostUsd: 1.5,
+            },
+            compactSupported: true,
+            running: false,
+          },
+        ],
+      },
+    ],
+    [
+      "member/compact",
+      contracts.GROUPS_COMPACT_MEMBER_METHOD,
+      contracts.groupsCompactMemberParamsSchema,
+      { roomId, memberId },
+      contracts.groupsCompactMemberResultSchema,
+      {
+        roomId,
+        memberId,
+        threadId: "thread-1",
+        accepted: true,
+        turnId: "compact-1",
       },
     ],
   ] as const)(
@@ -585,9 +642,16 @@ describe("Group Chat contracts", () => {
       roomId,
       memberId,
     });
+    expect(
+      contracts.groupCliResetMemberParamsSchema.parse({ roomId, memberName: "Field Engineer" }),
+    ).toEqual({
+      roomId,
+      memberName: "Field Engineer",
+    });
     for (const bad of [
       { roomId },
       { roomId, memberId, memberHandle: "reviewer" },
+      { roomId, memberHandle: "reviewer", memberName: "Reviewer" },
       { roomId, memberId, threadId: "thread-2" },
     ]) {
       expect(contracts.groupCliResetMemberParamsSchema.safeParse(bad).success).toBe(false);
@@ -793,6 +857,64 @@ describe("Group Chat contracts", () => {
         rebindGroupMembers: true,
         unexpectedFlag: true,
       }).success,
+    ).toBe(false);
+  });
+
+  it("validates private whisper post params, visibleToMemberIds on messages, and visibility helper", () => {
+    const otherMemberId = "e6b27a12-47ef-49cc-8781-dd2d6164b877";
+    expect(
+      contracts.groupsPostMessageParamsSchema.parse({
+        roomId,
+        content: "@reviewer secret check",
+        targetMemberIds: [memberId],
+        private: true,
+      }),
+    ).toEqual({
+      roomId,
+      content: "@reviewer secret check",
+      targetMemberIds: [memberId],
+      private: true,
+    });
+    for (const invalidPrivate of [
+      { roomId, content: "secret", private: true, mentionAll: true },
+      { roomId, content: "notice", notice: true, private: true },
+      { roomId, content: "secret", private: "yes" },
+    ]) {
+      expect(contracts.groupsPostMessageParamsSchema.safeParse(invalidPrivate).success).toBe(false);
+    }
+
+    const privateMessage = contracts.groupMessageSchema.parse({
+      ...message,
+      visibleToMemberIds: [memberId, otherMemberId],
+    });
+    expect(privateMessage.visibleToMemberIds).toEqual([memberId, otherMemberId]);
+    expect(
+      contracts.groupMessageSchema.safeParse({
+        ...message,
+        visibleToMemberIds: ["not-a-uuid"],
+      }).success,
+    ).toBe(false);
+
+    expect(contracts.isGroupMessageVisibleToMember(message, undefined)).toBe(true);
+    expect(contracts.isGroupMessageVisibleToMember(message, memberId)).toBe(true);
+    expect(contracts.isGroupMessageVisibleToMember(privateMessage, memberId)).toBe(true);
+    expect(contracts.isGroupMessageVisibleToMember(privateMessage, otherMemberId)).toBe(true);
+    expect(
+      contracts.isGroupMessageVisibleToMember(
+        privateMessage,
+        "11111111-1111-4111-8111-111111111111",
+      ),
+    ).toBe(false);
+    expect(contracts.isGroupMessageVisibleToMember(privateMessage, undefined)).toBe(false);
+
+    expect(contracts.groupMemberSchema.parse(member).lastDeliveredPrivate).toBeUndefined();
+    expect(
+      contracts.groupMemberSchema.parse({ ...member, lastDeliveredPrivate: true })
+        .lastDeliveredPrivate,
+    ).toBe(true);
+    expect(
+      contracts.groupMemberSchema.parse({ ...member, lastDeliveredPrivate: false })
+        .lastDeliveredPrivate,
     ).toBe(false);
   });
 });

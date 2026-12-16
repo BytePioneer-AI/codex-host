@@ -1,4 +1,4 @@
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import type {
   HistoricalTurnOutcome,
   HostEvent,
@@ -26,13 +26,14 @@ const nativeFailure = {
 export function toolEventCallId(event: SessionEvent): string | undefined {
   switch (event.type) {
     case "tool.execution_start":
-    case "tool.execution_partial_result":
     case "tool.shell_output":
     case "tool.execution_progress":
     case "tool.execution_complete":
       return event.data.toolCallId;
     default:
-      return undefined;
+      return (event as { type: string }).type === "tool.execution_partial_result"
+        ? (event as { data?: { toolCallId?: string } }).data?.toolCallId
+        : undefined;
   }
 }
 
@@ -76,6 +77,16 @@ export class CopilotItems {
 
   finishAll(outcome: HostItemOutcome): void {
     for (const id of this.active.keys()) this.finish(id, outcome);
+  }
+
+  ensureCompaction(outcome: HostItemOutcome): void {
+    const hasCompaction =
+      [...this.active.values()].some((item) => item.type === "contextCompaction") ||
+      [...this.snapshots.values()].some(({ item }) => item.type === "contextCompaction");
+    if (hasCompaction) return;
+    const id = itemId(`compaction-${this.turnId}`);
+    this.start({ type: "contextCompaction", itemId: id });
+    this.finish(id, outcome);
   }
 
   private text(

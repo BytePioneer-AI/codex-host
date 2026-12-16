@@ -23,6 +23,9 @@ export const en = {
   "load.failed": "Failed to load",
   "slot.viewErrorTitle": "View failed to load",
   "slot.viewErrorDescription": "This conversation could not be displayed. Reload to recover.",
+  "slot.sidebarErrorDescription":
+    "Session list could not be displayed. Retry or reload to recover.",
+  "slot.copyError": "Copy error",
   submit: "Submit",
   submitting: "Submitting…",
   next: "Next",
@@ -36,6 +39,7 @@ export const en = {
   collapse: "Collapse",
   expand: "Expand",
   back: "Back",
+  backAgainToExit: "Press back again to exit",
   "brand.localBuild": "DSH Local Build",
   "workspace.defaultName": "Default workspace",
   unknown: "Unknown",

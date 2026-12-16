@@ -9,6 +9,7 @@ import { z } from "zod";
 import * as c from "@codexhost/shared-contracts";
 import { imageViewProjectionKey, type ChThreadView } from "./ch-thread-view.ts";
 import { parseContentLength } from "./http-content-length.ts";
+import { GENERATED_IMAGE_PREFIX, readGeneratedImage } from "./generated-images.ts";
 import {
   imagePath,
   localImagePath,
@@ -310,7 +311,7 @@ export class RemotePeerAttachments {
   async prompt(
     peer: PeerAttachmentEndpoint | undefined,
     params: c.RemotePeerPromptParams,
-  ): Promise<{ accepted: true }> {
+  ): Promise<{ accepted: true; turnId?: string | undefined }> {
     const activePeer = this.requireSupported(peer);
     const rawContent = (params as { content?: unknown }).content;
     if (
@@ -398,6 +399,11 @@ export class RemotePeerAttachments {
     attachmentId: string,
   ): Promise<{ attachment: PeerImageAttachmentRef; data: string }> {
     const activePeer = this.requireSupported(peer);
+    if (attachmentId.startsWith(GENERATED_IMAGE_PREFIX))
+      return readGeneratedImage(
+        view,
+        findProjectedAttachment(view, "assistant/message", attachmentId),
+      );
     const resolved = this.resolveViewAttachment(view, threadId, attachmentId);
     if (!resolved) {
       throw new RpcError("session/attachment-not-found", "The referenced image is unavailable.");

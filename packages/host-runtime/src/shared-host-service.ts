@@ -135,6 +135,7 @@ export async function runSharedHostService(
           diagnosticOutput: process.stderr,
           deferStart: true,
           remoteControl: remote !== null,
+          authSlotsDir: path.join(env.CODEXHOST_DATA_DIR, "auth-slots"),
         });
         const owner = new SharedThreadOwner();
         const desktops = new Set<AppServerHost>();
@@ -170,6 +171,7 @@ export async function runSharedHostService(
         // One Account snapshot cache: the forced refresh of any connection notifies every other.
         const accountInspections = new HarnessAccountInspectionCache();
         const host = new AppServerHost({
+          watchRebindRegistry: registry,
           stockCodexPath: values["stock-codex"] ?? "",
           arguments: [],
           environment: hostEnvironment,
@@ -184,6 +186,10 @@ export async function runSharedHostService(
           officialRuntimeScope: official.officialRuntimeScope,
           codexRuntimeControl: official.codexRuntimeControl,
           accountControl: official.accountControl,
+          officialRateLimits: official.accountRateLimits,
+          ...(official.codexAuth ? { codexAuth: official.codexAuth } : {}),
+          subscribeCodexAuthChanged: official.subscribeCodexAuthChanged,
+          broadcastCodexAuthChanged: official.broadcastCodexAuthChanged,
           modelPrices: prices,
           usageStatistics,
           releaseAnnouncement,
@@ -193,7 +199,17 @@ export async function runSharedHostService(
           ...(updateCoordinator ? { updateCoordinator } : {}),
           ...installed,
           ...(values.plugins
-            ? { pluginRoots: [values.plugins, ...installed.pluginRoots.slice(1)] }
+            ? (() => {
+                const resolvedPlugins = path.resolve(values.plugins);
+                const knownSharedRoots = new Set([
+                  path.resolve(installed.pluginRoots[0] ?? ""),
+                  path.resolve(path.dirname(fileURLToPath(runtimeUrl)), "..", "adapters"),
+                ]);
+                return {
+                  pluginRoots: [values.plugins, ...installed.pluginRoots.slice(1)],
+                  sharedPluginRoots: knownSharedRoots.has(resolvedPlugins) ? [values.plugins] : [],
+                };
+              })()
             : {}),
           onDelegationApi: (api) => {
             delegation = api;
@@ -247,6 +263,7 @@ export async function runSharedHostService(
           channel = await startClientChannelServer({
             environment: env,
             owner: "service",
+            nativeCodexHome: official.officialRuntimeScope.permanentHome,
             nativeSession: (streams) => nativeRelaySession(official.officialRuntimeScope, streams),
             externalSession: (streams) => owner.createSession(streams),
             shutdown: {
@@ -264,7 +281,12 @@ export async function runSharedHostService(
               respondClient: (input) => host.respondClient(input),
             },
             peerDelegation: (params) => registry.handlePeerDelegationChannelRequest(params),
-            peerWatchNudge: (params) => registry.handlePeerWatchNudgeChannelRequest(params),
+            watchSets: registry,
+            peerWatchNudge: (params) => {
+              const result = registry.handlePeerWatchNudgeChannelRequest(params);
+              host.observeRemotePeerEvent(params);
+              return result;
+            },
           });
           console = await startConsoleControlServer({
             environment: env,

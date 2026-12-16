@@ -51,9 +51,9 @@ description: 发布 codexhost 正式版、预览版，编写或确认 Release No
 
 1. 检查工作区、当前分支、远端与已有标签；快进同步 `main`，不覆盖无关修改。
 2. 检查目标版本是否已存在于 npm 或 GitHub，是否有正在运行的发布。已推送标签不等于已发布；取消发布也不保证 npm 从未接受某个平台包。
-3. 新版本用 `npm run release:prepare -- <version>` 同步四个版本文件，检查 diff。
-4. 选择等待 CI 时，仅核对四个版本文件的 diff，不在本地跑全套 `npm run check`；选择不等 CI 时，才在本地执行 `npm run check` 兜底（已有无关问题阻断时，报告具体文件、步骤和未执行检查，不顺手修复；不得声称全部通过）。
-5. 只提交四个版本文件，使用 `chore: prepare v<version>`，推送 `main`。
+3. 新版本用 `npm run release:prepare -- <version>` 同步七个版本文件（根目录 `package.json`、`package-lock.json`、`Cargo.toml`、`Cargo.lock` 与 `apps/desktop-shell/src-tauri/` 下的 `Cargo.toml`、`Cargo.lock`、`tauri.conf.json`），核对全部 diff。
+4. 选择等待 CI 时，仅核对这七个版本文件的 diff，不在本地跑全套 `npm run check`；选择不等 CI 时，才在本地执行 `npm run check` 兜底（已有无关问题阻断时，报告具体文件、步骤和未执行检查，不顺手修复；不得声称全部通过）。
+5. 只提交这七个版本文件（务必包含 `apps/desktop-shell/src-tauri/` 下三个文件，否则打包阶段 `--locked` 会失败），使用 `chore: prepare v<version>`，推送 `main`。
 6. 选择等待 CI 时，确认**标签目标 SHA 对应的 `main push` CI**成功，包含四个基线 job。不能用另一提交的 CI、本地检查、PR CI 或手动单平台 CI 代替。选择不等 CI 时，使用下述手动发布选项；不得将跳过报告为通过。
 
 CI 失败时查看失败 step 和原始诊断。不自动重试测试或放宽超时；只有核实为可重试的临时故障并获授权后才重跑失败 jobs。重跑完成前不得报告 CI 通过。
@@ -114,11 +114,6 @@ skip_npm=false
 
 - 检查实际 workflow run ID、事件、目标 tag / SHA 和输入，不只看工作流名字。
 - 没有 `gh` 时可用 GitHub REST API；凭据只在进程内读取，不打印 Token，不写入日志或文档，不把凭据放到命令行参数中。
-- **Windows SignPath 签名审批（当仓库变量 `SIGNPATH_RELEASE_SIGNING_POLICY` 已启用时）**：
-  - `release-packages.yml` 的 Windows `package` jobs（`windows-x64`、`windows-arm64`）会对每个架构依次提交 2 轮 SignPath 签名请求（第 1 轮：7 个自研 `.exe`；第 2 轮：Inno Setup 安装包 `.exe`），在 SignPath `CodexHost [OSS]` 组织（`https://app.signpath.io/Web/dbf57498-fa81-4e2e-b059-cc7e8cf83a55/SigningRequests`）等待审批（单步超时 3600 秒）。
-  - 仅在用户已明确确认本次发布的版本、Tag / Commit SHA 与文案并授权本次发布流程后，若用户处于远程/不方便手动操作，Agent 可使用本地 `ego-browser`（复用用户已登录会话）打开 SignPath `SigningRequests` 页面协助审批。
-  - 每次点击 `Approve` 前，**必须核对待审批请求的 GitHub Workflow Run ID、Commit SHA / Tag 与本次用户授权的发布完全一致**；发现不一致或来源不明的请求必须停止并报告，不得批准。
-  - 若 `ego-browser` 未登录 SignPath 或触发密码 / 2FA 验证，按 `ego-browser` 规范调用 `handOff()` 交回用户完成登录，不猜测凭据；严禁编写绕过审批或脱离本次发布授权的无人值守后台自动审批脚本。
 - 用户说“暂停”：取消本次发布 run，不默认禁用整个工作流。取消后核实各 job 与已发布包 / Release；GitHub Actions 不支持暂停后原地续跑。
 - 恢复静默预览发行时，继续从 `main` 手动 dispatch 并显式传 `github_prerelease=true`。**不要直接重跑原来的 tag push run**，否则仍会按默认正式发行执行。
 - 默认只重跑失败 jobs；npm 若已接受某个版本，先核实产物与重跑脚本的幂等性，不修改内容再发布同一版本。

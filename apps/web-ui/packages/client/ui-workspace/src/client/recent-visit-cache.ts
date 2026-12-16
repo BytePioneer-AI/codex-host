@@ -1,11 +1,29 @@
 /** Origin-local open-tab identities, never a title/history cache or proof of Host ownership. */
 import type { SessionTarget } from "@deepseek-ai/dsh-api-session-controller/client";
+import { getRelayV2HostId, scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 
 export interface RecentVisit {
   readonly sessionId: SessionId;
   readonly target: SessionTarget;
   readonly lastVisitedAt: number;
+}
+
+interface RecentVisitReplacement {
+  readonly sourceId: SessionId;
+  readonly visit: RecentVisit;
+}
+
+export function replaceRecentVisit(
+  entries: readonly RecentVisit[],
+  { sourceId, visit }: RecentVisitReplacement,
+): RecentVisit[] {
+  const anchor = entries.some((entry) => entry.sessionId === sourceId) ? sourceId : visit.sessionId;
+  const replaced = entries.flatMap((entry) =>
+    entry.sessionId === anchor ? [visit] : entry.sessionId === visit.sessionId ? [] : [entry],
+  );
+  if (!replaced.includes(visit)) replaced.push(visit);
+  return replaced;
 }
 
 const CACHE_KEY = "codexhost.web.session-tabs.v2:local";
@@ -106,10 +124,15 @@ export class RecentVisitCache {
   }
 
   /** Preserve stored order; update existing identities in place and append only explicit new opens. */
-  update(visits: readonly RecentVisit[], remove?: (entry: RecentVisit) => boolean): void {
+  update(
+    visits: readonly RecentVisit[],
+    remove?: (entry: RecentVisit) => boolean,
+    replacement?: RecentVisitReplacement,
+  ): void {
     if (!this.enabled) return;
     try {
-      const entries = this.latest().filter((entry) => remove?.(entry) !== true);
+      const latest = this.latest().filter((entry) => remove?.(entry) !== true);
+      const entries = replacement ? replaceRecentVisit(latest, replacement) : latest;
       const positions = new Map(entries.map((entry, index) => [entry.sessionId, index]));
       for (const entry of visits) {
         if (remove?.(entry) === true) continue;
@@ -140,17 +163,21 @@ export class RecentVisitCache {
         this.failed();
         return;
       }
-      if (localStorage.getItem(CACHE_KEY) !== next) localStorage.setItem(CACHE_KEY, next);
-      localStorage.removeItem(PREVIOUS_CACHE_KEY);
-      localStorage.removeItem(LEGACY_CACHE_KEY);
+      const cacheKey = scopeRelayV2StorageKey(CACHE_KEY);
+      if (localStorage.getItem(cacheKey) !== next) localStorage.setItem(cacheKey, next);
+      if (getRelayV2HostId() === "") {
+        localStorage.removeItem(PREVIOUS_CACHE_KEY);
+        localStorage.removeItem(LEGACY_CACHE_KEY);
+      }
     } catch {
       this.failed();
     }
   }
 
   private latest(): readonly RecentVisit[] {
-    const raw = localStorage.getItem(CACHE_KEY);
+    const raw = localStorage.getItem(scopeRelayV2StorageKey(CACHE_KEY));
     if (raw !== null) return decode(raw, 2);
+    if (getRelayV2HostId() !== "") return [];
     const previous = localStorage.getItem(PREVIOUS_CACHE_KEY);
     return decode(previous ?? localStorage.getItem(LEGACY_CACHE_KEY), 1);
   }

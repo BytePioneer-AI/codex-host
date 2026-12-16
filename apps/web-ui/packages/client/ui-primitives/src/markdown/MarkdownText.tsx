@@ -32,7 +32,6 @@ import type {
   MarkdownResponseAnnotations,
   ReferenceTargets,
 } from "./render.tsx";
-import "katex/dist/katex.min.css";
 import css from "./MarkdownText.module.css";
 
 export type {

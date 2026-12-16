@@ -32,6 +32,7 @@ class FakeTransport implements QwenCodeSdkTransportLike {
   models: unknown = SESSION_MODELS;
   sessionId = "550e8400-e29b-41d4-a716-446655440000";
   readonly openCalls: QwenCodeOpenInput[] = [];
+  readonly runTurnTexts: string[] = [];
   readonly setModelCalls: string[] = [];
   readonly setModeCalls: HarnessPermissionModeId[] = [];
   closed = false;
@@ -53,10 +54,11 @@ class FakeTransport implements QwenCodeSdkTransportLike {
   }
 
   runTurn(
-    _text: string,
+    text: string,
     onEvent: (event: QwenCodeTransportEvent) => void,
     onPermission: (request: QwenCodePermissionRequest) => Promise<QwenCodePermissionResponse>,
   ): Promise<{ status: "succeeded" | "failed" | "cancelled" }> {
+    this.runTurnTexts.push(text);
     if (!this.runTurnImplementation) throw new Error("FakeTransport has no Turn implementation");
     return this.runTurnImplementation(onEvent, onPermission);
   }
@@ -280,12 +282,12 @@ describe("QwenCodeAdapter", () => {
       { createTransport, randomUUID: () => "item-1" },
     );
     const environment = {
-      CODEXHOST_DELEGATION_THREAD_ID: "child-thread-1",
+      CODEXHOST_THREAD_ID: "child-thread-1",
       CODEXHOST_OVERRIDE: "session",
     };
     const expectedEnvironment = {
       CODEXHOST_BASE: "base",
-      CODEXHOST_DELEGATION_THREAD_ID: "child-thread-1",
+      CODEXHOST_THREAD_ID: "child-thread-1",
       CODEXHOST_OVERRIDE: "session",
     };
     const created = await adapter.open({ kind: "create", cwd: "/tmp", environment });
@@ -645,5 +647,76 @@ describe("QwenCodeAdapter", () => {
       vi.useRealTimers();
     }
     expect(transport.closed).toBe(true);
+  });
+
+  it("exposes /compress and executes manual compaction with contextCompaction item", async () => {
+    const transport = new FakeTransport();
+    transport.runTurnImplementation = async (onEvent) => {
+      onEvent({ type: "compaction.boundary", preTokens: 160_000 });
+      onEvent({ type: "agent.text", text: "Context compressed (160K -> 24K)." });
+      return { status: "succeeded" };
+    };
+    let uuidSeq = 0;
+    const adapter = new QwenCodeAdapter(
+      {},
+      { createTransport: () => transport, randomUUID: () => `qwen-item-${++uuidSeq}` },
+    );
+    expect(adapter.commandCatalog.commands).toMatchObject([
+      { id: "qwen.compress", invocation: "/compress", argumentMode: "text" },
+    ]);
+    const opened = await adapter.open({ kind: "create", cwd: "/tmp" });
+    if (!opened.ok) throw new Error("open failed");
+    const session = opened.value;
+    const outputs: Array<{
+      kind: string;
+      event?: { type: string; snapshot?: { item: { type: string } } };
+    }> = [];
+    const collect = (async () => {
+      for await (const output of session.outputs) {
+        outputs.push(output as (typeof outputs)[number]);
+      }
+    })();
+    const catalog = await session.commands?.list();
+    expect(catalog).toMatchObject({
+      ok: true,
+      value: { commands: [{ id: "qwen.compress", invocation: "/compress" }] },
+    });
+    const turnId = hostTurnIdSchema.parse("qwen-compress-1");
+    const started = await session.commands?.execute({
+      turnId,
+      commandId: "qwen.compress",
+      arguments: { text: "keep api contract" },
+    });
+    expect(started).toEqual({ ok: true, value: { turnId } });
+    await vi.waitFor(() =>
+      expect(outputs.some((o) => o.kind === "event" && o.event?.type === "turn.completed")).toBe(
+        true,
+      ),
+    );
+    expect(transport.runTurnTexts).toEqual(["/compress keep api contract"]);
+    expect(
+      outputs.filter(
+        (o) =>
+          o.kind === "event" &&
+          o.event?.type === "item.completed" &&
+          o.event?.snapshot?.item.type === "contextCompaction",
+      ),
+    ).toHaveLength(1);
+    const completedTurn = outputs.find(
+      (o) => o.kind === "event" && o.event?.type === "turn.completed",
+    );
+    expect(completedTurn?.event).not.toHaveProperty("nativeTurnRef");
+    const snapshot = await session.readSnapshot();
+    expect(snapshot.ok).toBe(true);
+    if (!snapshot.ok) throw new Error("readSnapshot failed");
+    expect(snapshot.value.turns).toEqual([]);
+    expect(
+      await session.commands?.execute({
+        turnId: hostTurnIdSchema.parse("bad"),
+        commandId: "qwen.unknown",
+      }),
+    ).toMatchObject({ ok: false, error: { code: "unsupported" } });
+    await session.close();
+    await collect;
   });
 });

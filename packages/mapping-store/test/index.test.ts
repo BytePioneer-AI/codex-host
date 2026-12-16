@@ -851,6 +851,12 @@ describe("mapping-store package", () => {
       ]);
       expect(renamed).toMatchObject({ title: "User title", updatedAt: now.toISOString() });
       expect(native).toEqual(renamed);
+      await expect(
+        store.setTitle(id, "Late delegation title", { expectedTitle: "First native title" }),
+      ).resolves.toEqual(renamed);
+      await expect(
+        store.setTitle(id, "Improved delegation title", { expectedTitle: "User title" }),
+      ).resolves.toMatchObject({ title: "Improved delegation title" });
     } finally {
       await store.close();
     }
@@ -1483,110 +1489,214 @@ it("does not discard organization metadata when optional usage cache is invalid"
   await reopened.close();
 });
 
-it("indexes subagents by parent and hydrates evicted turnMappings from disk beyond the LRU cap", async () => {
+it("caches official role snapshots in memory and batches turn completion persistence atomically", async () => {
+  const directory = await temporaryStoreDirectory();
+  let coreReplaceCount = 0;
+  const store = new MappingStore({
+    directory,
+    beforeReplace() {
+      coreReplaceCount += 1;
+    },
+  });
+  await store.initialize();
+
+  // Official role snapshots stay cached in memory without re-reading disk after initialize/save.
+  const officialId = hostThreadIdSchema.parse("official-role-cached");
+  const roleSnapshot = {
+    slug: "architect",
+    name: "Architect",
+    avatar: "builtin:pm-otter" as const,
+    accentColor: "aqua" as const,
+  };
+  await store.saveOfficialRoleSnapshot(officialId, roleSnapshot);
+  // Remove the underlying file behind the store's back to prove reads are served from memory.
+  await rm(path.join(directory, "official-role-snapshots", `${officialId}.json`));
+  await expect(store.getOfficialRoleSnapshot(officialId)).resolves.toEqual(roleSnapshot);
+  await expect(store.listOfficialRoleSnapshots()).resolves.toEqual(
+    new Map([[officialId, roleSnapshot]]),
+  );
+  await store.removeOfficialRoleSnapshot(officialId);
+  await expect(store.getOfficialRoleSnapshot(officialId)).resolves.toBeNull();
+
+  // Batched upsertTurnMappings writes core record once + metadata sidecar once.
+  await createReady(store);
+  const before = await store.getThread(threadId);
+  const replacesBeforeBatch = coreReplaceCount;
+  const turnMapping = mapping(1);
+  const updated = await store.upsertTurnMappings(threadId, [turnMapping], {
+    turnTimes: {
+      [turnMapping.hostTurnId]: { startedAtMs: 1_000, completedAtMs: 2_500 },
+    },
+    usageMeasurements: {
+      expectedNativeSessionRef: nativeRef,
+      values: {
+        outputTokensPerSecond: { version: 4 as const, value: 100, turnId: "turn-1", at: 100 },
+      },
+    },
+    metadataPatch: { preview: "Batched preview" },
+  });
+  expect(updated.preview).toBe("Batched preview");
+  expect(updated.turnMappings).toHaveLength(1);
+  expect(updated.revision).toBe((before?.revision ?? 0) + 1);
+  // 1 atomic core write for the entire batched turn completion.
+  expect(coreReplaceCount - replacesBeforeBatch).toBe(1);
+
+  // Reopen from disk to confirm every batched field survived persistence.
+  await store.close();
+  const reopened = new MappingStore({ directory });
+  await reopened.initialize();
+  const reloaded = await reopened.getThread(threadId);
+  expect(reloaded?.preview).toBe("Batched preview");
+  expect(reloaded?.turnMappings).toHaveLength(1);
+  expect(reloaded?.turnTimes).toEqual({
+    [turnMapping.hostTurnId]: { startedAtMs: 1_000, completedAtMs: 2_500 },
+  });
+  expect(reloaded?.usageMeasurements?.values.outputTokensPerSecond?.value).toBe(100);
+  await reopened.close();
+});
+
+it("persists, deduplicates, forward-parses, and invalidates optional usageSnapshot sidecar state", async () => {
   const directory = await temporaryStoreDirectory();
   const store = new MappingStore({ directory });
   await store.initialize();
-  const parentId = hostThreadIdSchema.parse("parent-lru");
-  const childId = hostThreadIdSchema.parse("child-lru");
-  await store.createProvisional({
-    hostThreadId: parentId,
-    createRequestId: "req-parent-lru",
-    harnessId: harnessIdSchema.parse("pi"),
-    cwd: "/workspace",
-    transportModelId: "codexhost/pi-native",
-    ephemeral: false,
-    historyMode: "legacy",
-  });
-  await store.commitReady({
-    hostThreadId: parentId,
-    nativeSessionRef: nativeSessionRefSchema.parse({
-      harnessId: "pi",
-      nativeSessionId: "native-parent-lru",
-      formatVersion: 1,
-    }),
-    turnMappings: [
-      {
-        hostTurnId: hostTurnIdSchema.parse("turn-parent-1"),
-        nativeTurnRef: {
-          harnessId: harnessIdSchema.parse("pi"),
-          nativeSessionId: "native-parent-lru",
-          nativeTurnKey: "native-turn-parent-1",
-          formatVersion: 1,
-        },
-      },
-    ],
-  });
-  await store.createProvisional({
-    hostThreadId: childId,
-    createRequestId: "req-child-lru",
-    harnessId: harnessIdSchema.parse("pi"),
-    cwd: "/workspace",
-    transportModelId: "codexhost/pi-native",
-    ephemeral: false,
-    historyMode: "legacy",
-    subagent: {
-      parentHostThreadId: parentId,
-      nativeSubagentId: "sub-lru-1",
+  await createReady(store);
+  await store.updateMetadata(threadId, { preview: "keep preview", projectId: "project" });
+  const turn1 = mapping(1);
+  const turn2 = mapping(2);
+  await store.upsertTurnMappings(threadId, [turn1, turn2]);
+  const before = await store.getThread(threadId);
+  const corePath = path.join(directory, "threads", `${threadId}.json`);
+  const metadataPath = path.join(directory, "thread-metadata", `${threadId}.json`);
+  const coreBefore = await readFile(corePath, "utf8");
+
+  const values = {
+    inputTokens: 12_000,
+    cachedInputTokens: 9_000,
+    outputTokens: 1_500,
+    totalTokens: 13_500,
+    totalCostUsd: 0.42,
+    costSource: "publicPrice" as const,
+    unpricedModels: ["custom-model"],
+    contextUsedTokens: 45_000,
+    contextWindowTokens: 200_000,
+    contextUsagePercent: 22.5,
+    sessionCacheHitRatePercent: 75,
+  };
+  const saved = await store.saveUsageSnapshot(threadId, nativeRef, values);
+  expect(saved).toMatchObject({
+    revision: before?.revision,
+    updatedAt: before?.updatedAt,
+    preview: "keep preview",
+    usageSnapshot: {
+      nativeSessionRef: nativeRef,
+      lastHostTurnId: turn2.hostTurnId,
+      turnCount: 2,
+      values,
     },
   });
-  await store.commitReady({
-    hostThreadId: childId,
-    nativeSessionRef: nativeSessionRefSchema.parse({
-      harnessId: "pi",
-      nativeSessionId: "native-parent-lru",
-      formatVersion: 1,
-    }),
+  expect(await readFile(corePath, "utf8")).toBe(coreBefore);
+  expect(JSON.parse(await readFile(metadataPath, "utf8"))).toMatchObject({
+    projectId: "project",
+    usageSnapshot: {
+      nativeSessionRef: nativeRef,
+      lastHostTurnId: turn2.hostTurnId,
+      turnCount: 2,
+      values,
+    },
   });
-  await expect(
-    store.findSubagentThread(parentId, "sub-lru-1", "native-parent-lru"),
-  ).resolves.toMatchObject({ hostThreadId: childId });
-  await expect(
-    store.findSubagentThread(parentId, "sub-lru-1", "other-session"),
-  ).resolves.toBeNull();
-  await expect(store.listSubagentThreads(parentId)).resolves.toHaveLength(1);
 
-  // Exceed the 128-thread turnMappings LRU cache so parentId is evicted and must hydrate from disk.
-  for (let index = 0; index < 132; index += 1) {
-    const id = hostThreadIdSchema.parse(`lru-thread-${index}`);
-    const nativeSessionId = `native-lru-${index}`;
-    await store.createProvisional({
-      hostThreadId: id,
-      createRequestId: `req-lru-${index}`,
-      harnessId: harnessIdSchema.parse("pi"),
-      cwd: "/workspace",
-      transportModelId: "codexhost/pi-native",
-      ephemeral: false,
-      historyMode: "legacy",
-    });
-    await store.commitReady({
-      hostThreadId: id,
-      nativeSessionRef: nativeSessionRefSchema.parse({
-        harnessId: "pi",
-        nativeSessionId,
-        formatVersion: 1,
-      }),
-      turnMappings: [
-        {
-          hostTurnId: hostTurnIdSchema.parse(`turn-lru-${index}`),
-          nativeTurnRef: {
-            harnessId: harnessIdSchema.parse("pi"),
-            nativeSessionId,
-            nativeTurnKey: `native-turn-lru-${index}`,
-            formatVersion: 1,
-          },
-        },
-      ],
-    });
-  }
+  // Identical values must not rewrite the metadata file.
+  const stamp = await stat(metadataPath, { bigint: true });
+  await store.saveUsageSnapshot(threadId, nativeRef, values);
+  expect((await stat(metadataPath, { bigint: true })).mtimeNs).toBe(stamp.mtimeNs);
+  expect((await stat(metadataPath, { bigint: true })).ino).toBe(stamp.ino);
 
-  const summaries = await store.listThreadSummaries();
-  expect(summaries).toHaveLength(134);
-  expect(summaries.every((entry) => !("turnMappings" in entry))).toBe(true);
-  const hydrated = await store.getThread(parentId);
-  expect(hydrated?.turnMappings.map((entry) => entry.hostTurnId)).toEqual(["turn-parent-1"]);
-  await store.removeThread(childId);
-  await expect(store.findSubagentThread(parentId, "sub-lru-1")).resolves.toBeNull();
-  await expect(store.listSubagentThreads(parentId)).resolves.toEqual([]);
+  // Mismatched nativeSessionRef must be ignored.
+  const wrongRef = nativeSessionRefSchema.parse({ ...nativeRef, nativeSessionId: "other" });
+  expect((await store.saveUsageSnapshot(threadId, wrongRef, null)).usageSnapshot?.values).toEqual(
+    values,
+  );
+
+  // Forward-compatible parsing: extra future fields inside usageSnapshot & values are tolerated.
   await store.close();
+  const rawMeta = JSON.parse(await readFile(metadataPath, "utf8"));
+  rawMeta.usageSnapshot.futureEnvelopeField = "ignored-by-older-reader";
+  rawMeta.usageSnapshot.values.futureMetric = 999;
+  await writeFile(metadataPath, JSON.stringify(rawMeta));
+  const reopened = new MappingStore({ directory });
+  await reopened.initialize();
+  expect((await reopened.getThread(threadId))?.usageSnapshot?.values).toEqual(values);
+
+  // In-place last-turn rollback (same nativeSessionRef) clears stale usageSnapshot.
+  const current = await reopened.getThread(threadId);
+  if (!current) throw new Error("Missing thread");
+  const rolledBack = await reopened.replaceReadySessionAfterLastTurn({
+    hostThreadId: threadId,
+    expectedRevision: current.revision,
+    expectedNativeSessionRef: nativeRef,
+    nativeSessionRef: nativeRef,
+    turnMappings: [turn1],
+  });
+  expect(rolledBack.usageSnapshot).toBeUndefined();
+  expect(JSON.parse(await readFile(metadataPath, "utf8"))).not.toHaveProperty("usageSnapshot");
+  expect(JSON.parse(await readFile(corePath, "utf8"))).not.toHaveProperty("usageSnapshot");
+
+  // Delayed save carrying the pre-rollback boundary must be rejected even on the same nativeSessionRef,
+  // and must remain rejected after a new turn restores the same turn count with a different turn ID.
+  const staleAfterRollback = await reopened.saveUsageSnapshot(threadId, nativeRef, values, {
+    turnCount: 2,
+    lastHostTurnId: turn2.hostTurnId,
+  });
+  expect(staleAfterRollback.usageSnapshot).toBeUndefined();
+  const turn3 = mapping(3);
+  await reopened.upsertTurnMappings(threadId, [turn3]);
+  const staleAfterNewTurn = await reopened.saveUsageSnapshot(threadId, nativeRef, values, {
+    turnCount: 2,
+    lastHostTurnId: turn2.hostTurnId,
+  });
+  expect(staleAfterNewTurn.usageSnapshot).toBeUndefined();
+  expect(JSON.parse(await readFile(metadataPath, "utf8"))).not.toHaveProperty("usageSnapshot");
+  // Roll back turn3 to return to [turn1] before continuing.
+  const currentBeforeTrim = await reopened.getThread(threadId);
+  if (!currentBeforeTrim) throw new Error("Missing thread");
+  await reopened.replaceReadySessionAfterLastTurn({
+    hostThreadId: threadId,
+    expectedRevision: currentBeforeTrim.revision,
+    expectedNativeSessionRef: nativeRef,
+    nativeSessionRef: nativeRef,
+    turnMappings: [turn1],
+  });
+
+  // Re-save on 1 turn, then shrink turnMappings via reconcileTurnMappings -> clears usageSnapshot.
+  await reopened.saveUsageSnapshot(threadId, nativeRef, values);
+  expect((await reopened.getThread(threadId))?.usageSnapshot?.turnCount).toBe(1);
+  const reconciled = await reopened.reconcileTurnMappings(threadId, []);
+  expect(reconciled.usageSnapshot).toBeUndefined();
+  expect(reconciled.preview).toBe("keep preview");
+
+  // Corrupt usageSnapshot degrades to undefined without losing organization metadata.
+  await reopened.close();
+  const corruptMeta = JSON.parse(await readFile(metadataPath, "utf8"));
+  corruptMeta.usageSnapshot = {
+    nativeSessionRef: nativeRef,
+    values: { contextUsedTokens: 100 }, // missing contextWindowTokens
+  };
+  await writeFile(metadataPath, JSON.stringify(corruptMeta));
+  const afterCorrupt = new MappingStore({ directory });
+  await afterCorrupt.initialize();
+  const recordAfterCorrupt = await afterCorrupt.getThread(threadId);
+  expect(recordAfterCorrupt).toMatchObject({ preview: "keep preview", projectId: "project" });
+  expect(recordAfterCorrupt?.usageSnapshot).toBeUndefined();
+
+  // Legacy record without usageSnapshot loads cleanly.
+  await afterCorrupt.close();
+  const legacyMeta = JSON.parse(await readFile(metadataPath, "utf8"));
+  delete legacyMeta.usageSnapshot;
+  await writeFile(metadataPath, JSON.stringify(legacyMeta));
+  const legacyStore = new MappingStore({ directory });
+  await legacyStore.initialize();
+  const legacyRecord = await legacyStore.getThread(threadId);
+  expect(legacyRecord).toMatchObject({ preview: "keep preview", projectId: "project" });
+  expect(legacyRecord?.usageSnapshot).toBeUndefined();
+  await legacyStore.close();
 });

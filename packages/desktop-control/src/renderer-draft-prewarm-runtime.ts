@@ -1,5 +1,6 @@
 import { retainRendererHostResponses } from "./renderer-host-response-ownership.js";
 import { isolateRendererPrewarmConsumption } from "./renderer-prewarm-consumption.js";
+import type { RendererDraftRole } from "./renderer-draft-role.js";
 
 export interface DraftPrewarmPolicyTarget {
   [key: string]: unknown;
@@ -725,6 +726,7 @@ export function createDraftPrewarmPolicyBridge(
       model: string | null,
       draftId?: string,
       creationModes?: readonly Record<string, unknown>[],
+      deferPrewarm = false,
     ): boolean {
       if (disposed || (isCurrentManager && !isCurrentManager()))
         throw new Error("Renderer request manager is retired");
@@ -732,11 +734,26 @@ export function createDraftPrewarmPolicyBridge(
         throw new Error("Draft route Model must be a codexhost transport carrier");
       }
       restoreConsumption?.selectDraft(draftId, model, creationModes);
-      if (selectedModel === model) return false;
-      selectedModel = model;
+      const prewarmModel = deferPrewarm ? null : model;
+      if (selectedModel === prewarmModel) return false;
+      selectedModel = prewarmModel;
       prewarmGeneration += 1;
       discardExternalPrewarms();
       return true;
+    },
+    selectRole(
+      draftId: string,
+      role: RendererDraftRole | null,
+      creationModes?: readonly Record<string, unknown>[],
+    ): void {
+      if (
+        disposed ||
+        hostId !== "local" ||
+        !restoreConsumption ||
+        (isCurrentManager && !isCurrentManager())
+      )
+        throw new Error("Local Renderer draft routing is unavailable");
+      restoreConsumption.selectRole(draftId, role, creationModes);
     },
     clear(): Promise<void> {
       if (disposed || (isCurrentManager && !isCurrentManager()))

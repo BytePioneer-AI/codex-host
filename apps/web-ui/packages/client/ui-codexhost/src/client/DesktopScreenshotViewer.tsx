@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
+import { useBackDismiss } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DesktopScreenshotDisplay } from "@codexhost/shared-contracts/desktop-screenshot";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -114,7 +115,8 @@ export function DesktopScreenshotViewer({
     | { kind: "new"; from: Point; before: CropRect | undefined }
     | { kind: "resize"; anchor: Point; before: CropRect }
     | { kind: "move"; start: Point; before: CropRect }
-  >();
+    | undefined
+  >(undefined);
   const [tool, setTool] = useState<AnnotationTool>("pen");
   const [color, setColor] = useState<string>(ANNOTATION_COLORS[0]);
   const [marks, setMarks] = useState<readonly Annotation[]>([]);
@@ -122,7 +124,7 @@ export function DesktopScreenshotViewer({
   const [pendingText, setPendingText] = useState<PendingText>();
   const [error, setError] = useState<string>();
   const [chrome, setChrome] = useState(true);
-  const tap = useRef<{ x: number; y: number; at: number; multi: boolean }>();
+  const tap = useRef<{ x: number; y: number; at: number; multi: boolean } | undefined>(undefined);
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
   const [hint, setHint] = useState(() => {
@@ -134,13 +136,14 @@ export function DesktopScreenshotViewer({
   });
 
   const [typing, setTyping] = useState(false);
-  const blurTimer = useRef<ReturnType<typeof setTimeout>>();
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const messageRef = useRef<HTMLInputElement>(null);
   const [view, setView] = useState(() => viewportRect(false));
   const [area, setArea] = useState({ width: 0, height: 0 });
   const canvas = useRef<HTMLCanvasElement>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const resize = (): void => setView(viewportRect(typing));
@@ -196,18 +199,22 @@ export function DesktopScreenshotViewer({
 
   const key = useRef({ annotating, cropping, pendingText, onClose });
   key.current = { annotating, cropping, pendingText, onClose };
+  const dismissStep = useCallback(() => {
+    if (key.current.pendingText !== undefined) setPendingText(undefined);
+    else if (key.current.annotating) setAnnotating(false);
+    else if (key.current.cropping) cancelCrop();
+    else key.current.onClose();
+  }, []);
+  useBackDismiss(dialogRef, true, dismissStep);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
-      if (key.current.pendingText !== undefined) setPendingText(undefined);
-      else if (key.current.annotating) setAnnotating(false);
-      else if (key.current.cropping) cancelCrop();
-      else key.current.onClose();
+      dismissStep();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, []);
+  }, [dismissStep]);
 
   // Scale the image to fit the stage; the stage is rotated as a whole.
   const scale =
@@ -220,8 +227,10 @@ export function DesktopScreenshotViewer({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const pointers = useRef(new Map<number, Point>());
-  const gesture = useRef<{ distance: number; mid: Point; zoom: number; pan: Point }>();
-  const dragStart = useRef<{ at: Point; pan: Point }>();
+  const gesture = useRef<{ distance: number; mid: Point; zoom: number; pan: Point } | undefined>(
+    undefined,
+  );
+  const dragStart = useRef<{ at: Point; pan: Point } | undefined>(undefined);
   const viewRef = useRef({ zoom, pan, rotation });
   viewRef.current = { zoom, pan, rotation };
 
@@ -645,7 +654,13 @@ export function DesktopScreenshotViewer({
   };
 
   return createPortal(
-    <div className={css.root} role="dialog" aria-modal="true" aria-label={t("desktop.label")}>
+    <div
+      ref={dialogRef}
+      className={css.root}
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("desktop.label")}
+    >
       <div className={css.stage} style={stage}>
         <div className={`${css.bar} ${css.top} ${chrome || editing ? "" : css.hidden}`}>
           {cropping ? (

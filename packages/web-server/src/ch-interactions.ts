@@ -1,6 +1,6 @@
 import type { ClientInteraction, ClientThreadSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
-import type { EventHub } from "./transport.ts";
+import { type EventHub, RpcError } from "./transport.ts";
 
 type Answer = { answers?: Array<{ id: string; selected?: string[]; custom?: string }> };
 type ApprovalEffect = "allowOnce" | "allowForSession" | "allowAlways" | "deny";
@@ -202,6 +202,11 @@ function presentation(
         : {}),
     })),
     result(value) {
+      // Native async messages are dismissed with a per-question Skip, not a tool cancellation.
+      if (value === null && pending.request.method === "request_user_input_async")
+        return { answers: { [interaction.questions[0]!.id]: { answers: [] } } };
+      if (value === null && pending.request.method === "mcpServer/elicitation/request")
+        return { action: "cancel" };
       const answers: Record<string, { answers: string[] }> = {};
       for (const answer of (value as Answer | undefined)?.answers ?? []) {
         const question = interaction.questions.find((question) => question.id === answer.id);
@@ -216,6 +221,8 @@ function presentation(
     },
   };
 }
+
+const MAX_SESSION_VERSIONS = 512;
 
 export class ChInteractions {
   private pending = new Map<string, { sessionId: string; threadId: string; cancel: () => void }>();
@@ -234,6 +241,7 @@ export class ChInteractions {
     if (previousEpoch !== undefined && previousEpoch !== epoch) {
       this.bumpSessionVersion(sessionId);
     }
+    this.sessionEpochs.delete(sessionId);
     this.sessionEpochs.set(sessionId, epoch);
     const message = snapshot.thread.nativeInteractionError ?? snapshot.thread.nativeSendError;
     if (typeof message === "string") this.error(sessionId, message);
@@ -260,34 +268,36 @@ export class ChInteractions {
         (this.sessionVersions.get(sessionId) ?? 0) === sessionVersion &&
         this.sessionEpochs.get(sessionId) === epoch;
       this.pending.set(key, pending);
-      void invocation.result.then(
-        async (answer) => {
-          if (this.pending.get(key) !== pending || !isCurrent()) return;
-          try {
-            await this.host.respond({
-              epoch,
-              requestId: request.requestId,
-              threadId,
-              result: view.result(answer),
-            });
-            if (isCurrent()) this.error(sessionId, null);
-          } catch (error) {
-            if (this.pending.get(key) === pending) this.pending.delete(key);
-            if (!isCurrent()) return;
-            this.error(
-              sessionId,
-              error instanceof Error ? error.message : "Interaction response failed",
-            );
-            // Read-only reconciliation, never resend an answer after an unknown outcome.
-            const current = await this.host.snapshot(threadId).catch(() => undefined);
-            if (current && isCurrent() && current.cursor.epoch === epoch) {
-              this.update(current, sessionId);
-            }
+      const respond = async (answer: unknown) => {
+        if (this.pending.get(key) !== pending || !isCurrent()) return;
+        try {
+          await this.host.respond({
+            epoch,
+            requestId: request.requestId,
+            threadId,
+            result: view.result(answer),
+          });
+          if (isCurrent()) this.error(sessionId, null);
+        } catch (error) {
+          if (this.pending.get(key) === pending) this.pending.delete(key);
+          if (!isCurrent()) return;
+          this.error(
+            sessionId,
+            error instanceof Error ? error.message : "Interaction response failed",
+          );
+          // Read-only reconciliation, never resend an answer after an unknown outcome.
+          const current = await this.host.snapshot(threadId).catch(() => undefined);
+          if (current && isCurrent() && current.cursor.epoch === epoch) {
+            this.update(current, sessionId);
           }
-        },
-        () => {},
-      );
+        }
+      };
+      void invocation.result.then(respond, (error: unknown) => {
+        // Only an explicit dismissal answers the Host; withdrawing a card is not a reply.
+        if (error instanceof RpcError && error.code === "ASK_CANCELLED") return respond(null);
+      });
     }
+    this.pruneSessionTracking();
   }
   hasPending(sessionId: string): boolean {
     for (const value of this.pending.values()) {
@@ -296,13 +306,18 @@ export class ChInteractions {
     return false;
   }
   clearSession(sessionId: string): void {
-    this.bumpSessionVersion(sessionId);
-    this.sessionEpochs.delete(sessionId);
+    const hadEpoch = this.sessionEpochs.delete(sessionId);
+    let hadPending = false;
     for (const [key, value] of this.pending) {
       if (value.sessionId === sessionId) {
+        hadPending = true;
         this.pending.delete(key);
         value.cancel();
       }
+    }
+    if (hadPending || hadEpoch || this.sessionVersions.has(sessionId)) {
+      this.bumpSessionVersion(sessionId);
+      this.pruneSessionTracking();
     }
   }
   clear(): void {
@@ -314,6 +329,25 @@ export class ChInteractions {
     for (const value of pending) value.cancel();
   }
   private bumpSessionVersion(sessionId: string): void {
-    this.sessionVersions.set(sessionId, (this.sessionVersions.get(sessionId) ?? 0) + 1);
+    const next = (this.sessionVersions.get(sessionId) ?? 0) + 1;
+    this.sessionVersions.delete(sessionId);
+    this.sessionVersions.set(sessionId, next);
+  }
+  private pruneSessionTracking(): void {
+    if (
+      this.sessionVersions.size <= MAX_SESSION_VERSIONS &&
+      this.sessionEpochs.size <= MAX_SESSION_VERSIONS
+    )
+      return;
+    const activeSessions = new Set<string>();
+    for (const value of this.pending.values()) activeSessions.add(value.sessionId);
+    for (const key of this.sessionVersions.keys()) {
+      if (this.sessionVersions.size <= MAX_SESSION_VERSIONS) break;
+      if (!activeSessions.has(key)) this.sessionVersions.delete(key);
+    }
+    for (const key of this.sessionEpochs.keys()) {
+      if (this.sessionEpochs.size <= MAX_SESSION_VERSIONS) break;
+      if (!activeSessions.has(key)) this.sessionEpochs.delete(key);
+    }
   }
 }

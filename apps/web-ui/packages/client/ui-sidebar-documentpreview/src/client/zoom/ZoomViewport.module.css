@@ -10,6 +10,16 @@
   overflow: auto;
 }
 
+.frame[data-document-touch-zoom] .scrollport {
+  touch-action: pan-x pan-y;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .frame[data-document-touch-zoom] {
+    container-type: inline-size;
+  }
+}
+
 .surface {
   max-width: none;
 }

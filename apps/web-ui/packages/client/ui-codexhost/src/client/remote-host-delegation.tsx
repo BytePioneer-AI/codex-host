@@ -7,13 +7,15 @@ import type {
   InputTriggerCandidate,
   InputTriggerCrumb,
 } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
+import { formatDelegationMentionLink } from "@codexhost/shared-contracts/mentions";
 import {
-  formatDelegationMentionLink,
   REMOTE_PEERS_CHANGED_EVENT,
   resolveRemotePeerColor,
-  type DelegationHostHarnessOption,
-  type DelegationRemoteHostOption,
-  type RemotePeerColor,
+} from "@codexhost/shared-contracts/remote-peers";
+import type {
+  DelegationHostHarnessOption,
+  DelegationRemoteHostOption,
+  RemotePeerColor,
 } from "@codexhost/shared-contracts";
 import {
   harnessIconSources,

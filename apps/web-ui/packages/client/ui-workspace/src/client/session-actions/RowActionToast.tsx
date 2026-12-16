@@ -172,6 +172,8 @@ function plainNoticeText(
       return t("toast.unarchiveFailed", { message: toast.message });
     case "deleteFailed":
       return t("toast.deleteFailed", { message: toast.message });
+    case "pinReorderFailed":
+      return t("toast.pinReorderFailed");
     case "pinFailed":
       return t("toast.pinFailed", { message: toast.message });
     case "unpinFailed":

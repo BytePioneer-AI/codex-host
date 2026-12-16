@@ -6,7 +6,7 @@
 
 插件 Manifest 提供 `npm install -g @qwen-code/qwen-code@latest` 安装指引。运行时使用公共 `@codexhost/harness-discovery` 查找 `qwen`；显式路径通过 `CODEXHOST_QWEN_COMMAND` 指定，缺失或不可执行返回 `notInstalled`。
 
-SDK 需要 JavaScript 入口或原生可执行文件，不能直接使用 Windows npm 的 `.cmd` 包装器。Windows 上 `qwen.cmd` 会解析为同目录 `node_modules/@qwen-code/qwen-code/cli-entry.js`，由 SDK 使用 codexhost 的 Node Runtime 启动。工厂环境与每次 open 的 environment 合并，Session 覆盖优先；委派环境的 `CODEXHOST_DELEGATION_THREAD_ID` 随 create/resume 传给原生 CLI。
+SDK 需要 JavaScript 入口或原生可执行文件，不能直接使用 Windows npm 的 `.cmd` 包装器。Windows 上 `qwen.cmd` 会解析为同目录 `node_modules/@qwen-code/qwen-code/cli-entry.js`，由 SDK 使用 codexhost 的 Node Runtime 启动。工厂环境与每次 open 的 environment 合并，Session 覆盖优先；委派环境的 `CODEXHOST_THREAD_ID` 随 create/resume 传给原生 CLI。
 
 ## 检查、会话与配置
 

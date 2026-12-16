@@ -37,7 +37,7 @@ Harness ID 为 `cursor-cli`。插件通过 stdio 调用原生 `cursor-agent acp`
 | C5 | 自定义启动路径 | 条件必做 | P1 | 支持 | `command.ts` 接受显式命令或 `CODEXHOST_CURSOR_COMMAND`，见 `command.test.ts` |
 | C6 | 会话导入 | 可选 | P2 | 支持 | `session-import.ts` 仅导入已核验本地 ACP 会话，见 `session-import.test.ts` |
 | C7 | 全局用量统计 | 可选 | P2 | 不支持 | `adapter.ts` 未提供 `usageStatistics` |
-| C8 | 账号额度 | 可选 | P2 | 支持 | `account-usage.ts` 读取 Cursor Dashboard 的 Auto/API 原生额度，见 `account-usage.test.ts` |
+| C8 | 账号额度 | 可选 | P2 | 支持 | `account-usage.ts` 按 CLI 当前 OAuth 存储（明文文件、macOS 钥匙串、Windows DPAPI 或凭据管理器、Linux secret-tool）读取后查询 Dashboard 的 Auto/API 原生额度，见 `account-usage.test.ts` |
 | D1 | Workspace / 构建 | 预装时必做 | P1 | 支持 | 包内依赖和 TypeScript 项目引用指向 ACP 共享包 |
 | D2 | 预装清单 | 预装时必做 | P1 | 支持 | `scripts/release/harness-plugins.json` 已包含 `packages/adapters/cursor-cli`，见 `tests/release/payload.test.mjs` |
 | D3 | 加载测试 | 预装时必做 | P1 | 支持 | `packages/host-runtime/test/installed-harness-plugins.test.ts` 验证预装加载与工厂调用 |

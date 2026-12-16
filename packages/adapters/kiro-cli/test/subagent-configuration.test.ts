@@ -1,15 +1,11 @@
-import { kiroChildSnapshot } from "../src/subagents.js";
-import { KiroAdapter } from "../src/kiro-adapter.js";
-import { describe, expect, it } from "vitest";
-import { configureSubagentEvent, configureSubagentSnapshot } from "@codexhost/harness-adapter";
+import { expect, it } from "vitest";
 import type { HostSubagentDelegationItem } from "@codexhost/harness-adapter";
-import {
-  hostTurnIdSchema,
-  nativeTurnRefSchema,
-  nativeSessionRefSchema,
-} from "@codexhost/shared-contracts";
-const parent = { model: "parent-model", reasoningEffort: "high" };
+import { nativeSessionRefSchema, nativeTurnRefSchema } from "@codexhost/shared-contracts";
+import { testSubagentConfigurationContract } from "../../../../tests/fixtures/subagent-configuration-contract.js";
+import { KiroAdapter } from "../src/kiro-adapter.js";
 import { projectKiroToolCall } from "../src/projection.js";
+import { kiroChildSnapshot } from "../src/subagents.js";
+
 function delegation(config: Record<string, unknown>): HostSubagentDelegationItem {
   return projectKiroToolCall("call", {
     toolCallId: "call",
@@ -18,48 +14,8 @@ function delegation(config: Record<string, unknown>): HostSubagentDelegationItem
     metadata: { kiro: { kind: "agent-subtask", agentSubtaskId: "child" } },
   }) as HostSubagentDelegationItem;
 }
-describe("kiro-cli subagent configuration", () => {
-  it.each([{}, { model: "child-model", reasoningEffort: "low" }])(
-    "uses native configuration before parent defaults: %j",
-    (config) => {
-      const item = delegation(config);
-      const before = structuredClone(item);
-      const event = configureSubagentEvent(
-        { type: "item.started", turnId: hostTurnIdSchema.parse("turn"), item },
-        parent,
-      );
-      expect(event).toMatchObject({
-        item: {
-          type: "subagentDelegation",
-          prompt: "Check it",
-          subagents: [{ ...parent, ...config }],
-        },
-      });
-      expect(item).toEqual(before);
-      const snapshot = configureSubagentSnapshot(
-        {
-          turns: [
-            {
-              nativeTurnRef: nativeTurnRefSchema.parse({
-                harnessId: "kiro-cli",
-                nativeSessionId: "parent",
-                nativeTurnKey: "turn",
-                formatVersion: 1,
-              }),
-              input: [],
-              items: [{ item, outcome: { status: "succeeded" } }],
-              outcome: { status: "succeeded" },
-            },
-          ],
-        },
-        parent,
-      );
-      expect(snapshot.turns[0]?.items[0]?.item).toMatchObject({
-        subagents: [{ ...parent, ...config }],
-      });
-    },
-  );
-});
+
+testSubagentConfigurationContract("kiro-cli", delegation);
 
 it("materializes summary-only Kiro child history scoped to its verified parent", async () => {
   const item = delegation({ model: "native-child", reasoningEffort: "low" });

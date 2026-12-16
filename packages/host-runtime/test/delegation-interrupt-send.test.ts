@@ -59,7 +59,7 @@ function setup(initial: DelegationThreadStatus = "running") {
       };
     }),
   };
-  const registry = new DelegationControlRegistry();
+  const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 2_000 } });
   registry.register(api);
   registries.push(registry);
   return {

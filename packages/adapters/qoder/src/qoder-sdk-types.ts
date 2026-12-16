@@ -49,11 +49,34 @@ export type {
 };
 
 export interface QoderContextUsage {
+  model?: string;
+  summary?: {
+    model?: string;
+    window?: {
+      usedPercentage?: number;
+      sizeTokens?: number;
+      usedTokens?: number;
+      maxTokens?: number;
+      totalTokens?: number;
+    };
+  };
+  window?: {
+    usedPercentage?: number;
+    sizeTokens?: number;
+    usedTokens?: number;
+    maxTokens?: number;
+    totalTokens?: number;
+  };
   contextWindow?: {
     usedPercentage?: number;
+    sizeTokens?: number;
+    usedTokens?: number;
     totalTokens?: number;
     maxTokens?: number;
   };
+  usedPercentage?: number;
+  sizeTokens?: number;
+  usedTokens?: number;
   totalTokens?: number;
   maxTokens?: number;
 }

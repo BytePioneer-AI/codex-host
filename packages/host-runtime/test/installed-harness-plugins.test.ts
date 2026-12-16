@@ -1,5 +1,5 @@
 import path from "node:path";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
 
@@ -10,6 +10,7 @@ import { warmup as warmupClaude } from "@codexhost/adapter-claude-code/plugin";
 import { warmup as warmupAntigravity } from "@codexhost/adapter-antigravity/plugin";
 
 import { installedHarnessPluginOptions, loadHarnessPlugins } from "../src/index.js";
+import { copyPreinstalledPlugin } from "./preinstalled-plugin-fixture.js";
 
 const sourceRuntimeUrl = pathToFileURL(path.resolve("packages/host-runtime/dist/main.js")).href;
 const pluginRoot = path.resolve("packages/host-runtime/dist/plugins");
@@ -46,6 +47,7 @@ const unavailable: HarnessInspection = {
 function load(environment: NodeJS.ProcessEnv = {}) {
   return loadHarnessPlugins({
     roots: [pluginRoot],
+    sharedChunkRoots: [pluginRoot],
     context: {
       environment: { PATH: "", ...environment },
       platform: process.platform,
@@ -127,6 +129,7 @@ describe("installed Harness composition", () => {
   it("keeps managed macOS execution behind the plugin's Broker with no direct CLI fallback", async () => {
     const registry = await loadHarnessPlugins({
       roots: [pluginRoot],
+      sharedChunkRoots: [pluginRoot],
       context: {
         environment: { PATH: "", CODEXHOST_CLAUDE_COMMAND: "/must/not/spawn/in/background" },
         platform: "darwin",
@@ -195,15 +198,14 @@ it.runIf(Boolean(process.env.CODEXHOST_OPENCODE_REAL_COMMAND))(
     const plugins = path.join(root, "plugins");
     let registry: Awaited<ReturnType<typeof loadHarnessPlugins>> | undefined;
     try {
-      await cp(path.join(pluginRoot, "opencode"), path.join(plugins, "opencode"), {
-        recursive: true,
-      });
+      await copyPreinstalledPlugin("opencode", plugins, pluginRoot);
       await writeFile(
         path.join(plugins, "enabled.json"),
         JSON.stringify({ version: 1, enabled: ["opencode"] }),
       );
       registry = await loadHarnessPlugins({
         roots: [plugins],
+        sharedChunkRoots: [plugins],
         warmup: false,
         context: {
           environment: {

@@ -110,6 +110,14 @@ export function parseModelPriceTable(value: unknown): ModelPriceTableData | null
 }
 
 /**
+ * The JSON document in the text of `pricing.json`. The file is written by hand, and some Windows
+ * tools start a UTF-8 file with a byte order mark, which `JSON.parse` rejects.
+ */
+export function parseModelPriceOverridesText(text: string): unknown {
+  return JSON.parse(text.replace(/^\uFEFF/u, ""));
+}
+
+/**
  * User overrides: `{ "models": { "<model>" | "<provider>/<model>": { input, output,
  * cacheRead?, cacheWrite? } } }`, USD per million Tokens. Throws when any entry is invalid.
  */
@@ -188,7 +196,10 @@ export function priceNames(model: string): string[] {
   return [...names].filter((name) => name.length > 0);
 }
 
+let nextModelPriceLookupRevision = 0;
+
 export class ModelPriceLookup {
+  readonly revision: number = ++nextModelPriceLookupRevision;
   readonly #providers: ModelPriceTableData["providers"];
   readonly #overrides: ReadonlyMap<string, ModelPrice>;
   readonly #listings = new Map<string, Array<{ provider: string; entry: ModelPriceEntry }>>();
@@ -394,6 +405,7 @@ export class ModelPriceCatalog {
   #defaultLookup: ModelPriceLookup | null = null;
   #started: Promise<void> | null = null;
   #fetching: Promise<void> | null = null;
+  #reloadingOverrides: Promise<void> | null = null;
   #lastAttemptMs = 0;
   #timer: NodeJS.Timeout | undefined;
 
@@ -524,27 +536,46 @@ export class ModelPriceCatalog {
   }
 
   async #reloadOverrides(overridesPath: string): Promise<void> {
+    while (this.#reloadingOverrides) {
+      await this.#reloadingOverrides;
+    }
+    const run = this.#reloadOverridesOnce(overridesPath);
+    this.#reloadingOverrides = run;
+    const clear = (): void => {
+      if (this.#reloadingOverrides === run) {
+        this.#reloadingOverrides = null;
+      }
+    };
+    void run.then(clear, clear);
+    await run;
+  }
+
+  async #reloadOverridesOnce(overridesPath: string): Promise<void> {
     let version: string | null;
     try {
       const info = await stat(overridesPath);
-      version = `${info.mtimeMs}:${info.size}`;
+      version = `${info.ino}:${info.mtimeMs}:${info.ctimeMs}:${info.size}`;
     } catch {
       version = null;
     }
     if (version === this.#overridesVersion) return;
+    let nextOverrides: ReadonlyMap<string, ModelPrice>;
+    if (version === null) {
+      nextOverrides = new Map();
+    } else {
+      try {
+        nextOverrides = parseModelPriceOverrides(
+          parseModelPriceOverridesText(await readFile(overridesPath, "utf8")),
+        );
+      } catch (error) {
+        nextOverrides = new Map();
+        this.#options?.diagnose?.(
+          `Ignoring ${overridesPath}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    this.#overrides = nextOverrides;
     this.#overridesVersion = version;
     this.#lookup = null;
-    if (version === null) {
-      this.#overrides = new Map();
-      return;
-    }
-    try {
-      this.#overrides = parseModelPriceOverrides(JSON.parse(await readFile(overridesPath, "utf8")));
-    } catch (error) {
-      this.#overrides = new Map();
-      this.#options?.diagnose?.(
-        `Ignoring ${overridesPath}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
   }
 }

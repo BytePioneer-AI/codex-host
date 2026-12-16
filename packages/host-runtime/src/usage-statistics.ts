@@ -17,11 +17,15 @@ import type {
 
 import { withHostSessionTitles, type UsageSessionTitleRecord } from "./usage-session-titles.js";
 import { readUsageStatisticsSources } from "./usage-statistics-sources.js";
-import { createUsageStatisticsCalendar, shiftUsageDate } from "./usage-statistics-calendar.js";
+import {
+  createUsageStatisticsCalendar,
+  shiftUsageDate,
+  type UsageStatisticsCalendar,
+} from "./usage-statistics-calendar.js";
 import {
   USAGE_CACHE_VERSION,
   createHarnessUsageCache,
-  iterateDeduplicatedHarnessEntries,
+  forEachDeduplicatedHarnessEntry,
   persistHarnessCache,
   readPersistedHarnessCache,
   removeHarnessSource,
@@ -29,6 +33,7 @@ import {
   usageCacheFilePath,
   verifyPersistedHarnessCache,
   type HarnessUsageCache,
+  type UsageEntryView,
   type UtcRangeBounds,
 } from "./usage-statistics-store.js";
 
@@ -81,6 +86,64 @@ function computeUtcRangeBounds(from: string | null, to: string): UtcRangeBounds 
 const SESSIONS_PER_MEASURE = 50;
 const MODELS_PER_SESSION = 16;
 const TEXT_COLLATOR = new Intl.Collator();
+const MAX_CALENDAR_CACHE = 8;
+const MAX_OPTIONS_CACHE = 16;
+const MAX_RESULT_CACHE = 24;
+
+type PureUsageStatisticsResult = Omit<UsageStatisticsResult, "reading" | "failures">;
+
+interface RangeOptionsSnapshot {
+  readonly options: UsageStatisticsResult["options"];
+  readonly modelLabels: UsageStatisticsResult["modelLabels"];
+}
+
+interface CachedAggregation {
+  readonly result: PureUsageStatisticsResult;
+  readonly unlistedModel: boolean;
+}
+
+function lruGet<K, V>(cache: Map<K, V>, key: K): V | undefined {
+  const value = cache.get(key);
+  if (value === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
+}
+
+function lruSet<K, V>(cache: Map<K, V>, key: K, value: V, limit: number): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= limit) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+function filterKey(value: string | null | undefined): string {
+  if (value === undefined) return "u";
+  if (value === null) return "n";
+  return `v:${value}`;
+}
+
+function sameModelLabels(
+  left: ReadonlyMap<string, Readonly<Record<string, string>>>,
+  right: ReadonlyMap<string, Readonly<Record<string, string>>>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [harness, leftMap] of left) {
+    const rightMap = right.get(harness);
+    if (!rightMap) return false;
+    const leftKeys = Object.keys(leftMap);
+    const rightKeys = Object.keys(rightMap);
+    if (leftKeys.length !== rightKeys.length) return false;
+    for (let i = 0; i < leftKeys.length; i += 1) {
+      const key = leftKeys[i]!;
+      if (!Object.hasOwn(rightMap, key) || leftMap[key] !== rightMap[key]) return false;
+    }
+  }
+  return true;
+}
 
 function emptyTotals(): UsageStatisticsTotals {
   return {
@@ -99,7 +162,7 @@ function emptyTotals(): UsageStatisticsTotals {
   };
 }
 
-function addEntry(totals: UsageStatisticsTotals, entry: HarnessUsageEntry, cost: number | null) {
+function addEntry(totals: UsageStatisticsTotals, entry: UsageEntryView, cost: number | null) {
   totals.requests += 1;
   // Without token counts there is nothing to sum or price.
   if (entry.tokensUnknown) {
@@ -167,7 +230,7 @@ const RANGE_DAYS: Record<UsageStatisticsRange, number | null> = {
  */
 export function usageEntryCostUsd(
   price: ModelPrice | null,
-  entry: HarnessUsageEntry,
+  entry: HarnessUsageEntry | UsageEntryView,
 ): number | null {
   const cacheRead = entry.cachedInputTokens;
   const cacheWrite = entry.cacheWriteInputTokens;
@@ -204,10 +267,16 @@ export class UsageStatistics {
   #sources: (() => readonly UsageStatisticsSource[]) | null = null;
   #readThreadTitles: (() => Promise<readonly UsageSessionTitleRecord[]>) | undefined;
   #loaded: Promise<void> | null = null;
+  #verifying: Promise<boolean> | null = null;
   #refreshing: Promise<void> | null = null;
   #refreshedAtMs = 0;
   #invalidationEpoch = 0;
   #modelLabels = new Map<string, Readonly<Record<string, string>>>();
+  #modelLabelsRevision = 0;
+  #calendars = new Map<string, UsageStatisticsCalendar>();
+  #optionsCache = new Map<string, RangeOptionsSnapshot>();
+  #resultCache = new Map<string, CachedAggregation>();
+  #inFlightAggregations = new Map<string, Promise<CachedAggregation>>();
   #progress = { sources: 0, read: 0 };
   #requestedAtMs = 0;
   #releaseTimer: NodeJS.Timeout | undefined;
@@ -229,6 +298,10 @@ export class UsageStatistics {
   close(): void {
     clearTimeout(this.#releaseTimer);
     this.#abort.abort();
+    this.#calendars.clear();
+    this.#optionsCache.clear();
+    this.#resultCache.clear();
+    this.#inFlightAggregations.clear();
   }
 
   /**
@@ -245,15 +318,12 @@ export class UsageStatistics {
         if (enabled.has(harness)) continue;
         this.#caches.delete(harness);
         this.#failures.delete(harness);
-        this.#modelLabels.delete(harness);
+        if (this.#modelLabels.delete(harness)) {
+          this.#modelLabelsRevision += 1;
+        }
       }
     }
-    let invalidated = false;
-    for (const [harness, cache] of this.#caches) {
-      if (!(await verifyPersistedHarnessCache(this.#file(harness), cache))) {
-        invalidated = true;
-      }
-    }
+    const invalidated = await this.#verifyPersistedCaches();
     if (invalidated) {
       this.#invalidateCacheEpoch();
     }
@@ -264,11 +334,38 @@ export class UsageStatistics {
     ) {
       this.#startRefresh();
     }
-    const result = this.#aggregate(
-      typeof params === "string" ? { range: params } : params,
-      now,
-      await this.#options.prices.lookup(),
-    );
+    const normalizedParams = typeof params === "string" ? { range: params } : params;
+    const lookup = await this.#options.prices.lookup();
+    const aggregated = await this.#resolveAggregation(normalizedParams, now, lookup);
+    if (aggregated.unlistedModel) this.#options.prices.missing();
+    const pure = aggregated.result;
+    const result: UsageStatisticsResult = {
+      range: pure.range,
+      from: pure.from,
+      to: pure.to,
+      filters: pure.filters,
+      reading: {
+        // Complete once every source has been read at least once; later refreshes only add.
+        complete: this.#refreshedAtMs > 0 && this.#refreshing === null,
+        sources: this.#progress.sources,
+        read: this.#progress.read,
+      },
+      failures: [...this.#failures].map(([name, text]) => ({
+        harness: name,
+        message: text.slice(0, 2048),
+      })),
+      options: pure.options,
+      modelLabels: pure.modelLabels,
+      credits: pure.credits,
+      totals: pure.totals,
+      daily: pure.daily,
+      hourly: pure.hourly,
+      byHarness: pure.byHarness,
+      byModel: pure.byModel,
+      byProject: pure.byProject,
+      sessions: pure.sessions,
+      recentSessions: pure.recentSessions,
+    };
     if (this.#readThreadTitles && (result.sessions.length || result.recentSessions?.length)) {
       try {
         return withHostSessionTitles(result, await this.#readThreadTitles());
@@ -286,9 +383,52 @@ export class UsageStatistics {
     }
   }
 
+  #verifyPersistedCaches(): Promise<boolean> {
+    if (this.#verifying) return this.#verifying;
+    const run = (async () => {
+      let invalidated = false;
+      for (const [harness, cache] of this.#caches) {
+        if (!(await verifyPersistedHarnessCache(this.#file(harness), cache))) {
+          invalidated = true;
+        }
+      }
+      return invalidated;
+    })().finally(() => {
+      if (this.#verifying === run) this.#verifying = null;
+    });
+    this.#verifying = run;
+    return run;
+  }
+
+  #calendar(timeZone?: string): UsageStatisticsCalendar {
+    const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const resolvedZone = timeZone ?? localZone;
+    const key =
+      resolvedZone === localZone
+        ? `local:${localZone}:${process.env.TZ ?? ""}`
+        : `iana:${resolvedZone}`;
+    const cached = lruGet(this.#calendars, key);
+    if (cached) return cached;
+    const created = createUsageStatisticsCalendar(resolvedZone);
+    lruSet(this.#calendars, key, created, MAX_CALENDAR_CACHE);
+    return created;
+  }
+
+  #dataStateKey(): string {
+    const parts: string[] = [String(this.#modelLabelsRevision)];
+    for (const [harness, cache] of this.#caches) {
+      parts.push(
+        `${harness}#${cache.cacheId}:${cache.dataRevision}:${cache.persistedOnDisk ? 1 : 0}:${cache.diskFileSignature}:${cache.stagedUpserts.size}:${cache.stagedDeletes.size}`,
+      );
+    }
+    return parts.join("|");
+  }
+
   #invalidateCacheEpoch(): void {
     this.#invalidationEpoch += 1;
     this.#refreshedAtMs = 0;
+    this.#optionsCache.clear();
+    this.#resultCache.clear();
   }
 
   #now(): number {
@@ -329,6 +469,11 @@ export class UsageStatistics {
         this.#caches.clear();
         this.#failures.clear();
         this.#modelLabels.clear();
+        this.#modelLabelsRevision += 1;
+        this.#calendars.clear();
+        this.#optionsCache.clear();
+        this.#resultCache.clear();
+        this.#inFlightAggregations.clear();
         this.#progress = { sources: 0, read: 0 };
         this.#refreshedAtMs = 0;
         this.#loaded = null;
@@ -358,7 +503,6 @@ export class UsageStatistics {
       ids: { id: string; fingerprint: string }[];
     }> = [];
     this.#progress = { sources: 0, read: 0 };
-    this.#modelLabels.clear();
     const sources = this.#sources?.() ?? [];
     const discovered = await Promise.all(
       sources.map(async ({ harness, capability }) => {
@@ -389,8 +533,9 @@ export class UsageStatistics {
       }),
     );
     if (signal.aborted) return;
+    const nextModelLabels = new Map<string, Readonly<Record<string, string>>>();
     for (const item of discovered) {
-      if (item.labels) this.#modelLabels.set(item.harness, item.labels);
+      if (item.labels) nextModelLabels.set(item.harness, item.labels);
       if ("ids" in item && item.ids) {
         listed.push({ harness: item.harness, capability: item.capability, ids: item.ids });
         this.#progress.sources += item.ids.length;
@@ -398,6 +543,10 @@ export class UsageStatistics {
       } else if ("error" in item && item.error !== undefined) {
         this.#failures.set(item.harness, item.error);
       }
+    }
+    if (!sameModelLabels(this.#modelLabels, nextModelLabels)) {
+      this.#modelLabels = nextModelLabels;
+      this.#modelLabelsRevision += 1;
     }
     for (const { harness, capability, ids } of listed) {
       const cache = this.#cache(harness);
@@ -441,14 +590,16 @@ export class UsageStatistics {
         }
       }
       if (failed) this.#failures.set(harness, failed);
-      const missingOnDiskWithoutBackoff =
-        !cache.persistedOnDisk && cache.persistAttemptedAtMs <= cache.persistedAtMs;
+      const hasStagedChanges = cache.stagedUpserts.size > 0 || cache.stagedDeletes.size > 0;
+      const flushWithoutBackoff =
+        !cache.lastPersistFailed && (!cache.persistedOnDisk || hasStagedChanges);
       if (
-        missingOnDiskWithoutBackoff ||
+        flushWithoutBackoff ||
         this.#now() - Math.max(cache.persistedAtMs, cache.persistAttemptedAtMs) >=
           PERSIST_INTERVAL_MS
-      )
+      ) {
         await this.#persist(harness, cache);
+      }
     }
     if (this.#invalidationEpoch === epochAtStart) {
       this.#refreshedAtMs = this.#now();
@@ -524,64 +675,130 @@ export class UsageStatistics {
       await persistHarnessCache(this.#file(harness), cache, this.#now());
     } catch (error) {
       cache.dirty = true;
+      cache.lastPersistFailed = true;
       cache.persistAttemptedAtMs = this.#now();
       this.#options.diagnose?.(`Usage statistics cache for ${harness}: ${message(error)}`);
     }
   }
 
-  #aggregate(
+  #resolveAggregation(
     params: UsageStatisticsParams,
     now: number,
     lookup: ModelPriceLookup,
-  ): UsageStatisticsResult {
+  ): Promise<CachedAggregation> {
     const { range } = params;
     const days = RANGE_DAYS[range];
-    const calendar = createUsageStatisticsCalendar(params.timeZone);
+    const calendar = this.#calendar(params.timeZone);
     const to = calendar.at(now).date;
-    let from: string | null = null;
-    if (days !== null) from = shiftUsageDate(to, -days + 1);
-    const inRange = (date: string): boolean => (from === null || date >= from) && date <= to;
-    const day = params.date !== undefined && inRange(params.date) ? params.date : null;
+    const from = days !== null ? shiftUsageDate(to, -days + 1) : null;
+    const day =
+      params.date !== undefined && (from === null || params.date >= from) && params.date <= to
+        ? params.date
+        : null;
     const harnessFilter = params.harness ?? null;
     const modelFilter = params.model;
     const projectFilter = params.project;
+    const dataStateKey = this.#dataStateKey();
+    const rangeOptionsKey = JSON.stringify([dataStateKey, from, to, calendar.timeZone]);
+    const resultCacheKey = JSON.stringify([
+      rangeOptionsKey,
+      lookup.revision,
+      range,
+      harnessFilter,
+      filterKey(modelFilter),
+      filterKey(projectFilter),
+      day,
+    ]);
 
-    const prices = new Map<string, ModelPrice | null>();
-    const userPrices = new Map<string, ModelPrice | null>();
-    let unlistedModel = false;
-    const priceOf = (model: string | undefined): ModelPrice | null => {
-      if (model === undefined) return null;
-      if (!prices.has(model)) prices.set(model, lookup.find(model));
-      return prices.get(model) ?? null;
-    };
-    const userPriceOf = (model: string | undefined): ModelPrice | null => {
-      if (model === undefined) return null;
-      if (!userPrices.has(model)) userPrices.set(model, lookup.userPrice(model));
-      return userPrices.get(model) ?? null;
-    };
-    // A price the user set for the model wins; then what the Harness recorded the request cost;
-    // then the list price.
-    const costOf = (entry: HarnessUsageEntry): number | null => {
-      if (entry.tokensUnknown) return null;
-      const userPrice = userPriceOf(entry.model);
-      if (userPrice) return usageEntryCostUsd(userPrice, entry);
-      if (entry.costUsd !== undefined) return entry.costUsd;
-      const price = priceOf(entry.model);
-      if (price === null && entry.model !== undefined) unlistedModel = true;
-      return usageEntryCostUsd(price, entry);
-    };
+    const cached = lruGet(this.#resultCache, resultCacheKey);
+    if (cached) return Promise.resolve(cached);
 
-    const harnesses = new Set<string>();
-    const models = new Set<string | null>();
-    const modelLabelsByHarness = new Map<
+    const existingInFlight = this.#inFlightAggregations.get(resultCacheKey);
+    if (existingInFlight) return existingInFlight;
+
+    const promise = Promise.resolve().then(() => {
+      const hitAfterMicrotask = lruGet(this.#resultCache, resultCacheKey);
+      if (hitAfterMicrotask) return hitAfterMicrotask;
+      const { aggregated, incomplete } = this.#aggregate({
+        range,
+        calendar,
+        from,
+        to,
+        day,
+        harnessFilter,
+        modelFilter,
+        projectFilter,
+        lookup,
+        rangeOptionsKey,
+      });
+      if (!incomplete) {
+        lruSet(this.#resultCache, resultCacheKey, aggregated, MAX_RESULT_CACHE);
+      }
+      return aggregated;
+    });
+    this.#inFlightAggregations.set(resultCacheKey, promise);
+    const cleanup = (): void => {
+      if (this.#inFlightAggregations.get(resultCacheKey) === promise) {
+        this.#inFlightAggregations.delete(resultCacheKey);
+      }
+    };
+    void promise.then(cleanup, cleanup);
+    return promise;
+  }
+
+  #aggregate(context: {
+    range: UsageStatisticsRange;
+    calendar: UsageStatisticsCalendar;
+    from: string | null;
+    to: string;
+    day: string | null;
+    harnessFilter: string | null;
+    modelFilter: string | null | undefined;
+    projectFilter: string | null | undefined;
+    lookup: ModelPriceLookup;
+    rangeOptionsKey: string;
+  }): { aggregated: CachedAggregation; incomplete: boolean } {
+    const {
+      range,
+      calendar,
+      from,
+      to,
+      day,
+      harnessFilter,
+      modelFilter,
+      projectFilter,
+      lookup,
+      rangeOptionsKey,
+    } = context;
+
+    const cachedOptions = lruGet(this.#optionsCache, rangeOptionsKey);
+    const pruneToSingleHarness = harnessFilter !== null && cachedOptions !== undefined;
+
+    const resolvedPrices = new Map<
       string,
-      Map<string, { harness: string; model: string; label: string }>
+      { userPrice: ModelPrice | null; listPrice: ModelPrice | null; listLookedUp: boolean }
     >();
+    let unlistedModel = false;
+    const priceInfoOf = (model: string) => {
+      let info = resolvedPrices.get(model);
+      if (info === undefined) {
+        info = { userPrice: lookup.userPrice(model), listPrice: null, listLookedUp: false };
+        resolvedPrices.set(model, info);
+      }
+      return info;
+    };
+
+    const harnesses = pruneToSingleHarness ? null : new Set<string>();
+    const models = pruneToSingleHarness ? null : new Set<string | null>();
+    const modelLabelsByHarness = pruneToSingleHarness
+      ? null
+      : new Map<string, Map<string, { harness: string; model: string; label: string }>>();
     let modelLabelCount = 0;
-    const projects = new Set<string | null>();
+    const projects = pruneToSingleHarness ? null : new Set<string | null>();
+
     const totals = emptyTotals();
     const dailyByHarness = new Map<string, Map<string, UsageStatisticsTotals>>();
-    const hourly = new Map<number, UsageStatisticsTotals>();
+    const hourlySlots: Array<UsageStatisticsTotals | undefined> = new Array(168);
     const byHarness = new Map<string, UsageStatisticsTotals>();
     const byModel = new Map<string | null, UsageStatisticsTotals>();
     const creditsByHarness = new Map<
@@ -604,102 +821,189 @@ export class UsageStatistics {
     const sessionsByHarness = new Map<string, Map<string, SessionGroup>>();
     const utcBounds = computeUtcRangeBounds(from, to);
     let cacheCorruptedDuringRead = false;
+    let scanIncomplete = false;
 
-    for (const [harness, cache] of this.#caches) {
-      for (const entry of iterateDeduplicatedHarnessEntries(
+    const scanTargets: Iterable<[string, HarnessUsageCache]> = pruneToSingleHarness
+      ? (() => {
+          const targetCache = this.#caches.get(harnessFilter);
+          return targetCache ? [[harnessFilter, targetCache]] : [];
+        })()
+      : this.#caches;
+
+    for (const [harness, cache] of scanTargets) {
+      const matchesHarness = harnessFilter === null || harness === harnessFilter;
+      const rawLabels = this.#modelLabels.get(harness);
+      let harnessLabels: Map<string, { harness: string; model: string; label: string }> | null =
+        null;
+      let harnessDaily: Map<string, UsageStatisticsTotals> | null = null;
+      let harnessCredits: Map<
+        string | null,
+        NonNullable<UsageStatisticsResult["credits"]>[number]
+      > | null = null;
+      let harnessSessions: Map<string, SessionGroup> | null = null;
+      let harnessTotals: UsageStatisticsTotals | null = null;
+      let lastDate = "";
+      let lastDailyBucket: UsageStatisticsTotals | null = null;
+      let lastSessionId: string | undefined;
+      let lastSession: SessionGroup | null = null;
+      let harnessSeenInRange = false;
+
+      const scanStatus = forEachDeduplicatedHarnessEntry(
         this.#file(harness),
         cache,
         utcBounds,
-        () => {
-          cacheCorruptedDuringRead = true;
+        (entry) => {
+          const { date, weekday, hour } = calendar.at(entry.occurredAtMs);
+          if ((from !== null && date < from) || date > to) return;
+          const model = entry.model ?? null;
+          const project = entry.cwd ?? null;
+          if (!pruneToSingleHarness) {
+            if (!harnessSeenInRange) {
+              harnesses!.add(harness);
+              harnessSeenInRange = true;
+            }
+            models!.add(model);
+            if (model !== null && modelLabelCount < 4096) {
+              if (harnessLabels === null) {
+                harnessLabels = new Map();
+                modelLabelsByHarness!.set(harness, harnessLabels);
+              }
+              if (!harnessLabels.has(model)) {
+                const label =
+                  rawLabels && Object.hasOwn(rawLabels, model) ? rawLabels[model] : undefined;
+                harnessLabels.set(model, { harness, model, label: label ?? model });
+                modelLabelCount += 1;
+              }
+            }
+            projects!.add(project);
+          }
+          if (!matchesHarness) return;
+          if (modelFilter !== undefined && model !== modelFilter) return;
+          if (projectFilter !== undefined && project !== projectFilter) return;
+
+          let userPrice: ModelPrice | null = null;
+          let cost: number | null;
+          const entryModel = entry.model;
+          if (entry.tokensUnknown) {
+            if (entry.costUsd !== undefined && entryModel !== undefined) {
+              userPrice = priceInfoOf(entryModel).userPrice;
+            }
+            cost = null;
+          } else {
+            const info = entryModel !== undefined ? priceInfoOf(entryModel) : null;
+            userPrice = info ? info.userPrice : null;
+            if (userPrice !== null) {
+              cost = usageEntryCostUsd(userPrice, entry);
+            } else if (entry.costUsd !== undefined) {
+              cost = entry.costUsd;
+            } else if (info !== null) {
+              if (!info.listLookedUp) {
+                info.listPrice = lookup.find(entryModel!);
+                info.listLookedUp = true;
+              }
+              if (info.listPrice === null) unlistedModel = true;
+              cost = usageEntryCostUsd(info.listPrice, entry);
+            } else {
+              cost = null;
+            }
+          }
+
+          if (date === lastDate && lastDailyBucket !== null) {
+            addEntry(lastDailyBucket, entry, cost);
+          } else {
+            if (harnessDaily === null) {
+              harnessDaily = new Map();
+              dailyByHarness.set(harness, harnessDaily);
+            }
+            lastDate = date;
+            lastDailyBucket = bucket(harnessDaily, date);
+            addEntry(lastDailyBucket, entry, cost);
+          }
+
+          if (day !== null && date !== day) return;
+          addEntry(totals, entry, cost);
+
+          if (harnessCredits === null) {
+            harnessCredits = new Map();
+            creditsByHarness.set(harness, harnessCredits);
+          }
+          let creditGroup = harnessCredits.get(model);
+          if (!creditGroup) {
+            creditGroup = { harness, model, credits: 0, reportedRequests: 0, requests: 0 };
+            harnessCredits.set(model, creditGroup);
+          }
+          creditGroup.requests += 1;
+          if (entry.credits !== undefined) {
+            creditGroup.credits += entry.credits;
+            creditGroup.reportedRequests += 1;
+          }
+
+          const hourSlot = weekday * 24 + hour;
+          let hourTotals = hourlySlots[hourSlot];
+          if (hourTotals === undefined) {
+            hourTotals = emptyTotals();
+            hourlySlots[hourSlot] = hourTotals;
+          }
+          addEntry(hourTotals, entry, cost);
+
+          if (harnessTotals === null) {
+            harnessTotals = emptyTotals();
+            byHarness.set(harness, harnessTotals);
+          }
+          addEntry(harnessTotals, entry, cost);
+
+          addEntry(bucket(byModel, model), entry, cost);
+          if (entry.costUsd !== undefined && userPrice === null) {
+            harnessPriced.set(model, (harnessPriced.get(model) ?? 0) + 1);
+          }
+          addEntry(bucket(byProject, project), entry, cost);
+
+          const sessionId = entry.sessionId;
+          if (sessionId !== undefined) {
+            let session: SessionGroup | undefined;
+            if (sessionId === lastSessionId && lastSession !== null) {
+              session = lastSession;
+            } else {
+              if (harnessSessions === null) {
+                harnessSessions = new Map();
+                sessionsByHarness.set(harness, harnessSessions);
+              }
+              session = harnessSessions.get(sessionId);
+              if (!session) {
+                session = {
+                  harness,
+                  sessionId,
+                  project,
+                  models: new Map(),
+                  firstAtMs: entry.occurredAtMs,
+                  lastAtMs: entry.occurredAtMs,
+                  totals: emptyTotals(),
+                };
+                harnessSessions.set(sessionId, session);
+              }
+              lastSessionId = sessionId;
+              lastSession = session;
+            }
+            session.project ??= project;
+            if (
+              entry.sessionTitle &&
+              (session.titleAtMs === undefined || entry.occurredAtMs >= session.titleAtMs)
+            ) {
+              session.title = entry.sessionTitle;
+              session.titleAtMs = entry.occurredAtMs;
+            }
+            if (model !== null) session.models.set(model, (session.models.get(model) ?? 0) + 1);
+            if (entry.occurredAtMs < session.firstAtMs) session.firstAtMs = entry.occurredAtMs;
+            if (entry.occurredAtMs > session.lastAtMs) session.lastAtMs = entry.occurredAtMs;
+            addEntry(session.totals, entry, cost);
+          }
         },
-      )) {
-        const { date, weekday, hour } = calendar.at(entry.occurredAtMs);
-        if (!inRange(date)) continue;
-        const model = entry.model ?? null;
-        const project = entry.cwd ?? null;
-        harnesses.add(harness);
-        models.add(model);
-        if (model !== null && modelLabelCount < 4096) {
-          let harnessLabels = modelLabelsByHarness.get(harness);
-          if (!harnessLabels) {
-            harnessLabels = new Map();
-            modelLabelsByHarness.set(harness, harnessLabels);
-          }
-          if (!harnessLabels.has(model)) {
-            const labels = this.#modelLabels.get(harness);
-            const label = labels && Object.hasOwn(labels, model) ? labels[model] : undefined;
-            harnessLabels.set(model, { harness, model, label: label ?? model });
-            modelLabelCount += 1;
-          }
-        }
-        projects.add(project);
-        if (harnessFilter !== null && harness !== harnessFilter) continue;
-        if (modelFilter !== undefined && model !== modelFilter) continue;
-        if (projectFilter !== undefined && project !== projectFilter) continue;
-        const cost = costOf(entry);
-        let harnessDaily = dailyByHarness.get(harness);
-        if (!harnessDaily) {
-          harnessDaily = new Map();
-          dailyByHarness.set(harness, harnessDaily);
-        }
-        addEntry(bucket(harnessDaily, date), entry, cost);
-        if (day !== null && date !== day) continue;
-        addEntry(totals, entry, cost);
-        let harnessCredits = creditsByHarness.get(harness);
-        if (!harnessCredits) {
-          harnessCredits = new Map();
-          creditsByHarness.set(harness, harnessCredits);
-        }
-        let creditGroup = harnessCredits.get(model);
-        if (!creditGroup) {
-          creditGroup = { harness, model, credits: 0, reportedRequests: 0, requests: 0 };
-          harnessCredits.set(model, creditGroup);
-        }
-        creditGroup.requests += 1;
-        if (entry.credits !== undefined) {
-          creditGroup.credits += entry.credits;
-          creditGroup.reportedRequests += 1;
-        }
-        addEntry(bucket(hourly, weekday * 24 + hour), entry, cost);
-        addEntry(bucket(byHarness, harness), entry, cost);
-        addEntry(bucket(byModel, model), entry, cost);
-        if (entry.costUsd !== undefined && userPriceOf(entry.model) === null) {
-          harnessPriced.set(model, (harnessPriced.get(model) ?? 0) + 1);
-        }
-        addEntry(bucket(byProject, project), entry, cost);
-        if (entry.sessionId !== undefined) {
-          let harnessSessions = sessionsByHarness.get(harness);
-          if (!harnessSessions) {
-            harnessSessions = new Map();
-            sessionsByHarness.set(harness, harnessSessions);
-          }
-          let session = harnessSessions.get(entry.sessionId);
-          if (!session) {
-            session = {
-              harness,
-              sessionId: entry.sessionId,
-              project,
-              models: new Map(),
-              firstAtMs: entry.occurredAtMs,
-              lastAtMs: entry.occurredAtMs,
-              totals: emptyTotals(),
-            };
-            harnessSessions.set(entry.sessionId, session);
-          }
-          session.project ??= project;
-          if (
-            entry.sessionTitle &&
-            (session.titleAtMs === undefined || entry.occurredAtMs >= session.titleAtMs)
-          ) {
-            session.title = entry.sessionTitle;
-            session.titleAtMs = entry.occurredAtMs;
-          }
-          if (model !== null) session.models.set(model, (session.models.get(model) ?? 0) + 1);
-          session.firstAtMs = Math.min(session.firstAtMs, entry.occurredAtMs);
-          session.lastAtMs = Math.max(session.lastAtMs, entry.occurredAtMs);
-          addEntry(session.totals, entry, cost);
-        }
+      );
+      if (scanStatus === "corrupt") {
+        cacheCorruptedDuringRead = true;
+        scanIncomplete = true;
+      } else if (scanStatus === "busy") {
+        scanIncomplete = true;
       }
     }
 
@@ -752,9 +1056,6 @@ export class UsageStatistics {
       if (!this.#refreshing) this.#startRefresh();
     }
 
-    // A model without a price may have been listed since the table was fetched.
-    if (unlistedModel) this.#options.prices.missing();
-
     const byName = (left: string | null, right: string | null): number =>
       left === right
         ? 0
@@ -763,10 +1064,28 @@ export class UsageStatistics {
           : right === null
             ? -1
             : TEXT_COLLATOR.compare(left, right);
-    const modelLabels: Array<{ harness: string; model: string; label: string }> = [];
-    for (const harnessLabels of modelLabelsByHarness.values()) {
-      for (const item of harnessLabels.values()) modelLabels.push(item);
+
+    let optionsSnapshot: RangeOptionsSnapshot;
+    if (pruneToSingleHarness) {
+      optionsSnapshot = cachedOptions!;
+    } else {
+      const modelLabels: Array<{ harness: string; model: string; label: string }> = [];
+      for (const harnessLabels of modelLabelsByHarness!.values()) {
+        for (const item of harnessLabels.values()) modelLabels.push(item);
+      }
+      optionsSnapshot = {
+        options: {
+          harnesses: [...harnesses!].sort(),
+          models: [...models!].sort(byName).slice(0, 4096),
+          projects: [...projects!].sort(byName).slice(0, 4096),
+        },
+        modelLabels,
+      };
+      if (!scanIncomplete) {
+        lruSet(this.#optionsCache, rangeOptionsKey, optionsSnapshot, MAX_OPTIONS_CACHE);
+      }
     }
+
     const creditRows: NonNullable<UsageStatisticsResult["credits"]> = [];
     for (const harnessCredits of creditsByHarness.values()) {
       for (const row of harnessCredits.values()) {
@@ -777,56 +1096,55 @@ export class UsageStatistics {
     for (const [harness, harnessDaily] of dailyByHarness) {
       for (const [date, value] of harnessDaily) dailyRows.push({ date, harness, ...value });
     }
+    const hourlyRows: UsageStatisticsResult["hourly"] = [];
+    for (let slot = 0; slot < 168; slot += 1) {
+      const value = hourlySlots[slot];
+      if (value !== undefined) {
+        hourlyRows.push({ weekday: Math.floor(slot / 24), hour: slot % 24, ...value });
+      }
+    }
+
     return {
-      range,
-      from,
-      to,
-      filters: {
-        harness: harnessFilter,
-        model: modelFilter ?? null,
-        unknownModel: modelFilter === null,
-        project: projectFilter ?? null,
-        unknownProject: projectFilter === null,
-        date: day,
+      incomplete: scanIncomplete,
+      aggregated: {
+        unlistedModel,
+        result: {
+          range,
+          from,
+          to,
+          filters: {
+            harness: harnessFilter,
+            model: modelFilter ?? null,
+            unknownModel: modelFilter === null,
+            project: projectFilter ?? null,
+            unknownProject: projectFilter === null,
+            date: day,
+          },
+          options: optionsSnapshot.options,
+          modelLabels: optionsSnapshot.modelLabels,
+          credits: creditRows
+            .sort(
+              (left, right) =>
+                TEXT_COLLATOR.compare(left.harness, right.harness) ||
+                byName(left.model, right.model),
+            )
+            .slice(0, 4096),
+          totals,
+          daily: dailyRows.sort(
+            (left, right) =>
+              (left.date < right.date ? -1 : left.date > right.date ? 1 : 0) ||
+              TEXT_COLLATOR.compare(left.harness, right.harness),
+          ),
+          hourly: hourlyRows,
+          byHarness: grouped(byHarness, (name) => ({ harness: name })),
+          byModel: grouped(byModel, (name) => ({ model: name }))
+            .slice(0, 4096)
+            .map((row) => ({ ...row, harnessPricedRequests: harnessPriced.get(row.model) ?? 0 })),
+          byProject: grouped(byProject, (name) => ({ project: name })).slice(0, 4096),
+          sessions: sessionList,
+          recentSessions,
+        },
       },
-      reading: {
-        // Complete once every source has been read at least once; later refreshes only add.
-        complete: this.#refreshedAtMs > 0 && this.#refreshing === null,
-        sources: this.#progress.sources,
-        read: this.#progress.read,
-      },
-      failures: [...this.#failures].map(([name, text]) => ({
-        harness: name,
-        message: text.slice(0, 2048),
-      })),
-      options: {
-        harnesses: [...harnesses].sort(),
-        models: [...models].sort(byName).slice(0, 4096),
-        projects: [...projects].sort(byName).slice(0, 4096),
-      },
-      modelLabels,
-      credits: creditRows
-        .sort(
-          (left, right) =>
-            TEXT_COLLATOR.compare(left.harness, right.harness) || byName(left.model, right.model),
-        )
-        .slice(0, 4096),
-      totals,
-      daily: dailyRows.sort(
-        (left, right) =>
-          (left.date < right.date ? -1 : left.date > right.date ? 1 : 0) ||
-          TEXT_COLLATOR.compare(left.harness, right.harness),
-      ),
-      hourly: [...hourly]
-        .map(([slot, value]) => ({ weekday: Math.floor(slot / 24), hour: slot % 24, ...value }))
-        .sort((left, right) => left.weekday - right.weekday || left.hour - right.hour),
-      byHarness: grouped(byHarness, (name) => ({ harness: name })),
-      byModel: grouped(byModel, (name) => ({ model: name }))
-        .slice(0, 4096)
-        .map((row) => ({ ...row, harnessPricedRequests: harnessPriced.get(row.model) ?? 0 })),
-      byProject: grouped(byProject, (name) => ({ project: name })).slice(0, 4096),
-      sessions: sessionList,
-      recentSessions,
     };
   }
 }

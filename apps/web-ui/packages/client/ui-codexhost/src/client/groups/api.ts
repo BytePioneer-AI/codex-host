@@ -4,14 +4,18 @@
  */
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -25,51 +29,59 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
-  ROLES_LIST_METHOD,
-  harnessInspectionSchema,
-  type AgentRole,
-  type HarnessPermissionMode,
-  type GroupAttachment,
-  type GroupsAddMemberParams,
-  type GroupsAddMemberResult,
-  type GroupsCancelWakeParams,
-  type GroupsCancelWakeResult,
-  type GroupsCreateParams,
-  type GroupsCreateResult,
-  type GroupsDeleteParams,
-  type GroupsDeleteResult,
-  type GroupsGetParams,
-  type GroupsGetResult,
-  type GroupsInspectCwdParams,
-  type GroupsInspectCwdResult,
-  type GroupsInspectMemberConfigParams,
-  type GroupsInspectMemberConfigResult,
-  type GroupsListParams,
-  type GroupsListResult,
-  type GroupsPostMessageParams,
-  type GroupsPostMessageResult,
-  type GroupsReadMemoryParams,
-  type GroupsReadMemoryResult,
-  type GroupsReadMessagesParams,
-  type GroupsReadMessagesResult,
-  type GroupsRebindMemberParams,
-  type GroupsRebindMemberResult,
-  type GroupsRemoveMemberParams,
-  type GroupsRemoveMemberResult,
-  type GroupsResetMemberParams,
-  type GroupsResetMemberResult,
-  type GroupsResetMembersResult,
-  type GroupsStopParams,
-  type GroupsStopResult,
-  type GroupsUpdateMemberConfigParams,
-  type GroupsUpdateMemberConfigResult,
-  type GroupsUpdateMemberParams,
-  type GroupsUpdateMemberResult,
-  type GroupsUpdateMemoryParams,
-  type GroupsUpdateMemoryResult,
-  type GroupsUpdateParams,
-  type GroupsUpdateResult,
-  type RolesListResult,
+} from "@codexhost/shared-contracts/group-chat";
+import { ROLES_LIST_METHOD } from "@codexhost/shared-contracts/roles";
+import type {
+  AgentRole,
+  HarnessInspection,
+  HarnessPermissionMode,
+  GroupAttachment,
+  GroupsAddMemberParams,
+  GroupsAddMemberResult,
+  GroupsCancelWakeParams,
+  GroupsCancelWakeResult,
+  GroupsSteerWakeParams,
+  GroupsSteerWakeResult,
+  GroupsCompactMemberParams,
+  GroupsCompactMemberResult,
+  GroupsCreateParams,
+  GroupsCreateResult,
+  GroupsDeleteParams,
+  GroupsDeleteResult,
+  GroupsGetParams,
+  GroupsGetResult,
+  GroupsInspectCwdParams,
+  GroupsInspectCwdResult,
+  GroupsInspectMemberConfigParams,
+  GroupsInspectMemberConfigResult,
+  GroupsInspectUsageParams,
+  GroupsInspectUsageResult,
+  GroupsListParams,
+  GroupsListResult,
+  GroupsPostMessageParams,
+  GroupsPostMessageResult,
+  GroupsReadMemoryParams,
+  GroupsReadMemoryResult,
+  GroupsReadMessagesParams,
+  GroupsReadMessagesResult,
+  GroupsRebindMemberParams,
+  GroupsRebindMemberResult,
+  GroupsRemoveMemberParams,
+  GroupsRemoveMemberResult,
+  GroupsResetMemberParams,
+  GroupsResetMemberResult,
+  GroupsResetMembersResult,
+  GroupsStopParams,
+  GroupsStopResult,
+  GroupsUpdateMemberConfigParams,
+  GroupsUpdateMemberConfigResult,
+  GroupsUpdateMemberParams,
+  GroupsUpdateMemberResult,
+  GroupsUpdateMemoryParams,
+  GroupsUpdateMemoryResult,
+  GroupsUpdateParams,
+  GroupsUpdateResult,
+  RolesListResult,
 } from "@codexhost/shared-contracts";
 
 export const GROUP_REQUEST_TIMEOUT_MS = 15_000;
@@ -85,6 +97,11 @@ let attachmentsUploadEnabled = true;
 /** Override the Group Chat RPC transport (e.g. Codex Desktop Host IPC instead of Web HTTP). */
 export function setGroupRpcTransport(transport: GroupRpcTransport | undefined): void {
   customTransport = transport;
+}
+
+/** Whether a custom non-HTTP Group Chat RPC transport is installed. */
+export function hasCustomGroupRpcTransport(): boolean {
+  return customTransport !== undefined;
 }
 
 /** Enable or disable HTTP attachment uploads (disabled in hosts without Web upload routes). */
@@ -109,6 +126,7 @@ export class GroupRequestError extends Error {
 
 interface GroupCallOptions {
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal | undefined;
 }
 
 const READ_CALL_OPTIONS: GroupCallOptions = { timeoutMs: GROUP_REQUEST_TIMEOUT_MS };
@@ -118,6 +136,7 @@ async function groupCall<TResult>(
   args: Record<string, unknown>,
   options?: GroupCallOptions,
 ): Promise<TResult> {
+  options?.signal?.throwIfAborted();
   if (customTransport !== undefined) {
     return customTransport<TResult>(method, args);
   }
@@ -126,10 +145,16 @@ async function groupCall<TResult>(
     : `api/${method}`;
   const timeoutMs = options?.timeoutMs;
   const controller =
-    timeoutMs !== undefined && typeof AbortController === "function"
+    (timeoutMs !== undefined || options?.signal !== undefined) &&
+    typeof AbortController === "function"
       ? new AbortController()
       : undefined;
   let timedOut = false;
+  const externalSignal = options?.signal;
+  const onExternalAbort = (): void => {
+    controller?.abort(externalSignal?.reason);
+  };
+  externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
   const timer =
     controller === undefined || timeoutMs === undefined
       ? undefined
@@ -167,6 +192,7 @@ async function groupCall<TResult>(
     }
     throw error;
   } finally {
+    externalSignal?.removeEventListener("abort", onExternalAbort);
     if (timer !== undefined) clearTimeout(timer);
   }
 }
@@ -307,8 +333,14 @@ export async function uploadGroupAttachment(
 }
 
 export const groupsApi = {
-  list(params: GroupsListParams = {}): Promise<GroupsListResult> {
-    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params, READ_CALL_OPTIONS);
+  list(
+    params: GroupsListParams = {},
+    options?: { readonly signal?: AbortSignal | undefined },
+  ): Promise<GroupsListResult> {
+    return groupCall<GroupsListResult>(GROUPS_LIST_METHOD, params, {
+      ...READ_CALL_OPTIONS,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+    });
   },
   get(params: GroupsGetParams): Promise<GroupsGetResult> {
     return groupCall<GroupsGetResult>(GROUPS_GET_METHOD, params, READ_CALL_OPTIONS);
@@ -321,6 +353,9 @@ export const groupsApi = {
   },
   stop(params: GroupsStopParams): Promise<GroupsStopResult> {
     return groupCall<GroupsStopResult>(GROUPS_STOP_METHOD, params, READ_CALL_OPTIONS);
+  },
+  steerWake(params: GroupsSteerWakeParams): Promise<GroupsSteerWakeResult> {
+    return groupCall<GroupsSteerWakeResult>(GROUPS_STEER_WAKE_METHOD, params);
   },
   cancelWake(params: GroupsCancelWakeParams): Promise<GroupsCancelWakeResult> {
     return groupCall<GroupsCancelWakeResult>(GROUPS_CANCEL_WAKE_METHOD, params, READ_CALL_OPTIONS);
@@ -368,17 +403,15 @@ export const groupsApi = {
     refresh: boolean,
     hostId?: string,
   ): Promise<readonly HarnessPermissionMode[] | undefined> {
-    const inspection = harnessInspectionSchema.parse(
-      await groupCall(
-        "codexhost/harness/inspect",
-        {
-          harnessId,
-          ...(cwd ? { cwd } : {}),
-          ...(refresh ? { refresh: true } : {}),
-          ...(hostId ? { hostId } : {}),
-        },
-        READ_CALL_OPTIONS,
-      ),
+    const inspection = await groupCall<HarnessInspection>(
+      "codexhost/harness/inspect",
+      {
+        harnessId,
+        ...(cwd ? { cwd } : {}),
+        ...(refresh ? { refresh: true } : {}),
+        ...(hostId ? { hostId } : {}),
+      },
+      READ_CALL_OPTIONS,
     );
     return inspection.status === "ready" ? (inspection.permissionModes?.modes ?? []) : undefined;
   },
@@ -439,5 +472,56 @@ export const groupsApi = {
       params,
       READ_CALL_OPTIONS,
     );
+  },
+  inspectUsage(params: GroupsInspectUsageParams): Promise<GroupsInspectUsageResult> {
+    return groupCall<GroupsInspectUsageResult>(
+      GROUPS_INSPECT_USAGE_METHOD,
+      params,
+      READ_CALL_OPTIONS,
+    );
+  },
+  compactMember(params: GroupsCompactMemberParams): Promise<GroupsCompactMemberResult> {
+    return groupCall<GroupsCompactMemberResult>(GROUPS_COMPACT_MEMBER_METHOD, params);
+  },
+  async searchSessions(
+    query: string,
+    signal: AbortSignal,
+    hostId?: string,
+  ): Promise<readonly { readonly sessionId: SessionId; readonly snippet: string }[]> {
+    const request: { query: string; hostId?: string } = {
+      query,
+      ...(hostId !== undefined ? { hostId } : {}),
+    };
+    if (customTransport !== undefined) {
+      const value = await customTransport<{
+        items?: readonly { readonly sessionId: SessionId; readonly snippet: string }[];
+      }>("session/search", { request });
+      return Array.isArray(value?.items) ? value.items : [];
+    }
+    const response = await fetch("api/session/search", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: randomUUID(),
+        method: "session/search",
+        payload: { args: { request } },
+      }),
+    });
+    if (!response.ok) return [];
+    const envelope = (await response.json()) as {
+      result?:
+        | {
+            ok: true;
+            value: {
+              items?: readonly { readonly sessionId: SessionId; readonly snippet: string }[];
+            };
+          }
+        | { ok: false };
+    };
+    if (!envelope.result || !envelope.result.ok) return [];
+    return Array.isArray(envelope.result.value?.items) ? envelope.result.value.items : [];
   },
 };

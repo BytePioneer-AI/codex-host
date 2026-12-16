@@ -142,13 +142,33 @@
 }
 
 /* Every tab remains a sibling. Explicit tracks determine placement; order only
-   changes painting, so raising a float never moves a connected DOM ancestor. */
+   changes painting, so raising a float never moves a connected DOM ancestor.
+   Row 1 holds each docked pane's persistent TabStrip; row 2 holds tab bodies. */
 .tabLayout {
   display: grid;
   flex: 1 1 auto;
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
+}
+
+.paneHeaderCell {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  z-index: var(--dsh-dockkit-dock-layer, 10);
+  background: var(--dsw-alias-bg-base);
+  pointer-events: auto;
+}
+
+.paneHeaderCell:focus {
+  outline: none;
+}
+
+.paneFrame {
+  position: relative;
+  pointer-events: none;
+  z-index: calc(var(--dsh-dockkit-dock-layer, 10) + 1);
 }
 
 .tabCell,
@@ -182,12 +202,13 @@
   background: var(--dsw-alias-bg-base);
 }
 
-:global(body[data-codexhost-wallpaper]) :is(.tabHost:not(.float), .emptyTabHost) {
+:global(body[data-codexhost-wallpaper]) :is(.tabHost:not(.float), .paneHeaderCell, .emptyTabHost) {
   background: color-mix(in srgb, var(--dsw-alias-bg-base) 28%, transparent);
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
 }
 
+.paneHeaderCell[data-dockkit-column="0"],
 .tabCell[data-dockkit-host="dock"][data-dockkit-column="0"] > .tabHost {
   border-left: 0.5px solid var(--dsw-alias-border-l4);
 }
@@ -204,7 +225,7 @@
 .tabLayoutDivider {
   width: 0;
   cursor: col-resize;
-  z-index: calc(var(--dsh-dockkit-dock-layer, 10) + 1);
+  z-index: calc(var(--dsh-dockkit-dock-layer, 10) + 2);
   pointer-events: auto;
 }
 
@@ -274,11 +295,10 @@
 }
 
 /* The chips. Shrinks to nothing before any control after it moves; chips keep
-   their 80px floor, so what no longer fits scrolls here by wheel or touch, with
-   no scrollbar drawn. Touch pans the row; mouse and pen can drag tabs.
+   their border-box floor (68px desktop / 72px coarse pointer), so what no
+   longer fits scrolls here by wheel or touch, with no scrollbar drawn.
    `data-dockkit-strip-scroll` names the hidden sides (`start`, `end`, or
-   both); each hidden side fades the chips out over 24px into whatever ground
-   the pane draws, so the row reads as continuing under the controls. */
+   both); each hidden side fades the chips out over 12px and clears when flush. */
 .stripTabs {
   display: flex;
   flex: 0 1 auto;
@@ -286,8 +306,6 @@
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  /* The scroll to a newly active chip glides rather than jumps. */
-  scroll-behavior: smooth;
   scrollbar-width: none;
   touch-action: pan-x pinch-zoom;
 }
@@ -297,19 +315,19 @@
 }
 
 .stripTabs[data-dockkit-strip-scroll="end"] {
-  mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 12px), transparent);
 }
 
 .stripTabs[data-dockkit-strip-scroll="start"] {
-  mask-image: linear-gradient(to right, transparent, black 24px);
+  mask-image: linear-gradient(to right, transparent, black 12px);
 }
 
 .stripTabs[data-dockkit-strip-scroll="start end"] {
   mask-image: linear-gradient(
     to right,
     transparent,
-    black 24px,
-    black calc(100% - 24px),
+    black 12px,
+    black calc(100% - 12px),
     transparent
   );
 }
@@ -345,6 +363,7 @@
    surfaces contribute nothing: Blink skips non-visible boxes when it collects
    draggable regions. */
 :global(html[data-platform="darwin"]) .stripTabs,
+:global(html[data-platform="darwin"]) .overflowWrap,
 :global(html[data-platform="darwin"]) .stripChrome,
 :global(html[data-platform="darwin"]) .paneBody,
 :global(html[data-platform="darwin"]) .float,
@@ -352,52 +371,76 @@
   -webkit-app-region: no-drag;
 }
 
-/* The slot between two chips: a 10px box with a hairline down its centre.
-   Targeted by a drag, the same box draws the caret instead, so the chips
-   around it never move. */
+/* Zero-width slot between neighbouring chips: paints a 1px hairline at the
+   seam without claiming horizontal room, and switches to the 2px drop caret
+   when targeted by a drag. Hidden beside any active, focused, or hovered tab. */
 .slot {
-  display: flex;
+  position: relative;
   flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 10px;
+  width: 0;
   height: 28px;
+  pointer-events: none;
 }
 
 .slot::before {
   content: "";
-  width: 0.5px;
+  position: absolute;
+  top: 7px;
+  left: -0.5px;
+  width: 1px;
   height: 14px;
+  border-radius: 1px;
   background: var(--dsw-alias-border-l4);
 }
 
-/* The active chip is a filled tab and needs no rule against it: the two
-   slots beside it go blank, so the row reads as the tab between bare
-   chips. A caret in either slot still draws. */
 .tabActive + .slot:not(.slotCaret)::before,
-.slot:not(.slotCaret):has(+ .tabActive)::before {
-  background: transparent;
+.slot:not(.slotCaret):has(+ .tabActive)::before,
+.tab:focus-within + .slot:not(.slotCaret)::before,
+.slot:not(.slotCaret):has(+ .tab:focus-within)::before {
+  opacity: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tab:not(.tabQuiet):hover + .slot:not(.slotCaret)::before,
+  .slot:not(.slotCaret):has(+ .tab:not(.tabQuiet):hover)::before {
+    opacity: 0;
+  }
 }
 
 .slotCaret::before {
+  top: 4px;
+  left: -1px;
+  z-index: 2;
   width: 2px;
   height: 20px;
+  border-radius: 1px;
   background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+  opacity: 1;
 }
 
-/* The chip: a 28px tab whose title runs to the right inset. The close
-   control is not in the flow — it sits over the title's last 14px and shows
-   while the chip is active, hovered, or holds focus — so a chip is the same
-   width with and without it and nothing shifts on hover. */
+.slotCaret:first-child::before {
+  left: 0;
+}
+
+.slotCaret:last-child::before {
+  left: -2px;
+}
+
+/* The chip: a 28px border-box tab whose outer width never shifts on hover or
+   selection. When closable and showing its close control, `.tabTitleSlot`
+   adds 17px of trailing padding (plus 6px chip right padding = 23px) so
+   `.tabTitle` physically clips 2px to the left of the 18px close button. */
 .tab {
   position: relative;
+  box-sizing: border-box;
   display: flex;
   flex: 0 1 auto;
   align-items: center;
-  min-width: 80px;
-  max-width: 170px;
+  min-width: 68px;
+  max-width: var(--dsh-dockkit-tab-max-width, 160px);
   height: 28px;
-  padding: 0 10px;
+  margin-inline: 1px;
+  padding: 0 6px 0 7px;
   color: var(--dsw-alias-label-secondary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: 1;
@@ -408,19 +451,33 @@
   user-select: none;
 }
 
-/* A flex row with a 5px gap, so an embedder's leading glyph (`renderTabTitle`)
+@media (pointer: coarse) {
+  .tab {
+    min-width: 72px;
+  }
+}
+
+.tabTitleSlot {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+}
+
+.tabClosable.tabActive .tabTitleSlot,
+.tabClosable:not(.floatTitle):focus-within .tabTitleSlot {
+  padding-inline-end: 17px;
+}
+
+/* A flex row with a 4px gap, so an embedder's leading glyph (`renderTabTitle`)
    centres on the text's line rather than sitting on its baseline and keeps
-   one distance from it. The clip is horizontal in intent; the line box must
-   hold the descenders it would otherwise cut, hence a line-height above the
-   chip's own 1. No ellipsis: a title wider than its box (`TabTitle` sets
-   `data-dockkit-tab-clipped`) fades out over its last 16px instead. A mask on
-   the title rather than a painted gradient: the chip's fill is bare,
-   translucent hover, or the active tag colour, and a mask matches every one
-   without naming it. */
+   one distance from it. Only overflowing titles (`data-dockkit-tab-clipped`)
+   fade out over their last 12px inside the clipped content area. */
 .tabTitle {
   display: flex;
   flex: 1 1 auto;
-  gap: 5px;
+  gap: 4px;
   align-items: center;
   min-width: 0;
   overflow: hidden;
@@ -428,31 +485,21 @@
 }
 
 .tabTitle[data-dockkit-tab-clipped] {
-  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 12px), transparent);
 }
 
-/* While the close shows, the title is gone under the close's circle and fades
-   out over the 16px before it: the circle spans the chip's last 24px and the
-   title ends 10px inside the chip, so the title's last 14px are under it.
-   Later than the clipped mask, so a clipped chip showing its close fades
-   under the close. A floating panel's header chip has no close, so it keeps
-   the clipped mask alone. */
-.tab:not(.floatTitle):focus-within .tabTitle,
-.tabActive .tabTitle {
-  mask-image: linear-gradient(to right, black calc(100% - 30px), transparent calc(100% - 14px));
-}
-
-/* A 20px icon button inset 4px from the chip's end, holding a 14px glyph in
-   the tertiary ink, so it sits back from the title beside it. */
+/* An 18px icon button inset 3px from the chip's end, holding a 14px glyph in
+   the tertiary ink. Visibility flips immediately alongside `.tabTitleSlot`'s
+   trailing padding so text and close glyph never overlap in transition. */
 .tabClose {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 5px;
+  right: 3px;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   color: var(--dsw-alias-label-tertiary);
   line-height: 1;
@@ -462,15 +509,15 @@
   cursor: pointer;
   opacity: 0;
   /* Hidden means untouchable too: without this a touch press on the chip's
-     trailing 20px would close the tab instead of activating it. */
+     trailing 18px would close the tab instead of activating it. */
   pointer-events: none;
 }
 
 /* Hover-only controls must not appear on a phone's emulated hover: Safari
    can consume the first tap to reveal them instead of activating the tab. */
 @media (hover: hover) and (pointer: fine) {
-  .tab:not(.floatTitle):hover .tabTitle {
-    mask-image: linear-gradient(to right, black calc(100% - 30px), transparent calc(100% - 14px));
+  .tabClosable:not(.floatTitle):hover .tabTitleSlot {
+    padding-inline-end: 17px;
   }
 
   .tab:hover .tabClose {
@@ -484,6 +531,122 @@
 .tabActive .tabClose {
   opacity: 1;
   pointer-events: auto;
+}
+
+.overflowWrap {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.overflowButton {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  line-height: 1;
+  background: transparent;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.overflowButton:hover,
+.overflowButtonOpen {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.overflowMenu {
+  z-index: 70;
+  min-width: 210px;
+  max-width: min(320px, calc(100vw - 24px));
+}
+
+.overflowRow {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  border-radius: var(--dsw-radius-md);
+}
+
+.overflowRow:hover,
+.overflowRow:focus-within {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.overflowRowActive {
+  background: color-mix(in srgb, var(--dsw-alias-interactive-bg-hover) 72%, transparent);
+}
+
+.overflowItem {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.4;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  cursor: pointer;
+}
+
+.overflowRowActive .overflowItem {
+  color: var(--dsw-alias-label-primary);
+}
+
+.overflowItemTitle {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.overflowItemTitle svg {
+  flex: none;
+}
+
+.overflowItemCheck {
+  flex: none;
+  color: var(--dsw-alias-label-primary);
+}
+
+.overflowItemClose {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-inline-end: 4px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  line-height: 1;
+  background: transparent;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+  opacity: 0.72;
+}
+
+.overflowItemClose:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-active);
+  opacity: 1;
 }
 
 /* The chip's height and corner, so it reads as one more tab in the row. */
@@ -540,7 +703,7 @@
 }
 
 .tab.tabQuiet .tabTitle[data-dockkit-tab-clipped] {
-  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 12px), transparent);
 }
 
 .tabDragging {
@@ -835,6 +998,8 @@
    hovered, or closable from here: the frame's controls do that. */
 .floatTitle {
   flex: 0 1 auto;
+  max-width: 170px;
+  margin-inline: 0;
   cursor: inherit;
 }
 

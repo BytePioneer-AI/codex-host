@@ -1,6 +1,5 @@
 export { BrokeredHarnessAdapter } from "./client.js";
 export {
-  HARNESS_BROKER_DESCRIPTOR_ENV,
   HARNESS_BROKER_DESCRIPTOR_FILE,
   HARNESS_BROKER_SOCKET_FILE,
   defaultHarnessBrokerDescriptorPath,

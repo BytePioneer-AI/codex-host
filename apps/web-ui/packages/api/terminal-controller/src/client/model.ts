@@ -136,6 +136,11 @@ export class TerminalView {
     private readonly retain?: (signal: AbortSignal) => Promise<void>,
   ) {}
 
+  /** True while a DOM terminal screen is actively mounted against this view. */
+  get isMounted(): boolean {
+    return this.mounted;
+  }
+
   /**
    * Attach the DOM lifetime, starting the chosen shell or reconnecting the saved process.
    * @returns a detach callback that leaves the terminal process alive.

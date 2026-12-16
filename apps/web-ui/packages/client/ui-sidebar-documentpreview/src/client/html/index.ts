@@ -3,7 +3,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type {} from "../index.ts";
 import type { DocumentPreviewDefinition } from "../document/registry.ts";
 import { hostFileOf } from "../rpc.ts";
-import { HtmlBody } from "./HtmlBody.tsx";
+import { LazyHtmlBody } from "./LazyHtmlBody.tsx";
 import type { HtmlBodyInjected } from "./HtmlBody.tsx";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import { en, zh } from "./locales.ts";
@@ -55,7 +55,7 @@ export function apply(ctx: Context): void {
             },
           }),
         },
-        HtmlBody,
+        LazyHtmlBody,
       ),
     ),
   );

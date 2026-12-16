@@ -773,6 +773,8 @@ it("aborts an in-flight CONNECT immediately on AbortSignal, supports FormData, c
   const startedAt = Date.now();
   const pendingFetch = peerOutboundFetch("https://hanging.relay.test:443/api/peer/v1/manifest", {
     signal: abortController.signal,
+    // Keep the CONNECT cancellation budget independent of the system DNS resolver.
+    dnsLookup: async () => [{ address: "192.0.2.10", family: 4 }],
   });
   await connectSeen.promise;
   abortController.abort(new DOMException("aborted by caller", "AbortError"));

@@ -1,8 +1,11 @@
-import { z } from "zod";
 export * from "./client-channel.js";
+export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
 export * from "./thread-catalog.js";
+export * from "./related-threads.js";
+export * from "./watch-sets.js";
 export * from "./thread-tree-watch.js";
+export * from "./thread-groups-watch.js";
 export * from "./desktop-extensions.js";
 export * from "./web-native-extensions.js";
 export * from "./host-extensions.js";
@@ -18,19 +21,139 @@ export * from "./web-access-tokens.js";
 export * from "./delegation-read.js";
 export * from "./peer-delegation.js";
 export * from "./credential-imports.js";
+export * from "./harness-auth.js";
 export * from "./harness-display-settings.js";
 export * from "./harness-preferences.js";
+export * from "./projectless-workspace.js";
+export {
+  localizeHarnessPresentation,
+  localizeHarnessText,
+  type HarnessLocalizationEntry,
+  type HarnessLocalizations,
+  type HarnessLocalizedText,
+} from "./harness-presentation-pure.js";
 export * from "./harness-presentation.js";
 export * from "./account-credits-presentation.js";
 export * from "./model-price-overrides.js";
 export * from "./usage-statistics.js";
 export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
+export {
+  THREAD_HANDOFF_METHOD,
+  WEB_ACTIVE_TURN_PROJECTION,
+  WEB_CONNECT_DEVICES_ALLOWED_METHODS,
+  WEB_CONNECT_DEVICES_METHOD,
+  WEB_FOLLOW_PROJECTION_KEYS,
+  WEB_HANDOFF_PROJECTION,
+  WEB_OPEN_METHOD,
+  webToolOutputPreviews,
+  type WebConnectDevicesAllowedMethod,
+  type WebToolOutputPreview,
+  type WebToolOutputReference,
+  type WebTurnFileSummary,
+} from "./web-constants.js";
 export * from "./thread-handoff.js";
+export {
+  BUILTIN_ROLE_AVATAR_IDS,
+  ROLE_ACCENT_COLORS,
+  ROLE_AVATAR_FILENAME_PATTERN,
+  ROLE_CATALOG_ASSET_BASE_URL,
+  ROLE_CATALOG_ASSET_BASE_URLS,
+  ROLE_CATALOG_ASSET_MIRROR_BASE_URL,
+  ROLE_CATALOG_MIRROR_URL,
+  ROLE_CATALOG_MIRROR_URLS,
+  ROLE_CATALOG_STATS_URL,
+  ROLE_CATALOG_SUBMIT_URL,
+  ROLE_CATALOG_URL,
+  ROLE_CATALOG_URLS,
+  ROLE_LIKES_MAX_PER_ROLE,
+  ROLE_SLUG_PATTERN,
+  ROLES_AVATAR_METHOD,
+  ROLES_CATALOG_METHOD,
+  ROLES_CHANGED_EVENT,
+  ROLES_DELETE_METHOD,
+  ROLES_GET_METHOD,
+  ROLES_LIKE_METHOD,
+  ROLES_LIST_METHOD,
+  ROLES_SAVE_METHOD,
+  materializedCatalogAvatar,
+  type BuiltinRoleAvatar,
+  type CatalogRoleAvatar,
+  type CustomRoleAvatar,
+  type RoleAccentColor,
+  type RoleAvatar,
+  type RoleCatalogAvatar,
+  type RoleSlug,
+  type SaveRoleAvatar,
+} from "./roles-pure.js";
 export * from "./agent-role.js";
+export {
+  DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_CONTEXT_MAX_BYTES,
+  GROUP_MEMBER_MENTION_ALL_TARGET,
+  GROUP_MEMBER_MENTION_SCHEME,
+  GROUP_MEMORY_BYTES_PER_KB,
+  GROUP_MEMORY_DEFAULT_KB,
+  GROUP_MEMORY_HARD_MAX_BYTES,
+  GROUP_MEMORY_MAX_BYTES,
+  GROUP_MEMORY_MAX_KB,
+  GROUP_MEMORY_MIN_BYTES,
+  GROUP_MEMORY_MIN_KB,
+  GROUP_NO_REPLY_MARKER,
+  GROUP_NOTICE_MAX_LENGTH,
+  GROUP_SINGLE_MESSAGE_MAX_BYTES,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
+  GROUPS_CHANGED_EVENT,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
+  GROUPS_STOP_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
+  GROUPS_UPDATE_METHOD,
+  groupMemberThreadKey,
+  hasPrivateGroupInput,
+  isGroupMessageVisibleToMember,
+  isRemoteGroupMember,
+  LEGACY_MAX_GROUP_AGENT_HOPS,
+  MAX_FORMER_THREAD_IDS_PER_SEAT,
+  MAX_GROUP_AGENT_HOPS,
+  formatGroupMemberMentionLink,
+  formerThreadIdsAfterRebind,
+  groupUtf8ByteLength,
+  hasGroupNoReplyDirective,
+  isGroupNoReply,
+  maskGroupMentionCode,
+  normalizeGroupFormerThreadIds,
+  parseGroupContextMessage,
+  resolveGroupMaxAgentHops,
+  resolveGroupMemoryMaxBytes,
+  splitGroupMentionSegments,
+  stripGroupMentionLinks,
+  type GroupMentionSegment,
+  type ParsedGroupContextEntry,
+  type ParsedGroupContextMessage,
+} from "./group-chat-pure.js";
 export * from "./group-chat.js";
 export * from "./web.js";
 export * from "./web-git.js";
+export * from "./workspace-content-search.js";
 export * from "./web-tool-output.js";
 export * from "./desktop-shell.js";
 export * from "./telemetry.js";
@@ -46,7 +169,6 @@ export {
   consoleOpenResultSchema,
   type ConsoleOpenResult,
 } from "./console.js";
-import { WORKSPACE_CONTRACT_VERSION } from "./version.js";
 export {
   IDLE_RELEASE_MAX_IDLE_SESSIONS_DEFAULT,
   IDLE_RELEASE_SETTINGS_METHOD,
@@ -141,6 +263,8 @@ export * from "./harness-installation.js";
 export * from "./codex-engine.js";
 export { codexhostErrorSchema } from "./errors.js";
 export {
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
+  CODEX_RESET_CREDITS_ERROR_CODES,
   codexAccountUsageParamsSchema,
   codexAccountUsageResultSchema,
   codexAccountChangedSchema,
@@ -148,6 +272,9 @@ export {
   codexAccountListResultSchema,
   codexAccountPlanTypeSchema,
   codexAccountSchema,
+  codexResetCreditsOutcomeSchema,
+  codexResetCreditsConsumeParamsSchema,
+  codexResetCreditsConsumeResultSchema,
 } from "./codex-accounts.js";
 export type {
   CodexAccountUsageParams,
@@ -157,6 +284,9 @@ export type {
   CodexAccountListResult,
   CodexAccountPlanType,
   CodexAccountSummary,
+  CodexResetCreditsOutcome,
+  CodexResetCreditsConsumeParams,
+  CodexResetCreditsConsumeResult,
 } from "./codex-accounts.js";
 export { REASONING_TRANSCRIPT_COMMAND } from "./reasoning-transcript.js";
 export type { CodexhostError } from "./errors.js";
@@ -269,6 +399,8 @@ export {
   threadOwnershipListResultSchema,
   threadSteeringInspectParamsSchema,
   threadSteeringInspectResultSchema,
+  THREAD_STEER_CONFIRM_FIELD,
+  THREAD_STEER_CONFIRM_PARAM,
   THREAD_STEER_DELIVERY_PARAM,
   THREAD_STEER_STRICT_TARGET_PARAM,
   THREAD_STEER_STRICT_TARGET_FIELD,
@@ -321,6 +453,7 @@ export type {
   ThreadCommandsInspectParams,
 } from "./harness-commands.js";
 export {
+  accountCreditBalanceSchema,
   accountCreditsProductUsageSchema,
   accountResetCreditsSchema,
   accountCreditsSnapshotSchema,
@@ -330,6 +463,7 @@ export {
   threadUsageSnapshotSchema,
 } from "./thread-usage.js";
 export type {
+  AccountCreditBalance,
   AccountCreditsSnapshot,
   AccountResetCredits,
   ThreadUsageInspection,
@@ -435,13 +569,7 @@ export type {
   ReleaseAnnouncementTheme,
 } from "./release-announcement.js";
 export { WORKSPACE_CONTRACT_VERSION } from "./version.js";
-
-export const workspaceContractVersionSchema = z.literal(WORKSPACE_CONTRACT_VERSION);
-
-export const packageMetadata = {
-  name: "@codexhost/shared-contracts",
-  contractVersion: WORKSPACE_CONTRACT_VERSION,
-} as const;
+export { packageMetadata, workspaceContractVersionSchema } from "./workspace-contract-version.js";
 
 export {
   DELEGATION_MENTION_PATH_PREFIX,
@@ -456,8 +584,15 @@ export {
   restoreHarnessCommandMentions,
   formatDelegationMentionLink,
   stripDelegationMentions,
+  parseDelegationMentionFooter,
+  stripDelegationMentionFooter,
+  restoreDelegationMentionCarriers,
+  restoreDelegationMentionCarriersForEdit,
+  projectDelegationMentionParts,
+  restoreDelegationMentionParts,
   type DelegationMention,
   type DelegationMentionRewrite,
+  type ParsedDelegationMentionFooter,
   type HarnessCommandReference,
 } from "./delegation-mention.js";
 
@@ -466,10 +601,18 @@ export { desktopImageAttachmentPaths } from "./desktop-attachments.js";
 export {
   THREAD_WATCH_NOTICE_HEADER,
   THREAD_WATCH_NOTICE_OUTCOMES,
+  THREAD_WATCH_SET_MEMBER_OUTCOMES,
+  THREAD_WATCH_SET_REASONS,
   formatThreadWatchNotice,
   parseThreadWatchNotice,
+  parseThreadWatchNoticeSections,
+  type ParsedThreadWatchNoticeSection,
   type ThreadWatchNoticeEntry,
   type ThreadWatchNoticeOutcome,
+  type ThreadWatchSetMemberOutcome,
+  type ThreadWatchSetNoticeEntry,
+  type ThreadWatchSetReason,
+  type ThreadWatchSetSummary,
 } from "./thread-watch-notice.js";
 
 export {
@@ -521,8 +664,10 @@ export {
 } from "./thread-title.js";
 
 export {
+  persistedThreadUsageValuesSchema,
   usageMeasurementsSchema,
   mergeUsageOutputTimings,
+  type PersistedThreadUsageValues,
   type UsageMeasurementsSnapshot,
   type UsageOutputTiming,
 } from "./thread-usage.js";
@@ -553,21 +698,41 @@ export {
   type RemoteSessionOperation,
 } from "./remote-sessions.js";
 export {
+  DELEGATION_HOST_HARNESSES_METHOD,
+  DELEGATION_REMOTE_HOSTS_METHOD,
+  REMOTE_PEER_COLORS,
+  REMOTE_PEER_FILE_PROXY_PATH,
   REMOTE_PEER_HOST_ID_PREFIX,
   REMOTE_PEER_ID_PATTERN,
-  REMOTE_PEERS_METHODS,
-  REMOTE_PEER_USAGE_FORWARDED_METHODS,
+  REMOTE_PEER_SYNC_LINKS_MAX_BATCH,
+  REMOTE_PEER_UPGRADE_PHASES,
+  REMOTE_PEER_UPLOAD_SCOPE_PATTERN,
   REMOTE_PEERS_CHANGED_EVENT,
+  REMOTE_PEERS_METHODS,
   REMOTE_PEERS_SSH_AUTH_PROMPT_EVENT,
-  REMOTE_PEER_COLORS,
+  compareParsedSemver,
   defaultRemotePeerColor,
-  resolveRemotePeerColor,
-  remotePeerHostId,
+  formatRemotePeerVersion,
+  isRemotePeerUpgradeActivePhase,
+  isRemotePeerVersionOutdated,
+  parseStrictSemver,
   peerIdFromRemoteHostId,
+  remotePeerHarnessIconPath,
+  remotePeerHarnessPresentationPath,
+  remotePeerHostId,
+  remotePeerWorkspaceId,
+  resolveRemotePeerColor,
+  type ParsedStrictSemver,
+  type RemotePeerColor,
+  type RemotePeerUpgradePhase,
+} from "./remote-peers-pure.js";
+export {
+  REMOTE_PEER_USAGE_FORWARDED_METHODS,
   remotePeerIdSchema,
   remotePeerNodeIdSchema,
   remotePeerHostIdSchema,
   remotePeerTransportKindSchema,
+  remotePeerRelayV2ConfigSchema,
   remotePeerSshAuthModeSchema,
   remotePeerSshConfigSchema,
   remotePeerSshSummarySchema,
@@ -589,7 +754,6 @@ export {
   remotePeerBroadcastModeSchema,
   remotePeerSyncLinkModeSchema,
   remotePeerSyncLinkSchema,
-  REMOTE_PEER_SYNC_LINKS_MAX_BATCH,
   remotePeerSyncLinksParamsSchema,
   remotePeerSyncMeshParamsSchema,
   remotePeerEnableRelayParamsSchema,
@@ -603,11 +767,6 @@ export {
   remotePeerCapabilitiesSchema,
   remotePeerManifestProjectSchema,
   remotePeerManifestSchema,
-  REMOTE_PEER_UPLOAD_SCOPE_PATTERN,
-  REMOTE_PEER_FILE_PROXY_PATH,
-  remotePeerHarnessIconPath,
-  remotePeerWorkspaceId,
-  remotePeerHarnessPresentationPath,
   remotePeerPromptParamsSchema,
   remotePeerUploadResultSchema,
   remotePeerGroupUploadResultSchema,
@@ -622,8 +781,6 @@ export {
   remotePeerRenameWorkspaceParamsSchema,
   remotePeerDeleteWorkspaceParamsSchema,
   remotePeerWorkspaceMutationResultSchema,
-  DELEGATION_REMOTE_HOSTS_METHOD,
-  DELEGATION_HOST_HARNESSES_METHOD,
   delegationRemoteHostsParamsSchema,
   delegationRemoteHostOptionSchema,
   delegationRemoteHostsResultSchema,
@@ -646,13 +803,27 @@ export {
   remotePeerSelfUpdateStatusResponseSchema,
   remotePeerUpgradeParamsSchema,
   remotePeerUpgradeResultSchema,
-  parseStrictSemver,
-  compareParsedSemver,
-  formatRemotePeerVersion,
-  isRemotePeerVersionOutdated,
-  isRemotePeerUpgradeActivePhase,
-  type ParsedStrictSemver,
-  type RemotePeerUpgradePhase,
+  RELAY_MIGRATE_TO_V2_METHOD,
+  RELAY_MIGRATION_PROGRESS_EVENT,
+  RELAY_V2_MIGRATION_PEER_READINESS,
+  RELAY_V2_MIGRATION_STEP_PHASES,
+  RELAY_V2_READY_EVENT,
+  relayV2MigrationPeerReadinessSchema,
+  relayV2MigrationStepPhaseSchema,
+  relayV2MigrationPeerInspectionSchema,
+  relayV2MigrationPeerOutcomeSchema,
+  relayMigrateToV2ParamsSchema,
+  relayMigrateToV2ResultSchema,
+  relayV2MigrationProgressEventSchema,
+  relayV2ReadyEventSchema,
+  type RelayV2MigrationPeerReadiness,
+  type RelayV2MigrationStepPhase,
+  type RelayV2MigrationPeerInspection,
+  type RelayV2MigrationPeerOutcome,
+  type RelayMigrateToV2Params,
+  type RelayMigrateToV2Result,
+  type RelayV2MigrationProgressEvent,
+  type RelayV2ReadyEvent,
   type RemotePeerUpgradePath,
   type RemotePeerUpgradeState,
   type RemotePeerSelfUpdateRequest,
@@ -661,8 +832,9 @@ export {
   type RemotePeerUpgradeParams,
   type RemotePeerUpgradeResult,
   type RemotePeerCapabilities,
-  type RemotePeerColor,
+  type RemotePeerHostId,
   type RemotePeerTransportKind,
+  type RemotePeerRelayV2Config,
   type RemotePeerSshAuthMode,
   type RemotePeerSshConfig,
   type RemotePeerSshSummary,

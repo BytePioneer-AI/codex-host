@@ -3,6 +3,7 @@ import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-files/client";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
+import type { WorkspaceFileChangeEvidence } from "@deepseek-ai/dsh-api-workspace-files/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { fileAddressFor } from "@deepseek-ai/dsh-util-workspace-path";
 
@@ -13,6 +14,7 @@ export async function openWorkspaceLink(
   cwd: string | undefined,
   path: string,
   line?: number,
+  change?: WorkspaceFileChangeEvidence,
 ): Promise<void> {
   const meta = await workspaceFiles.stat(sessionId, path);
   if (sidebar.mounted.getSnapshot() !== sessionId) return;
@@ -27,6 +29,13 @@ export async function openWorkspaceLink(
   sidebar.openResourceIn(
     sessionId,
     fileAddressFor(sessionId, cwd, path),
-    line === undefined ? undefined : { params: { line } },
+    line === undefined && change === undefined
+      ? undefined
+      : {
+          params: {
+            ...(line === undefined ? {} : { line }),
+            ...(change === undefined ? {} : { change }),
+          },
+        },
   );
 }

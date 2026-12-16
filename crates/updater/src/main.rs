@@ -28,6 +28,7 @@ use request::UpdateRequest;
 use status::write_status;
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(180);
+const UPDATER_LOG_FILE: &str = "updater.log";
 fn same_executable(left: &Path, right: &Path) -> bool {
     let normalize = |path: &Path| {
         let value = path.to_string_lossy().replace('/', "\\");
@@ -70,7 +71,22 @@ fn wait_for_launcher_exit(request: &UpdateRequest) -> Result<(), Box<dyn Error>>
 }
 
 fn apply(request_path: &Path) -> Result<(), Box<dyn Error>> {
+    apply_with_stop_timeout(request_path, services::STOP_TIMEOUT)
+}
+
+fn apply_with_stop_timeout(
+    request_path: &Path,
+    stop_timeout: Duration,
+) -> Result<(), Box<dyn Error>> {
     let mut request = UpdateRequest::parse(request_path)?;
+    eprintln!(
+        "codexhost updater: starting update to {} ({}, service_managed={}, restart_target={:?}, restart_desktop_shell={})",
+        request.version,
+        request.installation.name(),
+        request.service_managed,
+        request.restart_target,
+        request.restart_desktop_shell,
+    );
     let _independent = request
         .service_managed
         .then(codexhost_platform::register_independent_service)
@@ -89,6 +105,7 @@ fn apply(request_path: &Path) -> Result<(), Box<dyn Error>> {
     let result = (|| -> Result<(), Box<dyn Error>> {
         // A refusal before acknowledgement leaves the owner running.
         let npm_layout = install::preflight(&request)?;
+        eprintln!("codexhost updater: preflight passed");
         #[cfg(windows)]
         if let request::Installation::WindowsInstaller(installation) = &request.installation {
             let transaction = windows_install::WindowsUpdate::inspect(&request, installation)?;
@@ -105,8 +122,10 @@ fn apply(request_path: &Path) -> Result<(), Box<dyn Error>> {
             request.restart_desktop_shell = true;
         }
         wait_for_launcher_exit(&request)?;
+        eprintln!("codexhost updater: handoff acknowledged; stopping services");
         stopping_started = true;
-        service_stop_output = services::stop(&request)?;
+        service_stop_output = services::stop_with_timeout(&request, stop_timeout)?;
+        eprintln!("codexhost updater: services stopped; starting installation");
         write_status(&request, "installing", None, service_stop_output.as_deref())?;
         #[cfg(windows)]
         if let Some(transaction) = &windows {
@@ -119,13 +138,16 @@ fn apply(request_path: &Path) -> Result<(), Box<dyn Error>> {
         {
             installation_verified = true;
         }
+        eprintln!("codexhost updater: installation completed; restarting services");
         write_status(&request, "restarting", None, service_stop_output.as_deref())?;
         restart::restore(&request, Some(&request.version))?;
         services_restored = true;
         if request.restart_desktop_shell {
+            eprintln!("codexhost updater: relaunching desktop shell");
             restart::relaunch_desktop_shell(&request, Some(&request.version), old_shell, false)?;
         }
         write_status(&request, "succeeded", None, service_stop_output.as_deref())?;
+        eprintln!("codexhost updater: update succeeded");
         #[cfg(windows)]
         if let Some(transaction) = &windows {
             transaction.discard_backup();
@@ -134,6 +156,7 @@ fn apply(request_path: &Path) -> Result<(), Box<dyn Error>> {
     })();
     if let Err(error) = result {
         let mut message = error.to_string();
+        eprintln!("codexhost updater: update failed: {message}");
         let recover = stopping_started && !services_restored;
         #[cfg(windows)]
         let recover = match &windows {
@@ -163,8 +186,10 @@ fn apply(request_path: &Path) -> Result<(), Box<dyn Error>> {
             _ => recover,
         };
         if recover {
+            eprintln!("codexhost updater: attempting service recovery");
             match restart::restore(&request, recovery_version.as_deref()) {
                 Ok(()) => {
+                    eprintln!("codexhost updater: service recovery succeeded");
                     message.push_str("; service recovery succeeded");
                     if request.restart_desktop_shell {
                         let _ = write_status(
@@ -179,21 +204,29 @@ fn apply(request_path: &Path) -> Result<(), Box<dyn Error>> {
                             old_shell,
                             true,
                         ) {
+                            eprintln!("codexhost updater: desktop shell recovery failed: {error}");
                             message.push_str(&format!("; desktop shell recovery failed: {error}"));
+                        } else {
+                            eprintln!("codexhost updater: desktop shell recovery succeeded");
                         }
                     }
                 }
                 Err(recovery) => {
+                    eprintln!("codexhost updater: service recovery failed: {recovery}");
                     message.push_str(&format!("; service recovery failed: {recovery}"));
                 }
             }
         }
-        let _ = write_status(
+        let updater_log = request.status_path.with_file_name(UPDATER_LOG_FILE);
+        message.push_str(&format!("; updater log: {}", updater_log.display()));
+        if let Err(status_error) = write_status(
             &request,
             "failed",
             Some(&message),
             service_stop_output.as_deref(),
-        );
+        ) {
+            eprintln!("codexhost updater: failed to write failed status: {status_error}");
+        }
         return Err(message.into());
     }
     Ok(())
@@ -271,5 +304,277 @@ mod tests {
         assert!(error.to_string().contains("not the expected Launcher"));
         assert_eq!(std::fs::read_to_string(status_path).unwrap(), "prepared");
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_timeout_recovers_services_and_desktop_shell_and_writes_failed_status() {
+        use std::fs;
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        use std::thread;
+        use std::time::Duration;
+
+        let root = std::env::temp_dir().join(format!(
+            "codexhost-stop-timeout-recovery-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let package_root = root.join("node_modules/@codexhost/cli-fixture");
+        let app_dir = package_root.join("app");
+        let bin_dir = package_root.join("bin");
+        let data_dir = root.join("data");
+        let operation_dir = root.join("update-fixture");
+        let templates_dir = root.join("templates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&operation_dir).unwrap();
+        fs::create_dir_all(&templates_dir).unwrap();
+
+        fs::write(app_dir.join("host-runtime.mjs"), "fixture").unwrap();
+        fs::write(app_dir.join("web-server.mjs"), "fixture").unwrap();
+        fs::write(package_root.join("package.json"), r#"{"version":"1.2.2"}"#).unwrap();
+        fs::write(
+            app_dir.join("codexhost-distribution.json"),
+            r#"{"schemaVersion":1,"version":"1.2.2","distribution":"npm","target":"fixture"}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("/bin/sleep", bin_dir.join("codexhost-shell")).unwrap();
+
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut live_web = Command::new("/bin/sh")
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(live_web.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let web_pid: u32 = line.trim().parse().unwrap();
+        let live_web_started = codexhost_platform::process_identity(live_web.id())
+            .unwrap()
+            .started_at_micros;
+
+        let launcher = bin_dir.join("codexhost");
+        fs::write(
+            templates_dir.join("host.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "pid": live_web.id(),
+                "started_at_micros": live_web_started,
+                "executable": "/bin/sh",
+                "runtime": app_dir.join("host-runtime.mjs"),
+                "version": "1.2.2",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            templates_dir.join("web.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "pid": live_web.id(),
+                "started_at_micros": live_web_started,
+                "executable": launcher,
+                "runtime": app_dir.join("web-server.mjs"),
+                "version": "1.2.2",
+                "web_pid": web_pid,
+                "address": format!("http://127.0.0.1:{port}/"),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let install_script = root.join("install.sh");
+        fs::write(
+            &install_script,
+            format!(
+                "set -eu\nif [ \"$1\" = root ]; then echo '{}'; exit 0; fi\nexit 1\n",
+                root.join("node_modules").display()
+            ),
+        )
+        .unwrap();
+        let launch_script = root.join("launch.sh");
+        fs::write(&launch_script, "exit 0\n").unwrap();
+
+        let shell_pid_file = root.join("shell.pid");
+        let order_file = root.join("order.txt");
+        let shell_bin = bin_dir.join("codexhost-shell");
+        fs::write(
+            &launcher,
+            format!(
+                r#"#!/bin/sh
+set -eu
+case "$1" in
+  noop)
+    exit 0
+    ;;
+  stop-for-update)
+    printf 'stop\n' >> "{order}"
+    echo 'waiting for stuck host' >&2
+    sleep 30
+    ;;
+  web)
+    printf 'web\n' >> "{order}"
+    cp "{templates}/host.json" "$CODEXHOST_DATA_DIR/shared-host-ready.json"
+    cp "{templates}/web.json" "$CODEXHOST_DATA_DIR/web-service-ready.json"
+    ;;
+  app)
+    printf 'app\n' >> "{order}"
+    "{shell_bin}" 30 &
+    shell_pid=$!
+    printf '%s\n' "$shell_pid" > "{shell_pid_file}.tmp"
+    mv "{shell_pid_file}.tmp" "{shell_pid_file}"
+    wait "$shell_pid"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"#,
+                order = order_file.display(),
+                templates = templates_dir.display(),
+                shell_bin = shell_bin.display(),
+                shell_pid_file = shell_pid_file.display(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+        // Warm up the freshly written script once so first-exec OS scanning under
+        // parallel test load does not consume the short stop timeout budget.
+        assert!(
+            Command::new(&launcher)
+                .arg("noop")
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let mut owner = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let status_path = operation_dir.join("status-v1.json");
+        let request_path = operation_dir.join("request-v1.json");
+        fs::write(
+            &request_path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "version": "1.2.3",
+                "wait_pid": owner.id(),
+                "wait_executable": "/bin/sleep",
+                "runtime_descriptor_path": root.join("runtime.json"),
+                "restart_target": "web",
+                "restart_desktop_shell": true,
+                "data_directory": data_dir,
+                "service_managed": false,
+                "status_path": status_path,
+                "installation": {
+                    "kind": "npm",
+                    "node_path": "/bin/sh",
+                    "npm_cli_path": install_script,
+                    "npm_launcher_path": launch_script,
+                    "npm_package_root": package_root,
+                },
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Stop the simulated Launcher once handoff is acknowledged, then publish
+        // desktop-shell-ready.json once the recovered mock shell launches.
+        let watcher_status = status_path.clone();
+        let watcher_shell_pid = shell_pid_file.clone();
+        let watcher_ready_path = data_dir.join("desktop-shell-ready.json");
+        let watcher_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watcher_flag = std::sync::Arc::clone(&watcher_done);
+        let watcher = thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(15);
+            let mut owner_stopped = false;
+            while !watcher_flag.load(std::sync::atomic::Ordering::Relaxed)
+                && std::time::Instant::now() < deadline
+            {
+                if !owner_stopped && watcher_status.exists() {
+                    let _ = owner.kill();
+                    let _ = owner.wait();
+                    owner_stopped = true;
+                }
+                if let Ok(pid_text) = fs::read_to_string(&watcher_shell_pid)
+                    && let Ok(pid) = pid_text.trim().parse::<u32>()
+                    && let Ok(snapshot) = codexhost_platform::process_snapshot(pid)
+                {
+                    let tmp = watcher_ready_path.with_extension("tmp");
+                    fs::write(
+                        &tmp,
+                        serde_json::to_vec(&serde_json::json!({
+                            "pid": snapshot.id,
+                            "started_at_micros": snapshot.started_at_micros,
+                            "executable": snapshot.executable,
+                            "version": "1.2.2",
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap();
+                    fs::rename(tmp, &watcher_ready_path).unwrap();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            if !owner_stopped {
+                let _ = owner.kill();
+            }
+            let _ = owner.wait();
+        });
+
+        let result = super::apply_with_stop_timeout(&request_path, Duration::from_secs(2));
+        watcher_done.store(true, std::sync::atomic::Ordering::Relaxed);
+        watcher.join().unwrap();
+
+        let error = result.unwrap_err().to_string();
+        let order = fs::read_to_string(&order_file).unwrap_or_default();
+        assert!(
+            error.starts_with("pre-update service shutdown timed out"),
+            "unexpected error: {error} (order={order:?})"
+        );
+        assert!(
+            error.contains("waiting for stuck host"),
+            "missing captured stderr: {error} (order={order:?})"
+        );
+        assert!(
+            error.contains("; service recovery succeeded"),
+            "missing service recovery outcome: {error}"
+        );
+        assert!(
+            !error.contains("desktop shell recovery failed"),
+            "desktop shell recovery should have succeeded: {error}"
+        );
+        let expected_log = operation_dir.join(super::UPDATER_LOG_FILE);
+        assert!(
+            error.contains(&expected_log.display().to_string()),
+            "missing updater.log path in error: {error}"
+        );
+
+        let status: serde_json::Value =
+            serde_json::from_slice(&fs::read(&status_path).unwrap()).unwrap();
+        assert_eq!(status["phase"], "failed");
+        assert_eq!(status["error"].as_str(), Some(error.as_str()));
+        assert_eq!(order, "stop\nweb\napp\n");
+
+        // Clean up background test processes.
+        if let Ok(pid_text) = fs::read_to_string(&shell_pid_file)
+            && let Ok(pid) = pid_text.trim().parse::<u32>()
+            && let Ok(identity) = codexhost_platform::process_identity(pid)
+        {
+            let _ = codexhost_platform::terminate_process_identity(&identity, true);
+        }
+        if let Ok(identity) = codexhost_platform::process_identity(web_pid) {
+            let _ = codexhost_platform::terminate_process_identity(&identity, true);
+        }
+        let _ = live_web.kill();
+        let _ = live_web.wait();
+        drop(listener);
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -34,6 +34,8 @@ describe("Harness installation background tasks", () => {
     const b = tasks.start({ harnessId: "grok", action: "update" }, adapters);
     expect(a.status).toBe("running");
     expect(b.status).toBe("running");
+    expect(tasks.activeAction("pi")).toBe("update");
+    expect(tasks.activeAction("hermes")).toBeUndefined();
     expect(tasks.start({ harnessId: "pi", action: "update" }, adapters)).toEqual(a);
     expect(pi.installation).toHaveBeenCalledTimes(1);
     expect(grok.installation).toHaveBeenCalledTimes(1);
@@ -63,6 +65,7 @@ describe("Harness installation background tasks", () => {
         result: state,
       }),
     );
+    expect(tasks.activeAction("pi")).toBeUndefined();
   });
 
   it("expires completed outcomes without removing an active update", async () => {

@@ -106,10 +106,18 @@ export function MessageIconActions({
         <button
           type="button"
           className={css.action}
+          data-copied={copied || undefined}
           aria-label={copied ? t("copied") : t("copy")}
           onClick={onCopy}
         >
-          {copied ? <IconCheckOutlineRegular /> : <IconCopyOutlineRegular />}
+          <span className={css.copyGlyphStack} aria-hidden="true">
+            <span className={css.copyGlyph}>
+              <IconCopyOutlineRegular />
+            </span>
+            <span className={css.checkGlyph}>
+              <IconCheckOutlineRegular />
+            </span>
+          </span>
         </button>
       </Tooltip>
       {extraActions}

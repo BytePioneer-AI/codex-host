@@ -1,12 +1,23 @@
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import type * as childProcess from "node:child_process";
-import { terminateWindowsProcessTree, WINDOWS_TASKKILL_TIMEOUT_MS } from "@codexhost/adapter-acp";
-import { expect, test, vi } from "vitest";
+import {
+  terminateProcessTree,
+  terminateWindowsProcessTree,
+  WINDOWS_TASKKILL_TIMEOUT_MS,
+} from "@codexhost/adapter-acp";
+import { afterEach, expect, test, vi } from "vitest";
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof childProcess>()),
   execFile: vi.fn(),
 }));
+
+const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+afterEach(() => {
+  vi.useRealTimers();
+  vi.mocked(execFile).mockReset();
+  if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+});
 
 test("serializes taskkill, skips exited PIDs in the queue, and redacts failure diagnostics", async () => {
   type Finish = (error: Error | null, stdout: string, stderr: string) => void;
@@ -50,4 +61,82 @@ test("serializes taskkill, skips exited PIDs in the queue, and redacts failure d
   );
   running.shift()?.(null, "", "");
   await expect(c).resolves.toBeUndefined();
+});
+
+test("terminateWindowsProcessTree returns undefined when the child already exited before taskkill callback", async () => {
+  type Finish = (error: Error | null, stdout: string, stderr: string) => void;
+  const child = { pid: 401, exitCode: null as number | null, signalCode: null };
+  const live = new Promise<void>(() => {});
+  vi.mocked(execFile).mockImplementation(((
+    _command: string,
+    _args: string[],
+    _options: unknown,
+    finish: Finish,
+  ) => {
+    child.exitCode = 0;
+    const error = Object.assign(new Error("Command failed"), { code: 128, killed: false });
+    finish(error, "", "ERROR: The process not found.");
+  }) as typeof execFile);
+
+  await expect(terminateWindowsProcessTree(child, live)).resolves.toBeUndefined();
+});
+
+test("terminateProcessTree on Windows succeeds when taskkill exits 128 and the child exits via SIGKILL fallback", async () => {
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  type Finish = (error: Error | null, stdout: string, stderr: string) => void;
+  const exited = Promise.withResolvers<void>();
+  const child = {
+    pid: 402,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    kill: vi.fn((signal?: NodeJS.Signals) => {
+      if (signal === "SIGKILL") {
+        child.exitCode = 1;
+        exited.resolve();
+      }
+      return true;
+    }),
+  };
+  vi.mocked(execFile).mockImplementation(((
+    _command: string,
+    _args: string[],
+    _options: unknown,
+    finish: Finish,
+  ) => {
+    const error = Object.assign(new Error("Command failed"), { code: 128, killed: false });
+    finish(error, "", "ERROR: The process not found.");
+  }) as typeof execFile);
+
+  await expect(
+    terminateProcessTree(child as unknown as ChildProcess, exited.promise),
+  ).resolves.toBeUndefined();
+  expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+});
+
+test("terminateProcessTree on Windows returns redacted taskkill diagnostic if child never exits", async () => {
+  vi.useFakeTimers();
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  type Finish = (error: Error | null, stdout: string, stderr: string) => void;
+  const neverExits = new Promise<void>(() => {});
+  const child = {
+    pid: 403,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    kill: vi.fn(() => false),
+  };
+  vi.mocked(execFile).mockImplementation(((
+    _command: string,
+    _args: string[],
+    _options: unknown,
+    finish: Finish,
+  ) => {
+    const error = Object.assign(new Error("Command failed"), { code: 1, killed: false });
+    finish(error, "", "ERROR: Access is denied. Authorization: Bearer super-secret-token");
+  }) as typeof execFile);
+
+  const pending = terminateProcessTree(child as unknown as ChildProcess, neverExits);
+  await vi.advanceTimersByTimeAsync(3_500);
+  const detail = await pending;
+  expect(detail).toMatch(/taskkill failed \(code=1, killed=false, stderr=ERROR: Access is denied/u);
+  expect(detail).not.toContain("super-secret-token");
 });

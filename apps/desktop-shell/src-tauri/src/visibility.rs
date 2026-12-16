@@ -7,8 +7,94 @@ pub(crate) struct WindowVisibilityState {
     pub revision: u64,
 }
 
+#[cfg(test)]
 pub(crate) const fn compute_window_hidden(visible: bool, minimized: bool) -> bool {
-    !visible || minimized
+    compute_window_hidden_with_occlusion(visible, minimized, false)
+}
+
+pub(crate) const fn compute_window_hidden_with_occlusion(
+    visible: bool,
+    minimized: bool,
+    occluded: bool,
+) -> bool {
+    !visible || minimized || occluded
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_occlusion {
+    use std::ffi::c_void;
+
+    use tauri::AppHandle;
+
+    type OcclusionCallback = extern "C" fn(ctx: *mut c_void, occluded: i32);
+
+    unsafe extern "C" {
+        fn codexhost_macos_window_is_occluded(ns_window_ptr: *mut c_void) -> i32;
+        fn codexhost_macos_observe_window_occlusion(
+            ns_window_ptr: *mut c_void,
+            ctx: *mut c_void,
+            callback: OcclusionCallback,
+        ) -> *mut c_void;
+        fn codexhost_macos_remove_occlusion_observer(observer_ptr: *mut c_void);
+    }
+
+    pub(crate) struct OcclusionObserverGuard {
+        observer: *mut c_void,
+        ctx: *mut c_void,
+    }
+
+    // SAFETY: Created and dropped on the macOS main thread (window lifecycle / RunEvent::Exit);
+    // Tauri manages Shell state across threads via Mutex<Option<OcclusionObserverGuard>>.
+    unsafe impl Send for OcclusionObserverGuard {}
+
+    impl Drop for OcclusionObserverGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.observer.is_null() {
+                    codexhost_macos_remove_occlusion_observer(self.observer);
+                    self.observer = std::ptr::null_mut();
+                }
+                if !self.ctx.is_null() {
+                    drop(Box::from_raw(self.ctx.cast::<AppHandle>()));
+                    self.ctx = std::ptr::null_mut();
+                }
+            }
+        }
+    }
+
+    extern "C" fn on_occlusion_change(ctx: *mut c_void, _occluded: i32) {
+        if ctx.is_null() {
+            return;
+        }
+        // SAFETY: `ctx` remains valid until `OcclusionObserverGuard::drop` removes the observer.
+        let app = unsafe { &*ctx.cast::<AppHandle>() };
+        crate::handle_macos_occlusion_change(app);
+    }
+
+    pub(crate) fn is_window_occluded(window: &tauri::Window) -> bool {
+        let Ok(ns_window) = window.ns_window() else {
+            return false;
+        };
+        unsafe { codexhost_macos_window_is_occluded(ns_window) != 0 }
+    }
+
+    pub(crate) fn observe_window(
+        window: &tauri::WebviewWindow,
+        app: AppHandle,
+    ) -> Option<OcclusionObserverGuard> {
+        let ns_window = window.ns_window().ok()?;
+        let ctx = Box::into_raw(Box::new(app)).cast::<c_void>();
+        let observer = unsafe {
+            codexhost_macos_observe_window_occlusion(ns_window, ctx, on_occlusion_change)
+        };
+        if observer.is_null() {
+            unsafe {
+                drop(Box::from_raw(ctx.cast::<AppHandle>()));
+            }
+            return None;
+        }
+        Some(OcclusionObserverGuard { observer, ctx })
+    }
 }
 
 #[derive(Debug)]
@@ -79,14 +165,21 @@ pub(crate) fn sync_script(state: WindowVisibilityState) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{WindowVisibility, WindowVisibilityState, compute_window_hidden, sync_script};
+    use super::{
+        WindowVisibility, WindowVisibilityState, compute_window_hidden,
+        compute_window_hidden_with_occlusion, sync_script,
+    };
 
     #[test]
-    fn computes_hidden_only_when_invisible_or_minimized() {
+    fn computes_hidden_only_when_invisible_minimized_or_occluded() {
         assert!(!compute_window_hidden(true, false));
         assert!(compute_window_hidden(true, true));
         assert!(compute_window_hidden(false, false));
         assert!(compute_window_hidden(false, true));
+        assert!(!compute_window_hidden_with_occlusion(true, false, false));
+        assert!(compute_window_hidden_with_occlusion(true, false, true));
+        assert!(compute_window_hidden_with_occlusion(true, true, false));
+        assert!(compute_window_hidden_with_occlusion(false, false, false));
     }
 
     #[test]

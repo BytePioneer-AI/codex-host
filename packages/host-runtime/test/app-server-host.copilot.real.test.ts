@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import {
   stopFixture,
   writeRequest,
 } from "./app-server-host-fixture.js";
+import { copyPreinstalledPlugin } from "./preinstalled-plugin-fixture.js";
 import type { JsonObject } from "@codexhost/shared-contracts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 
@@ -21,11 +22,7 @@ describe.runIf(enabled)("Copilot native reception through the public Host Coordi
     const plugins = path.join(directory, "plugins");
     const cwd = path.join(directory, "workspace");
     await mkdir(cwd, { recursive: true });
-    await cp(
-      path.resolve("packages/host-runtime/dist/plugins/copilot"),
-      path.join(plugins, "copilot"),
-      { recursive: true },
-    );
+    await copyPreinstalledPlugin("copilot", plugins);
     await writeFile(
       path.join(plugins, "enabled.json"),
       JSON.stringify({ version: 1, enabled: ["copilot"] }),
@@ -33,6 +30,7 @@ describe.runIf(enabled)("Copilot native reception through the public Host Coordi
     let control: DelegationControlApi | undefined;
     const fixture = createFixture({
       pluginDirectory: plugins,
+      sharedPluginRoots: [plugins],
       environment: { ...process.env },
       onDelegationApi: (api) => {
         control = api;
@@ -83,16 +81,16 @@ describe.runIf(enabled)("Copilot native reception through the public Host Coordi
   it("serves native account quota through the public settings protocol", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "copilot-account-host-"));
     const plugins = path.join(directory, "plugins");
-    await cp(
-      path.resolve("packages/host-runtime/dist/plugins/copilot"),
-      path.join(plugins, "copilot"),
-      { recursive: true },
-    );
+    await copyPreinstalledPlugin("copilot", plugins);
     await writeFile(
       path.join(plugins, "enabled.json"),
       JSON.stringify({ version: 1, enabled: ["copilot"] }),
     );
-    const fixture = createFixture({ pluginDirectory: plugins, environment: { ...process.env } });
+    const fixture = createFixture({
+      pluginDirectory: plugins,
+      sharedPluginRoots: [plugins],
+      environment: { ...process.env },
+    });
     try {
       await fixture.ready;
       writeRequest(fixture.desktopInput, {
@@ -138,11 +136,7 @@ describe.runIf(enabled)("Copilot native reception through the public Host Coordi
     const plugins = path.join(directory, "plugins");
     const cwd = path.join(directory, "workspace");
     await mkdir(cwd, { recursive: true });
-    await cp(
-      path.resolve("packages/host-runtime/dist/plugins/copilot"),
-      path.join(plugins, "copilot"),
-      { recursive: true },
-    );
+    await copyPreinstalledPlugin("copilot", plugins);
     await writeFile(
       path.join(plugins, "enabled.json"),
       JSON.stringify({ version: 1, enabled: ["copilot"] }),
@@ -150,6 +144,7 @@ describe.runIf(enabled)("Copilot native reception through the public Host Coordi
     let control: DelegationControlApi | undefined;
     let fixture = createFixture({
       pluginDirectory: plugins,
+      sharedPluginRoots: [plugins],
       environment: { ...process.env },
       onDelegationApi: (api) => {
         control = api;

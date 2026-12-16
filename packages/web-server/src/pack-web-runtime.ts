@@ -28,6 +28,7 @@ export async function packWebRuntime(out: string): Promise<void> {
       platform: "node",
       format: "esm",
       target: "node22",
+      minify: true,
       external: [...WEB_RUNTIME_PACKAGES],
       banner: {
         js: 'import { createRequire as __require } from "node:module"; const require = __require(import.meta.url);',

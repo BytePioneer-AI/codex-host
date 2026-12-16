@@ -470,7 +470,10 @@ export class UiSession extends Service {
     const currentId = this.current.value.key as SessionId | undefined;
     const currentIsMain =
       currentId !== undefined &&
-      (this.sessions.retainInfo(currentId).getSnapshot().retainedBy.mainView ?? 0) > 0;
+      ((
+        this.sessions.retainSnapshot?.(currentId) ??
+        this.sessions.retainInfo(currentId).getSnapshot()
+      ).retainedBy.mainView ?? 0) > 0;
     const nextId = currentIsMain
       ? currentId
       : Object.values(byId).find((candidate) => (candidate.retainedBy.mainView ?? 0) > 0)?.id;
@@ -567,6 +570,12 @@ export class UiSession extends Service {
     if ((this.sessions.list.getSnapshot().byId[sessionId]?.retainedBy.mainView ?? 0) > 0) {
       return true;
     }
+    if (this.current.value.key === sessionId) {
+      return true;
+    }
+    if (typeof this.sessions.retainSnapshot === "function") {
+      return (this.sessions.retainSnapshot(sessionId).retainedBy.mainView ?? 0) > 0;
+    }
     return (
       typeof this.sessions.retainInfo === "function" &&
       (this.sessions.retainInfo(sessionId).getSnapshot().retainedBy.mainView ?? 0) > 0
@@ -582,7 +591,9 @@ export class UiSession extends Service {
     ]);
     const next = new Map<SessionId, SessionStatus>();
     for (const id of ids) {
-      if (this.isMain(id)) this.completionUnread.delete(id);
+      if (this.completionUnread.has(id) && this.isMain(id)) {
+        this.completionUnread.delete(id);
+      }
       next.set(id, {
         running: this.running.get(id),
         pendingInteraction: this.pendingSnapshot.get(id),

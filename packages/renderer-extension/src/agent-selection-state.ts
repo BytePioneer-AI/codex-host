@@ -38,6 +38,7 @@ export interface DraftAgentControllerOptions {
   defaultAgent?: RendererAgent;
 }
 export interface DraftAgentSwitchOperations {
+  reconfigure?: boolean;
   applyAgent(agent: RendererAgent): boolean;
   clearPrewarm(): Promise<void>;
 }
@@ -292,7 +293,7 @@ export class DraftAgentController<Composer extends object> {
     const state = this.#state(composer);
     if (!this.#enabledAgents.has(nextAgent)) return false;
     if (state.phase !== "draft" || this.#switching.has(state)) return false;
-    if (state.agent === nextAgent) return true;
+    if (state.agent === nextAgent && !operations.reconfigure) return true;
     this.#pendingSubmissions.delete(state);
     this.#switching.add(state);
     try {

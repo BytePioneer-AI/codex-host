@@ -11,12 +11,11 @@ import type {
   HostUsage,
   TurnCompletedEvent,
 } from "@codexhost/harness-adapter";
-import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
+import type { StoredThreadRecordV1, StoredUsageSnapshotV1 } from "@codexhost/mapping-store";
 import {
   decodeExternalTransportSelection,
   encodeExternalTransportSelection,
   mapExternalThreadHarnessError,
-  type CodexTurnProjector,
   type ExternalConfigurationSelection,
   type ExternalHarnessId,
   type ExternalThreadRpcError,
@@ -34,6 +33,8 @@ import {
   type HostInteractionId,
   type HostTurnId,
   type NativeSessionRef,
+  type PersistedThreadUsageValues,
+  type UsageMeasurementsSnapshot,
 } from "@codexhost/shared-contracts";
 
 import {
@@ -51,6 +52,7 @@ import {
   withFailedTurns,
   hasOpenDetachedCommands,
   type LiveFailedTurn,
+  type ProjectedTurn,
 } from "./external-turn-projection.js";
 import { ownTurns } from "./external-thread-side-chat.js";
 import { reconcileExternalTurnItemIds } from "./external-turn-item-ids.js";
@@ -58,7 +60,16 @@ import {
   ExternalSessionReleaseError,
   ExternalThreadLifecycle,
 } from "./external-thread-lifecycle.js";
-import { UsageMeter } from "@codexhost/session-runtime/usage-metering";
+import { UsageMeter, type UsagePriceLookup } from "@codexhost/session-runtime/usage-metering";
+import {
+  deriveExternalThreadUsage,
+  extractPersistedUsageValues,
+  initialRestoredUsageSnapshot,
+  isIncompleteUsageReplayForConfirmedSnapshot,
+  mergePersistedUsageSnapshot,
+  nextRestoredUsageSnapshotAfterLiveUsage,
+  validPersistedUsageSnapshot,
+} from "./external-thread-usage-snapshot.js";
 
 export interface TurnProjectionGate {
   promise: Promise<void>;
@@ -87,6 +98,8 @@ export interface ExternalThread {
   transportModelId: string;
   turns: JsonObject[];
   historicalPlans: ReadonlyMap<string, TodoPlan>;
+  /** The initial history was loaded, or there was no prior history to load. */
+  hasLoadedHistory: boolean;
   historyHydrated: boolean;
   running: boolean;
   activeTurnId: HostTurnId | null;
@@ -99,12 +112,24 @@ export interface ExternalThread {
   // history cannot be refreshed.
   projectedTerminalTurnId: HostTurnId | null;
   latestUsage: HostUsage | null;
+  /** Restored persisted usage values kept until live usage/context supersedes or clears them. */
+  restoredUsageSnapshot: StoredUsageSnapshotV1 | null;
+  /** True after an explicit live `usage: null` clear until persisted or replaced by new usage. */
+  usageSnapshotCleared: boolean;
+  /** Completeness reported by the latest `usage.history` on this Session, or null if unmetered. */
+  usageHistoryComplete: boolean | null;
+  /** True once this Session observes non-historical request usage or Turn-scoped live usage. */
+  hasLiveUsageObservation: boolean;
+  /** True once a live Turn commits on this Session, allowing post-turn updates to supersede replay. */
+  hasCompletedLiveTurn: boolean;
   /** turn/plan/updated params projected live since history was last loaded; newer than history. */
   livePlan: JsonObject | null;
   /** Host metering for the current Session only; replaced with it. */
   usageMeter: UsageMeter;
   usageTurnId: HostTurnId | null;
-  projectedTurns: Map<HostTurnId, { projector: CodexTurnProjector }>;
+  projectedTurns: Map<HostTurnId, ProjectedTurn>;
+  /** Display-only first input retained after an unsuccessful Turn. */
+  retainedPreview?: string;
   responseGates: Map<HostTurnId, TurnProjectionGate>;
   pendingSteerProjections: Set<Promise<void>>;
   ephemeralTurnIds: Set<HostTurnId>;
@@ -141,6 +166,8 @@ export type ExternalThreadResolution =
 
 export interface ReadColdExternalThreadOptions {
   allowEphemeralRestore?: boolean;
+  /** Scoped viewer: no history bookkeeping, Session cleanup, or ephemeral resume. */
+  readOnlyProjection?: boolean;
 }
 
 export type ExternalThreadColdRead =
@@ -274,7 +301,9 @@ function recoveryError(error: unknown): ExternalThreadRpcError {
 
 const EMPTY_PRICE_LOOKUP = { find: () => null };
 const MAX_CONCURRENT_EPHEMERAL_RESTORES = 2;
+const MAX_DETACHED_PREVIEWS = 256;
 const DEFAULT_EPHEMERAL_RESTORE_WAIT_TIMEOUT_MS = 15_000;
+const USAGE_SNAPSHOT_FLUSH_DEBOUNCE_MS = 5_000;
 
 interface ConcurrencyLease {
   release(): void;
@@ -449,11 +478,17 @@ function isDeferredPendingRecord(record: StoredThreadRecordV1): boolean {
 
 /** Host-persisted usage telemetry for an unloaded External Thread without opening its Session. */
 export function persistedThreadUsage(record: StoredThreadRecordV1): HostUsage | null {
-  if (!record.usageMeasurements) return null;
-  const meter = new UsageMeter();
-  restoreUsageMeasurements(meter, record);
-  return meter.derive(null, EMPTY_PRICE_LOOKUP);
+  const savedSnapshot = validPersistedUsageSnapshot(record)?.values ?? null;
+  let measurementsUsage: HostUsage | null = null;
+  if (record.usageMeasurements) {
+    const meter = new UsageMeter();
+    restoreUsageMeasurements(meter, record);
+    measurementsUsage = meter.derive(null, EMPTY_PRICE_LOOKUP);
+  }
+  return mergePersistedUsageSnapshot(savedSnapshot, measurementsUsage);
 }
+
+export { deriveExternalThreadUsage };
 
 export class ExternalThreadRuntime {
   readonly idleRelease: ExternalThreadIdleRelease;
@@ -473,11 +508,29 @@ export class ExternalThreadRuntime {
   readonly #subagentRunning: (threadId: string) => boolean;
   readonly #threads = new Map<string, ExternalThread>();
   readonly #liveFailures = new Map<string, Map<string, LiveFailedTurn>>();
+  // Keep only the display hint while a Thread has no Session, never the Session itself.
+  readonly #detachedPreviews = new Map<string, string>();
   // Only completed snapshots mutate this ledger; never hold this gate while
   // closing a Session (close drains its outputs).
   readonly #historyWrites = new DesktopRequestQueue();
   readonly #ephemeralRestoreGate: ConcurrencyGate;
+  readonly #lookupModelPrices: () => Promise<UsagePriceLookup>;
+  readonly #usageSnapshotFlushTimers = new Map<string, NodeJS.Timeout>();
+  readonly #usageSnapshotWrites = new DesktopRequestQueue();
+  readonly #retiredUsageThreads = new WeakSet<ExternalThread>();
+  readonly #usageSnapshotClearEpochs = new WeakMap<ExternalThread, number>();
+  readonly #pendingUsageSnapshotClears = new Map<string, NativeSessionRef>();
+  #closed = false;
   readonly #onWorkspace: ((cwd: string) => void) | undefined;
+  readonly #onHistoryHydrated: ((threadId: string) => void) | undefined;
+  readonly #coldHistoryCache = new Map<
+    string,
+    {
+      readonly revision: number;
+      readonly turns: JsonObject[];
+      readonly historicalPlans: Map<string, TodoPlan>;
+    }
+  >();
 
   constructor(input: {
     adapters: Map<ExternalHarnessId, HarnessAdapter>;
@@ -485,15 +538,18 @@ export class ExternalThreadRuntime {
     repository: ExternalThreadRepository;
     consumeOutputs(thread: ExternalThread): Promise<void>;
     onWorkspace?(cwd: string): void;
+    onHistoryHydrated?(threadId: string): void;
     diagnose(error: unknown): void;
     subagentRunning?(threadId: string): boolean;
     hasRunningDescendants?(threadId: string): boolean;
     ephemeralRestoreWaitTimeoutMs?: number;
     ephemeralRestoreGate?: ConcurrencyGate;
+    lookupModelPrices?: () => Promise<UsagePriceLookup>;
     idleRelease?: {
       queue: DesktopRequestQueue;
       canRelease(thread: ExternalThread): boolean;
       onClosed?(thread: ExternalThread): Promise<void>;
+      removeDraft?(thread: ExternalThread): Promise<void>;
     };
   }) {
     this.#adapters = input.adapters;
@@ -501,24 +557,27 @@ export class ExternalThreadRuntime {
     this.#repository = input.repository;
     this.#consumeOutputs = input.consumeOutputs;
     this.#onWorkspace = input.onWorkspace;
+    this.#onHistoryHydrated = input.onHistoryHydrated;
     this.#diagnose = input.diagnose;
     this.#subagentRunning = input.subagentRunning ?? (() => false);
     this.#hasRunningDescendants = input.hasRunningDescendants ?? (() => false);
     this.#ephemeralRestoreGate =
       input.ephemeralRestoreGate ??
       new ConcurrencyGate(MAX_CONCURRENT_EPHEMERAL_RESTORES, input.ephemeralRestoreWaitTimeoutMs);
+    this.#lookupModelPrices = input.lookupModelPrices ?? (async () => EMPTY_PRICE_LOOKUP);
     this.idleRelease = new ExternalThreadIdleRelease({
       threads: () => this.values(),
       get: (id) => this.get(id),
       // Idle release detaches only the Native Session. Host Thread state survives restoration.
       remove: (id) => this.#detach(id),
+      ...(input.idleRelease?.removeDraft ? { removeDraft: input.idleRelease.removeDraft } : {}),
       queue: input.idleRelease?.queue ?? new DesktopRequestQueue(),
       canRelease: (thread) =>
         !thread.sessionUnavailable &&
         !this.#lifecycle.busy(thread.id) &&
         (input.idleRelease?.canRelease(thread) ?? false),
       onClosed: async (thread) => {
-        await this.persistUsageMeasurements(thread);
+        await this.persistUsageTelemetry(thread);
         await this.#retireSubagents(thread);
         await input.idleRelease?.onClosed?.(thread);
       },
@@ -543,10 +602,66 @@ export class ExternalThreadRuntime {
     return this.#historyCapabilities.get(harnessId);
   }
 
+  detachedPreview(threadId: string): string | undefined {
+    return this.#detachedPreviews.get(threadId);
+  }
+
   #detach(threadId: string): void {
+    this.#cancelUsageSnapshotFlush(threadId);
     const thread = this.#threads.get(threadId);
+    if (
+      thread?.usageSnapshotCleared &&
+      thread.record.nativeSessionRef &&
+      thread.record.usageSnapshot
+    ) {
+      this.#pendingUsageSnapshotClears.set(threadId, thread.record.nativeSessionRef);
+    }
+    if (thread?.retainedPreview && thread.record.preview === undefined) {
+      this.#detachedPreviews.set(threadId, thread.retainedPreview);
+      if (this.#detachedPreviews.size > MAX_DETACHED_PREVIEWS) {
+        const oldest = this.#detachedPreviews.keys().next().value;
+        if (oldest !== undefined) this.#detachedPreviews.delete(oldest);
+      }
+    }
     this.#threads.delete(threadId);
     if (!thread || thread.steeredTurnIds.size === 0) this.#steeredTurnIds.delete(threadId);
+  }
+
+  /**
+   * Clears unread steer markers for settled Turns that a client history view actually received
+   * from hydrated (or cold-aligned) native history.
+   */
+  markSteeredHistoryRead(
+    threadId: string,
+    turns: readonly Readonly<Record<string, unknown>>[],
+    options?: { allowCold?: boolean },
+  ): void {
+    const steered = this.#steeredTurnIds.get(threadId);
+    if (!steered || steered.size === 0) return;
+    const loaded = this.#threads.get(threadId);
+    if (loaded) {
+      if (!loaded.historyHydrated) return;
+    } else if (!options?.allowCold) {
+      return;
+    }
+    const activeTurnId = loaded?.activeTurnId ?? null;
+    for (const turnId of steered) {
+      if (
+        turnId !== activeTurnId &&
+        turns.some(
+          (turn) =>
+            turn.id === turnId &&
+            (turn.status === "completed" ||
+              turn.status === "failed" ||
+              turn.status === "interrupted"),
+        )
+      ) {
+        steered.delete(turnId);
+      }
+    }
+    if (!loaded && steered.size === 0) {
+      this.#steeredTurnIds.delete(threadId);
+    }
   }
 
   values(): ExternalThread[] {
@@ -554,9 +669,13 @@ export class ExternalThreadRuntime {
   }
 
   remove(threadId: string): void {
+    this.#cancelUsageSnapshotFlush(threadId);
+    this.#pendingUsageSnapshotClears.delete(threadId);
     this.#liveFailures.delete(threadId);
+    this.#detachedPreviews.delete(threadId);
     this.#threads.delete(threadId);
     this.#steeredTurnIds.delete(threadId);
+    this.#coldHistoryCache.delete(threadId);
   }
 
   /** Confirm release before forgetting either the Session owner or its persisted mapping. */
@@ -573,18 +692,83 @@ export class ExternalThreadRuntime {
     });
   }
 
+  /**
+   * Interrupt any running Turns and detach all loaded Sessions for one external Harness so an
+   * account switch or active sign-out takes effect immediately without leaving old CLI processes
+   * pinned to prior credentials. Persisted Thread records remain intact for transparent resume.
+   */
+  async interruptAndReleaseHarnessSessions(
+    harnessId: ExternalHarnessId,
+    onInterruptTurn?: (threadId: StoredThreadRecordV1["hostThreadId"], turnId: HostTurnId) => void,
+  ): Promise<{ readonly interruptedTurnCount: number; readonly releasedSessionCount: number }> {
+    const targets = [...this.#threads.values()].filter((thread) => thread.harnessId === harnessId);
+    if (targets.length === 0) {
+      return { interruptedTurnCount: 0, releasedSessionCount: 0 };
+    }
+    let interruptedTurnCount = 0;
+    let releasedSessionCount = 0;
+    const cancelGraceMs = 1_500;
+    const results = await Promise.allSettled(
+      targets.map(async (thread) => {
+        const activeTurnId = thread.activeTurnId ?? thread.admittingTurnId;
+        if (activeTurnId !== null) {
+          interruptedTurnCount += 1;
+          onInterruptTurn?.(thread.id, activeTurnId);
+          let cancelTimer: NodeJS.Timeout | undefined;
+          await Promise.race([
+            thread.session
+              .execute({ type: "turn.cancel", turnId: activeTurnId })
+              .catch(() => undefined),
+            new Promise<void>((resolve) => {
+              cancelTimer = setTimeout(resolve, cancelGraceMs);
+              cancelTimer.unref?.();
+            }),
+          ]);
+          if (cancelTimer) clearTimeout(cancelTimer);
+        } else if (thread.running) {
+          interruptedTurnCount += 1;
+        }
+        await this.#withLifecycle(thread.id, async () => {
+          if (this.#threads.get(thread.id) !== thread) return;
+          thread.sessionUnavailable = true;
+          await this.#lifecycle.release(thread.id, thread.session, thread.outputTask);
+          if (this.#threads.get(thread.id) !== thread) return;
+          await this.#retireSubagents(thread).catch(() => undefined);
+          this.#detach(thread.id);
+          releasedSessionCount += 1;
+        });
+      }),
+    );
+    const rejected = results.filter(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (rejected.length > 0) {
+      const releaseFailure = rejected.find(
+        (result) => result.reason instanceof ExternalSessionReleaseError,
+      );
+      throw releaseFailure?.reason ?? rejected[0]!.reason;
+    }
+    return { interruptedTurnCount, releasedSessionCount };
+  }
+
   close(): void {
+    this.#closed = true;
+    this.#cancelAllUsageSnapshotFlushes();
     this.#ephemeralRestoreGate.close();
   }
 
   clear(): void {
+    this.#cancelAllUsageSnapshotFlushes();
+    this.#pendingUsageSnapshotClears.clear();
     this.#liveFailures.clear();
+    this.#detachedPreviews.clear();
     this.#threads.clear();
     this.#steeredTurnIds.clear();
   }
 
-  drain(): Promise<void> {
-    return this.#lifecycle.drain();
+  async drain(): Promise<void> {
+    await this.#lifecycle.drain();
+    await this.#usageSnapshotWrites.drain();
   }
 
   async adoptImported(record: StoredThreadRecordV1, session: HarnessSession): Promise<void> {
@@ -597,12 +781,30 @@ export class ExternalThreadRuntime {
     });
   }
 
-  #withLifecycle<T>(threadId: string, operation: () => Promise<T>): Promise<T> {
-    return this.#lifecycle.run(threadId, async () => {
-      // Idle release may already own the Session. New idle releases are excluded by busy().
-      await this.idleRelease.waitForClose(threadId);
-      return operation();
-    });
+  #withLifecycle<T>(
+    threadId: string,
+    operation: () => Promise<T>,
+    options?: { retryRelease: boolean },
+  ): Promise<T> {
+    return this.#lifecycle.run(
+      threadId,
+      async () => {
+        // Idle release may already own the Session. New idle releases are excluded by busy().
+        await this.idleRelease.waitForClose(threadId);
+        const thread = this.#threads.get(threadId);
+        const failure = thread && this.idleRelease.failure(thread);
+        if (
+          options?.retryRelease !== false &&
+          thread &&
+          failure &&
+          !(await this.idleRelease.retryFailedRelease(thread))
+        ) {
+          throw new ExternalSessionReleaseError(undefined, failure);
+        }
+        return operation();
+      },
+      options,
+    );
   }
 
   markSessionUnavailable(thread: ExternalThread): void {
@@ -623,9 +825,9 @@ export class ExternalThreadRuntime {
     thread.sessionUnavailable = true;
     await this.#lifecycle.release(thread.id, thread.session, thread.outputTask);
     if (this.#threads.get(thread.id) !== thread) return;
-    await this.persistUsageMeasurements(thread);
+    await this.persistUsageTelemetry(thread);
     await this.#retireSubagents(thread);
-    if (this.#threads.get(thread.id) === thread) this.#threads.delete(thread.id);
+    if (this.#threads.get(thread.id) === thread) this.#detach(thread.id);
   }
 
   /** Called without awaiting from the output consumer: release itself drains that consumer. */
@@ -663,6 +865,7 @@ export class ExternalThreadRuntime {
     restoredState?: HarnessSessionState;
     unsubmittedPrewarm?: boolean;
     preserveStoredModelOnFallback?: boolean;
+    historyHydrated?: boolean;
   }): ExternalThread {
     const harnessId = input.record.harnessId as ExternalHarnessId;
     if (!this.#adapters.has(harnessId)) {
@@ -692,6 +895,15 @@ export class ExternalThreadRuntime {
       steeredTurnIds = new Set();
       this.#steeredTurnIds.set(input.record.hostThreadId, steeredTurnIds);
     }
+    const pendingClearRef = this.#pendingUsageSnapshotClears.get(input.record.hostThreadId);
+    this.#pendingUsageSnapshotClears.delete(input.record.hostThreadId);
+    const hasInitialPersistedUsage =
+      extractPersistedUsageValues(input.session.initialUsage) !== null;
+    const preservePendingClear =
+      pendingClearRef !== undefined &&
+      input.record.nativeSessionRef !== undefined &&
+      JSON.stringify(pendingClearRef) === JSON.stringify(input.record.nativeSessionRef) &&
+      Boolean(input.record.usageSnapshot);
     const externalThread: ExternalThread = {
       id: input.record.hostThreadId,
       cwd: input.record.cwd,
@@ -715,12 +927,20 @@ export class ExternalThreadRuntime {
       transportModelId: input.transportModelId ?? input.record.transportModelId,
       turns: input.turns,
       historicalPlans: input.historicalPlans ?? new Map(),
-      historyHydrated: true,
+      hasLoadedHistory: input.historyHydrated ?? true,
+      historyHydrated: input.historyHydrated ?? true,
       running,
       activeTurnId: null,
       admittingTurnId: null,
       autonomousTurnSequence: 0,
       latestUsage: input.session.initialUsage,
+      restoredUsageSnapshot: preservePendingClear
+        ? null
+        : initialRestoredUsageSnapshot(input.record, input.session.initialUsage),
+      usageSnapshotCleared: preservePendingClear && !hasInitialPersistedUsage,
+      usageHistoryComplete: null,
+      hasLiveUsageObservation: false,
+      hasCompletedLiveTurn: false,
       livePlan: null,
       usageMeter: new UsageMeter(),
       usageTurnId: null,
@@ -743,9 +963,15 @@ export class ExternalThreadRuntime {
       }
     }
     this.#restoreUsageMeasurements(externalThread);
+    const preview = this.#detachedPreviews.get(externalThread.id);
+    if (preview && input.record.preview === undefined) externalThread.retainedPreview = preview;
+    this.#detachedPreviews.delete(externalThread.id);
+    this.#threads.set(externalThread.id, externalThread);
+    if (preservePendingClear) {
+      this.scheduleUsageSnapshotFlush(externalThread);
+    }
     this.idleRelease.touch(externalThread);
     externalThread.outputTask = this.#consumeOutputs(externalThread);
-    this.#threads.set(externalThread.id, externalThread);
     this.#onWorkspace?.(externalThread.cwd);
     return externalThread;
   }
@@ -785,13 +1011,18 @@ export class ExternalThreadRuntime {
       throw new Error("External Thread runtime cannot replace an active or stale Session");
     }
     // Rollback callers have already committed input.record and own the replacement.
-    // Preserve their existing best-effort close semantics; this is not fault recovery.
+    // Retire the replaced Session's usage persistence before draining its outputs so no
+    // delayed flush can race with the rollback boundary.
+    this.#retiredUsageThreads.add(current);
+    this.#cancelUsageSnapshotFlush(current.id);
     try {
       await current.session.close();
       await current.outputTask;
     } catch (error) {
       this.#diagnose(error);
     }
+    await this.#usageSnapshotWrites.run(current.id, async () => undefined);
+    this.#cancelUsageSnapshotFlush(current.id);
     await this.#retireSubagents(current, true);
     const live = this.#liveFailures.get(current.id);
     if (live) {
@@ -837,6 +1068,8 @@ export class ExternalThreadRuntime {
       ? encodeExternalTransportSelection(input.record.harnessId, liveSelection)
       : input.record.transportModelId;
     const turns = this.#mergeFailedTurns(input.record, input.turns);
+    this.#cancelUsageSnapshotFlush(current.id);
+    this.#pendingUsageSnapshotClears.delete(current.id);
     this.#threads.delete(current.id);
     return this.register({
       ...input,
@@ -899,11 +1132,7 @@ export class ExternalThreadRuntime {
 
   async #locate(threadId: string): Promise<ExternalThreadLocation> {
     const loaded = this.#threads.get(threadId);
-    if (loaded && !this.idleRelease.retireConfirmedRelease(loaded)) {
-      const failure = this.idleRelease.failure(loaded);
-      if (failure) return { kind: "error", error: { code: -32075, message: failure } };
-      return { kind: "external", record: loaded.record, thread: loaded };
-    }
+    if (loaded) return { kind: "external", record: loaded.record, thread: loaded };
     let record: StoredThreadRecordV1 | null;
     try {
       record = await this.#repository.find(threadId);
@@ -928,7 +1157,7 @@ export class ExternalThreadRuntime {
 
   async resolve(
     threadId: string,
-    options?: { touch?: boolean; preserveUpdatedAt?: boolean },
+    options?: { touch?: boolean; preserveUpdatedAt?: boolean; skipInitialSnapshot?: boolean },
   ): Promise<ExternalThreadResolution> {
     try {
       return await this.#withLifecycle(threadId, async () => {
@@ -947,14 +1176,15 @@ export class ExternalThreadRuntime {
             return { kind: "external", thread: location.thread, historyFresh: false };
           }
         }
+        const skipInitialSnapshot = options?.skipInitialSnapshot === true;
+        const thread = await this.#restore(location.record, undefined, {
+          ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
+          ...(skipInitialSnapshot ? { skipInitialSnapshot: true } : {}),
+        });
         return {
           kind: "external",
-          thread: await this.#restore(
-            location.record,
-            undefined,
-            options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : undefined,
-          ),
-          historyFresh: true,
+          thread,
+          historyFresh: !skipInitialSnapshot,
         };
       });
     } catch (error) {
@@ -972,10 +1202,40 @@ export class ExternalThreadRuntime {
     options?: ReadColdExternalThreadOptions,
   ): Promise<ExternalThreadColdRead> {
     try {
+      const project = (
+        record: StoredThreadRecordV1,
+        snapshot: HostThreadSnapshot,
+        failures?: StoredThreadRecordV1["failedTurns"],
+      ) =>
+        options?.readOnlyProjection
+          ? this.#repository.projectStoredSnapshot(record, snapshot)
+          : this.#repository.alignSnapshot(record, snapshot, failures, { preserveUpdatedAt: true });
+      // Read-only projection must never trigger a release retry on a pending close.
+      if (options?.readOnlyProjection && this.#lifecycle.isReleasing(threadId)) {
+        return { kind: "unsupported" };
+      }
       const initial = await this.#withLifecycle(
         threadId,
         async (): Promise<ExternalThreadColdRead | { kind: "ephemeral-needed" }> => {
-          const location = await this.#locate(threadId);
+          let location: ExternalThreadLocation | undefined;
+          let cacheHistory = true;
+          // Looking up a released Session via the ordinary path can retire its owner and persist usage.
+          if (options?.readOnlyProjection) {
+            if (this.#lifecycle.isReleasing(threadId)) return { kind: "unsupported" };
+            const loaded = this.#threads.get(threadId);
+            if (loaded) {
+              if (loaded.sessionUnavailable || this.idleRelease.failure(loaded))
+                return { kind: "unsupported" };
+              if (loaded.hasLoadedHistory) return { kind: "loaded", thread: loaded };
+              // A live Session may still be waiting on its original history. Try the
+              // stateless projection below without restoring or changing that Session.
+              const record = await this.#repository.find(threadId);
+              if (record?.state !== "ready" || record.subagent) return { kind: "unsupported" };
+              cacheHistory = false;
+              location = { kind: "external", record, thread: null };
+            }
+          }
+          location ??= await this.#locate(threadId);
           if (location.kind !== "external") return location;
           if (location.thread) {
             if (location.thread.sessionUnavailable && this.#idleForRestore(location.thread)) {
@@ -991,7 +1251,12 @@ export class ExternalThreadRuntime {
           const harnessId = record.harnessId as ExternalHarnessId;
           const adapter = this.#adapters.get(harnessId);
           if (record.subagent) {
-            if (this.#subagentRunning(record.hostThreadId) || !adapter?.subagents) {
+            if (
+              !adapter?.subagents ||
+              (options?.readOnlyProjection
+                ? adapter.subagents.supportsAvailableOnly !== true
+                : this.#subagentRunning(record.hostThreadId))
+            ) {
               return { kind: "unsupported" };
             }
             const readSubagentCold = async (
@@ -1005,8 +1270,12 @@ export class ExternalThreadRuntime {
                 parent,
                 nativeSubagentId: subagent.nativeSubagentId,
                 cwd: current.cwd,
+                ...(options?.readOnlyProjection ? { availableOnly: true } : {}),
               });
               const latest = await this.#repository.find(current.hostThreadId);
+              if (options?.readOnlyProjection && latest?.revision !== current.revision) {
+                return { kind: "unsupported" };
+              }
               if (
                 attempt < 2 &&
                 latest?.state === "ready" &&
@@ -1023,12 +1292,8 @@ export class ExternalThreadRuntime {
                   error: mapExternalThreadHarnessError(snapshot.error, "read"),
                 };
               }
-              const aligned = await this.#repository.alignSnapshot(
-                current,
-                snapshot.value,
-                undefined,
-                { preserveUpdatedAt: true },
-              );
+              const aligned = await project(current, snapshot.value);
+              if (!aligned) return { kind: "unsupported" };
               const storedSelection = decodeExternalTransportSelection(
                 aligned.record.harnessId,
                 aligned.record.transportModelId,
@@ -1070,13 +1335,9 @@ export class ExternalThreadRuntime {
               cwd: record.cwd,
             });
             if (snapshot.ok) {
-              const aligned = await this.#repository.alignSnapshot(
-                record,
-                snapshot.value,
-                this.#failedTurns(record),
-                { preserveUpdatedAt: true },
-              );
-              return this.#buildColdRead(aligned, harnessId, snapshot.value);
+              const aligned = await project(record, snapshot.value, this.#failedTurns(record));
+              if (!aligned) return { kind: "unsupported" };
+              return this.#buildColdRead(aligned, harnessId, snapshot.value, { cacheHistory });
             }
             if (snapshot.error.code !== "unsupported") {
               return {
@@ -1085,7 +1346,8 @@ export class ExternalThreadRuntime {
               };
             }
           }
-          if (!options?.allowEphemeralRestore) return { kind: "unsupported" };
+          if (options?.readOnlyProjection || !options?.allowEphemeralRestore)
+            return { kind: "unsupported" };
           if (!adapter) {
             return {
               kind: "error",
@@ -1094,6 +1356,7 @@ export class ExternalThreadRuntime {
           }
           return { kind: "ephemeral-needed" };
         },
+        { retryRelease: options?.readOnlyProjection !== true },
       );
       if (initial.kind !== "ephemeral-needed") return initial;
       // Acquire the restore slot outside the per-Thread lifecycle lane so gate saturation or
@@ -1109,8 +1372,15 @@ export class ExternalThreadRuntime {
     aligned: Awaited<ReturnType<ExternalThreadRepository["alignSnapshot"]>>,
     harnessId: ExternalHarnessId,
     snapshot: HostThreadSnapshot,
-    transportModelId = aligned.record.transportModelId,
-    persistentPlanCapability = false,
+    {
+      transportModelId = aligned.record.transportModelId,
+      persistentPlanCapability = false,
+      cacheHistory = true,
+    }: {
+      transportModelId?: string;
+      persistentPlanCapability?: boolean;
+      cacheHistory?: boolean;
+    } = {},
   ): Promise<Extract<ExternalThreadColdRead, { kind: "cold" }>> {
     const storedSelection = decodeExternalTransportSelection(
       aligned.record.harnessId,
@@ -1124,7 +1394,23 @@ export class ExternalThreadRuntime {
       snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
     const sessionId = await this.#repository.sessionTreeId(aligned.record);
     const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
-    const thread = externalThreadValue({ record: aligned.record, turns, sessionId });
+    const thread = externalThreadValue({
+      record: aligned.record,
+      turns,
+      sessionId,
+      fallbackPreview: this.#detachedPreviews.get(aligned.record.hostThreadId),
+    });
+    if (cacheHistory) {
+      if (this.#coldHistoryCache.size >= 32) {
+        const oldest = this.#coldHistoryCache.keys().next().value;
+        if (oldest !== undefined) this.#coldHistoryCache.delete(oldest);
+      }
+      this.#coldHistoryCache.set(aligned.record.hostThreadId, {
+        revision: aligned.record.revision,
+        turns,
+        historicalPlans: new Map(aligned.historicalPlans),
+      });
+    }
     return {
       kind: "cold",
       record: aligned.record,
@@ -1283,13 +1569,10 @@ export class ExternalThreadRuntime {
             restoredSelection,
           );
           aligned = { ...aligned, record: projected.record };
-          return await this.#buildColdRead(
-            aligned,
-            harnessId,
-            snapshot.value,
-            projected.transportModelId,
-            session.capabilities.persistentPlan === true,
-          );
+          return await this.#buildColdRead(aligned, harnessId, snapshot.value, {
+            transportModelId: projected.transportModelId,
+            persistentPlanCapability: session.capabilities.persistentPlan === true,
+          });
         } finally {
           if (session) {
             leaseOwnedByRelease = true;
@@ -1347,8 +1630,6 @@ export class ExternalThreadRuntime {
         message: "External Session changed during recovery; retry the request",
       };
     }
-    const failure = this.idleRelease.failure(thread);
-    if (failure) return { code: -32075, message: failure };
     if (thread.sessionUnavailable && this.#idleForRestore(thread)) {
       const revived = await this.#reviveIdleSession(thread, options);
       if (revived) return revived;
@@ -1413,6 +1694,7 @@ export class ExternalThreadRuntime {
             thread.historicalPlans = aligned.historicalPlans;
           }
           thread.turns = turns;
+          thread.hasLoadedHistory = true;
           thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
           const activeStatus =
             thread.running ||
@@ -1460,9 +1742,12 @@ export class ExternalThreadRuntime {
     const loaded = this.get(threadId);
     const record = loaded?.record ?? (await this.#repository.find(threadId));
     if (!record || loaded?.activeTurnId || loaded?.admittingTurnId) return;
-    const turns = this.#mergeFailedTurns(
+    const turns = ownTurns(
       record,
-      record.turnMappings.map(({ hostTurnId }) => ({ id: hostTurnId })),
+      this.#mergeFailedTurns(
+        record,
+        record.turnMappings.map(({ hostTurnId }) => ({ id: hostTurnId })),
+      ),
     );
     const latest = turns.at(-1);
     if (latest?.status !== "failed" || (loaded && loaded.projectedTerminalTurnId !== latest.id))
@@ -1666,6 +1951,11 @@ export class ExternalThreadRuntime {
       return { code: -32077, message: "External Harness is unavailable" };
     }
     await this.#lifecycle.release(thread.id, thread.session, thread.outputTask);
+    if (this.#threads.get(thread.id) !== thread) {
+      return { code: -32076, message: "External Thread recovery failed" };
+    }
+    // Flush pending telemetry (including deferred updates or explicit clears) before replacing the Session.
+    await this.persistUsageTelemetry(thread);
     await this.#retireSubagents(thread);
     if (this.#threads.get(thread.id) !== thread) {
       return { code: -32076, message: "External Thread recovery failed" };
@@ -1781,11 +2071,13 @@ export class ExternalThreadRuntime {
         aligned.record,
         this.#reconcileHistoryTurns(thread, this.#mergeFailedTurns(aligned.record, aligned.turns)),
       );
+      const previousNativeSessionRef = thread.record.nativeSessionRef;
       thread.session = session;
       thread.record = aligned.record;
       thread.turns = turns;
       thread.historicalPlans = aligned.historicalPlans;
       thread.livePlan = null;
+      thread.hasLoadedHistory = true;
       thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
       thread.sessionUnavailable = false;
       thread.preserveStoredModelOnFallback = preserveStoredModelOnFallback;
@@ -1797,10 +2089,29 @@ export class ExternalThreadRuntime {
       else delete thread.requestedThinkingOptionId;
       if (effectivePermissionModeId) thread.requestedPermissionModeId = effectivePermissionModeId;
       thread.stateObserver = new SessionStateObserver(observerState);
+      this.#cancelUsageSnapshotFlush(thread.id);
+      const hasInitialPersistedUsage = extractPersistedUsageValues(session.initialUsage) !== null;
+      const preservePendingClear =
+        previousNativeSessionRef !== undefined &&
+        thread.record.nativeSessionRef !== undefined &&
+        JSON.stringify(previousNativeSessionRef) ===
+          JSON.stringify(thread.record.nativeSessionRef) &&
+        thread.usageSnapshotCleared &&
+        Boolean(thread.record.usageSnapshot);
       thread.latestUsage = session.initialUsage;
+      thread.restoredUsageSnapshot = preservePendingClear
+        ? null
+        : initialRestoredUsageSnapshot(thread.record, session.initialUsage);
+      thread.usageSnapshotCleared = preservePendingClear && !hasInitialPersistedUsage;
+      thread.usageHistoryComplete = null;
+      thread.hasLiveUsageObservation = false;
+      thread.hasCompletedLiveTurn = false;
       thread.usageMeter = new UsageMeter();
       this.#restoreUsageMeasurements(thread);
       thread.usageTurnId = null;
+      if (preservePendingClear) {
+        this.scheduleUsageSnapshotFlush(thread);
+      }
       thread.thread = externalThreadValue({
         record: aligned.record,
         turns,
@@ -1839,12 +2150,15 @@ export class ExternalThreadRuntime {
     restoreUsageMeasurements(thread.usageMeter, thread.record);
   }
 
-  /** Save display telemetry at lifecycle boundaries; optional failures cannot fail native work. */
-  async persistUsageMeasurements(thread: ExternalThread): Promise<void> {
-    if (this.#threads.get(thread.id) !== thread || thread.record.state !== "ready") return;
+  #usageMeasurementsSnapshotFor(
+    thread: ExternalThread,
+    turnId?: HostTurnId,
+  ): UsageMeasurementsSnapshot | undefined {
+    if (this.#threads.get(thread.id) !== thread || thread.record.state !== "ready")
+      return undefined;
     const snapshot = thread.usageMeter.measurementSnapshot(
       thread.latestUsage,
-      thread.usageTurnId ?? thread.record.turnMappings.at(-1)?.hostTurnId,
+      turnId ?? thread.usageTurnId ?? thread.record.turnMappings.at(-1)?.hostTurnId,
     );
     const previous = thread.record.usageMeasurements;
     if (
@@ -1858,7 +2172,204 @@ export class ExternalThreadRuntime {
           snapshot[field] = before;
       }
     }
-    if (!Object.keys(snapshot).length && !previous) return;
+    if (!Object.keys(snapshot).length && !previous) return undefined;
+    return snapshot;
+  }
+
+  /** Update live usage state, reconcile reconnect continuity, and schedule throttled persistence. */
+  noteUsageChanged(
+    thread: ExternalThread,
+    usage: HostUsage | null,
+    options?: { readonly observedForTurnId?: HostTurnId },
+  ): void {
+    thread.latestUsage = usage;
+    if (usage === null) {
+      thread.restoredUsageSnapshot = null;
+      thread.usageSnapshotCleared = true;
+      this.#usageSnapshotClearEpochs.set(
+        thread,
+        (this.#usageSnapshotClearEpochs.get(thread) ?? 0) + 1,
+      );
+    } else {
+      if (extractPersistedUsageValues(usage) !== null) {
+        thread.usageSnapshotCleared = false;
+        if (
+          thread.activeTurnId !== null ||
+          options?.observedForTurnId !== undefined ||
+          thread.hasCompletedLiveTurn
+        ) {
+          thread.hasLiveUsageObservation = true;
+        }
+      }
+      thread.restoredUsageSnapshot = nextRestoredUsageSnapshotAfterLiveUsage(
+        thread.restoredUsageSnapshot,
+        usage,
+      );
+    }
+    if (isIncompleteUsageReplayForConfirmedSnapshot(thread)) {
+      this.#cancelUsageSnapshotFlush(thread.id);
+      return;
+    }
+    this.scheduleUsageSnapshotFlush(thread);
+  }
+
+  /** Record a live (non-historical) metered request observation and schedule persistence. */
+  noteUsageRequest(thread: ExternalThread): void {
+    thread.hasLiveUsageObservation = true;
+    this.scheduleUsageSnapshotFlush(thread);
+  }
+
+  /** Record `usage.history` completeness and avoid overwriting confirmed snapshots with incomplete replays. */
+  noteUsageHistory(thread: ExternalThread, complete: boolean): void {
+    thread.usageHistoryComplete = complete;
+    if (isIncompleteUsageReplayForConfirmedSnapshot(thread)) {
+      this.#cancelUsageSnapshotFlush(thread.id);
+      return;
+    }
+    this.scheduleUsageSnapshotFlush(thread);
+  }
+
+  /** Coalesce frequent live usage updates into bounded sidecar writes. */
+  scheduleUsageSnapshotFlush(thread: ExternalThread): void {
+    if (
+      this.#closed ||
+      this.#retiredUsageThreads.has(thread) ||
+      this.#threads.get(thread.id) !== thread ||
+      thread.record.state !== "ready" ||
+      !thread.record.nativeSessionRef ||
+      this.#usageSnapshotFlushTimers.has(thread.id)
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (this.#usageSnapshotFlushTimers.get(thread.id) === timer) {
+        this.#usageSnapshotFlushTimers.delete(thread.id);
+      }
+      if (
+        this.#closed ||
+        this.#retiredUsageThreads.has(thread) ||
+        this.#threads.get(thread.id) !== thread
+      )
+        return;
+      void this.persistUsageSnapshot(thread);
+    }, USAGE_SNAPSHOT_FLUSH_DEBOUNCE_MS);
+    timer.unref();
+    this.#usageSnapshotFlushTimers.set(thread.id, timer);
+  }
+
+  #cancelUsageSnapshotFlush(threadId: string): void {
+    const timer = this.#usageSnapshotFlushTimers.get(threadId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.#usageSnapshotFlushTimers.delete(threadId);
+  }
+
+  #cancelAllUsageSnapshotFlushes(): void {
+    for (const timer of this.#usageSnapshotFlushTimers.values()) clearTimeout(timer);
+    this.#usageSnapshotFlushTimers.clear();
+  }
+
+  async #usageSnapshotFor(
+    thread: ExternalThread,
+    options?: { skipIfUnchanged?: boolean },
+  ): Promise<{ values: PersistedThreadUsageValues | null; clearEpoch: number } | undefined> {
+    if (
+      this.#threads.get(thread.id) !== thread ||
+      thread.record.state !== "ready" ||
+      !thread.record.nativeSessionRef
+    ) {
+      return undefined;
+    }
+    let prices: UsagePriceLookup = EMPTY_PRICE_LOOKUP;
+    try {
+      prices = await this.#lookupModelPrices();
+    } catch (error) {
+      this.#diagnose(error);
+    }
+    if (
+      this.#threads.get(thread.id) !== thread ||
+      thread.record.state !== "ready" ||
+      !thread.record.nativeSessionRef
+    ) {
+      return undefined;
+    }
+    if (isIncompleteUsageReplayForConfirmedSnapshot(thread)) {
+      return undefined;
+    }
+    const clearEpoch = this.#usageSnapshotClearEpochs.get(thread) ?? 0;
+    const derived = deriveExternalThreadUsage(thread, prices);
+    const values = extractPersistedUsageValues(derived);
+    if (values === null) {
+      return thread.usageSnapshotCleared && thread.record.usageSnapshot
+        ? { values: null, clearEpoch }
+        : undefined;
+    }
+    if (options?.skipIfUnchanged !== false) {
+      const previous = thread.record.usageSnapshot;
+      const lastHostTurnId = thread.record.turnMappings.at(-1)?.hostTurnId;
+      if (
+        previous &&
+        JSON.stringify(previous.nativeSessionRef) ===
+          JSON.stringify(thread.record.nativeSessionRef) &&
+        previous.turnCount === thread.record.turnMappings.length &&
+        previous.lastHostTurnId === lastHostTurnId &&
+        JSON.stringify(previous.values) === JSON.stringify(values)
+      ) {
+        return undefined;
+      }
+    }
+    return { values, clearEpoch };
+  }
+
+  /** Save the latest derived usage snapshot serially per Thread; optional failures cannot fail native work. */
+  persistUsageSnapshot(thread: ExternalThread): Promise<void> {
+    this.#cancelUsageSnapshotFlush(thread.id);
+    return this.#usageSnapshotWrites.run(thread.id, async () => {
+      this.#cancelUsageSnapshotFlush(thread.id);
+      if (this.#retiredUsageThreads.has(thread)) return;
+      const captured = await this.#usageSnapshotFor(thread);
+      if (captured === undefined || this.#retiredUsageThreads.has(thread)) return;
+      const recordAtCapture = thread.record;
+      try {
+        const saved = await this.#repository.saveUsageSnapshot(recordAtCapture, captured.values);
+        if (
+          this.#retiredUsageThreads.has(thread) ||
+          this.#threads.get(thread.id) !== thread ||
+          JSON.stringify(saved.nativeSessionRef) !==
+            JSON.stringify(thread.record.nativeSessionRef) ||
+          saved.turnMappings.length !== thread.record.turnMappings.length ||
+          saved.turnMappings.at(-1)?.hostTurnId !== thread.record.turnMappings.at(-1)?.hostTurnId
+        )
+          return;
+        if (saved.usageSnapshot) {
+          thread.record = { ...thread.record, usageSnapshot: saved.usageSnapshot };
+        } else {
+          const next = { ...thread.record };
+          delete next.usageSnapshot;
+          thread.record = next;
+        }
+        if (
+          (this.#usageSnapshotClearEpochs.get(thread) ?? 0) === captured.clearEpoch &&
+          (captured.values === null ? !saved.usageSnapshot : Boolean(saved.usageSnapshot))
+        ) {
+          thread.usageSnapshotCleared = false;
+        }
+      } catch (error) {
+        this.#diagnose(error);
+      }
+    });
+  }
+
+  /** Flush both display speed measurements and the read-only usage snapshot at unload/shutdown. */
+  async persistUsageTelemetry(thread: ExternalThread): Promise<void> {
+    await this.persistUsageMeasurements(thread);
+    await this.persistUsageSnapshot(thread);
+  }
+
+  /** Save display telemetry at lifecycle boundaries; optional failures cannot fail native work. */
+  async persistUsageMeasurements(thread: ExternalThread): Promise<void> {
+    const snapshot = this.#usageMeasurementsSnapshotFor(thread);
+    if (!snapshot) return;
     try {
       const saved = await this.#repository.saveUsageMeasurements(thread.record, snapshot);
       if (
@@ -1902,7 +2413,7 @@ export class ExternalThreadRuntime {
         record,
         turnId,
         snapshot,
-        (child) => this.#repository.materializeSubagent(record, child),
+        (child) => this.#repository.materializeSubagent(record, child, { notify: true }),
         undefined,
         record.turnTimes?.[turnId],
       );
@@ -1912,6 +2423,7 @@ export class ExternalThreadRuntime {
       thread.thread.recencyAt = updatedAt;
       if (!thread.activeTurnId) thread.projectedTerminalTurnId = turnId;
       if (thread.clientCommand) thread.clientCommand.subsequentTurnId ??= turnId;
+      thread.hasCompletedLiveTurn = true;
       turn = projected;
     });
     return turn;
@@ -1961,7 +2473,17 @@ export class ExternalThreadRuntime {
       const nativeTurnRef =
         thread.record.turnMappings.find(({ hostTurnId }) => hostTurnId === event.turnId)
           ?.nativeTurnRef ?? event.nativeTurnRef;
-      const failure = { hostTurnId: event.turnId, afterTurnId, nativeTurnRef, error } as const;
+      const submissionId =
+        !nativeTurnRef && typeof event.identityPending === "object"
+          ? event.identityPending.submissionId
+          : undefined;
+      const failure = {
+        hostTurnId: event.turnId,
+        afterTurnId,
+        nativeTurnRef,
+        ...(submissionId ? { submissionId } : {}),
+        error,
+      } as const;
       const live = this.#liveFailures.get(thread.id) ?? new Map<string, LiveFailedTurn>();
       const items = Array.isArray(turn.items)
         ? turn.items.filter(
@@ -1979,6 +2501,11 @@ export class ExternalThreadRuntime {
       );
       try {
         thread.record = await this.#repository.saveFailedTurn(thread.record, failure);
+        const updatedAt = Math.floor(Date.parse(thread.record.updatedAt) / 1_000);
+        if (typeof thread.thread.updatedAt !== "number" || updatedAt > thread.thread.updatedAt)
+          thread.thread.updatedAt = updatedAt;
+        if (typeof thread.thread.recencyAt !== "number" || updatedAt > thread.thread.recencyAt)
+          thread.thread.recencyAt = updatedAt;
       } catch {
         this.#diagnose(
           `Failed Turn metadata could not be saved (threadId=${thread.id}, turnId=${event.turnId})`,
@@ -1991,10 +2518,11 @@ export class ExternalThreadRuntime {
     thread: ExternalThread,
     event: TurnCompletedEvent,
     timing?: { startedAtMs: number; completedAtMs: number },
+    preview?: string,
   ): Promise<Error | null> {
     const nativeTurnRef = event.nativeTurnRef;
     if (!nativeTurnRef) {
-      await this.persistUsageMeasurements(thread);
+      await this.persistUsageTelemetry(thread);
       if (event.identityPending && event.outcome.status === "succeeded") {
         if (!thread.pendingIdentityTurns.some((entry) => entry.hostTurnId === event.turnId)) {
           const mappedOrPendingIds = new Set<string>([
@@ -2009,10 +2537,14 @@ export class ExternalThreadRuntime {
             thread.record.turnMappings.at(-1)?.hostTurnId;
           thread.pendingIdentityTurns.push({
             hostTurnId: event.turnId,
+            ...(event.identityPending === true
+              ? {}
+              : { submissionId: event.identityPending.submissionId }),
             ...(afterHostTurnId ? { afterHostTurnId } : {}),
             ...(timing ? { timing } : {}),
           });
         }
+        thread.hasCompletedLiveTurn = true;
         return null;
       }
       return event.outcome.status === "succeeded"
@@ -2020,6 +2552,20 @@ export class ExternalThreadRuntime {
         : null;
     }
     try {
+      this.#cancelUsageSnapshotFlush(thread.id);
+      const usageMeasurements = this.#usageMeasurementsSnapshotFor(
+        thread,
+        thread.usageTurnId ?? event.turnId,
+      );
+      const capturedUsageSnapshot = await this.#usageSnapshotFor(thread, {
+        skipIfUnchanged: false,
+      });
+      const metadataPatch =
+        event.outcome.status === "succeeded" &&
+        preview !== undefined &&
+        thread.record.preview === undefined
+          ? { preview }
+          : undefined;
       await this.#historyWrites.run(thread.id, async () => {
         thread.record = await this.#repository.persistTurn(
           thread.record,
@@ -2027,10 +2573,35 @@ export class ExternalThreadRuntime {
           nativeTurnRef,
           event.outcome.checkpoint,
           timing,
+          {
+            ...(event.outcome.status !== "failed" ? { liveOutcome: event.outcome.status } : {}),
+            ...(usageMeasurements ? { usageMeasurements } : {}),
+            ...(capturedUsageSnapshot !== undefined
+              ? { usageSnapshot: capturedUsageSnapshot.values }
+              : {}),
+            ...(metadataPatch ? { metadataPatch } : {}),
+          },
         );
+        if (
+          capturedUsageSnapshot !== undefined &&
+          (this.#usageSnapshotClearEpochs.get(thread) ?? 0) === capturedUsageSnapshot.clearEpoch &&
+          (capturedUsageSnapshot.values === null
+            ? !thread.record.usageSnapshot
+            : Boolean(thread.record.usageSnapshot))
+        ) {
+          thread.usageSnapshotCleared = false;
+        }
+        if (thread.record.preview !== undefined) {
+          thread.thread.preview = thread.record.preview;
+        }
+        const updatedAt = Math.floor(Date.parse(thread.record.updatedAt) / 1_000);
+        if (typeof thread.thread.updatedAt !== "number" || updatedAt > thread.thread.updatedAt)
+          thread.thread.updatedAt = updatedAt;
+        if (typeof thread.thread.recencyAt !== "number" || updatedAt > thread.thread.recencyAt)
+          thread.thread.recencyAt = updatedAt;
       });
+      thread.hasCompletedLiveTurn = true;
       thread.persistenceError = null;
-      await this.persistUsageMeasurements(thread);
       return null;
     } catch (error) {
       const failure = new Error(
@@ -2044,10 +2615,59 @@ export class ExternalThreadRuntime {
     }
   }
 
+  async #hydrateColdHistoryInBackground(
+    thread: ExternalThread,
+    adapter: HarnessAdapter,
+    nativeRef: NativeSessionRef,
+  ): Promise<void> {
+    if (!adapter.readSnapshot) return;
+    try {
+      const snapshot = await adapter.readSnapshot({
+        cwd: thread.cwd,
+        nativeRef,
+        environment: threadDelegationEnvironment(this.#environment, thread.id),
+      });
+      if (!snapshot.ok) return;
+      let populated = false;
+      await this.#historyWrites.run(thread.id, async () => {
+        if (this.#threads.get(thread.id) !== thread || thread.historyHydrated) return;
+        const aligned = await this.#repository.alignSnapshot(
+          thread.record,
+          snapshot.value,
+          this.#failedTurns(thread.record),
+          { preserveUpdatedAt: true },
+        );
+        const historical = this.#mergeFailedTurns(aligned.record, aligned.turns);
+        const existingIds = new Set(
+          thread.turns.flatMap((turn) => (typeof turn.id === "string" ? [turn.id] : [])),
+        );
+        const mergedTurns = [
+          ...historical.filter((turn) => typeof turn.id !== "string" || !existingIds.has(turn.id)),
+          ...thread.turns,
+        ];
+        thread.record = aligned.record;
+        thread.turns = mergedTurns;
+        thread.historicalPlans = aligned.historicalPlans;
+        thread.hasLoadedHistory = true;
+        thread.historyHydrated = thread.pendingIdentityTurns.length === 0;
+        thread.thread = externalThreadValue({
+          record: aligned.record,
+          turns: mergedTurns,
+          sessionId: thread.sessionId,
+          running: thread.running,
+        });
+        populated = historical.length > 0;
+      });
+      if (populated) this.#onHistoryHydrated?.(thread.id);
+    } catch {
+      // Background hydration is opportunistic; subsequent reads retry if still unhydrated.
+    }
+  }
+
   async #restore(
     record: StoredThreadRecordV1,
     preparedSession?: HarnessSession,
-    options?: { preserveUpdatedAt?: boolean },
+    options?: { preserveUpdatedAt?: boolean; skipInitialSnapshot?: boolean },
   ): Promise<ExternalThread> {
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
@@ -2160,6 +2780,56 @@ export class ExternalThreadRuntime {
           currentRecord.hostThreadId,
           session.initialState.nativeRef,
         );
+      }
+      if (options?.skipInitialSnapshot === true) {
+        const effectiveState = session.initialState;
+        const effectiveModel = effectiveState.effectiveModel ?? restoredSelection?.model;
+        const effectiveThinkingOptionId =
+          effectiveState.effectiveThinkingOptionId ??
+          (effectiveState.availableThinkingOptions !== undefined
+            ? undefined
+            : restoredSelection?.thinkingOptionId);
+        const effectivePermissionModeId =
+          effectiveState.effectivePermissionModeId ?? restoredSelection?.permissionModeId;
+        const projected = await this.#restoredTransport(
+          currentRecord,
+          migrated,
+          unmatchedStoredModel,
+          catalogUnavailable,
+          effectiveState,
+          restoredSelection,
+        );
+        const finalRecord = projected.record;
+        const { transportModelId, preserveStoredModelOnFallback } = projected;
+        const sessionId = await this.#repository.sessionTreeId(finalRecord);
+        const cachedCold = this.#coldHistoryCache.get(finalRecord.hostThreadId);
+        const reuseCached = cachedCold && cachedCold.revision === finalRecord.revision;
+        this.#coldHistoryCache.delete(finalRecord.hostThreadId);
+        const turns = reuseCached ? [...cachedCold.turns] : [];
+        const historicalPlans = reuseCached ? new Map(cachedCold.historicalPlans) : new Map();
+        const historyHydrated = reuseCached || finalRecord.turnMappings.length === 0;
+        const thread = this.register({
+          record: finalRecord,
+          session,
+          sessionId,
+          thread: externalThreadValue({ record: finalRecord, turns, sessionId }),
+          turns,
+          historicalPlans,
+          historyHydrated,
+          ...(effectiveModel ? { requestedModel: effectiveModel } : {}),
+          ...(effectiveThinkingOptionId
+            ? { requestedThinkingOptionId: effectiveThinkingOptionId }
+            : {}),
+          ...(effectivePermissionModeId
+            ? { requestedPermissionModeId: effectivePermissionModeId }
+            : {}),
+          transportModelId,
+          preserveStoredModelOnFallback,
+        });
+        if (!historyHydrated && adapter.readSnapshot && finalRecord.nativeSessionRef) {
+          void this.#hydrateColdHistoryInBackground(thread, adapter, finalRecord.nativeSessionRef);
+        }
+        return thread;
       }
       const snapshot = await session.readSnapshot();
       if (!snapshot.ok) {

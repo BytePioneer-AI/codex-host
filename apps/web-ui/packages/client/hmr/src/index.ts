@@ -30,10 +30,13 @@ export const inject = ['clientModules', 'webServer']
 export interface Config {
   /** Bundle stat-poll interval in milliseconds (default 500, the build-side watcher's polling default). */
   pollIntervalMs?: number
+  /** Whether to stat-poll bundles on disk for development rebuilds (default true; production disables polling). */
+  watchBundles?: boolean
 }
 
 export const Config: z<Config> = z.object({
   pollIntervalMs: z.number().step(1).min(1).default(500),
+  watchBundles: z.boolean().default(true),
 })
 
 /** Serialize one frame as an SSE data line. */
@@ -68,8 +71,9 @@ function sameBundleStat(left: WatchedBundleStat, right: WatchedBundleStat): bool
 export function apply(ctx: Context, config: Config): void {
   // schemastery's .default() guarantees the field is set after validation.
   const pollIntervalMs = config.pollIntervalMs as number
+  const watchBundles = config.watchBundles !== false
 
-  // --- bundle watch: one HMR-owned stat poll ------------------------------
+  // --- bundle watch: one HMR-owned stat poll (development only) -----------
   const watched = new Map<string, WatchedBundle>()
 
   const publish = (id: string, watch: WatchedBundle, current: WatchedBundleStat): void => {
@@ -140,20 +144,22 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
 
-  ctx.effect(() => {
-    // Initial sync covers rows already in the graph; the subscription covers
-    // rows arriving later (boot-window activations, including this plugin's
-    // own row; bootstrap revisions also reach page diagnostics).
-    syncWatches()
-    const unsubscribe = ctx.clientModules.onGraphChanged(syncWatches)
-    const timer = setInterval(pollWatches, pollIntervalMs)
-    timer.unref()
-    return () => {
-      unsubscribe()
-      clearInterval(timer)
-      watched.clear()
-    }
-  }, 'client-hmr: bundle watches')
+  if (watchBundles) {
+    ctx.effect(() => {
+      // Initial sync covers rows already in the graph; the subscription covers
+      // rows arriving later (boot-window activations, including this plugin's
+      // own row; bootstrap revisions also reach page diagnostics).
+      syncWatches()
+      const unsubscribe = ctx.clientModules.onGraphChanged(syncWatches)
+      const timer = setInterval(pollWatches, pollIntervalMs)
+      timer.unref()
+      return () => {
+        unsubscribe()
+        clearInterval(timer)
+        watched.clear()
+      }
+    }, 'client-hmr: bundle watches')
+  }
 
   // --- /plugins/events SSE channel ----------------------------------------
   const connections = new Set<ServerResponse>()

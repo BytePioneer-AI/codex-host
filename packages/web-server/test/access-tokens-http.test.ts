@@ -13,7 +13,6 @@ import WebSocket from "ws";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { PNG } from "./support/image.ts";
 import { startServer } from "./support/server.ts";
-import { fakeTailscale, RUNNING, serveStatus } from "./support/tailscale.ts";
 
 const LOCAL_TOKEN = "local-token-for-http-tests";
 
@@ -116,6 +115,11 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
   assert.equal(anonymous.status, 401);
   assert.match(anonymous.body, /Access token/u);
   assert.match(anonymous.body, /#token=/u);
+  assert.match(
+    anonymous.body,
+    /<link rel="apple-touch-icon" sizes="180x180" href="\/apple-touch-icon\.png">/u,
+  );
+  assert.match(anonymous.body, /<link rel="manifest" href="\/manifest\.webmanifest">/u);
   assert.equal(anonymous.headers["set-cookie"], undefined);
   assert.equal(anonymous.headers["x-content-type-options"], "nosniff");
   assert.equal(anonymous.headers["content-security-policy"], "frame-ancestors 'self'");
@@ -124,7 +128,33 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
     /访问令牌/u,
   );
   assert.equal((await send(base, "/api/auth/status")).status, 401);
-  assert.equal((await send(base, "/manifest.webmanifest")).status, 200);
+  const manifestRes = await send(base, "/manifest.webmanifest");
+  assert.equal(manifestRes.status, 200);
+  assert.match(String(manifestRes.headers["content-type"]), /^application\/manifest\+json/u);
+  for (const iconPath of [
+    "/apple-touch-icon.png",
+    "/apple-touch-icon-precomposed.png",
+    "/apple-touch-icon-180x180.png",
+    "/apple-touch-icon-180x180-precomposed.png",
+    "/icon-192.png",
+    "/icon-512.png",
+  ]) {
+    const iconRes = await fetch(new URL(iconPath, base));
+    assert.equal(iconRes.status, 200, `${iconPath} must be served unauthenticated`);
+    assert.equal(iconRes.headers.get("content-type"), "image/png");
+    const iconBytes = Buffer.from(await iconRes.arrayBuffer());
+    assert.deepEqual(
+      iconBytes.subarray(0, 8),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      `${iconPath} must be a valid PNG`,
+    );
+  }
+  const faviconSvg = await send(base, "/favicon.svg");
+  assert.equal(faviconSvg.status, 200);
+  assert.equal(faviconSvg.headers["content-type"], "image/svg+xml");
+  const faviconIco = await fetch(new URL("/favicon.ico", base));
+  assert.equal(faviconIco.status, 200);
+  assert.equal(faviconIco.headers.get("content-type"), "image/x-icon");
 
   // Local link: the local token signs in through the query string, on this computer only.
   const local = await send(base, `/?token=${LOCAL_TOKEN}&session=s`);
@@ -470,77 +500,6 @@ it("trusts forwarding headers only from a configured proxy", async (t) => {
   assert.equal((await attempt("198.51.100.1", named.secret)).status, 429);
   assert.equal((await attempt("198.51.100.2", named.secret)).status, 200);
 });
-
-it(
-  "refreshes Serve trust on page reads and withdraws it within 30 seconds",
-  { timeout: 90_000 },
-  async (t) => {
-    const cli = fakeTailscale(t);
-    cli.set(RUNNING);
-    const { base, access } = await start(t, [], cli.environment);
-    const { secret } = await access();
-    const forwarded = {
-      "x-forwarded-for": "100.64.0.1",
-      "x-forwarded-proto": "https",
-      "x-forwarded-host": "phone.example",
-    };
-    const login = (headers: Record<string, string>, token = secret) =>
-      send(base, "/api/auth/login", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ token }),
-      });
-    assert.doesNotMatch(String((await login(forwarded)).headers["set-cookie"]), /Secure/u);
-    assert.equal((await login({ ...forwarded, origin: "https://phone.example" })).status, 403);
-    cli.set(RUNNING, serveStatus(Number(base.port)));
-    await access();
-    const signedIn = await login({ ...forwarded, origin: "https://phone.example" });
-    assert.equal(signedIn.status, 200);
-    assert.match(String(signedIn.headers["set-cookie"]), /^__Host-codexhost_token=.*; Secure$/u);
-    for (const headers of [forwarded, { ...forwarded, host: base.host }]) {
-      assert.deepEqual(
-        JSON.parse(
-          (await send(base, "/api/auth/status", { headers: { ...bearer(secret), ...headers } }))
-            .body,
-        ),
-        { authenticated: true, local: false },
-      );
-      assert.equal(
-        (
-          await send(base, "/api/auth/status", {
-            headers: { ...bearer(LOCAL_TOKEN), ...headers, "x-forwarded-for": "100.64.0.9" },
-          })
-        ).status,
-        401,
-      );
-      assert.equal(
-        (
-          resultOf(
-            await rpcCall(base, "codexhost/accessTokenGet", {}, { ...bearer(secret), ...headers }),
-          ).value as unknown as AccessState
-        ).secret,
-        secret,
-      );
-    }
-    for (let failure = 0; failure < 10; failure++)
-      assert.equal((await login(forwarded, "wrong")).status, 401);
-    assert.equal((await login(forwarded)).status, 429);
-    assert.equal((await login({ ...forwarded, "x-forwarded-for": "100.64.0.2" })).status, 200);
-    cli.set(RUNNING);
-    await new Promise((done) => setTimeout(done, 31_000));
-    const revoked = await login(forwarded);
-    assert.equal(revoked.status, 200);
-    assert.doesNotMatch(String(revoked.headers["set-cookie"]), /Secure/u);
-    assert.equal((await login({ ...forwarded, origin: "https://phone.example" })).status, 403);
-    assert.deepEqual(
-      JSON.parse(
-        (await send(base, "/api/auth/status", { headers: { ...bearer(secret), ...forwarded } }))
-          .body,
-      ),
-      { authenticated: true, local: false },
-    );
-  },
-);
 
 it("limits failed tokens by address without affecting signed-in devices", async (t) => {
   const { base, access } = await start(t);

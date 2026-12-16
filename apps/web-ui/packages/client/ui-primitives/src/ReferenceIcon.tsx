@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from "react";
-import { stripDelegationMentions } from "@codexhost/shared-contracts";
+import { stripDelegationMentions } from "@codexhost/shared-contracts/mentions";
 import {
   ICON_MEDIUM_STROKE,
   ICON_REGULAR_STROKE,

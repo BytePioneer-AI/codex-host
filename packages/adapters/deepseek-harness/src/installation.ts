@@ -10,19 +10,55 @@ import {
   runInstallationCommand,
   versionFromOutput,
 } from "@codexhost/harness-discovery";
+import type { HarnessInstallationState } from "@codexhost/shared-contracts";
 import {
   deepSeekEnvironment,
   deepSeekNpxVersionFile,
   resolveDeepSeekCommand,
+  type DeepSeekCommandInvocation,
 } from "./executable.js";
 import {
   DEEPSEEK_NEWEST_VERIFIED_VERSION,
   DEEPSEEK_VERIFIED_VERSIONS,
 } from "./generation-selector.js";
 
-export function createDeepSeekInstallation(environment: NodeJS.ProcessEnv, command?: string) {
+const DESKTOP_UPDATE_NOTICE = {
+  en: "This CLI is bundled with the DeepSeek Harness desktop app. Check for updates inside DeepSeek Harness.",
+  "zh-CN": "此 CLI 内置于 DeepSeek Harness 桌面应用，请在 DeepSeek Harness 应用内检查更新。",
+} as const;
+
+async function checkDesktopInstallation(
+  invocation: DeepSeekCommandInvocation,
+  environment: NodeJS.ProcessEnv,
+): Promise<HarnessInstallationState> {
+  const commandEnvironment = deepSeekEnvironment(invocation.command, environment);
+  const currentVersion = versionFromOutput(
+    await runInstallationCommand(
+      invocation.command,
+      [...invocation.arguments, "--version"],
+      commandEnvironment,
+    ),
+  );
+  return {
+    currentVersion,
+    versionKind: "application",
+    latestVersion: "Unknown",
+    latestVersionKind: "unknown",
+    updateAvailable: false,
+    canUpdate: false,
+    messageCode: "deepseek-desktop-updater",
+    notice: { ...DESKTOP_UPDATE_NOTICE },
+    message: DESKTOP_UPDATE_NOTICE.en,
+  };
+}
+
+export function createDeepSeekInstallation(
+  environment: NodeJS.ProcessEnv,
+  command?: string,
+): (action: "check" | "update", confirmedVersion?: string) => Promise<HarnessInstallationState> {
   let update: ((version: string) => Promise<void>) | undefined;
-  return createInstallationManager({
+  let desktopChecking: Promise<HarnessInstallationState> | undefined;
+  const manager = createInstallationManager({
     async check() {
       const invocation = resolveDeepSeekCommand(command, environment);
       if (!invocation) throw new Error("DeepSeek Harness is not installed");
@@ -103,4 +139,16 @@ export function createDeepSeekInstallation(environment: NodeJS.ProcessEnv, comma
       await update(state.latestVersion);
     },
   });
+
+  return (action, confirmedVersion) => {
+    const invocation = resolveDeepSeekCommand(command, environment);
+    if (!invocation) return Promise.reject(new Error("DeepSeek Harness is not installed"));
+    if (invocation.desktopBundle) {
+      if (action === "update") return Promise.reject(new Error(DESKTOP_UPDATE_NOTICE.en));
+      return (desktopChecking ??= checkDesktopInstallation(invocation, environment).finally(() => {
+        desktopChecking = undefined;
+      }));
+    }
+    return manager(action, confirmedVersion);
+  };
 }

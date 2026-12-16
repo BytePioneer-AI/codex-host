@@ -37,6 +37,7 @@ beforeEach(() => {
     (file) =>
       ({
         isFile: () => entries.get(String(file)) === "file",
+        isDirectory: () => entries.get(String(file)) === "directory",
       }) as Stats,
   );
 });
@@ -165,24 +166,44 @@ describe("DeepSeek executable helpers", () => {
     });
   });
 
-  it("discovers the Windows DeepSeek Harness desktop CLI via uninstall registry and default fallback", () => {
+  it("discovers the Windows DeepSeek Harness desktop CLI in registry and default-folder priority order", () => {
     platform("win32");
-    const desktopShim = String.raw`D:\DSH\app\resources\runtime\cli\bin\dsh.cmd`;
-    const defaultShim = String.raw`C:\Users\alice\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`;
+    const commandShim = String.raw`D:\DSH\command-bin\dsh.cmd`;
+    const hkcuShim = String.raw`D:\DSH\hkcu-app\resources\runtime\cli\bin\dsh.cmd`;
+    const hklmShim = String.raw`C:\Program Files\DeepSeek Harness Custom\resources\runtime\cli\bin\dsh.cmd`;
+    const wow64Shim = String.raw`C:\Program Files (x86)\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`;
+    const localDefaultShim = String.raw`C:\Users\alice\AppData\Local\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`;
+    const programFilesShim = String.raw`C:\Program Files\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`;
     const npx = String.raw`C:\npm\npx.cmd`;
     const environment = {
       PATH: String.raw`C:\npm`,
       SystemRoot: String.raw`C:\Windows`,
       LOCALAPPDATA: String.raw`C:\Users\alice\AppData\Local`,
+      ProgramFiles: String.raw`C:\Program Files`,
     };
-    entries.set(desktopShim, "file");
+    entries.set(commandShim, "file");
+    entries.set(hkcuShim, "file");
+    entries.set(hklmShim, "file");
+    entries.set(wow64Shim, "file");
+    entries.set(localDefaultShim, "file");
+    entries.set(programFilesShim, "file");
     entries.set(npx, "file");
+
+    const allRegistryStdout =
+      "\r\nHKEY_CURRENT_USER\\Software\\DeepSeekHarness\\Command\r\n" +
+      "    Directory    REG_SZ    D:\\DSH\\command-bin\r\n" +
+      "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e\r\n" +
+      "    InstallLocation    REG_SZ    D:\\DSH\\hkcu-app\r\n" +
+      "\r\nHKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e\r\n" +
+      "    InstallLocation    REG_SZ    C:\\Program Files\\DeepSeek Harness Custom\r\n" +
+      "\r\nHKEY_LOCAL_MACHINE\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e\r\n" +
+      "    InstallLocation    REG_SZ    C:\\Program Files (x86)\\DeepSeek Harness\r\n\r\n";
+
+    // status: 1 mirrors real cmd.exe when later keys are missing while earlier ones succeeded.
     vi.mocked(spawnSync).mockReturnValue({
-      status: 0,
+      status: 1,
       signal: null,
-      stdout:
-        "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e\r\n" +
-        "    InstallLocation    REG_SZ    D:\\DSH\\app\r\n\r\n",
+      stdout: allRegistryStdout,
     } as ReturnType<typeof spawnSync>);
 
     // Explicit missing command never falls back to desktop or npx.
@@ -199,12 +220,14 @@ describe("DeepSeek executable helpers", () => {
     expect(spawnSync).not.toHaveBeenCalled();
     entries.delete(String.raw`C:\npm\dsh.CMD`);
 
-    // Absent PATH dsh discovers desktop shim via UTF-8 hidden System32 chcp + reg.exe query.
+    // 1. HKCU\Software\DeepSeekHarness\Command (Directory) wins in a single bounded reg.exe batch.
     expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
-      command: desktopShim,
+      command: commandShim,
       arguments: [],
       kind: "dsh",
+      desktopBundle: true,
     });
+    expect(spawnSync).toHaveBeenCalledTimes(1);
     expect(spawnSync).toHaveBeenCalledWith(
       String.raw`C:\Windows\System32\cmd.exe`,
       [
@@ -212,7 +235,9 @@ describe("DeepSeek executable helpers", () => {
         "/v:off",
         "/s",
         "/c",
-        String.raw`""C:\Windows\System32\chcp.com" 65001>nul && "C:\Windows\System32\reg.exe" query "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\1bf39983-50d0-5fe0-9ef4-cece76f67c5e" /v InstallLocation"`,
+        expect.stringContaining(
+          String.raw`"C:\Windows\System32\chcp.com" 65001>nul && ("C:\Windows\System32\reg.exe" query "HKCU\Software\DeepSeekHarness\Command" /v Directory & `,
+        ),
       ],
       expect.objectContaining({
         encoding: "utf8",
@@ -221,6 +246,53 @@ describe("DeepSeek executable helpers", () => {
         timeout: expect.any(Number),
       }),
     );
+
+    // 2. HKCU Uninstall -> 3. HKLM Uninstall -> 4. WOW6432Node Uninstall -> 5. LOCALAPPDATA -> 6. ProgramFiles -> 7. npx.
+    entries.delete(commandShim);
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: hkcuShim,
+      arguments: [],
+      kind: "dsh",
+      desktopBundle: true,
+    });
+
+    entries.delete(hkcuShim);
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: hklmShim,
+      arguments: [],
+      kind: "dsh",
+      desktopBundle: true,
+    });
+
+    entries.delete(hklmShim);
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: wow64Shim,
+      arguments: [],
+      kind: "dsh",
+      desktopBundle: true,
+    });
+
+    entries.delete(wow64Shim);
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: localDefaultShim,
+      arguments: [],
+      kind: "dsh",
+      desktopBundle: true,
+    });
+
+    entries.delete(localDefaultShim);
+    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
+      command: programFilesShim,
+      arguments: [],
+      kind: "dsh",
+      desktopBundle: true,
+    });
+
+    entries.delete(programFilesShim);
+    expect(resolveDeepSeekCommand(undefined, environment)).toMatchObject({
+      command: npx,
+      kind: "npx",
+    });
 
     // Unicode (Chinese) InstallLocation paths are preserved and resolved.
     const unicodeShim = String.raw`D:\测试目录\深寻 Harness\resources\runtime\cli\bin\dsh.cmd`;
@@ -236,28 +308,21 @@ describe("DeepSeek executable helpers", () => {
       command: unicodeShim,
       arguments: [],
       kind: "dsh",
+      desktopBundle: true,
     });
     entries.delete(unicodeShim);
-
-    // Stale registry entry falls back to default LocalAppData desktop install, then offline npx.
-    entries.delete(desktopShim);
-    entries.set(defaultShim, "file");
-    expect(resolveDeepSeekCommand(undefined, environment)).toEqual({
-      command: defaultShim,
-      arguments: [],
-      kind: "dsh",
-    });
-    entries.delete(defaultShim);
-    expect(resolveDeepSeekCommand(undefined, environment)).toMatchObject({
-      command: npx,
-      kind: "npx",
-    });
 
     // Missing, timed-out, or relative registry responses fall through to offline npx cleanly.
     for (const failure of [
       { status: 1, signal: null, stdout: "" },
       { status: null, signal: "SIGTERM", error: new Error("ETIMEDOUT") },
-      { status: 0, signal: null, stdout: "    InstallLocation    REG_SZ    relative\\app\r\n" },
+      {
+        status: 0,
+        signal: null,
+        stdout:
+          "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\1bf39983-50d0-5fe0-9ef4-cece76f67c5e\r\n" +
+          "    InstallLocation    REG_SZ    relative\\app\r\n",
+      },
     ]) {
       vi.mocked(spawnSync).mockReturnValueOnce(failure as ReturnType<typeof spawnSync>);
       expect(resolveDeepSeekCommand(undefined, environment)).toMatchObject({
@@ -288,6 +353,7 @@ describe("DeepSeek executable helpers", () => {
       command: userApp,
       arguments: [],
       kind: "dsh",
+      desktopBundle: true,
     });
 
     // /Applications bundle takes precedence over ~/Applications.
@@ -296,6 +362,7 @@ describe("DeepSeek executable helpers", () => {
       command: systemApp,
       arguments: [],
       kind: "dsh",
+      desktopBundle: true,
     });
 
     // Standard CLI install roots still win over the desktop bundle.
@@ -306,6 +373,70 @@ describe("DeepSeek executable helpers", () => {
       kind: "dsh",
     });
     expect(spawnSync).not.toHaveBeenCalled();
+  });
+
+  it("supports explicit desktop directories without falling back on invalid directories", () => {
+    platform("darwin");
+    const macApp = "/Custom/DeepSeek Harness.app";
+    const macBundled = `${macApp}/Contents/Resources/runtime/cli/bin/dsh`;
+    entries.set(macApp, "directory");
+    entries.set(macBundled, "file");
+    entries.set("/usr/bin/dsh", "file");
+    entries.set("/Custom/Empty.app", "directory");
+
+    expect(resolveDeepSeekCommand(macApp, { PATH: "/usr/bin" })).toEqual({
+      command: macBundled,
+      arguments: [],
+      kind: "configured",
+      desktopBundle: true,
+    });
+    expect(resolveDeepSeekCommand("/Custom/Empty.app", { PATH: "/usr/bin" })).toBeNull();
+
+    platform("win32");
+    const winDir = String.raw`D:\Apps\DeepSeek Harness`;
+    const winBundled = String.raw`D:\Apps\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`;
+    entries.set(winDir, "directory");
+    entries.set(winBundled, "file");
+    entries.set(String.raw`D:\Apps\Empty`, "directory");
+    expect(resolveDeepSeekCommand(winDir, {})).toEqual({
+      command: winBundled,
+      arguments: [],
+      kind: "configured",
+      desktopBundle: true,
+    });
+    expect(resolveDeepSeekCommand(String.raw`D:\Apps\Empty`, {})).toBeNull();
+
+    platform("linux");
+    const linuxDir = "/opt/DeepSeek Harness";
+    const linuxBundled = "/opt/DeepSeek Harness/resources/runtime/cli/bin/dsh";
+    entries.set(linuxDir, "directory");
+    entries.set(linuxBundled, "file");
+    entries.set("/opt/Empty", "directory");
+    expect(resolveDeepSeekCommand(linuxDir, {})).toEqual({
+      command: linuxBundled,
+      arguments: [],
+      kind: "configured",
+      desktopBundle: true,
+    });
+    expect(resolveDeepSeekCommand("/opt/Empty", {})).toBeNull();
+  });
+
+  it("identifies a PATH symlink pointing to the desktop-bundled CLI shim", () => {
+    platform("darwin");
+    const linked = "/usr/local/bin/dsh";
+    const desktopShim = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh";
+    entries.set(linked, "file");
+    vi.mocked(readlinkSync).mockImplementation((file) => {
+      if (String(file) === linked) return desktopShim;
+      throw new Error("EINVAL");
+    });
+
+    expect(resolveDeepSeekCommand(undefined, { PATH: "/usr/local/bin" })).toEqual({
+      command: linked,
+      arguments: [],
+      kind: "dsh",
+      desktopBundle: true,
+    });
   });
 
   it("prepends absolute executable directories on PATH without adding relative entries", () => {

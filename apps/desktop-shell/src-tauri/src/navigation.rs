@@ -488,6 +488,9 @@ mod tests {
         let notifications_pos = script
             .find("window.__codexhostNotifications = Object.freeze")
             .expect("notifications bridge registration must exist");
+        let fonts_pos = script
+            .find("window.__codexhostFonts = Object.freeze")
+            .expect("fonts bridge registration must exist");
         let root_pos = script
             .find("document.documentElement")
             .expect("root attribute setup must exist");
@@ -496,15 +499,18 @@ mod tests {
                 && bridge_pos < root_pos
                 && zoom_pos < root_pos
                 && visibility_pos < root_pos
-                && notifications_pos < root_pos,
+                && notifications_pos < root_pos
+                && fonts_pos < root_pos,
             "main-page guard and bridges must run before any document.documentElement access at document_start"
         );
         let non_embedded_gate = script[..notifications_pos]
             .rfind("if (!isEmbeddedPage)")
             .expect("notifications bridge must be inside an !isEmbeddedPage branch");
         assert!(
-            non_embedded_gate > visibility_pos && non_embedded_gate < notifications_pos,
-            "notifications bridge must be explicitly gated to non-embedded pages"
+            non_embedded_gate > visibility_pos
+                && non_embedded_gate < notifications_pos
+                && non_embedded_gate < fonts_pos,
+            "notifications and fonts bridges must be explicitly gated to non-embedded pages"
         );
         assert!(
             script.contains("window_visibility_get")
@@ -541,8 +547,10 @@ mod tests {
                 && script.contains("\"sidebarBrowserVersion\":1")
                 && script.contains("sidebar_browser_ensure")
                 && script.contains("sidebar_browser_set_bounds")
-                && script.contains("__codexhostDispatchSidebarBrowserEvent"),
-            "zoom ladder, initial zoom percent, bootId, and sidebarBrowser bridge must be injected from Rust"
+                && script.contains("__codexhostDispatchSidebarBrowserEvent")
+                && script.contains("listFamilies()")
+                && script.contains("invoke(\"list_system_fonts\")"),
+            "zoom ladder, initial zoom percent, bootId, sidebarBrowser, and fonts bridge must be injected from Rust"
         );
     }
 }

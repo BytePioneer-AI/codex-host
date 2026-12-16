@@ -9,12 +9,9 @@ import type {
   InputTriggerCandidate,
   InputTriggerPick,
 } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
-import {
-  formatDelegationMentionLink,
-  REMOTE_PEER_HOST_ID_PREFIX,
-  type HarnessCommandDescriptor,
-  type HarnessCommandCatalog,
-} from "@codexhost/shared-contracts";
+import { formatDelegationMentionLink } from "@codexhost/shared-contracts/mentions";
+import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts/remote-peers";
+import type { HarnessCommandDescriptor, HarnessCommandCatalog } from "@codexhost/shared-contracts";
 import {
   harnessIconSources,
   RemotePluginIcon,
@@ -42,6 +39,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
       generation: number;
       connection: string | undefined;
       harnessId: string | undefined;
+      blank: boolean;
       promise: Promise<{ catalog: HarnessCommandCatalog; reserved: ReadonlySet<string> }>;
     }
   >();
@@ -74,13 +72,15 @@ export function registerHarnessDiscovery(ctx: Context): void {
     );
   };
   const isDirectCommand = (command: HarnessCommandDescriptor) =>
-    command.argumentMode === "none" || command.invocation === "/compact";
+    command.argumentMode === "none" ||
+    command.invocation === "/compact" ||
+    command.invocation === "/compress";
   const supported = (id: SessionId) => {
     const row = ctx.sessions.list.getSnapshot().byId[id];
     if (!row || ctx.sessions.subagentAddress(id) !== undefined) return false;
     if (!isLocal(id) && !isRemotePeer(id)) return false;
-    // A Codex draft has no Thread yet; the Host lists its workspace Skills from the draft's cwd.
-    if (row.blank) return harnessIdOf(id) === "codex";
+    // Drafts have no Thread yet; the Host reads static/cached commands (or official Codex Skills) for the draft's Harness and cwd.
+    if (row.blank) return Boolean(harnessIdOf(id));
     return row.projectionValues?.nativeDiscovery === true;
   };
   const directoryOf = (id: SessionId) => {
@@ -116,6 +116,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
       (isRemotePeer(id) && connectionStateOf(id) !== "connected")
     )
       return t("discovery.offline");
+    if (row?.blank) return t("discovery.requiresConversation");
     if (pending.has(id)) return t("discovery.pending");
     if (row?.running) return t("discovery.busy");
     return undefined;
@@ -127,18 +128,21 @@ export function registerHarnessDiscovery(ctx: Context): void {
   const notify = (id: SessionId, text: string) => input(id)?.notify("error", text);
   const read = (id: SessionId, req: CandidateRequest) => {
     const harnessId = harnessIdOf(id);
+    const blank = Boolean(ctx.sessions.list.getSnapshot().byId[id]?.blank);
     let entry = cache.get(id);
     if (
       !entry ||
       entry.epoch !== req.menuEpoch ||
       entry.generation !== generation ||
-      entry.harnessId !== harnessId
+      entry.harnessId !== harnessId ||
+      entry.blank !== blank
     ) {
       entry = {
         epoch: req.menuEpoch,
         generation,
         connection: connectionStateOf(id),
         harnessId,
+        blank,
         promise: Promise.all([
           harnessCommandApi.inspect(id),
           ctx.commandUi.reservedNames({ sessionId: id }),
@@ -179,13 +183,18 @@ export function registerHarnessDiscovery(ctx: Context): void {
       }),
     "ui-codexhost: skills changed invalidation",
   );
-  // Native Host reconnects and draft Harness switches are projected independently of the browser transport.
+  // Native Host reconnects, draft Harness switches, and draft-to-Thread transitions are projected independently of the browser transport.
   ctx.effect(
     () =>
       ctx.sessions.list.subscribe(() => {
+        const byId = ctx.sessions.list.getSnapshot().byId;
         let invalidated = false;
         for (const [id, entry] of cache) {
-          if (entry.connection !== connectionStateOf(id) || entry.harnessId !== harnessIdOf(id)) {
+          if (
+            entry.connection !== connectionStateOf(id) ||
+            entry.harnessId !== harnessIdOf(id) ||
+            entry.blank !== Boolean(byId[id]?.blank)
+          ) {
             cache.delete(id);
             invalidated = true;
           }

@@ -62,11 +62,15 @@ function nonNegativeCentValue(value: unknown): number | undefined {
   return amount;
 }
 
+export function resolveGrokHome(environment: NodeJS.ProcessEnv = process.env): string {
+  const explicit = environment.GROK_HOME?.trim();
+  if (explicit) return explicit;
+  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || os.homedir();
+  return path.join(home, ".grok");
+}
+
 function grokHome(environment: NodeJS.ProcessEnv): string {
-  return (
-    environment.GROK_HOME ??
-    path.join(environment.HOME ?? environment.USERPROFILE ?? os.homedir(), ".grok")
-  );
+  return resolveGrokHome(environment);
 }
 
 function periodTypeFrom(value: unknown): GrokCreditsSnapshot["periodType"] {
@@ -251,8 +255,8 @@ export async function fetchGrokCredits(
   input: FetchGrokCreditsInput = {},
 ): Promise<GrokCreditsSnapshot | null> {
   const account = await fetchGrokAccount({ ...input, includePlan: false });
-  if (!account?.credits) return null;
-  const { credits } = account;
+  const credits = account?.credits;
+  if (!credits || credits.usedPercent === undefined) return null;
   return {
     usedPercent: credits.usedPercent,
     periodType:

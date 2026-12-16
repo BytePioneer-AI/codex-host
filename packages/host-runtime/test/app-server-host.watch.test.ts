@@ -2,7 +2,11 @@ import { createInterface } from "node:readline";
 import { describe, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { harnessIdSchema } from "@codexhost/shared-contracts";
+import {
+  clientChannelEventSchema,
+  harnessIdSchema,
+  type ClientChannelEvent,
+} from "@codexhost/shared-contracts";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import {
   attachCallerAuthContext,
@@ -64,6 +68,14 @@ describe("watch delivery on Host idle events", () => {
 
       const messages = fixture.collector.messages;
       const afterRegistration = messages.length;
+      const completions: ClientChannelEvent[] = [];
+      fixture.host.clientEvents.subscribe((event) => {
+        if (
+          event.type === "changed" &&
+          ["turn/completed", "codexhost/turn/notification"].includes(event.method)
+        )
+          completions.push(clientChannelEventSchema.parse(event));
+      });
       if (target === "Subagent") {
         // Keep the parent Turn running: only the Subagent becomes idle.
         session.emitSubagentState("native-child", "completed");
@@ -89,6 +101,39 @@ describe("watch delivery on Host idle events", () => {
           },
         });
       });
+      if (target === "Thread") {
+        expect(completions).toContainEqual(
+          expect.objectContaining({
+            threadId: watchedId,
+            completedTurn: { id: turnId, status: "completed" },
+            delegationNotificationSuppressed: true,
+          }),
+        );
+      } else {
+        // The subagent can receive a watch registration but cannot accept a new Turn.
+        await registry.watch({ threadId: parentId, notifyThreadId: watchedId, timeoutMs: 60_000 });
+        session.failTurn({ code: "nativeFailure", message: "Task failed", retryable: false });
+        await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+        await vi.advanceTimersByTimeAsync(15_001);
+        await vi.waitFor(async () =>
+          expect((await registry.watches()).watches).toContainEqual(
+            expect.objectContaining({
+              threadId: parentId,
+              state: "undeliverable",
+              reason: "Thread is read-only",
+            }),
+          ),
+        );
+        expect(
+          completions.filter((e) => e.type === "changed" && e.threadId === parentId),
+        ).toMatchObject([
+          { method: "turn/completed", delegationNotificationSuppressed: true },
+          {
+            method: "codexhost/turn/notification",
+            completedTurn: { id: turnId, status: "failed" },
+          },
+        ]);
+      }
     } finally {
       registry.close();
       vi.useRealTimers();
@@ -404,6 +449,234 @@ describe("watch delivery through native Codex resume", () => {
       expect(send).toHaveBeenCalledTimes(2);
     } finally {
       service.close();
+      await stopFixture(fixture);
+    }
+  });
+
+  it("probes active watched official Threads with includeTurns:false and only reads full history when terminal", async () => {
+    const registry = new DelegationControlRegistry({
+      clientEvents: { append: async () => undefined },
+      watchOptions: { pollIntervalMs: 40 },
+    });
+    const fixture = createFixture({
+      onDelegationApi: (api) => registry.register(api),
+    });
+    let active = true;
+    const readParams: Array<{ threadId: string; includeTurns?: boolean }> = [];
+    const lines = createInterface({ input: fixture.official.stdin });
+    lines.on("line", (line) => {
+      const req = JSON.parse(line);
+      if (req.method !== "thread/read") return;
+      readParams.push({
+        threadId: String(req.params.threadId),
+        includeTurns: req.params.includeTurns as boolean | undefined,
+      });
+      fixture.official.stdout.write(
+        JSON.stringify({
+          id: req.id,
+          result: {
+            thread: {
+              id: req.params.threadId,
+              status: active ? { type: "active", activeFlags: [] } : { type: "idle" },
+              turns: req.params.includeTurns
+                ? [{ id: "t-1", status: active ? "inProgress" : "completed", items: [] }]
+                : [],
+            },
+          },
+        }) + "\n",
+      );
+    });
+    try {
+      await fixture.ready;
+      const auth = { kind: "external-client" as const, client: "lead" };
+      await registry.watch(
+        attachCallerAuthContext(
+          { threadId: "official-child", notifyThreadId: "client:lead", timeoutMs: 60_000 },
+          auth,
+        ),
+      );
+      readParams.length = 0;
+      // Wait for at least two active fallback probes: must use includeTurns:false only.
+      await vi.waitFor(
+        () => {
+          const lightReads = readParams.filter(
+            (p) => p.threadId === "official-child" && p.includeTurns === false,
+          );
+          expect(lightReads.length).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: 1000 },
+      );
+      expect(
+        readParams.filter((p) => p.threadId === "official-child" && p.includeTurns === true),
+      ).toHaveLength(0);
+
+      // Once terminal, the probe falls through to includeTurns:true to read the final outcome.
+      active = false;
+      await vi.waitFor(
+        () => {
+          const fullReads = readParams.filter(
+            (p) => p.threadId === "official-child" && p.includeTurns === true,
+          );
+          expect(fullReads.length).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 1000 },
+      );
+    } finally {
+      registry.close();
+      lines.close();
+      await stopFixture(fixture);
+    }
+  });
+
+  it("recovers uncached async questions from Turn history on active official Threads and delivers needsInput", async () => {
+    const deliveredEvents: Array<{ client: string; events: readonly unknown[] }> = [];
+    const persistedWatches = [
+      {
+        id: "restored-async-q",
+        threadId: "official-async-q",
+        notifyThreadId: "client:lead",
+        state: "watching" as const,
+        registeredAt: new Date().toISOString(),
+        timeoutMs: 60_000,
+        deadline: Date.now() + 60_000,
+      },
+    ];
+    const registry = new DelegationControlRegistry({
+      clientEvents: {
+        append: async (client, events) => {
+          deliveredEvents.push({ client, events });
+        },
+      },
+      watchOptions: {
+        pollIntervalMs: 30,
+        store: {
+          adopt: async () => persistedWatches.map((w) => ({ ...w })),
+          save: async () => undefined,
+          remove: async () => undefined,
+        },
+      },
+    });
+    const fixture = createFixture({
+      onDelegationApi: (api) => registry.register(api),
+    });
+    const asyncQuestionTurn = {
+      id: "t-async-1",
+      status: "inProgress",
+      items: [
+        {
+          id: "item-async-q-1",
+          type: "agentMessage",
+          delivery: "async",
+          questions: [{ title: "Approve deployment?", options: ["Yes", "No"] }],
+        },
+      ],
+    };
+    const lines = createInterface({ input: fixture.official.stdin });
+    lines.on("line", (line) => {
+      const req = JSON.parse(line);
+      if (req.method !== "thread/read") return;
+      fixture.official.stdout.write(
+        JSON.stringify({
+          id: req.id,
+          result: {
+            thread: {
+              id: req.params.threadId,
+              status: { type: "active", activeFlags: [] },
+              updatedAt: 2000,
+              turns: req.params.includeTurns ? [asyncQuestionTurn] : [],
+            },
+          },
+        }) + "\n",
+      );
+    });
+    try {
+      await fixture.ready;
+      await vi.waitFor(
+        () => {
+          expect(deliveredEvents.length).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 2000 },
+      );
+      expect(deliveredEvents[0]?.client).toBe("lead");
+      expect(JSON.stringify(deliveredEvents[0]?.events)).toContain("needsInput");
+    } finally {
+      registry.close();
+      lines.close();
+      await stopFixture(fixture);
+    }
+  });
+
+  it("reconciles Turn history when an active official Thread updates without a live notification and delivers needsInput", async () => {
+    const deliveredEvents: Array<{ client: string; events: readonly unknown[] }> = [];
+    const registry = new DelegationControlRegistry({
+      clientEvents: {
+        append: async (client, events) => {
+          deliveredEvents.push({ client, events });
+        },
+      },
+      watchOptions: { pollIntervalMs: 30 },
+    });
+    const fixture = createFixture({
+      onDelegationApi: (api) => registry.register(api),
+    });
+    let updatedAt = 1000;
+    let hasQuestion = false;
+    const lines = createInterface({ input: fixture.official.stdin });
+    lines.on("line", (line) => {
+      const req = JSON.parse(line);
+      if (req.method !== "thread/read") return;
+      const turns = hasQuestion
+        ? [
+            {
+              id: "t-mid-1",
+              status: "inProgress",
+              items: [
+                {
+                  id: "item-mid-q",
+                  type: "agentMessage",
+                  delivery: "async",
+                  questions: [{ title: "Continue migration?", options: ["Continue", "Stop"] }],
+                },
+              ],
+            },
+          ]
+        : [{ id: "t-mid-1", status: "inProgress", items: [] }];
+      fixture.official.stdout.write(
+        JSON.stringify({
+          id: req.id,
+          result: {
+            thread: {
+              id: req.params.threadId,
+              status: { type: "active", activeFlags: [] },
+              updatedAt,
+              turns: req.params.includeTurns ? turns : [],
+            },
+          },
+        }) + "\n",
+      );
+    });
+    try {
+      await fixture.ready;
+      const auth = { kind: "external-client" as const, client: "lead" };
+      await registry.watch(
+        attachCallerAuthContext(
+          { threadId: "official-mid-q", notifyThreadId: "client:lead", timeoutMs: 60_000 },
+          auth,
+        ),
+      );
+      // Async question appears in Turn history and updatedAt advances without live notification.
+      hasQuestion = true;
+      updatedAt = 1005;
+      await vi.waitFor(
+        () => {
+          expect(deliveredEvents.length).toBeGreaterThanOrEqual(1);
+        },
+        { timeout: 2000 },
+      );
+      expect(JSON.stringify(deliveredEvents[0]?.events)).toContain("needsInput");
+    } finally {
+      registry.close();
+      lines.close();
       await stopFixture(fixture);
     }
   });

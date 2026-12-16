@@ -28,10 +28,18 @@
   line-height: 20px;
   font-weight: 400;
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .trigger:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.trigger:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .trigger:focus-visible:not([data-selection-focus]) {
@@ -79,30 +87,35 @@
 .chevron {
   flex: 0 0 auto;
   color: var(--dsw-alias-label-caption);
-  transition: transform 120ms ease;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .chevronOpen {
   transform: rotate(180deg);
 }
 
-/* Phone capacity includes this bounded name, independent of the composer's
-   compact variables, while allowing the label to shrink when narrow rows need
-   room for sibling controls. Effort stays in the existing menu and accessible label. */
-:global([data-phone]) .trigger {
-  max-width: 100%;
+/* Keep the current effort and a bounded model label together while scrolling. */
+:global([data-phone-toolbar]) .root {
+  flex: none;
+}
+
+:global([data-phone-toolbar]) .trigger {
+  max-width: none;
 }
 
 :global([data-phone]) .triggerLabel {
   display: block;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 100px;
 }
 
-:global([data-phone]) .triggerIcon,
-:global([data-phone]) .triggerEffort {
+:global([data-phone]) .triggerIcon {
   display: none;
+}
+
+:global([data-phone-toolbar]) .triggerLabel {
+  max-width: 100px;
+  max-width: min(100px, 24cqw);
 }
 
 /* Placement measures only the Thinking card, so it stays 8px above the
@@ -129,6 +142,19 @@
   box-shadow: var(--dsw-elevation-prominent);
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  transform-origin: bottom right;
+  animation: model-panel-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes model-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .modelPanel {
@@ -361,6 +387,7 @@
   align-items: center;
   min-width: 0;
   border-radius: var(--dsw-radius-md);
+  transition: background-color 110ms ease;
 }
 
 .modelRow:hover,
@@ -389,6 +416,9 @@
   background: transparent;
   color: var(--dsw-alias-label-dimmed);
   cursor: pointer;
+  transition:
+    color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .favorite svg {
@@ -399,6 +429,10 @@
 .favorite:hover:not(:disabled),
 .favorite:focus-visible {
   color: var(--dsw-alias-label-secondary);
+}
+
+.favorite:active:not(:disabled) {
+  transform: scale(0.88);
 }
 
 .favoriteActive {
@@ -425,6 +459,7 @@
   color: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color 110ms ease;
 }
 
 .option:not(.modelOption):hover:not(:disabled),
@@ -504,6 +539,7 @@
   cursor: pointer;
   text-align: left;
   outline: none;
+  transition: background-color 110ms ease;
 }
 
 .cell:hover,
@@ -555,5 +591,20 @@
 
   .backButton {
     display: inline-flex;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .chevron,
+  .modelRow,
+  .favorite,
+  .option,
+  .cell {
+    transition: none;
+  }
+
+  .panel {
+    animation: none;
   }
 }

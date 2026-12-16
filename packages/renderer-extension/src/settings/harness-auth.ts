@@ -279,6 +279,20 @@ function isSafeQrDataUrl(value: string | undefined): value is string {
   return typeof value === "string" && value.startsWith("data:image/png;base64,");
 }
 
+type CopyAction = "copy-code" | "copy-link";
+
+function isCopyAction(value: string | undefined): value is CopyAction {
+  return value === "copy-code" || value === "copy-link";
+}
+
+function deepActiveElement(document: Document): Element | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
 async function writeClipboardText(
   document: Document,
   text: string,
@@ -294,7 +308,7 @@ async function writeClipboardText(
     }
   }
   const target = container ?? document.body;
-  if (!target || typeof document.execCommand !== "function") return false;
+  if (!target?.isConnected || typeof document.execCommand !== "function") return false;
   const textarea = document.createElement("textarea");
   textarea.value = text;
   textarea.setAttribute("readonly", "");
@@ -302,6 +316,7 @@ async function writeClipboardText(
   textarea.style.position = "fixed";
   textarea.style.opacity = "0";
   textarea.style.pointerEvents = "none";
+  const previousFocus = deepActiveElement(document);
   target.append(textarea);
   try {
     textarea.focus({ preventScroll: true });
@@ -314,6 +329,13 @@ async function writeClipboardText(
     return false;
   } finally {
     textarea.remove();
+    if (
+      previousFocus instanceof HTMLElement &&
+      previousFocus.isConnected &&
+      deepActiveElement(document) !== previousFocus
+    ) {
+      previousFocus.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -766,25 +788,50 @@ export function mountHarnessAuthPanel(
     }
   };
 
+  const renderCopyButtonContent = (
+    button: HTMLButtonElement,
+    action: CopyAction,
+    value: string,
+  ): void => {
+    const feedback = copyFeedback?.text === value ? copyFeedback : null;
+    const isCopied = feedback !== null && !feedback.failed;
+    button.replaceChildren(
+      createRendererSettingsIcon(
+        isCopied ? "check-mark" : "copy",
+        action === "copy-link" ? 13 : 12,
+      ),
+      isCopied
+        ? messages.copied
+        : feedback?.failed
+          ? messages.copyFailed
+          : action === "copy-link"
+            ? messages.copyLink
+            : messages.copyCode,
+    );
+  };
+
+  const refreshCopyButtons = (): void => {
+    for (const button of body.querySelectorAll<HTMLButtonElement>(
+      '[data-harness-auth-action="copy-code"], [data-harness-auth-action="copy-link"]',
+    )) {
+      const action = button.dataset.harnessAuthAction;
+      const value = button.dataset.harnessAuthCopyValue;
+      if (!isCopyAction(action) || value === undefined) continue;
+      renderCopyButtonContent(button, action, value);
+    }
+  };
+
   const copyToClipboard = async (text: string, sourceButton: HTMLButtonElement): Promise<void> => {
-    const rootNode = section.getRootNode() as Document | ShadowRoot;
-    const keepFocus = rootNode.activeElement === sourceButton;
-    const action = sourceButton.dataset.harnessAuthAction;
     const container = sourceButton.closest("dialog") ?? document.body;
     const copied = await writeClipboardText(document, text, container);
     if (disposed || signal.aborted) return;
-    if (keepFocus && action) {
-      body
-        .querySelector<HTMLButtonElement>(`[data-harness-auth-action="${action}"]`)
-        ?.focus({ preventScroll: true });
-    }
     copyFeedback = { text, failed: !copied };
     if (copyFeedbackTimer !== undefined) clearTimeout(copyFeedbackTimer);
     copyFeedbackTimer = setTimeout(() => {
       copyFeedback = null;
-      if (!disposed && !signal.aborted) render();
+      if (!disposed && !signal.aborted) refreshCopyButtons();
     }, COPIED_RESET_MS);
-    render();
+    refreshCopyButtons();
   };
 
   const startMethodLogin = (method: HarnessAuthMethod, addAsNewSlot: boolean): void => {
@@ -1103,16 +1150,12 @@ export function mountHarnessAuthPanel(
     });
 
     const createCopyLinkButton = (verificationUri: string): HTMLButtonElement => {
-      const feedback = copyFeedback?.text === verificationUri ? copyFeedback : null;
-      const isCopied = feedback !== null && !feedback.failed;
       const copyLinkBtn = document.createElement("button");
       copyLinkBtn.type = "button";
       copyLinkBtn.dataset.harnessAuthAction = "copy-link";
+      copyLinkBtn.dataset.harnessAuthCopyValue = verificationUri;
       copyLinkBtn.className = SECONDARY_BUTTON_CLASS;
-      copyLinkBtn.append(
-        createRendererSettingsIcon(isCopied ? "check-mark" : "copy", 13),
-        isCopied ? messages.copied : feedback?.failed ? messages.copyFailed : messages.copyLink,
-      );
+      renderCopyButtonContent(copyLinkBtn, "copy-link", verificationUri);
       copyLinkBtn.addEventListener("click", () => {
         void copyToClipboard(verificationUri, copyLinkBtn);
       });
@@ -1138,13 +1181,9 @@ export function mountHarnessAuthPanel(
         const copyBtn = document.createElement("button");
         copyBtn.type = "button";
         copyBtn.dataset.harnessAuthAction = "copy-code";
+        copyBtn.dataset.harnessAuthCopyValue = active.userCode;
         copyBtn.className = COMPACT_BUTTON_CLASS;
-        const feedback = copyFeedback?.text === active.userCode ? copyFeedback : null;
-        const isCopied = feedback !== null && !feedback.failed;
-        copyBtn.append(
-          createRendererSettingsIcon(isCopied ? "check-mark" : "copy", 12),
-          isCopied ? messages.copied : feedback?.failed ? messages.copyFailed : messages.copyCode,
-        );
+        renderCopyButtonContent(copyBtn, "copy-code", active.userCode);
         copyBtn.addEventListener("click", () => {
           if (active.userCode) void copyToClipboard(active.userCode, copyBtn);
         });
@@ -1721,13 +1760,11 @@ export function mountHarnessAuthPanel(
       activeEl.dataset.harnessAuthField === "callback-input"
         ? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
         : null;
-    const activeAction =
-      activeEl instanceof HTMLElement &&
-      section.contains(activeEl) &&
-      (activeEl.dataset.harnessAuthAction === "copy-code" ||
-        activeEl.dataset.harnessAuthAction === "copy-link")
+    const activeActionValue =
+      activeEl instanceof HTMLElement && section.contains(activeEl)
         ? activeEl.dataset.harnessAuthAction
-        : null;
+        : undefined;
+    const activeAction = isCopyAction(activeActionValue) ? activeActionValue : null;
 
     if (!renderChrome()) return;
     secretInputElements.clear();

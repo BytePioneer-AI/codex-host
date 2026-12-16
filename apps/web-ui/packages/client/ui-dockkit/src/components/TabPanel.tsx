@@ -485,6 +485,7 @@ export function TabStrip({
                 onPointerDown={(event) => {
                   // Touch pans the chip row; only primary mouse/pen presses start docking drags.
                   if (event.pointerType === "touch" || event.button !== 0) return;
+                  event.preventDefault();
                   callbacks.onTabPressed(tabId, event);
                 }}
                 onMouseDown={(event) => {
@@ -588,6 +589,16 @@ export function TabStrip({
                   <TabMenu
                     labels={callbacks.labels}
                     anchor={menu.anchor}
+                    onFloat={
+                      !quiet &&
+                      callbacks.onFloatTab !== undefined &&
+                      callbacks.labels.floatTab !== undefined
+                        ? () => {
+                            setMenu(undefined);
+                            callbacks.onFloatTab?.(tabId);
+                          }
+                        : undefined
+                    }
                     onClose={
                       closable
                         ? () => {

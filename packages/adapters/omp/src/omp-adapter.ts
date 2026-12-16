@@ -985,6 +985,7 @@ class OmpHarnessSession implements HarnessSession {
       },
       history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: true },
       subagents: { observe: true, readTranscript: true },
+      confirmedSteer: "text" as const,
       get steer(): boolean {
         return session.#canSteerActiveTurn();
       },

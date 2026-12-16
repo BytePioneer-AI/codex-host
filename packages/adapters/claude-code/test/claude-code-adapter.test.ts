@@ -1704,6 +1704,7 @@ describe("Claude Code HarnessAdapter", () => {
       history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
       subagents: { observe: true, readTranscript: true },
       persistentPlan: true,
+      confirmedSteer: "textAndImages",
       // No CLI has reported its init capabilities yet.
       steer: false,
     });
@@ -1798,6 +1799,23 @@ describe("Claude Code HarnessAdapter", () => {
       expect(transport.steers[0]?.text).toEqual([{ type: "text", text: steered }, block(small)]);
       transport.recordSteer(transport.steers[0]?.messageId ?? "");
       await expect(steering).resolves.toEqual({ ok: true, value: { accepted: true } });
+      const groupCommand = {
+        type: "turn.steer" as const,
+        turnId: hostTurnIdSchema.parse("turn-1"),
+        input: [{ type: "text" as const, text: "group correction" }],
+      };
+      await expect(
+        session.execute({ ...groupCommand, imagePaths: [shot, panorama] }),
+      ).resolves.toMatchObject({ ok: false });
+      const group = session.execute({ ...groupCommand, imagePaths: [shot] });
+      await vi.waitFor(() =>
+        expect(transport.steers[1]?.text).toEqual([
+          { type: "text", text: "group correction" },
+          block(small),
+        ]),
+      );
+      transport.recordSteer(transport.steers[1]!.messageId);
+      await expect(group).resolves.toMatchObject({ ok: true });
       transport.finish({ status: "succeeded" });
       await session.close();
       await adapter.close();

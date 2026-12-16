@@ -139,7 +139,11 @@ import { rollbackAntigravityLastTurn } from "./rollback.js";
 import { AntigravitySessionImport } from "./session-import.js";
 import * as skillDiscovery from "./skill-discovery.js";
 import { ANTIGRAVITY_COMMAND_CATALOG, parseAndFormatAntigravityCommand } from "./slash-commands.js";
-import { AntigravitySubagents, readNativeSubagentStatus } from "./subagents.js";
+import {
+  AntigravitySubagents,
+  readNativeSubagentStatus,
+  readRunningNativeSubagentIds,
+} from "./subagents.js";
 import { readSubagentTranscript } from "./subagent-transcript.js";
 import { antigravityHome, createAntigravityUsageStatistics } from "./usage-statistics.js";
 
@@ -888,6 +892,45 @@ export class AntigravitySession implements HarnessSession {
         this.#setLocatorPermissionMode(this.#requested.permissionModeId);
       }
       if (!this.#configurationQueue) this.#publishState();
+      if (ref) {
+        const runningIds = await readRunningNativeSubagentIds(
+          antigravityHome(this.#options.environment),
+          opened.sessionId,
+        );
+        if (this.#closed || this.#faulted) return "ready";
+        for (const id of runningIds) {
+          const existing = this.#subagents.state(id);
+          this.#subagents.track(id, {
+            item: {
+              type: "subagentDelegation",
+              itemId: hostItemIdSchema.parse(`resume-${id}`),
+              operation: "spawn",
+              subagents: [
+                {
+                  subagentId: id,
+                  nativeSubagentId: id,
+                  description: existing?.description ?? "Antigravity Subagent",
+                  ...(existing?.role ? { role: existing.role } : {}),
+                  ...(existing?.model ? { model: existing.model } : {}),
+                  ...(existing?.reasoningEffort
+                    ? { reasoningEffort: existing.reasoningEffort }
+                    : {}),
+                  background: existing?.background ?? true,
+                  status: "running",
+                },
+              ],
+            },
+            outcome: { status: "succeeded" },
+          });
+          if (existing?.status !== "running") {
+            this.#emit({
+              type: "subagent.state.changed",
+              nativeSubagentId: id,
+              status: "running",
+            });
+          }
+        }
+      }
       return "ready";
     } catch (error) {
       this.#state = previousState;
@@ -3020,6 +3063,15 @@ export class AntigravityAdapter implements HarnessAdapter {
 
   readonly subagents: HarnessSubagentCapability = {
     supportsAvailableOnly: true,
+    readStatus: async (input) => {
+      if (this.#closed) return null;
+      if (!validNativeSessionRef(input.parent, harnessId)) return null;
+      return readNativeSubagentStatus(
+        antigravityHome(this.#environment),
+        input.parent.nativeSessionId,
+        input.nativeSubagentId,
+      );
+    },
     readSnapshot: async (input) => {
       if (this.#closed) return err("invalidState", "Adapter is closed");
       if (!validNativeSessionRef(input.parent, harnessId))

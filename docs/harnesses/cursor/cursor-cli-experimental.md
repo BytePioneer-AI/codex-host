@@ -17,6 +17,20 @@ approval requests. Cursor-specific translation remains inside `adapter-cursor-cl
 Host Runtime, Protocol Core and Renderer do not import the adapter.
 Each transport still owns its native process; no ACP connection pool is enabled.
 
+On Windows, Cursor can replace `auth.json` with an `os-secret-store` marker
+after browser sign-in. For a selected browser account the adapter uses the
+Windows login only when the CLI reports an authenticated session with an
+access token and an email matching the selected account. It checks again on
+new sessions and diagnostic refreshes. Explicit file-store settings stay in
+effect. Switching accounts never saves the marker as a credential.
+
+If `session/new` or `session/load` returns ACP authentication required (`-32000`),
+the adapter can retry that request once on the same connection. It calls
+`authenticate(cursor_login)` only when the server advertises that method and
+`cursor-agent status --format json` confirms an authenticated CLI with an access
+token. Explicit API keys and auth tokens skip this fallback. If login cannot be
+confirmed, the original error is returned. Model prompts are never retried.
+
 The [TypeScript SDK](https://cursor.com/docs/sdk/typescript) is suitable for
 headless runs, but its local execution model does not offer the same interactive
 approval round trip. The [SDK Bridge](https://cursor.com/docs/sdk/bridge) embeds

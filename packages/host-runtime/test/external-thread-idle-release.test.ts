@@ -525,7 +525,7 @@ describe("external Thread idle release", () => {
       late.resolve();
       await vi.advanceTimersByTimeAsync(30 * MINUTE);
       if (failure === "reject") {
-        // Exponential backoff retries (1m, 2m, 4m, 8m, 15m) instead of permanent lockout.
+        // Initial close, 1m retry, immediate retry via resolve(), and backed-off retries (4m, 8m, 15m).
         expect(f.close).toHaveBeenCalledTimes(6);
       } else {
         expect(f.close).toHaveBeenCalledTimes(1);
@@ -620,86 +620,205 @@ describe("external Thread idle release", () => {
     f.idle.stop();
   });
 
-  it.each(["confirmed", "persistence failure"] as const)(
-    "rechecks the original idle release on a later request after timeout (%s)",
-    async (outcome) => {
+  it.each(["locate", "resolve", "refresh", "releaseIdle"] as const)(
+    "retries a rejected idle close through %s before lazily restoring the Session",
+    async (entry) => {
       const f = await fixture();
-      const late = deferred();
-      const cleanup = deferred();
-      const blocked = { kind: "error", error: { code: -32075 } };
-      f.close.mockImplementation(async () => {
-        await late.promise;
-        if (outcome === "persistence failure")
-          f.thread.persistenceError = new Error("Store failed");
+      const finishRetry = deferred();
+      f.close.mockRejectedValueOnce(new Error("close failed")).mockImplementationOnce(async () => {
+        await finishRetry.promise;
         await FakeHarnessSession.prototype.close.call(f.thread.session);
       });
-      f.onClosed.mockImplementation(async () => {
-        await cleanup.promise;
-        return undefined;
-      });
-      f.idle.configure({ enabled: true, timeoutMinutes: 10 });
+      const released = { threadId: f.id, harnessId: "pi" };
       try {
-        await vi.advanceTimersByTimeAsync(11 * MINUTE);
-        expect(await f.runtime.resolve(f.id)).toMatchObject(blocked);
-
-        late.resolve();
+        expect(await f.idle.releaseIdle()).toEqual({
+          released: [],
+          skipped: [{ ...released, reason: "closeFailed" }],
+        });
+        const retry = {
+          locate: () => f.runtime.locate(f.id),
+          resolve: () => f.runtime.resolve(f.id),
+          refresh: () => f.runtime.refresh(f.thread),
+          releaseIdle: () => f.idle.releaseIdle(),
+        }[entry]();
+        const peers = entry === "resolve" ? [f.runtime.resolve(f.id), f.runtime.resolve(f.id)] : [];
         await vi.advanceTimersByTimeAsync(0);
-        expect(f.onClosed).toHaveBeenCalledWith(f.thread);
-        expect(await f.runtime.locate(f.id)).toMatchObject(blocked);
+        expect(f.close).toHaveBeenCalledTimes(2);
+        expect(f.runtime.get(f.id)).toBe(f.thread);
         expect(f.open).not.toHaveBeenCalled();
 
-        cleanup.resolve();
-        await vi.advanceTimersByTimeAsync(0);
-        // A late close may record its result, but only a new request can retire its owner.
-        expect(f.runtime.get(f.id)).toBe(f.thread);
-        const [first, second] = await Promise.all([
-          f.runtime.resolve(f.id),
-          f.runtime.resolve(f.id),
-        ]);
-        if (outcome === "persistence failure") {
-          expect(first).toMatchObject(blocked);
-          expect(second).toMatchObject(blocked);
+        finishRetry.resolve();
+        const reply = await retry;
+        if (entry === "locate") expect(reply).toMatchObject({ kind: "external", thread: null });
+        if (entry === "refresh") expect(reply).toMatchObject({ code: -32076 });
+        if (entry === "releaseIdle") expect(reply).toEqual({ released: [released], skipped: [] });
+        if (entry !== "resolve") {
+          expect(f.runtime.get(f.id)).toBeUndefined();
           expect(f.open).not.toHaveBeenCalled();
-          return;
         }
-        if (first.kind !== "external" || second.kind !== "external") {
-          throw new Error(
-            `Expected recovery after confirmed shutdown, got ${first.kind} and ${second.kind}`,
-          );
+
+        const results = await Promise.all([...peers, f.runtime.resolve(f.id)]);
+        const restored = f.runtime.get(f.id);
+        expect(restored).toBeDefined();
+        expect(restored).not.toBe(f.thread);
+        if (entry === "resolve")
+          expect(reply).toMatchObject({ kind: "external", thread: restored });
+        for (const result of results) {
+          if (result.kind !== "external") throw new Error(`Expected recovery, got ${result.kind}`);
+          expect(result.thread).toBe(restored);
         }
-        expect(first.thread).toBe(second.thread);
-        expect(first.thread).not.toBe(f.thread);
+        expect(f.close).toHaveBeenCalledTimes(2);
         expect(f.open).toHaveBeenCalledTimes(1);
         expect(f.open).toHaveBeenCalledWith(
           expect.objectContaining({ kind: "resume", nativeRef: f.thread.record.nativeSessionRef }),
         );
-        await first.thread.session.close();
       } finally {
+        finishRetry.resolve();
         f.idle.stop();
+        await f.runtime.get(f.id)?.session.close();
       }
     },
   );
 
-  it("does not remove a replacement when an old close completes late", async () => {
-    const f = await fixture();
-    const late = deferred();
-    f.close.mockImplementation(() => late.promise);
-    f.thread.outputTask = Promise.resolve();
-    f.idle.configure({ enabled: true, timeoutMinutes: 10 });
-    await vi.advanceTimersByTimeAsync(10 * MINUTE);
-    const replacement = f.runtime.register({
-      record: f.thread.record,
-      session: new FakeHarnessSession(harnessIdSchema.parse(f.thread.harnessId)),
-      sessionId: f.id,
-      thread: { id: f.id },
-      turns: [],
-    });
-    late.resolve();
-    await f.queue.drain();
-    expect(f.runtime.get(f.id)).toBe(replacement);
-    expect(f.diagnose).toHaveBeenCalled();
-    f.idle.stop();
-  });
+  it.each([
+    { pending: "close", outcome: "confirmed" },
+    { pending: "outputTask", outcome: "confirmed" },
+    { pending: "onClosed", outcome: "confirmed" },
+    { pending: "onClosed", outcome: "persistence failure" },
+  ] as const)(
+    "keeps the original release after timeout in $pending ($outcome)",
+    async ({ pending, outcome }) => {
+      const f = await fixture();
+      const late = deferred();
+      const released = { threadId: f.id, harnessId: "pi" };
+      const failedRelease = { released: [], skipped: [{ ...released, reason: "closeFailed" }] };
+      const blocked = { kind: "error", error: { code: -32075 } };
+      if (pending === "close") {
+        f.close.mockImplementation(async () => {
+          await late.promise;
+          await FakeHarnessSession.prototype.close.call(f.thread.session);
+        });
+      }
+      if (pending === "outputTask") f.thread.outputTask = late.promise;
+      if (pending === "onClosed") {
+        f.onClosed.mockImplementation(async () => {
+          await late.promise;
+          if (outcome === "persistence failure")
+            f.thread.persistenceError = new Error("Store failed");
+          return undefined;
+        });
+      }
+
+      try {
+        const initial = f.idle.releaseIdle();
+        await vi.advanceTimersByTimeAsync(MINUTE);
+        expect(await initial).toEqual(failedRelease);
+        let shutdownSettled = false;
+        const shutdown = f.idle.closeForShutdown(f.thread).then(() => {
+          shutdownSettled = true;
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(shutdownSettled).toBe(false);
+        expect(await f.runtime.locate(f.id)).toMatchObject(blocked);
+        expect(await f.runtime.resolve(f.id)).toMatchObject(blocked);
+        expect(await f.idle.releaseIdle()).toEqual(failedRelease);
+        expect(f.close).toHaveBeenCalledOnce();
+        expect(f.open).not.toHaveBeenCalled();
+
+        late.resolve();
+        await shutdown;
+        expect(shutdownSettled).toBe(true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.runtime.get(f.id)).toBe(f.thread);
+        if (outcome === "persistence failure") {
+          expect(await f.runtime.resolve(f.id)).toMatchObject(blocked);
+          expect(f.open).not.toHaveBeenCalled();
+        } else {
+          if (pending === "onClosed") {
+            expect(await f.idle.releaseIdle()).toEqual({ released: [released], skipped: [] });
+            expect(f.runtime.get(f.id)).toBeUndefined();
+            expect(f.open).not.toHaveBeenCalled();
+          }
+          expect(await f.runtime.resolve(f.id)).toMatchObject({ kind: "external" });
+          expect(f.open).toHaveBeenCalledOnce();
+        }
+        expect(f.close).toHaveBeenCalledOnce();
+      } finally {
+        late.resolve();
+        f.idle.stop();
+        const restored = f.runtime.get(f.id);
+        if (restored && restored !== f.thread) await restored.session.close();
+      }
+    },
+  );
+
+  it.each(["outputTask", "onClosed", "identity"] as const)(
+    "blocks recovery with failed release evidence from %s",
+    async (failure) => {
+      const f = await fixture();
+      const error = new Error(`${failure} failed during close`);
+      f.close.mockImplementationOnce(async () => {
+        if (failure === "outputTask") f.thread.outputTask = Promise.reject(error);
+        if (failure === "identity") {
+          f.thread.record = {
+            ...f.thread.record,
+            nativeSessionRef: undefined,
+          } as StoredThreadRecordV1;
+        }
+        await FakeHarnessSession.prototype.close.call(f.thread.session);
+      });
+      if (failure === "onClosed") f.onClosed.mockRejectedValue(error);
+
+      expect(await f.idle.releaseIdle()).toMatchObject({
+        released: [],
+        skipped: [{ threadId: f.id, reason: "closeFailed" }],
+      });
+      expect(await f.runtime.resolve(f.id)).toMatchObject({
+        kind: "error",
+        error: { code: -32075 },
+      });
+      expect(f.runtime.get(f.id)).toBe(f.thread);
+      expect(f.open).not.toHaveBeenCalled();
+      f.idle.stop();
+    },
+  );
+
+  it.each(["initial", "retried"] as const)(
+    "does not remove a replacement when the %s idle close completes late",
+    async (attempt) => {
+      const f = await fixture();
+      const late = deferred();
+      if (attempt === "retried") f.close.mockRejectedValueOnce(new Error("close failed"));
+      f.close.mockImplementation(async () => {
+        await late.promise;
+        await FakeHarnessSession.prototype.close.call(f.thread.session);
+      });
+      const initial = f.idle.releaseIdle();
+      let retry;
+      if (attempt === "retried") {
+        expect(await initial).toMatchObject({ skipped: [{ reason: "closeFailed" }] });
+        retry = f.runtime.resolve(f.id);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.close).toHaveBeenCalledTimes(attempt === "retried" ? 2 : 1);
+      const replacement = f.runtime.register({
+        record: f.thread.record,
+        session: new FakeHarnessSession(harnessIdSchema.parse(f.thread.harnessId)),
+        sessionId: f.id,
+        thread: { id: f.id },
+        turns: [],
+      });
+      late.resolve();
+      if (retry) expect(await retry).toMatchObject({ kind: "error", error: { code: -32075 } });
+      else
+        expect(await initial).toMatchObject({ released: [], skipped: [{ reason: "closeFailed" }] });
+      expect(f.runtime.get(f.id)).toBe(replacement);
+      expect(f.open).not.toHaveBeenCalled();
+      expect(f.diagnose).toHaveBeenCalled();
+      f.idle.stop();
+      await replacement.session.close();
+    },
+  );
 
   it("drains an in-flight close on shutdown without cancelling or starting another writer", async () => {
     const f = await fixture();
@@ -1178,6 +1297,30 @@ describe("external Thread idle release", () => {
       { threadId: f.id, state: "failed", reason: "closeFailed" },
     ]);
     expect(f.diagnose).toHaveBeenCalled();
+    f.idle.stop();
+  });
+
+  it("keeps a failed close out of a read-only projection while an ordinary read still retries it", async () => {
+    const f = await fixture();
+    f.close.mockRejectedValue(new Error("close failed"));
+    await f.idle.releaseIdle();
+    expect(f.idle.list()).toMatchObject([
+      { threadId: f.id, state: "failed", reason: "closeFailed" },
+    ]);
+    const failedCloses = f.close.mock.calls.length;
+
+    expect(await f.runtime.readCold(f.id, { readOnlyProjection: true })).toEqual({
+      kind: "unsupported",
+    });
+    expect(f.close).toHaveBeenCalledTimes(failedCloses);
+    expect(f.onClosed).not.toHaveBeenCalled();
+    expect(f.runtime.get(f.id)).toBe(f.thread);
+
+    expect(await f.runtime.readCold(f.id)).toMatchObject({
+      kind: "error",
+      error: { code: -32075 },
+    });
+    expect(f.close).toHaveBeenCalledTimes(failedCloses + 1);
     f.idle.stop();
   });
 

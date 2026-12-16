@@ -10,13 +10,14 @@
   height: 100%;
   /* Query the transcript's usable width while keeping the rail full-bleed. */
   padding-inline: calc(var(--dsh-composer-side-clearance) + 16px);
-  container-type: inline-size;
+  container-type: size;
   pointer-events: none;
 }
 
 :global([data-conversation-scroll]) .slot {
   position: sticky;
   height: 0;
+  container-type: inline-size;
 }
 
 .frame {
@@ -43,9 +44,10 @@
   transform: translateY(-50%);
 }
 
-/* Side Chat's own scrollport already excludes the composer. */
+/* Side Chat's slot already excludes the composer. Use a length so the scroller
+   inherits the cap without resolving a percentage against the auto-sized frame. */
 .slot:not(:global([data-conversation-scroll]) *) .frame {
-  --turn-rail-band: 100%;
+  --turn-rail-band: 100cqh;
 }
 
 /* Fit the existing gutter, including the 16px Side Chat inset. Keeping the

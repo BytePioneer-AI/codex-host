@@ -1,9 +1,9 @@
-import { nativeProjectCommands } from "../src/ch-project-commands.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
+import { nativeProjectCommands } from "../src/ch-project-commands.ts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry, StreamRegistry, type StreamHandler } from "../src/transport.ts";
 import { Workspaces, nativeProjectWorkspaceId } from "../src/workspaces.ts";
@@ -293,9 +293,11 @@ it("sends native pin changes and reuses an existing Web project on explicit fold
     true,
   );
   const sent: unknown[] = [];
+  let offline = false;
   const commands = nativeProjectCommands(
     {
       request: async <T>(method: string, params: unknown) => {
+        if (offline) throw new Error("Host disconnected");
         sent.push([method, params]);
         return { queued: true } as T;
       },
@@ -318,6 +320,13 @@ it("sends native pin changes and reuses an existing Web project on explicit fold
     ["codexhost/workspace/present", { projectId: "atlas", register: true, pinned: true }],
     ["codexhost/workspace/present", { projectId: "atlas", pinned: false }],
   ]);
+  // Desktop delivery is secondary to an already-committed Web pin.
+  offline = true;
+  assert.ok((await pin(true)).ok);
+  const restarted = setupNative(root);
+  restarted.refresh([]);
+  assert.deepEqual(restarted.workspaces.pinnedWorkspaceIds(), [atlas]);
+  await assert.rejects(commands.create(root), /Host disconnected/);
 });
 
 it("preserves offline peer slots while inserting a newly synced Desktop project in order", (t) => {
@@ -347,5 +356,89 @@ it("preserves offline peer slots while inserting a newly synced Desktop project 
     data.readJson<{ displayOrder: string[] }>("workspaces.json", { displayOrder: [] })
       .displayOrder[1],
     offline,
+  );
+});
+
+it("keeps an explicit Web order on disk across Desktop reordering, new projects and restart", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-manual-order-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const first = new Workspaces(data, root);
+  first.syncNativeProjects(projects.slice(0, 2), new Map(), {}, new Map(), true);
+  first.reorderDisplayOrder(boreal, atlas);
+  first.rememberHarness(boreal, "pi");
+  const saved = readFileSync(join(root, "workspaces.json"), "utf8");
+  const restarted = new Workspaces(data, root);
+  restarted.syncNativeProjects(projects, new Map(), {}, new Map(), true);
+  assert.deepEqual(
+    restarted.list().map((w) => w.workspaceId),
+    [boreal, atlas, compass],
+  );
+  restarted.syncNativeProjects(
+    [projects[2]!, projects[0]!, projects[1]!],
+    new Map(),
+    {},
+    new Map(),
+    true,
+  );
+  assert.deepEqual(
+    restarted.list().map((w) => w.workspaceId),
+    [boreal, atlas, compass],
+  );
+  assert.equal(restarted.harnessPreference(boreal).lastHarnessId, "pi");
+  assert.equal(readFileSync(join(root, "workspaces.json"), "utf8"), saved);
+});
+
+it("does not treat unavailable Desktop pins as confirmation of a Web unpin", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-unknown-pins-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const first = setupNative(root);
+  first.refresh(["atlas", "boreal"]);
+  assert.ok((await first.setPinned({ workspaceId: atlas, pinned: false })).ok);
+  first.refresh(undefined);
+  assert.deepEqual(first.workspaces.pinnedWorkspaceIds(), [boreal]);
+  const reopened = setupNative(root);
+  reopened.refresh(undefined);
+  reopened.refresh(["atlas", "boreal"]);
+  assert.deepEqual(reopened.workspaces.pinnedWorkspaceIds(), [boreal]);
+  assert.deepEqual(readStoredOverrides(root)?.[atlas], { official: true, target: false });
+  reopened.refresh([]);
+  assert.deepEqual(reopened.workspaces.pinnedWorkspaceIds(), []);
+  assert.equal(readStoredOverrides(root), undefined);
+});
+
+it("persists the first native Web drag even if the refresh already reflects the move", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-first-drag-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const workspaces = new Workspaces(data, root);
+  let catalog = projects;
+  const refresh = async () =>
+    workspaces.syncNativeProjects(catalog, new Map(), {}, new Map(), true);
+  const commands = nativeProjectCommands(
+    {
+      request: async <T>(method: string) => {
+        assert.equal(method, "project/move");
+        // The native catalog has a different base order, even though the move succeeded.
+        catalog = [projects[2]!, projects[1]!, projects[0]!];
+        // projects-changed can arrive before the project/move response.
+        await refresh();
+        return {} as T;
+      },
+    },
+    workspaces,
+    refresh,
+    async () => {},
+  );
+  assert.deepEqual((await commands.insertBefore(boreal, atlas))?.workspaceIds, [
+    boreal,
+    atlas,
+    compass,
+  ]);
+  const restarted = new Workspaces(data, root);
+  restarted.syncNativeProjects(projects, new Map(), {}, new Map(), true);
+  assert.deepEqual(
+    restarted.list().map((w) => w.workspaceId),
+    [boreal, atlas, compass],
   );
 });

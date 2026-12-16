@@ -543,3 +543,24 @@ it("follows native root ownership precedence when migrating a shared folder acro
     false,
   );
 });
+
+it("keeps a Web section override when a synced Desktop places the project in a third section", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-section-override-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const first = setup(root);
+  first.workspaces.syncNativeProjects(projects, new Map(), {}, new Map(), true);
+  first.refresh({ a: ["one"], b: ["two"] });
+  assert.ok((await first.move({ workspaceId: one, sectionId: "b" })).ok);
+  assert.ok((await first.move({ workspaceId: one, sectionId: "b", beforeWorkspaceId: null })).ok);
+  const second = setup(root);
+  second.workspaces.syncNativeProjects(projects, new Map(), {}, new Map(), true);
+  second.refresh({ c: ["one"], b: ["two"] });
+  const frames = await second.follow();
+  assert.deepEqual(frames[0]?.[1]?.workspaceIds, [two, one]);
+  assert.equal(frames[0]?.[2]?.workspaceIds, undefined);
+  // Deleting the old anchor must not remove the still valid Web target.
+  second.workspaces.pruneDeletedSection("a");
+  assert.deepEqual(frames.at(-1)?.[1]?.workspaceIds, [two, one]);
+  second.workspaces.pruneDeletedSection("b");
+  assert.deepEqual(frames.at(-1)?.[2]?.workspaceIds, [one]);
+});

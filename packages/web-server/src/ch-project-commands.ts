@@ -7,7 +7,7 @@ import type { ChHostClient } from "./ch-host-client.ts";
 import { RpcError } from "./transport.ts";
 import { nativeProjectWorkspaceId, type ProjectCommands, type Workspaces } from "./workspaces.ts";
 
-/** Project mutations share the native catalog and never edit the Web workspace file. */
+/** Native mutations commit to the shared catalog before recording Web layout preferences. */
 export function nativeProjectCommands(
   host: Pick<ChHostClient, "request">,
   workspaces: Workspaces,
@@ -133,12 +133,14 @@ export function nativeProjectCommands(
           return undefined;
         }
         if (workspaceId !== beforeWorkspaceId) {
+          // A projects-changed notification can reorder the catalog before the RPC returns.
+          const order = workspaces.nativeMoveOrder();
           await host.request("project/move", {
             projectId: projectId(workspaceId),
             beforeProjectId: beforeWorkspaceId ? projectId(beforeWorkspaceId) : null,
           });
           await refreshCommitted();
-          workspaces.reorderDisplayOrderIfPresent(workspaceId, beforeWorkspaceId);
+          if (order) workspaces.reorderDisplayOrder(workspaceId, beforeWorkspaceId, order);
         }
         return { workspaceIds: workspaces.list().map((workspace) => workspace.workspaceId) };
       }),

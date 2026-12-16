@@ -738,7 +738,7 @@ Web 侧栏与空会话主视觉共用 `ui-brand-official` 提供的原版“抱�
 
 ### 置顶与 Desktop 同步
 
-**本机项目双向同步**：已完成原生项目迁移、使用同一 `CODEX_HOME` 和当前 Desktop 用户的本地共享 Host 默认启用，不增加偏好开关。Web 保留完整原生目录，包括 Desktop 尚未登记的项目。对项目 ID（含迁移映射）和主目录均能核对的项目，优先读取当前用户的 `unified-sidebar-project-order-v1`，用 `project-order` 补齐；跨主机手动顺序仍保留远端槽位。侧栏折叠数量各自决定。
+**本机项目双向同步**：已完成原生项目迁移、使用同一 `CODEX_HOME` 和当前 Desktop 用户的本地共享 Host 默认启用，不增加偏好开关。Web 保留完整原生目录，包括 Desktop 尚未登记的项目。对项目 ID（含迁移映射）和主目录均能核对的项目，优先读取当前用户的 `unified-sidebar-project-order-v1`，用 `project-order` 补齐。未手动排序时，只在显示时调整本机项目顺序，保留远端及离线主机的位置，不改写已存布局。在 Web 拖动排序后，`workspaces.json` 中的手动顺序优先，重启或 Desktop 调整顺序不会重置它；新出现的本机项目排在已有项目之后。侧栏折叠数量各自决定。
 
 Web 新建、改名、移动或移除本机原生项目仍先提交给官方 app-server。共享 Host 将已确认的变更及 Web 的置顶操作暂存在自己的 `desktop-project-sync-v1.json`，由通过 CodexHost 启动的官方 Desktop 在连接时领取。Renderer 通过 Desktop 自己的项目、置顶和排序服务更新侧栏，保留其他项目与会话。Desktop 离线时可继续用 Web；单独启动的官方应用、独立 Web 壳和旧版 Desktop 桥不能消费这些变更。Web 操作完成不代表 Desktop 已经确认。Desktop 在线时，项目目录和侧栏布局变化通过 `projects-changed` 通知 Web 刷新。只读查询不会登记或删除项目；Host 不直接写入官方数据库。
 
@@ -746,7 +746,7 @@ Web 新建、改名、移动或移除本机原生项目仍先提交给官方 app
 
 Web 的「按工作区」和「工作区树」视图支持置顶本机与远程工作区，可从工作区行的「…」或右键菜单操作。刷新本机项目时，Host 只读查询 Codex Desktop 全局状态。`pinned-project-ids` 决定置顶成员，当前用户的 `unified-sidebar-pinned-order-v1` 决定已置顶项目的相对顺序；未列出的成员按原顺序追加，缺少侧栏顺序时沿用整个成员列表的顺序。原生项目仍以主目录名命名、项目 ID（含迁移映射）及主目录均匹配时，Web 优先显示 Desktop 中的项目别名，保留原生项目的目录和会话归属。
 
-在 Web 侧置顶或取消置顶工作区时，除了向支持双向同步的本地共享 Host 提交本机项目变更，还将带官方状态锚点的覆盖记录保存在本机 Web 数据目录的 `workspaces.json` 中，同一 Host 的多浏览器与独立桌面窗口通过 `workspace/follow` 实时共享，纯 Web 工作区与远程工作区同样持久化生效。若本机项目在 Web 置顶后 Desktop 随后也将其置顶（或双方都取消置顶），刷新对账发现官方状态已与目标一致时会自动清除该覆盖条目，只按官方置顶显示一次且不重复，后续 Desktop 再次变更即可自然同步。置顶工作区显示在「置顶」区的置顶会话下方（最近在 Web 置顶的排在前面，其余保持 Desktop 置顶顺序）；工作区继续显示其会话，树形视图中的子工作区随父工作区一起移动，搜索命中已置顶工作区时自动展开「置顶」区；取消置顶后按原有顺序回到工作区列表、父工作区或自定义分区。
+在 Web 侧置顶或取消置顶工作区时，除了向支持双向同步的本地共享 Host 提交本机项目变更，还将带官方状态锚点的覆盖记录保存在本机 Web 数据目录的 `workspaces.json` 中，同一 Host 的多浏览器与独立桌面窗口通过 `workspace/follow` 实时共享，纯 Web 工作区与远程工作区同样持久化生效。若本机项目在 Web 置顶后 Desktop 随后也将其置顶（或双方都取消置顶），刷新对账发现官方状态已与目标一致时会自动清除该覆盖条目，只按官方置顶显示一次且不重复，后续 Desktop 再次变更即可自然同步。缺少置顶快照不代表全部取消置顶，Web 保留本次运行中上次已知的置顶列表和已保存的覆盖记录；明确返回空数组才表示官方没有置顶项目。向 Desktop 投递失败不影响已保存的 Web 置顶，可在恢复连接后重新操作。置顶工作区显示在「置顶」区的置顶会话下方（最近在 Web 置顶的排在前面，其余保持 Desktop 置顶顺序）；工作区继续显示其会话，树形视图中的子工作区随父工作区一起移动，搜索命中已置顶工作区时自动展开「置顶」区；取消置顶后按原有顺序回到工作区列表、父工作区或自定义分区。
 
 共享来源统一调用 Host 的 `codexhost/thread/pins/list`、`codexhost/thread/pins/set` 和 `codexhost/thread/pins/reorder`，不调用 Renderer 的置顶服务。Host 复用原生 `threadSection/list`、`thread/list(section_position)` 和既有外部 Thread 分区移动逻辑；内置 Pinned 分区使用原生协议的保留标识，并通过原生查询确认存在，不按显示名称猜测或自行创建分区。官方 Codex Thread 的分区成员与顺序由官方 app-server 持久化，Host 通过 `thread/read` 确认当前分区，通过 `thread/section/move` 修改；外部 Thread 的归属与排序锚点只保存于 Mapping Store 的分区记录。`pins/list` 始终读取官方 Pinned 分区并合并可见外部成员，即使没有任何外部置顶也返回官方成员，和 Desktop 的原生 Thread 查询共用同一混合顺序；不修改 `.codex-global-state.json`，不创建镜像会话。每个 Host 只返回自己管理的置顶。Web 汇总本机与远程 Peer 的结果，保留各自的顺序。
 
@@ -766,7 +766,7 @@ Web 侧栏同步本机 Codex Desktop 的自定义分区。未置顶、未归档�
 
 Desktop 也能把项目放进自定义分区。官方 app-server 只保存分区本身和其中的会话，项目成员保存在 Desktop 当前登录身份的 `electron-owner-atoms:<owner>` → `sidebar-custom-sections-v3` 中，以 `hostSectionIds.local` 对应官方分区。Host 从 `.codex-global-state.sqlite` 读取这份状态，仅在 SQLite 文件不存在或尚未迁移（版本 0）时读取旧版 `.codex-global-state.json`。共享 Host 在 `codexhost/workspace/read` 的 `sectionProjects` 中只读返回各分区的项目 ID；这份状态是 Desktop 私有、带版本号的格式，缺失或结构变化时不返回项目分区，项目列表照常读取。Web 把这些项目的根目录工作区放进对应分区，在分组与树形模式下显示在分区自身的会话之后，顺序跟随 Desktop 分区内的项目顺序，不再出现在“工作区”段；以某项目命名的目录（该项目的第一个根目录）跟随该项目，其余目录归入第一个列出它的分区项目。树形嵌套限于同一分区，平铺模式只显示分区自身的会话。
 
-在 CodexHost 自有桌面窗口和 Web 的分组或树形视图中，可在本机项目菜单选「移动到分区」，或将项目拖到分区标题。选择或拖到「工作区」可移出自定义分区。整个项目随之显示在新位置，磁盘目录和项目内的会话归属保持原样。CodexHost 将这项侧栏偏好保存在本机 Web 数据目录，同一 Host 的各窗口共用。官方 Codex Desktop 仍管理自己的项目布局。如果官方客户端随后移动这个项目，或删除目标分区，CodexHost 在目录刷新时采用最新的官方布局。在 CodexHost 新建的分区或未运行官方 Desktop 时，也可直接将项目移入对应分区。
+在 CodexHost 自有桌面窗口和 Web 的分组或树形视图中，可在本机项目菜单选「移动到分区」，或将项目拖到分区标题。选择或拖到「工作区」可移出自定义分区。整个项目随之显示在新位置，磁盘目录和项目内的会话归属保持原样。CodexHost 将这项侧栏偏好保存在本机 Web 数据目录，同一 Host 的各窗口共用。官方 Codex Desktop 仍管理自己的项目布局。启用本机项目双向同步时，Web 手动选择的分区及分区内顺序不会因为 Desktop 把项目移到其他分区或原分区被删除而重置。双方归属一致后，Web 清除对应的位置覆盖；若目标分区被删除，则回到官方布局。不支持双向同步的旧 Host 沿用原规则：官方归属变化时按最新官方布局显示。在 CodexHost 新建的分区或未运行官方 Desktop 时，也可直接将项目移入对应分区。
 
 ![从项目菜单将 Atlas 移入 Design 分区，展开后可看到原有会话](../imgs/project-section-move.png)
 

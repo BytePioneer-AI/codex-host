@@ -22,6 +22,11 @@ const emptyRolloutError = {
   code: -32603,
   message: `failed to read thread: thread-store internal error: failed to read session metadata ${rolloutPath}: rollout at ${rolloutPath} is empty`,
 };
+const windowsRolloutPath = String.raw`\\?\C:\synthetic\session with spaces\rollout-native-thread.jsonl`;
+const emptyHistoryError = {
+  code: -32603,
+  message: `failed to load thread history for thread native-thread: thread-store internal error: failed to read session metadata ${windowsRolloutPath}: rollout at ${windowsRolloutPath} is empty`,
+};
 const listTurnsUnsupportedError = {
   code: -32601,
   message: "list_turns is not supported yet",
@@ -346,6 +351,25 @@ it("waits for native session metadata instead of failing the first snapshot on a
   ]);
 });
 
+it("recovers the first turns page when loading history races an empty rollout", async () => {
+  const { channel, request } = snapshotChannel();
+  channel.observeStartedThread({ thread });
+  const turn = { id: "first-turn", status: "completed", items: [] };
+  let empty = true;
+  request.mockImplementation(async (method) => {
+    if (method === "thread/read") return { result: { thread } };
+    if (method !== "thread/turns/list") throw new Error(`Unexpected native method ${method}`);
+    if (empty) {
+      empty = false;
+      return { error: emptyHistoryError };
+    }
+    return { result: { data: [turn], nextCursor: null } };
+  });
+
+  const snapshot = await channel.snapshot("native-thread", {});
+  expect(snapshot.turnsPage.data).toEqual([turn]);
+});
+
 it("bounds empty-rollout retries and preserves a persistent native read error", async () => {
   const { channel, request } = snapshotChannel();
   request.mockResolvedValue({ error: emptyRolloutError });
@@ -357,6 +381,10 @@ it("bounds empty-rollout retries and preserves a persistent native read error", 
 
 it.each([
   { ...emptyRolloutError, code: -32600 },
+  {
+    ...emptyHistoryError,
+    message: emptyHistoryError.message.replace("thread native-thread:", "thread other-thread:"),
+  },
   { code: -32603, message: "failed to read thread: permission denied" },
   { code: -32093, message: "Timeout" },
   {

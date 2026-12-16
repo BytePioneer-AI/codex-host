@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import type {
   HostEvent,
   HostItemSnapshot,
@@ -50,16 +51,30 @@ type NativeSubagentState =
   | { ownership: "matched"; status: HostSubagentStatus | null }
   | { ownership: "foreign" | "unavailable" };
 
+async function withReadOnlySummariesDb<T>(
+  home: string,
+  fallback: T,
+  read: (db: DatabaseSync) => T,
+): Promise<T> {
+  const { DatabaseSync } = await import("node:sqlite");
+  let db;
+  try {
+    db = new DatabaseSync(nativeConversationSummariesDbPath(home), { readOnly: true });
+    return read(db);
+  } catch {
+    return fallback;
+  } finally {
+    db?.close();
+  }
+}
+
 /** Native ownership must be confirmed before reading a child's transcript. */
 async function readNativeSubagentState(
   home: string,
   parentId: string,
   childId: string,
 ): Promise<NativeSubagentState> {
-  const { DatabaseSync } = await import("node:sqlite");
-  let db;
-  try {
-    db = new DatabaseSync(nativeConversationSummariesDbPath(home), { readOnly: true });
+  return withReadOnlySummariesDb<NativeSubagentState>(home, { ownership: "unavailable" }, (db) => {
     const row = db
       .prepare(
         "SELECT status, parent_conversation_id FROM conversation_summaries WHERE conversation_id = ?",
@@ -76,11 +91,7 @@ async function readNativeSubagentState(
             ? "completed"
             : null,
     };
-  } catch {
-    return { ownership: "unavailable" };
-  } finally {
-    db?.close();
-  }
+  });
 }
 
 export async function readNativeSubagentStatus(
@@ -90,6 +101,29 @@ export async function readNativeSubagentStatus(
 ): Promise<HostSubagentStatus | null> {
   const state = await readNativeSubagentState(home, parentId, childId);
   return state.ownership === "matched" ? state.status : null;
+}
+
+export async function readRunningNativeSubagentIds(
+  home: string,
+  parentId: string,
+): Promise<string[]> {
+  return withReadOnlySummariesDb(home, [] as string[], (db) => {
+    const rows = db
+      .prepare(
+        "SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id = ? AND status = 'CASCADE_RUN_STATUS_RUNNING'",
+      )
+      .all(parentId);
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (
+        typeof row.conversation_id === "string" &&
+        nativeSubagentIdSchema.safeParse(row.conversation_id).success
+      ) {
+        ids.push(row.conversation_id);
+      }
+    }
+    return ids;
+  });
 }
 
 export interface AntigravitySubagentOptions {

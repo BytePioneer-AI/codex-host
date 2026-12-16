@@ -31,6 +31,7 @@ import type {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { EMPTY_CHAT_SNAPSHOT, type ChatSnapshot } from "../contract/snapshot.ts";
 import type {
+  ChatNodeOwnerProps,
   ChatViewSlotProps,
   ReadOnlyChatOwnerProps,
   RenderMessageImages,
@@ -38,6 +39,7 @@ import type {
 } from "../contract/slots.ts";
 import type { ChatStoreState, TurnProcessViewEntry } from "../contract/store.ts";
 import type { NS } from "../locale.ts";
+import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeList } from "./ChatView.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
@@ -87,6 +89,7 @@ export interface ReadOnlyChatInjected {
     import("../contract/presentation.ts").ChatPresentationPolicy
   >;
   readonly openExternalLink: (url: string) => void;
+  readonly openFile?: ChatNodeOwnerProps["openFile"];
   readonly openLinkInSidebar?: (url: string) => boolean;
 }
 
@@ -108,6 +111,7 @@ function ReadOnlyChatViewInner({
   readOnlyId,
   events,
   turnIds,
+  readingKey,
   running,
   cwd,
   turnTimes,
@@ -126,6 +130,7 @@ function ReadOnlyChatViewInner({
   presentation,
   openExternalLink,
   openLinkInSidebar,
+  openFile = NOOP_FILE,
   t,
 }: ReadOnlyChatViewProps): ReactNode {
   const toWindowEntries = (
@@ -246,6 +251,13 @@ function ReadOnlyChatViewInner({
     conversationSource.getSnapshot,
   );
   const entries: readonly RenderEntry[] = conversationSnapshot.views.grouped("chat")?.entries ?? [];
+
+  const frameRef = useReadOnlyScroll(
+    uiConversation,
+    readingKey,
+    previousTurnIds,
+    entries.length > 0,
+  );
 
   const usePresentation = useMemo<UsePresentation>(
     () =>
@@ -416,7 +428,7 @@ function ReadOnlyChatViewInner({
 
   return (
     <ScopeBindingProvider binding={readOnlyScope}>
-      <div className={css.frame}>
+      <div ref={frameRef} className={css.frame}>
         <div className={css.root}>
           <div className={css.scroll}>
             <div className={css.column} data-chat-flow="">
@@ -438,7 +450,7 @@ function ReadOnlyChatViewInner({
                   openExternalLink={openExternalLink}
                   openLinkInSidebar={openLinkInSidebar}
                   hideLocalFileActions={true}
-                  openFile={NOOP_FILE}
+                  openFile={openFile}
                   t={t}
                 >
                   <ChatNodeList
@@ -454,7 +466,7 @@ function ReadOnlyChatViewInner({
                     useStore={useStore}
                     actions={actions}
                     cwd={cwd}
-                    openFile={NOOP_FILE}
+                    openFile={openFile}
                     openSkill={NOOP_SKILL}
                     inspectCall={undefined}
                     forkAt={undefined}

@@ -126,6 +126,7 @@ export class OfficialRuntimeOwner {
   readonly #threadModelSettings = new Map<string, JsonObject & { model: string }>();
   #backend: OwnedOfficialBackend | undefined;
   #generation = 0;
+  #pendingControlRequests = 0;
   #hasStartedSuccessfully = false;
   #phase: "stopped" | "starting" | "running" | "stopping" | "unavailable" = "stopped";
   #starting: Promise<void> | undefined;
@@ -183,6 +184,11 @@ export class OfficialRuntimeOwner {
 
   get hasActiveWork(): boolean {
     return this.gate.busy || this.#activeTurns.size > 0;
+  }
+
+  // Management RPCs bypass work admission but still need their connection until they settle.
+  get busyForRestart(): boolean {
+    return this.hasActiveWork || this.#pendingControlRequests > 0;
   }
 
   hasActiveTurn(threadId: string): boolean {
@@ -425,15 +431,20 @@ export class OfficialRuntimeOwner {
         candidate.runtime?.generation === this.#generation,
     );
     if (!client || this.#phase !== "running") throw new OfficialAdmissionError("unavailable");
-    const runtime = await this.#connection(client);
-    const response = await runtime.request(method, params);
-    if (
-      client.runtime !== runtime ||
-      runtime.generation !== this.#generation ||
-      this.#phase !== "running"
-    )
-      throw new OfficialAdmissionError("unavailable");
-    return response;
+    this.#pendingControlRequests++;
+    try {
+      const runtime = await this.#connection(client);
+      const response = await runtime.request(method, params);
+      if (
+        client.runtime !== runtime ||
+        runtime.generation !== this.#generation ||
+        this.#phase !== "running"
+      )
+        throw new OfficialAdmissionError("unavailable");
+      return response;
+    } finally {
+      this.#pendingControlRequests--;
+    }
   }
 
   #configure(client: Client, params: JsonObject): void {

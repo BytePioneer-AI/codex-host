@@ -24,6 +24,7 @@ export const vitestInclude = [
   "apps/web-ui/packages/client/ui-layout/test/*.test.ts",
   "apps/web-ui/packages/client/ui-model-selection/test/*.test.ts",
   "apps/web-ui/packages/client/ui-primitives/test/*.test.ts",
+  "apps/web-ui/packages/client/ui-renderer/test/*.test.ts",
   "apps/web-ui/packages/client/ui-session/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-browser/test/*.test.ts",
   "apps/web-ui/packages/client/ui-sidebar-documentpreview/test/*.test.ts",

@@ -663,6 +663,16 @@
 .protocolControl {
   width: min(320px, 100%);
 }
+.protocolSwitchRow > .protocolControl {
+  grid-auto-columns: minmax(0, 1fr);
+}
+.protocolControl > [role="tab"] {
+  height: auto;
+  min-height: 28px;
+  padding: 4px 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .relayAccessLink {
   display: flex;
   align-items: center;
@@ -1348,6 +1358,9 @@
   }
 }
 @media (pointer: coarse) {
+  .protocolControl > [role="tab"] {
+    min-height: 44px;
+  }
   .v2ManualToggle,
   .v2CmdCopyBtn {
     min-height: 44px;

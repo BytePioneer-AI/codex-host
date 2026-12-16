@@ -63,8 +63,16 @@ export function parseOmpSessionUsage(response: Record<string, unknown>): OmpSess
   if (tokens !== undefined && !isRecord(tokens)) {
     throw new Error("Omp RPC Session stats tokens are invalid");
   }
+  // Omp's cumulative input excludes cache reads and writes; Host input includes both.
+  const input = isRecord(tokens) ? nonNegativeSafeInteger(tokens.input) : null;
+  const cacheRead = isRecord(tokens) ? nonNegativeSafeInteger(tokens.cacheRead) : null;
+  const cacheWrite = isRecord(tokens) ? nonNegativeSafeInteger(tokens.cacheWrite) : null;
   return parseHostUsage({
-    ...(isRecord(tokens) && tokens.input !== undefined ? { inputTokens: tokens.input } : {}),
+    ...(isRecord(tokens) && tokens.input !== undefined
+      ? {
+          inputTokens: input === null ? tokens.input : input + (cacheRead ?? 0) + (cacheWrite ?? 0),
+        }
+      : {}),
     ...(isRecord(tokens) && tokens.cacheRead !== undefined
       ? { cachedInputTokens: tokens.cacheRead }
       : {}),

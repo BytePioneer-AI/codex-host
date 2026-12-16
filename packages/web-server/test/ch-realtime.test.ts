@@ -21,6 +21,7 @@ import { DataDir } from "../src/store.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import {
   EventHub,
+  RpcError,
   RpcRegistry,
   StreamRegistry,
   type StreamHandler,
@@ -1012,4 +1013,64 @@ it("flushes dirty watched threads queued while offline once connection(true) arr
 
   await wait(() => host.snapshots > readsBefore);
   assert.match(JSON.stringify(follower.frames), /A2/);
+});
+
+it("ends an unreadable first-turn history once, without automatic retries, and recovers on manual reopen", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-first-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  const rpc = new RpcRegistry(),
+    streams = new Streams();
+  t.after(() => sessions.close());
+  sessions.register(rpc, streams);
+  await rpc.dispatch("session/list", { args: {} });
+  const draft = await rpc.dispatch("session/create", { args: { request: { cwd: root } } });
+  assert.ok(draft.ok);
+  const sessionId = (draft.value as { sessionId: string }).sessionId;
+  const sent = await rpc.dispatch("session/prompt", {
+    args: {
+      request: { sessionId, requestId: "first", content: [{ type: "text", text: "hello" }] },
+    },
+  });
+  assert.ok(sent.ok);
+  const threadId = [...host.threads.keys()].find((id) => id.startsWith("native-created-"));
+  assert.ok(threadId);
+
+  const snapshot = host.snapshot.bind(host);
+  let unreadable = true;
+  let reads = 0;
+  host.snapshot = async (id, options) => {
+    reads++;
+    if (unreadable)
+      throw new RpcError("host/rejected", "failed to read C:\secret\rollout.jsonl", {
+        hostCode: -32603,
+      });
+    return snapshot(id, options);
+  };
+  Object.assign(host.realtime, { snapshot: host.snapshot });
+  const follow = defined(streams.endpoints.get("session/follow"));
+  const args = { request: { address: { sessionId: threadId } } };
+  await assert.rejects(follow(args, sink().sink), { code: "host/initial-history-unavailable" });
+  const failedReads = reads;
+  host.changed(threadId, "item/agentMessage/delta");
+  await delay(1650);
+  assert.equal(reads, failedReads + 1, "only the new change reads; no 1 second retry timer");
+  const projections = (await rpc.dispatch("session/projections", {
+    args: { sessionId: threadId },
+  })) as { ok: boolean; value?: { values: Record<string, unknown> } };
+  assert.equal(projections.value?.values.nativeConnection, undefined);
+
+  unreadable = false;
+  const reopened = sink();
+  await follow(args, reopened.sink);
+  assert.ok(JSON.stringify(reopened.frames).includes("CH response: hello"));
+  assert.equal(host.snapshotOptions.at(-1)?.nativeFirstHistory, "turnSeen");
+  host.changed(threadId, "turn/completed");
+  await wait(() => host.snapshotOptions.length === 2);
+  assert.equal("nativeFirstHistory" in (host.snapshotOptions.at(-1) ?? {}), false);
 });

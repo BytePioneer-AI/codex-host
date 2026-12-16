@@ -37,11 +37,11 @@ pub(crate) enum NotificationPermission {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum NotificationMode {
+    Badge,
+    Both,
     #[default]
     #[serde(other)]
     Banner,
-    Badge,
-    Both,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -84,15 +84,6 @@ pub(crate) struct NotificationRecord {
     enabled: bool,
     #[serde(default)]
     mode: NotificationMode,
-}
-
-impl From<bool> for NotificationRecord {
-    fn from(enabled: bool) -> Self {
-        Self {
-            enabled,
-            mode: NotificationMode::default(),
-        }
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -219,13 +210,11 @@ impl NotificationController {
     }
 }
 
-/// Writes the enabled flag and reminder mode atomically. A bare `bool` is accepted
-/// for an enabled-only record.
+/// Writes the enabled flag and reminder mode atomically.
 pub(crate) fn persist(
     data_dir: &Path,
-    record: impl Into<NotificationRecord>,
+    record: NotificationRecord,
 ) -> Result<PathBuf, std::io::Error> {
-    let record = record.into();
     fs::create_dir_all(data_dir)?;
     let path = data_dir.join(NOTIFICATIONS_FILE);
     // NamedTempFile creates the temporary file with 0o600 permissions on Unix.
@@ -671,11 +660,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persists_and_reloads_enabled_state_atomically() {
+    fn persists_and_reloads_notification_record_atomically() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!NotificationController::load(dir.path()).enabled());
 
-        let saved = persist(dir.path(), true).unwrap();
+        let record = NotificationRecord {
+            enabled: true,
+            mode: NotificationMode::Both,
+        };
+        let saved = persist(dir.path(), record).unwrap();
         assert_eq!(saved, dir.path().join(NOTIFICATIONS_FILE));
         #[cfg(unix)]
         {
@@ -683,10 +676,71 @@ mod tests {
             let mode = fs::metadata(&saved).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        assert!(NotificationController::load(dir.path()).enabled());
+        assert_eq!(NotificationController::load(dir.path()).record(), record);
+
+        fs::write(&saved, r#"{"enabled":true}"#).unwrap();
+        let legacy = NotificationController::load(dir.path());
+        assert!(legacy.enabled());
+        assert_eq!(legacy.mode(), NotificationMode::Banner);
 
         fs::write(&saved, "{corrupt json").unwrap();
         assert!(!NotificationController::load(dir.path()).enabled());
+    }
+
+    #[test]
+    fn defaults_to_banner_for_missing_or_unknown_mode() {
+        assert_eq!(NotificationMode::default(), NotificationMode::Banner);
+        let record: NotificationRecord =
+            serde_json::from_str(r#"{"enabled":true,"mode":"future-mode"}"#).unwrap();
+        assert!(record.enabled);
+        assert_eq!(record.mode, NotificationMode::Banner);
+    }
+
+    #[test]
+    fn gates_banner_slots_and_badges_by_enabled_state_and_mode() {
+        use NotificationMode::{Badge, Banner, Both};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = NotificationController::load(dir.path());
+        let now = Instant::now();
+        for enabled in [false, true] {
+            controller.set_enabled(enabled, NotificationPermission::Granted);
+            for (mode, banner, badge) in [
+                (Banner, true, false),
+                (Badge, false, true),
+                (Both, true, true),
+            ] {
+                controller.set_mode(mode);
+                assert_eq!(controller.banner_enabled(), enabled && banner, "{mode:?}");
+                assert_eq!(controller.badge_enabled(), enabled && badge, "{mode:?}");
+                assert_eq!(
+                    controller.try_acquire_send_slot(now),
+                    enabled && banner,
+                    "{mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn declares_badge_command_permissions() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/desktop-notifications.json"))
+                .unwrap();
+        let permissions = capability["permissions"].as_array().unwrap();
+        for command in ["notification_set_mode", "notification_set_badge_count"] {
+            let permission = format!("allow-{}", command.replace('_', "-"));
+            assert!(
+                permissions
+                    .iter()
+                    .any(|item| item.as_str() == Some(permission.as_str())),
+                "{permission}"
+            );
+            assert!(
+                include_str!("../build.rs").contains(&format!(r#""{command}""#)),
+                "{command}"
+            );
+        }
     }
 
     #[test]

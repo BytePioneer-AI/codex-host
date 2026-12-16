@@ -12,7 +12,7 @@ import {
   setNotificationMode,
   type NotificationState,
 } from "./notifications.ts";
-import { refreshShellBadge } from "./shell-badge.ts";
+import { refreshShellBadge, refreshShellBadgeSettings } from "./shell-badge.ts";
 import { getShellNotificationBridge, type ShellNotificationMode } from "./shell-notifications.ts";
 import css from "./NotificationsRow.module.css";
 
@@ -148,7 +148,7 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
                 () => setNotificationMode(next),
                 (applied) => {
                   setMode(applied);
-                  refreshShellBadge();
+                  refreshShellBadgeSettings();
                 },
               );
             }}
@@ -191,7 +191,7 @@ export function NotificationsRow({ t }: NotificationsRowProps): ReactNode {
             onClick={() => {
               run(state === "on" ? disableNotifications : enableNotifications, (next) => {
                 setState(next);
-                refreshShellBadge();
+                refreshShellBadgeSettings();
               });
             }}
           >

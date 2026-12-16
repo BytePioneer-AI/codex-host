@@ -9,10 +9,16 @@ export interface BadgeSessionStatus {
 export interface ShellBadgeSource {
   /** Current Session UI status keyed by Session identity. */
   readonly statuses: () => Iterable<readonly [string, BadgeSessionStatus]>;
-  /** True for sessions the badge ignores, such as archived or blank ones. */
-  readonly isExcluded: (sessionId: string) => boolean;
-  readonly isMainView: (sessionId: string) => boolean;
+  readonly session: (
+    sessionId: string,
+  ) =>
+    { readonly blank?: boolean; readonly retainedBy: { readonly mainView?: number } } | undefined;
+  readonly isArchived: (sessionId: string) => boolean;
   readonly isFocused: () => boolean;
+}
+
+function isMainView(session: ReturnType<ShellBadgeSource["session"]>): boolean {
+  return (session?.retainedBy.mainView ?? 0) > 0;
 }
 
 /**
@@ -31,22 +37,28 @@ export function countBadgeSessions(
   }
   let count = 0;
   for (const sessionId of ids) {
-    if (source.isExcluded(sessionId)) continue;
-    if (source.isFocused() && source.isMainView(sessionId)) continue;
+    const session = source.session(sessionId);
+    if (!session || session.blank === true || source.isArchived(sessionId)) continue;
+    if (source.isFocused() && isMainView(session)) continue;
     count += 1;
   }
   return count;
 }
 
 export class ShellBadgeTracker {
-  readonly #bridge: ShellNotificationBridge;
+  readonly #bridge: Pick<ShellNotificationBridge, "getState" | "setBadgeCount">;
   readonly #source: ShellBadgeSource;
   // uiSession marks the selected session read even when the window is in the background.
   // For every other session, rely on uiSession so explicit mark-as-read takes effect.
   readonly #notified = new Set<string>();
-  #lastCount = -1;
+  #lastCount: number | undefined;
+  #active: boolean | undefined;
+  #settingsRequest = 0;
 
-  constructor(bridge: ShellNotificationBridge, source: ShellBadgeSource) {
+  constructor(
+    bridge: Pick<ShellNotificationBridge, "getState" | "setBadgeCount">,
+    source: ShellBadgeSource,
+  ) {
     this.#bridge = bridge;
     this.#source = source;
   }
@@ -56,31 +68,45 @@ export class ShellBadgeTracker {
     if (
       sessionId !== undefined &&
       !this.#source.isFocused() &&
-      this.#source.isMainView(sessionId)
+      isMainView(this.#source.session(sessionId))
     ) {
       this.#notified.add(sessionId);
     }
     this.sync();
   }
 
-  /** Pushes the count even when it has not changed, e.g. after the reminder style switched. */
+  /** Updates the badge when native notification settings change. */
+  async refreshSettings(): Promise<void> {
+    if (this.#bridge.setBadgeCount === undefined) return;
+    const request = ++this.#settingsRequest;
+    const state = await this.#bridge.getState().catch(() => undefined);
+    if (state === undefined || request !== this.#settingsRequest) return;
+    if (state.badgeSupported !== true) return;
+    this.#active = state.enabled && (state.mode === "badge" || state.mode === "both");
+    this.sync();
+  }
+
+  /** Restores the current count after a preview. */
   refresh(): void {
-    this.#lastCount = -1;
+    this.#lastCount = undefined;
     this.sync();
   }
 
   /** Drops sessions the user has viewed and pushes the recount when it changed. */
   readonly sync = (): void => {
     for (const sessionId of this.#notified) {
+      const session = this.#source.session(sessionId);
       if (
         this.#source.isFocused() ||
-        !this.#source.isMainView(sessionId) ||
-        this.#source.isExcluded(sessionId)
+        !isMainView(session) ||
+        session?.blank === true ||
+        this.#source.isArchived(sessionId)
       ) {
         this.#notified.delete(sessionId);
       }
     }
-    const count = countBadgeSessions(this.#source, this.#notified);
+    if (this.#active === undefined) return;
+    const count = this.#active ? countBadgeSessions(this.#source, this.#notified) : 0;
     if (count === this.#lastCount) return;
     this.#lastCount = count;
     void this.#bridge.setBadgeCount?.(count).catch(() => undefined);
@@ -95,12 +121,16 @@ export function startShellBadge(
   source: ShellBadgeSource,
 ): () => void {
   tracker = new ShellBadgeTracker(bridge, source);
-  tracker.sync();
+  void tracker.refreshSettings();
   return tracker.sync;
 }
 
 export function stopShellBadge(): void {
   tracker = undefined;
+}
+
+export function refreshShellBadgeSettings(): void {
+  void tracker?.refreshSettings();
 }
 
 /** Reports a `codexhost/notification` that passed the delivery gate, so its session counts. */

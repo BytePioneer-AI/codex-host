@@ -2165,17 +2165,9 @@ export function apply(ctx: ClientContext): void {
     ctx.inject(["uiSession"], (scope) => {
       const badgeSource: ShellBadgeSource = {
         statuses: () => scope.uiSession.sessionStatus.getSnapshot(),
-        isExcluded: (sessionId) => {
-          const session = ctx.sessions.list.getSnapshot().byId[sessionId as SessionId];
-          return (
-            !session ||
-            session.blank === true ||
-            ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId)
-          );
-        },
-        isMainView: (sessionId) =>
-          (ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.retainedBy.mainView ?? 0) >
-          0,
+        session: (sessionId) => ctx.sessions.list.getSnapshot().byId[sessionId as SessionId],
+        isArchived: (sessionId) =>
+          ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId),
         isFocused: () => document.visibilityState === "visible" && document.hasFocus(),
       };
       const sync = startShellBadge(shellNotifications, badgeSource);

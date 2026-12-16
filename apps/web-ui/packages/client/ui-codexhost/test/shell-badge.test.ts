@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vitest";
+import {
+  countBadgeSessions,
+  ShellBadgeTracker,
+  type BadgeSessionStatus,
+  type ShellBadgeSource,
+} from "../src/client/shell-badge.ts";
+import type { ShellNotificationState } from "../src/client/shell-notifications.ts";
+
+const unread = { completionUnread: true, pendingInteraction: undefined };
+const pending = { completionUnread: false, pendingInteraction: { kind: "approval" } };
+const background = { blank: false, retainedBy: {} };
+const mainView = { blank: false, retainedBy: { mainView: 1 } };
+
+function fixture() {
+  const sessions = new Map<string, NonNullable<ReturnType<ShellBadgeSource["session"]>>>();
+  const statuses = new Map<string, BadgeSessionStatus>();
+  const archived = new Set<string>();
+  const window = { focused: false };
+  const source: ShellBadgeSource = {
+    statuses: () => statuses,
+    session: (id) => sessions.get(id),
+    isArchived: (id) => archived.has(id),
+    isFocused: () => window.focused,
+  };
+  const shell = {
+    settings: {
+      enabled: true,
+      permission: "granted",
+      mode: "badge",
+      badgeSupported: true,
+    } as ShellNotificationState,
+    counts: [] as number[],
+  };
+  const tracker = new ShellBadgeTracker(
+    {
+      getState: async () => shell.settings,
+      setBadgeCount: async (count) => {
+        shell.counts.push(count);
+        return true;
+      },
+    },
+    source,
+  );
+  return { source, sessions, statuses, archived, window, shell, tracker };
+}
+
+describe("countBadgeSessions", () => {
+  it("unions unread completions, pending interactions and notifications by session", () => {
+    const { source, sessions, statuses } = fixture();
+    for (const id of ["unread", "pending", "notified", "all", "idle"]) sessions.set(id, background);
+    statuses.set("unread", unread);
+    statuses.set("pending", pending);
+    statuses.set("all", { ...pending, completionUnread: true });
+    statuses.set("idle", { completionUnread: false, pendingInteraction: undefined });
+
+    expect(countBadgeSessions(source, new Set(["notified", "all"]))).toBe(4);
+  });
+
+  it("excludes archived, blank, missing and foreground sessions", () => {
+    const { source, sessions, statuses, archived, window } = fixture();
+    const ids = ["included", "archived", "blank", "missing", "viewing"];
+    for (const id of ids) statuses.set(id, pending);
+    sessions.set("included", background);
+    sessions.set("archived", background);
+    sessions.set("blank", { ...background, blank: true });
+    sessions.set("viewing", mainView);
+    archived.add("archived");
+    window.focused = true;
+
+    expect(countBadgeSessions(source, new Set(ids))).toBe(1);
+    window.focused = false;
+    expect(countBadgeSessions(source, new Set(ids))).toBe(2);
+  });
+});
+
+describe("ShellBadgeTracker", () => {
+  it.each([
+    { action: "mark as read", ids: ["one"] },
+    { action: "mark all as read", ids: ["one", "two"] },
+  ])("drops notified background sessions after $action", async ({ ids }) => {
+    const { tracker, shell, sessions, statuses } = fixture();
+    await tracker.refreshSettings();
+    for (const id of ids) {
+      sessions.set(id, background);
+      statuses.set(id, unread);
+      tracker.record(id);
+    }
+    expect(shell.counts.at(-1)).toBe(ids.length);
+
+    for (const id of ids) statuses.delete(id);
+    tracker.sync();
+    expect(shell.counts.at(-1)).toBe(0);
+  });
+
+  it("clears a notification-only count immediately when its session disappears", async () => {
+    const { tracker, shell, sessions, statuses } = fixture();
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    tracker.record("selected");
+    expect(shell.counts).toEqual([0, 1]);
+
+    sessions.delete("selected");
+    statuses.set("selected", unread); // The session list can update before the status store.
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0]);
+
+    statuses.delete("selected");
+    sessions.set("selected", mainView);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0]);
+  });
+
+  it("deduplicates updates and clears the badge when the window refocuses", async () => {
+    const { tracker, shell, sessions, window } = fixture();
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    tracker.record("selected");
+    tracker.record("selected");
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
+
+    window.focused = true;
+    tracker.sync();
+    window.focused = false;
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0]);
+  });
+
+  it.each([
+    { action: "disabling notifications", settings: { enabled: false } },
+    { action: "switching to banner", settings: { mode: "banner" } as const },
+  ])("clears the count after $action", async ({ settings }) => {
+    const { tracker, shell, sessions, statuses } = fixture();
+    sessions.set("unread", background);
+    statuses.set("unread", unread);
+    await tracker.refreshSettings();
+    expect(shell.counts).toEqual([1]);
+
+    shell.settings = { ...shell.settings, ...settings };
+    await tracker.refreshSettings();
+    tracker.sync();
+    expect(shell.counts).toEqual([1, 0]);
+
+    shell.settings = { ...shell.settings, enabled: true, mode: "both" };
+    await tracker.refreshSettings();
+    expect(shell.counts).toEqual([1, 0, 1]);
+  });
+});

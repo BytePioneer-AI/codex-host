@@ -700,6 +700,7 @@ export class ExternalThreadRuntime {
         thread.sessionUnavailable = true;
         thread.stateObserver.fault(new Error("External Thread is being deleted"));
         await this.#lifecycle.release(hostThreadId, thread.session, thread.outputTask);
+        this.#detach(hostThreadId);
       }
       await this.#repository.removeThread(hostThreadId);
       this.remove(hostThreadId);
@@ -2752,16 +2753,21 @@ export class ExternalThreadRuntime {
           aligned.record,
           thread.pendingIdentityTurns,
         );
-        const overlaid = this.#overlayPendingIdentityTurns(
-          historical.map((turn) => liveById.get(turn.id) ?? turn),
+        const historicalOrPendingIds = new Set([
+          ...historical.map(({ id }) => id),
+          ...thread.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId),
+        ]);
+        // Include live anchors that are newer than the snapshot before inserting pending Turns.
+        const mergedTurns = this.#overlayPendingIdentityTurns(
+          [
+            ...historical.map((turn) => liveById.get(turn.id) ?? turn),
+            ...thread.turns.filter(({ id }) => !historicalOrPendingIds.has(id)),
+          ],
           thread.pendingIdentityTurns.map((pending) => {
             const live = liveById.get(pending.hostTurnId);
             return live ? { ...pending, turn: live } : pending;
           }),
         );
-        const overlaidIds = new Set(overlaid.map(({ id }) => id));
-        // Live Turns without a pending identity anchor retain their order at the tail.
-        const mergedTurns = [...overlaid, ...thread.turns.filter(({ id }) => !overlaidIds.has(id))];
         thread.record = aligned.record;
         thread.turns = mergedTurns;
         thread.historicalPlans = aligned.historicalPlans;

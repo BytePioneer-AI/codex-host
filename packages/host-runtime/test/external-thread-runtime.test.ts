@@ -2461,11 +2461,11 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
   }
 
   /** Mirror the projection after a live Turn succeeds before its native identity exists. */
-  function completeAsIdentityPending(thread: ExternalThread) {
+  function completeAsIdentityPending(thread: ExternalThread, afterHostTurnId = priorTurnId) {
     const turn = { id: liveTurnId, status: "completed", items: [] };
     thread.pendingIdentityTurns.push({
       hostTurnId: liveTurnId,
-      afterHostTurnId: priorTurnId,
+      afterHostTurnId,
       turn,
     });
     thread.turns.push(turn);
@@ -2531,8 +2531,8 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
     return { repository, adapter, runtime, live, lagging, caughtUp, resumed, storedTurnIds, close };
   }
 
-  it.each(["resident", "restored"] as const)(
-    "preserves native history order and the %s live Turn during background hydration",
+  it.each(["resident", "restored", "live tail anchor"] as const)(
+    "preserves Turn order and live objects during background hydration (%s)",
     async (mode) => {
       const f = await pendingFixture();
       const background = Promise.withResolvers<{ ok: true; value: HostThreadSnapshot }>();
@@ -2542,9 +2542,25 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
         .mockImplementation(async () => ({ ok: true, value: f.resumed() }));
       try {
         const first = loaded(
-          await f.runtime.resolve(hostThreadId, { skipInitialSnapshot: mode === "resident" }),
+          await f.runtime.resolve(hostThreadId, { skipInitialSnapshot: mode !== "restored" }),
         );
-        const liveTurn = completeAsIdentityPending(first);
+        const anchor =
+          mode === "live tail anchor"
+            ? { id: hostTurnIdSchema.parse("turn-live-anchor"), status: "completed", items: [] }
+            : undefined;
+        if (anchor) {
+          await expect(
+            f.runtime.persistTerminalIdentity(first, {
+              type: "turn.completed",
+              turnId: anchor.id,
+              nativeTurnRef: nativeTurn(nativeSessionId, 2).nativeTurnRef,
+              outcome: { status: "succeeded" },
+            }),
+          ).resolves.toBeNull();
+          first.turns.push(anchor);
+          expect(await f.storedTurnIds()).toEqual([priorTurnId, anchor.id]);
+        }
+        const liveTurn = completeAsIdentityPending(first, anchor?.id);
         let thread = first;
         if (mode === "restored") {
           f.live.fault(sessionFailure.error);
@@ -2553,11 +2569,25 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
           expect(thread).not.toBe(first);
         }
         expect(thread.historyHydrated).toBe(false);
+        expect(thread.hasLoadedHistory).toBe(false);
         expect(thread.turns.at(-1)).toBe(liveTurn);
 
         const autonomous = { ...nativeTurn(nativeSessionId, 3), input: [] };
-        background.resolve({ ok: true, value: { turns: [...f.caughtUp.turns, autonomous] } });
-        await vi.waitFor(() => expect(thread.historyHydrated).toBe(true));
+        background.resolve({
+          ok: true,
+          value: anchor ? f.lagging : { turns: [...f.caughtUp.turns, autonomous] },
+        });
+        await vi.waitFor(() => expect(thread.hasLoadedHistory).toBe(true));
+        if (anchor) {
+          expect(thread.turns.map(({ id }) => id)).toEqual([priorTurnId, anchor.id, liveTurnId]);
+          expect(thread.turns[1]).toBe(anchor);
+          expect(thread.turns[2]).toBe(liveTurn);
+          expect(thread.pendingIdentityTurns).toEqual([
+            { hostTurnId: liveTurnId, afterHostTurnId: anchor.id, turn: liveTurn },
+          ]);
+          expect(thread.historyHydrated).toBe(false);
+          return;
+        }
         const mappings = (await f.repository.find(hostThreadId))?.turnMappings;
         const autonomousId = mappings?.find(
           ({ nativeTurnRef }) =>
@@ -2567,7 +2597,7 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
         expect(thread.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId, autonomousId]);
         expect(thread.turns[1]).toBe(liveTurn);
         expect(thread.pendingIdentityTurns).toEqual([]);
-        expect(thread.hasLoadedHistory).toBe(true);
+        expect(thread.historyHydrated).toBe(true);
         expect(mappings?.map(({ hostTurnId }) => hostTurnId)).toEqual([
           priorTurnId,
           liveTurnId,
@@ -2706,18 +2736,18 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
     },
   );
 
-  it.each(["lagging", "open error", "read error"] as const)(
-    "carries a pending Turn identity through resolve after a %s first restore",
-    async (firstRestore) => {
+  it.each(["lagging restore", "open error", "read error", "delete error"] as const)(
+    "carries a pending Turn identity through %s and subsequent refresh",
+    async (firstAttempt) => {
       const f = await pendingFixture();
       const resumed = f.resumed(f.lagging);
       const open = vi
         .spyOn(f.adapter, "open")
         .mockResolvedValueOnce({ ok: true, value: f.live })
         .mockResolvedValue({ ok: true, value: resumed });
-      if (firstRestore === "open error") {
+      if (firstAttempt === "open error") {
         open.mockResolvedValueOnce(sessionFailure);
-      } else if (firstRestore === "read error") {
+      } else if (firstAttempt === "read error") {
         const failed = f.resumed();
         vi.spyOn(failed, "readSnapshot").mockResolvedValueOnce(sessionFailure);
         open.mockResolvedValueOnce({ ok: true, value: failed });
@@ -2725,11 +2755,18 @@ describe("ExternalThreadRuntime pending Turn identity", () => {
       try {
         const first = loaded(await f.runtime.resolve(hostThreadId));
         completeAsIdentityPending(first);
-        f.live.fault(sessionFailure.error);
-        f.runtime.markSessionUnavailable(first);
+        if (firstAttempt === "delete error") {
+          vi.spyOn(f.repository, "removeThread").mockRejectedValueOnce(new Error("delete failed"));
+          await expect(f.runtime.deleteThread(hostThreadId)).rejects.toThrow("delete failed");
+        } else {
+          f.live.fault(sessionFailure.error);
+          f.runtime.markSessionUnavailable(first);
+          if (firstAttempt !== "lagging restore") {
+            expect(await f.runtime.resolve(hostThreadId)).toMatchObject({ kind: "error" });
+          }
+        }
 
-        if (firstRestore !== "lagging") {
-          expect(await f.runtime.resolve(hostThreadId)).toMatchObject({ kind: "error" });
+        if (firstAttempt !== "lagging restore") {
           expect(f.runtime.get(hostThreadId)).toBeUndefined();
           expect(await f.storedTurnIds()).toEqual([priorTurnId]);
         }

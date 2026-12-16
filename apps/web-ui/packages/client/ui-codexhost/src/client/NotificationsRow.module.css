@@ -86,6 +86,14 @@
     flex: auto;
   }
 
+  .styleControl {
+    grid-auto-columns: minmax(0, 1fr);
+  }
+
+  .styleControl > button {
+    padding-inline: 4px;
+  }
+
   .actions {
     display: grid;
     grid-auto-flow: column;

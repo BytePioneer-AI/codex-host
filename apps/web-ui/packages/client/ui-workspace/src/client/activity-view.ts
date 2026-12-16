@@ -159,6 +159,21 @@ export function deriveActivityView(
   };
   const forest = deriveThreadForest(list, activeRowState, statuses);
   const hiddenMemberIds = collectHiddenGroupMemberIds(groupRooms);
+  // A hidden seat's earlier Threads fold like the seat's current Thread. A Thread any room
+  // shows as a visible seat (current or earlier) stays a row of its own.
+  const visibleSeatIds = new Set<string>();
+  const hiddenSeatFormerIds = new Set<string>();
+  for (const room of groupRooms) {
+    const roomHidden = new Set<string>(room.hiddenMemberThreadIds ?? []);
+    for (const id of room.memberThreadIds ?? []) {
+      if (!roomHidden.has(id)) visibleSeatIds.add(id);
+    }
+    for (const member of room.members ?? []) {
+      const seatIds = roomHidden.has(member.threadId) ? hiddenSeatFormerIds : visibleSeatIds;
+      for (const formerThreadId of member.formerThreadIds ?? []) seatIds.add(formerThreadId);
+    }
+  }
+  for (const id of visibleSeatIds) hiddenSeatFormerIds.delete(id);
   const rawForestById = indexThreadForest(forest);
   const memberTreeContext: GroupMemberTreeContext = {
     list,
@@ -176,14 +191,26 @@ export function deriveActivityView(
     ),
   );
   let visibleForest = forest;
-  if (hiddenMemberIds.size > 0) {
+  if (hiddenMemberIds.size > 0 || hiddenSeatFormerIds.size > 0) {
     // Hide only what a group member tree shows. A hidden member absent from the forest
     // (archived, unpinned) leaves its delegated children as roots that no member tree
     // contains, so those stay reachable as standalone rows.
     const shownHiddenIds = new Set<string>();
+    const fold = (node: SessionNode): void => {
+      if (visibleSeatIds.has(node.id)) return;
+      shownHiddenIds.add(node.id);
+      for (const child of node.tree?.children ?? []) fold(child);
+    };
     for (const memberNodes of memberNodesByRoom) {
       for (const id of collectGroupShownMemberIds(memberNodes)) {
         if (hiddenMemberIds.has(id)) shownHiddenIds.add(id);
+      }
+      // Earlier Threads sit directly beneath their hidden seat's member row.
+      for (const member of memberNodes) {
+        if (!hiddenMemberIds.has(member.id)) continue;
+        for (const child of member.tree?.children ?? []) {
+          if (hiddenSeatFormerIds.has(child.id)) fold(child);
+        }
       }
     }
     if (shownHiddenIds.size > 0) {

@@ -781,6 +781,7 @@ describe("deriveActivityView", () => {
     const room = makeRoom("room-seat", {
       updatedAt: 100,
       memberThreadIds: ["promoted", "new-seat"],
+      hiddenMemberThreadIds: ["new-seat"],
       formerThreadIds: { "new-seat": ["old-seat"] },
     });
     const rawForest = deriveThreadForest(list, defaultRowState, statuses);
@@ -797,6 +798,38 @@ describe("deriveActivityView", () => {
     // swallowed as a descendant of the other seat's earlier thread.
     expect(resolved.map((node) => node.id)).toEqual([SessionId("promoted"), SessionId("new-seat")]);
     expect(resolved[1]?.tree?.children).toEqual([]);
+
+    // Not attached to the seat, the earlier thread stays a standalone row holding the current
+    // member; the Activity View folds only the hidden seat itself.
+    const projection = deriveActivityView(list, defaultRowState, statuses, [room]);
+    expect(projection.entries.map(entryLabel)).toEqual(["session:old-seat", "group:room-seat"]);
+    expect(projection.runningCount).toBe(1);
+  });
+
+  it("keeps a visible member's delegated child that another seat lists as its earlier thread", () => {
+    const list = makeList([
+      makeSession("owner", { updatedAt: 100 }),
+      makeSession("delegated", { parent: "owner", running: true, updatedAt: 500 }),
+      makeSession("seat", { updatedAt: 120 }),
+    ]);
+    const statuses = makeStatuses({ delegated: { running: true } });
+    const rooms = [
+      makeRoom("room-owned", {
+        updatedAt: 100,
+        memberThreadIds: ["owner", "seat"],
+        hiddenMemberThreadIds: ["seat"],
+        formerThreadIds: { seat: ["delegated"] },
+      }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    // `delegated` belongs to the visible member's own subtree, so it is not attached to the
+    // hidden seat and stays inside the `owner` row.
+    expect(projection.entries.map(entryLabel)).toEqual(["session:owner", "group:room-owned"]);
+    expect(
+      projection.rows.map((row) => [row.id, row.tree?.children.map((child) => child.id)]),
+    ).toEqual([[SessionId("owner"), [SessionId("delegated")]]]);
   });
 
   it("folds a seat's earlier bound threads and their delegated descendants into the group row", () => {
@@ -817,12 +850,14 @@ describe("deriveActivityView", () => {
 
     const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
 
-    expect(projection.entries.map(entryLabel)).toEqual(["session:old", "group:room-former"]);
-    expect(projection.entries.map((entry) => entry.priority)).toEqual([1, 1]);
-    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("old")]);
+    // The seat is hidden, so its earlier thread folds into the group row instead of
+    // staying a row of its own.
+    expect(projection.entries.map(entryLabel)).toEqual(["group:room-former"]);
+    expect(projection.entries.map((entry) => entry.priority)).toEqual([1]);
+    expect(projection.rows).toEqual([]);
     expect(projection.runningCount).toBe(1);
     expect(projection.hasAttention).toBe(false);
-    const groupEntry = projection.entries.find((entry) => entry.kind === "group");
+    const groupEntry = projection.entries[0];
     if (groupEntry?.kind !== "group") throw new Error("expected a group entry");
     const memberNode = groupEntry.memberNodes[0];
     expect(groupEntry.memberNodes.map((node) => node.id)).toEqual([SessionId("current")]);
@@ -832,6 +867,58 @@ describe("deriveActivityView", () => {
     ]);
     expect(memberNode?.tree?.descendantIds).toEqual([SessionId("old"), SessionId("drawing")]);
     expect(memberNode?.tree?.activity.running).toBe(1);
+  });
+
+  it("keeps a visible seat's earlier thread as a standalone row", () => {
+    const list = makeList([
+      makeSession("current", { updatedAt: 100 }),
+      makeSession("old", { updatedAt: 120 }),
+      makeSession("drawing", { parent: "old", running: true, updatedAt: 500 }),
+    ]);
+    const statuses = makeStatuses({ drawing: { running: true } });
+    const rooms = [
+      makeRoom("room-visible-seat", {
+        updatedAt: 100,
+        memberThreadIds: ["current"],
+        formerThreadIds: { current: ["old"] },
+      }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    // A visible seat keeps its Threads as rows of their own; the group row still aggregates them.
+    expect(projection.entries.map(entryLabel)).toEqual(["session:old", "group:room-visible-seat"]);
+    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("old")]);
+    expect(projection.runningCount).toBe(1);
+  });
+
+  it("keeps an active descendant of an archived earlier thread as a standalone row", () => {
+    const list = makeList([
+      makeSession("current", { updatedAt: 100 }),
+      makeSession("old", { updatedAt: 120 }),
+      makeSession("drawing", { parent: "old", running: true, updatedAt: 500 }),
+    ]);
+    const statuses = makeStatuses({ drawing: { running: true } });
+    const rowState: SessionRowState = {
+      ...defaultRowState,
+      archivedSessionIds: [SessionId("old")],
+    };
+    const rooms = [
+      makeRoom("room-archived-former", {
+        updatedAt: 100,
+        memberThreadIds: ["current"],
+        hiddenMemberThreadIds: ["current"],
+        formerThreadIds: { current: ["old"] },
+      }),
+    ];
+
+    const projection = deriveActivityView(list, rowState, statuses, rooms);
+
+    // The archived earlier thread is not in the forest, so nothing attaches `drawing` to the
+    // seat: it stays reachable as its own row.
+    expect(projection.entries.map(entryLabel)).toEqual(["session:drawing"]);
+    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("drawing")]);
+    expect(projection.runningCount).toBe(1);
   });
 
   it("keeps group-only activity out of the empty state and reflects pending/unread groups in hasAttention", () => {

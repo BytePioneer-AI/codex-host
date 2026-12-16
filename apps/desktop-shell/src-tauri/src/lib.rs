@@ -523,6 +523,40 @@ fn refresh_window_hidden(window: &tauri::Window) {
     );
 }
 
+/// Dock policy while the main window stays hidden. `Badge` sends no banners and
+/// `Both` promises the count as well, so the application icon must stay in the
+/// Dock for the unread count to be seen.
+#[cfg(target_os = "macos")]
+fn dock_policy_while_hidden(badge_enabled: bool) -> tauri::ActivationPolicy {
+    if badge_enabled {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    }
+}
+
+/// Applies the Dock policy of a hidden main window for the current notification
+/// mode.
+#[cfg(target_os = "macos")]
+fn apply_dock_policy_while_hidden(app: &AppHandle) {
+    let badge_enabled = app
+        .try_state::<Shell>()
+        .is_some_and(|shell| shell.notifications.lock().unwrap().badge_enabled());
+    let _ = app.set_activation_policy(dock_policy_while_hidden(badge_enabled));
+}
+
+/// Re-applies the Dock policy after the notification mode changes while the
+/// main window is hidden. A shown window always keeps the Dock icon.
+#[cfg(target_os = "macos")]
+fn sync_dock_policy_with_notification_mode(app: &AppHandle) {
+    let main_hidden = app
+        .get_window(MAIN)
+        .is_some_and(|main| !main.is_visible().unwrap_or(true));
+    if main_hidden {
+        apply_dock_policy_while_hidden(app);
+    }
+}
+
 pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
     let Some(window) = app.get_window(MAIN) else {
         return;
@@ -544,7 +578,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
         if !preview_window::has_open_preview_windows(app) {
-            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            apply_dock_policy_while_hidden(app);
         }
     }
 }
@@ -1281,6 +1315,8 @@ async fn notification_set_enabled(
         if !enabled {
             notifications::set_badge_count(&app, 0);
         }
+        #[cfg(target_os = "macos")]
+        sync_dock_policy_with_notification_mode(&app);
     }
     Ok(enabled)
 }
@@ -1299,6 +1335,8 @@ async fn notification_set_mode(
         if mode == NotificationMode::Banner {
             notifications::set_badge_count(&app, 0);
         }
+        #[cfg(target_os = "macos")]
+        sync_dock_policy_with_notification_mode(&app);
     }
     Ok(mode)
 }
@@ -1670,7 +1708,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if !main_visible
                         && !preview_window::has_other_preview_windows(app, window.label())
                     {
-                        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                        apply_dock_policy_while_hidden(app);
                     }
                 }
                 return;
@@ -1905,6 +1943,52 @@ mod tests {
         assert!(
             include_str!("../build.rs").contains("\"list_system_fonts\""),
             "list_system_fonts must be listed for the generated permission"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keeps_the_dock_icon_for_badge_modes_while_the_main_window_is_hidden() {
+        use crate::notifications::{
+            NotificationController, NotificationMode, NotificationPermission,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = NotificationController::load(dir.path());
+        controller.set_enabled(true, NotificationPermission::Granted);
+        for (mode, keeps_dock_icon) in [
+            (NotificationMode::Badge, true),
+            (NotificationMode::Both, true),
+            (NotificationMode::Banner, false),
+        ] {
+            controller.set_mode(mode);
+            assert_eq!(
+                matches!(
+                    super::dock_policy_while_hidden(controller.badge_enabled()),
+                    tauri::ActivationPolicy::Regular
+                ),
+                keeps_dock_icon,
+                "{mode:?}"
+            );
+        }
+        controller.set_enabled(false, NotificationPermission::Granted);
+        assert!(matches!(
+            super::dock_policy_while_hidden(controller.badge_enabled()),
+            tauri::ActivationPolicy::Accessory
+        ));
+    }
+
+    #[test]
+    fn hides_the_dock_icon_only_at_startup_and_through_the_badge_aware_policy() {
+        let source = include_str!("lib.rs");
+        let prod_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production section of lib.rs");
+        assert_eq!(
+            prod_source.matches("ActivationPolicy::Accessory").count(),
+            2,
+            "the Dock icon may be hidden only at startup and by dock_policy_while_hidden, which keeps it for badge modes"
         );
     }
 

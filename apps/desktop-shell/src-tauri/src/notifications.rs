@@ -530,7 +530,9 @@ pub(crate) fn set_badge_count(app: &AppHandle, count: u64) {
     if !BADGE_SUPPORTED {
         return;
     }
-    let Some(window) = app.get_webview_window(crate::MAIN) else {
+    // A window that hosts child webviews is no longer resolved as a single
+    // webview window; the window itself keeps owning the application icon.
+    let Some(window) = app.get_window(crate::MAIN) else {
         return;
     };
     let count = u32::try_from(count).unwrap_or(u32::MAX);
@@ -741,6 +743,24 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    #[test]
+    fn sets_the_badge_on_the_window_that_survives_child_webviews() {
+        let source = include_str!("notifications.rs");
+        let prod_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production section of notifications.rs");
+        assert!(
+            !prod_source.contains("get_webview_window("),
+            "get_webview_window returns None once the main window hosts a child webview, so the Dock badge must use get_window(MAIN)"
+        );
+        assert!(
+            prod_source.contains("app.get_window(crate::MAIN)")
+                && prod_source.contains("window.set_badge_count("),
+            "the Dock badge must be set on the main window"
+        );
     }
 
     #[test]

@@ -39,6 +39,7 @@ import type {
 } from "../contract/slots.ts";
 import type { ChatStoreState, TurnProcessViewEntry } from "../contract/store.ts";
 import type { NS } from "../locale.ts";
+import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeList } from "./ChatView.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
@@ -110,6 +111,7 @@ function ReadOnlyChatViewInner({
   readOnlyId,
   events,
   turnIds,
+  readingKey,
   running,
   cwd,
   turnTimes,
@@ -249,6 +251,13 @@ function ReadOnlyChatViewInner({
     conversationSource.getSnapshot,
   );
   const entries: readonly RenderEntry[] = conversationSnapshot.views.grouped("chat")?.entries ?? [];
+
+  const frameRef = useReadOnlyScroll(
+    uiConversation,
+    readingKey,
+    previousTurnIds,
+    entries.length > 0,
+  );
 
   const usePresentation = useMemo<UsePresentation>(
     () =>
@@ -419,7 +428,7 @@ function ReadOnlyChatViewInner({
 
   return (
     <ScopeBindingProvider binding={readOnlyScope}>
-      <div className={css.frame}>
+      <div ref={frameRef} className={css.frame}>
         <div className={css.root}>
           <div className={css.scroll}>
             <div className={css.column} data-chat-flow="">

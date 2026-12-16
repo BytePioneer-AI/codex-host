@@ -320,6 +320,8 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
 export interface ReadOnlyChatOwnerProps {
   /** Synthetic non-session identifier for React keying and isolated scope identity. */
   readonly readOnlyId: string;
+  /** Opt into in-memory reading restoration for this transcript and history generation. */
+  readonly readingKey?: string;
   /** Monotonic DSH SessionEvent[] transcript (projected via ChThreadView). */
   readonly events: readonly import("@deepseek-ai/dsh-session/types").SessionEvent[];
   /** Source turn IDs in transcript order, including turns without a displayed reply. */

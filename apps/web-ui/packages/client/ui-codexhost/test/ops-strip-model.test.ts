@@ -1547,3 +1547,96 @@ describe("quota orb hidden-account preferences", () => {
     expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([]);
   });
 });
+
+describe("Codex Free monthly quota and creditBalance summarization", () => {
+  it("retains Codex accounts with monthly window + creditBalance and credits-only Codex accounts", () => {
+    const labels = {
+      fiveHour: "5 小时额度",
+      fiveHourShort: "5 小时",
+      sevenDay: "7 天额度",
+      sevenDayShort: "7 天",
+      daily: "日额度",
+      dailyShort: "日额度",
+      weekly: "周额度",
+      weeklyShort: "周额度",
+      monthly: "月额度",
+      monthlyShort: "月额度",
+      fallback: "额度",
+    };
+
+    const summarized = summarizeAccountQuotas({
+      codexAccounts: [
+        {
+          account: {
+            accountId: "acct-free",
+            label: "free@example.test",
+            email: "free@example.test",
+            planType: "free",
+          },
+          usage: {
+            accountId: "acct-free",
+            usage: null,
+            accountCredits: {
+              usedPercent: 0,
+              periodType: "monthly",
+              resetsAt: "2026-12-23T12:00:00.000Z",
+              creditBalance: { balance: 62103.09905 },
+            },
+            freshness: "live",
+            observedAt: "2026-12-15T10:00:00.000Z",
+          },
+        },
+        {
+          account: {
+            accountId: "acct-credits-only",
+            label: "credits@example.test",
+            email: "credits@example.test",
+            planType: "team",
+          },
+          usage: {
+            accountId: "acct-credits-only",
+            usage: null,
+            accountCredits: {
+              periodType: "unknown",
+              creditBalance: { balance: 1200 },
+            },
+            freshness: "live",
+            observedAt: "2026-12-15T10:00:00.000Z",
+          },
+        },
+      ],
+      harnessInspections: [],
+      locale: "zh-CN",
+      labels,
+    });
+
+    expect(summarized).toHaveLength(2);
+    const free = summarized.find((a) => a.accountLabel === "free@example.test");
+    expect(free?.plan).toBe("Free");
+    expect(free?.tightest?.period).toBe("monthly");
+    expect(free?.tightest?.remainingPercent).toBe(100);
+    expect(free?.creditBalance).toEqual({ balance: 62103.09905 });
+
+    const creditsOnly = summarized.find((a) => a.accountLabel === "credits@example.test");
+    expect(creditsOnly?.tightest).toBeUndefined();
+    expect(creditsOnly?.windows).toEqual([]);
+    expect(creditsOnly?.creditBalance).toEqual({ balance: 1200 });
+
+    // Live quota merge also retains a credits-only Codex update.
+    const merged = mergeLiveQuotaCredits(
+      [],
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: {
+          periodType: "unknown",
+          creditBalance: { unlimited: true },
+        },
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.creditBalance).toEqual({ unlimited: true });
+  });
+});

@@ -157,6 +157,8 @@ export type {
   WorkspaceBrowserInjected,
   SessionRowScheduleOwnerProps,
   SidebarGroupListStatus,
+  SidebarGroupMemberExpand,
+  SidebarGroupMemberItem,
   SidebarGroupRoomItem,
   SidebarGroupRowOwnerProps,
   SidebarGroupSectionOwnerProps,
@@ -277,7 +279,6 @@ export function apply(ctx: Context): void {
   };
   const pickerFlowSource = flowSource("conversation.hero.workspace.directoryFlow");
   const openSession: WorkspaceBrowserInjected["open"] = (sessionId, options) => {
-    ctx.layout.dismissSidebarPeek?.();
     if (options?.split === true) {
       const conversation = ctx.get("conversation");
       const maxPanes = conversation?.splitMaxPanes?.getSnapshot() ?? 1;
@@ -696,6 +697,9 @@ export function apply(ctx: Context): void {
       uiWorkspace.startSession(workspaceId, options);
     },
     open: openSession,
+    openGroupMemberThread: (roomId, threadId) => {
+      uiWorkspace.openGroupMemberThread(roomId, threadId);
+    },
     prewarmSession: (sessionId) => {
       uiWorkspace.prewarmSession(sessionId);
     },
@@ -722,6 +726,16 @@ export function apply(ctx: Context): void {
       notify({ kind: "archivedNotOpenable" });
     },
     setWorkspacePinned: workspaces.setWorkspacePinned?.bind(workspaces),
+    reorderPinnedSession: workspaces.reorderPinnedSession
+      ? async (request) => {
+          try {
+            await workspaces.reorderPinnedSession?.(request);
+          } catch {
+            notify({ kind: "pinReorderFailed" });
+            void sessions.refresh();
+          }
+        }
+      : undefined,
     moveWorkspaceToSection: workspaces.moveWorkspaceToSection?.bind(workspaces),
     renameWorkspace: async (workspaceId, title) => {
       await workspaces.rename(workspaceId, title);

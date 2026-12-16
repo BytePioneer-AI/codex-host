@@ -1165,6 +1165,115 @@ it("times out a hanging remote peer within the server list budget and returns he
   groups.close();
 });
 
+it("retains cached remote rooms across transient failures, clears on offline/delete, and ignores unsupported legacy peers", async () => {
+  const FLAKY_HOST_ID = "remote-peer:peer-flaky";
+  const LEGACY_HOST_ID = "remote-peer:peer-no-groups";
+  const REMOTE_ROOM_A = "77777777-7777-4777-8777-777777777771";
+  const REMOTE_ROOM_B = "77777777-7777-4777-8777-777777777772";
+  const PROJECTED_A = remoteGroupRoomId(FLAKY_HOST_ID, REMOTE_ROOM_A);
+  const PROJECTED_B = remoteGroupRoomId(FLAKY_HOST_ID, REMOTE_ROOM_B);
+
+  let flakyOnline = true;
+  let flakyShouldFail = false;
+  let remoteRooms: GroupRoom[] = [
+    { ...ROOM, roomId: REMOTE_ROOM_A, title: "Remote A" },
+    { ...ROOM, roomId: REMOTE_ROOM_B, title: "Remote B" },
+  ];
+
+  const flakyPeer = {
+    hostId: FLAKY_HOST_ID,
+    displayName: "flaky",
+    state: "connected",
+    get online() {
+      return flakyOnline;
+    },
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        if (method === GROUPS_LIST_METHOD) {
+          if (flakyShouldFail) throw new RpcError("remote/timeout", "timed out");
+          return { rooms: remoteRooms } as T;
+        }
+        if (method === GROUPS_DELETE_METHOD) {
+          remoteRooms = remoteRooms.filter((r) => r.roomId !== params.roomId);
+          return { deleted: true } as T;
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    },
+  };
+
+  const legacyPeer = {
+    hostId: LEGACY_HOST_ID,
+    displayName: "legacy",
+    state: "connected",
+    online: true,
+    host: {
+      request: async () => {
+        throw new RpcError("remote/request-failed", "Method not found", { hostCode: -32601 });
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_LIST_METHOD) return { rooms: [ROOM] } as T;
+        throw new Error(`unexpected local method ${method}`);
+      },
+    },
+    { emit: () => undefined },
+    {
+      peers: () => [flakyPeer, legacyPeer],
+      peer: (hostId) => (hostId === FLAKY_HOST_ID ? flakyPeer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  // 1. Initial list populates cache; legacy peer returning -32601 is silently skipped.
+  const first = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(first.ok);
+  const firstVal = first.value as { rooms: GroupRoom[]; failedHostIds?: string[] };
+  assert.equal(firstVal.failedHostIds, undefined);
+  assert.deepEqual(
+    firstVal.rooms.map((r) => r.roomId).sort(),
+    [PROJECTED_A, PROJECTED_B, ROOM_ID].sort(),
+  );
+
+  // 2. Transient timeout keeps previously cached rooms while still reporting failedHostIds for background retry.
+  flakyShouldFail = true;
+  const flaky = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(flaky.ok);
+  const flakyVal = flaky.value as { rooms: GroupRoom[]; failedHostIds?: string[] };
+  assert.deepEqual(flakyVal.failedHostIds, [FLAKY_HOST_ID]);
+  assert.deepEqual(
+    flakyVal.rooms.map((r) => r.roomId).sort(),
+    [PROJECTED_A, PROJECTED_B, ROOM_ID].sort(),
+  );
+
+  // 3. Deleting a remote room evicts it from cache even if the next list times out.
+  const del = await rpc.dispatch(GROUPS_DELETE_METHOD, { args: { roomId: PROJECTED_B } });
+  assert.ok(del.ok);
+  const afterDel = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(afterDel.ok);
+  const afterDelVal = afterDel.value as { rooms: GroupRoom[]; failedHostIds?: string[] };
+  assert.deepEqual(afterDelVal.failedHostIds, [FLAKY_HOST_ID]);
+  assert.deepEqual(afterDelVal.rooms.map((r) => r.roomId).sort(), [PROJECTED_A, ROOM_ID].sort());
+
+  // 4. Going offline drops cached rooms cleanly.
+  flakyOnline = false;
+  const offline = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(offline.ok);
+  const offlineVal = offline.value as { rooms: GroupRoom[]; failedHostIds?: string[] };
+  assert.equal(offlineVal.failedHostIds, undefined);
+  assert.deepEqual(
+    offlineVal.rooms.map((r) => r.roomId),
+    [ROOM_ID],
+  );
+
+  groups.close();
+});
+
 it("falls back to pausing relays when a legacy remote peer does not implement codexhost/groups/stop", async () => {
   const HOST_ID = "peer-legacy-stop";
   const REMOTE_ROOM_ID = "99999999-9999-4999-8999-999999999999";

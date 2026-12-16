@@ -615,9 +615,7 @@ export function createAccountsSettingsPage(
                     ? cached?.activeLogin?.loginId
                     : null;
                 const skipAccountIds =
-                  mode === "refresh" && candidate.id !== CODEX_HARNESS_ID
-                    ? pausedSlotIdsForHarness(candidate.id)
-                    : [];
+                  mode === "refresh" ? pausedSlotIdsForHarness(candidate.id) : [];
                 const next = pendingLoginId
                   ? await activeClient.harnessAuth!({
                       harnessId: candidate.id,
@@ -627,9 +625,7 @@ export function createAccountsSettingsPage(
                   : await activeClient.harnessAuth!({
                       harnessId: candidate.id,
                       action: "status",
-                      ...(mode === "refresh" && candidate.id !== CODEX_HARNESS_ID
-                        ? { refresh: true }
-                        : {}),
+                      ...(mode === "refresh" ? { refresh: true } : {}),
                       ...(skipAccountIds.length > 0 ? { skipAccountIds } : {}),
                     });
                 if (context.signal.aborted || authGenerationFor(candidate.id) !== generation) {
@@ -870,6 +866,7 @@ export function createAccountsSettingsPage(
           displayName: account.email ?? account.label,
           plan: formatCodexSlotPlan(account.plan),
           provider: null,
+          authKind: account.authKind,
           isCurrent: false,
           isSecondarySlot: true,
           canSwitch: account.switchable !== false,
@@ -1556,7 +1553,10 @@ export function createAccountsSettingsPage(
 
         const openCodexOverflowMenu = (
           anchor: HTMLButtonElement,
-          singleRowAccount: CodexAccountSummary | null,
+          singleRowProbe: {
+            readonly quotaProbePaused: boolean;
+            readonly onToggleQuotaProbe: () => void;
+          } | null,
         ): void => {
           if (!codexAuthStatus) return;
           const alreadyOpen = openPopover?.element.dataset.accountsOverflow === CODEX_HARNESS_ID;
@@ -1571,12 +1571,10 @@ export function createAccountsSettingsPage(
             status: codexAuthStatus,
             busy: codexBusy,
             messages: messages.harnessAuth,
-            ...(singleRowAccount
+            ...(singleRowProbe
               ? {
-                  quotaProbePaused: pausedProbes.has(
-                    codexAccountProbeKey(singleRowAccount.accountId),
-                  ),
-                  onToggleQuotaProbe: () => toggleCodexQuotaProbe(singleRowAccount),
+                  quotaProbePaused: singleRowProbe.quotaProbePaused,
+                  onToggleQuotaProbe: singleRowProbe.onToggleQuotaProbe,
                 }
               : {}),
             onAddAccount: () => {
@@ -1585,9 +1583,12 @@ export function createAccountsSettingsPage(
             onRefresh: () => {
               loadUsage(accounts, { force: true });
               refreshInBackground();
+              const skipAccountIds = pausedSlotIdsForHarness(CODEX_HARNESS_ID);
               void runHarnessAuthAction(CODEX_HARNESS_ID, {
                 harnessId: CODEX_HARNESS_ID,
                 action: "status",
+                refresh: true,
+                ...(skipAccountIds.length > 0 ? { skipAccountIds } : {}),
               });
             },
             onRelogin: () => {
@@ -1602,6 +1603,15 @@ export function createAccountsSettingsPage(
             onClose: () => {
               openPopover = null;
             },
+          });
+        };
+
+        const refreshCodexStandbyAccount = (accountId: string): void => {
+          void runHarnessAuthAction(CODEX_HARNESS_ID, {
+            harnessId: CODEX_HARNESS_ID,
+            action: "status",
+            refresh: true,
+            accountId,
           });
         };
 
@@ -1666,7 +1676,10 @@ export function createAccountsSettingsPage(
             ...(includeSingleRowOverflow && codexAuthStatus
               ? {
                   onOpenOverflow: (anchor: HTMLButtonElement) =>
-                    openCodexOverflowMenu(anchor, account),
+                    openCodexOverflowMenu(anchor, {
+                      quotaProbePaused: pausedProbes.has(probeKey),
+                      onToggleQuotaProbe: () => toggleCodexQuotaProbe(account),
+                    }),
                 }
               : {}),
           });
@@ -1684,10 +1697,14 @@ export function createAccountsSettingsPage(
               standbyItems: visibleCodexStandbyRows,
               display: usageDisplay,
               hideEmails,
+              isQuotaProbePaused: (item) => pausedProbes.has(probeKeyForExternalRow(item)),
+              probeKeyFor: (item) => probeKeyForExternalRow(item),
+              onToggleQuotaProbe: (item) => toggleExternalQuotaProbe(item),
               onToggleCollapsed: () => {
                 codexSlotsCollapsed = !codexSlotsCollapsed;
                 render();
               },
+              onRefreshAccount: refreshCodexStandbyAccount,
               onSwitchAccount: switchCodexAccount,
               onRemoveAccount: removeCodexAccount,
               ...(codexAuthStatus
@@ -1715,6 +1732,10 @@ export function createAccountsSettingsPage(
                 standbyItems: [standbyOnly],
                 display: usageDisplay,
                 hideEmails,
+                isQuotaProbePaused: (item) => pausedProbes.has(probeKeyForExternalRow(item)),
+                probeKeyFor: (item) => probeKeyForExternalRow(item),
+                onToggleQuotaProbe: (item) => toggleExternalQuotaProbe(item),
+                onRefreshAccount: refreshCodexStandbyAccount,
                 onSwitchAccount: switchCodexAccount,
                 onRemoveAccount: removeCodexAccount,
                 ...(codexAuthStatus
@@ -1737,12 +1758,19 @@ export function createAccountsSettingsPage(
                   busy: codexBusy,
                   isSibling: false,
                   grouped: false,
+                  quotaProbePaused: pausedProbes.has(probeKeyForExternalRow(standbyOnly)),
+                  probeKey: probeKeyForExternalRow(standbyOnly),
+                  onToggleQuotaProbe: () => toggleExternalQuotaProbe(standbyOnly),
+                  onRefreshAccount: refreshCodexStandbyAccount,
                   onSwitchAccount: switchCodexAccount,
                   onRemoveAccount: removeCodexAccount,
                   ...(codexAuthStatus
                     ? {
                         onOpenOverflow: (anchor: HTMLButtonElement) =>
-                          openCodexOverflowMenu(anchor, null),
+                          openCodexOverflowMenu(anchor, {
+                            quotaProbePaused: pausedProbes.has(probeKeyForExternalRow(standbyOnly)),
+                            onToggleQuotaProbe: () => toggleExternalQuotaProbe(standbyOnly),
+                          }),
                       }
                     : {}),
                 },

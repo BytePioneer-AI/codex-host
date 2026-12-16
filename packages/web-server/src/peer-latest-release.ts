@@ -1,14 +1,14 @@
 /**
  * Cached latest formal release version resolver for remote peer version checks.
  *
- * Avoids per-peer fanout against GitHub/npm APIs by coalescing in-flight checks
- * and caching the latest stable release version with TTL + ETag revalidation.
+ * Avoids per-peer fanout against upstream hosts by coalescing in-flight checks
+ * and caching the latest stable release version with TTL + monotonic version tracking.
  */
 import * as c from "@codexhost/shared-contracts";
 import {
-  CODEXHOST_LATEST_RELEASE_URL,
   compareSemanticVersions,
   fetchLatestCnbRelease,
+  fetchLatestGitHubManifestRelease,
   raceReleaseDiscovery,
 } from "@codexhost/update-manager";
 
@@ -54,8 +54,6 @@ export class PeerLatestReleaseCache {
   private lastResolvedAt = 0;
   private lastAttemptAt = 0;
   private lastSucceeded = false;
-  private lastEtag: string | null = null;
-  private lastGitHubVersion: string | null = null;
   private inFlight: Promise<string | null> | undefined;
   private closed = false;
 
@@ -145,7 +143,7 @@ export class PeerLatestReleaseCache {
       succeeded = true;
     };
 
-    // 1. Primary source: reuse local Host Runtime's update check (shares gh auth, ETag, npm fallback).
+    // 1. Primary source: reuse local Host Runtime's update check.
     if (this.options.checkLocalUpdate) {
       try {
         const local = await this.options.checkLocalUpdate();
@@ -204,7 +202,8 @@ export class PeerLatestReleaseCache {
         freshnessWaitMs: this.options.freshnessWaitMs ?? DEFAULT_CNB_FRESHNESS_WAIT_MS,
         getVersion: (version) => version,
         fetchGitHub: async (signal) => {
-          const version = await this.fetchGitHubLatestVersion(fetchImpl, signal);
+          const release = await fetchLatestGitHubManifestRelease({ fetch: fetchImpl, signal });
+          const version = normalizeStableVersion(release.version);
           if (version === null) {
             throw new Error("GitHub latest release returned no usable stable version");
           }
@@ -222,39 +221,5 @@ export class PeerLatestReleaseCache {
     } catch {
       return null;
     }
-  }
-
-  private async fetchGitHubLatestVersion(
-    fetchImpl: typeof fetch,
-    signal: AbortSignal,
-  ): Promise<string | null> {
-    const headers: Record<string, string> = {
-      accept: "application/vnd.github+json",
-      "user-agent": "codexhost-remote-peers",
-      "x-github-api-version": "2022-11-28",
-    };
-    if (this.lastEtag && this.lastGitHubVersion) {
-      headers["if-none-match"] = this.lastEtag;
-    }
-    const response = await fetchImpl(CODEXHOST_LATEST_RELEASE_URL, {
-      headers,
-      redirect: "error",
-      signal,
-    });
-    if (response.status === 304 && this.lastGitHubVersion) {
-      const nextEtag = response.headers.get("etag");
-      if (nextEtag) this.lastEtag = nextEtag;
-      return this.lastGitHubVersion;
-    }
-    if (!response.ok) return null;
-    const payload = (await response.json()) as Record<string, unknown> | null;
-    if (!payload || typeof payload !== "object") return null;
-    if (payload.draft !== false || payload.prerelease !== false) return null;
-    if (typeof payload.tag_name !== "string" || !payload.tag_name.startsWith("v")) return null;
-    const version = normalizeStableVersion(payload.tag_name.slice(1));
-    if (version === null) return null;
-    this.lastEtag = response.headers.get("etag");
-    this.lastGitHubVersion = version;
-    return version;
   }
 }

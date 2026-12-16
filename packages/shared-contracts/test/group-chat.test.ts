@@ -235,6 +235,14 @@ describe("Group Chat contracts", () => {
       { room: { ...room, relayPaused: true }, clearedPendingMemberIds: [memberId] },
     ],
     [
+      "wake/steer",
+      contracts.GROUPS_STEER_WAKE_METHOD,
+      contracts.groupsSteerWakeParamsSchema,
+      { roomId, memberId, expectedTurnId: "turn-1", triggerSeq: 2 },
+      contracts.groupsSteerWakeResultSchema,
+      { room, steered: true },
+    ],
+    [
       "wake/cancel",
       contracts.GROUPS_CANCEL_WAKE_METHOD,
       contracts.groupsCancelWakeParamsSchema,
@@ -634,9 +642,16 @@ describe("Group Chat contracts", () => {
       roomId,
       memberId,
     });
+    expect(
+      contracts.groupCliResetMemberParamsSchema.parse({ roomId, memberName: "Field Engineer" }),
+    ).toEqual({
+      roomId,
+      memberName: "Field Engineer",
+    });
     for (const bad of [
       { roomId },
       { roomId, memberId, memberHandle: "reviewer" },
+      { roomId, memberHandle: "reviewer", memberName: "Reviewer" },
       { roomId, memberId, threadId: "thread-2" },
     ]) {
       expect(contracts.groupCliResetMemberParamsSchema.safeParse(bad).success).toBe(false);

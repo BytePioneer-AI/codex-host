@@ -64,6 +64,31 @@ function withPinnedMember(unmentionedMemberId?: string): ReplyTargetRoom {
 }
 
 describe("deriveGroupComposerReplyTarget", () => {
+  it("leaves ordinary Markdown links intact, including picked names and image labels", () => {
+    const link = "[@!Alice](https://example.org/x(y))";
+    const text = link + " ![@Alice](https://example.org/image) @!Alice";
+    const expected = text.slice(0, -7) + formatGroupMemberMentionLink("!Alice", alice.memberId);
+    for (const spans of [
+      [],
+      [{ start: 1, end: 8, token: "@!Alice", label: "!Alice", target: alice.memberId }],
+    ]) {
+      expect(serializeMentionDraft({ text, spans }, room.members)).toBe(expected);
+    }
+  });
+
+  it("keeps the steer marker on typed mentions and autocomplete spans without creating a broadcast", () => {
+    const text = "@!架构师 Bob";
+    for (const spans of [
+      [],
+      [{ start: 0, end: text.length, token: text, label: "!架构师 Bob", target: bob.memberId }],
+    ]) {
+      const content = serializeMentionDraft({ text, spans }, room.members);
+      expect(content).toEqual(formatGroupMemberMentionLink("!架构师 Bob", bob.memberId));
+      expect(deriveGroupComposerReplyTarget({ room, content }).members).toEqual([bob]);
+    }
+    expect(serializeMentionDraft(plainDraft("@!all"), room.members)).toBe("@!all");
+  });
+
   it.each([
     ["none", room, { kind: "none", members: [] }],
     ["all", withPolicy("all"), { kind: "all", members: [alice, bob, allHands] }],

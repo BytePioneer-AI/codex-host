@@ -118,3 +118,55 @@ it("counts a turn Grok marks incomplete, which has no cost of its own, as free",
     ["p11:grok-4.7", undefined],
   ]);
 });
+
+it("pre-filters irrelevant updates while keeping first user prompt fallback, whitespace variants, and escaped keys", async () => {
+  const spacedTurn = ` { "timestamp" : 1000 , "method" : "_x.ai/session/update" , "params" : { "_meta" : { "agentTimestampMs" : 1000000 } , "update" : { "sessionUpdate" : "turn_completed" , "prompt_id" : "p-spaced" , "usage" : { "modelUsage" : { "grok-4.7" : ${JSON.stringify(usage)} } } } } } `;
+  const escapedTurn = JSON.stringify({
+    timestamp: 2000,
+    method: "_x.ai/session/update",
+    params: {
+      update: {
+        sessionUpdate: "turn_completed",
+        prompt_id: "p-escaped",
+        usage: { modelUsage: { "grok-4.7": usage } },
+      },
+      _meta: { agentTimestampMs: 2_000_000 },
+    },
+  }).replace('"turn_completed"', '"\\u0074urn_completed"');
+
+  await session("prefilter", [
+    // Huge tool output mentioning turn_completed should be skipped cleanly without corrupting parsing.
+    JSON.stringify({
+      timestamp: 500,
+      params: {
+        update: {
+          sessionUpdate: "tool_call_update",
+          output: `${"x".repeat(300_000)} "turn_completed"`,
+        },
+      },
+    }),
+    // Blank first user chunk must not stop looking for the first non-empty user prompt.
+    JSON.stringify({
+      params: { update: { sessionUpdate: "user_message_chunk", content: { text: "   " } } },
+    }),
+    ' { "params" : { "update" : { "sessionUpdate" : "user_message_chunk" , "content" : { "text" : "First user prompt" } } } } ',
+    // Later user_message_chunk must not overwrite the first prompt.
+    JSON.stringify({
+      params: {
+        update: { sessionUpdate: "user_message_chunk", content: { text: "Second prompt" } },
+      },
+    }),
+    spacedTurn,
+    escapedTurn,
+  ]);
+
+  const capability = createGrokUsageStatistics({ GROK_HOME: home });
+  const [source] = await capability.listSources(signal);
+  const entries = await capability.readSource(source?.id ?? "", signal);
+  expect(
+    entries.map((entry) => ({ id: entry.id, title: entry.sessionTitle, at: entry.occurredAtMs })),
+  ).toEqual([
+    { id: "p-spaced:grok-4.7", title: "First user prompt", at: 1_000_000 },
+    { id: "p-escaped:grok-4.7", title: "First user prompt", at: 2_000_000 },
+  ]);
+});

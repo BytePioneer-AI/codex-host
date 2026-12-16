@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from "react";
+import { threadTreeRowKeyPrefix } from "../thread-tree.ts";
 
 const rowSelector = "[data-row-key]";
 
@@ -79,13 +80,15 @@ export function navigateSidebar(event: KeyboardEvent<HTMLDivElement>): void {
       else {
         const parent = row.dataset.threadParent;
         if (parent !== undefined) {
-          // A tree's rows share one key prefix: `recent:`, `session:` or `linked:<group>:`.
+          // A tree's rows share one key prefix: `recent:`, `session:`, `linked:<group>:`,
+          // or `<placement>-group:<roomId>:` / `group:<roomId>:`.
           const key = row.dataset.rowKey ?? "";
-          const prefix = key.startsWith("linked:")
-            ? key.slice(0, key.indexOf(":", "linked:".length) + 1)
-            : key.startsWith("recent:")
-              ? "recent:"
-              : "session:";
+          const direct = rows.find((candidate) => candidate.dataset.rowKey === parent);
+          if (direct) {
+            next = direct;
+            break;
+          }
+          const prefix = threadTreeRowKeyPrefix(key);
           next = rows.find((candidate) => candidate.dataset.rowKey === `${prefix}${parent}`);
           break;
         }

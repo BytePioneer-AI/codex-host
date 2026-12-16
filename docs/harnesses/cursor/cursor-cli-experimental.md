@@ -9,10 +9,27 @@ Desktop adoption remains separate from packaging and Host protocol validation.
 ## Transport choice
 
 The adapter launches `cursor-agent acp` and uses the official ACP SDK over stdio.
+Ordinary launches pass `--trust` before the `acp` subcommand: the native server cannot
+show its workspace-trust prompt on stdio, and refuses `session/new` until the working
+directory is trusted. `--trust` does not enable Run Everything.
 This preserves Cursor's existing CLI authentication, native tools and interactive
 approval requests. Cursor-specific translation remains inside `adapter-cursor-cli`.
 Host Runtime, Protocol Core and Renderer do not import the adapter.
 Each transport still owns its native process; no ACP connection pool is enabled.
+
+On Windows, Cursor can replace `auth.json` with an `os-secret-store` marker
+after browser sign-in. For a selected browser account the adapter uses the
+Windows login only when the CLI reports an authenticated session with an
+access token and an email matching the selected account. It checks again on
+new sessions and diagnostic refreshes. Explicit file-store settings stay in
+effect. Switching accounts never saves the marker as a credential.
+
+If `session/new` or `session/load` returns ACP authentication required (`-32000`),
+the adapter can retry that request once on the same connection. It calls
+`authenticate(cursor_login)` only when the server advertises that method and
+`cursor-agent status --format json` confirms an authenticated CLI with an access
+token. Explicit API keys and auth tokens skip this fallback. If login cannot be
+confirmed, the original error is returned. Model prompts are never retried.
 
 The [TypeScript SDK](https://cursor.com/docs/sdk/typescript) is suitable for
 headless runs, but its local execution model does not offer the same interactive
@@ -280,7 +297,9 @@ MCP settings or prompts, and every CLI option is available without a per-Harness
 tool schema. Delegation commands are ordinary native shell commands, so Cursor's
 own terminal approval and allowlist apply.
 
-A Host `unattended-full-access` request is carried into the
+Every ACP process passes `--trust` before the `acp` subcommand unless it already
+passes `--force`. `--trust` only skips the workspace-trust prompt. A Host
+`unattended-full-access` request is carried into the
 native ACP process as Cursor's own Run Everything request (`--force` before the
 `acp` subcommand), persisted in the Native Session Ref locator, and reused by resume
 and by derived Fork/rollback Sessions. An interactive Session with Host

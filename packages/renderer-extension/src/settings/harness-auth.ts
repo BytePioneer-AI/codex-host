@@ -1,4 +1,5 @@
 import {
+  CODEX_STANDBY_AUTH_EXPIRED_SUMMARY,
   HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   type HarnessAuthAccount,
   type HarnessAuthActiveLogin,
@@ -184,6 +185,17 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 /** Localizes well-known Codex multi-account guard messages while preserving other sanitized errors. */
+export function resolveCachedQuotaSummary(
+  summary: string | null | undefined,
+  messages: HarnessAuthMessages,
+): { readonly text: string; readonly expired: boolean } | null {
+  if (!summary) return null;
+  if (summary === CODEX_STANDBY_AUTH_EXPIRED_SUMMARY) {
+    return { text: messages.codexStandbyAuthExpired, expired: true };
+  }
+  return { text: summary, expired: false };
+}
+
 export function formatHarnessAuthError(
   rawError: string,
   messages: HarnessAuthMessages,
@@ -900,7 +912,8 @@ export function mountHarnessAuthPanel(
     const metaParts: string[] = [];
     if (displayEmail && displayEmail !== displayLabel) metaParts.push(displayEmail);
     if (account.provider) metaParts.push(account.provider);
-    if (account.cachedQuotaSummary) metaParts.push(account.cachedQuotaSummary);
+    const resolvedQuotaSummary = resolveCachedQuotaSummary(account.cachedQuotaSummary, messages);
+    if (resolvedQuotaSummary) metaParts.push(resolvedQuotaSummary.text);
     if (metaParts.length > 0) {
       const metaEl = document.createElement("div");
       metaEl.className = "mt-0.5 truncate text-[11px] leading-4 text-settings-muted tabular-nums";

@@ -1,4 +1,5 @@
 import { AcpProcess, AcpSessionRouter } from "@codexhost/adapter-acp";
+import { RequestError } from "@agentclientprotocol/sdk";
 import type {
   NewSessionResponse,
   LoadSessionResponse,
@@ -9,6 +10,7 @@ import type {
   SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { cursorInvocation } from "./command.js";
+import { cursorNativeLogin } from "./login-status.js";
 import { cursorCliApprovalModeIsUnrestricted } from "./native-history.js";
 import { parseCursorNativeModels } from "./models.js";
 import type { HarnessExecutionPolicy } from "@codexhost/harness-adapter";
@@ -46,6 +48,7 @@ export class CursorTransport {
   #opened = false;
   #preparation: Promise<void> | undefined;
   #canLoad = false;
+  #canLogin = false;
 
   constructor(
     readonly options: CursorTransportOptions,
@@ -71,17 +74,19 @@ export class CursorTransport {
   }
 
   async #prepare(): Promise<void> {
-    // Program options must precede the `acp` subcommand; --force also trusts the workspace.
-    // Unattended full access always requests Run Everything. Interactive sessions only do so
-    // when the user's own CLI config already set approvalMode to unrestricted; that does not
-    // change Host executionPolicy or the unattended cancel-and-fail approval path.
+    // Program options must precede the `acp` subcommand. ACP cannot answer Cursor's
+    // workspace-trust prompt, so ordinary launches pass --trust. Unattended full access
+    // requests Run Everything with --force, which also satisfies that trust check.
+    // Interactive sessions request --force only when the user's own CLI config already set
+    // approvalMode to unrestricted; that does not change Host executionPolicy or the
+    // unattended cancel-and-fail approval path.
     const useForce =
       this.options.executionPolicy === "unattended-full-access" ||
       cursorCliApprovalModeIsUnrestricted(this.options.environment, this.options.cwd);
     const invocation = cursorInvocation(
       this.options.environment,
       this.options.command,
-      useForce ? ["--force", "acp"] : ["acp"],
+      useForce ? ["--force", "acp"] : ["--trust", "acp"],
     );
     const process = AcpProcess.spawn({
       invocation,
@@ -123,13 +128,19 @@ export class CursorTransport {
       if (init.protocolVersion !== 1)
         throw new Error("Cursor does not support the required ACP session protocol");
       this.#canLoad = init.agentCapabilities?.loadSession === true;
-      // ACP startup reads existing credentials. Calling authenticate(cursor_login) can open a browser;
-      // leave missing authentication to the native session request instead of starting a login flow.
+      this.#canLogin = init.authMethods?.some(({ id }) => id === "cursor_login") === true;
       if (this.#closed) throw new Error("Cursor session closed");
     } catch (error) {
       await this.close().catch(() => undefined);
       throw error;
     }
+  }
+
+  // cursor_login can launch a browser when the CLI has no saved login. Only
+  // attempt it for an existing native login, never to replace explicit credentials.
+  async #hasNativeLogin(): Promise<boolean> {
+    const { environment, command, cwd, timeoutMs } = this.options;
+    return (await cursorNativeLogin(environment, command, cwd, timeoutMs)) !== null;
   }
 
   async open(sessionId?: string): Promise<CursorSessionInfo> {
@@ -145,14 +156,26 @@ export class CursorTransport {
       // Outbound delegation uses the Host CLI from the native shell; no Host MCP server is injected.
       const mcpServers: [] = [];
       this.sessionId = sessionId ?? "";
-      if (sessionId) this.#router.startReplay();
-      const info = sessionId
-        ? await process.bounded(
-            process.connection.loadSession({ sessionId, cwd: this.options.cwd, mcpServers }),
-          )
-        : await process.bounded(
-            process.connection.newSession({ cwd: this.options.cwd, mcpServers }),
-          );
+      const openSession = () => {
+        if (sessionId) this.#router.startReplay();
+        const params = { cwd: this.options.cwd, mcpServers };
+        return sessionId
+          ? process.bounded(process.connection.loadSession({ sessionId, ...params }))
+          : process.bounded(process.connection.newSession(params));
+      };
+      const info = await openSession().catch(async (error: unknown) => {
+        if (
+          !(error instanceof RequestError) ||
+          error.code !== -32000 ||
+          !this.#canLogin ||
+          !(await this.#hasNativeLogin()) ||
+          this.#closed ||
+          process.isClosedOrFaulted
+        )
+          throw error;
+        await process.bounded(process.connection.authenticate({ methodId: "cursor_login" }));
+        return openSession();
+      });
       if ("sessionId" in info && typeof info.sessionId === "string")
         this.sessionId = info.sessionId;
       this.#router.setIdle();

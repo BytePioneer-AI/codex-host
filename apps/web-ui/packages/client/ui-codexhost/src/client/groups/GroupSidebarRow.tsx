@@ -1,9 +1,10 @@
 /** Single Group Chat row shared by the Group Chats section, Pinned, and Recent sidebar lists. */
-import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type { SidebarGroupMemberExpand } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import {
   IconChevronDownOutlineRegular,
   IconCopyOutlineRegular,
@@ -28,8 +29,6 @@ import {
   roomRemoteHostSummaries,
 } from "./derive.ts";
 import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
-import { GroupSidebarMemberRows } from "./GroupSidebarMemberRows.tsx";
-import { deriveSidebarGroupMembers } from "./group-members.ts";
 import css from "./GroupSidebar.module.css";
 
 export interface GroupSidebarRowFace {
@@ -46,15 +45,7 @@ export interface GroupSidebarRowViewProps
   readonly placement: "section" | "pinned" | "recent";
   readonly showHost?: boolean | undefined;
   readonly selected: boolean;
-  readonly memberExpand?:
-    | {
-        readonly expanded: boolean;
-        /** `false` keeps the row focusable while reserving the toggle's space. */
-        readonly hasMembers: boolean;
-        readonly roving?: boolean;
-        readonly onToggle: () => void;
-      }
-    | undefined;
+  readonly memberExpand?: SidebarGroupMemberExpand | undefined;
 }
 
 export const GroupSidebarRowView = memo(function GroupSidebarRowView({
@@ -135,6 +126,9 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       .catch(() => undefined);
   };
 
+  const canExpand = memberExpand?.hasMembers === true;
+  const expanded = canExpand && memberExpand.expanded;
+
   return (
     <div
       role="treeitem"
@@ -142,8 +136,13 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
       data-row-key={rowKey}
       data-group-room-id={room.roomId}
       aria-selected={selected}
-      aria-expanded={memberExpand?.hasMembers ? memberExpand.expanded : undefined}
-      className={clsx(css.row, selected && css.selected, menuOpen && css.menuOpen)}
+      aria-expanded={canExpand ? expanded : undefined}
+      className={clsx(
+        css.row,
+        selected && css.selected,
+        menuOpen && css.menuOpen,
+        expanded && css.expanded,
+      )}
       onClick={openRoom}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -177,10 +176,7 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
               event.key === "ArrowRight"
             ) {
               const members = event.currentTarget.nextElementSibling;
-              if (
-                members?.getAttribute("data-group-members-of") === room.roomId &&
-                members.querySelector("[data-row-key]")
-              ) {
+              if (members?.querySelector("[data-row-key]")) {
                 return;
               }
             }
@@ -195,27 +191,6 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
         }
       }}
     >
-      {memberExpand && !memberExpand.hasMembers && (
-        <span className={css.expandPlaceholder} aria-hidden="true" />
-      )}
-      {memberExpand?.hasMembers && (
-        <button
-          type="button"
-          className={css.expandButton}
-          data-group-expand={room.roomId}
-          tabIndex={memberExpand.roving ? -1 : 0}
-          aria-label={t(memberExpand.expanded ? "row.hideMembers" : "row.showMembers", {
-            title: room.title,
-          })}
-          aria-expanded={memberExpand.expanded}
-          onClick={toggleExpand}
-        >
-          <IconChevronDownOutlineRegular
-            size={11}
-            className={clsx(css.chevron, !memberExpand.expanded && css.chevronCollapsed)}
-          />
-        </button>
-      )}
       <span className={css.avatarSlot}>
         <GroupAvatarStack members={room.members} size="xs" />
       </span>
@@ -278,126 +253,114 @@ export const GroupSidebarRowView = memo(function GroupSidebarRowView({
           event.stopPropagation();
         }}
       >
-        {statusIndicator !== null ? (
-          <span
-            className={clsx(css.metaCluster, css.statusCluster)}
-            data-group-status={statusIndicator.state}
-            title={statusIndicator.label}
-            aria-label={statusIndicator.label}
+        {canExpand && (
+          <button
+            type="button"
+            className={css.expandTrigger}
+            data-group-expand={room.roomId}
+            data-thread-icon-toggle=""
+            tabIndex={memberExpand.roving ? -1 : 0}
+            aria-label={t(expanded ? "row.hideMembers" : "row.showMembers", {
+              title: room.title,
+            })}
+            aria-expanded={expanded}
+            onClick={toggleExpand}
           >
-            <StateDot
-              state={statusIndicator.state}
-              size={statusIndicator.state === "ongoing" ? 16 : undefined}
+            <IconChevronDownOutlineRegular
+              size={12}
+              className={clsx(css.expandChevron, !expanded && css.expandChevronCollapsed)}
             />
-          </span>
-        ) : (
-          <span className={css.metaCluster}>
-            <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
-          </span>
+          </button>
         )}
-        <Menu
-          open={menuOpen}
-          onClose={() => setMenuOpen(false)}
-          align="end"
-          dense
-          portal
-          anchor={
-            <button
-              type="button"
-              className={css.menuTrigger}
-              aria-label={t("row.more", { title: room.title })}
-              aria-expanded={menuOpen}
-              onClick={(event) => {
-                event.stopPropagation();
-                setMenuOpen((prev) => !prev);
-              }}
+        <span className={css.trailingSlot}>
+          {statusIndicator !== null ? (
+            <span
+              className={clsx(css.metaCluster, css.statusCluster)}
+              data-group-status={statusIndicator.state}
+              title={statusIndicator.label}
+              aria-label={statusIndicator.label}
             >
-              <IconEllipsisOutlineRegular size={14} />
-            </button>
-          }
-        >
-          <MenuItemButton
-            icon={
-              room.pinned ? <IconPinFillRegular size={14} /> : <IconPinOutlineRegular size={14} />
+              <StateDot
+                state={statusIndicator.state}
+                size={statusIndicator.state === "ongoing" ? 16 : undefined}
+              />
+            </span>
+          ) : (
+            <span className={css.metaCluster}>
+              <span className={css.memberCount}>{timeText ?? String(activity.activeCount)}</span>
+            </span>
+          )}
+          <Menu
+            open={menuOpen}
+            onClose={() => setMenuOpen(false)}
+            align="end"
+            dense
+            portal
+            anchor={
+              <button
+                type="button"
+                className={css.menuTrigger}
+                aria-label={t("row.more", { title: room.title })}
+                aria-expanded={menuOpen}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setMenuOpen((prev) => !prev);
+                }}
+              >
+                <IconEllipsisOutlineRegular size={14} />
+              </button>
             }
-            onSelect={togglePin}
           >
-            {room.pinned ? t("row.unpin") : t("row.pin")}
-          </MenuItemButton>
-          <MenuItemButton
-            icon={<IconEditOutlineRegular size={14} />}
-            onSelect={() => {
-              setMenuOpen(false);
-              groupStore.openRenameModal(room.roomId);
-            }}
-          >
-            {t("row.rename")}
-          </MenuItemButton>
-          {canCopyGroupConfiguration(room) && (
             <MenuItemButton
-              icon={<IconCopyOutlineRegular size={14} />}
+              icon={
+                room.pinned ? <IconPinFillRegular size={14} /> : <IconPinOutlineRegular size={14} />
+              }
+              onSelect={togglePin}
+            >
+              {room.pinned ? t("row.unpin") : t("row.pin")}
+            </MenuItemButton>
+            <MenuItemButton
+              icon={<IconEditOutlineRegular size={14} />}
               onSelect={() => {
                 setMenuOpen(false);
-                groupStore.openCreateModal(room);
+                groupStore.openRenameModal(room.roomId);
               }}
             >
-              {t("row.copyConfiguration")}
+              {t("row.rename")}
             </MenuItemButton>
-          )}
-          <MenuItemButton
-            separatorBefore
-            danger
-            icon={<IconTrashOutlineRegular size={14} />}
-            onSelect={() => {
-              setMenuOpen(false);
-              groupStore.openDeleteModal(room.roomId);
-            }}
-          >
-            {t("row.delete")}
-          </MenuItemButton>
-        </Menu>
+            {canCopyGroupConfiguration(room) && (
+              <MenuItemButton
+                icon={<IconCopyOutlineRegular size={14} />}
+                onSelect={() => {
+                  setMenuOpen(false);
+                  groupStore.openCreateModal(room);
+                }}
+              >
+                {t("row.copyConfiguration")}
+              </MenuItemButton>
+            )}
+            <MenuItemButton
+              separatorBefore
+              danger
+              icon={<IconTrashOutlineRegular size={14} />}
+              onSelect={() => {
+                setMenuOpen(false);
+                groupStore.openDeleteModal(room.roomId);
+              }}
+            >
+              {t("row.delete")}
+            </MenuItemButton>
+          </Menu>
+        </span>
       </span>
     </div>
-  );
-});
-
-export const WebGroupSidebarRow = memo(function WebGroupSidebarRow({
-  memberTree,
-  ...props
-}: Omit<GroupSidebarRowViewProps, "memberExpand"> &
-  Pick<PropsRuntime<"sidebar.workspaces.groups.row">, "memberTree">): ReactNode {
-  const { room, rowKey, groupStore, sessionStatus, sessionsList, t } = props;
-  const members = useMemo(() => deriveSidebarGroupMembers(room), [room]);
-  const expanded = memberTree.expanded?.[rowKey] ?? false;
-  const onToggle = () => memberTree.setExpanded(rowKey, !expanded);
-  const hasMembers = members.length > 0;
-  return (
-    <>
-      <GroupSidebarRowView
-        {...props}
-        memberExpand={{ expanded, hasMembers, onToggle, roving: true }}
-      />
-      {expanded && hasMembers && (
-        <GroupSidebarMemberRows
-          room={room}
-          rowKey={rowKey}
-          members={members}
-          groupStore={groupStore}
-          sessionsList={sessionsList}
-          sessionStatus={sessionStatus}
-          selectedThreadId={memberTree.currentId ?? null}
-          onCollapse={onToggle}
-          t={t}
-        />
-      )}
-    </>
   );
 });
 
 /** Slot entry rendered inside Pinned and interleaved inside Recent. */
 export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   roomId,
-  memberTree,
+  memberExpand,
   rowKey,
   placement,
   showHost = true,
@@ -421,13 +384,13 @@ export const GroupSidebarRowSlot = memo(function GroupSidebarRowSlot({
   if (room === undefined) return null;
   const selected = activePanelId === groupPanelId && meta.activeRoomId === roomId;
   return (
-    <WebGroupSidebarRow
-      memberTree={memberTree}
+    <GroupSidebarRowView
       room={room}
       rowKey={rowKey}
       placement={placement}
       showHost={showHost}
       selected={selected}
+      memberExpand={memberExpand}
       groupStore={groupStore}
       sessionsList={sessionsList}
       sessionStatus={sessionStatus}

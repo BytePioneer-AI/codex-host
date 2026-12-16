@@ -85,7 +85,7 @@ import {
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
 import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
-import { ChPinnedThreads } from "./ch-pinned-threads.ts";
+import { ChPinnedThreads, pinnedMove } from "./ch-pinned-threads.ts";
 import {
   classifyThreadVisibility,
   guardHiddenDirectSessionLookup,
@@ -272,6 +272,10 @@ export class ChSessions {
     string,
     { dirty: boolean; cancelled: boolean; promise: Promise<void> }
   >();
+  private readonly statusReads = new Map<
+    string,
+    { dirty: boolean; cancelled: boolean; promise: Promise<void> }
+  >();
   private readonly syncedRunningInteractions = new Set<string>();
   private hostOnline = true;
   private hostEpoch: string | undefined;
@@ -305,7 +309,11 @@ export class ChSessions {
     this.messageSearch = new SessionMessageSearchIndex(messageSearchPath ?? ":memory:");
     this.nativeGoals = new ChNativeGoals(host);
     this.catalog = new ChHarnessCatalog(host, events, displayEntries, preferences, harnesses);
-    this.attachments = images ? new ChAttachments(images, files) : undefined;
+    this.attachments = images
+      ? new ChAttachments(images, files, (id) =>
+          this.threads.harnessId(id) === "codex" ? this.threads.view(id)?.thread.cwd : undefined,
+        )
+      : undefined;
     this.fileInputs =
       files && images
         ? new ChFileInputs(files, images, async (id) => {
@@ -351,6 +359,7 @@ export class ChSessions {
           thread: (id, trigger) => this.view(id, false, { trigger }),
           delta: (event) => this.applyRealtimeDelta(event),
           interaction: (id) => this.reconcileBackgroundInteractions(id),
+          status: (id) => this.reconcileBackgroundStatus(id),
           usage: (id) => {
             const view = this.threads.view(id);
             if (view) this.loadUsage(view, true);
@@ -376,6 +385,9 @@ export class ChSessions {
           sections: () => this.refreshSectionMove(),
           harnessInspection: () => {
             this.controlsGeneration += 1;
+            for (const [, view] of this.threads.views()) {
+              if (view.log.hasFollowers) this.loadUsage(view, true);
+            }
           },
           archived: (id, archived) => {
             this.archiveOperations.delete(id);
@@ -390,6 +402,7 @@ export class ChSessions {
               this.catalogDirty = true;
               this.archiveOperations.clear();
               this.syncedRunningInteractions.clear();
+              this.cancelAllStatusReads();
               this.interactions?.clear();
             }
             for (const [, view] of this.threads.views())
@@ -404,6 +417,7 @@ export class ChSessions {
             this.pendingArchivedScanCursors.clear();
             this.controlsGeneration += 1;
             this.archiveOperations.clear();
+            this.cancelAllStatusReads();
             if (full) this.syncedRunningInteractions.clear();
             if (full && this.hostEpoch === epoch) this.threads.forgetKnownTurns();
             if (this.hostEpoch && this.hostEpoch !== epoch) {
@@ -994,6 +1008,7 @@ export class ChSessions {
       const row = rows.get(id);
       if (row) row.projectId = projectId;
     }
+    const previousRows = this.rows;
     this.threads.replaceHarnesses(ownership);
     this.rows = rows;
     if (this.host.realtime && this.hostOnline && !this.closed) {
@@ -1018,6 +1033,7 @@ export class ChSessions {
     await timing.measure("catalog_publish", () =>
       this.publishCatalogChanges(
         timing,
+        previousRows,
         headIds,
         sectionIds,
         archivedIds,
@@ -1236,6 +1252,7 @@ export class ChSessions {
   }
   private async publishCatalogChanges(
     timing: SessionListTiming,
+    previousRows: ReadonlyMap<string, ChThread>,
     headIds: ReadonlySet<string> | null,
     sectionIds: ReadonlySet<string>,
     archivedIds: Set<string>,
@@ -1301,8 +1318,31 @@ export class ChSessions {
         if (row) this.publishDroppedCatalog(row, finalCounts);
       }
     }
-    for (const row of summaries)
-      if (next.has(row.sessionId)) this.events.emit("api-session/added", row);
+    const emittedAddedIds = new Set<string>();
+    for (const row of summaries) {
+      if (!next.has(row.sessionId)) continue;
+      emittedAddedIds.add(row.sessionId);
+      const previousRow = previousRows.get(row.sessionId);
+      const previousRunning =
+        this.publishedRunning.get(row.sessionId) ??
+        (previousRow ? previousRow.status.type === "active" : undefined);
+      this.publishedRunning.set(row.sessionId, row.running);
+      this.events.emit("api-session/added", row);
+      if (previousRunning !== undefined && previousRunning !== row.running) {
+        this.events.emit("api-session/status", row.sessionId, row.running);
+      }
+    }
+    for (const [id, row] of this.rows) {
+      if (emittedAddedIds.has(id) || deletedIds.has(id) || archivedIds.has(id)) continue;
+      const running = row.status.type === "active";
+      const previousRunning =
+        this.publishedRunning.get(id) ??
+        (previousRows.has(id) ? previousRows.get(id)!.status.type === "active" : undefined);
+      if (previousRunning !== undefined && previousRunning !== running) {
+        this.publishedRunning.set(id, running);
+        this.events.emit("api-session/status", id, running);
+      }
+    }
     // Cached history can slide out of a head page without being deleted.
     if (before)
       for (const id of before.keys())
@@ -1547,6 +1587,7 @@ export class ChSessions {
     }
     const wasLoaded = view.isLoaded;
     const previousStatus = wasLoaded ? view.thread.status.type : undefined;
+    const previousLastSeq = wasLoaded ? view.log.lastSeq : undefined;
     const previousConfig = wasLoaded
       ? JSON.stringify(view.ownerSnapshot?.configuration ?? null)
       : undefined;
@@ -1694,7 +1735,10 @@ export class ChSessions {
         configurationRevision,
       );
     }
-    if (turnCompleted) {
+    this.cancelStatusRead(id);
+    const historyAdvanced =
+      wasLoaded && previousLastSeq !== undefined && view.log.lastSeq > previousLastSeq;
+    if (turnCompleted || (wasLoaded && (statusChanged || historyAdvanced))) {
       this.loadUsage(view, true);
     } else if (!wasLoaded && !options?.deferUsage) {
       this.loadUsage(view, false);
@@ -2508,12 +2552,123 @@ export class ChSessions {
     }
   }
 
+  private cancelStatusRead(id: string): void {
+    const activeRead = this.statusReads.get(id);
+    if (!activeRead) return;
+    activeRead.cancelled = true;
+    activeRead.dirty = false;
+    this.statusReads.delete(id);
+  }
+
+  private cancelAllStatusReads(): void {
+    for (const activeRead of this.statusReads.values()) {
+      activeRead.cancelled = true;
+      activeRead.dirty = false;
+    }
+    this.statusReads.clear();
+  }
+
+  /** Reconcile live running status for an unwatched known Thread without loading full history. */
+  private reconcileBackgroundStatus(threadId: string): Promise<void> {
+    if (
+      this.closed ||
+      !this.hostOnline ||
+      !this.rows.has(threadId) ||
+      this.refreshingDeletedIds?.has(threadId)
+    ) {
+      return Promise.resolve();
+    }
+    const active = this.statusReads.get(threadId);
+    if (active) {
+      active.dirty = true;
+      return active.promise;
+    }
+    const state = { dirty: true, cancelled: false, promise: Promise.resolve() };
+    this.statusReads.set(threadId, state);
+    state.promise = (async () => {
+      try {
+        while (state.dirty && !state.cancelled && !this.closed && this.hostOnline) {
+          state.dirty = false;
+          if (!this.rows.has(threadId)) return;
+          const startEpoch = this.hostEpoch;
+          let reply: { thread: ChThread };
+          try {
+            reply = await this.host.request<{ thread: ChThread }>("thread/read", {
+              threadId,
+              includeTurns: false,
+            });
+          } catch {
+            return;
+          }
+          if (
+            state.cancelled ||
+            this.closed ||
+            !this.hostOnline ||
+            this.refreshingDeletedIds?.has(threadId)
+          ) {
+            return;
+          }
+          if (
+            startEpoch !== undefined &&
+            this.hostEpoch !== undefined &&
+            this.hostEpoch !== startEpoch
+          ) {
+            continue;
+          }
+          const previous = this.rows.get(threadId);
+          if (!previous) return;
+          const thread = reply.thread;
+          this.rows.set(threadId, thread);
+          const running = thread.status.type === "active";
+          const previousRunning =
+            this.publishedRunning.get(threadId) ?? previous.status.type === "active";
+          this.publishedRunning.set(threadId, running);
+          if (previousRunning !== running) {
+            this.events.emit("api-session/status", threadId, running);
+          }
+          if (this.publishedCatalog?.has(threadId) && thread.archived !== true) {
+            const counts = this.computeDescendantCounts();
+            const key = this.catalogKey(thread, counts);
+            if (this.publishedCatalog.get(threadId) !== key) {
+              const summary = await this.summary(thread, undefined, counts).catch(() => undefined);
+              if (
+                summary &&
+                !state.cancelled &&
+                !this.closed &&
+                this.rows.get(threadId) === thread
+              ) {
+                this.publishedCatalog.set(threadId, key);
+                if (this.controls.size > 0) this.publishDroppedCatalog(thread, counts);
+                this.events.emit("api-session/added", summary);
+              }
+            }
+          }
+          if (
+            !running &&
+            this.syncedRunningInteractions.delete(threadId) &&
+            this.interactions?.hasPending(threadId) &&
+            !this.threads.view(threadId)
+          ) {
+            void this.reconcileBackgroundInteractions(threadId);
+          }
+        }
+      } finally {
+        if (this.statusReads.get(threadId) === state) {
+          this.statusReads.delete(threadId);
+        }
+      }
+    })();
+    return state.promise;
+  }
+
   private forgetDeleted(id: string): void {
     this.refreshingDeletedIds?.add(id);
     this.archiveOperations.delete(id);
     this.queueOperations.delete(id);
     this.titleRequests.delete(id);
     this.syncedRunningInteractions.delete(id);
+    this.publishedRunning.delete(id);
+    this.cancelStatusRead(id);
     const activeRead = this.interactionReads.get(id);
     if (activeRead) {
       activeRead.cancelled = true;
@@ -2843,6 +2998,18 @@ export class ChSessions {
           await this.view(id);
         },
       });
+    });
+    rpc.register("workspace/reorderPinnedSession", async (args) => {
+      const local = new Set(this.workspaces.localPinnedSessionIds());
+      const move = pinnedMove(requestOf(args), (id) => (local.has(id) ? id : undefined));
+      try {
+        await this.pins.sync(move);
+      } catch (error) {
+        // A lost reply may follow a successful write. Read back without replaying it.
+        await this.pins.sync().catch(() => undefined);
+        throw error;
+      }
+      return { pinnedSessionIds: this.workspaces.pinnedSessionIds() };
     });
     for (const [method, pinned] of [
       ["workspace/pinSession", true],
@@ -3341,6 +3508,7 @@ export class ChSessions {
         targetHarnessId: string;
         targetModel?: string;
         targetThinkingOptionId?: string;
+        targetRoleSlug?: string;
         rebindGroupMembers?: boolean;
         rebindWatches?: boolean;
         expectedGroupMember?: { roomId?: unknown; memberId?: unknown };
@@ -3375,6 +3543,8 @@ export class ChSessions {
         (request.targetThinkingOptionId !== undefined &&
           (typeof request.targetThinkingOptionId !== "string" ||
             !request.targetThinkingOptionId.trim())) ||
+        (request.targetRoleSlug !== undefined &&
+          (typeof request.targetRoleSlug !== "string" || !request.targetRoleSlug.trim())) ||
         (request.rebindGroupMembers !== undefined &&
           typeof request.rebindGroupMembers !== "boolean") ||
         (request.rebindWatches !== undefined && typeof request.rebindWatches !== "boolean")
@@ -3396,6 +3566,7 @@ export class ChSessions {
         ...(request.targetThinkingOptionId !== undefined
           ? { targetThinkingOptionId: request.targetThinkingOptionId }
           : {}),
+        ...(request.targetRoleSlug !== undefined ? { targetRoleSlug: request.targetRoleSlug } : {}),
         ...(request.rebindGroupMembers !== undefined
           ? { rebindGroupMembers: request.rebindGroupMembers }
           : {}),
@@ -4782,6 +4953,7 @@ export class ChSessions {
     this.realtime?.close();
     this.syncedRunningInteractions.clear();
     this.interactionReads.clear();
+    this.cancelAllStatusReads();
     this.interactions?.clear();
     clearInterval(this.timer);
     clearInterval(this.idleViewTimer);

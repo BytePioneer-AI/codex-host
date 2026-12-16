@@ -6,6 +6,7 @@ import type {
   HarnessUsageStatisticsCapability,
 } from "@codexhost/harness-adapter";
 import {
+  jsonlPrefixStringField,
   jsonlRecords,
   jsonlUsageSources,
   nativeTimeMs,
@@ -33,6 +34,8 @@ export function claudeProjectsDirectory(environment: NodeJS.ProcessEnv): string 
  * repeats its final usage on each of its lines; the first line dates it. A resumed or forked
  * transcript repeats earlier message IDs, which the Host counts once.
  */
+const CLAUDE_TYPE_PATH = ["type"] as const;
+
 export async function readClaudeUsage(
   file: string,
   signal: AbortSignal,
@@ -44,7 +47,25 @@ export async function readClaudeUsage(
   let customTitle: string | undefined;
   let generatedTitle: string | undefined;
   let firstPrompt: string | undefined;
-  for await (const line of jsonlRecords(file, '"type"', signal)) {
+  const matchClaudePrefix = (prefix: Buffer): boolean | null => {
+    const type = jsonlPrefixStringField(prefix, CLAUDE_TYPE_PATH);
+    if (
+      type === "assistant" ||
+      type === "custom-title" ||
+      type === "ai-title" ||
+      type === "summary"
+    ) {
+      return true;
+    }
+    if (type === null) return null;
+    if (type === "user") return !firstPrompt;
+    return false;
+  };
+  const filter = {
+    matchPrefix: matchClaudePrefix,
+    match: (rawLine: Buffer): boolean => matchClaudePrefix(rawLine) !== false,
+  };
+  for await (const line of jsonlRecords(file, filter, signal)) {
     if (line.type === "custom-title") customTitle = usageSessionTitle(line.customTitle);
     else if (line.type === "ai-title") generatedTitle = usageSessionTitle(line.aiTitle);
     else if (line.type === "summary") generatedTitle ??= usageSessionTitle(line.summary);

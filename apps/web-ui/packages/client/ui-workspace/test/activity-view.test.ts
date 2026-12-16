@@ -867,6 +867,17 @@ describe("deriveActivityView", () => {
     ]);
     expect(memberNode?.tree?.descendantIds).toEqual([SessionId("old"), SessionId("drawing")]);
     expect(memberNode?.tree?.activity.running).toBe(1);
+
+    // The regular sidebar call leaves the earlier thread out of the group tree.
+    const sidebarNodes = resolveGroupMemberNodes(
+      rooms[0],
+      "recent-group:room-former",
+      indexThreadForest(deriveThreadForest(list, defaultRowState, statuses)),
+      { list, statuses },
+    );
+    expect(
+      sidebarNodes.map((node) => [node.id, node.tree?.children, node.tree?.descendantIds]),
+    ).toEqual([[SessionId("current"), [], []]]);
   });
 
   it("keeps a visible seat's earlier thread as a standalone row", () => {
@@ -918,6 +929,132 @@ describe("deriveActivityView", () => {
     // seat: it stays reachable as its own row.
     expect(projection.entries.map(entryLabel)).toEqual(["session:drawing"]);
     expect(projection.rows.map((row) => row.id)).toEqual([SessionId("drawing")]);
+    expect(projection.runningCount).toBe(1);
+  });
+
+  it("attaches a nested member's earlier thread beneath that member inside the group tree", () => {
+    const list = makeList([
+      makeSession("lead", { updatedAt: 100 }),
+      makeSession("nested", { parent: "lead", updatedAt: 110 }),
+      makeSession("old-nested", { running: true, updatedAt: 500 }),
+      makeSession("old-nested-child", { parent: "old-nested", updatedAt: 510 }),
+    ]);
+    const statuses = makeStatuses({ "old-nested": { running: true } });
+    const room = makeRoom("room-nested", {
+      updatedAt: 100,
+      memberThreadIds: ["lead", "nested"],
+      formerThreadIds: { nested: ["old-nested"] },
+    });
+    const forestById = indexThreadForest(deriveThreadForest(list, defaultRowState, statuses));
+    const context = { list, statuses };
+
+    const resolved = resolveGroupMemberNodes(
+      room,
+      "activity-group:room-nested",
+      forestById,
+      context,
+      { includeFormerThreads: true },
+    );
+
+    // `nested` keeps a single row inside `lead`'s subtree; its earlier thread hangs beneath it.
+    expect(resolved.map((node) => node.id)).toEqual([SessionId("lead")]);
+    const nested = resolved[0]?.tree?.children[0];
+    expect(nested?.id).toBe(SessionId("nested"));
+    expect(nested?.tree?.children.map((child) => child.id)).toEqual([SessionId("old-nested")]);
+    const earlier = nested?.tree?.children[0];
+    expect(earlier?.tree).toMatchObject({ depth: 3, parentId: SessionId("nested") });
+    expect(earlier?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("old-nested-child"),
+    ]);
+    // Totals roll up from the earlier thread, through the nested member, to the top-level row.
+    expect(nested?.tree?.descendantIds).toEqual([
+      SessionId("old-nested"),
+      SessionId("old-nested-child"),
+    ]);
+    expect(nested?.tree?.activity.running).toBe(1);
+    expect(nested?.tree?.updatedAt).toBe(510);
+    expect(resolved[0]?.tree?.descendantIds).toEqual([
+      SessionId("nested"),
+      SessionId("old-nested"),
+      SessionId("old-nested-child"),
+    ]);
+    expect(resolved[0]?.tree?.activity.running).toBe(1);
+    expect(resolved[0]?.tree?.updatedAt).toBe(510);
+
+    // The regular sidebar call leaves the earlier thread out of the group tree.
+    const sidebarNodes = resolveGroupMemberNodes(
+      room,
+      "recent-group:room-nested",
+      forestById,
+      context,
+    );
+    expect(sidebarNodes.map((node) => [node.id, node.tree?.descendantIds])).toEqual([
+      [SessionId("lead"), [SessionId("nested")]],
+    ]);
+    expect(sidebarNodes[0]?.tree?.children[0]?.tree?.children).toEqual([]);
+  });
+
+  it.each([
+    { seat: "visible", hiddenMemberThreadIds: [] as readonly string[], folded: false },
+    { seat: "hidden", hiddenMemberThreadIds: ["nested"], folded: true },
+  ])(
+    "lists the group row for a nested member's running earlier thread with a $seat seat",
+    ({ hiddenMemberThreadIds, folded }) => {
+      const list = makeList([
+        makeSession("lead", { updatedAt: 100 }),
+        makeSession("nested", { parent: "lead", updatedAt: 110 }),
+        makeSession("old-nested", { running: true, updatedAt: 500 }),
+      ]);
+      const statuses = makeStatuses({ "old-nested": { running: true } });
+      const rooms = [
+        makeRoom("room-nested", {
+          updatedAt: 100,
+          memberThreadIds: ["lead", "nested"],
+          hiddenMemberThreadIds,
+          formerThreadIds: { nested: ["old-nested"] },
+        }),
+      ];
+
+      const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+      // Only the earlier thread is active, so the group row depends on it being in the tree.
+      const earlierRows = folded ? [] : ["session:old-nested"];
+      expect(projection.entries.map(entryLabel)).toEqual([...earlierRows, "group:room-nested"]);
+      expect(projection.rows.map((row) => row.id)).toEqual(folded ? [] : [SessionId("old-nested")]);
+      expect(projection.entries.at(-1)?.priority).toBe(1);
+      expect(projection.runningCount).toBe(1);
+    },
+  );
+
+  it("keeps an earlier thread that another room shows as a visible member as a standalone row", () => {
+    const list = makeList([
+      makeSession("seat", { updatedAt: 100 }),
+      makeSession("shared", { updatedAt: 120 }),
+      makeSession("shared-runner", { parent: "shared", running: true, updatedAt: 500 }),
+    ]);
+    const statuses = makeStatuses({ "shared-runner": { running: true } });
+    const rooms = [
+      makeRoom("room-a", {
+        updatedAt: 100,
+        memberThreadIds: ["seat"],
+        hiddenMemberThreadIds: ["seat"],
+        formerThreadIds: { seat: ["shared"] },
+      }),
+      makeRoom("room-b", { updatedAt: 100, memberThreadIds: ["shared"] }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    // `shared` is a visible member in room-b, so room-a's hidden seat cannot fold it; both
+    // group rows still aggregate its activity.
+    expect(projection.entries.map(entryLabel)).toEqual([
+      "session:shared",
+      "group:room-a",
+      "group:room-b",
+    ]);
+    expect(
+      projection.rows.map((row) => [row.id, row.tree?.children.map((child) => child.id)]),
+    ).toEqual([[SessionId("shared"), [SessionId("shared-runner")]]]);
     expect(projection.runningCount).toBe(1);
   });
 

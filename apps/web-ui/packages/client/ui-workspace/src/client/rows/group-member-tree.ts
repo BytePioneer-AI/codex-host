@@ -191,6 +191,7 @@ export function resolveGroupMemberNodes(
   }
 
   const nodes: SessionNode[] = [];
+  const attachedSeatIds = new Set<string>();
   for (const candidate of candidates) {
     if (coveredByAncestor.has(candidate.threadId)) continue;
     const forestNode = resolvedForest.get(candidate.threadId);
@@ -206,20 +207,64 @@ export function resolveGroupMemberNodes(
         node,
         formerNodes.map((formerNode) => shiftThreadTreeDepth(formerNode, 2, node.id)),
       );
+      attachedSeatIds.add(candidate.threadId);
     }
     nodes.push(node);
   }
-  return nodes;
+  // A seat nested inside another member's subtree keeps no row of its own, so its earlier
+  // Threads attach to that nested node instead.
+  const nestedFormer = new Map(
+    [...formerChildrenByThreadId].filter(([threadId]) => !attachedSeatIds.has(threadId)),
+  );
+  return nestedFormer.size === 0
+    ? nodes
+    : nodes.map((node) => attachEarlierThreads(node, nestedFormer));
+}
+
+/**
+ * Attach still-pending earlier Threads to their seat's row wherever it sits inside `node`,
+ * rolling each changed subtree's totals up to `node`. Each seat's Threads attach once.
+ */
+function attachEarlierThreads(
+  node: SessionNode,
+  pending: Map<string, readonly SessionNode[]>,
+): SessionNode {
+  const info = node.tree;
+  if (info === undefined || pending.size === 0) return node;
+  let changed = false;
+  const children = info.children.map((child) => {
+    const next = attachEarlierThreads(child, pending);
+    if (next !== child) changed = true;
+    return next;
+  });
+  const formerNodes = pending.get(node.id);
+  if (formerNodes !== undefined) {
+    pending.delete(node.id);
+    return appendTreeNodeChildren(
+      { ...node, tree: { ...info, children } },
+      formerNodes.map((formerNode) => shiftThreadTreeDepth(formerNode, info.depth + 1, node.id)),
+    );
+  }
+  return changed ? withChildren(node, children) : node;
 }
 
 /** Recompute a node's ThreadTreeInfo after attaching extra children (e.g. former seat subtrees). */
 function appendTreeNodeChildren(root: SessionNode, extras: readonly SessionNode[]): SessionNode {
   const info = root.tree;
   if (info === undefined || extras.length === 0) return root;
-  const children = [...info.children, ...extras].sort(
-    (left, right) =>
-      right.updatedAt - left.updatedAt || String(left.id).localeCompare(String(right.id)),
+  return withChildren(
+    root,
+    [...info.children, ...extras].sort(
+      (left, right) =>
+        right.updatedAt - left.updatedAt || String(left.id).localeCompare(String(right.id)),
+    ),
   );
+}
+
+/** Rebuild a node's subtree totals (`descendantIds`, activity, `updatedAt`) from its children. */
+function withChildren(root: SessionNode, children: SessionNode[]): SessionNode {
+  const info = root.tree;
+  if (info === undefined) return root;
   const descendantIds: string[] = [];
   let unarchivedDescendantCount = 0;
   let running = 0;

@@ -205,12 +205,15 @@ export function deriveActivityView(
       for (const id of collectGroupShownMemberIds(memberNodes)) {
         if (hiddenMemberIds.has(id)) shownHiddenIds.add(id);
       }
-      // Earlier Threads sit directly beneath their hidden seat's member row.
+      // Earlier Threads sit directly beneath their hidden seat's row, which may itself be
+      // nested inside another member's subtree.
       for (const member of memberNodes) {
-        if (!hiddenMemberIds.has(member.id)) continue;
-        for (const child of member.tree?.children ?? []) {
-          if (hiddenSeatFormerIds.has(child.id)) fold(child);
-        }
+        visitSubtree(member, (seat) => {
+          if (!hiddenMemberIds.has(seat.id)) return;
+          for (const child of seat.tree?.children ?? []) {
+            if (hiddenSeatFormerIds.has(child.id)) fold(child);
+          }
+        });
       }
     }
     if (shownHiddenIds.size > 0) {

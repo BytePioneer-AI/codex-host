@@ -318,13 +318,23 @@ describe("MiniMax Code native Session import discovery", () => {
   });
 
   it("hides rows whose resume data root would resolve elsewhere", async () => {
-    const { root, cwd, db } = await makeRoot();
+    const { root, db } = await makeRoot();
     const a = `mvs_${"1b".repeat(16)}`;
-    await seedSession(db, root, a, cwd, { prompt: "Relative data root" });
-    db.close();
-
     const relative = path.relative(process.cwd(), root);
     if (!relative || path.isAbsolute(relative)) return;
+    // Keep the workspace deeper than the `..` segments in `relative`, so resolving the
+    // relative root against the workspace cannot clamp at the filesystem root back to `root`.
+    const ups = relative.split(path.sep).filter((part) => part === "..").length;
+    const deepCwd = path.join(
+      root,
+      ...Array.from({ length: ups + 3 }, (_, index) => `level-${index}`),
+      "project",
+    );
+    await mkdir(deepCwd, { recursive: true });
+    expect(path.resolve(deepCwd, relative)).not.toBe(root);
+    await seedSession(db, root, a, deepCwd, { prompt: "Relative data root" });
+    db.close();
+
     const importer = new MiniMaxCodeSessionImport({ MINIMAX_DATA_DIR: relative });
     expect(await importer.listCandidates()).toEqual({ ok: true, value: [] });
     expect(await importer.resolveCandidate(a)).toMatchObject({

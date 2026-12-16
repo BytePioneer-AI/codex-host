@@ -31,6 +31,7 @@ import type {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { EMPTY_CHAT_SNAPSHOT, type ChatSnapshot } from "../contract/snapshot.ts";
 import type {
+  ChatNodeOwnerProps,
   ChatViewSlotProps,
   ReadOnlyChatOwnerProps,
   RenderMessageImages,
@@ -87,6 +88,7 @@ export interface ReadOnlyChatInjected {
     import("../contract/presentation.ts").ChatPresentationPolicy
   >;
   readonly openExternalLink: (url: string) => void;
+  readonly openFile?: ChatNodeOwnerProps["openFile"];
   readonly openLinkInSidebar?: (url: string) => boolean;
 }
 
@@ -126,6 +128,7 @@ function ReadOnlyChatViewInner({
   presentation,
   openExternalLink,
   openLinkInSidebar,
+  openFile = NOOP_FILE,
   t,
 }: ReadOnlyChatViewProps): ReactNode {
   const toWindowEntries = (
@@ -438,7 +441,7 @@ function ReadOnlyChatViewInner({
                   openExternalLink={openExternalLink}
                   openLinkInSidebar={openLinkInSidebar}
                   hideLocalFileActions={true}
-                  openFile={NOOP_FILE}
+                  openFile={openFile}
                   t={t}
                 >
                   <ChatNodeList
@@ -454,7 +457,7 @@ function ReadOnlyChatViewInner({
                     useStore={useStore}
                     actions={actions}
                     cwd={cwd}
-                    openFile={NOOP_FILE}
+                    openFile={openFile}
                     openSkill={NOOP_SKILL}
                     inspectCall={undefined}
                     forkAt={undefined}

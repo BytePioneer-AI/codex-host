@@ -472,7 +472,25 @@ export function apply(ctx: Context): void {
       {
         name: "conversation.chat.readonly.sidechat",
         locale: NS,
-        inject: injectReadOnlyChat,
+        inject: (sessionId: SessionId): ReadOnlyChatInjected => ({
+          ...injectReadOnlyChat(),
+          openFile: (path, options) => {
+            // The side chat is detached; use the owning parent workspace for in-app previews.
+            // Even a modifier-click must not invoke OS-level actions from the transcript.
+            if (options?.external || options?.reveal) return;
+            const parent = ctx.sessions.list.getSnapshot().byId[sessionId];
+            if (parent === undefined || parent.projectionValues?.remoteHost != null) return;
+            void openWorkspaceLink(
+              ctx.remote.workspaceFiles,
+              ctx.sidebarRight,
+              sessionId,
+              parent.cwd,
+              path,
+              options?.line,
+              options?.change,
+            ).catch(() => {});
+          },
+        }),
       },
       ReadOnlyChatView,
     ),

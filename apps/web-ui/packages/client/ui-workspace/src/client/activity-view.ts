@@ -13,7 +13,11 @@ import {
 import { indexThreadForest } from "./thread-tree.ts";
 import type { SidebarGroupRoomItem } from "./contract/slots.ts";
 import { collectHiddenGroupMemberIds } from "./rows/sidebar-window.ts";
-import { resolveGroupMemberNodes, type GroupMemberTreeContext } from "./rows/group-member-tree.ts";
+import {
+  collectGroupShownMemberIds,
+  resolveGroupMemberNodes,
+  type GroupMemberTreeContext,
+} from "./rows/group-member-tree.ts";
 
 /** Activity priority bucket: lower number renders higher in the Activity View. */
 export type ActivityPriority = 0 | 1 | 2;
@@ -155,10 +159,6 @@ export function deriveActivityView(
   };
   const forest = deriveThreadForest(list, activeRowState, statuses);
   const hiddenMemberIds = collectHiddenGroupMemberIds(groupRooms);
-  const visibleForest =
-    hiddenMemberIds.size === 0
-      ? forest
-      : deriveThreadForest(list, activeRowState, statuses, hiddenMemberIds);
   const rawForestById = indexThreadForest(forest);
   const memberTreeContext: GroupMemberTreeContext = {
     list,
@@ -166,6 +166,30 @@ export function deriveActivityView(
     archivedSessionIds: rowState.archivedSessionIds,
     statuses,
   };
+  const memberNodesByRoom = groupRooms.map((room) =>
+    resolveGroupMemberNodes(
+      room,
+      `activity-group:${room.roomId}`,
+      rawForestById,
+      memberTreeContext,
+      { includeFormerThreads: true },
+    ),
+  );
+  let visibleForest = forest;
+  if (hiddenMemberIds.size > 0) {
+    // Hide only what a group member tree shows. A hidden member absent from the forest
+    // (archived, unpinned) leaves its delegated children as roots that no member tree
+    // contains, so those stay reachable as standalone rows.
+    const shownHiddenIds = new Set<string>();
+    for (const memberNodes of memberNodesByRoom) {
+      for (const id of collectGroupShownMemberIds(memberNodes)) {
+        if (hiddenMemberIds.has(id)) shownHiddenIds.add(id);
+      }
+    }
+    if (shownHiddenIds.size > 0) {
+      visibleForest = deriveThreadForest(list, activeRowState, statuses, shownHiddenIds);
+    }
+  }
 
   const candidates: {
     readonly kind: "session" | "group";
@@ -192,12 +216,7 @@ export function deriveActivityView(
 
   for (let index = 0; index < groupRooms.length; index++) {
     const room = groupRooms[index] as SidebarGroupRoomItem;
-    const memberNodes = resolveGroupMemberNodes(
-      room,
-      `activity-group:${room.roomId}`,
-      rawForestById,
-      memberTreeContext,
-    );
+    const memberNodes = memberNodesByRoom[index] as readonly SessionNode[];
     let priority: ActivityPriority | null = null;
     let updatedAt = room.updatedAt;
     const consider = (node: SessionNode): void => {

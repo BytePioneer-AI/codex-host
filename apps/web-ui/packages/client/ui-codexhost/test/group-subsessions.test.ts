@@ -372,6 +372,62 @@ describe("group delegated subsession derivation", () => {
     expect(quietSummary.subsessionTotalCount).toBe(2);
   });
 
+  it("counts a seat's earlier bound threads and their descendants in room activity", () => {
+    const room = makeRoom("room-former", "Former Seats", [
+      {
+        memberId: "m-1",
+        threadId: "t-current",
+        formerThreadIds: ["t-old"],
+        showInSidebar: false,
+      },
+    ]);
+    const list = makeList([
+      makeSummary("t-current", { updatedAt: 100 }),
+      makeSummary("t-old", { running: true, updatedAt: 120 }),
+      makeSummary("old-child", { parent: "t-old", running: true, updatedAt: 300 }),
+      makeSummary("old-grandchild", { parent: "old-child", updatedAt: 400 }),
+    ]);
+    const statuses = makeStatuses([
+      ["t-old", { running: true }],
+      ["old-child", { running: true }],
+      [
+        "old-grandchild",
+        {
+          pendingInteraction: {
+            key: "req-former",
+            kind: "question",
+            sessionId: SessionId("old-grandchild"),
+          },
+        },
+      ],
+    ]);
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses);
+    expect(delegated.items.map((item) => [item.threadId, item.memberId, item.status])).toEqual([
+      [SessionId("old-grandchild"), "m-1", "needsYou"],
+      [SessionId("old-child"), "m-1", "running"],
+      [SessionId("t-old"), "m-1", "running"],
+    ]);
+    expect(delegated.runningCount).toBe(2);
+    expect(delegated.needsYouCount).toBe(1);
+    expect(delegated.totalCount).toBe(3);
+    expect(delegated.activeSubsessionsByMember["m-1"]).toEqual({
+      totalCount: 3,
+      runningCount: 2,
+      needsYouCount: 1,
+      activeCount: 3,
+    });
+
+    const activity = deriveRoomActivity(room, list, statuses);
+    expect(activity.activeCount).toBe(1);
+    expect(activity.memberRunningCount).toBe(0);
+    expect(activity.runningCount).toBe(2);
+    expect(activity.needsYouCount).toBe(1);
+    expect(activity.subsessionRunningCount).toBe(2);
+    expect(activity.subsessionNeedsYouCount).toBe(1);
+    expect(activity.subsessionTotalCount).toBe(3);
+  });
+
   it("finds owning room for direct members and multi-level descendants", () => {
     const room = makeRoom("room-ret", "Release", [
       { memberId: "m-1", threadId: "t-1", showInSidebar: false },

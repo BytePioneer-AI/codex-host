@@ -489,11 +489,15 @@ export function deriveSidebarGroupRooms(
       memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
       hiddenMemberThreadIds,
       members: activeMembers.map((member) => {
+        const formerThreadIds = [...new Set(member.formerThreadIds ?? [])]
+          .filter((threadId) => threadId !== member.threadId)
+          .map((threadId) => threadId as SessionId);
         const remoteHostId = memberRemoteHostIdOf(member, room);
         if (remoteHostId === undefined) {
           return {
             memberId: member.memberId,
             threadId: member.threadId as SessionId,
+            ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
             displayName: member.displayName,
             openable: true,
           };
@@ -502,6 +506,7 @@ export function deriveSidebarGroupRooms(
         return {
           memberId: member.memberId,
           threadId: member.threadId as SessionId,
+          ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
           displayName: member.displayName,
           openable: false,
           remote: {

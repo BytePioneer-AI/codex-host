@@ -14,9 +14,18 @@ export interface GroupMemberTreeContext {
 
 interface CandidateMember {
   readonly threadId: SessionId;
+  readonly formerThreadIds?: readonly SessionId[] | undefined;
   readonly displayName: string;
   readonly openable: boolean;
   readonly remote?: SidebarGroupMemberItem["remote"] | undefined;
+}
+
+export interface ResolveGroupMemberNodesOptions {
+  /**
+   * Attach each seat's earlier bound Threads (`formerThreadIds`) and their delegation
+   * subtrees beneath that member row (Activity View group rows).
+   */
+  readonly includeFormerThreads?: boolean | undefined;
 }
 
 function resolveRemoteInfo(
@@ -98,12 +107,14 @@ function buildFallbackMemberNode(
  * - Retains fallback rows for active members absent from `rawForest` (remote/offline
  *   members as disabled rows with remote markers; blank/unloaded/archived local members
  *   as clickable entries that load/open by ID).
+ * - Optionally attaches former seat Threads and their subtrees beneath their member row.
  */
 export function resolveGroupMemberNodes(
   room: SidebarGroupRoomItem | undefined,
   parentRowKey: string,
   forestById: ReadonlyMap<string, SessionNode>,
   context?: GroupMemberTreeContext,
+  options?: ResolveGroupMemberNodesOptions,
 ): SessionNode[] {
   if (room === undefined) return [];
   const rawMembers: readonly CandidateMember[] =
@@ -137,17 +148,110 @@ export function resolveGroupMemberNodes(
     }
   }
 
+  const formerChildrenByThreadId = new Map<string, SessionNode[]>();
+  if (
+    options?.includeFormerThreads === true &&
+    room.remote === undefined &&
+    candidates.some((candidate) => (candidate.formerThreadIds?.length ?? 0) > 0)
+  ) {
+    const memberRootIds = new Set(candidates.map((candidate) => candidate.threadId));
+    const claimedFormerIds = new Set<string>();
+    const pendingFormer: { readonly owner: CandidateMember; readonly node: SessionNode }[] = [];
+    for (const candidate of candidates) {
+      for (const formerThreadId of candidate.formerThreadIds ?? []) {
+        if (formerThreadId === candidate.threadId) continue;
+        if (memberRootIds.has(formerThreadId)) continue;
+        if (coveredByAncestor.has(formerThreadId)) continue;
+        if (claimedFormerIds.has(formerThreadId)) continue;
+        const node = forestById.get(formerThreadId);
+        if (node === undefined) continue;
+        claimedFormerIds.add(formerThreadId);
+        pendingFormer.push({ owner: candidate, node });
+      }
+    }
+    const formerRootIds = new Set(pendingFormer.map(({ node }) => node.id));
+    const nestedFormerIds = new Set<string>();
+    for (const { node } of pendingFormer) {
+      for (const descendantId of node.tree?.descendantIds ?? []) {
+        if (formerRootIds.has(descendantId)) nestedFormerIds.add(descendantId);
+      }
+    }
+    for (const { owner, node } of pendingFormer) {
+      if (nestedFormerIds.has(node.id)) continue;
+      const descendantIds = node.tree?.descendantIds ?? [];
+      // A subtree holding a current member root stays in place so that member keeps its own row.
+      if (descendantIds.some((descendantId) => memberRootIds.has(descendantId))) continue;
+      for (const descendantId of descendantIds) {
+        coveredByAncestor.add(descendantId);
+      }
+      const siblings = formerChildrenByThreadId.get(owner.threadId) ?? [];
+      siblings.push(node);
+      formerChildrenByThreadId.set(owner.threadId, siblings);
+    }
+  }
+
   const nodes: SessionNode[] = [];
   for (const candidate of candidates) {
     if (coveredByAncestor.has(candidate.threadId)) continue;
     const forestNode = resolvedForest.get(candidate.threadId);
+    let node: SessionNode;
     if (forestNode !== undefined) {
-      nodes.push(shiftThreadTreeDepth(forestNode, 1, parentRowKey));
+      node = shiftThreadTreeDepth(forestNode, 1, parentRowKey);
     } else {
-      nodes.push(buildFallbackMemberNode(candidate, room, parentRowKey, context));
+      node = buildFallbackMemberNode(candidate, room, parentRowKey, context);
     }
+    const formerNodes = formerChildrenByThreadId.get(candidate.threadId);
+    if (formerNodes !== undefined && formerNodes.length > 0) {
+      node = appendTreeNodeChildren(
+        node,
+        formerNodes.map((formerNode) => shiftThreadTreeDepth(formerNode, 2, node.id)),
+      );
+    }
+    nodes.push(node);
   }
   return nodes;
+}
+
+/** Recompute a node's ThreadTreeInfo after attaching extra children (e.g. former seat subtrees). */
+function appendTreeNodeChildren(root: SessionNode, extras: readonly SessionNode[]): SessionNode {
+  const info = root.tree;
+  if (info === undefined || extras.length === 0) return root;
+  const children = [...info.children, ...extras].sort(
+    (left, right) =>
+      right.updatedAt - left.updatedAt || String(left.id).localeCompare(String(right.id)),
+  );
+  const descendantIds: string[] = [];
+  let unarchivedDescendantCount = 0;
+  let running = 0;
+  let pendingInteraction = 0;
+  let completed = 0;
+  let updatedAt = root.updatedAt;
+  for (const child of children) {
+    descendantIds.push(child.id, ...(child.tree?.descendantIds ?? []));
+    unarchivedDescendantCount +=
+      Number(child.archived !== true) +
+      (child.tree?.unarchivedDescendantCount ?? child.tree?.descendantCount ?? 0);
+    updatedAt = Math.max(updatedAt, child.tree?.updatedAt ?? child.updatedAt);
+    running +=
+      Number(Boolean(child.running) || (child.runningSubagentCount ?? 0) > 0) +
+      (child.tree?.activity.running ?? 0);
+    pendingInteraction +=
+      Number(child.pendingInteraction !== undefined) +
+      (child.tree?.activity.pendingInteraction ?? 0);
+    completed += Number(Boolean(child.completed)) + (child.tree?.activity.completed ?? 0);
+  }
+  return {
+    ...root,
+    tree: {
+      ...info,
+      children,
+      descendantIds,
+      descendantCount: descendantIds.length,
+      unarchivedDescendantCount,
+      activity: { running, pendingInteraction, completed },
+      updatedAt,
+    },
+  };
 }
 
 /** Collect every session ID already rendered inside a group's member tree (roots + descendants). */

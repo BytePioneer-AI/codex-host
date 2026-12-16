@@ -143,6 +143,8 @@ export interface SessionRowScheduleOwnerProps {
 export interface SidebarGroupMemberItem {
   readonly memberId: string;
   readonly threadId: SessionId;
+  /** Earlier Threads previously bound to this seat before reset/rebind, most recent last. */
+  readonly formerThreadIds?: readonly SessionId[] | undefined;
   readonly displayName: string;
   /** Only local Threads can be opened natively; remote members stay listed but disabled. */
   readonly openable: boolean;

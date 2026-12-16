@@ -216,6 +216,7 @@ describe("deriveSidebarGroupRooms", () => {
       {
         memberId: "m-hidden",
         threadId: SessionId("t-hidden"),
+        formerThreadIds: [SessionId("t-former")],
         displayName: "m-hidden",
         openable: true,
       },

@@ -143,8 +143,9 @@ function compareDelegatedThreadItems(
 
 /**
  * Derive all delegated descendant subsessions spawned by non-removed members of `room`
- * (including recursive grandchildren), sorted active-first (`needsYou` > `running` > `failed` > `completed`)
- * then newest `updatedAt`, together with per-member active counts for header avatar badges.
+ * (including recursive grandchildren and threads rooted in a seat's earlier bindings),
+ * sorted active-first (`needsYou` > `running` > `failed` > `completed`) then newest
+ * `updatedAt`, together with per-member active counts for header avatar badges.
  */
 export function deriveRoomDelegatedThreads(
   room: GroupRoom,
@@ -157,6 +158,17 @@ export function deriveRoomDelegatedThreads(
     if (member.status === "removed") continue;
     if (!memberByThreadId.has(member.threadId)) {
       memberByThreadId.set(member.threadId, member);
+    }
+  }
+  // Current bindings keep priority; former seat threads join as seat-owned roots.
+  const seatOwnerByThreadId = new Map(memberByThreadId);
+  for (const member of room.members) {
+    if (member.status === "removed") continue;
+    for (const formerThreadId of member.formerThreadIds ?? []) {
+      if (formerThreadId === member.threadId) continue;
+      if (!seatOwnerByThreadId.has(formerThreadId)) {
+        seatOwnerByThreadId.set(formerThreadId, member);
+      }
     }
   }
   if (memberByThreadId.size === 0) {
@@ -192,12 +204,19 @@ export function deriveRoomDelegatedThreads(
       if (parentId === null || visited.has(parentId)) break;
       visited.add(parentId);
       depth += 1;
-      const matched = memberByThreadId.get(parentId);
+      const matched = seatOwnerByThreadId.get(parentId);
       if (matched !== undefined) {
         ownerMember = matched;
         break;
       }
       cursor = sessionList.byId[parentId as SessionId];
+    }
+    if (ownerMember === undefined) {
+      const formerOwner = seatOwnerByThreadId.get(summary.id);
+      if (formerOwner !== undefined) {
+        ownerMember = formerOwner;
+        depth = 1;
+      }
     }
 
     if (ownerMember === undefined) continue;

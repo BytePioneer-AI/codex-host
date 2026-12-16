@@ -125,6 +125,7 @@ function makeRoom(
     title?: string;
     pinned?: boolean;
     hasUnreadMessages?: boolean;
+    formerThreadIds?: Readonly<Record<string, readonly string[]>>;
   } = {},
 ): SidebarGroupRoomItem {
   const memberThreadIds = options.memberThreadIds ?? [];
@@ -135,12 +136,18 @@ function makeRoom(
     updatedAt: options.updatedAt ?? 100,
     memberThreadIds: memberThreadIds.map((id) => SessionId(id)),
     hiddenMemberThreadIds: (options.hiddenMemberThreadIds ?? []).map((id) => SessionId(id)),
-    members: memberThreadIds.map((id, index) => ({
-      memberId: `${roomId}-member-${String(index)}`,
-      threadId: SessionId(id),
-      displayName: id,
-      openable: true,
-    })),
+    members: memberThreadIds.map((id, index) => {
+      const formerThreadIds = (options.formerThreadIds?.[id] ?? []).map((threadId) =>
+        SessionId(threadId),
+      );
+      return {
+        memberId: `${roomId}-member-${String(index)}`,
+        threadId: SessionId(id),
+        ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
+        displayName: id,
+        openable: true,
+      };
+    }),
     ...(options.hasUnreadMessages === undefined
       ? {}
       : { hasUnreadMessages: options.hasUnreadMessages }),
@@ -712,6 +719,119 @@ describe("deriveActivityView", () => {
     expect(groupEntry.memberNodes[0]?.tree?.children.map((child) => child.id)).toEqual([
       SessionId("delegated-runner"),
     ]);
+  });
+
+  it("keeps active descendants of an archived hidden member as standalone rows while shown members stay folded", () => {
+    const list = makeList([
+      makeSession("archived-hidden", { updatedAt: 100 }),
+      makeSession("orphan-question", { parent: "archived-hidden", updatedAt: 600 }),
+      makeSession("seated-hidden", { updatedAt: 200 }),
+      makeSession("seated-runner", { parent: "seated-hidden", running: true, updatedAt: 500 }),
+    ]);
+    const statuses = makeStatuses({
+      "orphan-question": { pendingKind: "question" },
+      "seated-runner": { running: true },
+    });
+    const rowState: SessionRowState = {
+      ...defaultRowState,
+      archivedSessionIds: [SessionId("archived-hidden")],
+    };
+    // The hidden set follows delegation, so it still lists the archived member's descendants.
+    const rooms = [
+      makeRoom("room-mixed-hidden", {
+        updatedAt: 100,
+        memberThreadIds: ["archived-hidden", "seated-hidden"],
+        hiddenMemberThreadIds: [
+          "archived-hidden",
+          "orphan-question",
+          "seated-hidden",
+          "seated-runner",
+        ],
+      }),
+    ];
+
+    const projection = deriveActivityView(list, rowState, statuses, rooms);
+
+    // The archived member's fallback row has no children, so nothing shows `orphan-question`
+    // inside the group: it must stay reachable as its own row.
+    expect(projection.entries.map(entryLabel)).toEqual([
+      "session:orphan-question",
+      "group:room-mixed-hidden",
+    ]);
+    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("orphan-question")]);
+    expect(projection.pendingCount).toBe(1);
+    expect(projection.runningCount).toBe(1);
+    expect(projection.hasAttention).toBe(true);
+    const groupEntry = projection.entries[1];
+    if (groupEntry?.kind !== "group") throw new Error("expected a group entry");
+    expect(groupEntry.priority).toBe(1);
+    expect(groupEntry.memberNodes.map((node) => [node.id, node.archived])).toEqual([
+      [SessionId("archived-hidden"), true],
+      [SessionId("seated-hidden"), false],
+    ]);
+  });
+
+  it("keeps a current member row when a seat's earlier thread subtree contains that member thread", () => {
+    const list = makeList([
+      makeSession("old-seat", { updatedAt: 100 }),
+      makeSession("promoted", { parent: "old-seat", running: true, updatedAt: 500 }),
+      makeSession("new-seat", { updatedAt: 120 }),
+    ]);
+    const statuses = makeStatuses({ promoted: { running: true } });
+    const room = makeRoom("room-seat", {
+      updatedAt: 100,
+      memberThreadIds: ["promoted", "new-seat"],
+      formerThreadIds: { "new-seat": ["old-seat"] },
+    });
+    const rawForest = deriveThreadForest(list, defaultRowState, statuses);
+
+    const resolved = resolveGroupMemberNodes(
+      room,
+      "activity-group:room-seat",
+      indexThreadForest(rawForest),
+      { list, statuses },
+      { includeFormerThreads: true },
+    );
+
+    // The current binding wins: `promoted` keeps its own member row instead of being
+    // swallowed as a descendant of the other seat's earlier thread.
+    expect(resolved.map((node) => node.id)).toEqual([SessionId("promoted"), SessionId("new-seat")]);
+    expect(resolved[1]?.tree?.children).toEqual([]);
+  });
+
+  it("folds a seat's earlier bound threads and their delegated descendants into the group row", () => {
+    const list = makeList([
+      makeSession("current", { updatedAt: 100 }),
+      makeSession("old", { updatedAt: 120 }),
+      makeSession("drawing", { parent: "old", running: true, updatedAt: 500 }),
+    ]);
+    const statuses = makeStatuses({ drawing: { running: true } });
+    const rooms = [
+      makeRoom("room-former", {
+        updatedAt: 100,
+        memberThreadIds: ["current"],
+        hiddenMemberThreadIds: ["current"],
+        formerThreadIds: { current: ["old"] },
+      }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    expect(projection.entries.map(entryLabel)).toEqual(["session:old", "group:room-former"]);
+    expect(projection.entries.map((entry) => entry.priority)).toEqual([1, 1]);
+    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("old")]);
+    expect(projection.runningCount).toBe(1);
+    expect(projection.hasAttention).toBe(false);
+    const groupEntry = projection.entries.find((entry) => entry.kind === "group");
+    if (groupEntry?.kind !== "group") throw new Error("expected a group entry");
+    const memberNode = groupEntry.memberNodes[0];
+    expect(groupEntry.memberNodes.map((node) => node.id)).toEqual([SessionId("current")]);
+    expect(memberNode?.tree?.children.map((child) => child.id)).toEqual([SessionId("old")]);
+    expect(memberNode?.tree?.children[0]?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("drawing"),
+    ]);
+    expect(memberNode?.tree?.descendantIds).toEqual([SessionId("old"), SessionId("drawing")]);
+    expect(memberNode?.tree?.activity.running).toBe(1);
   });
 
   it("keeps group-only activity out of the empty state and reflects pending/unread groups in hasAttention", () => {

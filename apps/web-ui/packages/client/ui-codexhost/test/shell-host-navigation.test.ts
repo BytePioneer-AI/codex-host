@@ -62,6 +62,27 @@ function createTarget() {
   };
 }
 
+function createFakeTimers() {
+  let nextId = 1;
+  const pending = new Map<number, { callback: () => void; delay: number }>();
+  return {
+    setTimeout: (callback: () => void, delay: number) => {
+      const id = nextId++;
+      pending.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeout: (id: number) => {
+      pending.delete(id);
+    },
+    pendingDelays: () => [...pending.values()].map((timer) => timer.delay),
+    runPending: () => {
+      const timers = [...pending.values()];
+      pending.clear();
+      for (const timer of timers) timer.callback();
+    },
+  };
+}
+
 function createShellDocument() {
   let hasAppRoot = false;
   const document = Object.assign(new EventTarget(), {
@@ -69,7 +90,10 @@ function createShellDocument() {
     getElementById: (id: string) => (id === "root" && hasAppRoot ? {} : null),
   });
   const resolveDispatch = vi.fn();
+  const timers = createFakeTimers();
   const shellWindow = Object.assign(new EventTarget(), {
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
     __TAURI_INTERNALS__: {
       invoke: async (name: string, payload: unknown) => {
         if (name === "resolve_host_route_dispatch") resolveDispatch(payload);
@@ -94,6 +118,7 @@ function createShellDocument() {
     };
   return {
     resolveDispatch,
+    timers,
     dispatch: __codexhostDispatchHostRoute,
     navigation: __codexhostHostNavigation,
     parseAppRoot: () => {
@@ -108,7 +133,7 @@ function createShellDocument() {
 
 describe("shell host navigation", () => {
   it("keeps only the last route dispatched before the Web UI subscribes", () => {
-    const { dispatch, navigation, parseAppRoot, finishParsing, resolveDispatch } =
+    const { dispatch, navigation, parseAppRoot, finishParsing, resolveDispatch, timers } =
       createShellDocument();
 
     dispatch("/?session=a", 1);
@@ -118,20 +143,35 @@ describe("shell host navigation", () => {
     dispatch("/?session=c", 3);
     dispatch("", 4);
     dispatch(undefined, 5);
-    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 3, accepted: true }]]);
+    expect(resolveDispatch).not.toHaveBeenCalled();
+    expect(timers.pendingDelays()).toEqual([5000]);
     const listener = vi.fn();
     const unsubscribe = navigation.onRoute(listener);
     finishParsing();
     expect(listener.mock.calls).toEqual([["/?session=c"]]);
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 3, accepted: true }]]);
+    expect(timers.pendingDelays()).toEqual([]);
 
     dispatch("/?session=d", 6);
     expect(listener.mock.calls).toEqual([["/?session=c"], ["/?session=d"]]);
+    expect(resolveDispatch.mock.calls).toEqual([
+      [{ revision: 3, accepted: true }],
+      [{ revision: 6, accepted: true }],
+    ]);
     unsubscribe();
     dispatch("/?session=e", 7);
     expect(listener).toHaveBeenCalledTimes(2);
+    expect(resolveDispatch).toHaveBeenCalledTimes(2);
+    expect(timers.pendingDelays()).toEqual([5000]);
     const late = vi.fn();
     navigation.onRoute(late);
     expect(late.mock.calls).toEqual([["/?session=e"]]);
+    expect(resolveDispatch.mock.calls).toEqual([
+      [{ revision: 3, accepted: true }],
+      [{ revision: 6, accepted: true }],
+      [{ revision: 7, accepted: true }],
+    ]);
+    expect(timers.pendingDelays()).toEqual([]);
   });
 
   it("delivers a route clicked before the app root is parsed when the Web UI subscribes", () => {
@@ -140,11 +180,54 @@ describe("shell host navigation", () => {
     dispatch("/?session=a", 1);
     dispatch("/?session=b", 2);
     parseAppRoot();
+    expect(resolveDispatch).not.toHaveBeenCalled();
     const listener = vi.fn();
     navigation.onRoute(listener);
     finishParsing();
     expect(listener.mock.calls).toEqual([["/?session=b"]]);
     expect(resolveDispatch.mock.calls).toEqual([[{ revision: 2, accepted: true }]]);
+  });
+
+  it("accepts the latest queued route when the Web UI subscribes before the grace expires", () => {
+    const { dispatch, navigation, parseAppRoot, finishParsing, resolveDispatch, timers } =
+      createShellDocument();
+    parseAppRoot();
+    finishParsing();
+    dispatch("/?session=a", 1);
+    dispatch("/?session=b", 2);
+    expect(resolveDispatch).not.toHaveBeenCalled();
+    expect(timers.pendingDelays()).toEqual([5000]);
+
+    const listener = vi.fn();
+    navigation.onRoute(listener);
+    expect(listener.mock.calls).toEqual([["/?session=b"]]);
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 2, accepted: true }]]);
+    expect(timers.pendingDelays()).toEqual([]);
+    timers.runPending();
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 2, accepted: true }]]);
+  });
+
+  it("declines a queued route when the app root exists but the Web UI never subscribes", () => {
+    const { dispatch, navigation, parseAppRoot, finishParsing, resolveDispatch, timers } =
+      createShellDocument();
+    dispatch("/?session=a", 1);
+    dispatch("/?session=b", 2);
+    parseAppRoot();
+    finishParsing();
+    expect(resolveDispatch).not.toHaveBeenCalled();
+    expect(timers.pendingDelays()).toEqual([5000]);
+
+    dispatch("/?session=c", 3);
+    expect(resolveDispatch).not.toHaveBeenCalled();
+    expect(timers.pendingDelays()).toEqual([5000]);
+    timers.runPending();
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 3, accepted: false }]]);
+    expect(timers.pendingDelays()).toEqual([]);
+
+    const late = vi.fn();
+    navigation.onRoute(late);
+    expect(late).not.toHaveBeenCalled();
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 3, accepted: false }]]);
   });
 
   it.each(["during parsing", "after parsing"])(

@@ -280,48 +280,109 @@ function __codexhostDesktopShellInit(config) {
       },
     });
 
-    // The app root exists before the Web UI subscribes. Give the parser time
-    // to reach it, then decline documents like the standalone sign-in page.
+    // The app root exists in static HTML even when the app modules never load,
+    // so a Web UI subscription to onRoute is what confirms the document can
+    // take routes. A queued route waits for that subscription; after a bounded
+    // grace it is declined so the shell performs a full navigation fallback
+    // instead of leaving the user on a page that cannot accept it. Five seconds
+    // covers slow app startup and module loading without stranding a failed
+    // document for long.
+    const HOST_ROUTE_SUBSCRIBE_TIMEOUT_MS = 5000;
     const hostRouteListeners = new Set();
-    let pendingDocumentRoute = null;
     let pendingHostRoute = null;
-    const dispatchHostRoute = (route) => {
-      if (hostRouteListeners.size === 0) {
-        pendingHostRoute = route;
-        return;
-      }
+    let pendingHostRouteTimer = null;
+
+    const clearPendingHostRouteTimer = () => {
+      if (pendingHostRouteTimer === null) return;
+      const canceller =
+        typeof window.clearTimeout === "function"
+          ? window.clearTimeout
+          : typeof clearTimeout === "function"
+            ? clearTimeout
+            : null;
+      if (canceller) canceller.call(window, pendingHostRouteTimer);
+      pendingHostRouteTimer = null;
+    };
+
+    const resolveHostRouteDispatch = (revision, accepted) => {
+      invoke("resolve_host_route_dispatch", { revision, accepted })?.catch(() => {});
+    };
+
+    const deliverHostRoute = (route) => {
       for (const listener of [...hostRouteListeners]) {
         try {
           listener(route);
         } catch {}
       }
     };
-    const resolveDocumentRoute = () => {
-      if (pendingDocumentRoute === null) return;
-      const accepted = document.getElementById("root") !== null;
-      if (!accepted && document.readyState === "loading") return;
-      const { route, revision } = pendingDocumentRoute;
-      pendingDocumentRoute = null;
-      if (accepted) dispatchHostRoute(route);
-      invoke("resolve_host_route_dispatch", { revision, accepted })?.catch(() => {});
+
+    const declinePendingHostRoute = () => {
+      if (pendingHostRoute === null) return;
+      const { revision } = pendingHostRoute;
+      pendingHostRoute = null;
+      clearPendingHostRouteTimer();
+      resolveHostRouteDispatch(revision, false);
     };
-    document.addEventListener("DOMContentLoaded", resolveDocumentRoute, { once: true });
+
+    const armPendingHostRouteTimer = () => {
+      if (pendingHostRoute === null || hostRouteListeners.size > 0) return;
+      if (pendingHostRouteTimer !== null) return;
+      const scheduler =
+        typeof window.setTimeout === "function"
+          ? window.setTimeout
+          : typeof setTimeout === "function"
+            ? setTimeout
+            : null;
+      if (!scheduler) return;
+      const queuedRevision = pendingHostRoute.revision;
+      pendingHostRouteTimer = scheduler.call(
+        window,
+        () => {
+          pendingHostRouteTimer = null;
+          if (pendingHostRoute !== null && pendingHostRoute.revision === queuedRevision) {
+            declinePendingHostRoute();
+          }
+        },
+        HOST_ROUTE_SUBSCRIBE_TIMEOUT_MS,
+      );
+    };
+
+    const resolvePendingHostRoute = () => {
+      if (pendingHostRoute === null) return;
+      if (document.getElementById("root") === null) {
+        // Wait for the parser to finish before classifying a document without
+        // the app root as a standalone sign-in page.
+        if (document.readyState === "loading") return;
+        declinePendingHostRoute();
+        return;
+      }
+      armPendingHostRouteTimer();
+    };
+
+    document.addEventListener("DOMContentLoaded", resolvePendingHostRoute, { once: true });
     window.__codexhostDispatchHostRoute = (route, revision) => {
       if (typeof route !== "string" || route.length === 0) return;
-      pendingDocumentRoute = { route, revision };
-      resolveDocumentRoute();
+      if (hostRouteListeners.size > 0) {
+        deliverHostRoute(route);
+        resolveHostRouteDispatch(revision, true);
+        return;
+      }
+      pendingHostRoute = { route, revision };
+      clearPendingHostRouteTimer();
+      resolvePendingHostRoute();
     };
     window.__codexhostHostNavigation = Object.freeze({
       onRoute: (listener) => {
         if (typeof listener !== "function") return () => {};
         hostRouteListeners.add(listener);
-        resolveDocumentRoute();
         if (pendingHostRoute !== null) {
-          const queued = pendingHostRoute;
+          const { route, revision } = pendingHostRoute;
           pendingHostRoute = null;
+          clearPendingHostRouteTimer();
           try {
-            listener(queued);
+            listener(route);
           } catch {}
+          resolveHostRouteDispatch(revision, true);
         }
         return () => {
           hostRouteListeners.delete(listener);

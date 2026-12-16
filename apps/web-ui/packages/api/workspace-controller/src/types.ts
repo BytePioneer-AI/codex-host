@@ -163,12 +163,20 @@ export interface WorkspacePinSessionRequest {
   readonly sessionId: SessionId;
 }
 
+/** One relative move within the visible pins of a single Host. */
+export interface WorkspaceReorderPinnedSessionRequest {
+  readonly sessionId: SessionId;
+  readonly targetSessionId: SessionId;
+  readonly position: "before" | "after";
+  readonly expectedSessionIds: readonly SessionId[];
+}
+
 /** Session requested for removal from the pin set. */
 export interface WorkspaceUnpinSessionRequest {
   readonly sessionId: SessionId;
 }
 
-/** Complete pinned Session set after a mutation, most recently pinned first. */
+/** Complete ordered pinned Session set after a mutation. */
 export interface WorkspacePinValue {
   readonly pinnedSessionIds: readonly SessionId[];
 }

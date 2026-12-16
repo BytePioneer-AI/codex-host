@@ -1,5 +1,5 @@
 /** Stable phone session tabs and their shared browser visibility preference. */
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionTarget } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { ConfigFormSnapshot } from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -14,7 +14,7 @@ import { IconChevronDownOutlineRegular, Toast } from "@deepseek-ai/dsh-client-ui
 import type { RecentVisit } from "./recent-visits.ts";
 import type { RecentNavigationSettings } from "./recent-navigation-settings.ts";
 import { RecentShortcut } from "./RecentShortcut.tsx";
-import { sessionActivity } from "./tree.ts";
+import { delegatedChildrenByParent, sessionActivity } from "./tree.ts";
 import { sessionStatuses, SessionStatusDots } from "./rows/session-status.tsx";
 import css from "./RecentNavigation.module.css";
 
@@ -45,8 +45,12 @@ function useVisitedRows({
   const visits = useVisits((value) => value);
   const list = useSessions((value) => value);
   const archived = useWorkspaces((value) => value.archivedSessionIds);
-  const archivedSet = new Set(archived);
+  const archivedSet = useMemo(() => new Set(archived), [archived]);
   const statuses = useSessionStatus((value) => value);
+  const childrenByParent = useMemo(
+    () => (visits.length === 0 ? undefined : delegatedChildrenByParent(list)),
+    [list, visits.length > 0],
+  );
   return visits.flatMap((visit) => {
     const summary = list.byId[visit.sessionId];
     if (summary === undefined || summary.blank || archivedSet.has(visit.sessionId)) return [];
@@ -54,7 +58,10 @@ function useVisitedRows({
       {
         visit,
         summary,
-        statuses: sessionStatuses(sessionActivity(summary, list, statuses, archivedSet), t),
+        statuses: sessionStatuses(
+          sessionActivity(summary, list, statuses, archivedSet, childrenByParent),
+          t,
+        ),
       },
     ];
   });

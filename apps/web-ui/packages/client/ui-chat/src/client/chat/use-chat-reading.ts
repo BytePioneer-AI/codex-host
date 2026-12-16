@@ -1,7 +1,12 @@
 /** Follow-tail ownership, saved-position restoration, and sampled reader movement. */
 import { useLayoutEffect, useState } from "react";
 import type { ChatScrollPosition, ChatViewSlotProps } from "../contract/slots.ts";
-import type { ChatViewport, ViewportLanding, ViewportScroll } from "./use-chat-viewport.ts";
+import type {
+  ChatViewport,
+  ViewportLanding,
+  ViewportMetrics,
+  ViewportScroll,
+} from "./use-chat-viewport.ts";
 import { useScrollFollow, type ScrollFollow } from "./use-scroll-follow.ts";
 
 const FOLLOW_THRESHOLD = 24;
@@ -34,6 +39,8 @@ export class ChatReading {
   private tailBounded = false;
   private tailHydrating = false;
   private restoreMode: BoundedRestoreMode = null;
+  /** Pre-growth floor from the last settled tail-following state. */
+  private tailAnchorFloor: number | null = null;
 
   constructor(
     private readonly viewport: ChatViewport,
@@ -125,8 +132,48 @@ export class ChatReading {
   /** Release bottom follow and pending sampling for an explicit navigation. */
   pauseFollowing(): void {
     this.restoreMode = null;
+    this.tailAnchorFloor = null;
     this.cancelPending();
     this.publish({ ...this.state, followingTail: false });
+  }
+
+  /**
+   * Persist any unsettled reader scroll before the view detaches so switching
+   * sessions within the sampling window never leaves a stale anchor behind.
+   */
+  flushForDetach(): void {
+    if (!this.pending) return;
+    const hadReaderMove = this.pendingMovedByReader;
+    this.cancelPending();
+    const scroll = this.viewport.readScroll();
+    if (scroll === null) return;
+    const movedByReader = hadReaderMove || scroll.movedByReader;
+    if (movedByReader) this.restoreMode = null;
+    const followingTail =
+      !this.tailBounded &&
+      (this.withinTailAnchor(scroll.metrics) || this.follow.sample(scroll.metrics, movedByReader));
+    if (followingTail) {
+      this.store.save(null);
+      return;
+    }
+    if (this.restoreMode === null) {
+      const position = this.viewport.capturePosition();
+      if (position !== null) this.store.save(position);
+    }
+  }
+
+  /**
+   * True when the reader is still within the follow threshold of the pre-growth
+   * tail floor, preventing concurrent content expansion from detaching tail follow.
+   */
+  private withinTailAnchor(metrics: ViewportMetrics): boolean {
+    if (!this.state.followingTail || this.tailBounded || this.tailAnchorFloor === null) {
+      return false;
+    }
+    return this.follow.nearBottom({
+      ...metrics,
+      floor: Math.min(this.tailAnchorFloor, metrics.floor),
+    });
   }
 
   /** Land at the current floor and clear saved reader position. */
@@ -201,7 +248,7 @@ export class ChatReading {
     if (scroll.movedByReader) this.restoreMode = null;
     if (
       (!movedByReader && this.state.followingTail) ||
-      (!this.tailBounded && movedByReader && scroll.metrics.top >= scroll.metrics.floor)
+      (!this.tailBounded && movedByReader && scroll.metrics.top >= scroll.metrics.floor - 1)
     ) {
       this.followTail();
       this.sampled?.({ position: null, movedByReader, followingTail: true });
@@ -220,13 +267,27 @@ export class ChatReading {
   onResize(widthChanged = false): void {
     const resizeLocked = this.viewport.hasActiveWidthResizeLock();
     if (this.pendingMovedByReader) {
-      if (!widthChanged && !resizeLocked) return;
+      if (!widthChanged && !resizeLocked) {
+        const scroll = this.viewport.readScroll();
+        if (
+          scroll !== null &&
+          this.withinTailAnchor(scroll.metrics) &&
+          !this.follow.nearBottom(scroll.metrics)
+        ) {
+          this.followTail();
+          this.sampled?.({ position: null, movedByReader: true, followingTail: true });
+        }
+        return;
+      }
       // Reader scrolled within the 500ms sampling window and then toggled a sidebar
       // or panel: settle non-tail reading ownership now so the pre-resize reading
       // anchor stays pinned across the width transition.
       const scroll = this.viewport.readScroll();
       if (scroll === null) return;
-      if (!this.tailBounded && this.follow.nearBottom(scroll.metrics)) {
+      if (
+        !this.tailBounded &&
+        (this.follow.nearBottom(scroll.metrics) || this.withinTailAnchor(scroll.metrics))
+      ) {
         this.followTail();
         this.sampled?.({ position: null, movedByReader: true, followingTail: true });
         return;
@@ -278,6 +339,7 @@ export class ChatReading {
     initialized = true,
     persist = true,
   ): void {
+    this.tailAnchorFloor = followingTail ? landing.metrics.floor : null;
     if (persist) {
       if (followingTail) this.store.save(null);
       else if (landing.position !== null) this.store.save(landing.position);
@@ -326,10 +388,16 @@ export class ChatReading {
     if (scroll === null) return;
     const movedByReader = hadReaderMove || scroll.movedByReader;
     if (movedByReader) this.restoreMode = null;
-    const followingTail = !this.tailBounded && this.follow.sample(scroll.metrics, movedByReader);
+    const grewWhileAtTail =
+      !this.tailBounded &&
+      !this.follow.nearBottom(scroll.metrics) &&
+      this.withinTailAnchor(scroll.metrics);
+    const followingTail =
+      grewWhileAtTail || (!this.tailBounded && this.follow.sample(scroll.metrics, movedByReader));
     let position: ChatScrollPosition | null = null;
-    if (!movedByReader && followingTail) this.followTail();
+    if (grewWhileAtTail || (!movedByReader && followingTail)) this.followTail();
     else {
+      this.tailAnchorFloor = followingTail ? scroll.metrics.floor : null;
       position = followingTail ? null : this.viewport.capturePosition();
       this.viewport.acknowledge(scroll.metrics);
       if (this.restoreMode === null && (followingTail || position !== null)) {

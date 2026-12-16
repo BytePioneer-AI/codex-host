@@ -18,7 +18,8 @@ export function observeControlRow(
   const observed = new Set<Element>();
 
   const revealFocus = (): void => {
-    if (!last.phone || row.hasAttribute("data-toolbar-activity")) return;
+    if (!row.hasAttribute("data-phone-toolbar") || row.hasAttribute("data-toolbar-activity"))
+      return;
     const active = row.ownerDocument.activeElement;
     if (!(active instanceof HTMLElement) || !row.contains(active)) return;
     if (active.closest("[data-toolbar-fixed]")) return;
@@ -67,8 +68,11 @@ export function observeControlRow(
   const measure = (): void => {
     if (disposed) return;
     const phone = row.closest("[data-phone]") !== null;
-    const wasPhone = last.phone;
-    setAttr(row, "data-phone-toolbar", phone);
+    // Opening a sidebar can leave a desktop frame with a phone-sized composer.
+    // Share the scrollport, but keep its media actions inline outside phone mode.
+    const width = row.getBoundingClientRect().width;
+    const singleLine = phone || (width > 0 && width <= 560);
+    setAttr(row, "data-phone-toolbar", singleLine);
     if (row.hasAttribute("data-toolbar-activity")) {
       if (phone !== last.phone) {
         last = { ...last, phone };
@@ -82,8 +86,8 @@ export function observeControlRow(
     // Synchronous style reads finish before paint; no lifecycle changes.
     setAttr(row, "data-model-compact", false);
     setAttr(row, "data-actions-overflow", false);
-    setAttr(row, "data-toolbar-measuring", phone);
-    if (phone) {
+    setAttr(row, "data-toolbar-measuring", singleLine);
+    if (singleLine) {
       // Intrinsic fixed-seat widths do not depend on the middle viewport. In
       // particular, reserve both Stop and Send when a continuable child runs.
       // Read both fixed seats before writing styles to avoid interleaved reflows.
@@ -137,23 +141,23 @@ export function observeControlRow(
         widths.reduce((sum, width) => sum + width, 0) + Math.max(0, widths.length - 1) * columnGap
       );
     };
-    const expanded = phone ? demand() : desktopDemand();
+    const expanded = singleLine ? demand() : desktopDemand();
     const currentScrollLeft = scrollport.scrollLeft;
-    const modelCompact = !phone && expanded > available;
-    const action = row.querySelector<HTMLElement>("[data-composer-overflow-action]");
+    const modelCompact = !phone && (singleLine ? width <= 460 : expanded > available);
+    const actions = row.querySelectorAll<HTMLElement>("[data-composer-overflow-action]");
     const menuTrigger = row.querySelector<HTMLButtonElement>('[data-toolbar-fixed="start"] button');
     // A read-only/preparing composer may lock + while an accessory stays live.
     // Keep that accessory in the scrollport rather than behind a disabled menu.
     const shouldOverflow =
       phone &&
-      action !== null &&
+      actions.length > 0 &&
       menuTrigger?.disabled === false &&
       expanded > available - (wasOverflow ? 2 : 0);
     // Keep the menu's candidate identity and a focused trigger stable until
     // that interaction ends. The middle viewport can scroll in either posture.
     const interacting =
       row.hasAttribute("data-command-menu-open") ||
-      (action !== null && action.contains(row.ownerDocument.activeElement));
+      Array.from(actions).some((action) => action.contains(row.ownerDocument.activeElement));
     const overflowActions = interacting ? wasOverflow : shouldOverflow;
 
     // Batch all post-measurement writes after reads complete.
@@ -164,11 +168,10 @@ export function observeControlRow(
       last = { phone, overflowActions };
       onLayout?.(last);
     }
-    if (currentScrollLeft !== 0) {
-      if (!phone || scrollport.scrollWidth <= scrollport.clientWidth) {
-        scrollport.scrollLeft = 0;
-      }
-    } else if (!phone && wasPhone) {
+    if (
+      currentScrollLeft !== 0 &&
+      (!singleLine || scrollport.scrollWidth <= scrollport.clientWidth)
+    ) {
       scrollport.scrollLeft = 0;
     }
     revealFocus();

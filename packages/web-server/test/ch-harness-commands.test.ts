@@ -50,14 +50,27 @@ it("preserves live/static/unspecified catalogs and native metadata without creat
   );
   assert.equal(host.threads.size, 1);
 });
-it("lists a Codex draft's workspace Skills before its first message, without creating a Thread", async (t) => {
-  const { host, state, thread, dispatch, inspect } = fixture(t);
-  state.official = true;
-  const created = await dispatch("session/create", { cwd: thread.cwd });
-  assert.ok(created.ok);
-  const draft = (created.value as { sessionId: string }).sessionId;
+it("lists draft catalogs for both Codex and external Harnesses without creating a Thread", async (t) => {
+  const { host, state, thread, dispatch, inspect, execute } = fixture(t);
+  const externalCreated = await dispatch("session/create", { cwd: thread.cwd });
+  assert.ok(externalCreated.ok);
+  const externalDraft = (externalCreated.value as { sessionId: string }).sessionId;
   host.requests.length = 0;
-  assert.deepEqual(await inspect(draft), { ok: true, value: state.draftCatalog });
+  assert.deepEqual(await inspect(externalDraft), { ok: true, value: state.draftCatalog });
+  assert.equal((await execute("fake.compact", externalDraft)).ok, false);
+  assert.deepEqual(host.requests, [
+    {
+      method: "codexhost/harness/commands/inspect",
+      params: { harnessId: "fake", cwd: thread.cwd },
+    },
+  ]);
+
+  state.official = true;
+  const codexCreated = await dispatch("session/create", { cwd: thread.cwd });
+  assert.ok(codexCreated.ok);
+  const codexDraft = (codexCreated.value as { sessionId: string }).sessionId;
+  host.requests.length = 0;
+  assert.deepEqual(await inspect(codexDraft), { ok: true, value: state.draftCatalog });
   assert.deepEqual(host.requests, [
     {
       method: "codexhost/harness/commands/inspect",
@@ -66,13 +79,12 @@ it("lists a Codex draft's workspace Skills before its first message, without cre
   ]);
   assert.equal(host.threads.size, 1);
 });
-it("allows official ownership but rejects unbound drafts, read-only children and missing Threads", async (t) => {
+it("allows official ownership but rejects draft execution, read-only children and missing Threads", async (t) => {
   const { host, thread, dispatch, inspect, execute } = fixture(t);
   const created = await dispatch("session/create", { cwd: thread.cwd });
   assert.ok(created.ok);
   const draft = (created.value as { sessionId: string }).sessionId;
   host.requests.length = 0;
-  assert.equal((await inspect(draft)).ok, false);
   assert.equal((await execute("fake.compact", draft)).ok, false);
   assert.equal(host.requests.length, 0);
   thread.parentThreadId = "parent";
@@ -123,16 +135,23 @@ it("preserves partial catalog warnings and admits native Codex default review wi
   state.catalog = harnessCommandCatalogSchema.parse({
     commands: [
       { id: "compact", invocation: "/compact", label: "Compact", argumentMode: "none" },
+      { id: "hermes.compress", invocation: "/compress", label: "/compress", argumentMode: "text" },
       { id: "review", invocation: "/review", label: "Review", argumentMode: "none" },
     ],
     source: "live",
     warnings: ["Skills unavailable"],
   });
   assert.deepEqual(await inspect(), { ok: true, value: state.catalog });
+  assert.equal((await execute("hermes.compress")).ok, true);
   assert.equal((await execute("review")).ok, true);
   assert.deepEqual(
-    host.requests.find((r) => r.method === "codexhost/thread/command/execute")?.params,
-    { threadId: thread.id, commandId: "review" },
+    host.requests
+      .filter((r) => r.method === "codexhost/thread/command/execute")
+      .map((r) => r.params),
+    [
+      { threadId: thread.id, commandId: "hermes.compress" },
+      { threadId: thread.id, commandId: "review" },
+    ],
   );
   assert.equal(
     host.requests.some((r) => r.method === "turn/start"),

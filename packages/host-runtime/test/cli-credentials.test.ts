@@ -107,19 +107,40 @@ describe("automatic local CLI credentials", () => {
 
   it("uses the implicit local client for delegation, watches, workspace listing and events", async () => {
     const f = await start();
-    expect(
-      (
-        await cli(
-          ["delegate", "start", "--harness", "pi", "--cwd", directory, "--task", "test"],
-          environment,
-        )
-      ).code,
-    ).toBe(0);
+    const started = await cli(
+      ["delegate", "start", "--harness", "pi", "--cwd", directory, "--task", "test"],
+      environment,
+    );
+    expect(started.code).toBe(0);
+    expect(started.body).not.toHaveProperty("watch");
     expect(f.api.start).toHaveBeenCalledWith(
       expect.objectContaining({ parentThreadId: "client:local-cli" }),
     );
+    expect(f.watchApi.watch).not.toHaveBeenCalled();
+
+    const watchedStart = await cli(
+      [
+        "delegate",
+        "start",
+        "--harness",
+        "pi",
+        "--cwd",
+        directory,
+        "--task",
+        "watched",
+        "--watch",
+        "true",
+      ],
+      environment,
+    );
+    expect(watchedStart.code).toBe(0);
+    expect(watchedStart.body).toMatchObject({
+      watch: { state: "watching", notifyThreadId: "client:local-cli" },
+    });
+    expect(f.watchApi.watch).toHaveBeenCalledTimes(1);
+
     expect((await cli(["thread", "watch", "child"], environment)).code).toBe(0);
-    expect(f.watchApi.watch).toHaveBeenCalledWith(
+    expect(f.watchApi.watch).toHaveBeenLastCalledWith(
       expect.objectContaining({ notifyThreadId: "client:local-cli" }),
     );
     expect((await cli(["thread", "list"], environment)).code).toBe(0);

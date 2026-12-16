@@ -229,6 +229,8 @@ export async function rendererRemoteSession(
         cwd: operation.cwd,
         historyMode: "paginated",
         model: operation.model,
+        ...(operation.roleSlug ? { roleSlug: operation.roleSlug } : {}),
+        ...(operation.thinkingOptionId === null ? { thinkingOptionId: null } : {}),
         ...(operation.serviceTier ? { serviceTier: operation.serviceTier } : {}),
         ...(operation.reasoningEffort
           ? { config: { model_reasoning_effort: operation.reasoningEffort } }

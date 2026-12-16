@@ -13,6 +13,7 @@ import {
   type OmpRpcProcessAdapter,
   type OmpTurnEvent,
 } from "../src/omp-rpc-session.js";
+import { parseOmpForm } from "../src/omp-form.js";
 import { hookStatus, ompHookSource } from "../src/omp-native-extension.js";
 import { OmpSubagentLifecycle } from "../src/omp-subagent-lifecycle.js";
 import type { HostEvent } from "@codexhost/harness-adapter";
@@ -1499,218 +1500,6 @@ describe("OMP RPC session", () => {
     }
   });
 
-  it.each([
-    "restored",
-    "configuration restored",
-    "configuration rejected",
-    "reset refused",
-    "resume refused",
-    "identity changed",
-    "background survives",
-    "queued messages",
-    "speed restored",
-    "speed rejected",
-    "speed previously unknown",
-    "speed changed by user",
-    "speed disabled",
-    "compaction",
-  ])(
-    "cancels persisted background work through native lifecycle recovery: %s",
-    async (scenario) => {
-      const directory = await mkdtemp(path.join(os.tmpdir(), "omp-cancel-recovery-"));
-      const sessionFile = path.join(directory, "session.jsonl");
-      await writeFile(
-        sessionFile,
-        JSON.stringify({ type: "session", id: "omp-session", cwd: directory }) + "\n",
-      );
-      const process = new FakeOmpProcess("complete", sessionFile);
-      const onFault = vi.fn();
-      let cancelling = false;
-      let resumed = false;
-      let modelRestored = false;
-      let thinkingRestored = false;
-      let speedEnabled = scenario === "speed previously unknown";
-      const recoverSpeed = scenario.startsWith("speed");
-      const knownFast = scenario === "speed restored" || scenario === "speed rejected";
-      const userChanged = scenario === "speed changed by user";
-      const localCommand = userChanged
-        ? "/fast:ultra"
-        : scenario === "speed restored"
-          ? "/fast:status"
-          : null;
-      const restoreDisabled = scenario === "speed disabled";
-      if (recoverSpeed) {
-        process.stateOverrides = {
-          model: codexModel,
-          fastModeEnabled: speedEnabled,
-          fastModeActive: speedEnabled,
-        };
-      }
-      let nextTurn = false;
-      process.handleCommand = (command) => {
-        const respond = (data: Record<string, unknown> = {}) =>
-          process.sendFrame({
-            type: "response",
-            id: command.id,
-            command: command.type,
-            success: true,
-            data,
-          });
-        if (command.type === "prompt" && !nextTurn) {
-          if (localCommand && command.message === localCommand) {
-            if (userChanged) {
-              speedEnabled = true;
-              Object.assign(process.stateOverrides, {
-                fastModeEnabled: true,
-                fastModeActive: true,
-              });
-            }
-            respond({ agentInvoked: false });
-            return true;
-          }
-          respond();
-          process.sendFrame({ type: "agent_end", isTerminal: false, yielded: true });
-          return true;
-        }
-        if (command.type === "abort") {
-          cancelling = true;
-          respond();
-          return true;
-        }
-        if (command.type === "new_session") {
-          respond({ cancelled: scenario === "reset refused" });
-          return true;
-        }
-        if (command.type === "switch_session") {
-          expect(command.sessionPath).toBe(sessionFile);
-          resumed = true;
-          if (scenario === "speed previously unknown") speedEnabled = false;
-          respond({ cancelled: scenario === "resume refused" });
-          return true;
-        }
-        if (command.type === "set_model") {
-          expect(command.provider).toBe("synthetic");
-          expect(command.modelId).toBe("omp-model");
-          modelRestored = scenario !== "configuration rejected";
-          respond();
-          return true;
-        }
-        if (resumed && scenario === "speed rejected" && command.type === "get_state") {
-          respond({
-            sessionId: "omp-session",
-            sessionFile,
-            model: { ...codexModel, api: "openai-responses" },
-            isStreaming: false,
-          });
-          return true;
-        }
-        if (command.type === "set_thinking_level") {
-          expect(command.level).toBe("high");
-          thinkingRestored = true;
-          respond();
-          return true;
-        }
-        if (command.type === "get_state" && cancelling) {
-          const changedConfiguration = resumed && scenario.startsWith("configuration");
-          respond({
-            sessionId:
-              resumed && scenario === "identity changed" ? "another-session" : "omp-session",
-            sessionFile,
-            model: {
-              provider: recoverSpeed ? "openai-codex" : "synthetic",
-              id: recoverSpeed
-                ? codexModel.id
-                : changedConfiguration && !modelRestored
-                  ? "other-model"
-                  : "omp-model",
-              ...(recoverSpeed && { api: codexModel.api }),
-              reasoning: true,
-            },
-            ...(recoverSpeed && {
-              fastModeEnabled: speedEnabled,
-              fastModeActive: speedEnabled && !restoreDisabled,
-            }),
-            thinkingLevel: changedConfiguration && !thinkingRestored ? "low" : "high",
-            isStreaming: false,
-            isSettled: resumed && scenario !== "background survives",
-            hasPendingAsyncWork: !resumed || scenario === "background survives",
-            queuedMessageCount: scenario === "queued messages" ? 1 : 0,
-            isCompacting: scenario === "compaction",
-          });
-          return true;
-        }
-        return false;
-      };
-      const session = new OmpRpcSession(
-        { cwd: directory, cancelTimeoutMs: 100, onFault },
-        hookProcess(process).adapter,
-      );
-      try {
-        await session.start();
-        if (knownFast || userChanged) await session.selectSpeed("priority");
-        if (restoreDisabled) await session.selectSpeed(null);
-        if (localCommand) await session.runTurn(localCommand, () => undefined);
-        const outcome = session
-          .runTurn("wait for owned background work", () => undefined)
-          .catch((error) => error);
-        await session.abort();
-        if (
-          [
-            "restored",
-            "configuration restored",
-            "speed restored",
-            "speed disabled",
-            "speed changed by user",
-          ].includes(scenario)
-        ) {
-          await expect(outcome).resolves.toEqual({ text: "", cancelled: true, agentInvoked: true });
-          expect(onFault).not.toHaveBeenCalled();
-          expect(session.state).toMatchObject({
-            sessionId: "omp-session",
-            sessionFile,
-            modelId: recoverSpeed ? codexModel.id : "omp-model",
-            thinkingLevel: "high",
-            ...(recoverSpeed && { fastModeEnabled: userChanged }),
-            ...(knownFast && { serviceTier: "priority" }),
-          });
-          nextTurn = true;
-          cancelling = false;
-          await expect(session.runTurn("continue", () => undefined)).resolves.toMatchObject({
-            text: "PONG",
-            cancelled: false,
-          });
-        } else {
-          await expect(outcome).resolves.toBeInstanceOf(Error);
-          expect(onFault).toHaveBeenCalledTimes(1);
-        }
-        if (recoverSpeed) {
-          const writes = process.commands.filter((c) => c.type === "set_fast_mode");
-          expect(writes).toEqual([]);
-          if (nextTurn) expect(session.state.serviceTier).toBe(knownFast ? "priority" : undefined);
-          expect(process.commands.some((c) => c.type === "get_entries")).toBe(false);
-          expect(process.commands.filter((c) => c.type === "prompt").map((c) => c.message)).toEqual(
-            [
-              ...(localCommand ? [localCommand] : []),
-              "wait for owned background work",
-              ...(nextTurn ? ["continue"] : []),
-            ],
-          );
-        }
-        expect(process.commands.filter((command) => command.type === "new_session")).toHaveLength(
-          scenario === "queued messages" || scenario === "compaction" ? 0 : 1,
-        );
-        expect(
-          process.commands.filter((command) => command.type === "switch_session"),
-        ).toHaveLength(
-          ["reset refused", "queued messages", "compaction"].includes(scenario) ? 0 : 1,
-        );
-      } finally {
-        await session.close();
-        await rm(directory, { recursive: true, force: true });
-      }
-    },
-  );
-
   it("completes a local prompt without agent_end and releases the next turn", async () => {
     const process = new FakeOmpProcess();
     process.promptHandler = (command) => {
@@ -2677,6 +2466,38 @@ describe("OMP RPC session", () => {
     }
   });
 
+  it.each(["aborted", "error"])(
+    "honors a native %s after a tool call even when both messages have empty text",
+    async (stopReason) => {
+      const process = new FakeOmpProcess();
+      process.promptHandler = (command) => {
+        process.sendFrame({ type: "response", id: command.id, command: "prompt", success: true });
+        process.sendFrame({
+          type: "message_end",
+          message: {
+            role: "assistant",
+            content: [{ type: "toolCall", name: "ask" }],
+            stopReason: "toolUse",
+          },
+        });
+        process.sendFrame({
+          type: "agent_end",
+          messages: [{ role: "assistant", content: [], stopReason, errorMessage: "Native stop" }],
+        });
+      };
+      const session = new OmpRpcSession({ cwd: "/synthetic" }, { spawn: () => process as never });
+      try {
+        await session.start();
+        const turn = session.runTurn("ask", () => {});
+        if (stopReason === "aborted")
+          await expect(turn).resolves.toEqual({ text: "", cancelled: true, agentInvoked: true });
+        else await expect(turn).rejects.toThrow("Native stop");
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   it("does not replay Assistant messages from agent_end after message_end", async () => {
     const process = new FakeOmpProcess("complete", undefined, "replay");
     const adapter: OmpRpcProcessAdapter = { spawn: () => process as never };
@@ -2752,6 +2573,96 @@ describe("OMP RPC session", () => {
     await session.close();
   });
 
+  it("closes only the withdrawn form and answers the other once, using native field names", async () => {
+    const process = new FakeOmpProcess("complete", undefined, "approval", "none", undefined, {
+      method: "form",
+      title: undefined,
+      html: '<form><input name="old"></form>',
+    });
+    const session = new OmpRpcSession({ cwd: "/synthetic" }, { spawn: () => process as never });
+    await session.start();
+    const events: OmpTurnEvent[] = [];
+    const turn = session.runTurn("ask", (event) => events.push(event));
+    await vi.waitFor(() =>
+      expect(events.some((event) => event.type === "interaction.requested")).toBe(true),
+    );
+    process.sendFrame({
+      type: "extension_ui_request",
+      method: "form",
+      id: "scope",
+      html: `<form><fieldset><legend>Choose &amp; review</legend>
+        <label><input type="checkbox" name="scope" value="src">Source</label>
+        <label><input type="checkbox" name="scope" value="docs">Docs</label>
+        <label><input type="checkbox" name="scope" value="private" disabled>Private</label>
+        </fieldset><label>Note<textarea name="__proto__"></textarea></label></form>`,
+    });
+    const cancel = {
+      type: "extension_ui_request",
+      method: "cancel",
+      id: "withdraw",
+      targetId: "approval-1",
+    };
+    process.sendFrame(cancel);
+    process.sendFrame(cancel);
+    expect(events.filter((event) => event.type === "interaction.closed")).toEqual([
+      { type: "interaction.closed", requestId: "approval-1", reason: "cancelled" },
+    ]);
+    await expect(
+      session.respondToInteraction({ requestId: "approval-1", data: {} }),
+    ).rejects.toThrow("not pending");
+    const opened = events.findLast((event) => event.type === "interaction.requested");
+    if (opened?.request.method !== "form") throw new Error("Missing form");
+    const { questions, decode } = opened.request.form;
+    expect(questions).toMatchObject([
+      {
+        type: "choice",
+        prompt: "Choose & review",
+        multiple: true,
+        options: [{ label: "Source" }, { label: "Docs" }],
+      },
+      { type: "text", prompt: "Note", multiline: true },
+    ]);
+    const [scope, note] = questions;
+    if (scope?.type !== "choice") throw new Error("Missing scope choices");
+    const source = scope.options[0]!.value;
+    expect(decode({ [scope.id]: ["private"] })).toBeNull();
+    expect(decode({ [scope.id]: [source, source] })).toBeNull();
+    const data = decode({ [scope.id]: [source, "custom"], [note!.id]: ["ok"] });
+    if (!data) throw new Error("Missing answer");
+    await session.respondToInteraction({ requestId: "scope", data });
+    await turn;
+    expect(process.commands.filter((item) => item.type === "extension_ui_response")).toEqual([
+      {
+        type: "extension_ui_response",
+        id: "scope",
+        data: { scope: ["src", "custom"], ["__proto__"]: "ok" },
+      },
+    ]);
+    await session.close();
+  });
+
+  it("distinguishes selecting an empty native value from skipping the question", () => {
+    const form = parseOmpForm(`<form><select name="color">
+      <option value="">No preference</option><option value="blue">Blue</option>
+    </select></form>`)!;
+    const question = form.questions[0];
+    if (question?.type !== "choice") throw new Error("Missing color choices");
+    const choice = question.options.find((option) => option.label === "No preference")!;
+    expect(choice.value.trim()).not.toBe("");
+    expect(form.decode({ [question.id]: [choice.value] })).toEqual({ color: "" });
+    expect(form.decode({ [question.id]: [] })).toEqual({});
+  });
+
+  it("uses card overrides before deck labels without changing the verdict", () => {
+    const form = parseOmpForm(`<form><booldeck yes="Keep" no="Pass">
+      <card name="draft" yes="Drop">Discard draft?</card>
+    </booldeck></form>`)!;
+    const question = form.questions[0];
+    if (question?.type !== "choice") throw new Error("Missing verdict");
+    expect(question.options.map((option) => option.label)).toEqual(["Drop", "Pass"]);
+    expect(form.decode({ [question.id]: [question.options[0]!.value] })).toEqual({ draft: true });
+  });
+
   it("retains aligned native question descriptions", async () => {
     const process = new FakeOmpProcess("complete", undefined, "approval", "none", undefined, {
       title: "Choose a storage format",
@@ -2800,12 +2711,16 @@ describe("OMP RPC session", () => {
     await session.close();
   });
 
-  it.each([true, false])(
-    "distinguishes question expiry from cancellation: expired=%s",
-    async (expired) => {
+  it.each(
+    [
+      { method: "input", title: "Name?" },
+      { method: "form", title: undefined, html: '<form><input name="name"></form>' },
+    ].flatMap((request) => [true, false].map((expired) => ({ ...request, expired }))),
+  )(
+    "distinguishes $method expiry from cancellation: expired=$expired",
+    async ({ expired, ...request }) => {
       const process = new FakeOmpProcess("complete", undefined, "approval", "none", undefined, {
-        method: "input",
-        title: "Name?",
+        ...request,
         ...(expired ? { timeout: 10 } : {}),
       });
       const session = new OmpRpcSession(

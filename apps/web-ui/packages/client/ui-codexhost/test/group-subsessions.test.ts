@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupRoom, ThreadRoleSnapshot } from "@codexhost/shared-contracts";
 import type {
   SessionListState,
   SessionSummary,
@@ -34,6 +34,7 @@ function makeRoom(
   members: ReadonlyArray<{
     readonly memberId: string;
     readonly threadId: string;
+    readonly formerThreadIds?: string[];
     readonly displayName?: string;
     readonly status?: "active" | "muted" | "removed";
     readonly showInSidebar?: boolean;
@@ -58,6 +59,7 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.formerThreadIds !== undefined ? { formerThreadIds: member.formerThreadIds } : {}),
       handle: member.memberId,
       displayName: member.displayName ?? member.memberId,
       harnessId: "claude-code",
@@ -84,6 +86,9 @@ function makeSummary(
     readonly origin?: "subagent";
     readonly blank?: boolean;
     readonly hostId?: string;
+    readonly harnessIdentity?: { readonly id: string; readonly name: string } | null;
+    readonly roleSnapshot?: ThreadRoleSnapshot | null;
+    readonly draftRoleSlug?: string | null;
   } = {},
 ): SessionSummary {
   return {
@@ -100,6 +105,11 @@ function makeSummary(
       threadTreeParent: options.parent ?? null,
       threadReference: { hostId: options.hostId ?? "local" },
       ...(options.failed ? { threadFailed: true } : {}),
+      ...(options.harnessIdentity !== undefined
+        ? { harnessIdentity: options.harnessIdentity }
+        : {}),
+      ...(options.roleSnapshot !== undefined ? { roleSnapshot: options.roleSnapshot } : {}),
+      ...(options.draftRoleSlug !== undefined ? { draftRoleSlug: options.draftRoleSlug } : {}),
     },
   } as unknown as SessionSummary;
 }
@@ -379,9 +389,9 @@ describe("group delegated subsession derivation", () => {
     expect(findRoomForThreadOrDescendant([room], SessionId("other"), list)).toBeUndefined();
   });
 
-  it("syncs hidden recursive descendants into GroupStore.sidebarRooms via reconcileSessionList", () => {
+  it("hides current member trees and keeps former member trees visible when reconciling the session list", () => {
     const room = makeRoom("room-sync", "Sync", [
-      { memberId: "m-1", threadId: "t-1", showInSidebar: false },
+      { memberId: "m-1", threadId: "t-1", formerThreadIds: ["former-1"], showInSidebar: false },
     ]);
     const groupStore = new GroupStore({
       selectGroupPanel: () => {},
@@ -405,6 +415,8 @@ describe("group delegated subsession derivation", () => {
       makeSummary("t-1"),
       makeSummary("child-1", { parent: "t-1" }),
       makeSummary("grand-1", { parent: "child-1" }),
+      makeSummary("former-1"),
+      makeSummary("former-child", { parent: "former-1" }),
     ]);
     groupStore.reconcileSessionList(list2);
     expect(groupStore.sidebarRooms.getSnapshot()[0]?.hiddenMemberThreadIds).toEqual([
@@ -554,5 +566,60 @@ describe("group delegated subsession derivation", () => {
     ]);
 
     expect(selectVisibleSubsessions(summary.items, true)).toHaveLength(16);
+  });
+
+  it("carries each delegated thread's own Harness and Role metadata separately from the delegating member", () => {
+    const memberRole: ThreadRoleSnapshot = {
+      slug: "lead",
+      name: "Tech Lead",
+      avatar: "builtin:pm-otter",
+      accentColor: "stone",
+    };
+    const childRole: ThreadRoleSnapshot = {
+      slug: "frontend",
+      name: "Frontend Designer",
+      avatar: "builtin:frontend-otter",
+      accentColor: "rose",
+    };
+    const room = makeRoom("room-ident", "Design Squad", [
+      { memberId: "m-lead", threadId: "t-lead", displayName: "Lead", showInSidebar: false },
+    ]);
+    room.members[0]!.roleSnapshot = memberRole;
+
+    const list = makeList([
+      makeSummary("t-lead", { title: "Lead root", updatedAt: 100 }),
+      makeSummary("sub-role", {
+        title: "UI polish",
+        parent: "t-lead",
+        running: true,
+        updatedAt: 300,
+        harnessIdentity: { id: "antigravity", name: "Antigravity" },
+        roleSnapshot: childRole,
+      }),
+      makeSummary("sub-plain", {
+        title: "Verify build",
+        parent: "t-lead",
+        running: true,
+        updatedAt: 200,
+        harnessIdentity: { id: "codex", name: "Codex" },
+      }),
+    ]);
+
+    const derived = deriveRoomDelegatedThreads(room, list, new Map());
+    expect(derived.items).toHaveLength(2);
+    expect(derived.items[0]).toMatchObject({
+      threadId: SessionId("sub-role"),
+      roleSnapshot: memberRole,
+      threadHarnessId: "antigravity",
+      threadHarnessName: "Antigravity",
+      threadRoleSnapshot: childRole,
+    });
+    expect(derived.items[1]).toMatchObject({
+      threadId: SessionId("sub-plain"),
+      roleSnapshot: memberRole,
+      threadHarnessId: "codex",
+      threadHarnessName: "Codex",
+    });
+    expect(derived.items[1]?.threadRoleSnapshot).toBeUndefined();
   });
 });

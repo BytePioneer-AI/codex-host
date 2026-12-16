@@ -40,6 +40,10 @@ export const extensionActivitySchema = z.strictObject({
 
 export type ExtensionActivitySnapshot = z.infer<typeof extensionActivitySchema>;
 
+/** Thread ids mapped to their authoritative native read state. Null means the state is
+ * unavailable; consumers must not treat it as read. */
+export type ExtensionThreadUnreadSnapshot = Readonly<Record<string, boolean | null>>;
+
 export interface ExtensionWindowOptions {
   url: string;
   width: number;
@@ -47,7 +51,15 @@ export interface ExtensionWindowOptions {
 }
 
 export interface ExtensionBackendServices {
-  activity: { read(): Promise<ExtensionActivitySnapshot> };
+  activity: {
+    read(): Promise<ExtensionActivitySnapshot>;
+    /** Read-only native read-state subscription for local native Threads, including delegated
+     * children. Older hosts omit this method. */
+    watchUnread?(
+      threadIds: readonly string[],
+      callback: (snapshot: ExtensionThreadUnreadSnapshot) => void,
+    ): () => void;
+  };
   harnesses: { describe(id: string): Promise<ExtensionHarnessPresentation | null> };
   windows: {
     /** True when the standalone CodexHost Desktop Shell executable is available on this Host. */

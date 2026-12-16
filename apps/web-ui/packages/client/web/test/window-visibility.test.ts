@@ -6,6 +6,7 @@ import {
   type WindowVisibilityDocument,
   type WindowVisibilityTarget,
 } from "../src/window-visibility.ts";
+import { installWindowDragRecall } from "../src/window-drag/recall.ts";
 
 function createHarness(initial: { documentHidden?: boolean; shellHidden?: boolean } = {}) {
   const attributes = new Map<string, string>();
@@ -168,5 +169,26 @@ describe("installWindowVisibilityGate", () => {
     for (const listener of listeners) listener();
     dispose();
     expect(listeners.size).toBe(0);
+  });
+});
+
+describe("installWindowDragRecall", () => {
+  it("skips installing the Electron drag recall observer inside the Tauri shell", () => {
+    let scheduled = 0;
+    const doc = {
+      documentElement: {
+        dataset: { platform: "darwin" },
+        hasAttribute: (name: string) => name === "data-tauri-shell",
+      },
+    } as unknown as Document;
+    const dispose = installWindowDragRecall({
+      document: doc,
+      scheduleFrame: () => {
+        scheduled += 1;
+        return () => {};
+      },
+    });
+    expect(scheduled).toBe(0);
+    dispose();
   });
 });

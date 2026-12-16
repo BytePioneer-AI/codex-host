@@ -1,0 +1,228 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	relayv2 "github.com/BytePioneer-AI/codex-host/services/relay-v2"
+	"github.com/BytePioneer-AI/codex-host/services/relay-v2/internal/relay"
+)
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "link" {
+		return runLink(args[1:], stdout, stderr)
+	}
+	return runServe(args, stdout, stderr)
+}
+
+func bindCommonFlags(fs *flag.FlagSet, cfg *relay.Config) {
+	fs.StringVar(&cfg.Listen, "listen", cfg.Listen, "address to listen on (e.g. :8080 or 127.0.0.1:8080)")
+	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "directory for persisted access key and self-signed TLS files")
+	fs.StringVar(&cfg.AccessKey, "access-key", "", "explicit access key (overrides persisted key)")
+	fs.BoolVar(&cfg.Open, "open", false, "disable access key requirement on /v2/host")
+	fs.StringVar(&cfg.PublicURL, "public-url", "", "public relay URL for pairing links (e.g. https://relay.example.com)")
+	fs.StringVar(&cfg.TLSCert, "tls-cert", "", "path to TLS certificate PEM file")
+	fs.StringVar(&cfg.TLSKey, "tls-key", "", "path to TLS private key PEM file")
+	fs.BoolVar(&cfg.TLSSelfSigned, "tls-self-signed", false, "generate and persist a self-signed ECDSA P-256 certificate")
+}
+
+func runLink(args []string, stdout, stderr io.Writer) error {
+	cfg := relay.DefaultConfig()
+	fs := flag.NewFlagSet("codexhost-relay-v2 link", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindCommonFlags(fs, &cfg)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	accessKey, _, err := relay.ResolveAccessKey(cfg)
+	if err != nil {
+		return err
+	}
+
+	var pin string
+	if cfg.TLSSelfSigned {
+		_, pin, err = relay.LoadOrCreateSelfSignedTLS(cfg.DataDir, cfg.Listen, cfg.PublicURL)
+		if err != nil {
+			return err
+		}
+	}
+
+	baseURL := relay.ResolveBaseURL(cfg)
+	link := relay.FormatPairingLink(baseURL, accessKey, pin)
+	_, err = fmt.Fprintln(stdout, link)
+	return err
+}
+
+func runServe(args []string, stdout, stderr io.Writer) error {
+	cfg := relay.DefaultConfig()
+	cfg.EmbeddedWebFS = relayv2.WebShellFS()
+	cfg.ErrorWriter = stderr
+	var showVersion bool
+
+	fs := flag.NewFlagSet("codexhost-relay-v2", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bindCommonFlags(fs, &cfg)
+	fs.StringVar(&cfg.CDNBaseURL, "cdn-base-url", "", "optional versioned web-ui CDN base URL advertised in /v2/info")
+	fs.StringVar(&cfg.WebDir, "web-dir", "", "optional directory containing static web-shell assets")
+	fs.IntVar(&cfg.MaxConns, "max-conns", cfg.MaxConns, "maximum concurrent WebSocket connections")
+	fs.IntVar(&cfg.MaxClientsPerHost, "max-clients-per-host", cfg.MaxClientsPerHost, "maximum concurrent paired/pending clients per host")
+	var monthlyQuotaStr, dailyQuotaStr, rateStr string
+	fs.StringVar(&monthlyQuotaStr, "monthly-quota", "0", "node-wide UTC monthly relay traffic cap (e.g. 850GB, 0 = unlimited)")
+	fs.IntVar(&cfg.BillingDay, "billing-day", cfg.BillingDay, "UTC billing-cycle start day of month (1..28, default 1)")
+	fs.StringVar(&dailyQuotaStr, "daily-quota", "0", "per-host UTC daily relay traffic cap (e.g. 10GB, 0 = unlimited)")
+	fs.StringVar(&rateStr, "rate", "0", "per-host bidirectional throughput cap in bytes/sec (e.g. 10MB, 0 = unlimited)")
+	fs.StringVar(&cfg.AdminListen, "admin-listen", "", "optional loopback-only HTTP listen address for admin API and /status (e.g. 127.0.0.1:8444)")
+	fs.StringVar(&cfg.AdminToken, "admin-token", "", "optional bearer token protecting /api/* endpoints on --admin-listen")
+	fs.BoolVar(&cfg.AdminHostStats, "admin-host-stats", false, "opt-in per-host operational metrics and disable/enable controls on --admin-listen only")
+	fs.StringVar(&cfg.StatusPath, "status-path", "", "optional path on main listener for aggregate-only HTML status page (e.g. /status-secret)")
+	fs.StringVar(&cfg.StatusToken, "status-token", "", "optional token protecting the status page via HTTP Basic Auth or ?token= cookie")
+	fs.BoolVar(&showVersion, "version", false, "print version and exit")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if showVersion {
+		_, err := fmt.Fprintln(stdout, relay.Version)
+		return err
+	}
+
+	var err error
+	if cfg.MonthlyQuotaBytes, err = relay.ParseByteSize(monthlyQuotaStr); err != nil {
+		return fmt.Errorf("invalid --monthly-quota: %w", err)
+	}
+	if cfg.DailyQuotaBytes, err = relay.ParseByteSize(dailyQuotaStr); err != nil {
+		return fmt.Errorf("invalid --daily-quota: %w", err)
+	}
+	if cfg.RateBytesPerSec, err = relay.ParseByteSize(rateStr); err != nil {
+		return fmt.Errorf("invalid --rate: %w", err)
+	}
+	if err := relay.ValidateBillingDay(cfg.BillingDay); err != nil {
+		return fmt.Errorf("invalid --billing-day: %w", err)
+	}
+	if err := relay.ValidateAdminListen(cfg.AdminListen); err != nil {
+		return err
+	}
+
+	srv, err := relay.NewServer(cfg)
+	if err != nil {
+		return err
+	}
+
+	tlsCfg, pin, err := relay.ResolveTLS(cfg)
+	if err != nil {
+		return err
+	}
+
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.Listen, err)
+	}
+	if tlsCfg != nil {
+		ln = tls.NewListener(ln, tlsCfg)
+	}
+
+	// Silence net/http's default error log because it embeds remote client IP addresses.
+	discardErrLog := log.New(io.Discard, "", 0)
+
+	httpServer := &http.Server{
+		Handler:           srv,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		ErrorLog:          discardErrLog,
+	}
+
+	var adminServer *http.Server
+	var adminLn net.Listener
+	if cfg.AdminListen != "" {
+		adminLn, err = net.Listen("tcp", cfg.AdminListen)
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("listen admin %s: %w", cfg.AdminListen, err)
+		}
+		adminServer = &http.Server{
+			Handler:           srv.AdminHandler(),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			ErrorLog:          discardErrLog,
+		}
+	}
+
+	mode := "protected"
+	if !srv.AccessKeyRequired() {
+		mode = "open"
+	}
+	proto := "http"
+	if tlsCfg != nil {
+		proto = "https"
+	}
+	fmt.Fprintf(stderr, "codexhost-relay-v2 %s listening on %s (%s, auth=%s)\n", relay.Version, ln.Addr().String(), proto, mode)
+	if pin != "" {
+		fmt.Fprintf(stderr, "self-signed TLS SPKI pin: %s\n", pin)
+	}
+	if adminLn != nil {
+		fmt.Fprintf(stderr, "admin API listening on http://%s (hostStats=%v)\n", adminLn.Addr().String(), cfg.AdminHostStats)
+	}
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+
+	serveErrCh := make(chan error, 2)
+	go func() {
+		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErrCh <- err
+		}
+	}()
+	if adminServer != nil {
+		go func() {
+			if err := adminServer.Serve(adminLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serveErrCh <- err
+			}
+		}()
+	}
+
+	select {
+	case err := <-serveErrCh:
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelShutdown()
+		_ = httpServer.Shutdown(shutdownCtx)
+		if adminServer != nil {
+			_ = adminServer.Shutdown(shutdownCtx)
+		}
+		if drainErr := srv.Drain(shutdownCtx); drainErr != nil {
+			return errors.Join(err, drainErr)
+		}
+		return err
+	case <-sigCtx.Done():
+		fmt.Fprintln(stderr, "received shutdown signal, draining active connections...")
+		drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.DrainGracePeriod+time.Second)
+		defer cancelDrain()
+		drainErr := srv.Drain(drainCtx)
+
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelShutdown()
+		_ = httpServer.Shutdown(shutdownCtx)
+		if adminServer != nil {
+			_ = adminServer.Shutdown(shutdownCtx)
+		}
+		return drainErr
+	}
+}

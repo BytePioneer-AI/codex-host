@@ -306,9 +306,9 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
   readonly outputs: AsyncIterable<HarnessOutput>;
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly #closeTimeoutMs: number;
-  readonly #modelCatalog: ReturnType<typeof normalizeOpenCodeModelCatalog>;
+  #modelCatalog: ReturnType<typeof normalizeOpenCodeModelCatalog>;
   readonly #onClosed: () => void;
-  readonly #providerCatalog: OpenCodeProviderCatalog;
+  #providerCatalog: OpenCodeProviderCatalog;
   readonly #toolOutputLimit: number;
   readonly #transport: OpenCodeTransport;
   readonly #connection: OpenCodeServerConnectionLike;
@@ -367,11 +367,10 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     this.initialState = this.#state;
     this.#usage = input.projection.usage;
     this.initialUsage = this.#usage;
-    const thinkingSelectable = this.#modelCatalog.catalog.thinkingOptions.length > 1;
     this.capabilities = {
       configuration: {
         selectModel: this.#modelCatalog.catalog.models.length > 0,
-        selectThinkingOption: thinkingSelectable,
+        selectThinkingOption: true,
         selectPermissionMode: true,
         permissionModeScope: "live",
       },
@@ -674,14 +673,26 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
         },
       };
     }
-    let native: OpenCodeNativeModelRef;
-    try {
-      native = decodeOpenCodeModelRef(command.model, this.#modelCatalog.index);
-    } catch (error) {
-      return { ok: false, error: normalizeError(error, "invalidRequest") };
-    }
     this.#configuring = true;
     try {
+      let native: OpenCodeNativeModelRef;
+      try {
+        native = decodeOpenCodeModelRef(command.model, this.#modelCatalog.index);
+      } catch {
+        let providers: OpenCodeProviderCatalog;
+        try {
+          providers = await this.#transport.providers();
+        } catch (error) {
+          return { ok: false, error: normalizeError(error, "nativeFailure") };
+        }
+        this.#providerCatalog = providers;
+        this.#modelCatalog = normalizeOpenCodeModelCatalog(providers);
+        try {
+          native = decodeOpenCodeModelRef(command.model, this.#modelCatalog.index);
+        } catch (error) {
+          return { ok: false, error: normalizeError(error, "invalidRequest") };
+        }
+      }
       this.#session = await this.#transport.updateSessionMetadata(
         this.#session.id,
         selectionMetadata(this.#session, native, undefined),
@@ -823,6 +834,10 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       if (active) void this.#reconcileAndFinish(active);
       return;
     }
+    if (event.type === "session.compacted" && event.properties.sessionID === this.#session.id) {
+      if (active) this.#completePendingCompactions(active);
+      return;
+    }
     if (event.type === "message.updated") {
       const info = event.properties.info;
       // OpenCode 1.2.x emits sessionID only on properties.info without an outer properties.sessionID.
@@ -926,6 +941,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       // typed seed so the first delta can be projected before the final full-text update.
       const existing = active.items.get(part.id);
       if (!existing) {
+        this.#completePendingCompactions(active);
         const item: HostAgentMessageItem | HostReasoningItem =
           part.type === "text"
             ? { type: "agentMessage", itemId: hostItemIdSchema.parse(part.id), text: part.text }
@@ -996,6 +1012,7 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
     }
     let live = active.items.get(part.id);
     if (!live) {
+      this.#completePendingCompactions(active);
       const item: HostToolExecutionItem = {
         type: "toolExecution",
         itemId: hostItemIdSchema.parse(part.id),
@@ -1280,6 +1297,14 @@ class OpenCodeHarnessSession implements HarnessSession, OpenCodeTransportListene
       if (active.reconcilePending && this.#active === active && !active.finished) {
         active.reconcilePending = false;
         void this.#reconcileAndFinish(active);
+      }
+    }
+  }
+
+  #completePendingCompactions(active: ActiveTurn): void {
+    for (const [key, live] of active.items) {
+      if (live.item.type === "contextCompaction" && !live.completed) {
+        this.#completeLiveItem(active, key, { status: "succeeded" });
       }
     }
   }

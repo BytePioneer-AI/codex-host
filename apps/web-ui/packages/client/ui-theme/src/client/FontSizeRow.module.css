@@ -78,6 +78,7 @@
   flex-direction: column;
   gap: 2px;
   opacity: 0;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .stepper:focus-within .arrows {
@@ -102,10 +103,15 @@
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .arrow:active:not(:disabled) {
   background: var(--dsw-alias-bg-layer-1);
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .arrow:disabled {
@@ -163,5 +169,12 @@
 
   .arrow > svg {
     transform: scale(1.25);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arrows,
+  .arrow {
+    transition: none;
   }
 }

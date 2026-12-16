@@ -32,9 +32,10 @@
   line-height: 22px;
   box-shadow: var(--dsw-shadow-lv3);
   transform: translateX(-50%);
+  transform-origin: top center;
   animation:
-    dsh-toast-in 160ms ease-out,
-    dsh-toast-fade 1000ms ease var(--dsh-toast-hold, 3000ms) forwards;
+    dsh-toast-in 220ms var(--dsw-ease-spring),
+    dsh-toast-fade 1000ms var(--dsw-ease-out) var(--dsh-toast-hold, 3000ms) forwards;
 }
 
 .icon {
@@ -67,6 +68,7 @@
   /* The banner surface stays click-through (`pointer-events: none` above);
      only its action text takes the pointer. */
   pointer-events: auto;
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .action:hover {
@@ -76,18 +78,19 @@
 @keyframes dsh-toast-in {
   from {
     opacity: 0;
-    transform: translate(-50%, -6px);
+    transform: translate(-50%, -10px) scale(0.95);
   }
 
   to {
     opacity: 1;
-    transform: translate(-50%, 0);
+    transform: translate(-50%, 0) scale(1);
   }
 }
 
 @keyframes dsh-toast-fade {
   to {
     opacity: 0;
+    transform: translate(-50%, -4px) scale(0.985);
     visibility: hidden;
   }
 }
@@ -96,6 +99,17 @@
    not movement) still ends the banner before the timed unmount. */
 @media (prefers-reduced-motion: reduce) {
   .toast {
-    animation: dsh-toast-fade 1000ms ease var(--dsh-toast-hold, 3000ms) forwards;
+    animation: dsh-toast-fade-reduced 1000ms ease var(--dsh-toast-hold, 3000ms) forwards;
+  }
+
+  .action {
+    transition: none;
+  }
+}
+
+@keyframes dsh-toast-fade-reduced {
+  to {
+    opacity: 0;
+    visibility: hidden;
   }
 }

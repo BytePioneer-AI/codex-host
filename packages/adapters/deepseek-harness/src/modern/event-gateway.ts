@@ -37,6 +37,8 @@ export type ModernQuestionIntent =
       readonly approve: string;
       readonly reject: string;
       readonly always?: string;
+      /** DSH 0.3.0 offers saved decisions as this pair instead of `always`. */
+      readonly remember?: { readonly approve: string; readonly reject: string };
     };
 
 export interface ModernQuestionItem {
@@ -1079,7 +1081,12 @@ function parseQuestionItem(value: unknown): ModernQuestionItem {
     throw invalidFrame();
   }
   if (intent?.kind === "approval") {
-    const labels = [intent.approve, intent.reject, ...(intent.always ? [intent.always] : [])];
+    const labels = [
+      intent.approve,
+      intent.reject,
+      ...(intent.always ? [intent.always] : []),
+      ...(intent.remember ? [intent.remember.approve, intent.remember.reject] : []),
+    ];
     if (
       value.multiSelect === true ||
       new Set(labels).size !== labels.length ||
@@ -1136,10 +1143,15 @@ function parseQuestionIntent(value: unknown): ModernQuestionIntent {
 /** Subject and localized display are presentation data; codexhost shows the native question. */
 function parseApprovalIntent(value: Record<string, unknown>): ModernQuestionIntent {
   if (
-    !hasOnlyKeys(value, ["kind", "approve", "reject"], ["always", "subject", "display"]) ||
+    !hasOnlyKeys(
+      value,
+      ["kind", "approve", "reject"],
+      ["always", "remember", "subject", "display"],
+    ) ||
     !nonBlankString(value.approve) ||
     !nonBlankString(value.reject) ||
     (Object.hasOwn(value, "always") && !nonBlankString(value.always)) ||
+    (Object.hasOwn(value, "remember") && !validApprovalRemember(value.remember)) ||
     (Object.hasOwn(value, "subject") && !validApprovalSubject(value.subject)) ||
     (Object.hasOwn(value, "display") && !validApprovalDisplay(value.display))
   ) {
@@ -1150,7 +1162,19 @@ function parseApprovalIntent(value: Record<string, unknown>): ModernQuestionInte
     approve: value.approve,
     reject: value.reject,
     ...(typeof value.always === "string" ? { always: value.always } : {}),
+    ...(validApprovalRemember(value.remember) ? { remember: value.remember } : {}),
   };
+}
+
+function validApprovalRemember(
+  value: unknown,
+): value is { readonly approve: string; readonly reject: string } {
+  return (
+    isPlainRecord(value) &&
+    hasExactKeys(value, ["approve", "reject"]) &&
+    nonBlankString(value.approve) &&
+    nonBlankString(value.reject)
+  );
 }
 
 function validApprovalSubject(value: unknown): boolean {

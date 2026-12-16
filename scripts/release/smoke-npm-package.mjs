@@ -34,12 +34,18 @@ function requireArgument(arguments_, name) {
   return arguments_[index + 1];
 }
 
-export async function smokeNpmPackage({ targetName, version, workDirectory }) {
+export async function smokeNpmPackage({ targetName, version, workDirectory, skipJsBuild = false }) {
   const target = releaseTarget(targetName);
   if (target.hostPlatform !== process.platform) {
     throw new Error(`${targetName} package smoke requires ${target.hostPlatform}`);
   }
-  const platform = await prepareNpmPackage({ root, target, version, skipBuild: false });
+  const platform = await prepareNpmPackage({
+    root,
+    target,
+    version,
+    skipBuild: false,
+    skipJsBuild,
+  });
   if (target.hostPlatform === "linux") {
     for (const result of verifyLinuxGlibcBaseline({ packageRoot: platform.packageRoot })) {
       console.log(`${result.relative}: GLIBC_${result.maximum}`);
@@ -127,6 +133,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const result = await smokeNpmPackage({
     targetName: requireArgument(arguments_, "--target"),
     version: requireArgument(arguments_, "--version"),
+    skipJsBuild: arguments_.includes("--skip-js-build"),
   });
   console.log(`package=${result.packageName}`);
   console.log(`platform_tarball=${result.platformTarball}`);

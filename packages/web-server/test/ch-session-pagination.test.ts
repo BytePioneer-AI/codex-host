@@ -76,7 +76,7 @@ function fixture(t: TestContext, host: FakeChHost = nativeCodex(new FakeChHost()
     assert.ok(result.ok, result.ok ? undefined : result.error.message);
     return result.value as List;
   };
-  return { host, root, list, cursors, workspaces, emitted, rpc };
+  return { host, root, list, cursors, workspaces, emitted, rpc, events };
 }
 
 it("returns 20 latest official rows, all external rows and old native pins in canonical pin order", async (t) => {
@@ -214,6 +214,32 @@ for (const state of ["pending", "failed"] as const) {
 it("background refresh reads only the latest page and concurrent browser pages are not coalesced", async (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const f = fixture(t);
+  let closeClient = () => {};
+  let clientClosed = false;
+  f.events.handler(
+    {},
+    {
+      id: "pagination-client",
+      get closed() {
+        return clientClosed;
+      },
+      push: () => {},
+      end: () => {
+        clientClosed = true;
+      },
+      fail: () => {
+        clientClosed = true;
+      },
+      onClose: (cb) => {
+        closeClient = cb;
+      },
+    },
+  );
+  t.after(() => {
+    if (clientClosed) return;
+    clientClosed = true;
+    closeClient();
+  });
   const first = await f.list();
   t.mock.timers.tick(10_000);
   for (let i = 0; i < 10; i++) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -244,7 +270,7 @@ it("keeps confirmed archive membership through stale live pages and incomplete i
     }
     return result;
   };
-  const stale = f.list();
+  const stale = f.list({ refresh: true });
   await ready.promise;
   host.archivedIds.add("native-0");
   host.changed("native-0", "thread/archived");

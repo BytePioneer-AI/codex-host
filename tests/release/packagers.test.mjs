@@ -136,6 +136,7 @@ describe("platform packagers", () => {
 
     expect(workflow).not.toContain("smoke-npm:");
     expect(workflow).not.toContain("npm view");
+    expect(workflow).toContain("relay-v2-binaries:");
     expect(workflow).toContain("publish-release:");
     const publishRelease = workflow.slice(workflow.indexOf("  publish-release:"));
     expect(publishRelease).toContain("gh release create");
@@ -145,6 +146,8 @@ describe("platform packagers", () => {
     expect(publishRelease).toContain('"codexhost-${VERSION}-macos-arm64.dmg"');
     expect(publishRelease).toContain('"codexhost-${VERSION}-linux-x64.tar.gz"');
     expect(publishRelease).toContain('"codexhost-${VERSION}-linux-arm64.tar.gz"');
+    expect(publishRelease).toContain('"codexhost-relay-v2-linux-amd64"');
+    expect(publishRelease).toContain('"codexhost-relay-v2-linux-arm64"');
     expect(publishRelease).not.toContain('"codexhost-cli-${VERSION}');
     expect(workflow).not.toContain("softprops/action-gh-release");
     expect(workflow).not.toContain("codexhost-*.sha256");
@@ -185,7 +188,7 @@ describe("platform packagers", () => {
     expect(installer).not.toMatch(/taskkill|powershell|\[Run\]/i);
   });
 
-  it("runs service shutdown and autostart removal only during uninstall, before deleting files", async () => {
+  it("stops services and removes autostart and the optional taskbar shortcut only on uninstall", async () => {
     const installer = await readFile(
       path.join(root, "scripts/release/windows/Installer.iss"),
       "utf8",
@@ -194,6 +197,7 @@ describe("platform packagers", () => {
     expect(uninstall.trim().split(/\r?\n/u)).toEqual([
       'Filename: "{app}\\bin\\codexhost.exe"; Parameters: "stop"; Flags: runhidden; RunOnceId: "StopCodexhostServices"',
       'Filename: "{app}\\bin\\codexhost.exe"; Parameters: "autostart off"; Flags: runhidden; RunOnceId: "DisableCodexhostAutostart"',
+      'Filename: "{app}\\bin\\codexhost.exe"; Parameters: "shortcut remove --windows-taskbar"; Flags: runhidden; RunOnceId: "RemoveCodexhostTaskbarShortcut"',
     ]);
     expect(installer.split("[Code]")[1]).not.toMatch(/autostart|unins|Serve/u);
     expect(installer).not.toMatch(/\[Registry\]|RegDelete|taskkill|powershell/iu);

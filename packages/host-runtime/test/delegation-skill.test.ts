@@ -64,6 +64,10 @@ describe("delegation Skill installation", () => {
   });
 
   it.each([
+    [
+      "v16 Skill before default delegate watch and watch-all guidance",
+      "codexhost-delegation-v16.md",
+    ],
     ["v15 Skill with broad delegation triggers", "codexhost-delegation-v15.md"],
     ["upstream v14 Skill with split CLI help", "codexhost-delegation-v14.md"],
     ["fork v13 Skill with question instructions", "codexhost-delegation-fork-v13.md"],
@@ -122,7 +126,7 @@ describe("delegation Skill installation", () => {
   });
 
   it("scopes delegation requests to CodexHost and points execution to the authoritative help", () => {
-    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 16");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("version: 17");
     expect(CODEXHOST_DELEGATION_SKILL).toContain("Use in a CodexHost-managed session");
     expect(CODEXHOST_DELEGATION_SKILL).toContain(
       "when the user explicitly requests\n  delegation or Thread operations through the codexhost CLI bridge",
@@ -148,6 +152,22 @@ describe("delegation Skill installation", () => {
     expect(CODEXHOST_DELEGATION_SKILL).toContain("additional authorization belong to");
     expect(CODEXHOST_DELEGATION_SKILL).not.toContain("--answers-file");
     expect(CODEXHOST_DELEGATION_SKILL).not.toContain("pendingQuestions");
+  });
+
+  it("teaches default watch on managed delegate start and --watch false with thread watch-all", () => {
+    expect(CODEXHOST_DELEGATION_SKILL).toContain(
+      "In a CodexHost-managed session, `codexhost delegate start` already enables\nthread watch by default",
+    );
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("no need to pass `--watch true`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("when `watch.state` is `watching`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("`alreadyTerminal` or `alreadyNeedsInput`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("is `notRegistered`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("bounded `thread wait`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("pass `--watch false` on each `delegate start`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain("`codexhost thread watch-all <T1> <T2>...`");
+    expect(CODEXHOST_DELEGATION_SKILL).toContain(
+      "failure, pending input, or cancellation still wakes you immediately",
+    );
   });
 
   it("resolves the managed Skill reference from environment HOME", async () => {

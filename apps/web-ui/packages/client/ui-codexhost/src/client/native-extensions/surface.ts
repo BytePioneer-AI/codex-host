@@ -1,6 +1,3 @@
-import type { Context as ClientContext } from "@deepseek-ai/cordis";
-import type {} from "@deepseek-ai/dsh-client-locale/client";
-import type {} from "@deepseek-ai/dsh-client-ui-theme/client";
 import {
   HOST_EXTENSION_PAGE_API_VERSION,
   type DesktopExtensionDispose,
@@ -10,29 +7,15 @@ import {
   type HostExtensionRuntimeEntry,
   type JsonObject,
 } from "@codexhost/shared-contracts";
-import type { HostSettingsSource } from "../HostSettingsSection.tsx";
+import type { HostSettingsSource } from "../host-settings-loader.ts";
 import { toExtensionLocale } from "../web-extensions-helpers.ts";
 import { isHostExtensionRevisionConflictError } from "../web-native-extension-management-api.ts";
 import { cloneJsonObject, resolveHostExtensionAssetUrl } from "./api.ts";
+import { webExtensionAppearance, type SurfaceAppearance } from "./appearance.ts";
+import { importHostExtensionModule, mountHostExtensionStyle } from "./nosw-loader.ts";
 import { webNativeExtensionRpcClient, type WebNativeExtensionRpcClient } from "./rpc.ts";
 
-interface SurfaceAppearance {
-  readonly locale: HostSettingsSource<string>;
-  readonly colorScheme: HostSettingsSource<HostExtensionPageColorScheme>;
-}
-
-export function webExtensionAppearance(ctx: ClientContext): SurfaceAppearance {
-  return {
-    locale: {
-      get: () => ctx.locale.getLocale().active,
-      subscribe: (listener) => ctx.locale.subscribe(listener),
-    },
-    colorScheme: {
-      get: () => ctx.theme.getTheme().active.colorScheme,
-      subscribe: (listener) => ctx.on("theme/change", listener),
-    },
-  };
-}
+export { webExtensionAppearance, type SurfaceAppearance };
 
 /** One generation of a `page` or `widget`, with shared API and lifetime. */
 export function createWebExtensionSurface({
@@ -44,7 +27,7 @@ export function createWebExtensionSurface({
   hasBackend,
   settingsRevision: initialSettingsRevision,
   rpc = webNativeExtensionRpcClient,
-  importModule = (url) => import(/* @vite-ignore */ url),
+  importModule = (url) => importHostExtensionModule(url),
   noBackendMessage = () => `Extension "${identity.id}" does not declare a backend`,
 }: {
   container: HTMLElement;
@@ -71,7 +54,7 @@ export function createWebExtensionSurface({
   let settingsRevision = initialSettingsRevision ?? -1;
   let notifiedRevision = settingsRevision;
   let disposer: DesktopExtensionDispose | undefined;
-  let styleLink: HTMLLinkElement | undefined;
+  let removeStyle: (() => void) | undefined;
   const unsubscribers: Array<() => void> = [];
 
   const report = (label: string, error: unknown) =>
@@ -191,12 +174,17 @@ export function createWebExtensionSurface({
         shadow.append(mountRoot);
       }
       if (spec.style !== undefined) {
-        const link = doc.createElement("link");
-        link.rel = "stylesheet";
-        link.href = resolveAsset(spec.style);
-        if (!shadow) link.dataset.cxPageStyle = id;
-        styleLink = link;
-        (shadow ?? doc.head ?? doc.documentElement).prepend(link);
+        const mountedStyle = mountHostExtensionStyle({
+          doc,
+          target: shadow ?? doc.head ?? doc.documentElement,
+          url: resolveAsset(spec.style),
+          position: "prepend",
+          ...(shadow ? {} : { attribute: { name: "data-cx-page-style", value: id } }),
+          signal,
+        });
+        removeStyle = mountedStyle.remove;
+        await mountedStyle.ready;
+        guard();
       }
       watchAppearance(
         { ...locale, get: () => api.locale },
@@ -251,7 +239,8 @@ export function createWebExtensionSurface({
       storageListeners.clear();
       if (disposer) safely("disposer", disposer);
       disposer = undefined;
-      styleLink?.remove();
+      removeStyle?.();
+      removeStyle = undefined;
       if (kind === "widget") container.remove();
       else container.replaceChildren();
     },

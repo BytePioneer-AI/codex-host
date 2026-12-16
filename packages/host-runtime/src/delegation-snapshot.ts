@@ -150,12 +150,19 @@ function latestAgentMessages(turn: JsonObject | null) {
   });
 }
 
-export function validateReadOptions(
-  input: ThreadReadInput,
-): Pick<ThreadReadInput, "view" | "from" | "to"> {
+export function validateReadOptions(input: ThreadReadInput): void {
   if (input.view !== "result" && input.view !== "messages") {
     throw new DelegationControlError("INVALID_ARGUMENT", "View must be 'result' or 'messages'");
   }
+  if (
+    input.watchTurnIds !== undefined &&
+    (!Array.isArray(input.watchTurnIds) ||
+      input.watchTurnIds.some((id) => typeof id !== "string" || !id))
+  )
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      "watchTurnIds must contain Turn identifiers",
+    );
   if (input.view === "result" && (input.from !== undefined || input.to !== undefined)) {
     throw new DelegationControlError("INVALID_ARGUMENT", "--from and --to require --view messages");
   }
@@ -168,11 +175,6 @@ export function validateReadOptions(
   if (input.from !== undefined && input.to !== undefined && input.from > input.to) {
     throw new DelegationControlError("INVALID_ARGUMENT", "from must not exceed to");
   }
-  return {
-    view: input.view,
-    ...(input.from !== undefined ? { from: input.from } : {}),
-    ...(input.to !== undefined ? { to: input.to } : {}),
-  };
 }
 
 function turnRange(totalTurns: number, options: Pick<ThreadReadInput, "from" | "to">) {
@@ -188,17 +190,15 @@ function turnRange(totalTurns: number, options: Pick<ThreadReadInput, "from" | "
   return { from, to };
 }
 
-export function projectDelegationThreadSnapshot(input: {
-  threadId: string;
-  harnessId: RoutedHarnessId;
-  thread: JsonObject;
-  turns: readonly (JsonObject | undefined)[];
-  running: boolean;
-  view: "result" | "messages";
-  from?: number;
-  to?: number;
-}): DelegationThreadSnapshot {
-  const options = validateReadOptions(input);
+export function projectDelegationThreadSnapshot(
+  input: ThreadReadInput & {
+    harnessId: RoutedHarnessId;
+    thread: JsonObject;
+    turns: readonly (JsonObject | undefined)[];
+    running: boolean;
+  },
+): DelegationThreadSnapshot {
+  validateReadOptions(input);
   const latestTurn = input.turns.at(-1) ?? null;
   const latestTurnId = latestTurn ? stringValue(latestTurn.id) : null;
   const latestTurnStatus = latestTurn ? turnStatus(latestTurn.status) : null;
@@ -210,7 +210,7 @@ export function projectDelegationThreadSnapshot(input: {
   const latestTurnMessages = latestAgentMessages(latestTurn);
   const final = latestTurnMessages.filter((message) => message.phase === "final").at(-1);
   const progress =
-    options.view === "result"
+    input.view === "result"
       ? latestTurnMessages
           .filter((message) => message.phase !== "final")
           .map(({ id, turnId, text }) => ({ id, turnId, text }))
@@ -237,9 +237,19 @@ export function projectDelegationThreadSnapshot(input: {
     progress,
     result,
   };
-  if (options.view === "messages") {
+  if (input.watchTurnIds?.length) {
+    const wanted = new Set(input.watchTurnIds);
+    if (latestTurnId) wanted.delete(latestTurnId);
+    snapshot.matchedTurns = [];
+    for (const turn of input.turns) {
+      if (!wanted.size) break;
+      if (typeof turn?.id === "string" && wanted.delete(turn.id))
+        snapshot.matchedTurns.push({ turnId: turn.id, status: turnStatus(turn.status) });
+    }
+  }
+  if (input.view === "messages") {
     const totalTurns = input.turns.length;
-    const range = turnRange(totalTurns, options);
+    const range = turnRange(totalTurns, input);
     const turns: DelegationMessageTurn[] = [];
     if (range.from !== null && range.to !== null) {
       for (let number = range.to; number >= range.from; number -= 1) {

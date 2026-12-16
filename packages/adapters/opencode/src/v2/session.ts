@@ -65,6 +65,7 @@ interface ActiveTurn {
   compact: boolean;
   baseline: Set<string>;
   live: Map<string, HostItem>;
+  completedItems: Set<string>;
   assistants: Set<string>;
   outputTiming: Map<string, V2OutputTiming>;
   transient: Map<string, Extract<HostItem, { type: "agentMessage" | "reasoning" }>>;
@@ -79,12 +80,20 @@ export function v2Capabilities(catalog: HarnessModelCatalog): HarnessSessionCapa
   return {
     configuration: {
       selectModel: catalog.models.length > 0,
-      selectThinkingOption: catalog.thinkingOptions.length > 1,
+      selectThinkingOption: true,
       selectPermissionMode: true,
       permissionModeScope: "live",
     },
     history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
   };
+}
+
+/** Running v2 compactions project as cancelled in snapshots; only succeeded/failed are terminal live. */
+function isTerminalCompaction(snapshot: HostItemSnapshot): boolean {
+  return (
+    snapshot.item.type === "contextCompaction" &&
+    (snapshot.outcome.status === "succeeded" || snapshot.outcome.status === "failed")
+  );
 }
 
 /** Stream events that carry a step's first output token, matching Pi's first-block timing. */
@@ -121,14 +130,15 @@ export class V2Session implements HarnessSession {
     readonly client: OpenCodeClient,
     readonly connection: Pick<V2Connection, "options" | "close">,
     private info: SessionInfo,
-    private readonly models: OpenCodeModelCatalogSnapshot,
+    private models: OpenCodeModelCatalogSnapshot,
     readonly policy: HarnessExecutionPolicy,
     readonly limit: number,
     readonly onClosed: () => void,
+    readonly refreshModels?: () => Promise<OpenCodeModelCatalogSnapshot>,
   ) {
     this.initialState = v2State(info, models, policy);
     this.initialUsage = v2Usage(info);
-    this.capabilities = v2Capabilities(models.catalog);
+    this.capabilities = { ...v2Capabilities(models.catalog), nativeAutoTitle: true };
     this.commands = {
       list: async () => ({ ok: true, value: openCodeCommandCatalog }),
       execute: async (command) => {
@@ -266,7 +276,14 @@ export class V2Session implements HarnessSession {
       } else {
         let model = this.info.model;
         if (command.type === "model.select") {
-          const decoded = decodeOpenCodeModelRef(command.model, this.models.index);
+          let decoded: ReturnType<typeof decodeOpenCodeModelRef>;
+          try {
+            decoded = decodeOpenCodeModelRef(command.model, this.models.index);
+          } catch (error) {
+            if (!this.refreshModels) throw error;
+            this.models = await this.refreshModels();
+            decoded = decodeOpenCodeModelRef(command.model, this.models.index);
+          }
           model = { providerID: decoded.providerID, id: decoded.modelID };
         } else {
           if (!model) throw new Error("Select a Model before a Thinking option");
@@ -315,6 +332,7 @@ export class V2Session implements HarnessSession {
       admitted: false,
       baseline: new Set(),
       live: new Map(),
+      completedItems: new Set(),
       assistants: new Set(),
       outputTiming: new Map(),
       transient: new Map(),
@@ -553,10 +571,16 @@ export class V2Session implements HarnessSession {
     interrupted = false,
   ) {
     const item = snapshot.item;
+    if (active.completedItems.has(item.itemId)) return;
     const old = active.live.get(item.itemId);
     if (!old) {
       active.live.set(item.itemId, item);
       this.#emit({ type: "item.started", turnId: active.turnId, item });
+      if (isTerminalCompaction(snapshot)) this.#completeItem(active, snapshot);
+      return;
+    }
+    if (isTerminalCompaction(snapshot)) {
+      this.#completeItem(active, snapshot);
       return;
     }
     if ((item.type === "agentMessage" || item.type === "reasoning") && "text" in old) {
@@ -590,6 +614,13 @@ export class V2Session implements HarnessSession {
       });
     }
     active.live.set(item.itemId, item);
+  }
+
+  #completeItem(active: ActiveTurn, snapshot: HostItemSnapshot) {
+    if (active.completedItems.has(snapshot.item.itemId)) return;
+    active.completedItems.add(snapshot.item.itemId);
+    active.live.delete(snapshot.item.itemId);
+    this.#emit({ type: "item.completed", turnId: active.turnId, snapshot });
   }
 
   #finish(active: ActiveTurn, turn: HostTurnSnapshot) {

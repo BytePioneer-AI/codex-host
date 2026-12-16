@@ -13,10 +13,10 @@ import {
 import type {
   FocusEventHandler,
   MouseEventHandler,
-  MutableRefObject,
   PointerEventHandler,
   ReactElement,
   Ref,
+  RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
@@ -128,14 +128,23 @@ export function Tooltip({
   const hasShortcut = !phone && Boolean(shortcutKeys?.length);
   const [pinned, setPinned] = useState(false);
   const anchor = useRef<HTMLElement | null>(null);
-  // React 18 keeps the element's ref outside props; forward it so wrapping an
-  // anchor in Tooltip never silently severs the owner's ref.
-  const childRef = (children as ReactElement<AnchorProps> & { ref?: Ref<HTMLElement> }).ref;
+  // Forward the child's ref so wrapping an anchor in Tooltip never silently
+  // severs the owner's ref.
+  const childRef = children.props.ref;
   const mergedRef = useCallback(
     (el: HTMLElement | null) => {
       anchor.current = el;
-      if (typeof childRef === "function") childRef(el);
-      else if (childRef != null) (childRef as MutableRefObject<HTMLElement | null>).current = el;
+      if (typeof childRef === "function") {
+        const cleanup = childRef(el);
+        if (typeof cleanup === "function") {
+          return () => {
+            anchor.current = null;
+            cleanup();
+          };
+        }
+        return;
+      }
+      if (childRef != null) (childRef as RefObject<HTMLElement | null>).current = el;
     },
     [childRef],
   );
@@ -148,6 +157,7 @@ export function Tooltip({
     focus: boolean;
   } | null>(null);
   const bubble = useRef<HTMLSpanElement | null>(null);
+  const notifyBackLayerOpen = useRef<() => void>(() => {});
   const resolvedLabel = pos === null ? null : typeof label === "function" ? label() : label;
   const y =
     pos === null
@@ -206,7 +216,10 @@ export function Tooltip({
             : pos.bottom + gap
       }px`;
       el.dataset.side = placement;
+      const wasVisible = el.style.visibility === "visible";
       el.style.visibility = "visible";
+      // Back dismissal registers while this bubble is hidden for viewport fitting.
+      if (!wasVisible) notifyBackLayerOpen.current();
     };
     const observer = new ResizeObserver((entries) => {
       size = entries[0]?.borderBoxSize[0];
@@ -282,7 +295,12 @@ export function Tooltip({
     triggers.current = { hover: false, focus: false };
     withdraw();
   }, [cancelShow, withdraw]);
-  useDismissOnOutsidePointer(anchor, openOnClick && visible, dismiss, bubble);
+  notifyBackLayerOpen.current = useDismissOnOutsidePointer(
+    anchor,
+    openOnClick && visible,
+    dismiss,
+    bubble,
+  );
   useEffect(() => {
     if (!openOnClick || !visible) return;
     const onKeyDown = (event: KeyboardEvent) => {

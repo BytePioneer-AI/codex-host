@@ -13,7 +13,7 @@
   box-shadow: var(--dsw-shadow-lv3);
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family);
-  animation: selection-comment-in 140ms cubic-bezier(0.175, 0.885, 0.32, 1.275);
+  animation: selection-comment-in 170ms var(--dsw-ease-spring);
 }
 
 .header {
@@ -52,8 +52,13 @@
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
   transition:
-    background-color 110ms ease,
-    color 110ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.close:active {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -118,9 +123,9 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    opacity 120ms ease,
-    transform 120ms cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-spring);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -135,7 +140,7 @@
 }
 
 .submit:not(:disabled):active {
-  transform: scale(0.96);
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .kbd {

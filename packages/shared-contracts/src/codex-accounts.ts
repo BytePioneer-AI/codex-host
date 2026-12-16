@@ -1,5 +1,11 @@
 import { z } from "zod";
 import { accountCreditsSnapshotSchema, threadUsageSnapshotSchema } from "./thread-usage.js";
+import {
+  CODEX_RESET_CREDITS_CONSUME_METHOD,
+  CODEX_RESET_CREDITS_ERROR_CODES,
+} from "./web-constants.js";
+
+export { CODEX_RESET_CREDITS_CONSUME_METHOD, CODEX_RESET_CREDITS_ERROR_CODES };
 
 const accountIdSchema = z
   .string()
@@ -71,3 +77,27 @@ export const codexAccountUsageResultSchema = z
   })
   .strict();
 export type CodexAccountUsageResult = z.infer<typeof codexAccountUsageResultSchema>;
+
+export const codexResetCreditsOutcomeSchema = z.enum([
+  "reset",
+  "nothingToReset",
+  "noCredit",
+  "alreadyRedeemed",
+]);
+export type CodexResetCreditsOutcome = z.infer<typeof codexResetCreditsOutcomeSchema>;
+
+export const codexResetCreditsConsumeParamsSchema = z.object({
+  idempotencyKey: nonBlankTextSchema.max(128),
+  accountId: accountIdSchema.optional(),
+});
+export type CodexResetCreditsConsumeParams = z.infer<typeof codexResetCreditsConsumeParamsSchema>;
+
+export const codexResetCreditsConsumeResultSchema = z.object({
+  outcome: codexResetCreditsOutcomeSchema,
+  accountId: accountIdSchema.optional(),
+  usage: threadUsageSnapshotSchema.nullable().optional(),
+  accountCredits: accountCreditsSnapshotSchema.optional(),
+  freshness: z.enum(["live", "cached"]).optional(),
+  observedAt: z.string().datetime().nullable().optional(),
+});
+export type CodexResetCreditsConsumeResult = z.infer<typeof codexResetCreditsConsumeResultSchema>;

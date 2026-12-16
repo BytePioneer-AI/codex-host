@@ -15,6 +15,11 @@ import {
   GROUP_ROOMS_CAPABILITY,
   GROUP_TURN_NOTIFICATIONS_CAPABILITY,
   HARNESS_ACCOUNTS_CHANGED_CAPABILITY,
+  LIVE_DELTA_CAPABILITY,
+  REASONING_TRANSCRIPT_COMMAND,
+  RELATED_THREADS_CHANGED_CAPABILITY,
+  WATCH_SETS_CHANGED_CAPABILITY,
+  WATCH_SETS_HOST_LIST_METHOD,
   THREAD_STEER_STRICT_TARGET_PARAM,
   clientChannelEventSchema,
   harnessIdSchema,
@@ -28,7 +33,7 @@ import {
   type ClientChannelCursor,
   type ClientChannelEvent,
 } from "@codexhost/shared-contracts";
-import { ClientChannelEvents } from "../src/client-channel-events.js";
+import { ClientChannelEvents, ItemDeltaOffsetTracker } from "../src/client-channel-events.js";
 import { routeDelegationRequest } from "../src/delegation-control-server.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import { ClientCommandReceipts } from "../src/client-command-receipts.js";
@@ -59,7 +64,11 @@ const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
-async function setup(options: Parameters<typeof createFixture>[0] = {}, owner?: "service") {
+async function setup(
+  options: Parameters<typeof createFixture>[0] = {},
+  owner?: "service",
+  watchSets?: DelegationControlRegistry,
+) {
   const fixture = createFixture(options);
   cleanup.push(() => stopFixture(fixture));
   await fixture.ready;
@@ -70,6 +79,7 @@ async function setup(options: Parameters<typeof createFixture>[0] = {}, owner?: 
     environment: {},
     directory,
     ...(owner ? { owner } : {}),
+    ...(watchSets ? { watchSets } : {}),
   });
   cleanup.push(() => server.close());
   const a = new HostClientChannel(directory, server.descriptor),
@@ -116,18 +126,24 @@ describe("public authenticated owner channel", () => {
     ).resolves.toEqual({ threads: [{ threadId: "native-test", owner: "codex" }] });
   });
 
-  it("rejects non-Codex draft command inspection before reading the Adapter catalog", async () => {
+  it("reads an external Adapter's draft command catalog without inspecting or starting a Session", async () => {
     const { fixture, a } = await setup();
-    const readCatalog = vi.fn(() => ({ commands: [] }));
-    Object.defineProperty(fixture.adapter, "commandCatalog", { get: readCatalog });
+    const inspect = vi.spyOn(fixture.adapter, "inspect");
+    const catalog = {
+      commands: [
+        { id: "pi.plan", invocation: "/plan", label: "Plan", argumentMode: "text" as const },
+      ],
+    };
+    Object.assign(fixture.adapter, { commandCatalog: catalog, liveCommandCatalog: true });
 
     await expect(
       a.request("codexhost/harness/commands/inspect", { harnessId: "pi", cwd: "/synthetic" }),
-    ).rejects.toMatchObject({
-      code: -32602,
-      message: 'Client draft command inspection requires harnessId "codex"',
-    });
-    expect(readCatalog).not.toHaveBeenCalled();
+    ).resolves.toEqual({ ...catalog, source: "static" });
+    expect(inspect).not.toHaveBeenCalled();
+    expect(fixture.adapter.sessions).toHaveLength(0);
+    await expect(
+      a.request("codexhost/harness/commands/inspect", { harnessId: "pi", extra: true }),
+    ).rejects.toMatchObject({ code: -32602 });
   });
 
   it("broadcasts completed explicit inspection refreshes, including normalized failures", async () => {
@@ -1452,6 +1468,113 @@ describe("public authenticated owner channel", () => {
     expect((await capable.next()).value).toEqual(changed);
   });
 
+  it("gates related thread and registry watch set events without breaking legacy cursors", async () => {
+    const registry = new DelegationControlRegistry({
+      watchSetStore: {
+        adopt: async () => [
+          {
+            watchSetId: "batch",
+            notifyThreadId: "parent-1",
+            revision: 3,
+            deadline: Date.now(),
+            members: [
+              { threadId: "child-1", label: "private", state: "failed", lastObservedAt: null },
+            ],
+            deliveryState: "undeliverable",
+            reason: "memberFailed",
+            deliveryDeadline: Date.now(),
+          },
+        ],
+        save: async () => {},
+        remove: async () => {},
+      },
+    });
+    cleanup.push(() => registry.close());
+    const { fixture, server, a, events } = await setup({}, "service", registry);
+    for (const params of [
+      { threadId: "client:owner" },
+      { threadId: "peer:owner" },
+      { threadId: "parent-1", watchSetId: "batch" },
+    ])
+      await expect(a.request(WATCH_SETS_HOST_LIST_METHOD, params)).rejects.toMatchObject({
+        code: -32602,
+      });
+    await expect(
+      a.request(WATCH_SETS_HOST_LIST_METHOD, { threadId: "parent-1" }),
+    ).resolves.toMatchObject({
+      threadId: "parent-1",
+      watchSets: [{ watchSetId: "batch" }],
+    });
+    await expect(a.request(WATCH_SETS_HOST_LIST_METHOD, { threadId: "child-1" })).resolves.toEqual({
+      threadId: "child-1",
+      watchSets: [],
+    });
+    const hub = fixture.host.clientEvents;
+    const controller = new AbortController();
+    cleanup.push(() => controller.abort());
+    async function* streamEvents(capabilities: readonly string[]) {
+      const url = new URL(`http://127.0.0.1:${server.descriptor.port}/v1/events`);
+      for (const capability of capabilities) url.searchParams.set(capability, "1");
+      const response = await fetch(url, {
+        headers: { authorization: `Bearer ${server.descriptor.token}` },
+        signal: controller.signal,
+      });
+      assert.equal(response.status, 200);
+      assert.ok(response.body);
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for await (const chunk of response.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) !== -1) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          if (line) yield clientChannelEventSchema.parse(JSON.parse(line));
+        }
+      }
+    }
+
+    const legacy = streamEvents([]);
+    const capable = streamEvents([
+      RELATED_THREADS_CHANGED_CAPABILITY,
+      WATCH_SETS_CHANGED_CAPABILITY,
+    ]);
+    assert.equal((await legacy.next()).value?.type, "hello");
+    assert.equal((await capable.next()).value?.type, "hello");
+
+    hub.relatedThreadsChanged("parent-1", "subagent", "child-1");
+    const relatedCursor = hub.cursor;
+    const relatedEvent = {
+      type: "related-threads-changed",
+      cursor: relatedCursor,
+      parentId: "parent-1",
+      kind: "subagent",
+      childId: "child-1",
+    };
+    await registry.unwatchAll({ notifyThreadId: "parent-1", watchSetId: "batch" });
+    const watchEvent = { type: "watch-sets-changed", threadId: "parent-1", cursor: hub.cursor };
+    hub.changed("a", "thread/name/updated");
+    const changed = {
+      type: "changed",
+      cursor: hub.cursor,
+      threadId: "a",
+      method: "thread/name/updated",
+    };
+    const folded = { type: "projects-changed", cursor: relatedCursor };
+
+    expect((await legacy.next()).value).toEqual(folded);
+    expect((await legacy.next()).value).toEqual({
+      type: "projects-changed",
+      cursor: watchEvent.cursor,
+    });
+    expect((await legacy.next()).value).toEqual(changed);
+    expect((await capable.next()).value).toEqual(relatedEvent);
+    expect((await capable.next()).value).toEqual(watchEvent);
+    expect((await capable.next()).value).toEqual(changed);
+    await vi.waitFor(() => expect(events.slice(-2)).toEqual([watchEvent, changed]));
+    expect(fixture.adapter.sessions).toHaveLength(0);
+  });
+
   it("rediscovers a restarted owner and emits a new epoch/reset without replaying writes", async () => {
     const { fixture, server, directory, a, events } = await setup();
     const oldEpoch = server.descriptor.epoch;
@@ -1799,5 +1922,271 @@ describe("bounded invalidation recovery", () => {
       silent: false,
       failed: true,
     });
+  });
+
+  it("emits opt-in offset-checked item-delta events without evicting durable ring entries", async () => {
+    const hub = new ClientChannelEvents(8, 100);
+    const tracker = new ItemDeltaOffsetTracker();
+    const legacyEvents: ClientChannelEvent[] = [];
+    const liveDeltaEvents: ClientChannelEvent[] = [];
+    hub.subscribe((event) => legacyEvents.push(event));
+    hub.subscribe((event) => liveDeltaEvents.push(event), undefined, { liveDelta: true });
+
+    hub.changed("t1", "turn/started");
+    const beforeBurstCursor = hub.cursor;
+    hub.changed("t1", "item/started");
+    tracker.observe(
+      "t1",
+      "item/started",
+      { turnId: "turn-1", item: { id: "msg-1", type: "agentMessage", text: "" } },
+      hub,
+    );
+    tracker.observe(
+      "t1",
+      "item/started",
+      {
+        turnId: "turn-1",
+        item: { id: "r-1-summary", type: "reasoning", summary: [], content: [] },
+      },
+      hub,
+    );
+    // Reasoning transcript command twin must be skipped from command item-delta emission.
+    tracker.observe(
+      "t1",
+      "item/started",
+      {
+        turnId: "turn-1",
+        item: {
+          id: "r-1",
+          type: "commandExecution",
+          command: REASONING_TRANSCRIPT_COMMAND,
+          aggregatedOutput: "",
+        },
+      },
+      hub,
+    );
+    tracker.observe(
+      "t1",
+      "item/started",
+      {
+        turnId: "turn-1",
+        item: { id: "cmd-1", type: "commandExecution", command: "ls", aggregatedOutput: "init\n" },
+      },
+      hub,
+    );
+
+    // Burst 100 text deltas (far exceeding capacity = 8).
+    for (let i = 0; i < 100; i += 1) {
+      hub.changed("t1", "item/agentMessage/delta");
+      tracker.observe(
+        "t1",
+        "item/agentMessage/delta",
+        { turnId: "turn-1", itemId: "msg-1", delta: "ab" },
+        hub,
+      );
+    }
+
+    // Multi-part reasoning summary + skipped transcript twin + real command output.
+    tracker.observe(
+      "t1",
+      "item/reasoning/summaryPartAdded",
+      { turnId: "turn-1", itemId: "r-1-summary", summaryIndex: 0 },
+      hub,
+    );
+    tracker.observe(
+      "t1",
+      "item/reasoning/summaryTextDelta",
+      { turnId: "turn-1", itemId: "r-1-summary", summaryIndex: 0, delta: "**Plan**" },
+      hub,
+    );
+    tracker.observe(
+      "t1",
+      "item/reasoning/summaryPartAdded",
+      { turnId: "turn-1", itemId: "r-1-summary", summaryIndex: 1 },
+      hub,
+    );
+    tracker.observe(
+      "t1",
+      "item/reasoning/summaryTextDelta",
+      { turnId: "turn-1", itemId: "r-1-summary", summaryIndex: 1, delta: "Step 2" },
+      hub,
+    );
+    tracker.observe(
+      "t1",
+      "item/commandExecution/outputDelta",
+      { turnId: "turn-1", itemId: "r-1", delta: "should be ignored" },
+      hub,
+    );
+    tracker.observe(
+      "t1",
+      "item/commandExecution/outputDelta",
+      { turnId: "turn-1", itemId: "cmd-1", delta: "ok\n" },
+      hub,
+    );
+
+    // Legacy subscriber never sees item-delta frames.
+    expect(legacyEvents.some((event) => event.type === "item-delta")).toBe(false);
+
+    const deltas = liveDeltaEvents.filter(
+      (event): event is Extract<ClientChannelEvent, { type: "item-delta" }> =>
+        event.type === "item-delta",
+    );
+    const textDeltas = deltas.filter((d) => d.kind === "text");
+    expect(textDeltas).toHaveLength(100);
+    expect(textDeltas[0]).toMatchObject({ itemId: "msg-1", offset: 0, delta: "ab" });
+    expect(textDeltas[99]).toMatchObject({ itemId: "msg-1", offset: 198, delta: "ab" });
+
+    const reasoningDeltas = deltas.filter((d) => d.kind === "reasoning");
+    expect(reasoningDeltas.map(({ offset, delta }) => ({ offset, delta }))).toEqual([
+      { offset: 0, delta: "**Plan**" },
+      { offset: 8, delta: "\n\n" },
+      { offset: 10, delta: "Step 2" },
+    ]);
+
+    const commandDeltas = deltas.filter((d) => d.kind === "command");
+    expect(commandDeltas).toHaveLength(1);
+    expect(commandDeltas[0]).toMatchObject({ itemId: "cmd-1", offset: 5, delta: "ok\n" });
+
+    // Reconnecting from before the 100-delta burst MUST replay with reset: false (ring not overflowed).
+    const replayed: ClientChannelEvent[] = [];
+    hub.subscribe((event) => replayed.push(event), beforeBurstCursor)();
+    expect(replayed[0]).toMatchObject({ type: "hello", reset: false });
+    expect(replayed.some((event) => event.type === "item-delta")).toBe(false);
+    hub.clear();
+  });
+
+  it("gates liveDeltaV1 item-delta delivery on GET /v1/events?liveDeltaV1=1", async () => {
+    const hub = new ClientChannelEvents(16);
+    const directory = mkdtempSync(path.join(tmpdir(), "codexhost-live-delta-"));
+    const server = await startClientChannelServer({
+      directory,
+      environment: {},
+      target: {
+        clientEvents: hub,
+        handleClientRequest: async () => ({ result: {} }),
+        clientSnapshot: async () => {
+          throw new Error("unused");
+        },
+        respondClient: async () => ({ resolved: true }),
+      },
+    });
+    const legacyController = new AbortController();
+    const optInController = new AbortController();
+    try {
+      const readFirstLines = async (
+        url: string,
+        count: number,
+        signal: AbortSignal,
+      ): Promise<ClientChannelEvent[]> => {
+        const res = await fetch(url, {
+          headers: { authorization: `Bearer ${server.descriptor.token}` },
+          signal,
+        });
+        const reader = res.body!.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        const events: ClientChannelEvent[] = [];
+        while (events.length < count) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          buffer += decoder.decode(chunk.value, { stream: true });
+          let nl: number;
+          while ((nl = buffer.indexOf("\n")) !== -1) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            if (line) events.push(clientChannelEventSchema.parse(JSON.parse(line)));
+          }
+        }
+        return events;
+      };
+      const base = `http://127.0.0.1:${server.descriptor.port}/v1/events`;
+      const legacyPromise = readFirstLines(base, 2, legacyController.signal);
+      const optInPromise = readFirstLines(
+        `${base}?${LIVE_DELTA_CAPABILITY}=1`,
+        3,
+        optInController.signal,
+      );
+      await vi.waitFor(() => expect(hub.hasLiveDeltaSubscribers).toBe(true));
+      hub.emitItemDelta({
+        threadId: "t1",
+        turnId: "turn-1",
+        itemId: "item-1",
+        kind: "text",
+        offset: 0,
+        delta: "hello",
+      });
+      hub.changed("t1", "turn/completed");
+
+      const [legacyEvents, optInEvents] = await Promise.all([legacyPromise, optInPromise]);
+      expect(legacyEvents.map((e) => e.type)).toEqual(["hello", "changed"]);
+      expect(optInEvents.map((e) => e.type)).toEqual(["hello", "item-delta", "changed"]);
+      expect(optInEvents[1]).toMatchObject({
+        type: "item-delta",
+        threadId: "t1",
+        turnId: "turn-1",
+        itemId: "item-1",
+        kind: "text",
+        offset: 0,
+        delta: "hello",
+      });
+    } finally {
+      legacyController.abort();
+      optInController.abort();
+      hub.clear();
+      await server.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("allows thread/inject_items over real HostClientChannel for external Threads and rejects invalid params", async () => {
+    const { a, fixture } = await setup({}, "service");
+    const threadId = await startPiThread(fixture);
+    const injected = await a.request("thread/inject_items", {
+      threadId,
+      items: [
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "<side_chat_context>note</side_chat_context>" }],
+        },
+      ],
+    });
+    expect(injected).toEqual({});
+
+    const turnStarted = await a.request<{ turn: { id: string } }>("turn/start", {
+      threadId,
+      clientUserMessageId: "inject-items-turn-1",
+      input: [{ type: "text", text: "Hello", text_elements: [] }],
+    });
+    expect(turnStarted.turn.id).toBeTruthy();
+    const session = current(fixture);
+    session.succeedTurn();
+    const snapshot = await session.readSnapshot();
+    expect(snapshot.ok).toBe(true);
+    if (snapshot.ok) {
+      expect(snapshot.value.turns[0]?.input[0]?.text).toBe(
+        "<side_chat_context>note</side_chat_context>\n\nHello",
+      );
+    }
+
+    await expect(
+      a.request("thread/inject_items", {
+        threadId,
+        items: [{ type: "function_call_output", call_id: "c1", output: "bad" }],
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+
+    await expect(
+      a.request("thread/inject_items", {
+        threadId: "missing-thread",
+        items: [
+          {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "hi" }],
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: -32078 });
   });
 });

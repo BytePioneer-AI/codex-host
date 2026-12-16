@@ -17,11 +17,12 @@
 | 文档 | 内容与阅读时机 |
 | --- | --- |
 | [`architecture/harness-plugin-runtime.md`](architecture/harness-plugin-runtime.md) | 当前 Cordis 生命周期、动态目录、插件本地化与额度契约、预装发行及安全边界；修改插件系统时首先阅读。 |
+| [`architecture/harness-in-app-auth.md`](architecture/harness-in-app-auth.md) | 外部 Harness 统一站内登录与非反代账号槽位切换：`codexhost/harness/auth`、5 种交互原语、3 种账号模式、Keychain/文件槽位安全约束与 22 个 Harness 覆盖矩阵；修改认证或换号能力时阅读。 |
 | [`architecture/harness-plugin-architecture.md`](architecture/harness-plugin-architecture.md) | 插件化目标架构与未完成迁移方案；规划后续解耦时阅读，接口示例不代表当前 API。 |
 | [`architecture/harness-command-integration.md`](architecture/harness-command-integration.md) | Harness 原生命令的 Adapter、Host、Renderer 边界；新增命令能力时阅读。 |
 | [`architecture/skill-library.md`](architecture/skill-library.md) | Host 统一发现全局与项目 Skill 的目录清单、扫描与刷新、`codexhost/skills/list` 接口，以及 Web/Desktop 以带路径文本引用选用 Skill；修改 Skill 发现或选用时阅读。 |
 | [`architecture/custom-agent-roles.md`](architecture/custom-agent-roles.md) | 自定义角色（`角色 / Roles`）的 YAML+Markdown 存储、内置播种、Host RPC、首轮指令注入、不可变 `roleSnapshot`、`--role`/`@role` 委派改写及头像上传与 Web UI 边界；修改角色能力时阅读。 |
-| [`architecture/multi-harness-group-chat.md`](architecture/multi-harness-group-chat.md) | 多 Harness 对等群聊（`群聊 / Group Chat`）的房间持久化、`@handle` 代码块免疫路由、16 KiB 游标增量注入、5 跳硬熔断、忙时合并、`group read/post` CLI 及 CH Web 侧栏与直跳交互边界；修改群聊能力时阅读。 |
+| [`architecture/multi-harness-group-chat.md`](architecture/multi-harness-group-chat.md) | 多 Harness 对等群聊（`群聊 / Group Chat`）的房间持久化、`@handle` 代码块免疫路由、16 KiB 游标增量注入、可配置的接力上限、忙时合并与按成员插话、`group read/post` CLI 及 CH Web 侧栏与直跳交互边界；修改群聊能力时阅读。 |
 | [`architecture/harness-executable-discovery.md`](architecture/harness-executable-discovery.md) | Harness CLI 的跨平台发现、连接页安装指引和 DSH 特殊连接范围；修改安装指引、发现或启动逻辑时阅读。 |
 | [`architecture/harness-session-import.md`](architecture/harness-session-import.md) | 原生会话的本地/远程 Host 导入契约、Broker 转发和恢复边界；扩展导入能力时阅读。 |
 | [`architecture/harness-questions.md`](architecture/harness-questions.md) | 外部 Harness 多选提问卡片、原生单选分流、回答归属与生命周期；修改提问交互时阅读。 |
@@ -95,7 +96,7 @@
 | 文档 | 内容与阅读时机 |
 | --- | --- |
 | [`harnesses/deepseek/dsh-edit-recovery.md`](harnesses/deepseek/dsh-edit-recovery.md) | DSH 原生停止确认、消息修订、V4 Fork、版本化 checkpoint 和补写工具结果的显示；修改恢复流程时阅读。 |
-| [`harnesses/deepseek/dsh-version-validation.md`](harnesses/deepseek/dsh-version-validation.md) | DSH 支持范围与最低版本、0.2.0 与 0.2.1-rc.1、rc.2 源码审计、真实 CLI Gate 与探测证据、限时提问的迟到回答边界；变更版本范围或 Gate 时阅读。 |
+| [`harnesses/deepseek/dsh-version-validation.md`](harnesses/deepseek/dsh-version-validation.md) | DSH 支持范围与最低版本、各版本源码审计、真实 CLI Gate 与探测证据、限时提问的迟到回答边界；变更版本范围或 Gate 时阅读。 |
 
 ### Hermes
 
@@ -200,6 +201,7 @@
 | [`platforms/macos/native-aqua-broker.md`](platforms/macos/native-aqua-broker.md) | 在 macOS Aqua 会话运行远程原生 Harness 插件的 Broker；修改 Broker 时阅读。 |
 | [`platforms/macos/macos-process-observation.md`](platforms/macos/macos-process-observation.md) | macOS shim 与 Host / Web 监管的进程树观察、扫描时机、路径读取优化与安全不变量；修改进程监管时阅读。 |
 | [`platforms/windows/windows-tool-compatibility.md`](platforms/windows/windows-tool-compatibility.md) | Windows Browser Use、Computer Use 和辅助进程路由；修改 Windows 原生工具支持时阅读。 |
+| [`platforms/windows/desktop-proxy.md`](platforms/windows/desktop-proxy.md) | 通过 CodexHost 为 Windows 官方 Codex Desktop 单独配置 Chromium 代理。 |
 
 ## 维护
 
@@ -208,6 +210,7 @@
 | [`operations/remote-thread-read.md`](operations/remote-thread-read.md) | 通过现有 Desktop 远程连接跨 Harness 读取会话；包含部署要求、分页、响应大小与超时限制。 |
 | [`operations/host-runtime-log.md`](operations/host-runtime-log.md) | Host Runtime 日志的位置、内容与边界，以及 Web／Host 会话目录性能日志的按需开关和 Server-Timing；排查崩溃或慢查询时阅读。 |
 | [`operations/codexhost-console.md`](operations/codexhost-console.md) | 本地控制台的静默随启、故障救援弹出、页面功能、停止服务、`app` / `launch-prefs` 命令、诊断、安全与更新边界；排查启动失败或维护控制台时阅读。 |
+| [`operations/environment-variables.md`](operations/environment-variables.md) | 面向用户与运维/自托管部署的 `CODEXHOST_*` 环境变量参考、默认值及 UI/持久化替代项；查阅或新增环境变量前阅读。 |
 | [`NOTICE.md`](NOTICE.md) | Web 控制台打开或刷新时读取的项目公告，含显示开关、标题、类型与正文；默认关闭，发布规则见控制台文档。 |
 | [`operations/repository-maintenance.md`](operations/repository-maintenance.md) | PR 标签、CI 评论和发布前检查自动化；修改仓库自动化时阅读。 |
 

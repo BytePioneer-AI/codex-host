@@ -31,6 +31,7 @@ function slashChoice(value, name, providerId, modelId, variant) {
 const configOptions = () => [
   {
     id: "model",
+    name: "Model",
     type: "select",
     currentValue: model,
     options: slashModels
@@ -56,6 +57,7 @@ const configOptions = () => [
   },
   {
     id: "thinkingEffort",
+    name: "Thinking effort",
     type: "select",
     currentValue: "low",
     options: [
@@ -65,6 +67,7 @@ const configOptions = () => [
   },
   {
     id: "permissionMode",
+    name: "Permission mode",
     type: "select",
     currentValue: mode,
     options: [
@@ -442,6 +445,13 @@ if (process.argv.includes("--version")) {
           },
           agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} } },
         });
+        if (existsSync("prewarm-config")) mode = "auto";
+        if (existsSync("prewarm-config") || existsSync("prewarm-stale")) {
+          const options = configOptions().map((option) =>
+            option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,
+          );
+          update({ sessionUpdate: "config_option_update", configOptions: options });
+        }
         break;
       case "session/new":
         commands([
@@ -454,7 +464,11 @@ if (process.argv.includes("--version")) {
         ]);
         commands([{ name: "foreign" }], "foreign-session");
         usage({ used: 20, size: 200, cost: { amount: 0, currency: "USD" } });
-        result(id, { sessionId, configOptions: existsSync("no-model") ? [] : configOptions() });
+        result(id, {
+          sessionId,
+          configOptions:
+            existsSync("no-model") || existsSync("prewarm-config") ? [] : configOptions(),
+        });
         break;
       case "session/load":
         text("own-output", "unexpected replay");
@@ -511,6 +525,12 @@ if (process.argv.includes("--version")) {
           result(id, { stopReason: "end_turn" });
           break;
         }
+        if (input === "terminal conflict") {
+          journal("conflict-turn", "conflict-output", input, undefined, "failed");
+          text("conflict-output", "answer");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
         if (input === "spawn children") {
           spawnChildren(input, params.cwd ?? process.cwd());
           result(id, { stopReason: "end_turn" });
@@ -542,6 +562,19 @@ if (process.argv.includes("--version")) {
             .run(backgroundId);
           journal("finish-native-turn", "finish-native-output", input);
           text("finish-native-output", "last parent answer");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "foreign config") {
+          const options = configOptions().map((option) =>
+            option.id === "permissionMode" ? { ...option, currentValue: "auto" } : option,
+          );
+          update(
+            { sessionUpdate: "config_option_update", configOptions: options },
+            `mvs_${"9".repeat(32)}`,
+          );
+          journal("foreign-config", "foreign-config-output", input);
+          text("foreign-config-output", "answer");
           result(id, { stopReason: "end_turn" });
           break;
         }
@@ -577,6 +610,24 @@ if (process.argv.includes("--version")) {
         }
         if (input === "missing-message-id") {
           text(undefined, "ordinary output");
+          result(id, { stopReason: "end_turn" });
+          break;
+        }
+        if (input === "missing ledger") {
+          update({
+            sessionUpdate: "tool_call",
+            toolCallId: "ledger-tool",
+            name: "read",
+            kind: "other",
+          });
+          update({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "ledger-tool",
+            status: "completed",
+            rawInput: {},
+            rawOutput: {},
+          });
+          text("ledger-output", "answer");
           result(id, { stopReason: "end_turn" });
           break;
         }
@@ -630,6 +681,7 @@ if (process.argv.includes("--version")) {
           send({ id, error: { code: -32603, message: "sensitive native error" } });
           break;
         }
+        if (input === "timeout") break;
         if (input.startsWith("question")) {
           ask(input);
           break;

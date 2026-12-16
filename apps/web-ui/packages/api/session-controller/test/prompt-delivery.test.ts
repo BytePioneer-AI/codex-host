@@ -1,6 +1,7 @@
 import type { AttachmentId, ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
-import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts";
+import { WEB_ACTIVE_TURN_PROJECTION } from "@codexhost/shared-contracts/constants";
 import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session/types";
+import { carrierFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import { RemoteError } from "@deepseek-ai/dsh-typert-protocol";
 import { LlmAttemptId, MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { Session } from "../src/client/sessions/session.ts";
 // The browser export is a loader bundle. Load the same Gateway source in Node.
 vi.mock("@deepseek-ai/dsh-api-gateway/client", () => import("../../gateway/src/client/index.ts"));
 
+const lostReply = carrierFailure("session/prompt", new Error("HTTP 503")).error;
 const sessionId = SessionId("thread");
 const text = "Steer the visible Turn";
 const content = [{ type: "text" as const, text }];
@@ -124,7 +126,11 @@ it("routes an in-flight prompt rejection to its canonical echo", async () => {
   await canonical.dispose();
 });
 
-it("retires a transferred echo once when the canonical history already contains its message", async () => {
+it.each([
+  new RemoteError("remote/outcome-unknown", "Disconnected", {}),
+  lostReply,
+  new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }),
+])("retires a transferred echo once when history confirms the send before %s", async (error) => {
   const { session: draft, prompt } = fixture(SessionId("draft-thread"));
   const { session: canonical } = fixture(SessionId("canonical-thread"));
   let complete!: (value: Awaited<ReturnType<typeof prompt>>) => void;
@@ -166,12 +172,44 @@ it("retires a transferred echo once when the canonical history already contains 
   await vi.waitFor(() => expect(canonical.getSnapshot().pendingSubmissions).toEqual([]));
   expect(retired).toEqual([{ reason: "observed", attachments: [] }]);
   canonical.eventSource.replace([], false);
-  complete({ ok: false, error: new RemoteError("remote/outcome-unknown", "Disconnected", {}) });
+  complete({ ok: false, error });
   await expect(sending).resolves.toEqual({ ok: true, value: { accepted: true } });
   expect(canonical.getSnapshot().promptError).toBeNull();
   submission.abandon();
   await canonical.dispose();
   expect(retired).toHaveLength(1);
+});
+
+it.each([
+  [lostReply, true],
+  [new RemoteError("host/rejected", "Timeout", { hostCode: -32093 }), true],
+  [new RemoteError("host/rejected", "Unavailable", { hostCode: -32090 }), true],
+  [new RemoteError("host/rejected", "Busy", { hostCode: -32072 }), false],
+  [new RemoteError("gateway/internal", "Dispatch failed", {}), false],
+] as const)("reconciles only uncertain sends for %s", async (error, uncertain) => {
+  const { session, projections, prompt } = fixture();
+  const submission = session.beginSubmission({ mode: "queue", text, attachments: [] });
+  prompt.mockResolvedValue({ ok: false, error });
+  await session.prompt(content, "queue", undefined, submission.requestId);
+
+  const receipt = (rpcId: string, seq: number) =>
+    projections.apply(
+      "inbox",
+      {
+        "next-turn": [
+          { id: MessageId("queued"), role: "user", content, source: { kind: "user", rpcId } },
+        ],
+        "next-step": [],
+      },
+      SessionSeq(seq),
+    );
+  receipt("another-send", 1);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(error);
+  receipt(submission.requestId, 2);
+  await Promise.resolve();
+  expect(session.getSnapshot().promptError?.error).toBe(uncertain ? undefined : error);
+  await session.dispose();
 });
 
 it("preserves the remote delivery fields in the strict prompt wire codecs", () => {
@@ -766,4 +804,403 @@ it("suppresses promptError when options.suppressError returns true, while still 
 
   await draft.dispose();
   await canonical.dispose();
+});
+
+function createLiveFollowFixture(initialSnapshot: {
+  readonly cursor: number;
+  readonly records: readonly unknown[];
+  readonly projections: { readonly asOfSeq: number; readonly values: Record<string, unknown> };
+}) {
+  const queue: unknown[] = [];
+  let currentSnapshot = initialSnapshot;
+  let wake: (() => void) | undefined;
+  let closed = false;
+  let snapshotIndex = 0;
+  let restartStream: (() => void) | undefined;
+  const push = (frame: unknown) => {
+    queue.push(frame);
+    wake?.();
+    wake = undefined;
+  };
+  const replace = (nextSnapshot: typeof initialSnapshot) => {
+    currentSnapshot = nextSnapshot;
+    queue.length = 0;
+    restartStream?.();
+  };
+  const prompt = vi
+    .fn<SessionRemotes["session"]["prompt"]>()
+    .mockResolvedValue({ ok: true, value: { accepted: true } });
+  const projections = new ProjectionValueStore();
+
+  const session = new Session(
+    sessionId,
+    {
+      $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) => {
+        let controller = new AbortController();
+        restartStream = () => {
+          controller.abort();
+          controller = new AbortController();
+          wake?.();
+        };
+        return {
+          get signal() {
+            return controller.signal;
+          },
+          restart: () => restartStream?.(),
+          dispose: vi.fn(async () => {
+            closed = true;
+            wake?.();
+            controller.abort();
+          }),
+          [Symbol.asyncIterator]: async function* () {
+            let generation = 0;
+            while (!closed) {
+              generation += 1;
+              const current = controller;
+              for await (const value of open(current.signal)) {
+                yield { generation, signal: current.signal, value, accept: () => {} };
+              }
+              if (closed) break;
+              if (current === controller) {
+                await new Promise<void>((resolve) => {
+                  wake = resolve;
+                });
+              }
+            }
+          },
+        };
+      },
+      session: {
+        prompt,
+        follow: async function* (_req: unknown, signal: AbortSignal) {
+          snapshotIndex += 1;
+          yield {
+            type: "snapshot",
+            epoch: `ep-${snapshotIndex}`,
+            cursor: currentSnapshot.cursor,
+            records: currentSnapshot.records,
+            hasMore: false,
+            projections: currentSnapshot.projections,
+            assistantStream: { revision: 0, blocks: [] },
+          };
+          while (!closed && !signal.aborted) {
+            if (queue.length === 0) {
+              await new Promise<void>((resolve) => {
+                wake = resolve;
+                signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+              continue;
+            }
+            yield queue.shift();
+          }
+        },
+      },
+    } as unknown as SessionRemotes,
+    { projections },
+  );
+
+  return { session, prompt, projections, push, replace };
+}
+
+it("retires unadmitted steering echoes when the steered turn ends or is interrupted", async () => {
+  const { session, push } = createLiveFollowFixture({
+    cursor: 0,
+    records: [
+      {
+        type: "event",
+        event: { type: "turn/start", seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      },
+    ],
+    projections: { asOfSeq: 0, values: { [WEB_ACTIVE_TURN_PROJECTION]: "turn-1" } },
+  });
+
+  try {
+    await session.open();
+    session.handleRunning(true);
+
+    const retiredFirst: unknown[] = [];
+    const retiredSecond: unknown[] = [];
+    const first = session.beginSubmission({
+      mode: "steer",
+      text: "first steer",
+      attachments: [],
+      onRetire: (result) => retiredFirst.push(result),
+    });
+    const second = session.beginSubmission({
+      mode: "steer",
+      text: "second steer",
+      attachments: [],
+      onRetire: (result) => retiredSecond.push(result),
+    });
+
+    await session.prompt(
+      [{ type: "text", text: "first steer" }],
+      "steer",
+      undefined,
+      first.requestId,
+    );
+    await session.prompt(
+      [{ type: "text", text: "second steer" }],
+      "steer",
+      undefined,
+      second.requestId,
+    );
+
+    expect(session.getSnapshot().pendingSubmissions).toHaveLength(2);
+    expect(session.getSnapshot().pendingSubmissions.every((s) => s.placement === "steering")).toBe(
+      true,
+    );
+
+    push({
+      type: "event",
+      event: {
+        type: "turn/end",
+        seq: SessionSeq(1),
+        time: 2,
+        data: { turn: 1, reason: { kind: "aborted" } },
+      },
+    });
+    push({
+      type: "projection",
+      sessionId,
+      key: WEB_ACTIVE_TURN_PROJECTION,
+      value: null,
+      seq: 1,
+    });
+
+    await vi.waitFor(() => {
+      expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+    });
+    expect(retiredFirst).toEqual([{ reason: "failed" }]);
+    expect(retiredSecond).toEqual([{ reason: "failed" }]);
+  } finally {
+    await session.dispose();
+  }
+});
+
+it("preserves newTurn external steers and active-turn reconnects, while retiring unadmitted steers on turn-change replace", async () => {
+  const frames: FrameRequestCallback[] = [];
+  const originalRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+    frames.push(callback);
+    return frames.length;
+  }) as typeof globalThis.requestAnimationFrame;
+
+  const { session, push, replace } = createLiveFollowFixture({
+    cursor: 0,
+    records: [
+      {
+        type: "event",
+        event: { type: "turn/start", seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      },
+    ],
+    projections: { asOfSeq: 0, values: { [WEB_ACTIVE_TURN_PROJECTION]: "turn-1" } },
+  });
+
+  try {
+    await session.open();
+    session.handleRunning(true);
+
+    // Case A: external harness newTurn steer ends turn-1, starts turn-2, admits r1, then updates projection.
+    const observedA: unknown[] = [];
+    const retiredA: unknown[] = [];
+    const r1 = session.beginSubmission({
+      mode: "steer",
+      text: "newTurn steer",
+      attachments: [],
+      onObserved: (attachments) => observedA.push(attachments),
+      onRetire: (result) => retiredA.push(result),
+    });
+    await session.prompt(
+      [{ type: "text", text: "newTurn steer" }],
+      "steer",
+      undefined,
+      r1.requestId,
+    );
+
+    push({
+      type: "event",
+      event: {
+        type: "turn/end",
+        seq: SessionSeq(1),
+        time: 2,
+        data: { turn: 1, reason: { kind: "aborted" } },
+      },
+    });
+    push({
+      type: "event",
+      event: { type: "turn/start", seq: SessionSeq(2), time: 3, data: { turn: 2 } },
+    });
+    push({
+      type: "event",
+      event: {
+        type: "user/message",
+        seq: SessionSeq(3),
+        time: 4,
+        surfaceOp: "append",
+        data: {
+          id: MessageId("msg-newturn-1"),
+          role: "user",
+          content: [{ type: "text", text: "newTurn steer" }],
+          source: { kind: "user", rpcId: r1.requestId },
+        },
+      },
+    });
+    push({
+      type: "projection",
+      sessionId,
+      key: WEB_ACTIVE_TURN_PROJECTION,
+      value: "turn-2",
+      seq: 3,
+    });
+
+    await vi.waitFor(() => {
+      expect(observedA).toEqual([[]]);
+    });
+    while (frames.length > 0) frames.shift()!(16);
+    expect(retiredA).toEqual([{ reason: "observed", attachments: [] }]);
+    expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+
+    // Case B: reconnect replace keeps steering targeting still-open turn-2, then retires when turn-3 replaces it.
+    const retiredB: unknown[] = [];
+    const r2 = session.beginSubmission({
+      mode: "steer",
+      text: "turn-2 steer",
+      attachments: [],
+      onRetire: (result) => retiredB.push(result),
+    });
+    await session.prompt(
+      [{ type: "text", text: "turn-2 steer" }],
+      "steer",
+      undefined,
+      r2.requestId,
+    );
+
+    replace({
+      cursor: 2,
+      records: [
+        {
+          type: "event",
+          event: { type: "turn/start", seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+        },
+        {
+          type: "event",
+          event: {
+            type: "turn/end",
+            seq: SessionSeq(1),
+            time: 2,
+            data: { turn: 1, reason: { kind: "aborted" } },
+          },
+        },
+        {
+          type: "event",
+          event: { type: "turn/start", seq: SessionSeq(2), time: 3, data: { turn: 2 } },
+        },
+      ],
+      projections: { asOfSeq: 2, values: { [WEB_ACTIVE_TURN_PROJECTION]: "turn-2" } },
+    });
+
+    await vi.waitFor(() => {
+      expect(session.eventSource.getSnapshot().entries).toHaveLength(3);
+    });
+    expect(session.getSnapshot().pendingSubmissions).toHaveLength(1);
+    expect(retiredB).toEqual([]);
+
+    replace({
+      cursor: 3,
+      records: [
+        {
+          type: "event",
+          event: { type: "turn/start", seq: SessionSeq(0), time: 3, data: { turn: 2 } },
+        },
+        {
+          type: "event",
+          event: {
+            type: "turn/end",
+            seq: SessionSeq(1),
+            time: 5,
+            data: { turn: 2, reason: { kind: "aborted" } },
+          },
+        },
+        {
+          type: "event",
+          event: { type: "turn/start", seq: SessionSeq(2), time: 6, data: { turn: 3 } },
+        },
+        {
+          type: "event",
+          event: {
+            type: "user/message",
+            seq: SessionSeq(3),
+            time: 7,
+            surfaceOp: "append",
+            data: {
+              id: MessageId("msg-turn3"),
+              role: "user",
+              content: [{ type: "text", text: "unrelated turn 3" }],
+              source: { kind: "user" },
+            },
+          },
+        },
+      ],
+      projections: { asOfSeq: 3, values: { [WEB_ACTIVE_TURN_PROJECTION]: "turn-3" } },
+    });
+
+    await vi.waitFor(() => {
+      expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+    });
+    expect(retiredB).toEqual([{ reason: "failed" }]);
+  } finally {
+    await session.dispose();
+    globalThis.requestAnimationFrame = originalRaf;
+  }
+});
+
+it("retires unadmitted steering echoes on live turn/end when WEB_ACTIVE_TURN_PROJECTION is absent", async () => {
+  const { session, push } = createLiveFollowFixture({
+    cursor: 0,
+    records: [
+      {
+        type: "event",
+        event: { type: "turn/start", seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      },
+    ],
+    projections: { asOfSeq: 0, values: {} },
+  });
+
+  try {
+    await session.open();
+    session.handleRunning(true);
+
+    const retired: unknown[] = [];
+    const submission = session.beginSubmission({
+      mode: "steer",
+      text: "steer without active turn projection",
+      attachments: [],
+      onRetire: (result) => retired.push(result),
+    });
+    await session.prompt(
+      [{ type: "text", text: "steer without active turn projection" }],
+      "steer",
+      undefined,
+      submission.requestId,
+    );
+    expect(session.getSnapshot().pendingSubmissions).toHaveLength(1);
+
+    push({
+      type: "event",
+      event: {
+        type: "turn/end",
+        seq: SessionSeq(1),
+        time: 2,
+        data: { turn: 1, reason: { kind: "aborted" } },
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(session.getSnapshot().pendingSubmissions).toEqual([]);
+    });
+    expect(retired).toEqual([{ reason: "failed" }]);
+  } finally {
+    await session.dispose();
+  }
 });

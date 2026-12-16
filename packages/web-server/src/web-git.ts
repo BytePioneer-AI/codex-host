@@ -12,7 +12,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import {
   WEB_GIT_ERROR_CODES,
   WEB_GIT_METHODS,
+  webGitAbortOperationParamsSchema,
   webGitAddRepoParamsSchema,
+  webGitApplyPatchParamsSchema,
   webGitBranchesParamsSchema,
   webGitCheckoutParamsSchema,
   webGitCommitFilesParamsSchema,
@@ -25,14 +27,20 @@ import {
   webGitRemoveRepoParamsSchema,
   webGitReposParamsSchema,
   webGitStageParamsSchema,
+  webGitStashListParamsSchema,
+  webGitStashPushParamsSchema,
+  webGitStashRefParamsSchema,
   webGitStatusParamsSchema,
   webGitUnstageParamsSchema,
+  type GitApplyPatchMode,
   type GitBranchInfo,
   type GitCommitNode,
   type GitCommitRef,
+  type GitDiffScope,
   type GitDiffTotals,
   type GitFileEntry,
   type GitFileStatus,
+  type GitInProgressOperation,
   type GitRepoDescriptor,
   type GitRepoKind,
   type WebGitBranchesResult,
@@ -43,6 +51,7 @@ import {
   type WebGitLogResult,
   type WebGitOkResult,
   type WebGitReposResult,
+  type WebGitStashListResult,
   type WebGitStatusResult,
   type WebGitSyncResult,
 } from "@codexhost/shared-contracts";
@@ -50,6 +59,7 @@ import type { z } from "zod";
 import { isRemoteWorkspaceScopeId } from "./remote-peer-workspace-files.ts";
 import { requestOf, type DataDir } from "./store.ts";
 import { RpcError, type RpcContext, type RpcRegistry } from "./transport.ts";
+import { extractPatchHeaderPaths, parseStashListOutput } from "./web-git-patch.ts";
 
 export interface WebGitWorkspaceResolver {
   fileWorkspaceRoot(sessionId: string): string | undefined;
@@ -75,7 +85,9 @@ const DEFAULT_MAX_FORCE_DIFF_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_CONTENT_BYTES = 256 * 1024;
 const DEFAULT_MAX_CONTENT_LINES = 3_000;
 const DEFAULT_METADATA_MAX_BUFFER = 8 * 1024 * 1024;
+const MAX_APPLY_PATCH_BYTES = 1024 * 1024;
 const BINARY_SNIFF_BYTES = 8_192;
+const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 const MANUAL_REPOS_FILE = "web-git-repos.json";
 const MAX_SCAN_DEPTH = 2;
@@ -131,6 +143,7 @@ interface DiscoveredRepoCandidate {
 }
 
 const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,64}$/u;
+const STASH_REF_PATTERN = /^stash@\{\d+\}$/u;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:/u;
 const RECORD_SEPARATOR = "\x1e";
@@ -391,7 +404,7 @@ function parsePorcelainV2Status(
     }
 
     if (token.startsWith("u ")) {
-      const match = token.match(/^u (..) \S+ \S+ \S+ \S+ \S+ \S+ \S+ \S+ \S+ (.+)$/su);
+      const match = token.match(/^u (..) \S+ \S+ \S+ \S+ \S+ \S+ \S+ \S+ (.+)$/su);
       if (!match) continue;
       const filePath = match[2] ?? "";
       conflicted.push({ path: filePath, status: "conflicted" });
@@ -601,6 +614,8 @@ function formatDisplayPath(
   return { name, displayPath };
 }
 
+const MAX_ALLOWED_REPOS_CACHE = 128;
+
 export class WebGit {
   private readonly dataDir: DataDir | undefined;
   private readonly readTimeoutMs: number;
@@ -674,6 +689,9 @@ export class WebGit {
     bind(WEB_GIT_METHODS.discard, webGitDiscardParamsSchema, (p, ctx) =>
       this.discard(p, ctx.signal),
     );
+    bind(WEB_GIT_METHODS.applyPatch, webGitApplyPatchParamsSchema, (p, ctx) =>
+      this.applyPatch(p, ctx.signal),
+    );
     bind(WEB_GIT_METHODS.commit, webGitCommitParamsSchema, (p, ctx) => this.commit(p, ctx.signal));
     bind(WEB_GIT_METHODS.push, webGitPushParamsSchema, (p, ctx) => this.push(p, ctx.signal));
     bind(WEB_GIT_METHODS.pull, webGitPullParamsSchema, (p, ctx) =>
@@ -681,6 +699,24 @@ export class WebGit {
     );
     bind(WEB_GIT_METHODS.checkout, webGitCheckoutParamsSchema, (p, ctx) =>
       this.checkout(p, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.stashList, webGitStashListParamsSchema, (p, ctx) =>
+      this.stashList(p.sessionId, ctx.signal, p.repoPath),
+    );
+    bind(WEB_GIT_METHODS.stashPush, webGitStashPushParamsSchema, (p, ctx) =>
+      this.stashPush(p, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.stashApply, webGitStashRefParamsSchema, (p, ctx) =>
+      this.stashApply(p, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.stashPop, webGitStashRefParamsSchema, (p, ctx) =>
+      this.stashPop(p, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.stashDrop, webGitStashRefParamsSchema, (p, ctx) =>
+      this.stashDrop(p, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.abortOperation, webGitAbortOperationParamsSchema, (p, ctx) =>
+      this.abortOperation(p, ctx.signal),
     );
   }
 
@@ -1033,10 +1069,10 @@ export class WebGit {
     const task = this.computeDiscoverRepos(sessionId)
       .then((result) => {
         if (result.workspaceRoot && result.repos.length > 0) {
-          this.allowedReposCache.set(`${sessionId}\0${result.workspaceRoot}`, {
-            expiresAt: Date.now() + 3_000,
-            roots: new Set(result.repos.map((entry) => entry.repoRoot)),
-          });
+          this.setAllowedReposCache(
+            `${sessionId}\0${result.workspaceRoot}`,
+            new Set(result.repos.map((entry) => entry.repoRoot)),
+          );
         }
         return result;
       })
@@ -1047,6 +1083,20 @@ export class WebGit {
       });
     this.discoverInFlight.set(sessionId, task);
     return task;
+  }
+
+  private setAllowedReposCache(key: string, roots: ReadonlySet<string>): void {
+    const now = Date.now();
+    this.allowedReposCache.delete(key);
+    for (const [entryKey, entry] of this.allowedReposCache) {
+      if (entry.expiresAt <= now) this.allowedReposCache.delete(entryKey);
+    }
+    while (this.allowedReposCache.size >= MAX_ALLOWED_REPOS_CACHE) {
+      const oldestKey = this.allowedReposCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.allowedReposCache.delete(oldestKey);
+    }
+    this.allowedReposCache.set(key, { expiresAt: now + 3_000, roots });
   }
 
   private async computeDiscoverRepos(
@@ -1321,9 +1371,14 @@ export class WebGit {
       return { kind: "invalid-repo" };
     }
 
-    const cached = this.allowedReposCache.get(`${sessionId}\0${ws.workspaceRoot}`);
-    if (cached && cached.expiresAt > Date.now() && cached.roots.has(canonicalRequested)) {
-      return { kind: "repo", repoRoot: canonicalRequested };
+    const cacheKey = `${sessionId}\0${ws.workspaceRoot}`;
+    const cached = this.allowedReposCache.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt <= Date.now()) {
+        this.allowedReposCache.delete(cacheKey);
+      } else if (cached.roots.has(canonicalRequested)) {
+        return { kind: "repo", repoRoot: canonicalRequested };
+      }
     }
 
     const discovered = await this.discoverRepos(sessionId, signal);
@@ -1378,7 +1433,7 @@ export class WebGit {
         throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Invalid repository file path.");
       }
     }
-    if (segments[0] === ".git") {
+    if (segments.some((segment) => segment.toLowerCase() === ".git")) {
       throw new RpcError(
         WEB_GIT_ERROR_CODES.invalidPath,
         "Access to internal .git metadata paths is not allowed.",
@@ -1537,21 +1592,54 @@ export class WebGit {
     return this.computeStatus(resolved.repoRoot);
   }
 
+  private async detectInProgressOperation(
+    repoRoot: string,
+    signal?: AbortSignal,
+  ): Promise<GitInProgressOperation | undefined> {
+    const probes: ReadonlyArray<readonly [string, GitInProgressOperation]> = [
+      ["MERGE_HEAD", "merge"],
+      ["rebase-merge", "rebase"],
+      ["rebase-apply", "rebase"],
+      ["CHERRY_PICK_HEAD", "cherry-pick"],
+      ["REVERT_HEAD", "revert"],
+    ];
+    const gitPathsRaw = await this.execGit(
+      repoRoot,
+      ["rev-parse", ...probes.flatMap(([marker]) => ["--git-path", marker])],
+      { mode: "read", signal, allowNonZero: true },
+    );
+    if (gitPathsRaw.exitCode !== 0) return undefined;
+    const resolvedPaths = gitPathsRaw.stdout.toString("utf8").split(/\r?\n/u);
+    for (let i = 0; i < probes.length; i += 1) {
+      const rawPath = resolvedPaths[i]?.trim();
+      if (!rawPath) continue;
+      try {
+        await lstat(resolve(repoRoot, rawPath));
+        return probes[i]![1];
+      } catch {
+        // Marker does not exist.
+      }
+    }
+    return undefined;
+  }
+
   private async computeStatus(repoRoot: string): Promise<WebGitStatusResult> {
-    const [porcelain, stagedNumstatRaw, unstagedNumstatRaw] = await Promise.all([
-      this.execGit(repoRoot, ["status", "--porcelain=v2", "--branch", "-z", "-uall"], {
-        mode: "read",
-      }),
-      this.execGit(
-        repoRoot,
-        ["diff", "--numstat", "--cached", "-z", "--no-ext-diff", "--no-textconv"],
-        { mode: "read", allowNonZero: true },
-      ),
-      this.execGit(repoRoot, ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv"], {
-        mode: "read",
-        allowNonZero: true,
-      }),
-    ]);
+    const [porcelain, stagedNumstatRaw, unstagedNumstatRaw, inProgressOperation] =
+      await Promise.all([
+        this.execGit(repoRoot, ["status", "--porcelain=v2", "--branch", "-z", "-uall"], {
+          mode: "read",
+        }),
+        this.execGit(
+          repoRoot,
+          ["diff", "--numstat", "--cached", "-z", "--no-ext-diff", "--no-textconv"],
+          { mode: "read", allowNonZero: true },
+        ),
+        this.execGit(repoRoot, ["diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv"], {
+          mode: "read",
+          allowNonZero: true,
+        }),
+        this.detectInProgressOperation(repoRoot),
+      ]);
 
     const stagedNumstat =
       stagedNumstatRaw.exitCode === 0
@@ -1562,12 +1650,13 @@ export class WebGit {
         ? parseNumstat(unstagedNumstatRaw.stdout.toString("utf8"))
         : new Map<string, GitNumstatEntry>();
 
-    return parsePorcelainV2Status(
+    const status = parsePorcelainV2Status(
       porcelain.stdout.toString("utf8"),
       stagedNumstat,
       unstagedNumstat,
       repoRoot,
     );
+    return inProgressOperation === undefined ? status : { ...status, inProgressOperation };
   }
 
   async diff(
@@ -1575,7 +1664,7 @@ export class WebGit {
       readonly sessionId: string;
       readonly repoPath?: string | undefined;
       readonly path: string;
-      readonly scope: "staged" | "unstaged" | "commit";
+      readonly scope: GitDiffScope;
       readonly commitSha?: string | undefined;
       readonly force?: boolean | undefined;
     },
@@ -1596,6 +1685,10 @@ export class WebGit {
       return this.computeCommitDiff(repoRoot, repoPath, sha, force, signal);
     }
 
+    if (params.scope === "head") {
+      return this.computeHeadDiff(repoRoot, repoPath, absPath, force, signal);
+    }
+
     if (params.scope === "unstaged") {
       const untrackedCheck = await this.execGit(
         repoRoot,
@@ -1604,7 +1697,7 @@ export class WebGit {
       );
       const untrackedPaths = untrackedCheck.stdout.toString("utf8").split("\0").filter(Boolean);
       if (untrackedPaths.includes(repoPath)) {
-        return this.computeUntrackedDiff(repoRoot, repoPath, absPath, force);
+        return this.computeUntrackedDiff(repoRoot, repoPath, absPath, force, "unstaged");
       }
       return this.computeWorkingTreeDiff(repoRoot, repoPath, absPath, force, signal);
     }
@@ -1617,6 +1710,7 @@ export class WebGit {
     repoPath: string,
     absPath: string,
     force: boolean,
+    scope: "unstaged" | "head" = "unstaged",
   ): Promise<WebGitDiffResult> {
     let stat;
     try {
@@ -1625,7 +1719,7 @@ export class WebGit {
       return {
         path: repoPath,
         status: "untracked",
-        scope: "unstaged",
+        scope,
         binary: false,
         tooLarge: false,
         totalLines: 0,
@@ -1654,7 +1748,7 @@ export class WebGit {
       return {
         path: repoPath,
         status: "untracked",
-        scope: "unstaged",
+        scope,
         binary: false,
         tooLarge: true,
         totalLines: 0,
@@ -1675,7 +1769,7 @@ export class WebGit {
         return {
           path: repoPath,
           status: "untracked",
-          scope: "unstaged",
+          scope,
           binary: true,
           tooLarge: false,
           totalLines: 0,
@@ -1693,7 +1787,7 @@ export class WebGit {
       return {
         path: repoPath,
         status: "untracked",
-        scope: "unstaged",
+        scope,
         binary: true,
         tooLarge: false,
         totalLines: 0,
@@ -1714,7 +1808,7 @@ export class WebGit {
       return {
         path: repoPath,
         status: "untracked",
-        scope: "unstaged",
+        scope,
         binary: false,
         tooLarge: true,
         totalLines: lineCount,
@@ -1732,7 +1826,7 @@ export class WebGit {
       return {
         path: repoPath,
         status: "untracked",
-        scope: "unstaged",
+        scope,
         binary: false,
         tooLarge: true,
         totalLines: patchLines,
@@ -1746,7 +1840,7 @@ export class WebGit {
       return {
         path: repoPath,
         status: "untracked",
-        scope: "unstaged",
+        scope,
         binary: false,
         tooLarge: true,
         totalLines: patchLines,
@@ -1763,7 +1857,7 @@ export class WebGit {
     return {
       path: repoPath,
       status: "untracked",
-      scope: "unstaged",
+      scope,
       binary: false,
       tooLarge: false,
       totalLines: patchLines,
@@ -1772,6 +1866,137 @@ export class WebGit {
       patch,
       oldContent: "",
       ...(includeNewContent ? { newContent: text } : {}),
+    };
+  }
+
+  private async computeHeadDiff(
+    repoRoot: string,
+    repoPath: string,
+    absPath: string,
+    force: boolean,
+    signal?: AbortSignal,
+  ): Promise<WebGitDiffResult> {
+    const [headExists, untrackedCheck] = await Promise.all([
+      this.hasHeadCommit(repoRoot, signal),
+      this.execGit(repoRoot, ["ls-files", "--others", "--exclude-standard", "-z", "--", repoPath], {
+        mode: "read",
+        signal,
+      }),
+    ]);
+
+    const untrackedPaths = untrackedCheck.stdout.toString("utf8").split("\0").filter(Boolean);
+    if (untrackedPaths.includes(repoPath)) {
+      let existsInHead = false;
+      if (headExists) {
+        const headCheck = await this.execGit(repoRoot, ["cat-file", "-e", `HEAD:${repoPath}`], {
+          mode: "read",
+          signal,
+          allowNonZero: true,
+        });
+        existsInHead = headCheck.exitCode === 0;
+      }
+      if (!existsInHead) {
+        return this.computeUntrackedDiff(repoRoot, repoPath, absPath, force, "head");
+      }
+    }
+
+    const baseRef = headExists ? "HEAD" : EMPTY_TREE_SHA;
+    const [nameStatusRaw, numstatRaw] = await Promise.all([
+      this.execGit(
+        repoRoot,
+        ["diff", "--name-status", "-z", "-M", "--no-ext-diff", "--no-textconv", baseRef],
+        { mode: "read", signal },
+      ),
+      this.execGit(
+        repoRoot,
+        ["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", baseRef],
+        { mode: "read", signal },
+      ),
+    ]);
+
+    const entries = parseNameStatus(nameStatusRaw.stdout.toString("utf8"));
+    const meta = entries.find((item) => item.path === repoPath);
+    const numstatMap = parseNumstat(numstatRaw.stdout.toString("utf8"));
+    const stats = numstatMap.get(repoPath);
+    const status: GitFileStatus = meta?.status ?? "modified";
+    const originalPath = meta?.originalPath;
+    const additions = stats?.additions ?? 0;
+    const deletions = stats?.deletions ?? 0;
+
+    if (stats?.binary) {
+      return {
+        path: repoPath,
+        ...(originalPath ? { originalPath } : {}),
+        status,
+        scope: "head",
+        binary: true,
+        tooLarge: false,
+        totalLines: 0,
+        additions: 0,
+        deletions: 0,
+        patch: "",
+      };
+    }
+
+    const diffPaths = originalPath ? [originalPath, repoPath] : [repoPath];
+    const patchResult = await this.execGit(
+      repoRoot,
+      ["diff", "-M", "--no-ext-diff", "--no-textconv", "-U3", baseRef, "--", ...diffPaths],
+      {
+        mode: "read",
+        signal,
+        maxBuffer: this.maxForceDiffBytes + 1,
+        allowMaxBuffer: true,
+      },
+    );
+
+    const finalized = this.finalizePatchResult({
+      path: repoPath,
+      ...(originalPath ? { originalPath } : {}),
+      status,
+      scope: "head",
+      additions,
+      deletions,
+      force,
+      patchResult,
+    });
+    if (finalized.binary || finalized.tooLarge) return finalized;
+
+    const [oldContent, newContent, stageInfoRaw] = await Promise.all([
+      !headExists || status === "added"
+        ? Promise.resolve("")
+        : this.readBoundedGitBlob(repoRoot, `HEAD:${originalPath ?? repoPath}`, signal),
+      status === "deleted" ? Promise.resolve("") : this.readBoundedWorktreeFile(repoRoot, absPath),
+      this.execGit(repoRoot, ["ls-files", "--stage", "-z", "--", repoPath], {
+        mode: "read",
+        signal,
+      }),
+    ]);
+
+    const stageLines = stageInfoRaw.stdout.toString("utf8").split("\0").filter(Boolean);
+    const hasStageZero = stageLines.some((line) => /\s0\t/u.test(line));
+    const hasUnmergedStages = stageLines.some((line) => /\s[123]\t/u.test(line));
+
+    let rawIndexContent: string | undefined;
+    if (hasStageZero) {
+      rawIndexContent = await this.readBoundedGitBlob(repoRoot, `:${repoPath}`, signal);
+    } else if (!hasUnmergedStages && headExists && status !== "added") {
+      // File exists in HEAD and was removed from the index (staged deletion).
+      rawIndexContent = "";
+    }
+
+    const includeIndexContent =
+      rawIndexContent !== undefined &&
+      (oldContent === undefined ||
+        newContent === undefined ||
+        rawIndexContent !== oldContent ||
+        rawIndexContent !== newContent);
+
+    return {
+      ...finalized,
+      ...(oldContent === undefined ? {} : { oldContent }),
+      ...(includeIndexContent ? { indexContent: rawIndexContent } : {}),
+      ...(newContent === undefined ? {} : { newContent }),
     };
   }
 
@@ -1989,6 +2214,22 @@ export class WebGit {
 
     const entries = parseNameStatus(nameStatusRaw.stdout.toString("utf8"));
     const meta = entries.find((item) => item.path === repoPath);
+    const parents = parentsRaw.stdout.toString("utf8").trim().split(/\s+/u).filter(Boolean);
+
+    if (!meta && parents.length === 3) {
+      const untrackedParent = await this.resolveStashUntrackedParent(repoRoot, parents, signal);
+      if (untrackedParent) {
+        return this.computeStashUntrackedCommitDiff(
+          repoRoot,
+          repoPath,
+          sha,
+          untrackedParent,
+          force,
+          signal,
+        );
+      }
+    }
+
     const numstatMap = parseNumstat(numstatRaw.stdout.toString("utf8"));
     const stats = numstatMap.get(repoPath);
     const status: GitFileStatus = meta?.status ?? "modified";
@@ -2050,7 +2291,7 @@ export class WebGit {
     });
     if (finalized.binary || finalized.tooLarge) return finalized;
 
-    const firstParent = parentsRaw.stdout.toString("utf8").trim().split(/\s+/u)[0] || undefined;
+    const firstParent = parents[0];
     const [oldContent, newContent] = await Promise.all([
       status === "added" || !firstParent
         ? Promise.resolve("")
@@ -2067,11 +2308,144 @@ export class WebGit {
     };
   }
 
+  private async resolveStashUntrackedParent(
+    repoRoot: string,
+    parents: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    if (parents.length !== 3) return undefined;
+    const thirdParent = parents[2];
+    if (!thirdParent) return undefined;
+    const meta = await this.execGit(
+      repoRoot,
+      ["show", "--no-patch", "--format=%P%x1f%s", thirdParent],
+      { mode: "read", signal, allowNonZero: true },
+    );
+    if (meta.exitCode !== 0) return undefined;
+    const [p3Parents = "", p3Subject = ""] = meta.stdout.toString("utf8").split(FIELD_SEPARATOR);
+    if (p3Parents.trim() === "" && p3Subject.trim().startsWith("untracked files on ")) {
+      return thirdParent;
+    }
+    return undefined;
+  }
+
+  private async computeStashUntrackedCommitDiff(
+    repoRoot: string,
+    repoPath: string,
+    stashSha: string,
+    untrackedParent: string,
+    force: boolean,
+    signal?: AbortSignal,
+  ): Promise<WebGitDiffResult> {
+    const [nameStatusRaw, numstatRaw] = await Promise.all([
+      this.execGit(
+        repoRoot,
+        [
+          "show",
+          "--format=",
+          "--name-status",
+          "-z",
+          "--root",
+          "--no-ext-diff",
+          "--no-textconv",
+          untrackedParent,
+          "--",
+          repoPath,
+        ],
+        { mode: "read", signal },
+      ),
+      this.execGit(
+        repoRoot,
+        [
+          "show",
+          "--format=",
+          "--numstat",
+          "-z",
+          "--root",
+          "--no-ext-diff",
+          "--no-textconv",
+          untrackedParent,
+          "--",
+          repoPath,
+        ],
+        { mode: "read", signal },
+      ),
+    ]);
+
+    const meta = parseNameStatus(nameStatusRaw.stdout.toString("utf8")).find(
+      (item) => item.path === repoPath,
+    );
+    const stats = parseNumstat(numstatRaw.stdout.toString("utf8")).get(repoPath);
+    const status: GitFileStatus = meta?.status ?? "added";
+    const additions = stats?.additions ?? 0;
+    const deletions = stats?.deletions ?? 0;
+
+    if (stats?.binary) {
+      return {
+        path: repoPath,
+        status,
+        scope: "commit",
+        commitSha: stashSha,
+        binary: true,
+        tooLarge: false,
+        totalLines: 0,
+        additions: 0,
+        deletions: 0,
+        patch: "",
+      };
+    }
+
+    const patchResult = await this.execGit(
+      repoRoot,
+      [
+        "show",
+        "--format=",
+        "--root",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-U3",
+        untrackedParent,
+        "--",
+        repoPath,
+      ],
+      {
+        mode: "read",
+        signal,
+        maxBuffer: this.maxForceDiffBytes + 1,
+        allowMaxBuffer: true,
+      },
+    );
+
+    const finalized = this.finalizePatchResult({
+      path: repoPath,
+      status,
+      scope: "commit",
+      commitSha: stashSha,
+      additions,
+      deletions,
+      force,
+      patchResult,
+    });
+    if (finalized.binary || finalized.tooLarge) return finalized;
+
+    const newContent = await this.readBoundedGitBlob(
+      repoRoot,
+      `${untrackedParent}:${repoPath}`,
+      signal,
+    );
+
+    return {
+      ...finalized,
+      oldContent: "",
+      ...(newContent === undefined ? {} : { newContent }),
+    };
+  }
+
   private finalizePatchResult(input: {
     readonly path: string;
     readonly originalPath?: string;
     readonly status: GitFileStatus;
-    readonly scope: "staged" | "unstaged" | "commit";
+    readonly scope: GitDiffScope;
     readonly commitSha?: string;
     readonly additions: number;
     readonly deletions: number;
@@ -2238,7 +2612,7 @@ export class WebGit {
     const [metaRaw, nameStatusRaw, numstatRaw] = await Promise.all([
       this.execGit(
         repoRoot,
-        ["show", "--no-patch", "--format=%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%aI", sha],
+        ["show", "--no-patch", "--format=%H%x1f%h%x1f%s%x1f%b%x1f%an%x1f%aI%x1f%P", sha],
         { mode: "read", signal },
       ),
       this.execGit(
@@ -2284,11 +2658,55 @@ export class WebGit {
     const body = (fields[3] ?? "").trimEnd();
     const authorName = fields[4] ?? "";
     const authoredAt = fields[5]?.trim() ?? "";
+    const parents = (fields[6] ?? "").trim().split(/\s+/u).filter(Boolean);
 
     const numstat = parseNumstat(numstatRaw.stdout.toString("utf8"));
     const files = parseNameStatus(nameStatusRaw.stdout.toString("utf8")).map((entry) =>
       applyNumstat(entry, numstat),
     );
+
+    if (parents.length === 3) {
+      const untrackedParent = await this.resolveStashUntrackedParent(repoRoot, parents, signal);
+      if (untrackedParent) {
+        const [untrackedNameStatusRaw, untrackedNumstatRaw] = await Promise.all([
+          this.execGit(
+            repoRoot,
+            [
+              "show",
+              "--format=",
+              "--name-status",
+              "-z",
+              "--root",
+              "--no-ext-diff",
+              "--no-textconv",
+              untrackedParent,
+            ],
+            { mode: "read", signal },
+          ),
+          this.execGit(
+            repoRoot,
+            [
+              "show",
+              "--format=",
+              "--numstat",
+              "-z",
+              "--root",
+              "--no-ext-diff",
+              "--no-textconv",
+              untrackedParent,
+            ],
+            { mode: "read", signal },
+          ),
+        ]);
+        const untrackedNumstat = parseNumstat(untrackedNumstatRaw.stdout.toString("utf8"));
+        const existingPaths = new Set(files.map((item) => item.path));
+        for (const entry of parseNameStatus(untrackedNameStatusRaw.stdout.toString("utf8"))) {
+          if (!existingPaths.has(entry.path)) {
+            files.push(applyNumstat(entry, untrackedNumstat));
+          }
+        }
+      }
+    }
 
     return {
       sha: fullSha,
@@ -2642,5 +3060,160 @@ export class WebGit {
     const resolvedBranch =
       current.exitCode === 0 ? current.stdout.toString("utf8").trim() || branch : branch;
     return { branch: resolvedBranch };
+  }
+
+  async applyPatch(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath?: string | undefined;
+      readonly patch: string;
+      readonly mode: GitApplyPatchMode;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitOkResult> {
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
+
+    if (params.patch.trim().length === 0 || params.patch.includes("\0")) {
+      throw new RpcError(WEB_GIT_ERROR_CODES.invalidRequest, "Patch cannot be empty.");
+    }
+    if (Buffer.byteLength(params.patch, "utf8") > MAX_APPLY_PATCH_BYTES) {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.invalidRequest,
+        "Patch exceeds the maximum 1 MiB size limit.",
+      );
+    }
+
+    const headerPaths = extractPatchHeaderPaths(params.patch);
+    await Promise.all(headerPaths.map((p) => this.validateRepoPath(repoRoot, p)));
+
+    const applyArgs =
+      params.mode === "stage"
+        ? ["apply", "--cached", "--unidiff-zero", "--recount"]
+        : params.mode === "unstage"
+          ? ["apply", "--cached", "--reverse", "--unidiff-zero", "--recount"]
+          : ["apply", "--reverse", "--unidiff-zero", "--recount"];
+
+    const normalizedPatch = params.patch.endsWith("\n") ? params.patch : `${params.patch}\n`;
+    await this.execGit(repoRoot, applyArgs, {
+      mode: "write",
+      stdin: normalizedPatch,
+      signal,
+    });
+    return { ok: true };
+  }
+
+  async stashList(
+    sessionId: string,
+    signal?: AbortSignal,
+    repoPath?: string,
+  ): Promise<WebGitStashListResult> {
+    const repoRoot = await this.requireRepoRoot(sessionId, repoPath, signal);
+    const result = await this.execGit(
+      repoRoot,
+      ["stash", "list", "--format=%x1e%gd%x1f%H%x1f%h%x1f%gs%x1f%aI"],
+      { mode: "read", signal },
+    );
+    return { entries: parseStashListOutput(result.stdout.toString("utf8")) };
+  }
+
+  async stashPush(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath?: string | undefined;
+      readonly message?: string | undefined;
+      readonly paths?: readonly string[] | undefined;
+      readonly includeUntracked?: boolean | undefined;
+      readonly keepIndex?: boolean | undefined;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitOkResult> {
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
+    const args = ["stash", "push"];
+    if (params.includeUntracked) args.push("--include-untracked");
+    if (params.keepIndex) args.push("--keep-index");
+    if (params.message !== undefined) {
+      if (params.message.includes("\0")) {
+        throw new RpcError(WEB_GIT_ERROR_CODES.invalidRequest, "Invalid stash message.");
+      }
+      if (params.message.trim().length > 0) {
+        args.push(`--message=${params.message}`);
+      }
+    }
+    if (params.paths && params.paths.length > 0) {
+      const validated = await Promise.all(
+        params.paths.map((p) => this.validateRepoPath(repoRoot, p)),
+      );
+      args.push("--", ...validated.map((v) => v.repoPath));
+    }
+    await this.execGit(repoRoot, args, { mode: "write", signal });
+    return { ok: true };
+  }
+
+  private validateStashRef(ref: string): string {
+    if (!STASH_REF_PATTERN.test(ref)) {
+      throw new RpcError(WEB_GIT_ERROR_CODES.invalidRequest, "Invalid stash reference.");
+    }
+    return ref;
+  }
+
+  async stashApply(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath?: string | undefined;
+      readonly ref: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitOkResult> {
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
+    const ref = this.validateStashRef(params.ref);
+    await this.execGit(repoRoot, ["stash", "apply", ref], { mode: "write", signal });
+    return { ok: true };
+  }
+
+  async stashPop(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath?: string | undefined;
+      readonly ref: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitOkResult> {
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
+    const ref = this.validateStashRef(params.ref);
+    await this.execGit(repoRoot, ["stash", "pop", ref], { mode: "write", signal });
+    return { ok: true };
+  }
+
+  async stashDrop(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath?: string | undefined;
+      readonly ref: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitOkResult> {
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
+    const ref = this.validateStashRef(params.ref);
+    await this.execGit(repoRoot, ["stash", "drop", ref], { mode: "write", signal });
+    return { ok: true };
+  }
+
+  async abortOperation(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath?: string | undefined;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitOkResult> {
+    const repoRoot = await this.requireRepoRoot(params.sessionId, params.repoPath, signal);
+    const operation = await this.detectInProgressOperation(repoRoot, signal);
+    if (!operation) {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.commandFailed,
+        "No merge, rebase, cherry-pick, or revert in progress.",
+      );
+    }
+    await this.execGit(repoRoot, [operation, "--abort"], { mode: "write", signal });
+    return { ok: true };
   }
 }

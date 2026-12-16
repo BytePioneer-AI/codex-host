@@ -108,3 +108,14 @@ export function parseDelegationArguments(
   }
   return { positionals, options: parsed, repeated };
 }
+
+export function watchSetTurns(
+  parsed: DelegationCliArguments,
+): { thread: string; turnId: string }[] {
+  return (parsed.repeated.get("--turn") ?? []).map((value) => {
+    const index = value.lastIndexOf("=");
+    if (index <= 0 || index === value.length - 1)
+      throw new DelegationControlError("INVALID_ARGUMENT", "--turn requires <thread>=<turnId>");
+    return { thread: value.slice(0, index), turnId: value.slice(index + 1) };
+  });
+}

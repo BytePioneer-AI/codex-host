@@ -1,8 +1,17 @@
 import {
+  IDLE_RELEASE_TIMEOUT_MINUTES_MAX,
+  IDLE_RELEASE_TIMEOUT_MINUTES_MIN,
+} from "@codexhost/shared-contracts";
+import {
   credentialImportEnglish,
   credentialImportChinese,
   type CredentialImportMessages,
 } from "./credential-import-messages.js";
+import {
+  harnessAuthEnglish,
+  harnessAuthChinese,
+  type HarnessAuthMessages,
+} from "./harness-auth-messages.js";
 import {
   delegationEnglish,
   delegationChinese,
@@ -230,6 +239,7 @@ const codexEngineChinese: CodexEngineMessages = Object.freeze({
 export interface RendererSettingsMessages {
   readonly codexEngine: CodexEngineMessages;
   readonly credentialImports: CredentialImportMessages;
+  readonly harnessAuth: HarnessAuthMessages;
   readonly delegation: DelegationMessages;
   readonly desktopExtensions: DesktopExtensionsMessages;
   readonly locale: RendererSettingsLocale;
@@ -297,6 +307,7 @@ export interface RendererSettingsMessages {
   readonly accountConnected: string;
   readonly accountDefaultBadge: string;
   readonly accountSearch: string;
+  readonly accountLoading: string;
   readonly accountEmpty: string;
   readonly accountNoMatches: string;
   readonly accountNativeManagementHint: string;
@@ -305,6 +316,7 @@ export interface RendererSettingsMessages {
   readonly accountCreditsRemainingQuota: string;
   readonly accountCreditsUsedQuota: string;
   readonly accountBalanceRemaining: string;
+  readonly accountCreditBalance: string;
   readonly accountCreditsLoading: string;
   readonly accountCreditsEmpty: string;
   readonly accountCreditsFailed: string;
@@ -318,6 +330,7 @@ export interface RendererSettingsMessages {
   readonly accountCreditsResetIn: string;
   readonly accountCreditsResetPending: string;
   readonly accountCreditsResetPendingHint: string;
+  readonly accountCreditsPeriodDaily: string;
   readonly accountCreditsPeriodWeekly: string;
   readonly accountCreditsPeriodMonthly: string;
   readonly accountCreditsPeriodFiveHour: string;
@@ -327,6 +340,28 @@ export interface RendererSettingsMessages {
   readonly accountResetCredits: string;
   readonly accountResetCreditsDetails: string;
   readonly accountResetCreditsCardExpiry: string;
+  readonly accountResetCreditsUse: string;
+  readonly accountResetCreditsDialogTitle: string;
+  readonly accountResetCreditsDialogWarning: string;
+  readonly accountResetCreditsDialogAccount: string;
+  readonly accountResetCreditsDialogAvailable: string;
+  readonly accountResetCreditsDialogCancel: string;
+  readonly accountResetCreditsDialogConfirm: string;
+  readonly accountResetCreditsDialogSubmitting: string;
+  readonly accountResetCreditsDialogClose: string;
+  readonly accountResetCreditsOutcomeReset: string;
+  readonly accountResetCreditsOutcomeNothingToReset: string;
+  readonly accountResetCreditsOutcomeNoCredit: string;
+  readonly accountResetCreditsOutcomeAlreadyRedeemed: string;
+  readonly accountResetCreditsErrorAuthExpired: string;
+  readonly accountResetCreditsErrorForbidden: string;
+  readonly accountResetCreditsErrorRateLimited: string;
+  readonly accountResetCreditsErrorTimeout: string;
+  readonly accountResetCreditsErrorConcurrent: string;
+  readonly accountResetCreditsErrorCredentialsUnavailable: string;
+  readonly accountResetCreditsErrorAccountMismatch: string;
+  readonly accountResetCreditsErrorUnsupported: string;
+  readonly accountResetCreditsErrorFailed: string;
   readonly connectionAdapter: string;
   readonly connectionHosts: string;
   readonly connectionLocalHost: string;
@@ -540,6 +575,7 @@ export interface RendererSettingsMessages {
 const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   codexEngine: codexEngineEnglish,
   credentialImports: credentialImportEnglish,
+  harnessAuth: harnessAuthEnglish,
   delegation: delegationEnglish,
   desktopExtensions: desktopExtensionsEnglish,
   locale: "en",
@@ -597,11 +633,12 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseHelp: Object.freeze([
     "After an Agent finishes replying, its background process may continue running and using memory. Keeping more sessions open may increase resource usage.",
     "When enabled, codexhost periodically checks sessions and closes background instances once the idle timeout is reached and no tasks or interactions are pending, reducing resource usage. Chat history is not deleted. Opening the session again or sending a message restarts the process.",
+    "Even when automatic timeout release is turned off, codexhost still enforces a per-Harness idle session limit, reclaims abandoned prewarm drafts, and retries failed releases to prevent excessive background memory growth.",
   ]),
   idleReleaseTimeout: "Idle timeout",
-  idleReleaseTimeoutDescription: "5–1440 minutes.",
+  idleReleaseTimeoutDescription: `${IDLE_RELEASE_TIMEOUT_MINUTES_MIN}–${IDLE_RELEASE_TIMEOUT_MINUTES_MAX} minutes.`,
   idleReleaseMinutes: "min",
-  idleReleaseInvalid: "Enter a whole number from 5 to 1440.",
+  idleReleaseInvalid: `Enter a whole number from ${IDLE_RELEASE_TIMEOUT_MINUTES_MIN} to ${IDLE_RELEASE_TIMEOUT_MINUTES_MAX}.`,
   idleReleasePending: "Syncing…",
   idleReleaseUnavailable: "Not supported by this Host",
   idleReleaseFailed: "Sync failed, try again",
@@ -616,12 +653,12 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   runtimeCapabilityNotInstalled: "This runtime capability is not installed yet.",
   connectionsDescription:
     "View runtime status by Host. Select an item to inspect details or complete its setup.",
-  accountsDescription:
-    "Inspect signed-in Agent accounts, real-time quotas, and imported credentials.",
+  accountsDescription: "Sign in, switch Agent accounts in place, and track real-time quotas.",
   accountConnected: "Accounts",
   accountDefaultBadge: "Current",
   accountColumnAccount: "Account",
   accountSearch: "Search accounts or Agents…",
+  accountLoading: "Loading accounts…",
   accountEmpty:
     "No current identities found. Sign in through Codex Desktop or your Harness's native client.",
   accountNoMatches: "No matching accounts.",
@@ -632,6 +669,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsRemainingQuota: "Remaining quota",
   accountCreditsUsedQuota: "Used quota",
   accountBalanceRemaining: "remaining balance",
+  accountCreditBalance: "Credit balance",
   accountCreditsLoading: "Loading limits…",
   accountCreditsEmpty: "No limit data available",
   accountCreditsFailed: "Could not load limits",
@@ -645,6 +683,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsResetIn: "Quota resets in {time}",
   accountCreditsResetPending: "Awaiting refresh",
   accountCreditsResetPendingHint: "The reset time has passed; refresh to check the actual quota.",
+  accountCreditsPeriodDaily: "Daily limit",
   accountCreditsPeriodWeekly: "Weekly limit",
   accountCreditsPeriodMonthly: "Monthly limit",
   accountCreditsPeriodFiveHour: "5-hour",
@@ -654,6 +693,30 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountResetCredits: "Reset cards",
   accountResetCreditsDetails: "Reset card details",
   accountResetCreditsCardExpiry: "Card {index} · expires {time}",
+  accountResetCreditsUse: "Use reset card",
+  accountResetCreditsDialogTitle: "Use reset card",
+  accountResetCreditsDialogWarning:
+    "Uses 1 reset card to reset your current Codex quota. This cannot be undone.",
+  accountResetCreditsDialogAccount: "Account",
+  accountResetCreditsDialogAvailable: "Available",
+  accountResetCreditsDialogCancel: "Cancel",
+  accountResetCreditsDialogConfirm: "Confirm use",
+  accountResetCreditsDialogSubmitting: "Redeeming…",
+  accountResetCreditsDialogClose: "Close",
+  accountResetCreditsOutcomeReset: "Reset card used. Quota has been reset.",
+  accountResetCreditsOutcomeNothingToReset: "Quota does not need a reset. No card was used.",
+  accountResetCreditsOutcomeNoCredit: "No reset cards available.",
+  accountResetCreditsOutcomeAlreadyRedeemed: "This reset was already redeemed.",
+  accountResetCreditsErrorAuthExpired: "Codex sign-in expired. Sign in again and retry.",
+  accountResetCreditsErrorForbidden: "This account is not permitted to use reset cards.",
+  accountResetCreditsErrorRateLimited: "Too many requests. Try again shortly.",
+  accountResetCreditsErrorTimeout: "Request timed out. Refresh quota before retrying.",
+  accountResetCreditsErrorConcurrent: "A reset request is already in progress.",
+  accountResetCreditsErrorCredentialsUnavailable:
+    "Update Codex CLI or use ChatGPT file sign-in to redeem reset cards.",
+  accountResetCreditsErrorAccountMismatch: "Codex account changed. Refresh and retry.",
+  accountResetCreditsErrorUnsupported: "This Host version does not support redeeming reset cards.",
+  accountResetCreditsErrorFailed: "Failed to use reset card. Try again later.",
   connectionAdapter: "Renderer adapter",
   connectionHosts: "Hosts",
   connectionLocalHost: "Local",
@@ -715,7 +778,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionOfficialWebsite: "Visit official website",
   connectionOpenHarnessWeb: "Open DeepSeek Harness Web",
   connectionDeepSeekTestedVersions:
-    "Supported DSH versions: 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.1, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1 and 0.2.2-rc.2. Versions newer than 0.2.2-rc.2 can be tried, but compatibility may be limited; versions older than 0.1.7-rc.1 must be upgraded first.",
+    "Supported DSH versions: 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.1, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.2-rc.4, 0.2.2-rc.5 and 0.3.0-rc.1. Versions newer than 0.3.0-rc.1 can be tried, but compatibility may be limited; versions older than 0.1.7-rc.1 must be upgraded first.",
   connectionInstall: "Install",
   connectionInstallDescription: "This Harness was not detected.",
   connectionInstallRunning:
@@ -771,7 +834,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionGroupSyncFailed:
     "Could not sync Harness order. The last confirmed order is shown; check codexhost and retry your change.",
   connectionGroupUnavailable:
-    "Harness order is read-only because the local connection does not support it. The last confirmed order is kept.",
+    "Harness order is read-only because this connection does not support it. The last confirmed order is kept.",
   connectionLocalHarnessUnsupported:
     "This local connection does not support codexhost Harnesses. You can still use Codex. On Windows, if Agent environment is set to WSL, switch it to Windows in Codex Settings → General, then restart Desktop through codexhost. To use Harnesses installed in WSL, connect to WSL through Remote SSH instead.",
   pickerMoreAgentsLabel: "More agents",
@@ -914,6 +977,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
 const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   codexEngine: codexEngineChinese,
   credentialImports: credentialImportChinese,
+  harnessAuth: harnessAuthChinese,
   delegation: delegationChinese,
   desktopExtensions: desktopExtensionsChinese,
   locale: "zh-CN",
@@ -969,11 +1033,12 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   idleReleaseHelp: Object.freeze([
     "Agent 回复结束后，后台进程可能仍在运行并占用内存。打开的会话越多，资源占用可能越大。",
     "开启后，codexhost 会定期检查，在会话空闲达到设定时间、且没有任务或待处理交互时，自动关闭后台实例，减少资源占用。聊天记录不会删除，再次打开或发送消息时会重新启动该进程。",
+    "关闭自动释放后，仍会保留单个 Harness 的空闲会话数量上限、废弃预热草稿回收以及关闭失败重试，避免后台进程过多占用内存。",
   ]),
   idleReleaseTimeout: "空闲超时",
-  idleReleaseTimeoutDescription: "5～1440 分钟。",
+  idleReleaseTimeoutDescription: `${IDLE_RELEASE_TIMEOUT_MINUTES_MIN}～${IDLE_RELEASE_TIMEOUT_MINUTES_MAX} 分钟。`,
   idleReleaseMinutes: "分钟",
-  idleReleaseInvalid: "请输入 5～1440 之间的整数。",
+  idleReleaseInvalid: `请输入 ${IDLE_RELEASE_TIMEOUT_MINUTES_MIN}～${IDLE_RELEASE_TIMEOUT_MINUTES_MAX} 之间的整数。`,
   idleReleasePending: "同步中…",
   idleReleaseUnavailable: "当前 Host 不支持",
   idleReleaseFailed: "同步失败，请重试",
@@ -986,11 +1051,12 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   notAvailable: "暂不可用",
   runtimeCapabilityNotInstalled: "运行时尚未安装该项能力，因此暂不可用。",
   connectionsDescription: "按 Host 查看运行时状态。选择一项，在右侧检查详情或完成配置。",
-  accountsDescription: "查看已登录的 Agent 账号、实时配额与凭据导入状态。",
+  accountsDescription: "管理已登录的 Agent 账号、查看实时额度并随时切换。",
   accountConnected: "账号",
   accountDefaultBadge: "当前",
   accountColumnAccount: "账号",
   accountSearch: "搜索账号或 Agent…",
+  accountLoading: "正在加载账号信息…",
   accountEmpty: "尚未识别到当前身份，请在 Codex Desktop 或对应 Harness 的原生客户端登录。",
   accountNoMatches: "没有匹配的账号。",
   accountNativeManagementHint:
@@ -1000,6 +1066,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsRemainingQuota: "剩余额度",
   accountCreditsUsedQuota: "已用额度",
   accountBalanceRemaining: "剩余余额",
+  accountCreditBalance: "剩余额度",
   accountCreditsLoading: "正在读取额度…",
   accountCreditsEmpty: "暂无额度数据",
   accountCreditsFailed: "额度读取失败",
@@ -1013,6 +1080,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsResetIn: "距重置还有 {time}",
   accountCreditsResetPending: "待刷新",
   accountCreditsResetPendingHint: "重置时间已到，请刷新以确认实际额度。",
+  accountCreditsPeriodDaily: "日额度",
   accountCreditsPeriodWeekly: "周额度",
   accountCreditsPeriodMonthly: "月额度",
   accountCreditsPeriodFiveHour: "5 小时",
@@ -1022,6 +1090,29 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountResetCredits: "重置卡",
   accountResetCreditsDetails: "重置卡详情",
   accountResetCreditsCardExpiry: "第 {index} 张 · {time}到期",
+  accountResetCreditsUse: "使用重置卡",
+  accountResetCreditsDialogTitle: "使用重置卡",
+  accountResetCreditsDialogWarning: "将消耗 1 张重置卡重置当前 Codex 额度，操作不可撤销。",
+  accountResetCreditsDialogAccount: "账号",
+  accountResetCreditsDialogAvailable: "可用张数",
+  accountResetCreditsDialogCancel: "取消",
+  accountResetCreditsDialogConfirm: "确认使用",
+  accountResetCreditsDialogSubmitting: "使用中…",
+  accountResetCreditsDialogClose: "关闭",
+  accountResetCreditsOutcomeReset: "已使用 1 张重置卡，额度已重置。",
+  accountResetCreditsOutcomeNothingToReset: "当前额度无需重置，未消耗重置卡。",
+  accountResetCreditsOutcomeNoCredit: "当前没有可用的重置卡。",
+  accountResetCreditsOutcomeAlreadyRedeemed: "该次重置已处理，未重复扣卡。",
+  accountResetCreditsErrorAuthExpired: "Codex 登录已过期，请重新登录 Codex 后重试。",
+  accountResetCreditsErrorForbidden: "当前账号无权限使用重置卡。",
+  accountResetCreditsErrorRateLimited: "请求过于频繁，请稍后再试。",
+  accountResetCreditsErrorTimeout: "请求超时，请刷新额度确认后再试。",
+  accountResetCreditsErrorConcurrent: "重置操作正在处理中，请稍候。",
+  accountResetCreditsErrorCredentialsUnavailable:
+    "请升级 Codex CLI 或使用 ChatGPT 文件登录以支持使用重置卡。",
+  accountResetCreditsErrorAccountMismatch: "当前 Codex 账号已变更，请刷新后重试。",
+  accountResetCreditsErrorUnsupported: "当前 Host 版本不支持使用重置卡。",
+  accountResetCreditsErrorFailed: "使用重置卡失败，请稍后重试。",
   connectionAdapter: "Renderer 适配器",
   connectionHosts: "Host 列表",
   connectionLocalHost: "本地",
@@ -1078,7 +1169,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionOfficialWebsite: "访问官网",
   connectionOpenHarnessWeb: "打开 DeepSeek Harness Web",
   connectionDeepSeekTestedVersions:
-    "支持 DSH 版本：0.1.7-rc.1、0.1.7-rc.2、0.2.0-rc.1、0.2.0-rc.2、0.2.1-rc.1、0.2.1-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1 和 0.2.2-rc.2。高于 0.2.2-rc.2 的版本可以尝试连接，但适配度可能有限；低于 0.1.7-rc.1 的版本需要先升级。",
+    "支持 DSH 版本：0.1.7-rc.1、0.1.7-rc.2、0.2.0-rc.1、0.2.0-rc.2、0.2.1-rc.1、0.2.1-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.2.2-rc.4、0.2.2-rc.5 和 0.3.0-rc.1。高于 0.3.0-rc.1 的版本可以尝试连接，但适配度可能有限；低于 0.1.7-rc.1 的版本需要先升级。",
   connectionInstall: "安装",
   connectionInstallDescription: "尚未检测到该 Harness。",
   connectionInstallRunning: "正在所选 Host 上安装，离开页面不会中断。安装后可能仍需登录或配置。",
@@ -1129,7 +1220,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionGroupSaving: "正在保存共享 Harness 排序…",
   connectionGroupSyncFailed:
     "Harness 排序同步失败，当前显示上次确认的顺序。请确认 codexhost 正常运行后重试修改。",
-  connectionGroupUnavailable: "本地连接不支持修改 Harness 排序，已保留上次确认的顺序。",
+  connectionGroupUnavailable: "此连接不支持修改 Harness 排序，已保留上次确认的顺序。",
   connectionLocalHarnessUnsupported:
     "此本地连接不支持 codexhost Harness，仍可使用原生 Codex。在 Windows 上，如果 Agent environment 设为 WSL，请在 Codex「设置 → 常规」中切换到 Windows，再通过 codexhost 重启 Desktop。若要使用安装在 WSL 内的 Harness，请改用 Remote SSH 连接 WSL。",
   pickerMoreAgentsLabel: "更多 Agent",

@@ -13,15 +13,19 @@ import type {
 } from "@codexhost/harness-adapter";
 
 import {
+  HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE,
   harnessAccountListParamsSchema,
   harnessAccountSnapshotSchema,
+  harnessAuthStatusSchema,
   harnessSessionImportCandidateSchema,
+  type HarnessId,
   type HarnessSessionImportCandidate,
   harnessPluginIdSchema,
   nativeSessionRefSchema,
 } from "@codexhost/shared-contracts";
 import { consumeBrokerFrames, writeBrokerFrame } from "./framing.js";
 import {
+  HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE,
   HARNESS_BROKER_MAX_FRAME_BYTES,
   HARNESS_BROKER_MAX_PENDING_REQUESTS,
   HARNESS_BROKER_MAX_RESPONSE_BYTES,
@@ -36,6 +40,7 @@ import {
 } from "./protocol.js";
 import {
   adapterReadSnapshotSchema,
+  brokerAuthHandleParamsSchema,
   brokerCommandInvocationSchema,
   brokerHostCommandSchema,
   brokerInspectInputSchema,
@@ -95,6 +100,23 @@ export interface HarnessBrokerServer {
 
 function harnessError(message: string, retryable = true): HarnessError {
   return { code: "unavailable", message, retryable, stage: "harnessBroker" };
+}
+
+function brokerAuthError(error: unknown): { code: string; message: string; retryable: false } {
+  const message = error instanceof Error ? error.message : String(error);
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === HARNESS_AUTH_EXTERNAL_CLIENT_CONFLICT_CODE
+  ) {
+    return {
+      code: HARNESS_BROKER_EXTERNAL_CLIENT_CONFLICT_ERROR_CODE,
+      message,
+      retryable: false,
+    };
+  }
+  return protocolError(message);
 }
 
 function isAuthenticationTerminal(output: HarnessOutput): boolean {
@@ -277,6 +299,7 @@ export async function startHarnessBrokerServer(input: {
     token,
   };
   const sessions = new Map<string, ServerSession>();
+  const activeAuthLogins = new Map<string, { connectionId: string; harnessId: HarnessId }>();
   const nativeWriters = new Map<string, string>();
   let provisionalNativeWriter: string | undefined;
   // Wait for an in-flight create to report its write identity rather than returning a
@@ -289,6 +312,7 @@ export async function startHarnessBrokerServer(input: {
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   const busy = (): boolean =>
     sessions.size > 0 ||
+    activeAuthLogins.size > 0 ||
     openingCreate !== undefined ||
     [...connections].some((connection) => connection.queuedFrames > 0);
   const retire = (): void => {
@@ -536,12 +560,94 @@ export async function startHarnessBrokerServer(input: {
             : await input.adapter.inspectAccount?.({ refresh });
         return harnessAccountSnapshotSchema.nullable().parse(account ?? null);
       }
+      if (request.method === "adapter.inspectAccounts") {
+        const { refresh } = harnessAccountListParamsSchema.parse(request.params);
+        const raw = input.adapter.inspectAccounts
+          ? refresh === undefined
+            ? await input.adapter.inspectAccounts()
+            : await input.adapter.inspectAccounts({ refresh })
+          : input.adapter.inspectAccount
+            ? [
+                refresh === undefined
+                  ? await input.adapter.inspectAccount()
+                  : await input.adapter.inspectAccount({ refresh }),
+              ].filter((entry): entry is NonNullable<typeof entry> => entry != null)
+            : [];
+        return raw
+          .map((entry) => harnessAccountSnapshotSchema.safeParse(entry))
+          .filter((parsed) => parsed.success)
+          .map((parsed) => parsed.data);
+      }
+      if (request.method === "adapter.auth.preflightMutation") {
+        const auth = input.adapter.auth;
+        if (!auth) {
+          throw new Error("Harness authentication is unavailable on this broker");
+        }
+        const params = brokerAuthHandleParamsSchema.parse(request.params);
+        if (params.harnessId !== input.adapter.harnessId) {
+          throw new Error("Harness authentication request belongs to another Harness");
+        }
+        retireWhenIdle = false;
+        const preflight = await auth.preflightMutation?.(params);
+        scheduleIdle();
+        return preflight && typeof preflight.mutatesLiveCredential === "boolean"
+          ? { mutatesLiveCredential: preflight.mutatesLiveCredential }
+          : null;
+      }
+      if (request.method === "adapter.auth.handle") {
+        const auth = input.adapter.auth;
+        if (!auth) {
+          throw new Error("Harness authentication is unavailable on this broker");
+        }
+        const params = brokerAuthHandleParamsSchema.parse(request.params);
+        if (params.harnessId !== input.adapter.harnessId) {
+          throw new Error("Harness authentication request belongs to another Harness");
+        }
+        retireWhenIdle = false;
+        const status = harnessAuthStatusSchema.parse(await auth.handle(params));
+        const activeLogin = status.activeLogin;
+        if (activeLogin && (activeLogin.state === "starting" || activeLogin.state === "waiting")) {
+          const existingOwner = activeAuthLogins.get(activeLogin.loginId);
+          const shouldOwn = params.action === "loginStart" || existingOwner === undefined;
+          if (closed || (state.closed && (shouldOwn || existingOwner?.connectionId === state.id))) {
+            activeAuthLogins.delete(activeLogin.loginId);
+            void auth
+              .handle({
+                harnessId: params.harnessId,
+                action: "loginCancel",
+                loginId: activeLogin.loginId,
+              })
+              .catch(() => undefined);
+          } else if (!state.closed && shouldOwn) {
+            activeAuthLogins.set(activeLogin.loginId, {
+              connectionId: state.id,
+              harnessId: params.harnessId,
+            });
+          }
+        } else {
+          if (activeLogin) {
+            activeAuthLogins.delete(activeLogin.loginId);
+          }
+          if (
+            params.action === "loginCancel" ||
+            params.action === "loginStatus" ||
+            params.action === "loginSubmit"
+          ) {
+            activeAuthLogins.delete(params.loginId);
+          }
+        }
+        scheduleIdle();
+        return status;
+      }
       if (request.method === "adapter.inspect") {
         const parsed = brokerInspectInputSchema.parse(request.params);
         const inspection = await input.adapter.inspect({
           ...(parsed.cwd ? { cwd: parsed.cwd } : {}),
           ...(parsed.refresh !== undefined ? { refresh: parsed.refresh } : {}),
           ...(parsed.purpose !== undefined ? { purpose: parsed.purpose } : {}),
+          ...(parsed.credentialAccess !== undefined
+            ? { credentialAccess: parsed.credentialAccess }
+            : {}),
         });
         // An unusable Harness gains nothing from a resident broker; exit once idle.
         retireWhenIdle = inspection.status !== "ready";
@@ -1096,6 +1202,32 @@ export async function startHarnessBrokerServer(input: {
               });
               return;
             }
+            if (
+              parsed.data.method === "adapter.auth.handle" ||
+              parsed.data.method === "adapter.auth.preflightMutation"
+            ) {
+              // Run interactive auth RPCs off state.queue so they never block sessions or loginCancel.
+              state.queuedFrames += 1;
+              void (async () => {
+                try {
+                  await respond(parsed.data, {
+                    ok: true,
+                    value: await handleRequest(parsed.data),
+                  });
+                } catch (error) {
+                  await respond(parsed.data, {
+                    ok: false,
+                    error: brokerAuthError(error),
+                  });
+                } finally {
+                  state.queuedFrames -= 1;
+                  scheduleIdle();
+                }
+              })().catch(() => {
+                socket.destroy();
+              });
+              return;
+            }
             try {
               await respond(parsed.data, { ok: true, value: await handleRequest(parsed.data) });
             } catch (error) {
@@ -1125,6 +1257,15 @@ export async function startHarnessBrokerServer(input: {
       for (const sessionId of [...state.sessions]) {
         const record = sessions.get(sessionId);
         if (record) void closeRecord(record);
+      }
+      for (const [loginId, entry] of [...activeAuthLogins]) {
+        if (entry.connectionId !== state.id) continue;
+        activeAuthLogins.delete(loginId);
+        if (input.adapter.auth) {
+          void input.adapter.auth
+            .handle({ harnessId: entry.harnessId, action: "loginCancel", loginId })
+            .catch(() => undefined);
+        }
       }
       scheduleIdle();
     });
@@ -1161,6 +1302,18 @@ export async function startHarnessBrokerServer(input: {
       await Promise.all(
         [...sessions.values()].map((record) => record.outputTask.catch(() => undefined)),
       );
+      const pendingAuthLogins = [...activeAuthLogins.entries()];
+      activeAuthLogins.clear();
+      if (input.adapter.auth && pendingAuthLogins.length > 0) {
+        await Promise.all(
+          pendingAuthLogins.map(([loginId, entry]) =>
+            input.adapter
+              .auth!.handle({ harnessId: entry.harnessId, action: "loginCancel", loginId })
+              .catch(() => undefined),
+          ),
+        );
+      }
+      await Promise.resolve(input.adapter.auth?.dispose?.()).catch(() => undefined);
       await input.adapter.close().catch(() => undefined);
       await new Promise<void>((resolve) => server.close(() => resolve()));
       if (process.platform !== "win32") await rm(input.socketPath, { force: true });

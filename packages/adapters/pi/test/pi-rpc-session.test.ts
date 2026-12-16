@@ -63,6 +63,7 @@ type Scenario =
   | "unsupported-thinking"
   | "stats-full"
   | "stats-cache-hit"
+  | "cache-hit-abort"
   | "stats-context-only"
   | "stats-malformed"
   | "stats-unsupported"
@@ -443,8 +444,14 @@ class FakePiRpcProcess extends EventEmitter {
         },
       };
       this.#respond(command, {
-        entries: this.#scenario === "stats-cache-hit" ? [user, assistant] : [user],
-        leafId: this.#scenario === "stats-cache-hit" ? "assistant-1" : "user-1",
+        entries:
+          this.#scenario === "stats-cache-hit" || this.#scenario === "cache-hit-abort"
+            ? [user, assistant]
+            : [user],
+        leafId:
+          this.#scenario === "stats-cache-hit" || this.#scenario === "cache-hit-abort"
+            ? "assistant-1"
+            : "user-1",
       });
       return;
     }
@@ -653,6 +660,18 @@ class FakePiRpcProcess extends EventEmitter {
     }
     if (command.type !== "prompt") return;
     this.#promptCount += 1;
+    if (this.#scenario === "cache-hit-abort") {
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: "partial answer" }],
+        stopReason: "aborted",
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+      };
+      this.#output({ type: "message_start", message });
+      this.#output({ type: "message_end", message });
+      this.#settleAgent();
+      return;
+    }
     if (this.#scenario === "manual-run") return;
     if (this.#scenario === "compact-native-wire") {
       // Captured from Pi 1.4: message_update has neither message nor partial.
@@ -2076,31 +2095,27 @@ describe("Pi RPC Turn aggregation", () => {
     await rpc.close();
   });
 
-  it("shares pending close confirmation between concurrent callers", async () => {
+  it("shares a failed pending close and rechecks child exit on retry", async () => {
     const child = new FakePiRpcProcess("final-only");
     const rpc = new PiRpcSession(
-      { cwd: process.cwd(), closeTimeoutMs: 500 },
+      { cwd: process.cwd(), closeTimeoutMs: 2 },
       {
         spawn: () => child as unknown as ChildProcessWithoutNullStreams,
       },
     );
     await rpc.start();
     child.stdin.removeAllListeners("finish");
-    const first = rpc.close();
-    let confirmed = false;
-    const second = rpc.close().then(() => {
-      confirmed = true;
-    });
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(confirmed).toBe(false);
-    } finally {
-      child.exitCode = 0;
-      child.stdout.end();
-      child.stderr.end();
-      child.emit("exit", 0, null);
-      await Promise.all([first, second]);
-    }
+    Object.defineProperty(child, "pid", { value: undefined });
+
+    const results = await Promise.allSettled([rpc.close(), rpc.close()]);
+    expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    const rejections = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    expect(rejections[0]).toBe(rejections[1]);
+
+    child.exitCode = 0;
+    await expect(rpc.close()).resolves.toBeUndefined();
   });
 
   it("reports each finished assistant message with its request timing for usage metering", async () => {
@@ -3330,6 +3345,17 @@ describe("Pi RPC Turn aggregation", () => {
       cacheHitRatePercent: 99.9,
     });
     await cacheHit.close();
+
+    const cacheHitAbort = session("cache-hit-abort");
+    await cacheHitAbort.start();
+    await expect(cacheHitAbort.getSessionUsage()).resolves.toMatchObject({
+      cacheHitRatePercent: 99.9,
+    });
+    await cacheHitAbort.runTurn("interrupt", () => undefined).catch(() => undefined);
+    await expect(cacheHitAbort.getSessionUsage()).resolves.toMatchObject({
+      cacheHitRatePercent: 99.9,
+    });
+    await cacheHitAbort.close();
 
     const contextOnly = session("stats-context-only");
     await contextOnly.start();

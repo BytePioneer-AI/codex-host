@@ -1,3 +1,4 @@
+import type { WatchSetSnapshot } from "./delegation-watch-set.js";
 import type { ThreadExportInput, ThreadExportResult } from "./delegation-thread-export.js";
 import type { DelegationWorktree } from "./delegation-worktree.js";
 import type { GroupCliApi } from "./group-cli.js";
@@ -128,6 +129,8 @@ export interface DelegationThreadSnapshot {
     text?: string;
     message?: string;
   };
+  /** Status of the requested historical Turns in the same read as the current Turn. */
+  matchedTurns?: { turnId: string; status: DelegationThreadStatus }[];
   turns?: DelegationMessageTurn[];
   totalTurns?: number;
   /** Inclusive absolute Turn numbers; null when the range contains no Turns. */
@@ -216,7 +219,7 @@ export interface DelegationStartResult {
   configuration?: DelegationConfigurationResult;
   /** References the child carries, inherited ones first; omitted when there are none. */
   refs?: string[];
-  /** Present only when the caller asked `delegate start` to also watch the child. */
+  /** Present when `delegate start` registers a watch (default in managed sessions, or explicit `--watch true`). */
   watch?: ThreadWatchResult | { state: "notRegistered"; reason: string };
   /** Present when start prepared an isolated Git checkout. */
   worktree?: DelegationWorktree;
@@ -305,6 +308,8 @@ export interface ThreadReadInput {
   /** Explicit Desktop Host identity; never inferred from the Thread ID. */
   hostId?: string;
   threadId: string;
+  /** Additional Turn statuses requested by a watch observation. */
+  watchTurnIds?: string[];
   view: "result" | "messages";
   from?: number;
   to?: number;
@@ -455,6 +460,7 @@ export interface ThreadWatchEntry {
 
 export interface ThreadWatchListResult {
   watches: ThreadWatchEntry[];
+  watchSets?: WatchSetSnapshot[];
 }
 
 /** `thread unwatch`: stop notifying a Thread, for example when a successor takes over its work. */
@@ -485,9 +491,26 @@ export interface ThreadUnwatchResult {
  * DelegationControlApi so Host sessions keep implementing only the per-Thread
  * operations.
  */
+export interface ThreadWatchAllInput {
+  members: { threadId: string; hostId?: string; turnId?: string }[];
+  notifyThreadId: string;
+  callerThreadId?: string;
+  requestId?: string;
+  timeoutMs?: number;
+}
+export interface WatchSetLookup {
+  watchSetId: string;
+  notifyThreadId: string;
+  callerThreadId?: string;
+}
 export interface DelegationWatchApi {
+  watchAll?(input: ThreadWatchAllInput): Promise<WatchSetSnapshot>;
+  unwatchAll?(
+    input: WatchSetLookup,
+  ): Promise<{ watchSetId: string; inFlight: boolean; removed: boolean }>;
+  getWatchSetSnapshot?(input: WatchSetLookup): Promise<WatchSetSnapshot>;
   watch(input: ThreadWatchInput): Promise<ThreadWatchResult>;
-  watches(): Promise<ThreadWatchListResult>;
+  watches(input?: { callerThreadId?: string }): Promise<ThreadWatchListResult>;
   unwatch(input: ThreadUnwatchInput): Promise<ThreadUnwatchResult>;
   mail(input: ThreadMailInput): Promise<ThreadSendResult | ThreadSendMailboxResult>;
 }
@@ -530,6 +553,16 @@ export interface DelegationControlApi {
   list(input: ThreadListInput): Promise<DelegationThreadListResult>;
 }
 
+export type DelegationTurnNotificationFilter = (
+  threadId: string,
+  turnId: string,
+  status: "completed" | "failed",
+) => boolean;
+
+export type DelegationTurnNotifier = (
+  ...turn: Parameters<DelegationTurnNotificationFilter>
+) => void;
+
 export interface DelegationControlRegistration extends DelegationControlApi {
   roleHarness?(slug: string): Promise<RoutedHarnessId | undefined>;
   executionHostId?(threadId: string): string | undefined;
@@ -539,6 +572,8 @@ export interface DelegationControlRegistration extends DelegationControlApi {
   activeNativeThreadIds?(): string[] | Promise<string[]>;
   findDelegationByRequest?(requestId: string): Promise<PersistedDelegationLookup | null>;
   onThreadIdle?(listener: (threadId: string) => void): () => void;
+  setTurnNotificationFilter?(filter: DelegationTurnNotificationFilter | undefined): void;
+  notifyTurn?: DelegationTurnNotifier;
   canHandleStart(input: DelegationStartInput): boolean | Promise<boolean>;
   ownsThread(threadId: string): boolean | Promise<boolean>;
 }

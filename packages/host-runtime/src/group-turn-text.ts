@@ -4,7 +4,11 @@ import type {
   HostTurnSnapshot,
 } from "@codexhost/harness-adapter";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { isGroupNoReply, type NativeTurnRef } from "@codexhost/shared-contracts";
+import {
+  hasPrivateGroupInput,
+  isGroupNoReply,
+  type NativeTurnRef,
+} from "@codexhost/shared-contracts";
 
 const EXTERNAL_FINAL_SNAPSHOT_RETRY_DELAYS_MS = [50, 150] as const;
 
@@ -71,27 +75,19 @@ function sameNativeTurnRef(left: NativeTurnRef, right: NativeTurnRef): boolean {
   );
 }
 
-/** True when a Turn contains follow-up user messages (e.g. a private native steer). */
-export function isSteeredGroupTurn(items: readonly unknown[]): boolean {
-  let userMessages = 0;
-  for (const item of items) {
-    if (isItem(item) && item.type === "userMessage" && ++userMessages > 1) return true;
-  }
-  return false;
-}
-
 /**
  * Extract public-facing assistant text from wire Turn items.
  * Prefers `final_answer`/`final` then unphased assistant messages; retains the last
  * `commentary` message only as a fallback candidate when no primary answer exists.
  */
-export function groupTurnFinal(items: readonly unknown[]): GroupTurnFinalResult {
+export function groupTurnFinal(
+  items: readonly unknown[],
+  groupSteers?: readonly string[],
+): GroupTurnFinalResult {
+  if (hasPrivateGroupInput(items, groupSteers)) return {};
   const entries: AssistantEntry[] = [];
-  let userMessages = 0;
   for (const item of items) {
     if (!isItem(item)) continue;
-    // A user may steer an existing Turn from its native Thread. Its reply is private.
-    if (item.type === "userMessage" && ++userMessages > 1) return {};
     if (item.type !== "agentMessage" || typeof item.text !== "string" || !item.text.trim())
       continue;
     if (item.phase === "final_answer" || item.phase === "final") {
@@ -111,15 +107,21 @@ export function groupFinalText(items: readonly unknown[]): string | undefined {
 }
 
 /** Extract public-facing assistant text from a completed external HostTurnSnapshot. */
-export function groupSnapshotTurnFinal(turn: HostTurnSnapshot): GroupTurnFinalResult {
+export function groupSnapshotTurnFinal(
+  turn: HostTurnSnapshot,
+  groupSteers?: readonly string[],
+): GroupTurnFinalResult {
   if (turn.outcome.status !== "succeeded" && turn.outcome.status !== "unknown") return {};
-  let userMessages = turn.input.length > 0 ? 1 : 0;
+  if (
+    hasPrivateGroupInput(
+      turn.items.map(({ item }) => item),
+      groupSteers,
+      turn.input.length > 0,
+    )
+  )
+    return {};
   const entries: AssistantEntry[] = [];
   for (const { item, outcome } of turn.items) {
-    if (item.type === "userMessage") {
-      if (++userMessages > 1) return {};
-      continue;
-    }
     if (outcome.status !== "succeeded" || item.type !== "agentMessage" || !item.text.trim()) {
       continue;
     }
@@ -134,25 +136,24 @@ export function groupSnapshotTurnFinal(turn: HostTurnSnapshot): GroupTurnFinalRe
   return selectGroupTurnFinal(entries);
 }
 
-function isSteeredSnapshotTurn(turn: HostTurnSnapshot): boolean {
-  let userMessages = turn.input.length > 0 ? 1 : 0;
-  for (const { item } of turn.items) {
-    if (item.type === "userMessage" && ++userMessages > 1) return true;
-  }
-  return false;
-}
-
 export async function readExternalGroupFinalResult(input: {
   turn: JsonObject;
   steered: boolean;
+  groupSteers?: readonly string[] | undefined;
   nativeTurnRef?: NativeTurnRef | undefined;
   readSnapshot?: (() => Promise<HarnessResult<HostThreadSnapshot>>) | undefined;
   retryDelaysMs?: readonly number[] | undefined;
 }): Promise<GroupTurnFinalResult> {
   const { turn, steered, nativeTurnRef, readSnapshot } = input;
-  if (turn.status !== "completed" || steered || !Array.isArray(turn.items)) return {};
-  if (isSteeredGroupTurn(turn.items)) return {};
-  const live = groupTurnFinal(turn.items);
+  const { groupSteers } = input;
+  if (
+    turn.status !== "completed" ||
+    (steered && !groupSteers?.length) ||
+    !Array.isArray(turn.items)
+  )
+    return {};
+  if (hasPrivateGroupInput(turn.items, groupSteers)) return {};
+  const live = groupTurnFinal(turn.items, groupSteers);
   if (live.text !== undefined) return live;
   if (!readSnapshot || !nativeTurnRef) return live;
 
@@ -172,9 +173,16 @@ export async function readExternalGroupFinalResult(input: {
         sameNativeTurnRef(candidate.nativeTurnRef, nativeTurnRef),
       );
       if (!matched) return live;
-      if (isSteeredSnapshotTurn(matched)) return {};
+      if (
+        hasPrivateGroupInput(
+          matched.items.map(({ item }) => item),
+          groupSteers,
+          matched.input.length > 0,
+        )
+      )
+        return {};
       if (matched.outcome.status === "failed" || matched.outcome.status === "cancelled") return {};
-      const fromSnapshot = groupSnapshotTurnFinal(matched);
+      const fromSnapshot = groupSnapshotTurnFinal(matched, groupSteers);
       if (fromSnapshot.text !== undefined) return fromSnapshot;
       const commentaryFallback = fromSnapshot.commentaryFallback ?? live.commentaryFallback;
       return commentaryFallback !== undefined ? { commentaryFallback } : {};

@@ -949,6 +949,33 @@ it("resumes again after archive/unarchive and after thread/closed", async () => 
   expect(request.mock.calls.filter(([method]) => method === "thread/resume")).toHaveLength(3);
 });
 
+it("invalidates the parent catalog when a listed child unloads before first opening", async () => {
+  const events = new ClientChannelEvents();
+  const observed: unknown[] = [];
+  events.subscribe((event) => observed.push(event));
+  const channel = new NativeClientChannel({
+    events,
+    request: async () => ({
+      result: { data: [{ ...thread, attachedToThreadId: "parent" }], nextCursor: null },
+    }),
+    respond: async () => {},
+  });
+  await channel.request("thread/list", {});
+  observed.length = 0;
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: thread.id, status: { type: "notLoaded" } },
+  });
+  expect(observed).toEqual([
+    expect.objectContaining({
+      type: "related-threads-changed",
+      parentId: "parent",
+      childId: thread.id,
+      kind: "sidechat",
+    }),
+  ]);
+});
+
 it("clears subscriptions on notLoaded status without emitting a Web change event or resuming for queue/list", async () => {
   const { channel, events, request } = snapshotChannel();
   const emitted: Array<{ threadId: string; method: string }> = [];
@@ -1350,4 +1377,93 @@ it.each(["snapshot", "answer"])("does not replay a late %s page after revert", a
   page.resolve({ result: { data: [{ id: "last", status: "completed", items: [item] }] } });
   await read;
   expect(channel.interactions(threadId)).toEqual([]);
+});
+
+it("preserves effectiveThinkingOptionId across partial same-model updates and readOnly unloaded snapshots", async () => {
+  const { channel } = snapshotChannel();
+  expect((await channel.snapshot("native-thread", {})).configuration).toMatchObject({
+    effectiveModel: { id: "gpt-5.4" },
+    effectiveThinkingOptionId: "high",
+  });
+
+  // Partial same-model thread/settings/updated omitting effort must keep the confirmed effort.
+  channel.observeMessage({
+    method: "thread/settings/updated",
+    params: {
+      threadId: "native-thread",
+      threadSettings: {
+        model: "gpt-5.4",
+        serviceTier: "priority",
+      },
+    },
+  });
+  expect((await channel.snapshot("native-thread", {})).configuration).toMatchObject({
+    effectiveModel: { id: "gpt-5.4", serviceTier: "priority" },
+    effectiveThinkingOptionId: "high",
+  });
+
+  // Unloading followed by a readOnly snapshot must keep the last confirmed thinking option instead of wiping it.
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: "native-thread", status: { type: "notLoaded" } },
+  });
+  expect(
+    (await channel.snapshot("native-thread", {}, { readOnly: true })).configuration,
+  ).toMatchObject({
+    effectiveModel: { id: "gpt-5.4", serviceTier: "priority" },
+    effectiveThinkingOptionId: "high",
+  });
+});
+
+it("does not write reasoning_effort: null when switching collaborationMode on a persisted rollout with unconfirmed effort", async () => {
+  const issued: JsonObject[] = [];
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => {},
+    async request(method, params): Promise<NativeClientReply> {
+      if (method === "thread/resume") {
+        // Persisted rollout exists, but resume reply omits reasoningEffort.
+        return { result: { thread, model: "gpt-5.4" } };
+      }
+      if (method === "thread/read") return { result: { thread } };
+      if (method === "thread/queue/list") return { result: { data: [] } };
+      if (method === "thread/settings/update") {
+        issued.push(params);
+        queueMicrotask(() => {
+          channel.observeMessage({
+            method: "thread/settings/updated",
+            params: {
+              threadId: thread.id,
+              threadSettings: {
+                model: "gpt-5.4",
+                effort: "high",
+                collaborationMode: {
+                  mode: "plan",
+                  settings: { model: "gpt-5.4", reasoning_effort: "high" },
+                },
+              },
+            },
+          });
+        });
+        return { result: {} };
+      }
+      return { error: { code: -32601, message: `Unexpected ${method}` } };
+    },
+  });
+
+  expect(
+    await channel.request("codexhost/thread/collaboration-mode/select", {
+      threadId: thread.id,
+      mode: "plan",
+    }),
+  ).toEqual({ result: { mode: "plan" } });
+  expect(issued).toHaveLength(1);
+  const collabSettings = (
+    issued[0]?.collaborationMode as { settings: Record<string, unknown> } | undefined
+  )?.settings;
+  expect(collabSettings).toEqual({
+    model: "gpt-5.4",
+    developer_instructions: null,
+  });
+  expect(Object.hasOwn(collabSettings ?? {}, "reasoning_effort")).toBe(false);
 });

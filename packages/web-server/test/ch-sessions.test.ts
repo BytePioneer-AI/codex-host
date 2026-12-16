@@ -25,11 +25,11 @@ import {
   type StreamHandler,
 } from "../src/transport.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
-import { DesktopChHostClient } from "../src/ch-host-client.ts";
+import { createChHostClient, DesktopChHostClient } from "../src/ch-host-client.ts";
 import { nativeProjectRootOwners, projectGroupRoot } from "../src/ch-project-groups.ts";
 import { nativeProjectCommands } from "../src/ch-project-commands.ts";
 import { peerEndpoint } from "../src/peer-manifest.ts";
-import { FakeChChannel } from "./support/ch-channel.ts";
+import { FakeChChannel, startFakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { nativeCodex } from "./support/native-codex.ts";
 
@@ -156,7 +156,7 @@ it("refreshes cached Harness inspection results on explicit Web RPC refresh", as
   );
 });
 
-function setupSectionRpc(t: TestContext, host: FakeChHost) {
+function setupSectionRpc(t: TestContext, host: FakeChHost, { projectCommands = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ch-section-rpc-"));
   const workspaces = new Workspaces(new DataDir(root), root);
   const events = new EventHub(root);
@@ -174,7 +174,18 @@ function setupSectionRpc(t: TestContext, host: FakeChHost) {
   }
   const rpc = new RpcRegistry();
   const streams = new WorkspaceStreams();
-  workspaces.register(rpc, streams);
+  workspaces.register(
+    rpc,
+    streams,
+    projectCommands
+      ? nativeProjectCommands(
+          host,
+          workspaces,
+          () => sessions.refreshProjects(),
+          (sessionId, projectId) => sessions.assignNativeProject(sessionId, projectId),
+        )
+      : undefined,
+  );
   sessions.register(rpc, streams);
   return {
     rpc,
@@ -475,6 +486,7 @@ it("preserves rejection and pending, and never retries a section write with unkn
   const ambiguous = [
     undefined,
     new RpcError("host/disconnected", "Lost CDP response"),
+    new RpcError("remote/offline", "Remote disconnected"),
     new RpcError("host/resync", "Obsolete reply", { hostCode: -32094 }),
     new RpcError("host/rejected", "CH connection lost", { hostCode: -32093 }),
   ];
@@ -646,6 +658,50 @@ it("preserves native project placements while switching to a legacy section proj
   assert.deepEqual(legacy.updates(), []);
 });
 
+for (const direction of ["native to fallback", "fallback to native"] as const) {
+  it(`keeps project definitions, assignments and section references together (${direction})`, async (t) => {
+    const host = new FakeChHost();
+    const { root, workspaces, list, subscribe } = setupSectionRpc(t, host);
+    const row = host.add("worktree-thread", join(root, "outside-worktree"), "Worktree", false);
+    const native = { id: "native", name: "Native", rootPaths: [join(root, "native")] };
+    const legacy = { id: "legacy", name: "Desktop", rootPaths: [join(root, "legacy")] };
+    const snapshot = (project: typeof native) => ({
+      projects: [project],
+      assignments: { [row.id]: project.id },
+      projectless: [],
+      pinnedProjects: [project.id],
+      sectionProjects: { research: ["obsolete", project.id] },
+    });
+    const nativeRead = { ...snapshot(native), nativeProjects: true as const };
+    const fallbackRead = { ...snapshot(legacy), nativeProjectsEmpty: true as const };
+    const toFallback = direction === "native to fallback";
+    const [first, second] = toFallback ? [nativeRead, fallbackRead] : [fallbackRead, nativeRead];
+    let reads = 0;
+    host.projects = async () => structuredClone(reads++ === 0 ? first : second);
+    const section = { id: "research", name: "Research" };
+    const request = host.request.bind(host);
+    host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
+      method === "codexhost/thread/sections/list"
+        ? ({ sections: [{ ...section, threads: [{ id: row.id }] }] } as T)
+        : request<T>(method, params);
+
+    assert.ok((await list()).ok);
+    const workspace = workspaces.ownerOf(row.id);
+    const expected = toFallback ? legacy : native;
+    assert.ok(workspace);
+    assert.equal(workspace.path, expected.rootPaths[0]);
+    assert.equal(workspace.title, expected.name);
+    assert.deepEqual(
+      workspaces.list().map(({ path }) => path),
+      expected.rootPaths,
+    );
+    assert.deepEqual(workspaces.pinnedWorkspaceIds(), [workspace.workspaceId]);
+    assert.deepEqual((await subscribe({})).baseline.threadSections, [
+      { ...section, threadIds: [row.id], workspaceIds: [workspace.workspaceId] },
+    ]);
+  });
+}
+
 it("shares canonical CH identity and cwd without a Web index/history or physical mkdir", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-web-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -727,15 +783,20 @@ it("shares canonical CH identity and cwd without a Web index/history or physical
   assert.deepEqual(readdirSync(root), ["workspaces.json"]);
 });
 
-it("uses the first prompt when Web's external Thread title generator returns null or fails", async (t) => {
-  for (const generation of ["null", "failure", "success", "renamed"] as const) {
+it("respects native titles, manual renames and prompt fallback on new external Threads", async (t) => {
+  for (const generation of ["null", "failure", "success", "renamed", "native"] as const) {
     await t.test(generation, async (t) => {
       const root = mkdtempSync(join(tmpdir(), "ch-first-title-"));
       const host = new FakeChHost();
       const title = Promise.withResolvers<string | null>();
       const request = host.request.bind(host);
       host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
-        if (method === "codexhost/thread/title/generate") return (await title.promise) as T;
+        if (method === "codexhost/thread/inspect" && generation === "native")
+          return { ...(await request<object>(method, params)), nativeAutoTitle: true } as T;
+        if (method === "codexhost/thread/title/generate") {
+          host.requests.push({ method, params });
+          return (await title.promise) as T;
+        }
         if (method === "thread/start") {
           const result = await request<{ thread: { id: string; name: string } }>(method, params);
           const row = host.threads.get(result.thread.id);
@@ -779,6 +840,14 @@ it("uses the first prompt when Web's external Thread title generator returns nul
       if (generation === "failure") title.reject(new Error("Native title unavailable"));
       else title.resolve(generation === "success" ? "Generated title" : null);
       await new Promise<void>((resolve) => setImmediate(resolve));
+      if (generation === "native") {
+        assert.equal(
+          host.requests.some((r) => r.method === "codexhost/thread/title/generate"),
+          false,
+        );
+        assert.equal(thread.name, "");
+        return;
+      }
       const expected =
         generation === "renamed"
           ? "My title"
@@ -2151,6 +2220,171 @@ it("workspace mirror: keeps a deleted Desktop workspace out of Web until explici
   assert.equal(restored.ownerOf(thread.id)?.path, cwd);
 });
 
+it("reuses native projects and refuses duplicate or unchecked Desktop project paths", async (t) => {
+  const host = new FakeChHost();
+  const { root, workspaces, rpc } = setupSectionRpc(t, host, { projectCommands: true });
+  const a = join(root, "a");
+  const b = join(root, "b");
+  const fresh = join(root, "fresh");
+  for (const directory of [a, b, fresh]) mkdirSync(directory);
+  host.projectSnapshot.nativeProjects = true;
+  host.projectSnapshot.projects = [{ id: "native-a", name: "A", rootPaths: [a] }];
+  const legacy = {
+    projects: [
+      { id: "legacy-a", name: "A", rootPaths: [a] },
+      { id: "legacy-b", name: "B", rootPaths: [root, `${b}${sep}.${sep}`] },
+    ],
+    assignments: {},
+    projectless: [],
+    pinned: [],
+  };
+  const unavailable = new RpcError("host/rejected", "Desktop workspace metadata is unavailable");
+  let legacyReadError: RpcError | undefined;
+  const createRoots: unknown[] = [];
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/workspace/read") {
+      assert.deepEqual(params, {});
+      if (legacyReadError) throw legacyReadError;
+      return legacy as T;
+    }
+    if (method === "project/create") {
+      createRoots.push(params.roots);
+      const project = {
+        id: "native-new",
+        name: String(params.name),
+        rootPaths: (params.roots as Array<{ path: string }>).map(({ path }) => path),
+      };
+      host.projectSnapshot.projects.push(project);
+      return { project } as T;
+    }
+    return request<T>(method, params);
+  };
+  const create = (path: string) =>
+    rpc.dispatch("workspace/create", { args: { request: { path } } });
+
+  const conflict = await create(b);
+  assert.ok(!conflict.ok);
+  assert.equal(conflict.error.code, "workspace/legacy-project-conflict");
+  assert.deepEqual(conflict.error.details, { path: b });
+  assert.deepEqual(
+    workspaces.list().map(({ path }) => path),
+    [a],
+  );
+  assert.deepEqual(createRoots, []);
+
+  legacyReadError = unavailable;
+  assert.deepEqual(await create(a), {
+    ok: true,
+    value: { workspace: workspaces.byExactPath(a), created: false },
+  });
+  assert.deepEqual(await create(fresh), {
+    ok: false,
+    error: { code: unavailable.code, message: unavailable.message, details: {} },
+  });
+  assert.equal(workspaces.byExactPath(fresh), undefined);
+  assert.deepEqual(createRoots, []);
+
+  legacyReadError = undefined;
+  const created = await create(fresh);
+  const workspace = workspaces.byExactPath(fresh);
+  assert.equal(workspace?.projectId, "native-new");
+  assert.deepEqual(created, { ok: true, value: { workspace, created: true } });
+  assert.deepEqual(createRoots, [[{ path: fresh }]]);
+});
+
+it("advertises support for the read-only empty native catalog fallback to the shared Host", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-workspace-capability-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const host = new FakeChChannel();
+  const channel = await startFakeChChannel(host, directory, "service");
+  t.after(() => channel.close());
+  const client = await createChHostClient({ directory });
+  t.after(() => client.close());
+
+  await client.projects(["thread"]);
+  assert.deepEqual(
+    host.requests.filter(({ method }) => method === "codexhost/workspace/read"),
+    [
+      {
+        method: "codexhost/workspace/read",
+        params: { threadIds: ["thread"], nativeProjects: true, allowEmptyNativeFallback: true },
+      },
+    ],
+  );
+});
+
+it("retains native rows when the catalog is unavailable and clears them after the last deletion", async (t) => {
+  const host = new FakeChHost();
+  const { root, workspaces, list, rpc, subscribe } = setupSectionRpc(t, host, {
+    projectCommands: true,
+  });
+  const path = join(root, "project");
+  const native = { id: "native", name: "Native", rootPaths: [path] };
+  const legacy = { id: "legacy", name: "Desktop", rootPaths: [path] };
+  const row = host.add("worktree-thread", join(root, "outside-worktree"), "Worktree", false);
+  const section = { id: "research", name: "Research" };
+  Object.assign(host.projectSnapshot, {
+    nativeProjects: true,
+    projects: [native],
+    assignments: { [row.id]: native.id },
+    projectless: [],
+    pinnedProjects: [native.id],
+    sectionProjects: { [section.id]: [native.id] },
+  });
+  const legacyRead = {
+    projects: [legacy],
+    assignments: { [row.id]: legacy.id },
+    projectless: [],
+    pinnedProjects: [legacy.id],
+    sectionProjects: { [section.id]: [legacy.id] },
+  };
+  let sectionThreads: Array<{ id: string }> = [];
+  const nativeProjects = host.projects.bind(host);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/sections/list") {
+      return { sections: [{ ...section, threads: sectionThreads }] } as T;
+    }
+    if (method === "project/delete") {
+      assert.deepEqual(params, { projectId: native.id });
+      sectionThreads = [{ id: row.id }];
+      host.projects = async () => ({ ...legacyRead, nativeProjectsEmpty: true });
+      return {} as T;
+    }
+    return request<T>(method, params);
+  };
+
+  assert.ok((await list()).ok);
+  const workspace = workspaces.ownerOf(row.id);
+  assert.ok(workspace);
+  assert.deepEqual(workspaces.pinnedWorkspaceIds(), [workspace.workspaceId]);
+  assert.deepEqual((await subscribe({})).baseline.threadSections, [
+    { ...section, threadIds: [], workspaceIds: [workspace.workspaceId] },
+  ]);
+
+  host.projects = async () => legacyRead;
+  assert.ok((await list()).ok);
+  assert.deepEqual(workspaces.list(), [workspace]);
+  assert.deepEqual(workspaces.pinnedWorkspaceIds(), [workspace.workspaceId]);
+  assert.equal(workspaces.ownerOf(row.id)?.workspaceId, workspace.workspaceId);
+
+  host.projects = nativeProjects;
+  assert.deepEqual(
+    await rpc.dispatch("workspace/delete", {
+      args: { request: { workspaceId: workspace.workspaceId } },
+    }),
+    { ok: true, value: { deleted: true } },
+  );
+  assert.deepEqual(workspaces.list(), []);
+  assert.deepEqual(workspaces.pinnedWorkspaceIds(), []);
+  assert.equal(workspaces.byExactPath(path), undefined);
+  assert.equal(workspaces.ownerOf(row.id), undefined);
+  assert.deepEqual((await subscribe({})).baseline.threadSections, [
+    { ...section, threadIds: [row.id] },
+  ]);
+});
+
 it("shares native project changes and keeps removed projects' sessions in the Web catalog", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "ch-native-project-sync-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -2947,6 +3181,229 @@ it("projects native archive confirmation through the legacy Desktop transport", 
   );
   assert.equal(workspaces.isArchived(id), true);
   assert.equal(host.requests.filter((r) => r.method === THREAD_ARCHIVE_CONFIRM_METHOD).length, 1);
+});
+
+it("forgets a native row the Host cannot load when archiving reports it absent", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-vanished-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-vanished-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const sessions = new ChSessions(client, workspaces, new EventHub(root));
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  // The row was listed, but the Host no longer knows the Thread at all.
+  host.threads.delete(id);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if ((method === "thread/archive" || method === "thread/read") && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    return request<T>(method, params);
+  };
+  assert.deepEqual(
+    await rpc.dispatch("workspace/archiveSession", {
+      args: { request: { sessionId: id } },
+    }),
+    { ok: true, value: { archivedSessionIds: [] } },
+  );
+  assert.ok(!host.requests.some(({ method }) => method === THREAD_ARCHIVE_CONFIRM_METHOD));
+  const list = await rpc.dispatch("session/list", { args: {} });
+  assert.ok(list.ok);
+  assert.ok(
+    !(list.value as { items: Array<{ sessionId: string }> }).items.some(
+      (row) => row.sessionId === id,
+    ),
+  );
+});
+
+it("keeps the row when the Thread appears beyond the first catalog page", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-paged-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-paged-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const events = new EventHub(root);
+  const removed: unknown[] = [];
+  const emit = events.emit.bind(events);
+  events.emit = (event: string, ...args: unknown[]): void => {
+    if (event === "api-session/removed") removed.push(args[0]);
+    emit(event, ...args);
+  };
+  const sessions = new ChSessions(client, workspaces, events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  host.threads.delete(id);
+  const filler = Array.from({ length: 19 }, (_, index) => ({
+    id: `native-filler-${index}`,
+    cwd: root,
+    modelProvider: "openai",
+    turns: [],
+  }));
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if ((method === "thread/archive" || method === "thread/read") && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    if (method === "codexhost/thread/catalog/read" && params.includeArchived === true) {
+      const cursor = (params.officialCursor as { live?: string | null } | undefined)?.live;
+      if (cursor === "catalog-page-2")
+        return {
+          threads: [{ id, cwd: root, modelProvider: "openai", turns: [] }],
+          ownership: [],
+          officialCursor: { live: null, archived: null },
+        } as T;
+      if (cursor === undefined || cursor === null)
+        return {
+          threads: filler,
+          ownership: [],
+          officialCursor: { live: "catalog-page-2", archived: null },
+        } as T;
+    }
+    return request<T>(method, params);
+  };
+  const result = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: id } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.ok ? undefined : result.error.message, `thread not loaded: ${id}`);
+  assert.equal(workspaces.isArchived(id), false);
+  assert.deepEqual(removed, []);
+});
+
+it("keeps the row when the catalog scan does not complete", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-scan-fail-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-scan-fail-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const events = new EventHub(root);
+  const removed: unknown[] = [];
+  const emit = events.emit.bind(events);
+  events.emit = (event: string, ...args: unknown[]): void => {
+    if (event === "api-session/removed") removed.push(args[0]);
+    emit(event, ...args);
+  };
+  const sessions = new ChSessions(client, workspaces, events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  host.threads.delete(id);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if ((method === "thread/archive" || method === "thread/read") && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    if (method === "codexhost/thread/catalog/read" && params.includeArchived === true) {
+      const cursor = (params.officialCursor as { live?: string | null } | undefined)?.live;
+      if (cursor === undefined || cursor === null)
+        return {
+          threads: [],
+          ownership: [],
+          officialCursor: { live: "catalog-page-2", archived: null },
+        } as T;
+      throw new Error("Catalog page unavailable");
+    }
+    return request<T>(method, params);
+  };
+  const result = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: id } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.ok ? undefined : result.error.message, `thread not loaded: ${id}`);
+  assert.equal(workspaces.isArchived(id), false);
+  assert.deepEqual(removed, []);
+});
+
+it("keeps surfacing the archive rejection while an unloadable Thread is still catalogued", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-unloadable-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-unloadable-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const sessions = new ChSessions(client, workspaces, new EventHub(root));
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if ((method === "thread/archive" || method === "thread/read") && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    return request<T>(method, params);
+  };
+  const result = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: id } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.ok ? undefined : result.error.message, `thread not loaded: ${id}`);
+  assert.equal(workspaces.isArchived(id), false);
+  const list = await rpc.dispatch("session/list", { args: {} });
+  assert.ok(list.ok);
+  assert.ok(
+    (list.value as { items: Array<{ sessionId: string }> }).items.some(
+      (row) => row.sessionId === id,
+    ),
+  );
+});
+
+it("keeps the row when the absence probe fails with an unrelated error", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-probe-error-archive-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChHost());
+  const id = "native-probe-error-archive";
+  host.add(id, root).modelProvider = "openai";
+  const debuggerServer = await startFakeChDebugger(host);
+  t.after(() => debuggerServer.close());
+  const client = new DesktopChHostClient(debuggerServer.endpoint);
+  const workspaces = new Workspaces(new DataDir(root), root, true);
+  const events = new EventHub(root);
+  const removed: unknown[] = [];
+  const emit = events.emit.bind(events);
+  events.emit = (event: string, ...args: unknown[]): void => {
+    if (event === "api-session/removed") removed.push(args[0]);
+    emit(event, ...args);
+  };
+  const sessions = new ChSessions(client, workspaces, events);
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  assert.ok((await rpc.dispatch("session/list", { args: {} })).ok);
+  host.threads.delete(id);
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "thread/archive" && params.threadId === id)
+      throw Object.assign(new Error(`thread not loaded: ${params.threadId}`), { code: -32600 });
+    // The probe read fails transiently, not with the absence shape.
+    if (method === "thread/read" && params.threadId === id) throw new Error("Host offline");
+    return request<T>(method, params);
+  };
+  const result = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: id } },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.ok ? undefined : result.error.message, `thread not loaded: ${id}`);
+  assert.equal(workspaces.isArchived(id), false);
+  assert.ok(!host.requests.some(({ method }) => method === THREAD_ARCHIVE_CONFIRM_METHOD));
+  assert.deepEqual(removed, []);
 });
 
 it("keeps a Thread created during an in-flight catalog read for its first history read", async (t) => {

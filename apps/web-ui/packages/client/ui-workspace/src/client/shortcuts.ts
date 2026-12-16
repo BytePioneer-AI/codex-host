@@ -151,14 +151,20 @@ export function installWorkspaceShortcuts(
       },
     }),
   );
-  register(
-    "session.search",
-    () => t("search.sessions.aria"),
-    ["search sessions"],
-    "KeyK",
-    ["primary"],
-    ["primary", "alt"],
-    () => ({ status: "handled", run: controls.search }),
+  // Keep inline sidebar search invokable and user-rebindable without claiming Mod+K,
+  // which belongs to the global Command Palette.
+  ctx.effect(
+    () =>
+      ctx.shortcuts.register({
+        id: "session.search" as ShortcutCommandId,
+        label: () => t("search.sessions.aria"),
+        aliases: ["search sessions", "filter sidebar"],
+        defaults: {},
+        regions: ["page", "editable"],
+        modals: [],
+        resolve: () => ({ status: "handled", run: controls.search }),
+      }),
+    "ui-workspace: session.search",
   );
   register(
     "session.activityView",

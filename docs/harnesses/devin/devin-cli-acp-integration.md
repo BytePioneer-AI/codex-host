@@ -91,8 +91,7 @@ invalid key.
 - `dailyQuotaRemainingPercent` / `weeklyQuotaRemainingPercent` (0–100) and
   `dailyQuotaResetAtUnix` / `weeklyQuotaResetAtUnix` (int64 strings, Unix
   seconds) become used percentages. Daily is the primary window, labeled
-  `Daily limit` (`日额度`) with `periodType: "unknown"` because the shared period enum has no
-  daily value. Weekly uses `periodType: "weekly"`. Windows flagged by
+  `Daily limit` (`日额度`) with `periodType: "daily"`. Weekly uses `periodType: "weekly"`. Windows flagged by
   `hideDailyQuota` / `hideWeeklyQuota` (for example the Max plan's daily
   window) are omitted, matching the CLI.
 - proto3 JSON omits zero, so an exhausted window arrives with only its reset

@@ -564,3 +564,35 @@ it("forwards codexhost/roles/list to a remote peer by hostId and degrades gracef
 
   roles.close();
 });
+
+it("relays remote peer roles-changed events with hostId without triggering local-only refreshes", () => {
+  const emitted: Array<{ event: string; payload: unknown }> = [];
+  let peerListener: ((event: { hostId: string }) => void) | undefined;
+  let unsubscribed = false;
+  const roles = new WebRoles(
+    {
+      request: async () => ({ roles: [] }) as never,
+    },
+    {
+      emit: (event: string, ...args: unknown[]) => {
+        emitted.push({ event, payload: args[0] });
+      },
+    },
+    {
+      peer: () => undefined,
+      subscribe(listener) {
+        peerListener = listener;
+        return () => {
+          unsubscribed = true;
+          peerListener = undefined;
+        };
+      },
+    },
+  );
+  peerListener?.({ hostId: "remote-peer:home" });
+  assert.deepEqual(emitted, [
+    { event: ROLES_CHANGED_EVENT, payload: { hostId: "remote-peer:home" } },
+  ]);
+  roles.close();
+  assert.equal(unsubscribed, true);
+});

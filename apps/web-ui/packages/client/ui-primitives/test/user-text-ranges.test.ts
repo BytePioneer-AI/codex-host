@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { harnessCommandMentionPath } from "@codexhost/shared-contracts";
+import {
+  harnessCommandMentionPath,
+  restoreDelegationMentionCarriers,
+} from "@codexhost/shared-contracts/mentions";
 import { brandString } from "@deepseek-ai/dsh-brand";
 import type { SessionId } from "@deepseek-ai/dsh-session";
 import { formatSessionReferenceMention } from "../../../context/session-reference/src/uri.ts";
@@ -300,5 +303,75 @@ describe("planUserTextRanges", () => {
       },
     ]);
     expect(elapsedMs).toBeLessThan(250);
+  });
+
+  it("folds remote delegation carriers, bare thread:// mentions, and restored delegation text cleanly", () => {
+    const remoteHost = "[@Mac Studio](subagent://codexhost-remote/remote-peer%3Astudio)";
+    const remoteHarness =
+      "[@Mac Studio · Pi](<subagent://codexhost-remote/remote-peer%3Astudio/pi>)";
+    const bareThread = "[@Bug Thread](thread://t-99)";
+    const text = `请${remoteHost} 和 ${remoteHarness} 参考 ${bareThread}`;
+    expect(planUserTextRanges(text, [])).toEqual([
+      {
+        start: text.indexOf(remoteHost),
+        end: text.indexOf(remoteHost) + remoteHost.length,
+        label: remoteHost,
+        kind: "harness",
+        display: "Mac Studio",
+      },
+      {
+        start: text.indexOf(remoteHarness),
+        end: text.indexOf(remoteHarness) + remoteHarness.length,
+        label: remoteHarness,
+        kind: "harness",
+        display: "Mac Studio · Pi",
+      },
+      {
+        start: text.indexOf(bareThread),
+        end: text.indexOf(bareThread) + bareThread.length,
+        label: bareThread,
+        kind: "session",
+        display: "Bug Thread",
+      },
+    ]);
+
+    // Invalid remote peer carriers remain plain text.
+    expect(
+      planUserTextRanges("[@Bad](subagent://codexhost-remote/remote-ssh%3Abox/pi)", []),
+    ).toEqual([]);
+
+    // Restoring a Host-rewritten delegation prompt recovers the exact Harness chip with no file false positive.
+    const rewritten =
+      "你叫@Codex 审查一下 没问题就执行\n\n[codexhost delegation] The user mentioned @Codex (Harness `codex`). Use the codexhost-delegation skill to delegate this request to that Harness with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself.";
+    const restored = restoreDelegationMentionCarriers(rewritten);
+    expect(planUserTextRanges(restored, [])).toEqual([
+      {
+        start: 2,
+        end: 38,
+        label: "[@Codex](subagent://codexhost.codex)",
+        kind: "harness",
+        display: "Codex",
+      },
+    ]);
+  });
+});
+
+describe("application links in sent user text", () => {
+  const pattern = /codex:\/\/threads\/[^\s`]+|thread:\/\/[^\s`]+/gu;
+  it("projects bare and Markdown targets while excluding code and images", () => {
+    const bare = "codex://threads/older-session";
+    const explicit = "[older](thread://older-session?hostId=local)";
+    const text = `${bare} ${explicit} \`${bare}\` ![image](${bare})`;
+    expect(planUserTextRanges(text, [], [], true, pattern)).toEqual([
+      { start: 0, end: bare.length, label: bare, kind: "web", href: bare },
+      {
+        start: bare.length + 1,
+        end: bare.length + 1 + explicit.length,
+        label: explicit,
+        kind: "web",
+        href: "thread://older-session?hostId=local",
+      },
+    ]);
+    expect(planUserTextRanges(text, [], [], false, pattern)).toEqual([]);
   });
 });

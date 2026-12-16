@@ -217,7 +217,9 @@ export async function startFakeChChannel(
     if (request.method === "GET" && request.url?.startsWith("/v1/events")) {
       response.writeHead(200, { "content-type": "application/x-ndjson" });
       const stop = host.realtime.subscribe((event) => {
+        if (response.writableEnded) return;
         if (event.type !== "connection") response.write(JSON.stringify(event) + "\n");
+        else if (!event.online) response.end();
       });
       response.on("close", stop);
       return;

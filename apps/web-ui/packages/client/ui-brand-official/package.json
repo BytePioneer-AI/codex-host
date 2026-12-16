@@ -17,7 +17,7 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "react": "^18.2.0"
+    "react": "^19.0.0"
   },
   "dsh": {
     "client": {

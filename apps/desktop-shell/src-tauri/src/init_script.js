@@ -274,6 +274,12 @@ function __codexhostDesktopShellInit(config) {
       },
     });
 
+    window.__codexhostFonts = Object.freeze({
+      listFamilies() {
+        return invoke("list_system_fonts");
+      },
+    });
+
     // Native macOS menu bar selections are routed into the Web UI's shortcut
     // registry through this dispatcher. The menu only exists while the Web page
     // is interactive, so no pending-command queue is needed.

@@ -15,11 +15,12 @@
   line-height: 18px;
   white-space: nowrap;
   transition:
-    background-color 160ms ease-out,
-    color 160ms ease-out,
-    border-color 160ms ease-out,
-    opacity 150ms ease-out;
-  animation: indicator-enter 150ms ease-out;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+  animation: indicator-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .leaving {
@@ -29,6 +30,11 @@
 @keyframes indicator-enter {
   from {
     opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 
@@ -53,6 +59,7 @@
     var(--dsw-alias-state-warn-tertiary),
     var(--dsw-alias-state-warn-primary) 10%
   );
+  transform: scale(var(--dsw-press-scale));
 }
 
 .warning:focus-visible {

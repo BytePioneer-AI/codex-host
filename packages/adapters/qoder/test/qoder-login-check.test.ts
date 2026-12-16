@@ -26,7 +26,20 @@ describe("Qoder native login diagnostic", () => {
     expect(execFile).toHaveBeenCalledWith(
       "/selected/qoderclicn",
       ["--list-models"],
-      expect.objectContaining({ cwd: "/workspace", env: {}, timeout: 10000, maxBuffer: 65536 }),
+      expect.objectContaining({ cwd: "/workspace", env: {}, timeout: 30_000, maxBuffer: 65536 }),
+      expect.any(Function),
+    );
+  });
+  it("runs an npm JavaScript entry point with Node and ignores cancelled diagnostics", async () => {
+    const controller = new AbortController();
+    result.stderr = "Not logged in";
+    expect(await checkQoderLogin("qodercli.js", {}, undefined, controller.signal)).toBe(true);
+    controller.abort();
+    expect(await checkQoderLogin("qodercli.js", {}, undefined, controller.signal)).toBe(false);
+    expect(execFile).toHaveBeenCalledWith(
+      process.execPath,
+      ["qodercli.js", "--list-models"],
+      expect.objectContaining({ signal: controller.signal }),
       expect.any(Function),
     );
   });

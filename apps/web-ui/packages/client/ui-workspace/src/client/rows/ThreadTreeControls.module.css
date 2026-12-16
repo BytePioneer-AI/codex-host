@@ -90,6 +90,8 @@
 }
 
 .moreChildren {
+  position: relative;
+  z-index: 1;
   appearance: none;
   display: block;
   width: 100%;
@@ -106,11 +108,17 @@
   text-align: start;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 130ms ease,
+    color 130ms ease;
 }
 
 @media (hover: hover) {
-  .moreChildren:hover {
+  :global([role="tree"]:not([data-glide-active="true"])) .moreChildren:hover {
     background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  .moreChildren:hover {
     color: var(--dsw-alias-label-secondary);
   }
 }
@@ -150,6 +158,7 @@
   overflow-wrap: anywhere;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease;
 }
 
 .summary [data-thread-tree-activity="running"] {
@@ -158,6 +167,7 @@
     var(--dsw-alias-state-business-primary),
     var(--dsw-alias-state-success-primary)
   );
+  animation: summary-breathe 2.4s ease-in-out infinite;
 }
 
 .summary [data-thread-tree-activity="pending"] {
@@ -168,9 +178,30 @@
   color: var(--dsw-alias-state-business-primary);
 }
 
+@keyframes summary-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.65;
+  }
+}
+
 @media (hover: hover) and (pointer: fine) {
   .summary:hover {
     background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .moreChildren,
+  .summary {
+    transition: none;
+  }
+
+  .summary [data-thread-tree-activity="running"] {
+    animation: none;
   }
 }
 

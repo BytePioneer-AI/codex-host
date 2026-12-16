@@ -1,0 +1,547 @@
+/* Interactive Side Chat Composer — floating elevated card hierarchy.
+ * Visual & interaction rhythm informed by PickUI references (kansho-compose-box, kibo-ai-input-group, kansho-model-selector). */
+
+.composerRoot {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 12px;
+  background: var(--dsw-alias-bg-base);
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.errorBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 10%,
+    var(--dsw-alias-bg-base)
+  );
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 26%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  line-height: 16px;
+  min-width: 0;
+}
+
+.errorText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.errorDismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.errorDismiss:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+}
+
+.quoteList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.quoteChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--dsw-specific-sidebar-fill);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 16px;
+  min-width: 0;
+}
+
+.quoteChipIcon {
+  flex: none;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.quoteChipText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quoteChipRemove {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+
+.quoteChipRemove:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.pasteSuggestionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pasteSuggestionButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--dsw-specific-sidebar-fill);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.pasteSuggestionButton:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.quoteEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 0;
+  background: var(--dsw-specific-sidebar-fill);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
+  transition: box-shadow 150ms ease;
+}
+
+.quoteEditor:focus-within {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 68%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.quoteTextarea {
+  width: 100%;
+  min-height: 54px;
+  max-height: 140px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  resize: vertical;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.quoteTextarea::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.quoteEditorActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.quoteActionBtn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 0;
+  background: var(--dsw-alias-button-floating-fill);
+  box-shadow: var(--dsw-control-shadow);
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.quoteActionBtn:hover:not(:disabled) {
+  background: var(--dsw-alias-button-floating-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.quoteActionPrimary {
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.quoteActionPrimary:hover:not(:disabled) {
+  background: var(--dsw-alias-button-primary-hover);
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.quoteActionBtn:disabled {
+  opacity: 0.4;
+  box-shadow: none;
+  cursor: default;
+}
+
+.inputShell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 8px 12px;
+  border-radius: 15px;
+  border: 0;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow:
+    0 0 0 0.5px var(--dsw-alias-border-l3),
+    var(--dsw-elevation-highlight),
+    var(--dsw-shadow-lv2);
+  transition: box-shadow 150ms ease;
+  min-width: 0;
+}
+
+.inputShell:focus-within {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 68%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent),
+    var(--dsw-shadow-lv2);
+}
+
+.textarea {
+  width: 100%;
+  min-height: 38px;
+  max-height: 148px;
+  padding: 1px 0;
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  resize: none;
+  outline: none;
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+
+.textarea::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.textarea:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.toolbarLeft {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.toolbarRight {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.modelTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 196px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--dsw-specific-sidebar-fill);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+.modelTrigger:hover:not(:disabled),
+.modelTrigger[aria-expanded="true"] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-primary);
+}
+
+.modelTrigger:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.modelTrigger:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.modelTriggerText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.modelTriggerChevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 140ms ease;
+}
+
+.modelTrigger[aria-expanded="true"] .modelTriggerChevron {
+  transform: rotate(180deg);
+}
+
+.toolButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+  flex: none;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.toolButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.toolButtonActive {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.toolButton:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.toolButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sendButton,
+.stopButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  flex: none;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease,
+    transform 100ms ease,
+    box-shadow 120ms ease;
+}
+
+.sendButton {
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+  box-shadow: var(--dsw-control-shadow);
+}
+
+.sendButton:hover:not(:disabled) {
+  background: var(--dsw-alias-button-primary-hover);
+  transform: translateY(-0.5px);
+}
+
+.sendButton:active:not(:disabled),
+.stopButton:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.sendButton:disabled {
+  opacity: 0.3;
+  box-shadow: none;
+  cursor: default;
+}
+
+.stopButton {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 14%,
+    var(--dsw-alias-bg-layer-1)
+  );
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.stopButton:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 22%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.stopButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sendButton:focus-visible,
+.stopButton:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.modelMenuList {
+  min-width: 220px;
+  max-width: 300px;
+  max-height: min(320px, 44vh);
+}
+
+.modelItemRow {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.modelItemName {
+  font-size: 13px;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelItemDesc {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .textarea,
+  .quoteTextarea {
+    font-size: 16px;
+    line-height: 22px;
+  }
+
+  .modelTrigger,
+  .toolButton,
+  .quoteActionBtn,
+  .pasteSuggestionButton {
+    min-height: 44px;
+  }
+
+  .quoteChip {
+    min-height: 44px;
+    height: auto;
+    padding-inline: 10px 4px;
+  }
+
+  .sendButton,
+  .stopButton,
+  .errorDismiss,
+  .quoteChipRemove {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inputShell,
+  .modelTrigger,
+  .modelTriggerChevron,
+  .toolButton,
+  .sendButton,
+  .stopButton,
+  .pasteSuggestionButton {
+    transition: none;
+  }
+}

@@ -1,4 +1,5 @@
 /** Cross-package window event bridge shared between `ui-workspace` and `ui-codexhost`. */
+import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 
 export const OPEN_REMOTE_PEERS_SETTINGS_EVENT = "codexhost:open-remote-peers-settings";
 export const OPEN_ADD_REMOTE_WORKSPACE_EVENT = "codexhost:open-add-remote-workspace";
@@ -81,7 +82,8 @@ export function persistAndDispatchHostScopeWorkspaceSelection(
   if (typeof window === "undefined" || hostId === "") return;
   const dedupedIds = [...new Set(workspaceIds)];
   try {
-    const raw = window.localStorage.getItem(HOST_SCOPE_FILTER_STORAGE_KEY);
+    const storageKey = scopeRelayV2StorageKey(HOST_SCOPE_FILTER_STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     let selectedHost = "all";
     const perHost: Record<string, { mode: "all" | "selected"; workspaceIds: string[] }> = {};
     if (raw !== null && raw !== "") {
@@ -107,10 +109,7 @@ export function persistAndDispatchHostScopeWorkspaceSelection(
       }
     }
     perHost[hostId] = { mode: "selected", workspaceIds: dedupedIds };
-    window.localStorage.setItem(
-      HOST_SCOPE_FILTER_STORAGE_KEY,
-      JSON.stringify({ selectedHost, perHost }),
-    );
+    window.localStorage.setItem(storageKey, JSON.stringify({ selectedHost, perHost }));
   } catch {
     // Ignore storage quota or privacy-mode failures.
   }

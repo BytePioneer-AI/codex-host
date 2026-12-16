@@ -110,6 +110,7 @@
   background: var(--dsw-alias-bg-base);
   box-shadow: var(--dsw-shadow-lv3);
   font-size: 13px;
+  animation: annotation-popover-in var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .card {
@@ -229,8 +230,14 @@
   line-height: 16px;
   cursor: pointer;
   transition:
-    background-color 110ms ease,
-    color 110ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.cardRemoveBtn:active:not(:disabled),
+.cardCancelBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .cardRemoveBtn:hover:not(:disabled) {
@@ -261,8 +268,13 @@
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 110ms ease,
-    opacity 110ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.cardSaveBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .cardSaveBtn:hover:not(:disabled) {
@@ -328,8 +340,14 @@
   line-height: 16px;
   cursor: pointer;
   transition:
-    background-color 110ms ease,
-    color 110ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.cardRemoveBtn:active:not(:disabled),
+.cardCancelBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -563,14 +581,32 @@
   }
 }
 
+@keyframes annotation-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dsw-enter-offset)) scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .popover {
+    animation: none;
+  }
+
   .trayRow,
   .trayNumber,
   .trayQuote,
   .trayComment,
   .trayClear,
   .trayEditBtn,
-  .trayRemove {
+  .trayRemove,
+  .cardRemoveBtn,
+  .cardCancelBtn,
+  .cardSaveBtn {
     transition: none;
   }
 }

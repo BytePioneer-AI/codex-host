@@ -74,6 +74,61 @@ export interface ComboOption {
   detail?: string;
 }
 
+function popupHorizontalBounds(
+  element: HTMLElement,
+  document: Document,
+): { left: number; right: number } {
+  const view = document.defaultView;
+  const viewportRight = document.documentElement.clientWidth || view?.innerWidth || 0;
+  let left = 0;
+  let right = viewportRight;
+
+  let current: HTMLElement | null = element.parentElement;
+  while (current && current !== document.body && current !== document.documentElement) {
+    const isScrollContainer =
+      current.classList.contains("settings-page") ||
+      (view
+        ? /(auto|scroll|clip|hidden)/.test(
+            `${view.getComputedStyle(current).overflowX} ${view.getComputedStyle(current).overflowY}`,
+          )
+        : false);
+    if (isScrollContainer) {
+      const rect = current.getBoundingClientRect();
+      if (rect.width > 0) {
+        const innerLeft = current.clientWidth > 0 ? rect.left + current.clientLeft : rect.left;
+        const innerRight = current.clientWidth > 0 ? innerLeft + current.clientWidth : rect.right;
+        left = Math.max(left, innerLeft);
+        right = right > 0 ? Math.min(right, innerRight) : innerRight;
+        break;
+      }
+    }
+    current = current.parentElement;
+  }
+
+  return { left, right };
+}
+
+const COMBO_WINDOW_SIZE = 100;
+const COMBO_BATCH_STEP = 60;
+const COMBO_PREFETCH_MARGIN = 12;
+
+interface IndexedComboOption {
+  option: ComboOption;
+  labelLower: string;
+  detailLower: string;
+}
+
+function sameComboOptions(left: readonly ComboOption[], right: readonly ComboOption[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.key !== b.key || a.label !== b.label || a.detail !== b.detail) return false;
+  }
+  return true;
+}
+
 /**
  * A button that opens a filterable list. The instance is kept across renders: `update` swaps
  * its options and value without closing an open list or losing what was typed.
@@ -90,12 +145,21 @@ export class ComboBox {
   readonly #emptyLabel: string;
   readonly #searchable: boolean;
   readonly #display: ((option: ComboOption) => string) | undefined;
+  readonly #signal: AbortSignal;
   /** What carries keyboard focus while open: the search field, or the list itself. */
   readonly #keys: HTMLElement;
+  readonly #onResize = (): void => {
+    if (!this.#popup.hidden) this.#positionPopup();
+  };
   #options: ComboOption[] = [];
+  #searchIndex: IndexedComboOption[] = [];
   #value = "";
   #active = 0;
   #visible: ComboOption[] = [];
+  #windowStart = 0;
+  #windowEnd = 0;
+  #rendered = new Map<number, HTMLLIElement>();
+  #scrollRaf: number | null = null;
   static #ids = 0;
 
   constructor(
@@ -118,6 +182,15 @@ export class ComboBox {
     this.#emptyLabel = options.emptyLabel;
     this.#searchable = options.searchable ?? true;
     this.#display = options.display;
+    this.#signal = options.signal;
+    this.#signal.addEventListener(
+      "abort",
+      () => {
+        this.#cancelScrollRaf();
+        this.#detachResize();
+      },
+      { once: true },
+    );
     const id = `console-usage-combo-${++ComboBox.#ids}`;
     this.#button = h(document, "button", {
       type: "button",
@@ -173,6 +246,33 @@ export class ComboBox {
         this.open();
       }
     });
+    this.#list.addEventListener("pointerdown", (event) => {
+      if (this.#optionItemFromEvent(event)) event.preventDefault();
+    });
+    this.#list.addEventListener("click", (event) => {
+      const item = this.#optionItemFromEvent(event);
+      if (!item) return;
+      const index = Number(item.dataset.index);
+      if (Number.isInteger(index) && index >= 0 && index < this.#visible.length) {
+        this.#choose(this.#visible[index]);
+      }
+    });
+    this.#list.addEventListener(
+      "scroll",
+      () => {
+        if (this.#popup.hidden || this.#scrollRaf !== null) return;
+        const view = this.#document.defaultView;
+        if (!view || typeof view.requestAnimationFrame !== "function") {
+          this.#onListScroll();
+          return;
+        }
+        this.#scrollRaf = view.requestAnimationFrame(() => {
+          this.#scrollRaf = null;
+          if (!this.#popup.hidden) this.#onListScroll();
+        });
+      },
+      { passive: true },
+    );
     document.addEventListener(
       "pointerdown",
       (event) => {
@@ -184,14 +284,23 @@ export class ComboBox {
   }
 
   update(options: ComboOption[], value: string, filtered = value !== ""): void {
-    this.#options = options;
+    const optionsChanged = !sameComboOptions(this.#options, options);
+    const valueChanged = this.#value !== value;
+    if (optionsChanged) {
+      this.#options = options;
+      this.#searchIndex = options.map((option) => ({
+        option,
+        labelLower: option.label.toLocaleLowerCase(),
+        detailLower: option.detail ? option.detail.toLocaleLowerCase() : "",
+      }));
+    }
     this.#value = value;
-    const current = options.find((option) => option.key === value);
-    const shown = current ?? options[0];
+    const current = this.#options.find((option) => option.key === value);
+    const shown = current ?? this.#options[0];
     this.#button.textContent = shown ? (this.#display?.(shown) ?? shown.label) : "";
     this.#button.title = current?.detail ?? "";
     this.#button.classList.toggle("is-filtered", filtered);
-    if (!this.#popup.hidden) this.#renderList();
+    if (!this.#popup.hidden && (optionsChanged || valueChanged)) this.#renderList();
   }
 
   open(): void {
@@ -202,15 +311,96 @@ export class ComboBox {
       0,
       this.#options.findIndex((option) => option.key === this.#value),
     );
+    this.#positionPopup();
     this.#renderList();
-    this.#keys.focus();
+    if (!this.#searchable) this.#positionPopup();
+    const view = this.#document.defaultView;
+    if (view && !this.#signal.aborted) {
+      view.addEventListener("resize", this.#onResize);
+    }
+    this.#keys.focus({ preventScroll: true });
   }
 
   close(restoreFocus = true): void {
     if (this.#popup.hidden) return;
+    this.#cancelScrollRaf();
+    this.#detachResize();
+    this.#clearPopupPosition();
     this.#popup.hidden = true;
     this.#button.setAttribute("aria-expanded", "false");
-    if (restoreFocus) this.#button.focus();
+    if (restoreFocus) this.#button.focus({ preventScroll: true });
+  }
+
+  #cancelScrollRaf(): void {
+    if (this.#scrollRaf !== null) {
+      this.#document.defaultView?.cancelAnimationFrame(this.#scrollRaf);
+      this.#scrollRaf = null;
+    }
+  }
+
+  #detachResize(): void {
+    this.#document.defaultView?.removeEventListener("resize", this.#onResize);
+  }
+
+  #clearPopupPosition(): void {
+    this.#popup.style.left = "";
+    this.#popup.style.right = "";
+    this.#popup.style.maxWidth = "";
+  }
+
+  #optionItemFromEvent(event: Event): HTMLLIElement | null {
+    const target = event.target;
+    if (!(target instanceof Element)) return null;
+    const item = target.closest<HTMLLIElement>("li[data-index]");
+    return item && this.#list.contains(item) ? item : null;
+  }
+
+  #positionPopup(): void {
+    this.#clearPopupPosition();
+    const bounds = popupHorizontalBounds(this.element, this.#document);
+    if (bounds.right <= bounds.left) return;
+
+    const rawWidth = this.#popup.getBoundingClientRect().width || this.#popup.offsetWidth;
+    if (rawWidth <= 0) return;
+
+    const anchor = this.element.getBoundingClientRect();
+    const minLeft = bounds.left;
+    const maxRight = bounds.right;
+    const availableWidth = Math.floor(Math.max(0, maxRight - minLeft));
+    let popupWidth = rawWidth;
+    if (availableWidth > 0 && rawWidth > availableWidth) {
+      this.#popup.style.maxWidth = `${availableWidth}px`;
+      popupWidth = availableWidth;
+    }
+
+    const fitsLeft = anchor.left >= minLeft - 0.5 && anchor.left + popupWidth <= maxRight;
+    const fitsRight = anchor.right - popupWidth >= minLeft - 0.5 && anchor.right <= maxRight;
+
+    if (this.#searchable) {
+      if (fitsLeft) return;
+      if (fitsRight) {
+        this.#popup.style.left = "auto";
+        this.#popup.style.right = "0";
+        return;
+      }
+      const targetLeft = Math.max(minLeft, Math.min(anchor.left, maxRight - popupWidth));
+      this.#popup.style.left = `${Math.floor(targetLeft - anchor.left)}px`;
+      this.#popup.style.right = "auto";
+      return;
+    }
+
+    if (fitsRight) return;
+    if (fitsLeft) {
+      this.#popup.style.left = "0";
+      this.#popup.style.right = "auto";
+      return;
+    }
+    const targetLeft = Math.max(
+      minLeft,
+      Math.min(anchor.right - popupWidth, maxRight - popupWidth),
+    );
+    this.#popup.style.left = `${Math.floor(targetLeft - anchor.left)}px`;
+    this.#popup.style.right = "auto";
   }
 
   #choose(option: ComboOption | undefined): void {
@@ -220,60 +410,157 @@ export class ComboBox {
   }
 
   #key(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.preventDefault();
       this.close();
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+      if (this.#visible.length === 0) return;
       const step = event.key === "ArrowDown" ? 1 : -1;
-      this.#active = Math.min(Math.max(this.#active + step, 0), this.#visible.length - 1);
-      this.#renderList();
+      const next = Math.min(Math.max(this.#active + step, 0), this.#visible.length - 1);
+      this.#moveActive(next);
     } else if (event.key === "Enter") {
       event.preventDefault();
       this.#choose(this.#visible[this.#active]);
     }
   }
 
-  #renderList(): void {
-    const query = this.#search.value.trim().toLocaleLowerCase();
-    this.#visible = this.#options.filter(
-      (option) =>
-        !query ||
-        option.label.toLocaleLowerCase().includes(query) ||
-        option.detail?.toLocaleLowerCase().includes(query),
+  #createOptionElement(option: ComboOption, index: number, total: number): HTMLLIElement {
+    return h(
+      this.#document,
+      "li",
+      {
+        id: `${this.#list.id}-${index}`,
+        role: "option",
+        "data-index": String(index),
+        "aria-posinset": String(index + 1),
+        "aria-setsize": String(total),
+        className: index === this.#active ? "is-active" : undefined,
+        "aria-selected": option.key === this.#value ? "true" : "false",
+      },
+      h(this.#document, "span", {}, option.label),
+      option.detail
+        ? h(this.#document, "small", { className: "console-muted" }, option.detail)
+        : null,
     );
-    this.#active = Math.min(this.#active, Math.max(0, this.#visible.length - 1));
-    if (this.#visible.length === 0) {
+  }
+
+  #appendMore(): void {
+    const total = this.#visible.length;
+    if (this.#windowEnd >= total) return;
+    const nextEnd = Math.min(total, this.#windowEnd + COMBO_BATCH_STEP);
+    const fragment = this.#document.createDocumentFragment();
+    for (let index = this.#windowEnd; index < nextEnd; index++) {
+      const item = this.#createOptionElement(this.#visible[index]!, index, total);
+      this.#rendered.set(index, item);
+      fragment.append(item);
+    }
+    this.#windowEnd = nextEnd;
+    this.#list.append(fragment);
+  }
+
+  #prependMore(): void {
+    if (this.#windowStart <= 0) return;
+    const total = this.#visible.length;
+    const nextStart = Math.max(0, this.#windowStart - COMBO_BATCH_STEP);
+    const prevScrollHeight = this.#list.scrollHeight;
+    const prevScrollTop = this.#list.scrollTop;
+    const fragment = this.#document.createDocumentFragment();
+    for (let index = nextStart; index < this.#windowStart; index++) {
+      const item = this.#createOptionElement(this.#visible[index]!, index, total);
+      this.#rendered.set(index, item);
+      fragment.append(item);
+    }
+    this.#windowStart = nextStart;
+    this.#list.prepend(fragment);
+    const delta = this.#list.scrollHeight - prevScrollHeight;
+    if (delta > 0) this.#list.scrollTop = prevScrollTop + delta;
+  }
+
+  #onListScroll(): void {
+    if (this.#visible.length === 0) return;
+    const { scrollTop, clientHeight, scrollHeight } = this.#list;
+    if (this.#windowEnd < this.#visible.length && scrollTop + clientHeight >= scrollHeight - 120) {
+      this.#appendMore();
+    }
+    if (this.#windowStart > 0 && scrollTop <= 120) {
+      this.#prependMore();
+    }
+  }
+
+  #moveActive(next: number): void {
+    if (next === this.#active) {
+      const current = this.#rendered.get(next);
+      if (current) current.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    const prev = this.#active;
+    this.#active = next;
+    if (next < this.#windowStart || next >= this.#windowEnd) {
+      this.#renderWindow();
+      return;
+    }
+    this.#rendered.get(prev)?.classList.remove("is-active");
+    if (next >= this.#windowEnd - COMBO_PREFETCH_MARGIN && this.#windowEnd < this.#visible.length) {
+      this.#appendMore();
+    } else if (next <= this.#windowStart + COMBO_PREFETCH_MARGIN && this.#windowStart > 0) {
+      this.#prependMore();
+    }
+    const activeItem = this.#rendered.get(next);
+    activeItem?.classList.add("is-active");
+    this.#keys.setAttribute("aria-activedescendant", `${this.#list.id}-${next}`);
+    activeItem?.scrollIntoView({ block: "nearest" });
+  }
+
+  #renderWindow(): void {
+    const total = this.#visible.length;
+    this.#rendered.clear();
+    if (total === 0) {
+      this.#windowStart = 0;
+      this.#windowEnd = 0;
       this.#list.replaceChildren(
         h(this.#document, "li", { className: "console-usage-combo__empty" }, this.#emptyLabel),
       );
       this.#keys.removeAttribute("aria-activedescendant");
       return;
     }
-    const id = this.#list.id;
-    this.#list.replaceChildren(
-      ...this.#visible.map((option, index) => {
-        const item = h(
-          this.#document,
-          "li",
-          {
-            id: `${id}-${index}`,
-            role: "option",
-            className: index === this.#active ? "is-active" : undefined,
-            "aria-selected": option.key === this.#value ? "true" : "false",
-          },
-          h(this.#document, "span", {}, option.label),
-          option.detail
-            ? h(this.#document, "small", { className: "console-muted" }, option.detail)
-            : null,
-        );
-        item.addEventListener("pointerdown", (event) => event.preventDefault());
-        item.addEventListener("click", () => this.#choose(option));
-        return item;
-      }),
-    );
-    this.#keys.setAttribute("aria-activedescendant", `${id}-${this.#active}`);
-    this.#list.children[this.#active]?.scrollIntoView({ block: "nearest" });
+    let start = 0;
+    if (total > COMBO_WINDOW_SIZE && this.#active >= COMBO_WINDOW_SIZE - COMBO_PREFETCH_MARGIN) {
+      start = Math.max(
+        0,
+        Math.min(this.#active - Math.floor(COMBO_WINDOW_SIZE / 2), total - COMBO_WINDOW_SIZE),
+      );
+    }
+    const end = Math.min(total, start + COMBO_WINDOW_SIZE);
+    this.#windowStart = start;
+    this.#windowEnd = end;
+    const fragment = this.#document.createDocumentFragment();
+    for (let index = start; index < end; index++) {
+      const item = this.#createOptionElement(this.#visible[index]!, index, total);
+      this.#rendered.set(index, item);
+      fragment.append(item);
+    }
+    this.#list.replaceChildren(fragment);
+    this.#keys.setAttribute("aria-activedescendant", `${this.#list.id}-${this.#active}`);
+    this.#rendered.get(this.#active)?.scrollIntoView({ block: "nearest" });
+  }
+
+  #renderList(): void {
+    const query = this.#search.value.trim().toLocaleLowerCase();
+    if (!query) {
+      this.#visible = this.#options;
+    } else {
+      const matched: ComboOption[] = [];
+      for (const entry of this.#searchIndex) {
+        if (entry.labelLower.includes(query) || entry.detailLower.includes(query)) {
+          matched.push(entry.option);
+        }
+      }
+      this.#visible = matched;
+    }
+    this.#active = Math.min(this.#active, Math.max(0, this.#visible.length - 1));
+    this.#renderWindow();
   }
 }
 
@@ -291,11 +578,14 @@ export interface TableState {
   sort: string;
   descending: boolean;
   expanded: boolean;
+  /** Incremental visible row limit used by batched tables (such as large project lists). */
+  visibleLimit?: number;
 }
 
 /**
  * A table with sortable headers that shows its first `limit` rows and folds the rest behind a
- * "N more" button. Its state lives with the caller, so a re-render keeps it.
+ * "N more" button (or incremental batch loader when `batchSize` is set). Its state lives with the
+ * caller, so a re-render keeps it.
  */
 export function dataTable<Row>(
   document: Document,
@@ -305,8 +595,10 @@ export function dataTable<Row>(
     rows: Row[];
     state: TableState;
     limit: number;
+    batchSize?: number;
     sortLabel: (name: string) => string;
     moreLabel: (count: number) => string;
+    moreBatchLabel?: (count: number, remaining: number) => string;
     lessLabel: string;
     onState: (state: TableState) => void;
     rowClass?: (row: Row) => string | undefined;
@@ -325,7 +617,13 @@ export function dataTable<Row>(
         return state.descending ? -order : order;
       })
     : options.rows;
-  const shown = state.expanded ? rows : rows.slice(0, options.limit);
+  const batched = options.batchSize !== undefined && options.batchSize > 0;
+  const currentLimit = batched
+    ? Math.max(options.limit, state.visibleLimit ?? (state.expanded ? rows.length : options.limit))
+    : state.expanded
+      ? rows.length
+      : options.limit;
+  const shown = rows.slice(0, currentLimit);
   const hidden = rows.length - shown.length;
   const header = h(
     document,
@@ -402,46 +700,138 @@ export function dataTable<Row>(
       ),
     ),
   );
-  const toggle =
-    hidden > 0 || state.expanded
-      ? focusKey(
+  let footer: HTMLElement | null = null;
+  if (rows.length > options.limit) {
+    if (batched) {
+      const actions: HTMLElement[] = [];
+      if (hidden > 0) {
+        const nextCount = Math.min(options.batchSize!, hidden);
+        const more = focusKey(
           h(
             document,
             "button",
             { type: "button", className: "console-usage-more" },
-            state.expanded ? options.lessLabel : options.moreLabel(hidden),
+            options.moreBatchLabel
+              ? options.moreBatchLabel(nextCount, hidden)
+              : options.moreLabel(hidden),
           ),
           `${options.key}:more`,
-        )
-      : null;
-  toggle?.addEventListener("click", () => options.onState({ ...state, expanded: !state.expanded }));
+        );
+        more.addEventListener("click", () =>
+          options.onState({
+            ...state,
+            expanded: true,
+            visibleLimit: Math.min(rows.length, currentLimit + nextCount),
+          }),
+        );
+        actions.push(more);
+      }
+      if (shown.length > options.limit) {
+        const less = focusKey(
+          h(
+            document,
+            "button",
+            { type: "button", className: "console-usage-more" },
+            options.lessLabel,
+          ),
+          `${options.key}:less`,
+        );
+        less.addEventListener("click", () =>
+          options.onState({ ...state, expanded: false, visibleLimit: options.limit }),
+        );
+        actions.push(less);
+      }
+      footer =
+        actions.length === 1
+          ? actions[0]!
+          : h(document, "div", { className: "console-usage-table-actions" }, ...actions);
+    } else if (hidden > 0 || state.expanded) {
+      const toggle = focusKey(
+        h(
+          document,
+          "button",
+          { type: "button", className: "console-usage-more" },
+          state.expanded ? options.lessLabel : options.moreLabel(hidden),
+        ),
+        `${options.key}:more`,
+      );
+      toggle.addEventListener("click", () =>
+        options.onState({ ...state, expanded: !state.expanded }),
+      );
+      footer = toggle;
+    }
+  }
   return h(
     document,
     "div",
     { className: "console-usage-table-wrap" },
     h(document, "div", { className: "console-usage-table-scroll" }, table),
-    rows.length > options.limit ? toggle : null,
+    footer,
   );
 }
 
 /** A tooltip card positioned beside a point inside `wrapper`, flipping to stay inside it. */
-export function tooltipCard(document: Document, wrapper: HTMLElement) {
+export function tooltipCard(document: Document, wrapper: HTMLElement, signal?: AbortSignal) {
   const card = h(document, "div", { className: "console-usage-tooltip", hidden: true });
   wrapper.append(card);
+  let wrapWidth = 0;
+  let wrapHeight = 0;
+  let wrapValid = false;
+  let cardWidth = 0;
+  let cardHeight = 0;
+  let cardValid = false;
+
+  const invalidateWrap = (): void => {
+    wrapValid = false;
+  };
+  const view = document.defaultView;
+  let observer: ResizeObserver | null = null;
+  if (typeof ResizeObserver === "function") {
+    observer = new ResizeObserver(invalidateWrap);
+    observer.observe(wrapper);
+  }
+  view?.addEventListener("resize", invalidateWrap);
+  const dispose = (): void => {
+    observer?.disconnect();
+    observer = null;
+    view?.removeEventListener("resize", invalidateWrap);
+  };
+  signal?.addEventListener("abort", dispose, { once: true });
+
+  const position = (x: number, y: number): void => {
+    if (!wrapValid) {
+      const box = wrapper.getBoundingClientRect();
+      wrapWidth = box.width;
+      wrapHeight = box.height;
+      wrapValid = wrapWidth > 0 || wrapHeight > 0;
+    }
+    if (!cardValid) {
+      cardWidth = card.offsetWidth;
+      cardHeight = card.offsetHeight;
+      cardValid = cardWidth > 0 || cardHeight > 0;
+    }
+    const gap = 14;
+    const left = wrapWidth - x - gap >= cardWidth ? x + gap : Math.max(0, x - gap - cardWidth);
+    const top = Math.max(0, Math.min(y, wrapHeight - cardHeight));
+    card.style.transform = `translate3d(${left}px, ${top}px, 0)`;
+  };
+
   return {
     show(children: Node[], x: number, y = 0): void {
       card.replaceChildren(...children);
       card.hidden = false;
-      const box = wrapper.getBoundingClientRect();
-      const gap = 14;
-      const left =
-        box.width - x - gap >= card.offsetWidth ? x + gap : Math.max(0, x - gap - card.offsetWidth);
-      card.style.left = `${left}px`;
-      card.style.top = `${Math.max(0, Math.min(y, box.height - card.offsetHeight))}px`;
+      cardValid = false;
+      position(x, y);
+    },
+    move(x: number, y = 0): void {
+      if (card.hidden) return;
+      position(x, y);
     },
     hide(): void {
       card.hidden = true;
     },
+    invalidate: invalidateWrap,
+    dispose,
   };
 }
 

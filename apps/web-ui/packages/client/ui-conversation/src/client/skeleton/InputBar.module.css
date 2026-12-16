@@ -110,6 +110,13 @@
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
+/* Keep the draft, its mirror, and its backdrop at the same mobile size. */
+:global([data-phone]) .card,
+.card:has(.row[data-phone-toolbar]) {
+  font-size: max(16px, var(--dsh-content-font-size, 14px));
+  line-height: max(26px, 24px + var(--dsh-content-font-delta, 0px));
+}
+
 /* The existing hero/active composer stacking contexts hold the material behind
    the card. Blur on this background-only pseudo-element leaves fixed overlays
    viewport-anchored and does not create a new stacking context on the card. */
@@ -195,15 +202,49 @@
   color: var(--dsw-alias-state-business-primary);
 }
 
-/* Inline notice rows (feature-owned, above the draft). The slot anchor is
-   always present and `display: contents`, so the notices are this flex
-   column's items. Spacing rides the notices themselves: an empty slot adds no
-   box, and no `:has()` rule has to flip the container, which iOS Safari
-   does not reliably re-evaluate when a notice mounts later. */
+.cardWorkspaceFileDrop {
+  --dsw-elevation-stroke-color: var(--dsw-alias-state-business-primary);
+
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent),
+    var(--dsw-elevation-soft);
+}
+
+.cardWorkspaceFileDrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--dsw-alias-state-business-primary);
+  border-radius: var(--dsw-radius-panel);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent);
+  pointer-events: none;
+}
+
+.workspaceFileDropHint {
+  position: absolute;
+  top: -28px;
+  left: 14px;
+  z-index: 4;
+  padding: 2px 10px;
+  color: var(--dsw-alias-state-business-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  background: var(--dsw-alias-bg-base);
+  border: 1px solid
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, var(--dsw-alias-border-l2));
+  border-radius: 999px;
+  box-shadow: var(--dsw-elevation-soft);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* Keep both this wrapper and the slot anchor out of the card's flex layout.
+   Only visible notices should consume a gap. This also lets Safari show
+   late notices without relying on :has() to reveal the wrapper. */
 .inlineNotices {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: contents;
   -webkit-user-select: text;
   user-select: text;
 }
@@ -449,10 +490,17 @@
   background: var(--dsw-specific-selector);
   color: var(--dsw-alias-label-primary);
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .add:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover-solid);
+}
+
+.add:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
 .add:disabled {
@@ -509,7 +557,10 @@
      fill in both themes (design 34:10465). */
   color: #fff;
   cursor: pointer;
-  transition: background-color 100ms ease;
+  transition:
+    background-color 140ms ease,
+    opacity 140ms ease,
+    transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
   /* Opts out of the row's 2px downward shift (.row top pad): the send circle
      keeps its original seat while the smaller chips sit lower. Transform, not
      margin, so flex centering math is untouched. */
@@ -520,9 +571,64 @@
   background: var(--dsw-alias-button-info-hover);
 }
 
+.primary:active:not(:disabled) {
+  transform: translateY(-2px) scale(0.92);
+}
+
 .primary:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.primaryGlyphStack {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+.primaryGlyph {
+  position: absolute;
+  inset: 0;
+  width: 14px;
+  height: 14px;
+  transition:
+    opacity 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.primary[data-primary-mode="send"] .primaryGlyphSend {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.primary[data-primary-mode="send"] .primaryGlyphStop,
+.primary[data-primary-mode="resume"] .primaryGlyphStop {
+  opacity: 0;
+  transform: scale(0.55) rotate(-18deg);
+}
+
+.primary[data-primary-mode="stop"] .primaryGlyphSend,
+.primary[data-primary-mode="resume"] .primaryGlyphSend {
+  opacity: 0;
+  transform: translateY(-3px) scale(0.65);
+}
+
+.primary[data-primary-mode="stop"] .primaryGlyphStop {
+  opacity: 1;
+  transform: scale(1) rotate(0deg);
+}
+
+.primaryGlyphResume {
+  opacity: 0;
+  transform: scale(0.55);
+}
+
+.primary[data-primary-mode="resume"] .primaryGlyphResume {
+  opacity: 1;
+  transform: scale(1);
 }
 
 .retry {
@@ -542,18 +648,25 @@
   display: contents;
 }
 
-/* Only AppFrame's phone posture changes the layout. The middle scrollport
+/* Phone and narrow panes share a single row. The middle scrollport
    stops before both fixed seats, so no opaque backing is needed over glass.
    It must not establish a containing block: the absolute seats belong to
    .row, outside this descendant scrollport's overflow clip. */
 .row[data-phone-toolbar] {
+  --dsh-composer-edge-inset: 2px;
+  --dsh-composer-edge-gap: 2px;
+  --dsh-composer-harness-width: 44px;
+  padding-inline: var(--dsh-composer-edge-inset);
   flex-wrap: nowrap;
   position: relative;
-  gap: 4px;
+  gap: var(--dsh-composer-edge-gap);
+}
+
+.row[data-phone-toolbar][data-model-compact] {
+  --dsh-composer-edge-gap: 0px;
 }
 
 .row[data-phone-toolbar] .controlScroll {
-  --dsh-composer-edge-gap: 4px;
   display: flex;
   flex: 1;
   align-items: center;
@@ -565,6 +678,13 @@
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
+}
+
+.row[data-phone-toolbar] .controlScroll:has([data-toolbar-fixed="harness"]) {
+  margin-right: calc(
+    var(--dsh-composer-end-width, 44px) + var(--dsh-composer-harness-width) + 2 *
+      var(--dsh-composer-edge-gap)
+  );
 }
 
 .row[data-phone-toolbar] .controlScroll::-webkit-scrollbar {
@@ -593,15 +713,18 @@
 }
 
 .row[data-phone-toolbar] .standardControls {
-  flex: 0 1 auto;
-  gap: 4px;
+  flex: none;
+  width: max-content;
+  gap: var(--dsh-composer-edge-gap);
   min-width: 0;
   margin-left: 0;
 }
 
-.row[data-phone-toolbar][data-toolbar-measuring] .standardControls {
-  flex: none;
-  width: max-content;
+@media (pointer: coarse) {
+  .row[data-phone-toolbar] .controlScroll button {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 .row[data-phone-toolbar] .addSeat,
@@ -616,11 +739,11 @@
 }
 
 .row[data-phone-toolbar] .addSeat {
-  left: 8px;
+  left: var(--dsh-composer-edge-inset);
 }
 
 .row[data-phone-toolbar] .submitSeat {
-  right: 8px;
+  right: var(--dsh-composer-edge-inset);
   margin-left: 0;
 }
 
@@ -640,6 +763,10 @@
 
 .row[data-phone-toolbar] .primary {
   border: 7px solid transparent;
+}
+
+.row[data-phone-toolbar] .primary:active:not(:disabled) {
+  transform: translateY(-2px) scale(0.92);
 }
 
 /* Voice/activity takeover uses the resident desktop groups in normal flow. */
@@ -810,4 +937,16 @@
 :global([data-phone]) .pendingHarness {
   width: 36px;
   height: 36px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .add,
+  .primary,
+  .primaryGlyph {
+    transition: none;
+  }
+
+  .pending {
+    animation: none;
+  }
 }

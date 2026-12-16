@@ -19,6 +19,18 @@
      subtracts two insets from its width); no vertical padding, so the visual
      gap above the panel stays the uniform stack gap. */
   padding: 0 var(--dsh-composer-dock-inset);
+  animation: queue-dock-rise 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes queue-dock-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .pendingAttachment {
@@ -269,6 +281,9 @@
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .actionWrap {
@@ -284,6 +299,10 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+.action:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
 .handle:focus-visible,
 .action:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
@@ -294,4 +313,14 @@
 .action:disabled {
   cursor: default;
   opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dock {
+    animation: none;
+  }
+
+  .action {
+    transition: none;
+  }
 }

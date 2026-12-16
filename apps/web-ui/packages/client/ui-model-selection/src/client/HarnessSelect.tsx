@@ -149,8 +149,8 @@ export function HarnessSelect({
   const roleRows = draftMode && roles !== undefined ? roleState.roles : [];
 
   useEffect(() => {
-    if (draftMode || roleSnapshot !== null) roles?.load();
-  }, [draftMode, roleSnapshot, roles]);
+    if (draftMode || roleSnapshot !== null) roles?.load(true);
+  }, [draftMode, roleSnapshot, roles, iconHostId, iconHostOnline]);
 
   const layout = useMemo(
     () =>
@@ -491,9 +491,18 @@ export function HarnessSelect({
           <span className={css.roleIcon}>
             <RoleAvatar
               avatar={role.avatar}
+              hostId={iconHostId}
+              hostOnline={iconHostOnline}
               accentColor={role.accentColor}
               size={24}
-              fallback={<HarnessIcon id={role.harnessId} size={16} />}
+              fallback={
+                <HarnessIcon
+                  id={role.harnessId}
+                  hostId={iconHostId}
+                  deferRemote={deferRemoteIcon}
+                  size={16}
+                />
+              }
             />
           </span>
           <span className={css.roleName}>{role.name}</span>
@@ -525,6 +534,7 @@ export function HarnessSelect({
     <>
       <Menu
         open={open}
+        className={css.harnessSeat}
         portal
         side="top"
         align="end"
@@ -540,6 +550,7 @@ export function HarnessSelect({
         anchor={
           <button
             ref={trigger}
+            data-toolbar-fixed="harness"
             type="button"
             className={shownRole === undefined ? css.trigger : `${css.trigger} ${css.roleTrigger}`}
             title={triggerTitle}
@@ -553,7 +564,7 @@ export function HarnessSelect({
               else {
                 setOpen(true);
                 load();
-                if (draftMode) roles?.load();
+                if (draftMode) roles?.load(true);
               }
             }}
           >
@@ -569,7 +580,12 @@ export function HarnessSelect({
                   size={24}
                   fallback={
                     currentId === undefined ? undefined : (
-                      <HarnessIcon id={currentId} hostId={iconHostId} size={16} />
+                      <HarnessIcon
+                        id={currentId}
+                        hostId={iconHostId}
+                        deferRemote={deferRemoteIcon}
+                        size={16}
+                      />
                     )
                   }
                 />

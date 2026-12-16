@@ -8,11 +8,16 @@
   color: var(--dsw-alias-label-secondary);
   transition:
     background-color 140ms ease,
-    color 140ms ease;
+    color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .button:hover:not(:disabled) {
   color: var(--dsw-alias-label-primary);
+}
+
+.button:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
 .active {
@@ -32,6 +37,13 @@
 /* The left sidebar's panel icon, mirrored: the divider moves to the right side. */
 .icon {
   transform: scaleX(-1);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) {
+  .button:hover:not(:disabled) .icon {
+    transform: scaleX(-1) translateX(-0.5px);
+  }
 }
 
 /* Phone: sits inside the unified right glass capsule beside New Session. */
@@ -75,12 +87,19 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .button,
+  .icon,
   :global([data-phone]) .button {
     transition: none;
   }
 
+  .button:active:not(:disabled),
   :global([data-phone]) .button:active:not(:disabled) {
     transform: none;
+  }
+
+  .button:hover:not(:disabled) .icon {
+    transform: scaleX(-1);
   }
 }
 

@@ -1,8 +1,12 @@
 export {
+  HARNESS_PLUGIN_SHARED_DIRECTORY,
   discoverHarnessPlugins,
+  inspectSharedChunkDirectory,
+  type DiscoverHarnessPluginsOptions,
   type HarnessPluginDiscovery,
   type HarnessPluginDiscoveryDiagnosticCode,
   type InstalledHarnessPlugin,
+  type SharedChunkDirectoryStatus,
 } from "./discovery.js";
 export { HarnessLaunchSettingsStore } from "./launch-settings.js";
 export {
@@ -73,3 +77,8 @@ export {
 } from "./plugin-files.js";
 
 export { HarnessEnablementStore } from "./harness-enablement.js";
+export {
+  raceVersionedCatalog,
+  type VersionedCatalogRaceOptions,
+  type VersionedCatalogRaceResult,
+} from "./versioned-catalog-race.js";

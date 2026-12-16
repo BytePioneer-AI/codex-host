@@ -29,7 +29,7 @@
   position: absolute;
   inset: 0;
   background: var(--dsw-alias-bg-mask-1);
-  animation: modalEnter var(--ds-transition-duration) var(--ds-ease-in-out);
+  animation: modalMaskEnter var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
 /* Dialogs use the prominent elevation on the secondary layer. */
@@ -47,26 +47,37 @@
   border-radius: var(--dsw-radius-panel);
   background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-prominent);
-  animation: modalEnter var(--ds-transition-duration) var(--ds-ease-in-out);
+  animation: modalEnter 220ms var(--dsw-ease-out);
 }
 
-@keyframes modalEnter {
+@keyframes modalMaskEnter {
   from {
     opacity: 0;
   }
   to {
     opacity: 1;
+  }
+}
+
+@keyframes modalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
   }
 }
 
 @keyframes modalCardEnter {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(18px) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -119,13 +130,15 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .close:active {
   background: var(--dsw-alias-interactive-bg-active);
   color: var(--dsw-alias-label-primary);
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 /* Description and body share the 332px content column (24px side pads). */
@@ -187,7 +200,7 @@
     );
     padding: 0;
     border-radius: 24px;
-    animation: modalCardEnter var(--ds-transition-duration) var(--ds-ease-in-out);
+    animation: modalCardEnter var(--dsw-duration-slow) var(--dsw-ease-out);
   }
 
   .header {

@@ -3,6 +3,7 @@ import path from "node:path";
 import type {
   CreateSessionInput,
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessInspection,
   HarnessResult,
   HarnessSession,
@@ -15,6 +16,7 @@ import type {
 } from "@codexhost/harness-adapter";
 import { SessionImportScope } from "@codexhost/harness-adapter/session-import";
 import { harnessInspectionSchema } from "@codexhost/shared-contracts";
+import { DoubaoAuthCapability } from "./auth.js";
 import {
   doubaoCliFailure,
   doubaoEnvironment,
@@ -40,6 +42,8 @@ export interface DoubaoAdapterOptions {
   /** Explicit CLI path; otherwise CODEXHOST_DOUBAO_COMMAND or discovery. */
   command?: string;
   timeoutMs?: number;
+  loginTimeoutMs?: number;
+  allowedQrRoots?: readonly string[];
   /** Replaces the ACP process launcher, for tests over in-memory streams. */
   spawn?: DoubaoProcessFactory;
 }
@@ -61,6 +65,7 @@ function configurationCommands(
 export class DoubaoAdapter implements HarnessAdapter {
   readonly harnessId = DOUBAO_HARNESS_ID;
   readonly liveCommandCatalog = true;
+  readonly auth: HarnessAuthCapability;
   readonly sessionImport = {
     listCandidates: () =>
       this.#imports.read(() => this.#withListing((connection) => listDoubaoCandidates(connection))),
@@ -83,6 +88,27 @@ export class DoubaoAdapter implements HarnessAdapter {
 
   constructor(readonly options: DoubaoAdapterOptions = {}) {
     this.#spawn = options.spawn ?? spawnDoubaoProcess(this.#baseEnvironment, options.command);
+    this.auth = new DoubaoAuthCapability({
+      environment: () => this.#baseEnvironment,
+      ...(options.command ? { command: options.command } : {}),
+      ...(options.allowedQrRoots ? { allowedQrRoots: options.allowedQrRoots } : {}),
+      ...(options.loginTimeoutMs ? { loginTimeoutMs: options.loginTimeoutMs } : {}),
+      prepareForAuthMutation: () => this.#prepareForAuthMutation(),
+      invalidateAfterAuthMutation: () => {
+        this.#inspections.clear();
+      },
+    });
+  }
+
+  async #prepareForAuthMutation(): Promise<void> {
+    const sessions = [...this.#sessions];
+    const connections = [...this.#connections];
+    this.#sessions.clear();
+    this.#connections.clear();
+    await Promise.allSettled([
+      ...sessions.map((session) => session.close()),
+      ...connections.map((connection) => connection.close()),
+    ]);
   }
 
   get #baseEnvironment(): NodeJS.ProcessEnv {
@@ -297,6 +323,7 @@ export class DoubaoAdapter implements HarnessAdapter {
   close(): Promise<void> {
     this.#closing ??= (async () => {
       await Promise.allSettled([
+        Promise.resolve(this.auth.dispose?.()),
         this.#imports.close(),
         ...[...this.#sessions].map((session) => session.close()),
         ...[...this.#connections].map((connection) => connection.close()),

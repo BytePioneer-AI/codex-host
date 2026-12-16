@@ -45,15 +45,16 @@ import { useTailFirstHydration } from "./tail-hydration.ts";
 import { useChatScroll } from "./use-chat-scroll.ts";
 import {
   REMOTE_PEER_FILE_PROXY_PATH,
-  REMOTE_PEER_HOST_ID_PREFIX,
   WEB_HANDOFF_PROJECTION,
-  type ThreadHandoffMetadata,
-} from "@codexhost/shared-contracts";
+} from "@codexhost/shared-contracts/constants";
+import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { SelectionActions } from "./SelectionActions.tsx";
+import { InlineFileHoverPreview } from "./InlineFileHoverPreview.tsx";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { HandoffDivider } from "./HandoffDivider.tsx";
+import { HandoffHistory } from "./HandoffHistory.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { useNearViewport } from "./near-viewport.ts";
 import css from "./ChatView.module.css";
@@ -134,14 +135,17 @@ function observedInputs(
 
 type PendingInput = PendingSubmission | InboxState["next-step"][number];
 
-type ChatNodeListProps = Omit<ComponentProps<typeof ChatNodeSeat>, "nodeKey" | "groupPart"> & {
+export type ChatNodeListProps = Omit<
+  ComponentProps<typeof ChatNodeSeat>,
+  "nodeKey" | "groupPart"
+> & {
   readonly entries: readonly RenderEntry[];
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
   readonly pendingInputs: readonly PendingInput[];
   readonly lastInputTurn: number | undefined;
 };
 
-const ChatNodeList = memo(function ChatNodeList({
+export const ChatNodeList = memo(function ChatNodeList({
   entries,
   useChatGroup,
   pendingInputs,
@@ -227,6 +231,8 @@ export function ChatView({
   renderSlot,
   sessionId,
   openFile,
+  readFilePreview,
+  saveFileAs,
   openSkill,
   openExternalLink,
   openLinkInSidebar,
@@ -241,10 +247,12 @@ export function ChatView({
   forkAt,
   openSession,
   handoff,
+  handoffHistory,
   handoffGroupBindings,
   loadHandoffGroupBindings,
   clearHandoffRequest,
   loadModelCatalog,
+  loadHandoffRoles,
   loadTurnDiffs,
   editMessage,
   fileMentions,
@@ -288,7 +296,8 @@ export function ChatView({
   const inbox = useProjection("inbox") as unknown as InboxState | undefined;
   // Workspace root off the session list row: path summaries display relative to it.
   const cwd = useSessions((s) => s.byId[sessionId]?.cwd);
-  const remoteHostId = useSessions((s) => s.byId[sessionId]?.projectionValues?.remoteHost?.hostId);
+  const remoteHost = useSessions((s) => s.byId[sessionId]?.projectionValues?.remoteHost);
+  const remoteHostId = remoteHost?.hostId;
   const currentHarnessId = useSessions(
     (s) =>
       (
@@ -296,18 +305,12 @@ export function ChatView({
           { readonly harnessIdentity?: { readonly id?: string } | null } | undefined
       )?.harnessIdentity?.id,
   );
-  const isRemote = useSessions((s) => Boolean(s.byId[sessionId]?.projectionValues?.remoteHost));
-  const remotePeerFilePreview = useSessions((s) => {
-    const remoteHost = s.byId[sessionId]?.projectionValues?.remoteHost;
-    return (
-      remoteHost?.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) === true &&
-      remoteHost.filePreview === true
-    );
-  });
+  const isRemote = Boolean(remoteHost);
+  const remoteFilePreview = remoteHost?.filePreview === true;
   const fileImages = useMemo(
     () => ({
       resolve: (path: string) => {
-        if (remotePeerFilePreview) {
+        if (remoteFilePreview) {
           return remotePeerFileMediaUrl(document.baseURI, sessionId, path);
         }
         if (isRemote) return undefined;
@@ -321,7 +324,7 @@ export function ChatView({
         close: t("image.close"),
       },
     }),
-    [cwd, isRemote, remotePeerFilePreview, sessionId, t],
+    [cwd, isRemote, remoteFilePreview, sessionId, t],
   );
   // The transcript column holds every rendered answer: a selection is offered
   // the attach action only when it stays inside one of them.
@@ -647,26 +650,40 @@ export function ChatView({
                 )}
               </div>
             )}
-            {showHandoffDivider && (
-              <div ref={handoffGateRef} data-chat-near-viewport-gate="">
-                <HandoffDivider
-                  handoff={handoffMeta}
-                  hostId={remoteHostId}
-                  onOpenSource={openSession}
-                  t={t}
-                />
-              </div>
-            )}
             <ChatMarkdown
               key={sessionId}
               openExternalLink={openExternalLink}
               openLinkInSidebar={browserAvailable ? openLinkInSidebar : undefined}
               hideLocalFileActions={isRemote}
+              saveFileAs={!isRemote || remoteHost?.workspaceFiles ? saveFileAs : undefined}
               resolveLink={resolveLink}
               openFile={requestOpenFile}
               fileImages={fileImages}
+              registerWideTable={scroll.registerWideTable}
               t={t}
             >
+              {showHandoffDivider && (
+                <div ref={handoffGateRef} data-chat-near-viewport-gate="">
+                  {handoffHistory ? (
+                    <HandoffHistory
+                      key={sessionId}
+                      targetId={sessionId}
+                      handoff={handoffMeta}
+                      readHistory={handoffHistory}
+                      hostId={remoteHostId}
+                      onOpenSource={openSession}
+                      t={t}
+                    />
+                  ) : (
+                    <HandoffDivider
+                      handoff={handoffMeta}
+                      hostId={remoteHostId}
+                      onOpenSource={openSession}
+                      t={t}
+                    />
+                  )}
+                </div>
+              )}
               <ChatNodeList
                 entries={visibleEntries}
                 pendingInputs={pendingInputs}
@@ -737,6 +754,12 @@ export function ChatView({
           container={scroll.columnRef}
         />
       )}
+      <InlineFileHoverPreview
+        containerRef={scroll.columnRef}
+        readFilePreview={readFilePreview}
+        openFile={requestOpenFile}
+        t={t}
+      />
       {!scroll.followingTail && (
         <div className={css.toBottomSlot}>
           <button
@@ -759,6 +782,7 @@ export function ChatView({
           groupBindingsState={handoffGroupBindings?.()}
           loadGroupBindings={loadHandoffGroupBindings}
           loadModelCatalog={loadModelCatalog}
+          loadRoles={loadHandoffRoles}
           onSubmit={handoff}
           onClose={closeHandoffModal}
           t={t}

@@ -7,14 +7,15 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { publishRoleAvatars } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ModelProviderGroup, ModelSelection } from "@deepseek-ai/dsh-api-remotes/client";
-import {
-  roleModelToSelectionKey,
-  type AgentRole,
-  type RoleAvatar,
-  type RoleCatalogEntry,
-  type RolesCatalogResult,
-  type RolesLikeResult,
-  type SaveAgentRoleInput,
+import { roleModelToSelectionKey } from "@codexhost/shared-contracts/roles";
+import { isModelRoute } from "./fast-model.ts";
+import type {
+  AgentRole,
+  RoleAvatar,
+  RoleCatalogEntry,
+  RolesCatalogResult,
+  RolesLikeResult,
+  SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
 
 export type {
@@ -77,13 +78,17 @@ export class AgentRoleStore {
   private inflight: Promise<readonly AgentRole[]> | undefined;
   private stale = false;
 
+  constructor(private readonly hostId?: string) {}
+
   /**
    * Load the Role list once; concurrent callers share the in-flight read.
+   * @param retryError - when true, retry after a previous failed read.
    * @returns the current Roles.
    */
-  load(): Promise<readonly AgentRole[]> {
+  load(retryError = false): Promise<readonly AgentRole[]> {
     const state = this.store.getSnapshot();
     if (state.status === "ready" && !this.stale) return Promise.resolve(state.roles);
+    if (!retryError && state.status === "error" && !this.stale) return Promise.resolve(state.roles);
     return this.refresh();
   }
 
@@ -101,7 +106,11 @@ export class AgentRoleStore {
     const locale =
       (typeof document !== "undefined" ? document.documentElement.lang : "") ||
       (typeof navigator !== "undefined" ? navigator.language : "");
-    const operation = roleCall<{ roles: AgentRole[] }>("list", locale ? { locale } : {})
+    const args: Record<string, unknown> = {
+      ...(this.hostId === undefined ? {} : { hostId: this.hostId }),
+      ...(locale ? { locale } : {}),
+    };
+    const operation = roleCall<{ roles: AgentRole[] }>("list", args)
       .then(({ roles }) => {
         this.replace(roles);
         return this.store.getSnapshot().roles;
@@ -174,7 +183,7 @@ export class AgentRoleStore {
 
   private replace(roles: readonly AgentRole[]): void {
     const sorted = sortRoles(roles);
-    publishRoleAvatars(sorted);
+    if (this.hostId === undefined) publishRoleAvatars(sorted);
     this.store.update((draft) => {
       draft.roles = sorted as AgentRole[];
       draft.status = "ready";
@@ -197,16 +206,28 @@ export function roleModelSelection(
   remembered?: ModelSelection,
 ): ModelSelection | undefined {
   const models = group?.models ?? [];
+  const findCatalogModel = (modelKey: string) =>
+    models.find((m) => m.id === modelKey) ?? models.find((m) => isModelRoute(m, modelKey));
   const roleModelKey = role.model === undefined ? undefined : roleModelToSelectionKey(role.model);
-  const catalogModel =
-    roleModelKey === undefined ? undefined : models.find((m) => m.id === roleModelKey);
-  const model =
-    catalogModel ??
-    (roleModelKey === undefined ? undefined : { id: roleModelKey, reasoning: undefined }) ??
-    models.find((m) => m.id === remembered?.model) ??
-    models[0];
-  if (model === undefined) return undefined;
-  const efforts = model.reasoning?.efforts ?? [];
+  const catalogModel = roleModelKey === undefined ? undefined : findCatalogModel(roleModelKey);
+  const rememberedModelKey = remembered?.model;
+  const rememberedCatalogModel =
+    rememberedModelKey === undefined ? undefined : findCatalogModel(rememberedModelKey);
+  const defaultModelKey = group?.defaultModelId;
+  const defaultCatalogModel =
+    defaultModelKey === undefined ? undefined : findCatalogModel(defaultModelKey);
+  const resolved =
+    roleModelKey !== undefined
+      ? { id: roleModelKey, reasoning: catalogModel?.reasoning }
+      : rememberedCatalogModel !== undefined && rememberedModelKey !== undefined
+        ? { id: rememberedModelKey, reasoning: rememberedCatalogModel.reasoning }
+        : defaultCatalogModel !== undefined && defaultModelKey !== undefined
+          ? { id: defaultModelKey, reasoning: defaultCatalogModel.reasoning }
+          : models[0] !== undefined
+            ? { id: models[0].id, reasoning: models[0].reasoning }
+            : undefined;
+  if (resolved === undefined) return undefined;
+  const efforts = resolved.reasoning?.efforts ?? [];
   const roleThinking =
     role.thinkingOptionId !== undefined &&
     ((catalogModel === undefined && roleModelKey !== undefined) ||
@@ -218,10 +239,10 @@ export function roleModelSelection(
     (efforts.some((option) => option.id === remembered?.reasoningEffort)
       ? remembered?.reasoningEffort
       : undefined) ??
-    model.reasoning?.defaultEffort;
+    resolved.reasoning?.defaultEffort;
   return {
     provider: role.harnessId,
-    model: model.id,
+    model: resolved.id,
     ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
   };
 }

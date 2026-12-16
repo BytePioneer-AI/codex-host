@@ -32,7 +32,11 @@ import {
   OFFICIAL_NPM_REGISTRY,
   REGISTRY_URL,
 } from "@deepseek-ai/dsh-plugin-manager/registry";
-import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import {
+  createSnapshotStore,
+  scopeRelayV2StorageKey,
+  type SnapshotStore,
+} from "@deepseek-ai/dsh-client-store";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import type { LocalizedText, PluginLocalizedMeta } from "@deepseek-ai/dsh-package-manifest";
 import type { SettingsDescribeFace, ConfigForms } from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -616,7 +620,7 @@ export class PluginManagerController {
   /** The registry last used from this browser, kept across dialogs and page loads; null until one was used. */
   private readonly registryMemory: SnapshotStore<RegistryChoice | null> =
     createSnapshotStore<RegistryChoice | null>(null, {
-      persist: { name: "dsh.plugin-manager.install-registry" },
+      persist: { name: scopeRelayV2StorageKey("dsh.plugin-manager.install-registry") },
     });
 
   /**

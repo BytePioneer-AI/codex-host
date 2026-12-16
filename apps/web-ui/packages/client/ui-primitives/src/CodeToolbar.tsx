@@ -82,11 +82,12 @@ export function CodeToolbar({
             <button
               type="button"
               className={css.action}
+              data-copied={copied ? "true" : undefined}
               aria-label={clipboardLabel}
               onClick={onCopy}
             >
               {copied ? (
-                <IconCheckOutlineRegular size={14} />
+                <IconCheckOutlineRegular size={14} className={css.copiedIcon} />
               ) : (
                 <IconCopyOutlineRegular size={14} />
               )}

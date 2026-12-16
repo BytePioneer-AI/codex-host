@@ -1,17 +1,20 @@
+import { stripDelegationMentionFooter } from "@codexhost/shared-contracts";
 import type { ChItem, ChTurn } from "./ch-thread-view.ts";
 
-const IMPORTED_TURN = /^external-import-turn-\d+$/u;
+export const IMPORTED_TURN = /^external-import-turn-\d+$/u;
 const IMPORT_NOTICE = "<EXTERNAL SESSION IMPORTED>";
 const TOOL_CALL =
   /^\[external_agent_tool_call: ([^\]\n]+)\]\n([\s\S]*)\n\[\/external_agent_tool_call\]$/u;
 const TOOL_RESULT =
   /^\[external_agent_tool_result\]\n(?:([\s\S]*)\n)?\[\/external_agent_tool_result\]$/u;
-const DELEGATION_FOOTER =
-  /^\[codexhost delegation\] The user mentioned (.+)\. Use the codexhost-delegation skill to delegate this request to (?:that Harness|each mentioned Harness) with `delegate start --harness <id>` through the executable in CODEXHOST_CLI_PATH, instead of doing the task yourself\.$/u;
 
 function legacyAgentText(item: ChItem | undefined): string {
   if (item?.type !== "agentMessage" || item.phase != null) return "";
   return typeof item.text === "string" ? item.text : "";
+}
+
+export function stripDelegationFooter(text: string): string {
+  return stripDelegationMentionFooter(text);
 }
 
 function visibleUserMessage(item: ChItem): ChItem {
@@ -26,18 +29,9 @@ function visibleUserMessage(item: ChItem): ChItem {
       typeof part.text !== "string"
     )
       return part;
-    const separator = part.text.lastIndexOf("\n\n[codexhost delegation]");
-    if (separator < 0) return part;
-    const request = part.text.slice(0, separator);
-    const targets = DELEGATION_FOOTER.exec(part.text.slice(separator + 2))?.[1];
-    if (!targets) return part;
-    const mentions = [...targets.matchAll(/@([^@\n]+?) \(Harness `[a-z0-9][a-z0-9-]*`\)/gu)];
-    if (
-      mentions.map(([target]) => target).join(", ") !== targets ||
-      !mentions.every(([, label]) => request.includes(`@${label}`))
-    )
-      return part;
-    return { ...part, text: request, text_elements: [] };
+    const stripped = stripDelegationFooter(part.text);
+    if (stripped === part.text) return part;
+    return { ...part, text: stripped, text_elements: [] };
   });
   return { ...item, content };
 }

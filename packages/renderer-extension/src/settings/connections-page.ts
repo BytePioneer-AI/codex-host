@@ -1,21 +1,28 @@
-import type {
-  CodexInstallationState,
-  CodexStatusResult,
-  CodexhostError,
-  HarnessEnablementGetResult,
-  HarnessEnablementSetResult,
-  HarnessInstallationState,
-  HarnessLaunchSettings,
-  HarnessPluginDescriptor,
+import {
+  harnessIdSchema,
+  type CodexInstallationState,
+  type CodexStatusResult,
+  type CodexhostError,
+  type HarnessAuthParams,
+  type HarnessAuthStatus,
+  type HarnessEnablementGetResult,
+  type HarnessEnablementSetResult,
+  type HarnessInstallationState,
+  type HarnessLaunchSettings,
+  type HarnessPluginDescriptor,
 } from "@codexhost/shared-contracts";
 
 import {
-  getSharedAgentGroupPreferenceStore,
+  getAgentGroupPreferenceStore,
   type AgentGroupEntry,
   type AgentGroupPreferenceStore,
   type AgentGroupSection,
 } from "../agent-group-preference.js";
-import type { ExternalRendererAgent, RendererAgentAvailability } from "../agent-selection-state.js";
+import type {
+  ExternalRendererAgent,
+  RendererAgent,
+  RendererAgentAvailability,
+} from "../agent-selection-state.js";
 import { rendererAgentLabel } from "../renderer-agent-icon.js";
 import type { RemoteConnectionsControl } from "../remote-connections-control.js";
 import type { RendererAdapterStatus } from "../versioned-renderer-adapter.js";
@@ -44,6 +51,7 @@ import { harnessInstallStore } from "./harness-install-store.js";
 import { harnessHasInstallCommands } from "./harness-installation-guides.js";
 import { createHarnessInstallationPanel } from "./harness-installation-panel.js";
 import { createHarnessLaunchControls } from "./harness-launch-controls.js";
+import { mountHarnessAuthPanel, type HarnessAuthPanelHandle } from "./harness-auth.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 
@@ -103,6 +111,7 @@ export interface RendererConnectionDiagnostics {
     confirmedVersion?: string,
   ): Promise<CodexInstallationState>;
   readonly installationCache?: CliInstallationCache | undefined;
+  harnessAuth?(hostId: string, params: HarnessAuthParams): Promise<HarnessAuthStatus>;
   getLaunchSettings?(hostId: string, agent: ExternalRendererAgent): Promise<HarnessLaunchSettings>;
   setLaunchSettings?(
     hostId: string,
@@ -338,6 +347,7 @@ function inspectorRenderSignature(
     Boolean(item.agentSnapshot?.agent) &&
     Boolean(plugin?.launchCommand) &&
     Boolean(diagnostics?.getLaunchSettings && diagnostics?.setLaunchSettings);
+  const hasAuthPanel = shouldMountHarnessAuthPanel(item, diagnostics);
   return JSON.stringify([
     hostId,
     item.key,
@@ -353,6 +363,7 @@ function inspectorRenderSignature(
     plugin?.installation ?? null,
     Boolean(item.openWebUi),
     hasLaunchControls,
+    hasAuthPanel,
     item.error ? diagnosticText(hostId, item) : "",
     Boolean(item.enablement),
     item.restartToRelease,
@@ -363,6 +374,23 @@ function inspectorRenderSignature(
   ]);
 }
 
+function shouldMountHarnessAuthPanel(
+  item: ConnectionListItem,
+  diagnostics: RendererConnectionDiagnostics | null,
+): boolean {
+  if (!item.agentSnapshot || !diagnostics?.harnessAuth) return false;
+  if (item.availability === "disabled") return false;
+  if (item.agentSnapshot.availability === "notInstalled") return false;
+  if (item.error) {
+    return (
+      item.error.code === "authenticationRequired" ||
+      item.error.code === "configurationRequired" ||
+      item.error.code === "credentialAccessRequired"
+    );
+  }
+  return item.agentSnapshot.availability === "ready";
+}
+
 function renderConnectionInspector(
   document: Document,
   inspector: HTMLElement,
@@ -371,6 +399,7 @@ function renderConnectionInspector(
   messages: RendererSettingsMessages,
   diagnostics: RendererConnectionDiagnostics | null,
   existingLaunchControls: HTMLElement | null,
+  authPanelElement: HTMLElement | null,
   refresh: () => void,
   codexVersionPanel?: CodexEngineVersionPanel,
   refreshCodex?: () => void,
@@ -514,7 +543,14 @@ function renderConnectionInspector(
     const issueNote = document.createElement("p");
     issueNote.className = "settings-connection-issue-note";
     issueNote.textContent = messages.connectionIssueDescription;
-    body.append(summary, logHeader, log, actions, issueNote);
+    body.append(summary);
+    if (
+      authPanelElement &&
+      (needsLogin || needsConfiguration || item.error.code === "credentialAccessRequired")
+    ) {
+      body.append(authPanelElement);
+    }
+    body.append(logHeader, log, actions, issueNote);
   } else {
     const status = document.createElement("div");
     status.className = "settings-connection-state-summary";
@@ -529,6 +565,9 @@ function renderConnectionInspector(
           : messages.connectionUnavailableDescription;
     status.append(title, description);
     if (!item.agentSnapshot || item.availability !== "ready") body.append(status);
+    if (authPanelElement && item.agentSnapshot?.availability === "ready") {
+      body.append(authPanelElement);
+    }
     if (item.openWebUi) {
       const open = document.createElement("button");
       open.type = "button";
@@ -665,9 +704,11 @@ function connectionItems(
 // requested Agent isn't present under whichever Host tab is selected by
 // default, this silently falls through to the existing fallback below.
 let pendingFocusAgent: string | null = null;
+const pendingFocusListeners = new Set<() => void>();
 
 export function requestConnectionsPageFocus(agentKey: string): void {
   pendingFocusAgent = agentKey;
+  for (const listener of [...pendingFocusListeners]) listener();
 }
 
 function createGroupDivider(document: Document): HTMLElement {
@@ -675,6 +716,45 @@ function createGroupDivider(document: Document): HTMLElement {
   divider.className = "settings-connection-group-divider";
   divider.setAttribute("role", "presentation");
   return divider;
+}
+
+interface GroupDisclosureToggle {
+  readonly element: HTMLButtonElement;
+  update(expanded: boolean, labelText: string): void;
+}
+
+function createGroupDisclosureToggle(
+  document: Document,
+  controlsId: string,
+  onToggle: () => void,
+): GroupDisclosureToggle {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "settings-connection-group-divider settings-connection-group-divider--toggle";
+  button.setAttribute("aria-expanded", "false");
+  button.setAttribute("aria-controls", controlsId);
+  let renderedExpanded: boolean | null = null;
+  let chevronIcon: SVGElement = createRendererSettingsIcon("chevron-right", 14);
+  const label = document.createElement("span");
+  button.append(chevronIcon, label);
+  button.addEventListener("click", onToggle);
+  return {
+    element: button,
+    update(expanded, labelText) {
+      const nextExpanded = String(expanded);
+      if (button.getAttribute("aria-expanded") !== nextExpanded) {
+        button.setAttribute("aria-expanded", nextExpanded);
+      }
+      if (renderedExpanded !== expanded) {
+        renderedExpanded = expanded;
+        chevronIcon = createRendererSettingsIcon(expanded ? "chevron-down" : "chevron-right", 14);
+        button.replaceChildren(chevronIcon, label);
+      }
+      if (label.textContent !== labelText) {
+        label.textContent = labelText;
+      }
+    },
+  };
 }
 
 function createGroupMoreHint(document: Document, messages: RendererSettingsMessages): HTMLElement {
@@ -705,7 +785,7 @@ function createGroupResetButton(
 export function createConnectionsSettingsPage(
   messages: RendererSettingsMessages,
   getDiagnostics: () => RendererConnectionDiagnostics | null,
-  groupPreference: AgentGroupPreferenceStore = getSharedAgentGroupPreferenceStore(),
+  groupPreferenceFor: (hostId: string) => AgentGroupPreferenceStore = getAgentGroupPreferenceStore,
   getRemoteConnections: () => RemoteConnectionsControl | null = () => null,
 ): RendererSettingsPageDefinition {
   return Object.freeze({
@@ -741,9 +821,22 @@ export function createConnectionsSettingsPage(
       let selectedHostId: string | null = null;
       let renderedHostId: string | null = null;
       let selectedItemKey: string | null = null;
-      // Background availability updates must not discard a path draft or an in-flight save.
+      // Background availability updates must not discard a path draft, an in-flight save,
+      // or an active OAuth / device-code sign-in panel.
       let launchControls: { hostId: string; itemKey: string; element: HTMLElement | null } | null =
         null;
+      let authPanel: {
+        hostId: string;
+        itemKey: string;
+        handle: HarnessAuthPanelHandle;
+        controller: AbortController;
+      } | null = null;
+      const disposeAuthPanel = (): void => {
+        if (!authPanel) return;
+        authPanel.handle.dispose();
+        authPanel.controller.abort();
+        authPanel = null;
+      };
       let renderedInspector: { signature: string; versionElement: HTMLElement | null } | null =
         null;
       let inspectorSwitch: ReturnType<typeof createConnectionEnablementSwitch> | null = null;
@@ -870,20 +963,31 @@ export function createConnectionsSettingsPage(
       const hostTabElements = new Map<string, HTMLButtonElement>();
       const hostRowViews = new Map<string, Map<string, ConnectionRowView>>();
 
-      const groupDivider = createGroupDivider(document);
+      const morePanelId = "codexhost-settings-connection-more-panel";
+      let moreOpen = false;
+      let deferredFocusAgent: string | null = null;
+      const seenMoreErrorKeys = new Set<string>();
+      const emptyGroupDivider = createGroupDivider(document);
+      const groupDisclosure = createGroupDisclosureToggle(document, morePanelId, () => {
+        moreOpen = !moreOpen;
+        render(latestSnapshot);
+      });
       const moreHint = createGroupMoreHint(document, messages);
       const moreZone = document.createElement("div");
       moreZone.className = "settings-connection-group-more";
+      moreZone.id = morePanelId;
       moreZone.setAttribute("role", "presentation");
-      // The shared order is written to the local connection even when viewing a remote Host.
+      // Each Host tab reads and writes the order of its own Host, not the Composer's Host.
+      const groupPreference = (): AgentGroupPreferenceStore =>
+        groupPreferenceFor(selectedHostId ?? "local");
+      let groupHostId: string | null = null;
+      let unsubscribeGroup = (): void => {};
       let groupDisabled = false;
-      const resetButton = createGroupResetButton(
-        document,
-        messages,
-        groupPreference.resetToDefault,
+      const resetButton = createGroupResetButton(document, messages, () =>
+        groupPreference().resetToDefault(),
       );
 
-      let draggingAgent: ExternalRendererAgent | null = null;
+      let draggingAgent: RendererAgent | null = null;
       let currentCatalog: { id: string; name: string }[] = [];
       let currentMainEntries: readonly AgentGroupEntry[] = [];
       let currentMoreEntries: readonly AgentGroupEntry[] = [];
@@ -893,25 +997,50 @@ export function createConnectionsSettingsPage(
         for (const view of currentHostRows.values()) {
           view.element.dataset.connectionDropIndicator = "";
         }
+        emptyGroupDivider.dataset.connectionDragOver = "false";
+        groupDisclosure.element.dataset.connectionDragOver = "false";
         moreZone.dataset.connectionDragOver = "false";
       };
 
-      moreZone.addEventListener("dragover", (event) => {
-        if (!draggingAgent) return;
-        event.preventDefault();
-        moreZone.dataset.connectionDragOver = "true";
-      });
-      moreZone.addEventListener("dragleave", () => {
-        moreZone.dataset.connectionDragOver = "false";
-      });
-      moreZone.addEventListener("drop", (event) => {
-        event.preventDefault();
-        moreZone.dataset.connectionDragOver = "false";
-        if (groupDisabled || !draggingAgent) return;
-        groupPreference.moveAgent(draggingAgent, "more", null, currentCatalog);
-        draggingAgent = null;
-        clearDropIndicators();
-      });
+      const bindMoreDropTarget = (target: HTMLElement): void => {
+        target.addEventListener("dragover", (event) => {
+          if (groupDisabled || !draggingAgent) return;
+          const eventTarget = (event as DragEvent | undefined)?.target as
+            { closest?: (selector: string) => Element | null } | null | undefined;
+          if (target === moreZone && eventTarget?.closest?.(".settings-connection-row")) return;
+          event.preventDefault();
+          clearDropIndicators();
+          target.dataset.connectionDragOver = "true";
+        });
+        target.addEventListener("dragleave", (event) => {
+          const related = (event as DragEvent | undefined)?.relatedTarget;
+          if (
+            related &&
+            typeof Node !== "undefined" &&
+            related instanceof Node &&
+            typeof target.contains === "function" &&
+            target.contains(related)
+          ) {
+            return;
+          }
+          target.dataset.connectionDragOver = "false";
+        });
+        target.addEventListener("drop", (event) => {
+          event.preventDefault();
+          target.dataset.connectionDragOver = "false";
+          if (groupDisabled || !draggingAgent) return;
+          const movedAgent = draggingAgent;
+          draggingAgent = null;
+          const movedRow = currentHostRows.get(movedAgent)?.element;
+          if (movedRow) movedRow.dataset.connectionDragging = "false";
+          clearDropIndicators();
+          groupPreference().moveAgent(movedAgent, "more", null, currentCatalog);
+        });
+      };
+
+      bindMoreDropTarget(emptyGroupDivider);
+      bindMoreDropTarget(groupDisclosure.element);
+      bindMoreDropTarget(moreZone);
 
       const runRefresh = (): void => {
         if (pending || !diagnostics) return;
@@ -994,6 +1123,52 @@ export function createConnectionsSettingsPage(
           launchControls?.hostId === hostId && launchControls.itemKey === item.key
             ? launchControls.element
             : null;
+        let authPanelElement: HTMLElement | null = null;
+        if (shouldMountHarnessAuthPanel(item, currentDiagnostics) && item.agentSnapshot) {
+          const parsedHarnessId = harnessIdSchema.safeParse(item.agentSnapshot.agent);
+          if (parsedHarnessId.success) {
+            if (authPanel?.hostId === hostId && authPanel.itemKey === item.key) {
+              authPanelElement = authPanel.handle.element;
+            } else {
+              disposeAuthPanel();
+              const panelController = new AbortController();
+              const authFn = currentDiagnostics?.harnessAuth?.bind(currentDiagnostics);
+              const handle = mountHarnessAuthPanel(
+                inspector,
+                panelController.signal,
+                () =>
+                  authFn
+                    ? {
+                        harnessAuth: (params) => authFn(hostId, params),
+                      }
+                    : null,
+                messages.harnessAuth,
+                {
+                  hostId,
+                  harnessId: parsedHarnessId.data,
+                  harnessName: item.name,
+                  ...(item.agentSnapshot.plugin ? { plugin: item.agentSnapshot.plugin } : {}),
+                  compact: true,
+                  onAuthChanged: () => {
+                    void currentDiagnostics?.refresh(hostId, "retry").catch(() => undefined);
+                  },
+                },
+              );
+              authPanel = {
+                hostId,
+                itemKey: item.key,
+                handle,
+                controller: panelController,
+              };
+              authPanelElement = handle.element;
+              void handle.refresh();
+            }
+          } else {
+            disposeAuthPanel();
+          }
+        } else {
+          disposeAuthPanel();
+        }
         inspectorSwitch = item.enablement
           ? ((inspectorSwitchKey === key ? inspectorSwitch : null) ??
             createConnectionEnablementSwitch(document, messages, context.signal))
@@ -1008,6 +1183,7 @@ export function createConnectionsSettingsPage(
           messages,
           currentDiagnostics,
           existing,
+          authPanelElement,
           runRefresh,
           codexVersionPanel,
           () => {
@@ -1046,17 +1222,22 @@ export function createConnectionsSettingsPage(
           snapshot.hosts[0];
         if (!selectedHost) return;
         selectedHostId = selectedHost.hostId;
-        const syncStatus = groupPreference.syncStatus();
-        const localUnsupported = snapshot.hosts.some(
-          ({ hostId, directoryUnsupported }) => hostId === "local" && directoryUnsupported,
-        );
-        groupDisabled = localUnsupported || syncStatus === "loading" || syncStatus === "saving";
+        // Follow the selected Host's order, also when another picker or Settings page changes it.
+        if (groupHostId !== selectedHostId) {
+          groupHostId = selectedHostId;
+          unsubscribeGroup();
+          unsubscribeGroup = groupPreference().subscribe(scheduleRender);
+          draggingAgent = null;
+        }
+        const syncStatus = groupPreference().syncStatus();
+        const groupUnsupported = selectedHost.directoryUnsupported === true;
+        groupDisabled = groupUnsupported || syncStatus === "loading" || syncStatus === "saving";
         if (groupDisabled && draggingAgent) {
           draggingAgent = null;
           clearDropIndicators();
         }
-        syncMessage.hidden = !localUnsupported && syncStatus === "ready";
-        syncMessage.textContent = localUnsupported
+        syncMessage.hidden = !groupUnsupported && syncStatus === "ready";
+        syncMessage.textContent = groupUnsupported
           ? selectedHost.hostId === "local"
             ? messages.connectionLocalHarnessUnsupported
             : messages.connectionGroupUnavailable
@@ -1080,6 +1261,7 @@ export function createConnectionsSettingsPage(
             tab.setAttribute("role", "tab");
             tab.setAttribute("aria-controls", panelId);
             tab.addEventListener("click", () => {
+              deferredFocusAgent = null;
               selectedHostId = host.hostId;
               render(latestSnapshot);
             });
@@ -1092,6 +1274,7 @@ export function createConnectionsSettingsPage(
               const direction = event.key === "ArrowRight" ? 1 : -1;
               const next = hosts[(index + direction + hosts.length) % hosts.length];
               if (!next) return;
+              deferredFocusAgent = null;
               selectedHostId = next.hostId;
               render(latestSnapshot);
               hostTabElements.get(next.hostId)?.focus();
@@ -1187,19 +1370,117 @@ export function createConnectionsSettingsPage(
             };
           },
         );
-        if (!items.some((item) => item.key === selectedItemKey)) {
-          const requestedFocus = pendingFocusAgent;
+        const isGroupableItem = (item: ConnectionListItem): boolean =>
+          item.agentSnapshot !== undefined || item.codexSnapshot !== undefined;
+        const rawItemAvailability = (
+          item: ConnectionListItem,
+        ): RendererAgentAvailability | undefined =>
+          item.agentSnapshot?.availability ?? item.codexSnapshot?.availability;
+
+        // Non-Harness host components (e.g. Renderer adapter) stay pinned above
+        // the Main / More grouping; Codex and external Harnesses share the same
+        // user-controlled order and sections.
+        const pinnedItems = items.filter((item) => !isGroupableItem(item));
+        const groupableItems = items.filter(isGroupableItem);
+        const hasExternalAgents = groupableItems.some((item) => item.agentSnapshot !== undefined);
+        const agentByKey = new Map(
+          groupableItems
+            .filter(({ availability }) => availability !== "disabled")
+            .map((item) => [item.key, item]),
+        );
+        currentCatalog = groupableItems.map((item) => ({ id: item.key, name: item.name }));
+
+        // Preserve each Harness's last settled installation state while a refresh
+        // temporarily reports "checking", avoiding Main <-> More layout jumps.
+        const notInstalledAgents = new Set<RendererAgent>();
+        for (const item of groupableItems) {
+          const agent = item.key;
+          const rawAvailability = rawItemAvailability(item);
+          const stateKey = `${selectedHost.hostId}:${agent}`;
+          if (item.availability !== "disabled" && rawAvailability !== "checking") {
+            knownNotInstalled.set(stateKey, rawAvailability === "notInstalled");
+          }
+          const isNotInstalled =
+            item.availability === "disabled" || rawAvailability === "checking"
+              ? (knownNotInstalled.get(stateKey) ?? false)
+              : rawAvailability === "notInstalled";
+          if (isNotInstalled) notInstalledAgents.add(agent);
+        }
+
+        const preferenceOrder = groupPreference()
+          .list(notInstalledAgents, currentCatalog)
+          .filter((entry) => agentByKey.has(entry.agent));
+        currentMainEntries = preferenceOrder.filter((entry) => entry.section === "main");
+        currentMoreEntries = preferenceOrder.filter((entry) => entry.section === "more");
+        if (currentMoreEntries.length === 0) {
+          moreOpen = false;
+        }
+        const moreKeys = new Set<string>(currentMoreEntries.map((entry) => entry.agent));
+        const mainItems = currentMainEntries
+          .map((entry) => agentByKey.get(entry.agent))
+          .filter((item): item is ConnectionListItem => item !== undefined);
+        const moreItems = currentMoreEntries
+          .map((entry) => agentByKey.get(entry.agent))
+          .filter((item): item is ConnectionListItem => item !== undefined);
+
+        let requestedFocus: string | null = null;
+        if (pendingFocusAgent !== null) {
+          requestedFocus = pendingFocusAgent;
           pendingFocusAgent = null;
+          deferredFocusAgent = null;
+        } else if (deferredFocusAgent !== null && hasExternalAgents) {
+          requestedFocus = deferredFocusAgent;
+          deferredFocusAgent = null;
+        }
+        if (requestedFocus !== null) {
+          if (items.some((item) => item.key === requestedFocus)) {
+            selectedItemKey = requestedFocus;
+            if (moreKeys.has(requestedFocus)) {
+              moreOpen = true;
+            }
+          } else if (
+            !hasExternalAgents &&
+            !selectedHost.directoryError &&
+            !selectedHost.directoryUnsupported
+          ) {
+            deferredFocusAgent = requestedFocus;
+          }
+        }
+
+        const isMoreRealError = (item: ConnectionListItem): boolean =>
+          rawItemAvailability(item) !== "notInstalled" && item.error !== null;
+        const hostPrefix = `${selectedHost.hostId}:`;
+        const activeHostMoreErrorKeys = new Set<string>();
+        for (const item of moreItems) {
+          if (isMoreRealError(item)) {
+            activeHostMoreErrorKeys.add(`${hostPrefix}${item.key}`);
+          }
+        }
+        for (const key of [...seenMoreErrorKeys]) {
+          if (key.startsWith(hostPrefix) && !activeHostMoreErrorKeys.has(key)) {
+            seenMoreErrorKeys.delete(key);
+          }
+        }
+        for (const key of activeHostMoreErrorKeys) {
+          if (!seenMoreErrorKeys.has(key)) {
+            seenMoreErrorKeys.add(key);
+            moreOpen = true;
+          }
+        }
+
+        if (!items.some((item) => item.key === selectedItemKey)) {
+          const visibleErrorItem = [...pinnedItems, ...mainItems].find(
+            (item) => item.error !== null,
+          );
+          const moreErrorItem = visibleErrorItem ? undefined : moreItems.find(isMoreRealError);
+          if (moreErrorItem) {
+            moreOpen = true;
+          }
           selectedItemKey =
-            (requestedFocus && items.some((item) => item.key === requestedFocus)
-              ? requestedFocus
-              : undefined) ??
-            items.find(
-              (item) =>
-                item.agentSnapshot?.availability === "notInstalled" ||
-                item.codexSnapshot?.availability === "notInstalled" ||
-                item.error !== null,
-            )?.key ??
+            visibleErrorItem?.key ??
+            moreErrorItem?.key ??
+            mainItems[0]?.key ??
+            pinnedItems[0]?.key ??
             items[0]?.key ??
             null;
         }
@@ -1211,7 +1492,8 @@ export function createConnectionsSettingsPage(
         }
         currentHostRows = hostRows;
 
-        const selectItem = (item: ConnectionListItem): void => {
+        const selectItem = (item: ConnectionListItem, userInitiated = false): void => {
+          if (userInitiated) deferredFocusAgent = null;
           selectedItemKey = item.key;
           for (const [key, view] of currentHostRows) {
             view.setSelected(key === item.key);
@@ -1231,67 +1513,31 @@ export function createConnectionsSettingsPage(
         const activeKeys = new Set<string>();
         const nextRowChildren: HTMLElement[] = [];
 
-        const pinnedItems = items.filter((item) => item.agentSnapshot === undefined);
         for (const pinnedItem of pinnedItems) {
           activeKeys.add(pinnedItem.key);
           const view = ensureRowView(pinnedItem.key, false);
           view.update(
             pinnedItem,
             pinnedItem.key === selectedItemKey,
-            () => selectItem(pinnedItem),
+            () => selectItem(pinnedItem, true),
             null,
           );
           nextRowChildren.push(view.element);
         }
 
-        // Only real, switchable external Agents participate in the
-        // Main / More grouping — pinned entries above stay at the top.
-        const groupableItems = items.filter(
-          (item): item is ConnectionListItem & { agentSnapshot: RendererConnectionAgentSnapshot } =>
-            item.agentSnapshot !== undefined,
-        );
-        const agentByKey = new Map(
-          groupableItems
-            .filter(({ availability }) => availability !== "disabled")
-            .map((item) => [item.key, item]),
-        );
-        currentCatalog = groupableItems.map((item) => ({ id: item.key, name: item.name }));
-
-        // Preserve each Harness's last settled installation state while a refresh
-        // temporarily reports "checking", avoiding Main <-> More layout jumps.
-        const notInstalledAgents = new Set<ExternalRendererAgent>();
-        for (const item of groupableItems) {
-          const agent = item.agentSnapshot.agent;
-          const stateKey = `${selectedHost.hostId}:${agent}`;
-          if (item.availability !== "disabled" && item.agentSnapshot.availability !== "checking") {
-            knownNotInstalled.set(stateKey, item.agentSnapshot.availability === "notInstalled");
-          }
-          const isNotInstalled =
-            item.availability === "disabled" || item.agentSnapshot.availability === "checking"
-              ? (knownNotInstalled.get(stateKey) ?? false)
-              : item.agentSnapshot.availability === "notInstalled";
-          if (isNotInstalled) notInstalledAgents.add(agent);
-        }
-
-        const preferenceOrder = groupPreference
-          .list(notInstalledAgents, currentCatalog)
-          .filter((entry) => agentByKey.has(entry.agent));
-        currentMainEntries = preferenceOrder.filter((entry) => entry.section === "main");
-        currentMoreEntries = preferenceOrder.filter((entry) => entry.section === "more");
-
         const nextInSection = (
           section: AgentGroupSection,
-          agent: ExternalRendererAgent,
-        ): ExternalRendererAgent | null => {
+          agent: RendererAgent,
+        ): RendererAgent | null => {
           const sectionEntries = section === "main" ? currentMainEntries : currentMoreEntries;
           const index = sectionEntries.findIndex((entry) => entry.agent === agent);
           return index >= 0 ? (sectionEntries[index + 1]?.agent ?? null) : null;
         };
 
         const dropTargetSection = (
-          agent: ExternalRendererAgent,
+          agent: RendererAgent,
           event: DragEvent,
-        ): { before: boolean; beforeAgent: ExternalRendererAgent | null } => {
+        ): { before: boolean; beforeAgent: RendererAgent | null } => {
           const row = currentHostRows.get(agent)?.element;
           const rect =
             row && typeof row.getBoundingClientRect === "function"
@@ -1303,7 +1549,7 @@ export function createConnectionsSettingsPage(
         };
 
         const createGroupController = (
-          agent: ExternalRendererAgent,
+          agent: RendererAgent,
           section: AgentGroupSection,
         ): ConnectionRowGroupController => ({
           disabled: groupDisabled,
@@ -1314,7 +1560,7 @@ export function createConnectionsSettingsPage(
               : messages.connectionGroupMoveToMain,
           dragHandleTitle: messages.connectionGroupDragHandle,
           toggleSection() {
-            groupPreference.moveAgent(
+            groupPreference().moveAgent(
               agent,
               section === "main" ? "more" : "main",
               null,
@@ -1333,8 +1579,13 @@ export function createConnectionsSettingsPage(
             if (row) row.dataset.connectionDragging = "true";
           },
           onDragOver(event) {
-            if (!draggingAgent || draggingAgent === agent) return;
+            if (!draggingAgent) return;
+            if (draggingAgent === agent) {
+              event.stopPropagation?.();
+              return;
+            }
             event.preventDefault();
+            event.stopPropagation?.();
             const row = currentHostRows.get(agent)?.element;
             if (!row) return;
             const { before } = dropTargetSection(agent, event);
@@ -1347,11 +1598,15 @@ export function createConnectionsSettingsPage(
           },
           onDrop(event) {
             event.preventDefault();
+            event.stopPropagation?.();
             if (groupDisabled || !draggingAgent) return;
             const { beforeAgent } = dropTargetSection(agent, event);
-            groupPreference.moveAgent(draggingAgent, section, beforeAgent, currentCatalog);
+            const movedAgent = draggingAgent;
             draggingAgent = null;
+            const movedRow = currentHostRows.get(movedAgent)?.element;
+            if (movedRow) movedRow.dataset.connectionDragging = "false";
             clearDropIndicators();
+            groupPreference().moveAgent(movedAgent, section, beforeAgent, currentCatalog);
           },
           onDragEnd() {
             draggingAgent = null;
@@ -1362,41 +1617,42 @@ export function createConnectionsSettingsPage(
           },
         });
 
-        for (const entry of currentMainEntries) {
-          const item = agentByKey.get(entry.agent);
-          if (!item) continue;
+        for (const item of mainItems) {
           activeKeys.add(item.key);
           const view = ensureRowView(item.key, true);
           view.update(
             item,
             item.key === selectedItemKey,
-            () => selectItem(item),
-            createGroupController(entry.agent, "main"),
+            () => selectItem(item, true),
+            createGroupController(item.key, "main"),
           );
           nextRowChildren.push(view.element);
         }
 
         if (agentByKey.size > 0) {
           const dividerText = `${messages.connectionGroupMoreLabel} (${currentMoreEntries.length})`;
-          if (groupDivider.textContent !== dividerText) {
-            groupDivider.textContent = dividerText;
+          if (currentMoreEntries.length === 0) {
+            if (emptyGroupDivider.textContent !== dividerText) {
+              emptyGroupDivider.textContent = dividerText;
+            }
+            nextRowChildren.push(emptyGroupDivider);
+          } else {
+            groupDisclosure.update(moreOpen, dividerText);
+            nextRowChildren.push(groupDisclosure.element);
           }
-          nextRowChildren.push(groupDivider);
 
           const nextMoreChildren: HTMLElement[] = [];
           if (currentMoreEntries.length === 0) {
             nextMoreChildren.push(moreHint);
           } else {
-            for (const entry of currentMoreEntries) {
-              const item = agentByKey.get(entry.agent);
-              if (!item) continue;
+            for (const item of moreItems) {
               activeKeys.add(item.key);
               const view = ensureRowView(item.key, true);
               view.update(
                 item,
                 item.key === selectedItemKey,
-                () => selectItem(item),
-                createGroupController(entry.agent, "more"),
+                () => selectItem(item, true),
+                createGroupController(item.key, "more"),
               );
               nextMoreChildren.push(view.element);
             }
@@ -1404,6 +1660,7 @@ export function createConnectionsSettingsPage(
           if (!draggingAgent || renderedHostId !== selectedHost.hostId) {
             reconcileElementChildren(moreZone, nextMoreChildren);
           }
+          moreZone.hidden = currentMoreEntries.length > 0 && !moreOpen;
           nextRowChildren.push(moreZone);
 
           resetButton.disabled = groupDisabled;
@@ -1413,7 +1670,7 @@ export function createConnectionsSettingsPage(
         for (const item of items.filter(({ availability }) => availability === "disabled")) {
           activeKeys.add(item.key);
           const view = ensureRowView(item.key, false);
-          view.update(item, item.key === selectedItemKey, () => selectItem(item), null);
+          view.update(item, item.key === selectedItemKey, () => selectItem(item, true), null);
           nextRowChildren.push(view.element);
         }
         for (const key of hostRows.keys()) {
@@ -1465,12 +1722,12 @@ export function createConnectionsSettingsPage(
             /* Keep the Host ID fallback when native connection names are unavailable. */
           },
         );
-      // Keep the Main / More grouping in sync with any other open picker or
-      // settings instance (e.g. the Agent picker's "Manage" shortcut).
-      const unsubscribeGroup = groupPreference.subscribe(scheduleRender);
+      pendingFocusListeners.add(scheduleRender);
       if (!diagnostics) {
         refresh.disabled = true;
         return () => {
+          disposeAuthPanel();
+          pendingFocusListeners.delete(scheduleRender);
           cancelRender();
           hostScroller.dispose();
           unsubscribeGroup();
@@ -1480,6 +1737,8 @@ export function createConnectionsSettingsPage(
       const unsubscribe = diagnostics.subscribe(scheduleRender);
       const unsubscribeInstalls = installs?.subscribe(scheduleRender);
       return () => {
+        disposeAuthPanel();
+        pendingFocusListeners.delete(scheduleRender);
         cancelRender();
         hostScroller.dispose();
         unsubscribeInstalls?.();

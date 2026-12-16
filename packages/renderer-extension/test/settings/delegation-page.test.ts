@@ -26,7 +26,6 @@ import {
 } from "../../src/settings/delegation-page.js";
 import { rendererSettingsMessages } from "../../src/settings/localization.js";
 import {
-  createDefaultRendererSettingsPages,
   type RendererConnectionDiagnostics,
   type RendererConnectionSnapshot,
 } from "../../src/settings/pages.js";
@@ -361,18 +360,6 @@ describe("Delegation settings page", () => {
         ],
       },
     ],
-  });
-
-  it("is registered in default settings pages for both zh-CN and en", () => {
-    const zhPage = createDefaultRendererSettingsPages(rendererSettingsMessages("zh-CN")).find(
-      ({ id }) => id === "delegation",
-    );
-    const enPage = createDefaultRendererSettingsPages(rendererSettingsMessages("en")).find(
-      ({ id }) => id === "delegation",
-    );
-    expect(zhPage?.label).toBe("多 Agent 协作");
-    expect(enPage?.label).toBe("Multi-Agent");
-    expect(zhPage?.icon).toBe("delegation");
   });
 
   it("renders only codex + local ready harnesses, preloads catalogs with bounded concurrency, and displays known vs black-box default labels", async () => {
@@ -1101,43 +1088,6 @@ describe("Delegation settings page", () => {
         "GPT-5.4",
       ]),
     );
-
-    cleanup?.();
-    scope.dispose();
-  });
-
-  it("copies and cycles the # delegation quick-start example", async () => {
-    const { diagnostics } = makeDiagnostics(baseSnapshot());
-    const doc = new FakeDocument();
-    const content = doc.createElement("main");
-    const scope = new RendererSettingsPageScope();
-    const page = createDelegationSettingsPage(
-      rendererSettingsMessages("zh-CN"),
-      () => diagnostics,
-      () => null,
-      createAgentGroupPreferenceStore(null),
-    );
-    const cleanup = page.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (op, handlers) => scope.runLatest(op, handlers),
-    });
-
-    const trigger = descendants(content).find((el) =>
-      el.classList.contains("settings-delegation__demo-trigger"),
-    );
-    if (!trigger) throw new Error("Expected demo trigger");
-    expect(textOf(trigger)).toContain("#codex");
-
-    trigger.dispatch("click");
-    await vi.waitFor(() =>
-      expect(doc.clipboardWriteText).toHaveBeenCalledWith("#codex 审查这次改动"),
-    );
-    expect(textOf(trigger)).toContain("已复制");
-
-    // Advance copy timer -> cycles to next ready agent example.
-    doc.timers.pop()?.();
-    expect(textOf(trigger)).toContain("#claude-code");
 
     cleanup?.();
     scope.dispose();

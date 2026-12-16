@@ -9,7 +9,7 @@ import { SectionHeading } from "./SectionHeading.tsx";
 import { isManageableCustomSection, type SectionDropTarget } from "./section-dnd.ts";
 import { PINNED_SECTION_KEY } from "../stores.ts";
 import { ThreadTreeRows } from "./ThreadTreeControls.tsx";
-import { RELATIVE_TIME_TICK_MS, useRelativeTimeNow } from "./relative-time-clock.ts";
+import { usePinnedDrag } from "./use-pinned-drag.ts";
 import css from "./PinnedSection.module.css";
 
 type RowProps = ComponentProps<typeof SessionNodeItem>;
@@ -45,6 +45,7 @@ export interface SectionDragInteraction {
  */
 export function PinnedSection({
   rows,
+  reorderPinnedSession,
   customSection,
   headingActions,
   sectionDrag,
@@ -69,6 +70,7 @@ export function PinnedSection({
   "currentId" | "onOpen" | "onRenameRequest" | "renderSlot" | "useMovingSectionSessions" | "t"
 > & {
   rows: readonly SessionNode[];
+  reorderPinnedSession?: Parameters<typeof usePinnedDrag>[1];
   customSection?: {
     key: string;
     section: WorkspaceThreadSection;
@@ -94,8 +96,8 @@ export function PinnedSection({
   /** Extra non-session items (e.g. pinned Group Chats) can keep the section visible. */
   hasExtraItems?: boolean;
 }) {
-  const localNow = useRelativeTimeNow(RELATIVE_TIME_TICK_MS, suppliedNow === undefined);
-  const now = suppliedNow ?? localNow;
+  const now = suppliedNow;
+  const pins = usePinnedDrag(rows, expanded && !customSection ? reorderPinnedSession : undefined);
   if (rows.length === 0 && !hasWorkspaces && !hasExtraItems && !customSection) return null;
   const section = customSection?.section;
   const label = section?.name ?? t("section.pinned");
@@ -131,6 +133,7 @@ export function PinnedSection({
       aria-label={label}
       className={css.section}
       data-sidebar-pinned={customSection ? undefined : true}
+      {...pins.handlers}
       data-sidebar-custom-section={section?.id}
       onDragOver={
         !customSection && sectionDrag?.active
@@ -184,7 +187,7 @@ export function PinnedSection({
                       sectionDrag.end();
                     },
                   }
-                : undefined;
+                : pins.rowDrag(node);
             return (
               <SessionNodeItem
                 key={node.id}

@@ -1,7 +1,9 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AcpProcess } from "@codexhost/adapter-acp";
+import { createAuthSlotStore } from "@codexhost/harness-adapter";
 import { CursorTransport, type CursorCallbacks } from "../src/transport.js";
 import { CursorAdapter } from "../src/adapter.js";
 import { cursorSnapshot } from "../src/projection.js";
@@ -15,6 +17,7 @@ vi.mock("../src/command.js", () => ({
       arguments: [
         path.resolve("packages/adapters/cursor-cli/test/fixtures/acp.mjs"),
         state.scenario,
+        ...args,
       ],
       windowsVerbatimArguments: false,
     };
@@ -35,7 +38,12 @@ function isolatedEnvironment(
       "utf8",
     );
   }
-  return { ...process.env, CURSOR_CONFIG_DIR: root };
+  return {
+    ...process.env,
+    CURSOR_CONFIG_DIR: root,
+    CURSOR_API_KEY: undefined,
+    CURSOR_AUTH_TOKEN: undefined,
+  };
 }
 function transport(
   timeoutMs = 2_000,
@@ -65,7 +73,103 @@ const callbacks: CursorCallbacks = {
   permission: async () => ({ outcome: { outcome: "selected", optionId: "deny" } }),
   extension: async () => ({ outcome: { outcome: "cancelled" } }),
 };
+const marker = JSON.stringify({ storedIn: "os-secret-store" });
+
+async function windowsBrowserSlot(email: string | undefined, storeMode?: string) {
+  state.scenario = "os-store";
+  const environment = isolatedEnvironment();
+  environment.AGENT_CLI_CREDENTIAL_STORE = storeMode;
+  const root = environment.CURSOR_CONFIG_DIR;
+  const authSlotsDir = path.join(root, "slots");
+  const store = createAuthSlotStore({ harnessId: "cursor-cli", authSlotsDir });
+  await store.upsertSlot(
+    {
+      id: "oauth-test",
+      label: "Test",
+      authKind: "browser-oauth",
+      ...(email ? { email } : {}),
+      updatedAt: new Date().toISOString(),
+    },
+    { setActive: true },
+  );
+  const file = path.join(root, "auth.json");
+  const adapter = new CursorAdapter({
+    environment,
+    authSlotsDir,
+    authDependencies: { platform: "win32", authFilePath: () => file },
+  });
+  return { adapter, root, file, store };
+}
+
 describe("Cursor ACP process boundary", () => {
+  it.each([
+    ["User@example.com", undefined, "ready"],
+    ["other@example.com", undefined, "unavailable"],
+    [undefined, undefined, "unavailable"],
+    ["user@example.com", "file", "unavailable"],
+  ] as const)(
+    "checks the Windows secure-store login against account %s and store %s on restart",
+    async (email, mode, expected) => {
+      const { adapter, root, file } = await windowsBrowserSlot(email, mode);
+      writeFileSync(file, marker);
+      try {
+        await adapter.auth.handle({ harnessId: "cursor-cli", action: "status" });
+        expect(state.arguments).toHaveLength(0);
+        const result = await adapter.inspect({ cwd: root, refresh: true });
+        expect(result.status).toBe(expected);
+        if (expected === "unavailable") expect(result.error?.code).toBe("authenticationRequired");
+        expect(readFileSync(file, "utf8")).toBe(marker);
+      } finally {
+        await adapter.close();
+      }
+    },
+  );
+
+  it("follows a Windows store migration without saving the marker over the previous account", async () => {
+    const { adapter, file, store } = await windowsBrowserSlot("user@example.com");
+    const original = Buffer.from(JSON.stringify({ accessToken: "synthetic" }));
+    try {
+      await store.writeSlotFiles("oauth-test", { "auth.json": original });
+      await store.upsertSlot({
+        id: "other",
+        label: "Other",
+        authKind: "api-key",
+        updatedAt: new Date().toISOString(),
+      });
+      await store.writeSlotJson("other", { apiKey: "synthetic-api-key" });
+      writeFileSync(file, original);
+      expect((await adapter.auth.ensureEnvironmentLoaded()).AGENT_CLI_CREDENTIAL_STORE).toBe(
+        "file",
+      );
+      expect(state.arguments).toHaveLength(0);
+      writeFileSync(file, marker);
+      const concurrent = await Promise.all([
+        adapter.auth.ensureEnvironmentLoaded(),
+        adapter.auth.ensureEnvironmentLoaded(),
+      ]);
+      expect(concurrent.map((env) => env.AGENT_CLI_CREDENTIAL_STORE)).toEqual([
+        undefined,
+        undefined,
+      ]);
+      expect(state.arguments).toEqual([["status", "--format", "json"]]);
+      state.scenario = "signed-out";
+      expect((await adapter.auth.ensureEnvironmentLoaded()).AGENT_CLI_CREDENTIAL_STORE).toBe(
+        "file",
+      );
+      await adapter.auth.handle({
+        harnessId: "cursor-cli",
+        action: "switchAccount",
+        accountId: "other",
+      });
+      expect((await store.readSlotFiles("oauth-test"))["auth.json"]).toEqual(original);
+      expect((await adapter.auth.ensureEnvironmentLoaded()).CURSOR_API_KEY).toBe(
+        "synthetic-api-key",
+      );
+    } finally {
+      await adapter.close();
+    }
+  });
+
   it("uses real stdio framing for handshake, native permission and terminal response", async () => {
     const native = transport();
     await native.open();
@@ -179,6 +283,51 @@ it.each([undefined, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"])(
   },
 );
 
+it.each([undefined, "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"])(
+  "recovers a signed-in CLI after an ACP auth rejection (session=%s)",
+  async (sessionId) => {
+    state.scenario = "login-required";
+    const native = transport();
+    await native.open(sessionId);
+    expect(native.sessionId).toBe(sessionId ?? "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    expect(state.arguments.at(-1)).toEqual(["status", "--format", "json"]);
+  },
+);
+
+it.each(["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN"])(
+  "does not fall back to browser login for a rejected %s",
+  async (key) => {
+    state.scenario = "login-required";
+    const environment = { ...isolatedEnvironment(), [key]: "synthetic" };
+    await expect(transport(2_000, false, undefined, environment).open()).rejects.toThrow(
+      "Authentication required",
+    );
+    expect(state.arguments).toEqual([["--trust", "acp"]]);
+  },
+);
+
+it("does not start browser login when the CLI is signed out", async () => {
+  state.scenario = "signed-out";
+  await expect(transport().open()).rejects.toThrow("Authentication required");
+});
+
+it("returns a second authentication error without retrying again", async () => {
+  state.scenario = "login-rejected";
+  await expect(transport().open()).rejects.toThrow("Authentication still required");
+});
+
+it("preserves the open error when cleanup close rejects", async () => {
+  state.scenario = "unauthenticated";
+  const close = vi
+    .spyOn(AcpProcess.prototype, "close")
+    .mockRejectedValue(new Error("taskkill failed (code=128, killed=false)"));
+  try {
+    await expect(transport().open()).rejects.toThrow("Authentication required");
+  } finally {
+    close.mockRestore();
+  }
+});
+
 it("reports authenticationRequired during inspection without requesting login", async () => {
   state.scenario = "unauthenticated";
   const adapter = new CursorAdapter({ environment: isolatedEnvironment(), timeoutMs: 2_000 });
@@ -199,17 +348,20 @@ it("requests native Run Everything for unattended full access and for unrestrict
 
   const ordinary = transport(2_000, true, undefined, isolatedEnvironment());
   await ordinary.open();
-  expect(state.arguments).toEqual([["--force", "acp"], ["acp"]]);
+  expect(state.arguments).toEqual([
+    ["--force", "acp"],
+    ["--trust", "acp"],
+  ]);
 
   const allowlist = transport(2_000, true, undefined, isolatedEnvironment("allowlist"));
   await allowlist.open();
-  expect(state.arguments.at(-1)).toEqual(["acp"]);
+  expect(state.arguments.at(-1)).toEqual(["--trust", "acp"]);
 
   const brokenEnvironment = isolatedEnvironment();
   writeFileSync(path.join(brokenEnvironment.CURSOR_CONFIG_DIR, "cli-config.json"), "{");
   const broken = transport(2_000, true, undefined, brokenEnvironment);
   await broken.open();
-  expect(state.arguments.at(-1)).toEqual(["acp"]);
+  expect(state.arguments.at(-1)).toEqual(["--trust", "acp"]);
 
   const unrestricted = transport(2_000, true, undefined, isolatedEnvironment("unrestricted"));
   await unrestricted.open();
@@ -255,7 +407,7 @@ it.each(["CURSOR_CONFIG_DIR", "XDG_CONFIG_HOME"] as const)(
       const native = transport(2_000, true, undefined, environment, cwd);
       await native.open();
       expect(state.arguments.at(-1)).toEqual(
-        mode === "unrestricted" ? ["--force", "acp"] : ["acp"],
+        mode === "unrestricted" ? ["--force", "acp"] : ["--trust", "acp"],
       );
       expect(native.options.executionPolicy).toBeUndefined();
       const permission = vi.fn(callbacks.permission);

@@ -2,36 +2,18 @@ import { useState, type ReactNode } from "react";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { Toast } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  getCodexDesktopBridge,
+  type CodexDesktopBridge,
+  type CodexDesktopRowFace,
+} from "./codex-desktop-bridge.ts";
 import css from "./CodexDesktopRow.module.css";
 
-/** Desktop shell bridge to the official Codex Desktop, injected on the live Web page only. */
-export interface CodexDesktopBridge {
-  isInstalled(): Promise<boolean>;
-  open(): Promise<void>;
-}
-
-export interface CodexDesktopRowFace {
-  bridge: CodexDesktopBridge;
-}
+export { getCodexDesktopBridge, type CodexDesktopBridge, type CodexDesktopRowFace };
 
 export type CodexDesktopRowProps = PropsRuntime<"settings.general.item"> &
   PropsLocale<"codexhostImport"> &
   CodexDesktopRowFace;
-
-declare global {
-  interface Window {
-    __codexhostCodexDesktop?: Partial<CodexDesktopBridge>;
-  }
-}
-
-export function getCodexDesktopBridge(
-  targetWindow: Window | undefined = typeof window === "undefined" ? undefined : window,
-): CodexDesktopBridge | undefined {
-  const candidate = targetWindow?.__codexhostCodexDesktop;
-  return typeof candidate?.isInstalled === "function" && typeof candidate.open === "function"
-    ? (candidate as CodexDesktopBridge)
-    : undefined;
-}
 
 function failureDetail(error: unknown): string {
   if (typeof error === "string") return error;

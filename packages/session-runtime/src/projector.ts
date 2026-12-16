@@ -26,6 +26,7 @@ export interface HostFileChange {
 export type HostItem =
   | { type: "agentMessage"; itemId: string; text: string; phase?: string }
   | { type: "imageView"; itemId: string; attachment: unknown }
+  | { type: "imageGeneration"; itemId: string; attachment: unknown }
   | { type: "reasoning"; itemId: string; text: string }
   | { type: "contextCompaction"; itemId: string }
   | {
@@ -109,6 +110,7 @@ interface NarrationBlock {
   index: number;
   text: string;
   attachment?: unknown;
+  viewed?: boolean;
   ended: boolean;
 }
 
@@ -125,7 +127,7 @@ interface ToolState {
 const NARRATION = new Set(["agentMessage", "reasoning"]);
 
 function isNarration(item: HostItem): boolean {
-  return NARRATION.has(item.type) || item.type === "imageView";
+  return NARRATION.has(item.type) || item.type === "imageView" || item.type === "imageGeneration";
 }
 
 /** Cap one tool result's text so a runaway command output cannot bloat the journal. */
@@ -550,7 +552,11 @@ export class TurnProjector {
       .map((block) => {
         if (block.kind === "reasoning") return { type: "reasoning", text: block.text };
         if (block.kind === "image")
-          return { type: "image", attachment: block.attachment, codexhostImageView: true };
+          return {
+            type: "image",
+            attachment: block.attachment,
+            ...(block.viewed ? { codexhostImageView: true } : {}),
+          };
         return { type: "text", text: block.text };
       });
     for (const call of toolCalls) content.push({ type: "tool-call", ...call });
@@ -586,10 +592,10 @@ export class TurnProjector {
 
   itemStarted(item: HostItem): void {
     if (this.finished) return;
-    if (item.type === "imageView") {
+    if (item.type === "imageView" || item.type === "imageGeneration") {
       if (!this.narration.has(item.itemId))
         this.narration.set(item.itemId, { kind: "image", text: "" });
-      this.setImage(item.itemId, item.attachment);
+      this.setImage(item);
       return;
     }
     if (NARRATION.has(item.type)) {
@@ -646,9 +652,10 @@ export class TurnProjector {
     return block;
   }
 
-  private setImage(itemId: string, attachment: unknown): void {
-    const block = this.writableBlock(itemId);
-    block.attachment = attachment;
+  private setImage(item: Extract<HostItem, { type: "imageView" | "imageGeneration" }>): void {
+    const block = this.writableBlock(item.itemId);
+    block.attachment = item.attachment;
+    block.viewed = item.type === "imageView";
   }
 
   private appendNarration(itemId: string, text: string): void {
@@ -740,9 +747,9 @@ export class TurnProjector {
   itemCompleted(item: HostItem, outcome: HostItemOutcome): void {
     if (this.finished) return;
     if (isNarration(item)) {
-      if (item.type === "imageView") {
+      if (item.type === "imageView" || item.type === "imageGeneration") {
         if (!this.narration.has(item.itemId)) this.itemStarted(item);
-        this.setImage(item.itemId, item.attachment);
+        this.setImage(item);
         const image = this.blockByItem.get(item.itemId);
         if (image !== undefined) this.endBlock(image);
         return;

@@ -1,6 +1,12 @@
 import type { QoderModelInfo, QoderQuery } from "./qoder-sdk-types.js";
 
-const MODEL_INSPECTION_TIMEOUT_MS = 10_000;
+export const MODEL_INSPECTION_TIMEOUT_MS = 30_000;
+
+export class QoderModelInspectionTimeout extends Error {
+  constructor() {
+    super(`Qoder Model inspection timed out after ${MODEL_INSPECTION_TIMEOUT_MS}ms`);
+  }
+}
 
 /** One initialization + live read, bounded together and cancelled when the Adapter closes. */
 export async function loadQoderModels(
@@ -12,7 +18,7 @@ export async function loadQoderModels(
   closing.addEventListener("abort", cancel, { once: true });
   if (closing.aborted) cancel();
   const timer = setTimeout(
-    () => controller.abort(new Error("Qoder Model inspection timed out after 10000ms")),
+    () => controller.abort(new QoderModelInspectionTimeout()),
     MODEL_INSPECTION_TIMEOUT_MS,
   );
   let rejectAborted: (() => void) | undefined;

@@ -10,7 +10,7 @@ import { usePortalContainer } from "./PortalContainer.tsx";
 import css from "./HoverCard.module.css";
 
 /** Preview opacity transition and retained lifetime during dismissal. */
-const PREVIEW_FADE_MS = 100;
+const PREVIEW_FADE_MS = 140;
 const PREVIEW_MAX_HEIGHT = 420;
 const PREVIEW_INSET = 24;
 const INLINE_PREVIEW_WIDTH = 300;

@@ -21,7 +21,7 @@
   height: calc(24px + var(--dsh-content-font-delta, 0px));
   min-width: 0;
   color: var(--dsw-alias-label-tertiary);
-  transition: color 100ms ease;
+  transition: color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .row[data-expandable] {
@@ -69,25 +69,43 @@ button.leading {
 .iconIdle {
   display: inline-flex;
   opacity: 1;
-  transition: opacity 100ms ease;
+  transform: scale(1);
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
-.chevronHover {
+.chevron {
   position: absolute;
   inset: 0;
   margin: auto;
   opacity: 0;
-  transition: opacity 100ms ease;
+  transform: rotate(0deg) scale(0.84);
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 
 @media (hover: hover) {
-  .row:hover .iconIdle {
+  .root[data-preview-chevron] .row:hover .iconIdle {
     opacity: 0;
+    transform: scale(0.84);
   }
 
-  .row:hover .chevronHover {
+  .root[data-preview-chevron] .row:hover .chevron {
     opacity: 1;
+    transform: rotate(0deg) scale(1);
   }
+}
+
+.root[data-open] .iconIdle {
+  opacity: 0;
+  transform: scale(0.84);
+}
+
+.root[data-open] .chevron {
+  opacity: 1;
+  transform: rotate(180deg) scale(1);
 }
 
 .title {
@@ -97,8 +115,46 @@ button.leading {
   color: inherit;
 }
 
+.panel {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.panel[data-phase="entering"],
+.panel[data-phase="closing"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.panel[data-phase="closing"] {
+  transition-duration: 165ms, 115ms;
+  pointer-events: none;
+}
+
+.panelInner {
+  min-height: 0;
+  min-width: 0;
+  overflow: visible;
+  transform: none;
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.panel[data-phase="entering"] .panelInner,
+.panel[data-phase="closing"] .panelInner {
+  overflow: hidden;
+  transform: translateY(-3px);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .row {
+  .row,
+  .iconIdle,
+  .chevron,
+  .panel,
+  .panelInner {
     transition: none;
   }
 }

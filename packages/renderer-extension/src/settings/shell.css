@@ -24,6 +24,11 @@
   --settings-danger-bg: light-dark(#fff1f0, rgb(239 68 68 / 8%));
   --settings-danger-border: light-dark(#f3c7c3, rgb(239 68 68 / 22%));
   --settings-success: light-dark(#16784a, #4ade80);
+  --settings-backdrop: light-dark(rgb(15 23 42 / 28%), rgb(0 0 0 / 56%));
+  --settings-modal-border: light-dark(rgb(15 23 42 / 10%), rgb(255 255 255 / 11%));
+  --settings-modal-shadow-ambient: light-dark(rgb(15 23 42 / 20%), rgb(0 0 0 / 72%));
+  --settings-modal-shadow-key: light-dark(rgb(15 23 42 / 8%), rgb(0 0 0 / 44%));
+  --settings-modal-highlight: light-dark(rgb(255 255 255 / 80%), rgb(255 255 255 / 6%));
   color: var(--settings-text);
   color-scheme: inherit;
   font:
@@ -128,31 +133,51 @@
   border: 0;
 }
 
-.codexhost-settings-page {
-  /*
-   * Covers the native content area beside the navigation rail. The rail's
-   * geometry arrives as custom properties; window controls keep the title bar.
-   * The layer sits above native content but below native popovers (z-50).
-   */
-  position: fixed;
-  z-index: 40;
-  top: max(var(--settings-titlebar-height), var(--codexhost-settings-rail-top, 0px));
-  right: 0;
-  bottom: 0;
-  left: var(--codexhost-settings-rail-right, 0px);
-  display: flex;
-  flex-direction: column;
-  -webkit-app-region: no-drag;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  color: var(--settings-text);
-  background: var(--settings-bg);
-  border-left: 1px solid var(--settings-border);
-  container: codexhost-settings-page / inline-size;
+@keyframes settings-modal-backdrop-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
 }
 
-.settings-frame,
+@keyframes settings-modal-frame-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.codexhost-settings-page {
+  /*
+   * Full-window modal backdrop covering the Codex Desktop window.
+   * Nested native <dialog> elements promote to the top layer, and nested
+   * React portal hosts position relative to this full-viewport overlay.
+   */
+  position: fixed;
+  z-index: 2147482900;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(36px, calc(var(--settings-titlebar-height) + 12px)) 24px 24px;
+  -webkit-app-region: no-drag;
+  margin: 0;
+  overflow: hidden;
+  color: var(--settings-text);
+  background: var(--settings-backdrop);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  animation: settings-modal-backdrop-in 150ms ease-out;
+}
+
 .settings-layout {
   width: 100%;
   height: 100%;
@@ -162,9 +187,28 @@
 
 .settings-frame {
   display: flex;
-  flex: 1;
   flex-direction: column;
+  width: min(calc(100vw - 48px), 1120px);
+  height: min(calc(100vh - 60px), 820px);
+  max-width: 100%;
+  max-height: 100%;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
+  background: var(--settings-bg);
+  border: 1px solid var(--settings-modal-border);
+  border-radius: 16px;
+  box-shadow:
+    0 28px 72px -16px var(--settings-modal-shadow-ambient),
+    0 6px 20px -6px var(--settings-modal-shadow-key),
+    inset 0 1px 0 var(--settings-modal-highlight);
+  -webkit-app-region: no-drag;
+  container: codexhost-settings-page / inline-size;
+  animation: settings-modal-frame-in 170ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-frame:focus {
+  outline: none;
 }
 
 .settings-layout {
@@ -172,6 +216,7 @@
   display: grid;
   grid-template-columns: 184px minmax(0, 1fr);
   background: var(--settings-bg);
+  overflow: hidden;
 }
 
 .settings-sidebar {
@@ -189,10 +234,12 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  height: 48px;
+  height: 50px;
   flex: none;
-  padding: 0 12px;
+  padding: 0 14px 0 18px;
+  background: var(--settings-bg);
   border-bottom: 1px solid var(--settings-border);
+  -webkit-app-region: no-drag;
 }
 
 .settings-header-actions {
@@ -201,21 +248,22 @@
   flex: none;
   gap: 12px;
   margin-left: auto;
+  -webkit-app-region: no-drag;
 }
 
 .settings-brand {
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 7px;
+  gap: 8px;
 }
 
 .settings-brand__mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   flex: none;
   color: var(--settings-text);
 }
@@ -231,19 +279,25 @@
 .settings-brand__name {
   overflow: hidden;
   color: var(--settings-text);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.settings-brand__title {
-  margin-left: 8px;
-  padding-left: 8px;
-  color: var(--settings-muted);
+.settings-brand__separator {
+  margin: 0 7px;
+  color: var(--settings-subtle);
   font-size: 13px;
-  font-weight: 400;
-  border-left: 1px solid var(--settings-border);
+  font-weight: 500;
+  user-select: none;
+}
+
+.settings-brand__title {
+  color: var(--settings-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .settings-nav {
@@ -350,6 +404,7 @@
   border: 0;
   border-radius: 8px;
   cursor: pointer;
+  -webkit-app-region: no-drag;
 }
 
 .settings-icon-button:hover {
@@ -379,6 +434,11 @@
   margin-inline: auto;
   min-width: 0;
   padding: 28px 0 36px;
+}
+
+.settings-frame .settings-page__content {
+  width: calc(100% - 56px);
+  padding: 24px 0 32px;
 }
 
 .settings-page__content:has(> .settings-extensions) {
@@ -596,9 +656,16 @@
 .settings-connection-host-tab:focus-visible,
 .settings-connection-row:focus-visible,
 .settings-connection-install-link:focus-visible,
-.settings-connection-view-error:focus-visible {
+.settings-connection-view-error:focus-visible,
+.settings-connection-row__group-toggle:focus-visible {
   outline: 2px solid var(--settings-focus);
   outline-offset: 1px;
+}
+
+.settings-connection-group-divider--toggle:focus-visible,
+.settings-connection-group-reset:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: -2px;
 }
 
 .settings-connection-host-tabs {
@@ -834,8 +901,9 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   color: var(--settings-muted);
   background: transparent;
   border: 0;
@@ -843,9 +911,31 @@
   cursor: pointer;
 }
 
-.settings-connection-row__group-toggle:hover {
+.settings-connection-row__group-toggle:hover:not(:disabled) {
   color: var(--settings-text);
   background: var(--settings-hover);
+}
+
+.settings-connection-row__group-toggle:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .settings-connection-row__group-toggle {
+    opacity: 0.34;
+    transition:
+      opacity 120ms ease,
+      color 120ms ease,
+      background-color 120ms ease;
+  }
+
+  .settings-connection-row:hover .settings-connection-row__group-toggle:not(:disabled),
+  .settings-connection-row:focus-within .settings-connection-row__group-toggle:not(:disabled),
+  .settings-connection-row__group-toggle:hover:not(:disabled),
+  .settings-connection-row__group-toggle:focus-visible {
+    opacity: 1;
+  }
 }
 
 .settings-connection-group-divider {
@@ -854,6 +944,7 @@
   font-size: 10px;
   font-weight: 600;
   line-height: 16px;
+  font-variant-numeric: tabular-nums;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   /* No border-top here: the row immediately above already carries its own
@@ -861,8 +952,44 @@
      it), so adding one here would double the separator line. */
 }
 
+.settings-connection-group-divider--toggle {
+  display: flex;
+  width: 100%;
+  min-height: 38px;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  color: var(--settings-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  text-transform: none;
+  letter-spacing: 0;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.settings-connection-group-divider--toggle[aria-expanded="true"] {
+  border-bottom: 1px solid var(--settings-divider);
+}
+
+.settings-connection-group-divider--toggle:hover {
+  color: var(--settings-text);
+  background: var(--settings-hover);
+}
+
+.settings-connection-group-divider[data-connection-drag-over="true"],
 .settings-connection-group-more[data-connection-drag-over="true"] {
-  background: rgb(51 156 255 / 8%);
+  color: var(--settings-focus);
+  background: color-mix(in srgb, var(--settings-focus) 10%, transparent);
+}
+
+.settings-connection-group-divider[data-connection-drag-over="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--settings-focus);
 }
 
 .settings-connection-group-hint {
@@ -1098,6 +1225,20 @@
   font-size: 11px;
   font-variant-ligatures: none;
   word-break: break-all;
+}
+
+@media (pointer: coarse) {
+  .settings-connection-row__group-toggle,
+  .settings-connection-install-link {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+  }
+
+  .settings-connection-group-divider--toggle,
+  .settings-connection-group-reset {
+    min-height: 44px;
+  }
 }
 
 @container settings-connections (max-width: 520px) {
@@ -2420,9 +2561,22 @@
   stroke: currentColor;
 }
 
-/* The page is narrower than the window, so compact layout follows its own width. */
+/* Keep narrow modal windows spacious before collapsing the sidebar into top tabs. */
+@container codexhost-settings-page (max-width: 920px) {
+  .settings-frame .settings-layout {
+    grid-template-columns: 172px minmax(0, 1fr);
+  }
+
+  .settings-frame .settings-page__content {
+    width: calc(100% - 44px);
+    padding: 22px 0 28px;
+  }
+}
+
+/* Compact layout follows the modal width. */
 @container codexhost-settings-page (max-width: 720px) {
-  .settings-layout {
+  .settings-layout,
+  .settings-frame .settings-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
@@ -2430,15 +2584,12 @@
   .settings-sidebar {
     border-right: 0;
     border-bottom: 1px solid var(--settings-border);
+    padding-top: 0;
   }
 
   .settings-header {
-    height: 56px;
+    height: 48px;
     padding-inline: 14px;
-  }
-
-  .settings-sidebar {
-    padding-top: 20px;
   }
 
   .settings-nav {
@@ -2466,13 +2617,11 @@
     margin-top: 0;
   }
 
-  .settings-page__content {
-    width: calc(100% - 40px);
-  }
-
-  .settings-page__content {
-    padding-top: 32px;
-    padding-bottom: 32px;
+  .settings-page__content,
+  .settings-frame .settings-page__content {
+    width: calc(100% - 36px);
+    padding-top: 20px;
+    padding-bottom: 28px;
   }
 
   .settings-section-label {
@@ -3119,11 +3268,28 @@
 }
 
 @media (max-width: 640px) {
+  .codexhost-settings-page {
+    padding: max(32px, calc(var(--settings-titlebar-height) + 8px)) 12px 12px;
+  }
+
+  .settings-frame {
+    width: calc(100vw - 24px);
+    height: calc(100vh - 44px);
+    border-radius: 14px;
+  }
+
   .settings-extensions-page-view__stage {
     padding: 12px;
   }
 
   .settings-extensions-page-view__back {
     min-height: 32px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codexhost-settings-page,
+  .settings-frame {
+    animation: none;
   }
 }

@@ -33,6 +33,8 @@ type StopReason =
   | Extract<WebRelayState, { status: "stopped" }>["reason"]
   | NonNullable<Extract<WebRelayState, { status: "off" }>["reason"]>;
 
+export const RELAY_ATTEMPT_DEADLINE_MS = 30_000;
+
 export function connectRelay(options: {
   host: string;
   identity: ReturnType<typeof relayIdentity>;
@@ -45,6 +47,7 @@ export function connectRelay(options: {
   notice?(until: string): void;
   tcp(stream: ServerHttp2Stream, request: IncomingHttpHeaders): void;
   heartbeatTimeout?: number;
+  attemptDeadlineMs?: number;
 }): () => void {
   const url = new URL(`wss://${options.host}${paths.agent}`);
   const controlHost = normalizeControlHost(options.host);
@@ -71,8 +74,9 @@ export function connectRelay(options: {
     const heartbeatTimeout = options.heartbeatTimeout ?? 60_000;
     const probeDelay = Math.min(30_000, Math.max(1, Math.floor(heartbeatTimeout / 2)));
     const probeWindow = Math.min(5_000, Math.max(1, Math.floor(heartbeatTimeout / 4)));
+    const attemptDeadlineMs = options.attemptDeadlineMs ?? RELAY_ATTEMPT_DEADLINE_MS;
     const http2 = createServer({ settings: { initialWindowSize: streamWindowSize } });
-    const deadline = setTimeout(() => finish(), 30_000);
+    const deadline = setTimeout(() => finish(), attemptDeadlineMs);
     const cleanup = () => {
       clearTimeout(deadline);
       clearTimeout(heartbeat);

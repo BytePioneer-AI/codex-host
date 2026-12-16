@@ -37,13 +37,16 @@ git pull --ff-only
 npm run release:prepare -- <version>
 ```
 
-该命令同步以下四个文件：
+该命令同步以下七个文件：
 
 ```text
 package.json
 package-lock.json
 Cargo.toml
 Cargo.lock
+apps/desktop-shell/src-tauri/Cargo.toml
+apps/desktop-shell/src-tauri/Cargo.lock
+apps/desktop-shell/src-tauri/tauri.conf.json
 ```
 
 3. 检查版本文件 diff（默认走远端 CI 门禁时不在本地跑全套 `npm run check`；仅在用户明确选择 `skip_ci=true` 跳过远端 CI 时才在本地执行 `npm run check` 兜底）：
@@ -57,7 +60,7 @@ git diff
 4. 提交并推送版本变更：
 
 ```powershell
-git add package.json package-lock.json Cargo.toml Cargo.lock
+git add package.json package-lock.json Cargo.toml Cargo.lock apps/desktop-shell/src-tauri/Cargo.toml apps/desktop-shell/src-tauri/Cargo.lock apps/desktop-shell/src-tauri/tauri.conf.json
 git commit -m "chore: prepare v<version>"
 git push origin main
 ```

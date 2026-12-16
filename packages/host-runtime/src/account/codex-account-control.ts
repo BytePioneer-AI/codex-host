@@ -19,7 +19,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Map official `account/read` to a display snapshot. Never stores credential copies. */
 export function currentCodexAccountFromOfficialRead(result: unknown): CodexAccountSummary | null {
-  if (!isRecord(result) || !isRecord(result.account) || result.account.type !== "chatgpt") {
+  if (!isRecord(result) || !isRecord(result.account)) {
+    return null;
+  }
+  if (result.account.type === "apiKey" || result.account.type === "apikey") {
+    return {
+      accountId: "apikey",
+      label: "OpenAI API Key",
+    };
+  }
+  if (result.account.type !== "chatgpt") {
     return null;
   }
   const email = z.string().email().max(320).safeParse(result.account.email);

@@ -5,6 +5,7 @@ import { basename } from "node:path";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { REMOTE_PEER_HOST_ID_PREFIX } from "@codexhost/shared-contracts";
 import { peerOutboundFetch } from "./peer-outbound-proxy.ts";
+import { isDesktopSshHost } from "./desktop-ssh-files.ts";
 import type { PeerHostClient } from "./peer-host-client.ts";
 import {
   MAX_PEER_SEARCH_QUERY_LENGTH,
@@ -30,6 +31,7 @@ export interface RemoteWorkspaceFileSessionResolver {
     readonly hostId?: string;
   };
   peerClient(hostId: string): PeerWorkspaceFileEndpoint | undefined;
+  fileEndpoint?(hostId: string, threadId: string): Promise<PeerWorkspaceFileEndpoint | undefined>;
 }
 
 export interface RemotePeerWorkspaceFilesOptions {
@@ -278,28 +280,29 @@ async function pipeWebStreamWithIdleTimeout(
   }
 }
 
-function attachBrowserDisconnectAbort(
-  response: ServerResponse,
-  request?: IncomingMessage,
-): { controller: AbortController; detach: () => void } {
+function browserDisconnectSignal(response: ServerResponse, request?: IncomingMessage): AbortSignal {
+  if (response.destroyed || response.writableEnded || (request?.destroyed && !request.complete))
+    return AbortSignal.abort();
   const controller = new AbortController();
+  // Bind cleanup to the response so early target errors and busy responses also detach.
+  const detach = (): void => {
+    response.off("finish", detach);
+    response.off("close", onClose);
+    request?.off("aborted", onClose);
+    request?.off("close", onRequestClose);
+  };
   const onClose = (): void => {
+    detach();
     if (!response.writableEnded) controller.abort(new Error("Browser request closed"));
   };
   const onRequestClose = (): void => {
     if (request && !request.complete) onClose();
   };
+  response.once("finish", detach);
   response.once("close", onClose);
   request?.once("aborted", onClose);
   request?.once("close", onRequestClose);
-  return {
-    controller,
-    detach: () => {
-      response.off("close", onClose);
-      request?.off("aborted", onClose);
-      request?.off("close", onRequestClose);
-    },
-  };
+  return controller.signal;
 }
 
 function peerConnectionKey(peer: PeerWorkspaceFileEndpoint): string {
@@ -375,10 +378,10 @@ export class RemotePeerWorkspaceFiles {
    * Resolve a session/scope ID to either local handling, an active capable Peer, or a hard rejection.
    * Never falls back to local Hub paths for any remote-prefixed identity and never creates a remote Thread.
    */
-  resolveTarget(
+  async resolveTarget(
     sessionId: unknown,
     options: { requireOfficePreview?: boolean } = {},
-  ): ResolvedRemoteWorkspaceTarget {
+  ): Promise<ResolvedRemoteWorkspaceTarget> {
     if (!isRemoteWorkspaceScopeId(sessionId)) return { kind: "local" };
 
     if (sessionId.startsWith(REMOTE_CONTROL_PREFIX)) {
@@ -431,7 +434,8 @@ export class RemotePeerWorkspaceFiles {
       };
     }
 
-    if (!identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
+    const ssh = isDesktopSshHost(identity.hostId) && this.resolver.fileEndpoint !== undefined;
+    if (!identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) && !ssh) {
       return {
         kind: "error",
         code: "remote/workspace-files-unsupported",
@@ -441,7 +445,11 @@ export class RemotePeerWorkspaceFiles {
       };
     }
 
-    const peer = this.resolver.peerClient(identity.hostId);
+    const peer = ssh
+      ? await this.resolver
+          .fileEndpoint?.(identity.hostId, identity.threadId)
+          .catch(() => undefined)
+      : this.resolver.peerClient(identity.hostId);
     if (!peer) {
       return {
         kind: "error",
@@ -511,7 +519,7 @@ export class RemotePeerWorkspaceFiles {
     if (query.length > MAX_PEER_SEARCH_QUERY_LENGTH || /[\u0000-\u001f\u007f]/u.test(query)) {
       throw new RpcError("gateway/bad-request", "Invalid file search query.");
     }
-    const resolved = this.resolveTarget(sessionId);
+    const resolved = await this.resolveTarget(sessionId);
     if (resolved.kind === "local") {
       throw new RpcError("gateway/lookup-not-found", "This session has no remote workspace.");
     }
@@ -672,9 +680,12 @@ export class RemotePeerWorkspaceFiles {
       typeof parsed.rpcId === "string" && parsed.rpcId.length > 0
         ? parsed.rpcId
         : "invalid-request";
-    const resolved = this.resolveTarget(scopeId, {
+    const browserSignal = browserDisconnectSignal(response, request);
+    if (browserSignal.aborted) return true;
+    const resolved = await this.resolveTarget(scopeId, {
       requireOfficePreview: method === "officeToPdf/render",
     });
+    if (browserSignal.aborted || response.destroyed || response.writableEnded) return true;
     if (resolved.kind === "local") return false;
     if (resolved.kind === "error") {
       writeTypertError(response, rpcId, resolved.code, resolved.message, resolved.details);
@@ -707,7 +718,6 @@ export class RemotePeerWorkspaceFiles {
 
     const timeoutMs =
       method === "officeToPdf/render" ? this.officeRenderTimeoutMs : this.rpcTimeoutMs;
-    const { controller: browserAbort, detach } = attachBrowserDisconnectAbort(response, request);
     const timeoutController = new AbortController();
     const idleController = new AbortController();
     const timer = setTimeout(
@@ -715,7 +725,7 @@ export class RemotePeerWorkspaceFiles {
       timeoutMs,
     );
     const signal = AbortSignal.any([
-      browserAbort.signal,
+      browserSignal,
       timeoutController.signal,
       idleController.signal,
     ]);
@@ -734,7 +744,7 @@ export class RemotePeerWorkspaceFiles {
         ...resolved.peer.outboundFetchOptions?.(),
       });
 
-      if (browserAbort.signal.aborted || response.destroyed) {
+      if (browserSignal.aborted || response.destroyed) {
         await upstream.body?.cancel().catch(() => undefined);
         return true;
       }
@@ -794,7 +804,7 @@ export class RemotePeerWorkspaceFiles {
 
       if (mediaType === "application/json") {
         const text = await readBoundedText(upstream, this.maxJsonResponseBytes, signal);
-        if (browserAbort.signal.aborted || response.destroyed) return true;
+        if (browserSignal.aborted || response.destroyed) return true;
         let json: unknown;
         try {
           json = JSON.parse(text);
@@ -846,7 +856,7 @@ export class RemotePeerWorkspaceFiles {
       );
       return true;
     } catch (error) {
-      if (browserAbort.signal.aborted || response.destroyed || response.writableEnded) return true;
+      if (browserSignal.aborted || response.destroyed || response.writableEnded) return true;
       if (error instanceof ResponseTooLargeError) {
         writeTypertError(
           response,
@@ -882,7 +892,6 @@ export class RemotePeerWorkspaceFiles {
       return true;
     } finally {
       clearTimeout(timer);
-      detach();
       releaseSlot();
     }
   }
@@ -901,7 +910,10 @@ export class RemotePeerWorkspaceFiles {
   ): Promise<boolean> {
     if (!isRemoteWorkspaceScopeId(sessionId)) return false;
 
-    const resolved = this.resolveTarget(sessionId);
+    const browserSignal = browserDisconnectSignal(response, request);
+    if (browserSignal.aborted) return true;
+    const resolved = await this.resolveTarget(sessionId);
+    if (browserSignal.aborted || response.destroyed || response.writableEnded) return true;
     if (resolved.kind === "local") return false;
     if (resolved.kind === "error") {
       writePlainError(response, resolved.httpStatus, resolved.message);
@@ -919,10 +931,9 @@ export class RemotePeerWorkspaceFiles {
     }
 
     const query = new URLSearchParams({ threadId: resolved.threadId, path });
-    const { controller: browserAbort, detach } = attachBrowserDisconnectAbort(response, request);
     const timeoutController = new AbortController();
     const timer = setTimeout(() => timeoutController.abort(), this.downloadHandshakeTimeoutMs);
-    const signal = AbortSignal.any([browserAbort.signal, timeoutController.signal]);
+    const signal = AbortSignal.any([browserSignal, timeoutController.signal]);
     try {
       const targetOrigin = resolved.peer.httpOrigin?.() ?? resolved.peer.record.origin;
       const upstream = await peerOutboundFetch(
@@ -935,7 +946,7 @@ export class RemotePeerWorkspaceFiles {
           ...resolved.peer.outboundFetchOptions?.(),
         },
       );
-      if (browserAbort.signal.aborted || response.destroyed) return true;
+      if (browserSignal.aborted || response.destroyed) return true;
       if (upstream.status === 404 && upstream.headers.get(PEER_WORKSPACE_FILES_HEADER) !== "1") {
         writePlainError(response, 501, "remote peer upgrade required");
         return true;
@@ -970,12 +981,11 @@ export class RemotePeerWorkspaceFiles {
         );
       return true;
     } catch {
-      if (browserAbort.signal.aborted || response.destroyed || response.writableEnded) return true;
+      if (browserSignal.aborted || response.destroyed || response.writableEnded) return true;
       writePlainError(response, 502, "remote peer unavailable");
       return true;
     } finally {
       clearTimeout(timer);
-      detach();
       releaseSlot();
     }
   }
@@ -995,7 +1005,10 @@ export class RemotePeerWorkspaceFiles {
 
     const isHead = request.method === "HEAD";
     const path = grant ? grant.path : (url.searchParams.get("path") ?? "");
-    const resolved = this.resolveTarget(sessionId);
+    const browserSignal = browserDisconnectSignal(response, request);
+    if (browserSignal.aborted) return true;
+    const resolved = await this.resolveTarget(sessionId);
+    if (browserSignal.aborted || response.destroyed || response.writableEnded) return true;
     if (resolved.kind === "local") return false;
     if (resolved.kind === "error") {
       writePlainError(response, resolved.httpStatus, resolved.message, isHead);
@@ -1012,11 +1025,10 @@ export class RemotePeerWorkspaceFiles {
       return true;
     }
 
-    const { controller: browserAbort, detach } = attachBrowserDisconnectAbort(response, request);
     const handshakeAbort = new AbortController();
     const idleAbort = new AbortController();
     const timer = setTimeout(() => handshakeAbort.abort(), this.downloadHandshakeTimeoutMs);
-    const signal = AbortSignal.any([browserAbort.signal, handshakeAbort.signal, idleAbort.signal]);
+    const signal = AbortSignal.any([browserSignal, handshakeAbort.signal, idleAbort.signal]);
 
     const query = new URLSearchParams({ threadId: resolved.threadId, path });
     try {
@@ -1034,7 +1046,7 @@ export class RemotePeerWorkspaceFiles {
       // Handshake succeeded; switch from handshake timeout to per-chunk idle timeout.
       clearTimeout(timer);
 
-      if (browserAbort.signal.aborted || response.destroyed) {
+      if (browserSignal.aborted || response.destroyed) {
         await upstream.body?.cancel().catch(() => undefined);
         return true;
       }
@@ -1081,7 +1093,7 @@ export class RemotePeerWorkspaceFiles {
       });
       return true;
     } catch {
-      if (browserAbort.signal.aborted || response.destroyed || response.writableEnded) return true;
+      if (browserSignal.aborted || response.destroyed || response.writableEnded) return true;
       if (!response.headersSent) {
         writePlainError(response, 502, "remote peer unavailable", isHead);
       } else {
@@ -1090,7 +1102,6 @@ export class RemotePeerWorkspaceFiles {
       return true;
     } finally {
       clearTimeout(timer);
-      detach();
       releaseSlot();
     }
   }

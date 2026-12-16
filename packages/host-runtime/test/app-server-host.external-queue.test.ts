@@ -93,12 +93,16 @@ describe("External Thread follow-up queue", () => {
       });
       await checking.promise;
       if (holdTerminal) {
-        const touch = fixture.mappingStore.touch.bind(fixture.mappingStore);
-        vi.spyOn(fixture.mappingStore, "touch").mockImplementationOnce(async (id) => {
-          startedTerminalWrite.resolve();
-          await finishTerminalWrite.promise;
-          return touch(id);
-        });
+        const getDelegationByChild = fixture.mappingStore.getDelegationByChild.bind(
+          fixture.mappingStore,
+        );
+        vi.spyOn(fixture.mappingStore, "getDelegationByChild").mockImplementationOnce(
+          async (id) => {
+            startedTerminalWrite.resolve();
+            await finishTerminalWrite.promise;
+            return getDelegationByChild(id);
+          },
+        );
       }
       session.succeedTurn();
       if (holdTerminal) {

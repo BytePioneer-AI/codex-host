@@ -30,14 +30,28 @@ export function Checkbox({
 }) {
   return (
     <label className={clsx(css.checkbox, className)} title={title}>
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(event) => {
-          onChange(event.target.checked);
-        }}
-      />
+      <span className={css.control}>
+        <input
+          type="checkbox"
+          className={css.input}
+          checked={checked}
+          disabled={disabled}
+          onChange={(event) => {
+            onChange(event.target.checked);
+          }}
+        />
+        <span className={css.box} aria-hidden="true">
+          <svg className={css.check} viewBox="0 0 12 12" fill="none">
+            <path
+              d="M2.5 6.2L4.9 8.6L9.5 3.6"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+      </span>
       <span>{label}</span>
     </label>
   );

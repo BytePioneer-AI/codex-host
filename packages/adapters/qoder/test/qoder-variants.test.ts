@@ -152,8 +152,12 @@ for (const v of variants)
       });
       expect(checkQoderLogin).toHaveBeenCalledWith(
         v.command,
-        { QODER_SDK_CUSTOM_BASE_URL_BYOK: "1" },
+        {
+          QODER_SDK_CUSTOM_BASE_URL_BYOK: "1",
+          [v.variant === "cn" ? "QODERCN_EXPOSE_TOKEN_USAGE" : "QODER_EXPOSE_TOKEN_USAGE"]: "1",
+        },
         undefined,
+        expect.any(AbortSignal),
       );
     });
 

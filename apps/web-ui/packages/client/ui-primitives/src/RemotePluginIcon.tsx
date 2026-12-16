@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { HarnessPluginDescriptor } from "@codexhost/shared-contracts";
+import { harnessIconSources } from "./harness-icon-sources.ts";
 
 type Presentation = NonNullable<HarnessPluginDescriptor["iconStyle"]>;
 type Presentations = Record<string, Presentation | null>;
@@ -130,6 +131,7 @@ export function RemotePluginIcon({
   id,
   src,
   presentationUrl,
+  presentation: presentationProp,
   size,
   className,
   fallback,
@@ -137,6 +139,7 @@ export function RemotePluginIcon({
   id: string;
   src: string;
   presentationUrl: string;
+  presentation?: Presentation | null | undefined;
   size: number;
   className?: string;
   fallback: ReactNode;
@@ -216,8 +219,15 @@ export function RemotePluginIcon({
   }, [presentationUrl]);
   // Avoid flashing a fixed-black, padded source image while vector metadata loads.
   const activeCatalog = catalog?.url === presentationUrl ? catalog : null;
-  if (presentationUrl !== "" && !activeCatalog) return fallback;
-  const presentation = activeCatalog?.icons[id];
+  const inlinePresentation =
+    presentationProp !== undefined
+      ? presentationProp
+      : presentationUrl === ""
+        ? harnessIconSources(id).presentation
+        : undefined;
+  if (inlinePresentation === undefined && presentationUrl !== "" && !activeCatalog) return fallback;
+  const presentation =
+    inlinePresentation !== undefined ? inlinePresentation : activeCatalog?.icons[id];
   if (presentation?.vector) {
     const { paths, color, viewBox } = presentation.vector;
     return (
@@ -236,6 +246,7 @@ export function RemotePluginIcon({
       </svg>
     );
   }
+  if (!src) return fallback;
   const revision = activeCatalog?.freshRevision ?? 0;
   const bitmapSrc = revision > 0 ? `${src}${src.includes("?") ? "&" : "?"}v=${revision}` : src;
   return (

@@ -501,7 +501,7 @@ it("keeps an unarchive notification through an in-flight refresh archiveChanges 
     }
     return projects();
   };
-  const poll = bench.call("session/list");
+  const poll = bench.call("session/list", { refresh: true });
   await entered.promise;
   bench.host.changed(bench.id, "thread/unarchived");
   assert.equal(bench.sessions["refreshingArchiveChanges"]?.get(bench.id), false);
@@ -689,7 +689,7 @@ it("drains an existing refresh before requesting native archive confirmation", a
     }
     return request<T>(method, params);
   };
-  const poll = bench.call("session/list");
+  const poll = bench.call("session/list", { refresh: true });
   await entered.promise;
   const write = bench.call("workspace/archiveSession", { sessionId: id });
   await rejected.promise;
@@ -913,7 +913,7 @@ it("keeps a native archive notification newer than an in-flight catalog snapshot
     }
     return projects();
   };
-  await bench.call("session/list");
+  await bench.call("session/list", { refresh: true });
   assert.ok(bench.workspaces.isArchived("native-row"));
   await bench.call("session/list");
   assert.ok(bench.sessions["rows"].has("native-row"));

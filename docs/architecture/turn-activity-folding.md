@@ -20,7 +20,7 @@ Desktop 处理 `turn/completed` 时只读取状态、错误和耗时，不读取
 - Desktop 可见的最后一个条目是 `agentMessage`，其自身结果为成功且文本非空；
 - 满足时把该消息投影为 `final_answer`，其余消息保持 `phase: null`。推断只影响消息阶段，不改变回合结果。
 
-历史回合的 `unknown` 表示原生历史没有记录终止证据，而不是失败或取消；有证据时 Adapter 会给出 `failed` 或 `cancelled`。Claude Code 的会话记录不保存 SDK Result，按其规范历史回合一律为 `unknown`；Hermes 与 Cursor CLI 的历史同样不记录回合结果。Grok、CodeBuddy / WorkBuddy、Kiro CLI、Kimi Code、Qoder、Pi、OMP、OpenCode 仅在缺少终止证据时给出 `unknown`；DeepSeek Harness 不产生 `unknown`。
+历史回合的 `unknown` 表示原生历史没有记录终止证据，而不是失败或取消；有证据时 Adapter 会给出 `failed` 或 `cancelled`。Hermes 与 Cursor CLI 的历史不记录回合结果。Grok、CodeBuddy / WorkBuddy、Kiro CLI、Kimi Code、Qoder、Pi、OMP、OpenCode 仅在缺少终止证据时给出 `unknown`；DeepSeek Harness 不产生 `unknown`。Claude Code 的会话记录不保存 SDK Result：末条根级 assistant 带终态 stop_reason（`end_turn` / `stop_sequence`）且其后无未处理插话或工具结果时判 `succeeded`，其余保持 `unknown`。
 
 “可见条目”按 Desktop 实际收到的顺序计算：Todo 工具、无法解析的文件写入工具和空 Reasoning 不计入；同一回合的文件变更合并为一个汇总条目，位置在首次文件变更处。
 
@@ -39,7 +39,9 @@ Web 通常直接消费 Host 已投影的消息阶段，无需启动 Codex Deskto
 
 Host 在叠加后台汇报时保留前面已有的正式答复阶段。CLI 的 `thread read --view messages` 按回合内真实顺序返回用户输入与全部正式答复；运行中的回合仍只返回输入。`--view result` 仍只选择最新正式结果，不改变完成条件。
 
-最终答复正文按 Step 身份和正文分区保持可见，排序锚点只负责布局。附带推理和普通工具仍可折叠，包括最终答复之后到达的过程记录。Host 未确认最终答复时，整轮保持展开，与 Desktop 的折叠条件一致。
+最终答复正文按 Step 身份和正文分区保持可见，排序锚点只负责布局。附带推理和普通工具仍可折叠，包括最终答复之后到达的过程记录。Host 未确认最终答复时，默认保持整轮展开。
+
+Web 的「继续任务」会另起一轮。若前一轮已停止且没有最终答复，紧接的下一轮已加载起点、没有新用户输入、插话或触发通知，并成功完成且有来源确认的最终答复，前一轮的过程可以收起。启用整轮折叠时，「已停止」和「已完成」分别控制各自的过程，最终答复保持可见。此判断只影响展示，保留原有回合边界和状态。
 
 不同 Agent 消息分别映射到不同 Step，避免阶段说明和最终答复合并。同一消息 ID 在轮次结束时补全阶段，不重复追加正文。
 
@@ -78,7 +80,7 @@ Adapter 使用 `get_state` 确认的原生 Session ID、`message_start` 中的�
 - 折叠发生在回合结束时，而不是最终回复开始输出时；原生 Codex 在最终回复开始时即可折叠。
 - 回合以工具调用或文件变更收尾时不推断，过程保持展开。
 - 未标阶段的连续消息仍只对最后一条作结构推断；Web 与独立桌面端保留多条显式正式回复，官方 Codex Desktop 的前端折叠行为没有在此修改。
-- 取消或失败的回合不折叠，与原生 Codex 一致。
+- 失败的回合和未满足上述继续任务条件的已停止回合保持展开。
 - 对仅在缺少终止证据时才给出 `unknown` 的 Harness，这类回合更可能是异常结束；它们同样按已完成推断，最后一段文字会被当作最终回复，过程仍可展开查看。
 
 ## 与 Adapter 显式阶段的关系

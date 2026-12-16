@@ -415,7 +415,7 @@ codexhost(){
 
 #[cfg(unix)]
 #[test]
-fn repair_preserves_a_recorded_shared_data_directory_without_the_profile_environment() {
+fn repair_preserves_shared_host_options_without_the_profile_environment() {
     let root = std::env::temp_dir().join(format!("ssh-repair-shared-{}", std::process::id()));
     let mocks = r#"
 codexhost(){
@@ -449,6 +449,31 @@ codexhost(){
             "remote install --session desktop --shared-data /srv/shared",
             "6",
             0,
+        ),
+        (
+            "shared-native",
+            serde_json::json!({ "nativeHost": "shared" }),
+            "remote install --native-host shared",
+            "4",
+            0,
+        ),
+        (
+            "shared-native-custom-directory",
+            serde_json::json!({
+                "executionSession": "desktop",
+                "sharedDataDirectory": "/srv/shared host",
+                "nativeHost": "shared",
+            }),
+            "remote install --session desktop --shared-data /srv/shared host --native-host shared",
+            "8",
+            0,
+        ),
+        (
+            "invalid-native",
+            serde_json::json!({ "nativeHost": "unknown" }),
+            "",
+            "",
+            47,
         ),
         (
             "relative",
@@ -922,6 +947,7 @@ fn executes_initial_setup_and_refuses_an_existing_installation() {
     let value = format!("{mocks}{}", script(&r).unwrap());
     let first = Command::new("sh")
         .args(["-c", &value])
+        .env_remove("CODEX_HOME")
         .env("HOME", &root)
         .output()
         .unwrap();
@@ -929,7 +955,20 @@ fn executes_initial_setup_and_refuses_an_existing_installation() {
     let calls = std::fs::read_to_string(root.join("calls")).unwrap();
     assert_eq!(
         calls,
-        "cache add @codexhost/cli@1.2.3 --fetch-retries=0 --fetch-timeout=30000\ncache add @codexhost/cli-darwin-arm64@1.2.3 --fetch-retries=0 --fetch-timeout=30000\ninstall -g --prefer-offline @codexhost/cli@1.2.3 @codexhost/cli-darwin-arm64@1.2.3\nremote install\nremote start\n"
+        "cache add @codexhost/cli@1.2.3 --fetch-retries=0 --fetch-timeout=30000\ncache add @codexhost/cli-darwin-arm64@1.2.3 --fetch-retries=0 --fetch-timeout=30000\ninstall -g --prefer-offline @codexhost/cli@1.2.3 @codexhost/cli-darwin-arm64@1.2.3\nremote install --native-host shared\nremote start\n"
+    );
+    let isolated = root.join("isolated");
+    let custom = Command::new("sh")
+        .args(["-c", &value])
+        .env("HOME", &isolated)
+        .env("CODEX_HOME", isolated.join("custom"))
+        .output()
+        .unwrap();
+    assert!(custom.status.success());
+    assert!(
+        std::fs::read_to_string(isolated.join("calls"))
+            .unwrap()
+            .ends_with("remote install\nremote start\n")
     );
     std::fs::create_dir_all(root.join(".codexhost/remote")).unwrap();
     std::fs::write(root.join(".codexhost/remote/manifest.json"), "{}").unwrap();

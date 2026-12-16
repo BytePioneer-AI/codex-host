@@ -2922,6 +2922,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     const turnId = await startPiTurn(fixture, threadId, 48);
     const session = fixture.adapter.sessions[0];
     if (!session) throw new Error("Fake Pi Session was not opened");
+    const close = vi.spyOn(session, "close");
     await fixture.collector.waitFor((message) => turnEvent(message, "turn/started", turnId));
     const before = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(threadId));
 
@@ -2949,6 +2950,7 @@ describe("AppServerHost HarnessAdapter projection", () => {
     session.appendText("still running after archive");
     session.succeedTurn();
     await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+    expect(close).not.toHaveBeenCalled();
 
     writeRequest(fixture.desktopInput, {
       id: 50,

@@ -19,6 +19,15 @@ fn main() {
             .compile("codexhost_macos_notifications");
         println!("cargo:rustc-link-lib=framework=UserNotifications");
         println!("cargo:rustc-link-lib=framework=CoreServices");
+
+        println!("cargo:rerun-if-changed=src/macos_occlusion.m");
+        cc::Build::new()
+            .file("src/macos_occlusion.m")
+            .flag("-fobjc-arc")
+            .flag("-Wall")
+            .flag("-Wextra")
+            .compile("codexhost_macos_occlusion");
+        println!("cargo:rustc-link-lib=framework=AppKit");
     }
     // Unbundled macOS debug runs (`npm start app`) need an embedded Info.plist
     // so WKWebView exposes `navigator.mediaDevices` for voice input.
@@ -82,6 +91,7 @@ fn main() {
                 "sidebar_browser_set_bounds",
                 "sidebar_browser_nav_action",
                 "sidebar_browser_close",
+                "list_system_fonts",
             ])),
     )
     .expect("build Tauri desktop shell");

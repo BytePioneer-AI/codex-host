@@ -2,15 +2,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CLI_UPDATES_MUTED_KEY,
   DEFAULT_ORB_POSITION,
+  QUOTA_ORB_HIDDEN_ACCOUNTS_KEY,
   QUOTA_ORB_HIDDEN_KEY,
   QUOTA_ORB_POSITION_KEY,
   QUOTA_ORB_TOP_RATIO_KEY,
   opsPreferencesStore,
   reloadOpsPreferences,
   setCliUpdatesMuted,
+  setQuotaOrbAccountHidden,
+  setQuotaOrbAccountVisible,
   setQuotaOrbHidden,
   setQuotaOrbPosition,
+  syncKnownHarnessAccountKeys,
+  type HiddenQuotaOrbAccount,
 } from "../src/client/ops-preferences-store.ts";
+import { harnessReportedAccountKeys } from "../src/client/quota-orb-visibility.ts";
 import {
   getLiveQuotaEntry,
   publishOrbLiveQuota,
@@ -26,22 +32,50 @@ import {
 import {
   QUOTA_POPOVER_WIDTH,
   buildDroppedOrbPosition,
+  buildQuotaProbeFilter,
+  codexAccountKey,
   codexInstallationToCliCheckInput,
+  computeMaxVisibleOrbs,
   computeQuotaPopoverLayout,
   detectOrbSnapEdge,
   formatCompactPercent,
+  formatOrbPairLabels,
+  harnessAccountKey,
   mergeLiveQuotaCredits,
   quotaTone,
   reconcileFetchedAccountQuotas,
   remainingPercent,
   resolveOrbAnchor,
   selectOrbQuotas,
+  selectOrbWindowPair,
   shortHarnessName,
+  shouldBlockLiveQuotaMerge,
+  shouldSkipHarnessProbe,
   summarizeAccountQuotas,
   summarizeCliUpdates,
   worstQuotaTone,
+  type OpsAccountQuota,
   type OpsQuotaPeriodLabels,
+  type OpsQuotaWindow,
 } from "../src/client/ops-strip-model.ts";
+
+const ZH_LABELS: OpsQuotaPeriodLabels = {
+  fiveHour: "5 小时额度",
+  fiveHourShort: "5 小时",
+  fiveHourCompact: "5 小时",
+  sevenDay: "7 天额度",
+  sevenDayShort: "7 天",
+  sevenDayCompact: "7 天",
+  daily: "日额度",
+  dailyShort: "日额度",
+  weekly: "周额度",
+  weeklyShort: "周额度",
+  weeklyCompact: "周",
+  monthly: "月额度",
+  monthlyShort: "月额度",
+  monthlyCompact: "月",
+  fallback: "账号额度",
+};
 
 const LABELS: OpsQuotaPeriodLabels = {
   fiveHour: "5-hour limit",
@@ -49,6 +83,8 @@ const LABELS: OpsQuotaPeriodLabels = {
   sevenDay: "7-day limit",
   sevenDayShort: "7-day",
   weekly: "Weekly limit",
+  daily: "Daily limit",
+  dailyShort: "Daily",
   weeklyShort: "Weekly",
   monthly: "Monthly limit",
   monthlyShort: "Monthly",
@@ -148,6 +184,11 @@ describe("ops-strip-model", () => {
       "codex",
       "deepseek",
     ]);
+    expect(accounts.map(selectOrbWindowPair)).toMatchObject([
+      { outer: { remainingPercent: 14 }, inner: { remainingPercent: 60 } },
+      { outer: { remainingPercent: 64 }, inner: { remainingPercent: 48 } },
+      undefined,
+    ]);
     expect(worstQuotaTone(accounts)).toBe("warn");
   });
 
@@ -195,6 +236,10 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.harnessId).toBe("codex");
     expect(accounts[0]?.tightest?.tone).toBe("critical");
     expect(accounts[0]?.tightest?.remainingPercent).toBe(4);
+    expect(accounts.map(selectOrbWindowPair)).toMatchObject([
+      { outer: { remainingPercent: 4 }, inner: { remainingPercent: 60 } },
+      undefined,
+    ]);
     expect(accounts[1]?.harnessId).toBe("kimi");
     expect(accounts[1]?.tightest?.remainingPercent).toBe(75);
   });
@@ -244,10 +289,277 @@ describe("ops-strip-model", () => {
     expect(accounts[0]?.tightest?.remainingPercent).toBe(60);
     expect(accounts[0]?.tightest?.tone).toBe("normal");
     expect(accounts[0]?.windows).toHaveLength(4);
+    expect(accounts.map(selectOrbWindowPair)).toEqual([
+      {
+        outer: expect.objectContaining({ scopeLabel: "Gemini 模型", period: "five_hour" }),
+        inner: expect.objectContaining({ scopeLabel: "Gemini 模型", period: "weekly" }),
+      },
+    ]);
   });
 
-  it("limits floating orb stack to 3 orbs with accurate overflow count", () => {
+  it.each(["weekly", "monthly"] as const)(
+    "shows a native daily window with a %s window in detail order",
+    (periodType) => {
+      const [account] = summarizeAccountQuotas({
+        locale: "zh-CN",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "devin",
+            harnessName: "Devin",
+            account: {
+              credits: {
+                label: "Daily limit",
+                localizations: { "zh-CN": { label: "日额度" } },
+                periodType: "daily",
+                usedPercent: 95,
+                productUsage: [{ product: "Other limit", periodType, usagePercent: 20 }],
+              },
+            },
+          },
+        ],
+      });
+      if (!account) throw new Error("Expected a quota account");
+      expect(selectOrbWindowPair(account)).toMatchObject({
+        outer: { label: "日额度", remainingPercent: 5 },
+        inner: {
+          label: periodType === "weekly" ? LABELS.weekly : LABELS.monthly,
+          remainingPercent: 80,
+        },
+      });
+    },
+  );
+
+  it("formats compact dual-ring labels and strips redundant scopes across Harnesses", () => {
     const accounts = summarizeAccountQuotas({
+      locale: "zh-CN",
+      labels: ZH_LABELS,
+      codexAccounts: [
+        {
+          account: { accountId: "codex-1", label: "Codex" },
+          usage: {
+            accountId: "codex-1",
+            usage: null,
+            freshness: "live",
+            observedAt: "2026-12-11T10:00:00Z",
+            accountCredits: {
+              usedPercent: 24,
+              periodType: "five_hour",
+              productUsage: [{ product: "weekly", periodType: "seven_day", usagePercent: 62 }],
+            },
+          },
+        },
+      ],
+      harnessInspections: [
+        {
+          harnessId: "cursor-cli",
+          harnessName: "Cursor",
+          account: {
+            credits: {
+              usedPercent: 38,
+              periodType: "monthly",
+              scope: { id: "auto", label: "Auto" },
+              productUsage: [
+                {
+                  product: "api",
+                  periodType: "monthly",
+                  scope: { id: "api", label: "API" },
+                  usagePercent: 12,
+                },
+              ],
+            },
+          },
+        },
+        {
+          harnessId: "devin",
+          harnessName: "Devin",
+          account: {
+            credits: {
+              label: "Daily limit",
+              localizations: { "zh-CN": { label: "日额度" } },
+              periodType: "daily",
+              usedPercent: 83,
+              productUsage: [{ product: "Weekly", periodType: "weekly", usagePercent: 30 }],
+            },
+          },
+        },
+        {
+          harnessId: "kimi-code",
+          harnessName: "Kimi Code",
+          account: {
+            credits: {
+              usedPercent: 20,
+              periodType: "five_hour",
+              scope: { id: "kimi-code", label: "Kimi Code" },
+              productUsage: [{ product: "weekly", periodType: "weekly", usagePercent: 45 }],
+            },
+          },
+        },
+        {
+          harnessId: "antigravity",
+          harnessName: "Antigravity CLI",
+          account: {
+            credits: {
+              usedPercent: 15,
+              periodType: "five_hour",
+              scope: { id: "gemini", label: "Gemini 模型" },
+              productUsage: [
+                {
+                  product: "gemini-weekly",
+                  periodType: "weekly",
+                  scope: { id: "gemini", label: "Gemini 模型" },
+                  usagePercent: 55,
+                },
+              ],
+            },
+          },
+        },
+        {
+          harnessId: "claude-code",
+          harnessName: "Claude Code",
+          account: {
+            credits: {
+              usedPercent: 10,
+              periodType: "five_hour",
+              productUsage: [
+                {
+                  product: "sonnet-weekly",
+                  periodType: "seven_day",
+                  scope: { id: "sonnet", label: "Sonnet" },
+                  usagePercent: 35,
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+
+    const byId = new Map(accounts.map((account) => [account.harnessId, account]));
+    const pairOf = (id: string) => {
+      const account = byId.get(id);
+      if (!account) throw new Error(`Missing ${id}`);
+      const pair = selectOrbWindowPair(account);
+      if (!pair) throw new Error(`Expected dual pair for ${id}`);
+      return formatOrbPairLabels(account, pair);
+    };
+
+    expect(pairOf("codex")).toEqual({ outer: "5 小时", inner: "7 天" });
+    expect(pairOf("cursor-cli")).toEqual({ outer: "Auto", inner: "API" });
+    expect(pairOf("devin")).toEqual({ outer: "日", inner: "周" });
+    expect(pairOf("kimi-code")).toEqual({ outer: "5 小时", inner: "周" });
+    expect(pairOf("antigravity")).toEqual({ outer: "5 小时", inner: "周" });
+    expect(pairOf("claude-code")).toEqual({ outer: "5 小时", inner: "Sonnet · 7 天" });
+
+    const [enDevin, enCodex] = summarizeAccountQuotas({
+      locale: "en-US",
+      labels: LABELS,
+      codexAccounts: [
+        {
+          account: { accountId: "codex-en", label: "Codex" },
+          usage: {
+            accountId: "codex-en",
+            usage: { planFiveHourUsedPercent: 30, planSevenDayUsedPercent: 50 },
+            freshness: "live",
+            observedAt: "2026-12-11T10:00:00Z",
+          },
+        },
+      ],
+      harnessInspections: [
+        {
+          harnessId: "devin",
+          harnessName: "Devin",
+          account: {
+            credits: {
+              label: "Daily limit",
+              periodType: "daily",
+              usedPercent: 80,
+              productUsage: [{ product: "Weekly", periodType: "weekly", usagePercent: 25 }],
+            },
+          },
+        },
+      ],
+    });
+    expect(enDevin?.harnessId).toBe("devin");
+    expect(enCodex?.harnessId).toBe("codex");
+    expect(formatOrbPairLabels(enDevin!, selectOrbWindowPair(enDevin!)!)).toEqual({
+      outer: "Daily",
+      inner: "Weekly",
+    });
+    expect(formatOrbPairLabels(enCodex!, selectOrbWindowPair(enCodex!)!)).toEqual({
+      outer: "5h",
+      inner: "7d",
+    });
+  });
+
+  it("shows daily before weekly within a group even when weekly is primary", () => {
+    const scope = { id: "shared", label: "Shared" };
+    const [account] = summarizeAccountQuotas({
+      locale: "en-US",
+      labels: LABELS,
+      codexAccounts: [],
+      harnessInspections: [
+        {
+          harnessId: "example",
+          harnessName: "Example",
+          account: {
+            credits: {
+              scope,
+              periodType: "weekly",
+              usedPercent: 80,
+              productUsage: [{ product: "Daily", scope, periodType: "daily", usagePercent: 25 }],
+            },
+          },
+        },
+      ],
+    });
+
+    expect(account && selectOrbWindowPair(account)).toMatchObject({
+      outer: { label: "Daily" },
+      inner: { label: "Weekly" },
+    });
+  });
+
+  it.each([
+    { monthlyUsed: 97, remaining: 3 },
+    { monthlyUsed: 20, remaining: 25 },
+  ])(
+    "pairs the 5-hour ring with the longest period when monthly usage is $monthlyUsed%",
+    ({ monthlyUsed, remaining }) => {
+      const [account] = summarizeAccountQuotas({
+        locale: "en-US",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "example",
+            harnessName: "Example",
+            account: {
+              credits: {
+                usedPercent: 75,
+                periodType: "five_hour",
+                productUsage: [
+                  { product: "Weekly limit", periodType: "weekly", usagePercent: 50 },
+                  { product: "Monthly limit", periodType: "monthly", usagePercent: monthlyUsed },
+                ],
+              },
+            },
+          },
+        ],
+      });
+      if (!account) throw new Error("Expected a quota account");
+      expect(account.windows).toHaveLength(3);
+      expect(account.tightest?.remainingPercent).toBe(remaining);
+      expect(selectOrbWindowPair(account)).toEqual({
+        outer: expect.objectContaining({ period: "five_hour" }),
+        inner: expect.objectContaining({ period: "monthly" }),
+      });
+    },
+  );
+
+  it("shows 4 accounts directly without a +1 row and collapses 5+ accounts to 3 + overflow", () => {
+    const fourAccounts = summarizeAccountQuotas({
       locale: "en-US",
       labels: LABELS,
       codexAccounts: [],
@@ -275,9 +587,28 @@ describe("ops-strip-model", () => {
       ],
     });
 
-    const selected = selectOrbQuotas(accounts);
-    expect(selected.visible).toHaveLength(3);
-    expect(selected.overflowCount).toBe(1);
+    const selectedFour = selectOrbQuotas(fourAccounts);
+    expect(selectedFour.visible).toHaveLength(4);
+    expect(selectedFour.overflowCount).toBe(0);
+
+    const fiveAccounts = [
+      ...fourAccounts,
+      ...summarizeAccountQuotas({
+        locale: "en-US",
+        labels: LABELS,
+        codexAccounts: [],
+        harnessInspections: [
+          {
+            harnessId: "deepseek",
+            harnessName: "DeepSeek",
+            account: { balance: { amount: 42.5, currency: "CNY" } },
+          },
+        ],
+      }),
+    ];
+    const selectedFive = selectOrbQuotas(fiveAccounts);
+    expect(selectedFive.visible).toHaveLength(3);
+    expect(selectedFive.overflowCount).toBe(2);
     expect(shortHarnessName("github-copilot", "GitHub Copilot")).toBe("Copilot");
     expect(shortHarnessName("antigravity", "Antigravity")).toBe("Antigravity");
   });
@@ -561,6 +892,9 @@ describe("ops-preferences-store", () => {
           setItem: (key: string, value: string) => {
             storage.set(key, value);
           },
+          removeItem: (key: string) => {
+            storage.delete(key);
+          },
         },
       },
     });
@@ -573,6 +907,8 @@ describe("ops-preferences-store", () => {
       quotaOrbHidden: false,
       quotaOrbPosition: DEFAULT_ORB_POSITION,
       hasCustomOrbPosition: false,
+      quotaOrbHiddenAccounts: [],
+      knownHarnessAccountKeys: {},
     });
 
     setCliUpdatesMuted(true);
@@ -591,6 +927,8 @@ describe("ops-preferences-store", () => {
       quotaOrbHidden: true,
       quotaOrbPosition: { xRatio: 0.42, yRatio: 0.35, edge: null },
       hasCustomOrbPosition: true,
+      quotaOrbHiddenAccounts: [],
+      knownHarnessAccountKeys: {},
     });
 
     setCliUpdatesMuted(false);
@@ -729,5 +1067,576 @@ describe("ops-preferences-store", () => {
     expect(cache.getCodex()).toBeUndefined();
     expect(summarizeCachedCliUpdates(cache)).toEqual([]);
     unsubscribe();
+  });
+});
+
+describe("selectOrbWindowPair", () => {
+  const quotaWindow = (
+    overrides: Partial<OpsQuotaWindow> & { label: string; usedPercent: number },
+  ): OpsQuotaWindow => ({
+    remainingPercent: 100 - overrides.usedPercent,
+    tone: "normal",
+    ...overrides,
+  });
+
+  const asAccount = (windows: OpsQuotaWindow[]): OpsAccountQuota =>
+    ({ windows }) as OpsAccountQuota;
+
+  it("pairs the 5-hour and account-level 7-day windows for zhipu-style accounts", () => {
+    const account = asAccount([
+      quotaWindow({ label: "5-hour window", period: "five_hour", usedPercent: 15 }),
+      quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+      quotaWindow({
+        label: "Monthly tool calls",
+        period: "monthly",
+        scopeLabel: "Tool calls",
+        usedPercent: 6.3,
+      }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "five_hour" }),
+      inner: expect.objectContaining({ period: "seven_day" }),
+    });
+  });
+
+  it("pairs model-scoped windows after the account-level 7-day window", () => {
+    const account = asAccount([
+      quotaWindow({ label: "5-hour window", period: "five_hour", usedPercent: 15 }),
+      quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+      quotaWindow({
+        label: "Opus · 7 天",
+        period: "seven_day",
+        scopeLabel: "Opus",
+        usedPercent: 40,
+      }),
+      quotaWindow({
+        label: "Sonnet · 7 天",
+        period: "seven_day",
+        scopeLabel: "Sonnet",
+        usedPercent: 55,
+      }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ label: "5-hour window" }),
+      inner: expect.objectContaining({ label: "7 天额度" }),
+    });
+  });
+
+  it("maps periods over arrival order (kimi-style reversed detail order)", () => {
+    const account = asAccount([
+      quotaWindow({ label: "周额度", period: "weekly", usedPercent: 25 }),
+      quotaWindow({ label: "5 小时额度", period: "five_hour", usedPercent: 75 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "five_hour" }),
+      inner: expect.objectContaining({ period: "weekly" }),
+    });
+  });
+
+  it("pairs the longest period when no 7-day window exists", () => {
+    const account = asAccount([
+      quotaWindow({ label: "5-hour window", period: "five_hour", usedPercent: 15 }),
+      quotaWindow({ label: "Weekly", period: "weekly", usedPercent: 40 }),
+      quotaWindow({
+        label: "Monthly tool calls",
+        period: "monthly",
+        scopeLabel: "Tool calls",
+        usedPercent: 6.3,
+      }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "five_hour" }),
+      inner: expect.objectContaining({ period: "monthly" }),
+    });
+  });
+
+  it("keeps detail order when every candidate shares one period band", () => {
+    const account = asAccount([
+      quotaWindow({ label: "Auto", period: "monthly", usedPercent: 10 }),
+      quotaWindow({ label: "API", period: "monthly", usedPercent: 80 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ label: "Auto" }),
+      inner: expect.objectContaining({ label: "API" }),
+    });
+  });
+
+  it("pairs the 7-day window with monthly when no shorter window exists", () => {
+    const account = asAccount([
+      quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+      quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "seven_day" }),
+      inner: expect.objectContaining({ period: "monthly" }),
+    });
+  });
+
+  it("keeps monthly inside when a second 7-day window follows the outer one", () => {
+    const account = asAccount([
+      quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+      quotaWindow({ label: "Bonus · 7 天", period: "seven_day", usedPercent: 20 }),
+      quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ label: "7 天额度" }),
+      inner: expect.objectContaining({ label: "Monthly" }),
+    });
+  });
+
+  it("never lets an unknown period take the outer ring", () => {
+    // Copilot-style adapters emit the literal "unknown" periodType.
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "Pool", period: "unknown", usedPercent: 70 }),
+          quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+        ]),
+      ),
+    ).toEqual({
+      outer: expect.objectContaining({ period: "monthly" }),
+      inner: expect.objectContaining({ label: "Pool" }),
+    });
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "7 天额度", period: "seven_day", usedPercent: 90 }),
+          quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+          quotaWindow({ label: "Pool", period: "unknown", usedPercent: 70 }),
+        ]),
+      ),
+    ).toEqual({
+      outer: expect.objectContaining({ period: "seven_day" }),
+      inner: expect.objectContaining({ period: "monthly" }),
+    });
+  });
+
+  it("treats a missing period like an unknown one", () => {
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "Monthly", period: "monthly", usedPercent: 40 }),
+          quotaWindow({ label: "Pool", usedPercent: 70 }),
+        ]),
+      ),
+    ).toEqual({
+      outer: expect.objectContaining({ period: "monthly" }),
+      inner: expect.objectContaining({ label: "Pool" }),
+    });
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "Pool A", usedPercent: 10 }),
+          quotaWindow({ label: "Pool B", usedPercent: 70 }),
+        ]),
+      ),
+    ).toEqual({
+      outer: expect.objectContaining({ label: "Pool A" }),
+      inner: expect.objectContaining({ label: "Pool B" }),
+    });
+  });
+
+  it("ranks daily above the weekly band", () => {
+    const account = asAccount([
+      quotaWindow({ label: "Daily", period: "daily", usedPercent: 30 }),
+      quotaWindow({ label: "Weekly", period: "seven_day", usedPercent: 60 }),
+    ]);
+    expect(selectOrbWindowPair(account)).toEqual({
+      outer: expect.objectContaining({ period: "daily" }),
+      inner: expect.objectContaining({ period: "seven_day" }),
+    });
+  });
+
+  it("returns undefined when three pools share one period band", () => {
+    expect(
+      selectOrbWindowPair(
+        asAccount([
+          quotaWindow({ label: "Pool A", period: "unknown", usedPercent: 10 }),
+          quotaWindow({ label: "Pool B", period: "unknown", usedPercent: 70 }),
+          quotaWindow({ label: "Pool C", period: "unknown", usedPercent: 40 }),
+        ]),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("returns undefined for a single window", () => {
+    expect(
+      selectOrbWindowPair(
+        asAccount([quotaWindow({ label: "5-hour window", period: "five_hour", usedPercent: 15 })]),
+      ),
+    ).toBeUndefined();
+  });
+});
+
+describe("quota orb account visibility model", () => {
+  const quota = (
+    overrides: Partial<OpsAccountQuota> & { accountKey: string; harnessId: string },
+  ): OpsAccountQuota => ({
+    id: overrides.accountKey,
+    harnessName: overrides.harnessId,
+    shortName: overrides.harnessId,
+    windows: [],
+    ...overrides,
+  });
+
+  it("builds stable account keys without indexes or plan churn", () => {
+    expect(codexAccountKey("acct-1")).toBe("codex:acct-1");
+    // Label and email both persist in the identity, so one mailbox on two Providers of the
+    // same Harness never shares a key.
+    expect(
+      harnessReportedAccountKeys("pi", [
+        "A@B.com",
+        "Team seat",
+        "Anthropic\x00dev@x.example",
+        "OpenAI Codex\x00dev@x.example",
+        "",
+      ]),
+    ).toEqual([
+      "harness:pi:a@b.com",
+      "harness:pi:team seat",
+      "harness:pi:anthropic\x00dev@x.example",
+      "harness:pi:openai codex\x00dev@x.example",
+      "harness:pi:default",
+    ]);
+    // Same identity always maps to the same key regardless of sibling ordering.
+    expect(harnessAccountKey("pi", "A@B.com")).toBe(harnessAccountKey("pi", "a@b.com "));
+  });
+
+  it("caps desktop orbs by viewport height and keeps the mobile compact cap", () => {
+    expect(computeMaxVisibleOrbs(900, false)).toBe(10);
+    expect(computeMaxVisibleOrbs(720, false)).toBe(8);
+    expect(computeMaxVisibleOrbs(500, false)).toBe(5);
+    expect(computeMaxVisibleOrbs(120, false)).toBe(1);
+    expect(computeMaxVisibleOrbs(900, true)).toBe(3);
+  });
+
+  it("skips a harness probe only when every known account is hidden", () => {
+    const hidden = new Set(["harness:pi:a@b.com"]);
+    expect(
+      shouldSkipHarnessProbe("pi", hidden, {
+        pi: ["harness:pi:a@b.com", "harness:pi:second"],
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipHarnessProbe("pi", new Set([...hidden, "harness:pi:second"]), {
+        pi: ["harness:pi:a@b.com", "harness:pi:second"],
+      }),
+    ).toBe(true);
+    // Never-probed Harnesses must always be probed.
+    expect(shouldSkipHarnessProbe("grok", hidden, {})).toBe(false);
+  });
+
+  it("derives the passive probe filter from hidden preferences", () => {
+    expect(buildQuotaProbeFilter([], {})).toBeUndefined();
+    const filter = buildQuotaProbeFilter(
+      [
+        { key: "codex:acct-1", harnessId: "codex" },
+        { key: "harness:pi:a@b.com", harnessId: "pi" },
+      ],
+      { pi: ["harness:pi:a@b.com"] },
+    );
+    expect(filter).toEqual({
+      hiddenCodexKeys: new Set(["codex:acct-1"]),
+      skippedHarnessIds: new Set(["pi"]),
+    });
+  });
+
+  it("gives same-mailbox provider accounts distinct stable keys", () => {
+    const accounts = summarizeAccountQuotas({
+      locale: "zh-CN",
+      labels: ZH_LABELS,
+      codexAccounts: [],
+      harnessInspections: [
+        {
+          harnessId: "omp",
+          harnessName: "OMP",
+          account: undefined,
+          accounts: [
+            {
+              label: "Anthropic",
+              email: "dev@x.example",
+              credits: { periodType: "monthly", usedPercent: 20 },
+            },
+            {
+              label: "OpenAI Codex",
+              email: "dev@x.example",
+              credits: { periodType: "monthly", usedPercent: 30 },
+            },
+            { credits: { periodType: "monthly", usedPercent: 40 } },
+            { credits: { periodType: "monthly", usedPercent: 50 } },
+          ],
+        },
+      ],
+    });
+    const keys = accounts.map((account) => account.accountKey);
+    // Four distinct keys regardless of sort order: one switch governs exactly one account.
+    expect(new Set(keys).size).toBe(keys.length);
+    expect([...keys].sort()).toEqual(
+      [
+        "harness:omp:anthropic\u0000dev@x.example",
+        "harness:omp:openai codex\u0000dev@x.example",
+        "harness:omp:default",
+        "harness:omp:default#2",
+      ].sort(),
+    );
+  });
+
+  it("blocks live merges that would resurrect hidden accounts", () => {
+    const hidden = [
+      { key: "codex:acct-1", harnessId: "codex" },
+      { key: "harness:pi:x", harnessId: "pi" },
+    ];
+    const knownKeys = { pi: ["harness:pi:x"] };
+    // Fully hidden Harness: sessions must not resurrect it.
+    expect(shouldBlockLiveQuotaMerge([], { harnessId: "pi" }, hidden, knownKeys)).toBe(true);
+    // Hidden Codex account on a cold start (no loaded Codex entry): the synthesized
+    // placeholder would carry a bogus key, so the merge is blocked.
+    expect(shouldBlockLiveQuotaMerge([], { harnessId: "codex" }, hidden, knownKeys)).toBe(true);
+    // A loaded Codex account (visible sibling) keeps receiving live updates.
+    expect(
+      shouldBlockLiveQuotaMerge(
+        [quota({ accountKey: "codex:acct-2", harnessId: "codex" })],
+        { harnessId: "codex" },
+        hidden,
+        knownKeys,
+      ),
+    ).toBe(false);
+    // Nothing hidden: merges always flow.
+    expect(shouldBlockLiveQuotaMerge([], { harnessId: "codex" }, [], {})).toBe(false);
+    expect(shouldBlockLiveQuotaMerge([], { harnessId: "grok" }, hidden, knownKeys)).toBe(false);
+  });
+
+  it("keeps skipped accounts in reconcile so re-enabling renders without a blank flash", () => {
+    const previous = [
+      quota({
+        accountKey: "codex:a",
+        harnessId: "codex",
+        tightest: { label: "5h", usedPercent: 10, remainingPercent: 90, tone: "normal" },
+      }),
+      quota({ accountKey: "harness:pi:x", harnessId: "pi" }),
+      quota({ accountKey: "harness:kimi:y", harnessId: "kimi-code" }),
+    ];
+    const fetched = [
+      quota({
+        accountKey: "codex:a",
+        harnessId: "codex",
+        tightest: { label: "5h", usedPercent: 10, remainingPercent: 90, tone: "normal" },
+      }),
+      quota({ accountKey: "harness:kimi:y", harnessId: "kimi-code" }),
+    ];
+    const outcome = {
+      codexOk: true,
+      harnessOk: true,
+      accounts: fetched,
+      skippedAccountKeys: new Set(["harness:pi:x"]),
+      skippedHarnessIds: new Set<string>(),
+    };
+    const merged = reconcileFetchedAccountQuotas(previous, outcome);
+    expect(merged.accounts.map((account) => account.accountKey)).toEqual([
+      "codex:a",
+      "harness:kimi:y",
+      "harness:pi:x",
+    ]);
+    expect(merged.shouldAdvanceTimestamp).toBe(true);
+
+    // Without skip metadata the fetch result replaces wholesale, as before.
+    const replaced = reconcileFetchedAccountQuotas(previous, {
+      codexOk: true,
+      harnessOk: true,
+      accounts: fetched,
+    });
+    expect(replaced.accounts.map((account) => account.accountKey)).toEqual([
+      "codex:a",
+      "harness:kimi:y",
+    ]);
+  });
+});
+
+describe("quota orb hidden-account preferences", () => {
+  const storage = new Map<string, string>();
+
+  beforeEach(() => {
+    storage.clear();
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        localStorage: {
+          getItem: (key: string) => storage.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            storage.set(key, value);
+          },
+          removeItem: (key: string) => {
+            storage.delete(key);
+          },
+        },
+      },
+    });
+    reloadOpsPreferences();
+  });
+
+  const piEntry = (key: string): HiddenQuotaOrbAccount => ({
+    key,
+    harnessId: "pi",
+    harnessName: "Pi",
+    accountLabel: key.endsWith("a@b.com") ? "a@b.com" : undefined,
+  });
+
+  it("persists hidden entries with harness keys and restores them after reload", () => {
+    setQuotaOrbAccountHidden(piEntry("harness:pi:a@b.com"), [
+      "harness:pi:a@b.com",
+      "harness:pi:second",
+    ]);
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([
+      piEntry("harness:pi:a@b.com"),
+    ]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({
+      pi: ["harness:pi:a@b.com", "harness:pi:second"],
+    });
+
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toHaveLength(1);
+
+    // Re-showing the last hidden account clears the harness bookkeeping and the storage row.
+    setQuotaOrbAccountVisible("harness:pi:a@b.com");
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({});
+    expect(storage.get(QUOTA_ORB_HIDDEN_ACCOUNTS_KEY)).toBeUndefined();
+  });
+
+  it("syncs observed harness keys only while a harness still hides an account", () => {
+    setQuotaOrbAccountHidden(piEntry("harness:pi:a@b.com"));
+    syncKnownHarnessAccountKeys("pi", ["harness:pi:a@b.com", "harness:pi:new"]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({
+      pi: ["harness:pi:a@b.com", "harness:pi:new"],
+    });
+
+    // Nothing hidden for this harness: no bookkeeping is kept.
+    syncKnownHarnessAccountKeys("grok", ["harness:grok:one"]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({
+      pi: ["harness:pi:a@b.com", "harness:pi:new"],
+    });
+
+    setQuotaOrbAccountVisible("harness:pi:a@b.com");
+    syncKnownHarnessAccountKeys("pi", ["harness:pi:a@b.com"]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({});
+  });
+
+  it("drops corrupt storage rows instead of failing the load", () => {
+    storage.set(
+      QUOTA_ORB_HIDDEN_ACCOUNTS_KEY,
+      JSON.stringify({
+        accounts: [
+          { key: "harness:pi:ok", harnessId: "pi", harnessName: "Pi" },
+          { key: "" },
+          "junk",
+          { key: "harness:pi:ok", harnessId: "pi", harnessName: "Pi" },
+        ],
+        knownHarnessKeys: { pi: ["harness:pi:ok"], bad: "nope" },
+      }),
+    );
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([
+      { key: "harness:pi:ok", harnessId: "pi", harnessName: "Pi" },
+    ]);
+    expect(opsPreferencesStore.getSnapshot().knownHarnessAccountKeys).toEqual({
+      pi: ["harness:pi:ok"],
+    });
+
+    storage.set(QUOTA_ORB_HIDDEN_ACCOUNTS_KEY, "{not json");
+    reloadOpsPreferences();
+    expect(opsPreferencesStore.getSnapshot().quotaOrbHiddenAccounts).toEqual([]);
+  });
+});
+
+describe("Codex Free monthly quota and creditBalance summarization", () => {
+  it("retains Codex accounts with monthly window + creditBalance and credits-only Codex accounts", () => {
+    const labels = {
+      fiveHour: "5 小时额度",
+      fiveHourShort: "5 小时",
+      sevenDay: "7 天额度",
+      sevenDayShort: "7 天",
+      daily: "日额度",
+      dailyShort: "日额度",
+      weekly: "周额度",
+      weeklyShort: "周额度",
+      monthly: "月额度",
+      monthlyShort: "月额度",
+      fallback: "额度",
+    };
+
+    const summarized = summarizeAccountQuotas({
+      codexAccounts: [
+        {
+          account: {
+            accountId: "acct-free",
+            label: "free@example.test",
+            email: "free@example.test",
+            planType: "free",
+          },
+          usage: {
+            accountId: "acct-free",
+            usage: null,
+            accountCredits: {
+              usedPercent: 0,
+              periodType: "monthly",
+              resetsAt: "2026-12-23T12:00:00.000Z",
+              creditBalance: { balance: 62103.09905 },
+            },
+            freshness: "live",
+            observedAt: "2026-12-15T10:00:00.000Z",
+          },
+        },
+        {
+          account: {
+            accountId: "acct-credits-only",
+            label: "credits@example.test",
+            email: "credits@example.test",
+            planType: "team",
+          },
+          usage: {
+            accountId: "acct-credits-only",
+            usage: null,
+            accountCredits: {
+              periodType: "unknown",
+              creditBalance: { balance: 1200 },
+            },
+            freshness: "live",
+            observedAt: "2026-12-15T10:00:00.000Z",
+          },
+        },
+      ],
+      harnessInspections: [],
+      locale: "zh-CN",
+      labels,
+    });
+
+    expect(summarized).toHaveLength(2);
+    const free = summarized.find((a) => a.accountLabel === "free@example.test");
+    expect(free?.plan).toBe("Free");
+    expect(free?.tightest?.period).toBe("monthly");
+    expect(free?.tightest?.remainingPercent).toBe(100);
+    expect(free?.creditBalance).toEqual({ balance: 62103.09905 });
+
+    const creditsOnly = summarized.find((a) => a.accountLabel === "credits@example.test");
+    expect(creditsOnly?.tightest).toBeUndefined();
+    expect(creditsOnly?.windows).toEqual([]);
+    expect(creditsOnly?.creditBalance).toEqual({ balance: 1200 });
+
+    // Live quota merge also retains a credits-only Codex update.
+    const merged = mergeLiveQuotaCredits(
+      [],
+      {
+        harnessId: "codex",
+        harnessName: "Codex",
+        accountCredits: {
+          periodType: "unknown",
+          creditBalance: { unlimited: true },
+        },
+      },
+      "zh-CN",
+      labels,
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.creditBalance).toEqual({ unlimited: true });
   });
 });

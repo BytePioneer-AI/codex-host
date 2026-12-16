@@ -2,8 +2,6 @@ use std::fs;
 use std::fs::OpenOptions;
 use std::io;
 use std::io::Write;
-#[cfg(unix)]
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -15,6 +13,7 @@ use std::time::{Duration, Instant};
 const ACTIVE_UPDATE_LOCK_FILE: &str = "active-update-v1.lock";
 const STATUS_FILE: &str = "status-v1.json";
 const REQUEST_FILE: &str = "request-v1.json";
+const UPDATER_LOG_FILE: &str = "updater.log";
 #[cfg(not(target_os = "windows"))]
 const UPDATER_FILE: &str = "codexhost-updater";
 #[cfg(target_os = "windows")]
@@ -311,20 +310,50 @@ fn transfer_lock_to_updater(pending: &PendingUpdate, updater_pid: u32) -> io::Re
 /// tree it stops. The Launcher itself is outside the Shim's kill-on-close Job, so
 /// starting the Updater here (not from the Host Runtime) keeps it out of that Job.
 #[cfg(unix)]
-fn detach_updater(command: &mut Command) {
-    command
-        .env_remove(codexhost_platform::CODEX_DESKTOP_MANAGED_ENV)
-        .env_remove(codexhost_platform::CODEX_SERVICE_OWNER_ENV);
-    command.process_group(0);
+fn detach_updater(command: &mut Command) -> io::Result<()> {
+    codexhost_platform::configure_detached_service_command(command)
+        .map_err(|error| io::Error::other(error.to_string()))
 }
 
 #[cfg(target_os = "windows")]
-fn detach_updater(command: &mut Command) {
+fn detach_updater(command: &mut Command) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    Ok(())
+}
+
+fn updater_log_path(status_path: &Path) -> PathBuf {
+    status_path.with_file_name(UPDATER_LOG_FILE)
+}
+
+fn open_updater_log(path: &Path) -> io::Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn configure_updater_stdio(command: &mut Command, status_path: &Path) {
+    command.stdin(Stdio::null());
+    let opened = open_updater_log(&updater_log_path(status_path))
+        .and_then(|stderr| stderr.try_clone().map(|stdout| (stdout, stderr)));
+    match opened {
+        Ok((stdout, stderr)) => {
+            command
+                .stdout(Stdio::from(stdout))
+                .stderr(Stdio::from(stderr));
+        }
+        Err(_) => {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -368,12 +397,9 @@ fn start_pending_update_for(
             .arg(&pending.request_path)
             // npm downloads the update package and needs the same proxy as the Host.
             .envs(codexhost_platform::proxy_environment());
-        detach_updater(&mut command);
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        detach_updater(&mut command)?;
+        configure_updater_stdio(&mut command, &pending.status_path);
+        let mut child = command.spawn()?;
         if let Err(error) = transfer_lock_to_updater(&pending, child.id()) {
             let _ = child.kill();
             let _ = child.wait();
@@ -411,9 +437,11 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     use super::atomic_replace_file;
+    #[cfg(unix)]
+    use super::detach_updater;
     use super::{ACTIVE_UPDATE_LOCK_FILE, PendingUpdate, waiting_for_launcher_exit_at};
     #[cfg(unix)]
-    use super::{STATUS_FILE, wait_for_updater_ready};
+    use super::{STATUS_FILE, UPDATER_LOG_FILE, configure_updater_stdio, wait_for_updater_ready};
     use super::{pending_startable_update_at, pending_update_at, transfer_lock_to_updater};
 
     fn fixture_directory(label: &str) -> PathBuf {
@@ -686,5 +714,91 @@ mod tests {
         assert_eq!(status["error"], original_error);
         assert_eq!(status["updatedAt"], 2);
         fs::remove_dir_all(fixture).expect("remove preflight error fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redirects_updater_stdio_to_updater_log_and_falls_back_when_unopenable() {
+        let fixture = fixture_directory("updater-log");
+        let status_path = fixture.join(STATUS_FILE);
+        let log_path = fixture.join(UPDATER_LOG_FILE);
+
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", "echo stdout-line; echo stderr-line >&2"]);
+        configure_updater_stdio(&mut command, &status_path);
+        let status = command.status().expect("spawn logged updater fixture");
+        assert!(status.success());
+
+        let log = fs::read_to_string(&log_path).expect("read updater.log");
+        assert!(log.contains("stdout-line"), "missing stdout in log: {log}");
+        assert!(log.contains("stderr-line"), "missing stderr in log: {log}");
+
+        // Replace updater.log with a directory so opening it fails and triggers null fallback.
+        fs::remove_file(&log_path).expect("remove log file");
+        fs::create_dir(&log_path).expect("create blocking directory at log path");
+        let mut fallback = std::process::Command::new("/bin/sh");
+        fallback.args(["-c", "echo ignored-stdout; echo ignored-stderr >&2"]);
+        configure_updater_stdio(&mut fallback, &status_path);
+        let status = fallback
+            .status()
+            .expect("spawn updater fixture with null stdio fallback");
+        assert!(status.success());
+
+        fs::remove_dir_all(fixture).expect("remove updater log fixture");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn detach_updater_starts_a_new_session_and_strips_managed_environment() {
+        const TEST_NAME: &str = "active_update::tests::detach_updater_starts_a_new_session_and_strips_managed_environment";
+        const HELPER_ENV: &str = "CODEXHOST_TEST_DETACH_UPDATER_HELPER";
+
+        if let Some(output_path) = std::env::var_os(HELPER_ENV) {
+            let pid = std::process::id();
+            let sid = rustix::process::getsid(None)
+                .expect("read session id")
+                .as_raw_nonzero()
+                .get() as u32;
+            let managed_present =
+                std::env::var_os(codexhost_platform::CODEX_DESKTOP_MANAGED_ENV).is_some();
+            let owner_present =
+                std::env::var_os(codexhost_platform::CODEX_SERVICE_OWNER_ENV).is_some();
+            fs::write(
+                output_path,
+                format!("{pid}|{sid}|{managed_present}|{owner_present}\n"),
+            )
+            .expect("write detach helper report");
+            return;
+        }
+
+        let fixture = fixture_directory("detach-updater");
+        let report_path = fixture.join("report.txt");
+        let mut command =
+            std::process::Command::new(std::env::current_exe().expect("current test executable"));
+        command
+            .args(["--exact", TEST_NAME])
+            .env(HELPER_ENV, &report_path)
+            .env(codexhost_platform::CODEX_DESKTOP_MANAGED_ENV, "1")
+            .env(codexhost_platform::CODEX_SERVICE_OWNER_ENV, "launcher");
+        detach_updater(&mut command).expect("configure detached updater");
+        let status = command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn detached updater helper");
+        assert!(status.success());
+
+        let report = fs::read_to_string(&report_path).expect("read detach report");
+        let parts = report.trim().split('|').collect::<Vec<_>>();
+        assert_eq!(parts.len(), 4, "unexpected report: {report}");
+        assert_eq!(
+            parts[0], parts[1],
+            "child must be its own session leader (setsid): {report}"
+        );
+        assert_eq!(parts[2], "false", "CODEX_DESKTOP_MANAGED must be removed");
+        assert_eq!(parts[3], "false", "CODEX_SERVICE_OWNER must be removed");
+
+        fs::remove_dir_all(fixture).expect("remove detach updater fixture");
     }
 }

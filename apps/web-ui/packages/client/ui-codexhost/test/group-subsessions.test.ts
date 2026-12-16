@@ -428,6 +428,123 @@ describe("group delegated subsession derivation", () => {
     expect(activity.subsessionTotalCount).toBe(2);
   });
 
+  it("keeps an earlier seat thread with a former parent out of delegated lists and counts its activity once", () => {
+    const room = makeRoom("room-former-chain", "Former Chain", [
+      {
+        memberId: "m-1",
+        threadId: "t-current",
+        formerThreadIds: ["t-old-a", "t-old-b"],
+        showInSidebar: false,
+      },
+    ]);
+    const list = makeList([
+      makeSummary("t-current", { updatedAt: 100 }),
+      makeSummary("t-old-a", { updatedAt: 110 }),
+      makeSummary("t-old-b", { parent: "t-old-a", running: true, updatedAt: 120 }),
+      makeSummary("old-b-child", { parent: "t-old-b", running: true, updatedAt: 300 }),
+    ]);
+    const statuses = makeStatuses([
+      ["t-old-b", { running: true }],
+      ["old-b-child", { running: true }],
+    ]);
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses);
+    expect(delegated.items.map((item) => item.threadId)).toEqual([SessionId("old-b-child")]);
+    expect(delegated.items[0]).toMatchObject({ memberId: "m-1", depth: 1 });
+    expect(delegated.runningCount).toBe(1);
+    expect(delegated.needsYouCount).toBe(0);
+    expect(delegated.totalCount).toBe(1);
+    expect(delegated.activeSubsessionsByMember["m-1"]).toEqual({
+      totalCount: 1,
+      runningCount: 1,
+      needsYouCount: 0,
+      activeCount: 1,
+    });
+
+    const activity = deriveRoomActivity(room, list, statuses);
+    expect(activity.runningCount).toBe(2);
+    expect(activity.needsYouCount).toBe(0);
+    expect(activity.subsessionRunningCount).toBe(1);
+    expect(activity.subsessionTotalCount).toBe(1);
+  });
+
+  it("counts a former seat thread waiting for input once without treating it as a delegated subsession", () => {
+    const room = makeRoom("room-former-question", "Former Question", [
+      {
+        memberId: "m-1",
+        threadId: "t-current",
+        formerThreadIds: ["t-old-a", "t-old-b"],
+        showInSidebar: false,
+      },
+    ]);
+    const list = makeList([
+      makeSummary("t-current", { updatedAt: 100 }),
+      makeSummary("t-old-a", { updatedAt: 110 }),
+      makeSummary("t-old-b", { parent: "t-old-a", updatedAt: 120 }),
+    ]);
+    const statuses = makeStatuses([
+      [
+        "t-old-b",
+        {
+          running: false,
+          pendingInteraction: {
+            key: "req-former-chain",
+            kind: "question",
+            sessionId: SessionId("t-old-b"),
+          },
+        },
+      ],
+    ]);
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses);
+    expect(delegated.items).toEqual([]);
+    expect(delegated.needsYouCount).toBe(0);
+    expect(delegated.totalCount).toBe(0);
+    expect(delegated.activeSubsessionsByMember).toEqual({});
+
+    const activity = deriveRoomActivity(room, list, statuses);
+    expect(activity.needsYouCount).toBe(1);
+    expect(activity.runningCount).toBe(0);
+    expect(activity.subsessionNeedsYouCount).toBe(0);
+    expect(activity.subsessionTotalCount).toBe(0);
+  });
+
+  it("keeps an earlier seat thread beneath a current member thread out of delegated lists", () => {
+    const room = makeRoom("room-former-below-current", "Former Below Current", [
+      {
+        memberId: "m-1",
+        threadId: "t-current",
+        formerThreadIds: ["t-old-b"],
+        showInSidebar: false,
+      },
+    ]);
+    const list = makeList([
+      makeSummary("t-current", { updatedAt: 100 }),
+      makeSummary("t-old-b", { parent: "t-current", running: true, updatedAt: 120 }),
+      makeSummary("old-b-child", { parent: "t-old-b", running: true, updatedAt: 300 }),
+    ]);
+    const statuses = makeStatuses([
+      ["t-old-b", { running: true }],
+      ["old-b-child", { running: true }],
+    ]);
+
+    const delegated = deriveRoomDelegatedThreads(room, list, statuses);
+    expect(delegated.items.map((item) => item.threadId)).toEqual([SessionId("old-b-child")]);
+    expect(delegated.runningCount).toBe(1);
+    expect(delegated.totalCount).toBe(1);
+    expect(delegated.activeSubsessionsByMember["m-1"]).toEqual({
+      totalCount: 1,
+      runningCount: 1,
+      needsYouCount: 0,
+      activeCount: 1,
+    });
+
+    const activity = deriveRoomActivity(room, list, statuses);
+    expect(activity.runningCount).toBe(2);
+    expect(activity.subsessionRunningCount).toBe(1);
+    expect(activity.subsessionTotalCount).toBe(1);
+  });
+
   it("finds owning room for direct members and multi-level descendants", () => {
     const room = makeRoom("room-ret", "Release", [
       { memberId: "m-1", threadId: "t-1", showInSidebar: false },

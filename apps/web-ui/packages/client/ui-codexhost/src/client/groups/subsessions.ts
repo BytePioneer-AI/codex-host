@@ -163,10 +163,13 @@ export function deriveRoomDelegatedThreads(
   }
   // Current bindings keep priority; former seat threads join as seat-owned roots.
   const seatOwnerByThreadId = new Map(memberByThreadId);
+  const formerSeatThreadIds = new Set<string>();
   for (const member of room.members) {
     if (member.status === "removed") continue;
     for (const formerThreadId of member.formerThreadIds ?? []) {
       if (formerThreadId === member.threadId) continue;
+      if (memberByThreadId.has(formerThreadId)) continue;
+      formerSeatThreadIds.add(formerThreadId);
       if (!seatOwnerByThreadId.has(formerThreadId)) {
         seatOwnerByThreadId.set(formerThreadId, member);
       }
@@ -195,6 +198,8 @@ export function deriveRoomDelegatedThreads(
     if (summary === undefined || summary.origin === "subagent") continue;
     if (sessionHostId(summary) !== hostId) continue;
     if (memberByThreadId.has(summary.id)) continue;
+    // Earlier seat roots stay out of delegated lists; only their true descendants belong here.
+    if (formerSeatThreadIds.has(summary.id)) continue;
 
     const visited = new Set<string>([summary.id]);
     let cursor: SessionSummary | undefined = summary;

@@ -109,7 +109,10 @@ export function history(
       ...(checkpoint ? { checkpoint } : {}),
       input:
         user.info.visibility === "model-only" ||
-        user.info.semantics?.transcriptVisibility === "hidden"
+        user.info.semantics?.transcriptVisibility === "hidden" ||
+        (user.info.synthetic &&
+          user.info.semantics?.transcriptVisibility !== "visible" &&
+          user.info.semantics?.uiVisibility !== "visible")
           ? []
           : user.parts
               .filter((part) => part.type === "text" && part.ignored !== true)

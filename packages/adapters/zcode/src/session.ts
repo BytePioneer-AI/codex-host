@@ -602,6 +602,7 @@ export class ZcodeSession implements HarnessSession {
           active.terminal ? [active.terminal] : [],
         )
       ).turns;
+      if (this.#active !== active || this.#closed || this.#faulted) return;
       const turn = turns.find((turn) => turn.nativeTurnRef.nativeTurnKey === active.messageId);
       if (turn) active.projection.reconcile(turn.items);
       this.#apply(snapshot);
@@ -637,7 +638,11 @@ export class ZcodeSession implements HarnessSession {
         ...(turn?.checkpoint ? { checkpoint: turn.checkpoint } : {}),
       });
       await this.refreshUsage();
-    })().catch((error) => this.#fault(error));
+    })().catch((error) => {
+      if (this.#active === active && !this.#closed && !this.#faulted) {
+        this.#fault(error);
+      }
+    });
   }
   #closeInteraction(id: string, reason: "responded" | "cancelled" | "superseded") {
     const pending = this.#pendingInteractions.get(id);

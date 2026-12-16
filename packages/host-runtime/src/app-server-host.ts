@@ -450,7 +450,7 @@ import type {
   ThreadSendResult,
 } from "./delegation-types.js";
 import { exportDelegationThread, type ThreadExportInput } from "./delegation-thread-export.js";
-import { projectDelegationThreadSnapshot } from "./delegation-snapshot.js";
+import { delegationThreadStatus, projectDelegationThreadSnapshot } from "./delegation-snapshot.js";
 import {
   externalSelectionDetails,
   externalTurnDetails,
@@ -7025,12 +7025,11 @@ export class AppServerHost {
           : (owners.get(threadId) ?? record?.harnessId ?? "codex");
         // Never mislabel a shared External Thread as native Codex when ownership is unconfirmed.
         if (!harnessId) return [];
-        const status =
-          isRecord(entry.status) && entry.status.type === "active" ? "running" : "completed";
+        const isOfficial = !isShared && !record && !owners.has(threadId);
+        const status = delegationThreadStatus(entry.status, isOfficial);
         const parentThreadId =
           parents.get(threadId) ??
           (typeof entry.parentThreadId === "string" ? entry.parentThreadId : undefined);
-        const isOfficial = !isShared && !record && !owners.has(threadId);
         // The Registry filters out rows outside cwdPrefix after merging sources; skip detail
         // reads here so out-of-prefix running Threads never read Turn history.
         const detailsPromise = inPrefix

@@ -828,6 +828,13 @@ describe("AppServerHost HarnessAdapter projection", () => {
               updatedAt: 2_000,
               status: { type: "idle" },
             },
+            {
+              id: "native-error",
+              cwd: "/synthetic",
+              createdAt: 1_000,
+              updatedAt: 1_000,
+              status: { type: "systemError" },
+            },
           ],
           nextCursor: null,
         },
@@ -836,10 +843,35 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await expect(pending).resolves.toMatchObject({
       threads: expect.arrayContaining([
         expect.objectContaining({ threadId: externalThreadId, harnessId: "pi" }),
-        expect.objectContaining({ threadId: "native-thread", harnessId: "codex" }),
+        expect.objectContaining({
+          threadId: "native-thread",
+          harnessId: "codex",
+          status: "completed",
+        }),
+        expect.objectContaining({ threadId: "native-error", harnessId: "codex", status: "failed" }),
       ]),
     });
     await stopFixture(fixture);
+  });
+
+  it("uses native systemError only when a delegation read has no Turn", async () => {
+    const { fixture, api } = await nativeSendFixture();
+    try {
+      for (const status of ["completed", "interrupted", "failed", null]) {
+        const pending = api.read({ threadId: "native-thread", view: "result" });
+        const request = await readJsonLine(fixture.official.stdin);
+        expect(request.method).toBe("thread/read");
+        const turns = status ? [{ id: "turn", status, items: [] }] : [];
+        fixture.official.stdout.write(
+          officialLine(request.id, {
+            result: { thread: { id: "native-thread", status: { type: "systemError" }, turns } },
+          }),
+        );
+        await expect(pending).resolves.toMatchObject({ status: status ?? "failed" });
+      }
+    } finally {
+      await stopFixture(fixture);
+    }
   });
 
   it("merges native Threads from several sessions in the order each session page is sorted by", async () => {

@@ -100,3 +100,9 @@
     grid-auto-columns: 1fr;
   }
 }
+
+@media (pointer: coarse) {
+  .styleControl > button {
+    min-height: 44px;
+  }
+}

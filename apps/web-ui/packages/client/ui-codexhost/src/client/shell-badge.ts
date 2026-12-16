@@ -15,6 +15,13 @@ export interface ShellBadgeSource {
     { readonly blank?: boolean; readonly retainedBy: { readonly mainView?: number } } | undefined;
   readonly isArchived: (sessionId: string) => boolean;
   readonly isFocused: () => boolean;
+  /** `true` while a panel covers the main view and hides its retained sessions. */
+  readonly isMainViewCovered?: () => boolean;
+}
+
+/** Whether the user can currently see the sessions retained by the main view. */
+function isViewingMainView(source: ShellBadgeSource): boolean {
+  return source.isFocused() && source.isMainViewCovered?.() !== true;
 }
 
 function isMainView(session: ReturnType<ShellBadgeSource["session"]>): boolean {
@@ -30,6 +37,7 @@ export function countBadgeSessions(
   notified: ReadonlySet<string>,
 ): number {
   const ids = new Set(notified);
+  const viewing = isViewingMainView(source);
   for (const [sessionId, status] of source.statuses()) {
     if (status.completionUnread || status.pendingInteraction !== undefined) {
       ids.add(sessionId);
@@ -39,7 +47,7 @@ export function countBadgeSessions(
   for (const sessionId of ids) {
     const session = source.session(sessionId);
     if (!session || session.blank === true || source.isArchived(sessionId)) continue;
-    if (source.isFocused() && isMainView(session)) continue;
+    if (viewing && isMainView(session)) continue;
     count += 1;
   }
   return count;
@@ -63,11 +71,11 @@ export class ShellBadgeTracker {
     this.#source = source;
   }
 
-  /** Counts a notification that arrived while its session was not being viewed. */
+  /** Counts a notification that arrived while its session was not being seen. */
   record(sessionId: string | undefined): void {
     if (
       sessionId !== undefined &&
-      !this.#source.isFocused() &&
+      !isViewingMainView(this.#source) &&
       isMainView(this.#source.session(sessionId))
     ) {
       this.#notified.add(sessionId);
@@ -94,10 +102,11 @@ export class ShellBadgeTracker {
 
   /** Drops sessions the user has viewed and pushes the recount when it changed. */
   readonly sync = (): void => {
+    const viewing = isViewingMainView(this.#source);
     for (const sessionId of this.#notified) {
       const session = this.#source.session(sessionId);
       if (
-        this.#source.isFocused() ||
+        viewing ||
         !isMainView(session) ||
         session?.blank === true ||
         this.#source.isArchived(sessionId)

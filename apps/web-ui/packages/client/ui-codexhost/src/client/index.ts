@@ -2169,8 +2169,14 @@ export function apply(ctx: ClientContext): void {
         isArchived: (sessionId) =>
           ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId),
         isFocused: () => document.visibilityState === "visible" && document.hasFocus(),
+        isMainViewCovered: () =>
+          ctx.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID,
       };
       const sync = startShellBadge(shellNotifications, badgeSource);
+      scope.effect(
+        () => ctx.layout.panelInfo.subscribe(sync),
+        "ui-codexhost: application badge main view coverage",
+      );
       scope.effect(
         () => scope.uiSession.sessionStatus.subscribe(sync),
         "ui-codexhost: application badge session status",

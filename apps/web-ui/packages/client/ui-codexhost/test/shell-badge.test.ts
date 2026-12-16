@@ -17,11 +17,13 @@ function fixture() {
   const statuses = new Map<string, BadgeSessionStatus>();
   const archived = new Set<string>();
   const window = { focused: false };
+  const coverage = { covered: false };
   const source: ShellBadgeSource = {
     statuses: () => statuses,
     session: (id) => sessions.get(id),
     isArchived: (id) => archived.has(id),
     isFocused: () => window.focused,
+    isMainViewCovered: () => coverage.covered,
   };
   const shell = {
     settings: {
@@ -42,7 +44,7 @@ function fixture() {
     },
     source,
   );
-  return { source, sessions, statuses, archived, window, shell, tracker };
+  return { source, sessions, statuses, archived, window, coverage, shell, tracker };
 }
 
 describe("countBadgeSessions", () => {
@@ -123,6 +125,28 @@ describe("ShellBadgeTracker", () => {
     window.focused = true;
     tracker.sync();
     window.focused = false;
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0]);
+  });
+
+  it("keeps a retained main-view session counted while a panel covers it", async () => {
+    const { tracker, shell, sessions, statuses, window, coverage } = fixture();
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    tracker.record("selected");
+    expect(shell.counts).toEqual([0, 1]);
+
+    // The session stays mounted but unseen, so refocusing does not show the completion.
+    coverage.covered = true;
+    window.focused = true;
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
+    statuses.set("selected", unread);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
+
+    // Uncovering the session shows it to the user.
+    coverage.covered = false;
     tracker.sync();
     expect(shell.counts).toEqual([0, 1, 0]);
   });

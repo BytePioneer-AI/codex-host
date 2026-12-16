@@ -104,6 +104,7 @@ export function shouldDeliverShellNotification(options: {
   hasFocus: boolean;
   sessionId?: string;
   roomId?: string;
+  /** `true` when the user is currently viewing the session in the main view. */
   isSessionInMainView: (sessionId: string) => boolean;
   isRoomInMainView?: (roomId: string) => boolean;
 }): boolean {

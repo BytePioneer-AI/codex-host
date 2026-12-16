@@ -20,8 +20,26 @@ export interface ShellBadgeSource {
 }
 
 /** Whether the user can currently see the sessions retained by the main view. */
-function isViewingMainView(source: ShellBadgeSource): boolean {
+function isViewingMainView(
+  source: Pick<ShellBadgeSource, "isFocused" | "isMainViewCovered">,
+): boolean {
   return source.isFocused() && source.isMainViewCovered?.() !== true;
+}
+
+/**
+ * Whether a panel replaces the conversation in the main area. The layout renders the active
+ * panel instead of the sessions whenever one is active, whichever panel it is.
+ */
+export function isMainViewCoveredByPanel(activePanelId: string | null): boolean {
+  return activePanelId !== null;
+}
+
+/** Whether the user is currently seeing the session retained by the main view. */
+export function isViewingMainSession(
+  source: Pick<ShellBadgeSource, "session" | "isFocused" | "isMainViewCovered">,
+  sessionId: string,
+): boolean {
+  return isViewingMainView(source) && isMainView(source.session(sessionId));
 }
 
 function isMainView(session: ReturnType<ShellBadgeSource["session"]>): boolean {

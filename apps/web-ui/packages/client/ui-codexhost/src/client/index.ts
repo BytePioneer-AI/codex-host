@@ -212,6 +212,8 @@ import {
 import type {} from "@deepseek-ai/dsh-client-web";
 import type { PwaInstallFace } from "./PwaInstallRow.tsx";
 import {
+  isMainViewCoveredByPanel,
+  isViewingMainSession,
   recordShellBadgeNotification,
   startShellBadge,
   stopShellBadge,
@@ -2162,15 +2164,18 @@ export function apply(ctx: ClientContext): void {
   resubmitNotifications();
   const shellNotifications = getShellNotificationBridge();
   if (shellNotifications !== undefined) {
+    const mainViewSource = {
+      session: (sessionId: string) => ctx.sessions.list.getSnapshot().byId[sessionId as SessionId],
+      isFocused: () => document.visibilityState === "visible" && document.hasFocus(),
+      isMainViewCovered: () =>
+        isMainViewCoveredByPanel(ctx.layout.panelInfo.getSnapshot().activePanelId),
+    };
     ctx.inject(["uiSession"], (scope) => {
       const badgeSource: ShellBadgeSource = {
+        ...mainViewSource,
         statuses: () => scope.uiSession.sessionStatus.getSnapshot(),
-        session: (sessionId) => ctx.sessions.list.getSnapshot().byId[sessionId as SessionId],
         isArchived: (sessionId) =>
           ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId),
-        isFocused: () => document.visibilityState === "visible" && document.hasFocus(),
-        isMainViewCovered: () =>
-          ctx.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID,
       };
       const sync = startShellBadge(shellNotifications, badgeSource);
       scope.effect(
@@ -2214,9 +2219,8 @@ export function apply(ctx: ClientContext): void {
               hasFocus: document.hasFocus(),
               ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
               ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              isSessionInMainView: (sessionId) =>
-                (ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.retainedBy
-                  .mainView ?? 0) > 0,
+              // The badge tracker relies on the same predicate: a covered main view is not seen.
+              isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
               isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
             });
             if (!deliver) return;

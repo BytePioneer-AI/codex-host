@@ -545,6 +545,13 @@ fn apply_dock_policy_while_hidden(app: &AppHandle) {
     let _ = app.set_activation_policy(dock_policy_while_hidden(badge_enabled));
 }
 
+/// Whether the Dock policy must follow the notification mode: only while the
+/// main window is hidden and no preview window is keeping the Dock icon.
+#[cfg(target_os = "macos")]
+fn dock_policy_follows_notification_mode(main_hidden: bool, preview_open: bool) -> bool {
+    main_hidden && !preview_open
+}
+
 /// Re-applies the Dock policy after the notification mode changes while the
 /// main window is hidden. A shown window always keeps the Dock icon.
 #[cfg(target_os = "macos")]
@@ -552,7 +559,8 @@ fn sync_dock_policy_with_notification_mode(app: &AppHandle) {
     let main_hidden = app
         .get_window(MAIN)
         .is_some_and(|main| !main.is_visible().unwrap_or(true));
-    if main_hidden {
+    let preview_open = preview_window::has_open_preview_windows(app);
+    if dock_policy_follows_notification_mode(main_hidden, preview_open) {
         apply_dock_policy_while_hidden(app);
     }
 }
@@ -1953,29 +1961,45 @@ mod tests {
             NotificationController, NotificationMode, NotificationPermission,
         };
 
+        fn policy(controller: &NotificationController) -> bool {
+            matches!(
+                super::dock_policy_while_hidden(controller.badge_enabled()),
+                tauri::ActivationPolicy::Regular
+            )
+        }
+
         let dir = tempfile::tempdir().unwrap();
         let mut controller = NotificationController::load(dir.path());
-        controller.set_enabled(true, NotificationPermission::Granted);
-        for (mode, keeps_dock_icon) in [
-            (NotificationMode::Badge, true),
-            (NotificationMode::Both, true),
-            (NotificationMode::Banner, false),
+        for mode in [
+            NotificationMode::Badge,
+            NotificationMode::Both,
+            NotificationMode::Banner,
         ] {
+            controller.set_enabled(true, NotificationPermission::Granted);
             controller.set_mode(mode);
             assert_eq!(
-                matches!(
-                    super::dock_policy_while_hidden(controller.badge_enabled()),
-                    tauri::ActivationPolicy::Regular
-                ),
-                keeps_dock_icon,
-                "{mode:?}"
+                policy(&controller),
+                mode != NotificationMode::Banner,
+                "{mode:?} enabled"
             );
+            controller.set_enabled(false, NotificationPermission::Granted);
+            assert!(!policy(&controller), "{mode:?} disabled");
         }
-        controller.set_enabled(false, NotificationPermission::Granted);
-        assert!(matches!(
-            super::dock_policy_while_hidden(controller.badge_enabled()),
-            tauri::ActivationPolicy::Accessory
-        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dock_policy_follows_the_mode_only_while_hidden_without_preview_windows() {
+        use super::dock_policy_follows_notification_mode as follows;
+
+        for (main_hidden, preview_open, expected) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            assert_eq!(follows(main_hidden, preview_open), expected);
+        }
     }
 
     #[test]

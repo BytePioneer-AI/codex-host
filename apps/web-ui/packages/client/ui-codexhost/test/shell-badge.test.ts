@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   countBadgeSessions,
+  isMainViewCoveredByPanel,
+  isViewingMainSession,
   ShellBadgeTracker,
   type BadgeSessionStatus,
   type ShellBadgeSource,
 } from "../src/client/shell-badge.ts";
+import { shouldDeliverShellNotification } from "../src/client/notifications.ts";
 import type { ShellNotificationState } from "../src/client/shell-notifications.ts";
 
 const unread = { completionUnread: true, pendingInteraction: undefined };
@@ -73,6 +76,44 @@ describe("countBadgeSessions", () => {
     expect(countBadgeSessions(source, new Set(ids))).toBe(1);
     window.focused = false;
     expect(countBadgeSessions(source, new Set(ids))).toBe(2);
+  });
+});
+
+describe("isMainViewCoveredByPanel", () => {
+  it("treats every active panel as replacing the conversation", () => {
+    expect(isMainViewCoveredByPanel(null)).toBe(false);
+    for (const panelId of ["codexhost-group-chat", "roles", "plugins", "import"]) {
+      expect(isMainViewCoveredByPanel(panelId)).toBe(true);
+    }
+  });
+});
+
+describe("notification delivery with the badge tracker", () => {
+  it("delivers and counts a main-view session while a panel covers it", async () => {
+    const { tracker, shell, source, sessions, window, coverage } = fixture();
+    const deliver = (sessionId: string): boolean =>
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: window.focused,
+        sessionId,
+        isSessionInMainView: (id) => isViewingMainSession(source, id),
+      });
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    window.focused = true;
+
+    coverage.covered = true;
+    expect(deliver("selected")).toBe(true);
+    tracker.record("selected");
+    expect(shell.counts.at(-1)).toBe(1);
+
+    // Once the panel is gone the user sees the session, so nothing more is needed.
+    coverage.covered = false;
+    expect(deliver("selected")).toBe(false);
+    tracker.sync();
+    expect(shell.counts.at(-1)).toBe(0);
   });
 });
 

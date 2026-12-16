@@ -444,6 +444,91 @@ it("retries newly started initial turns reads across native history materializat
   expect(turnsCalls).toBe(5);
 });
 
+it("returns empty initial history and emits a refresh event when paginated SQLite materialization exceeds the sync retry window", async () => {
+  const { channel, events, request } = snapshotChannel();
+  const implementation = request.getMockImplementation();
+  if (!implementation) throw new Error("Missing native fixture");
+  let materialized = false;
+  request.mockImplementation(async (method) => {
+    if (method === "thread/start") {
+      return { result: { thread: { ...thread, historyMode: "paginated" } } };
+    }
+    if (method === "thread/read") {
+      return { result: { thread: { ...thread, historyMode: "paginated" } } };
+    }
+    if (method === "thread/turns/list") {
+      return materialized
+        ? {
+            result: {
+              data: [{ id: "turn-1", status: "inProgress", items: [] }],
+              nextCursor: null,
+            },
+          }
+        : { error: paginatedThreadsUnsupportedError };
+    }
+    return implementation(method);
+  });
+
+  await channel.request("thread/start", { historyMode: "paginated" });
+  // Even if an idle 0-turn Thread unloaded before its first Turn started, it remains a paginated Thread.
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: "native-thread", status: { type: "notLoaded" } },
+  });
+
+  const changed: string[] = [];
+  const unsubscribe = events.subscribe((event) => {
+    if (event.type === "changed" && event.threadId === "native-thread") {
+      changed.push(event.method);
+    }
+  });
+  try {
+    const initial = await channel.snapshot("native-thread", {});
+    expect(initial.turnsPage).toEqual({ data: [], nextCursor: null });
+
+    materialized = true;
+    await vi.waitFor(() => {
+      expect(changed.length).toBeGreaterThan(0);
+    });
+
+    const refreshed = await channel.snapshot("native-thread", {});
+    expect(refreshed.turnsPage.data[0]?.id).toBe("turn-1");
+
+    // A Host generation reset before a 0-turn paginated Thread materializes also recovers via thread/read.historyMode.
+    channel.resetGeneration();
+    materialized = false;
+    changed.length = 0;
+    const afterReset = await channel.snapshot("native-thread", {});
+    expect(afterReset.turnsPage).toEqual({ data: [], nextCursor: null });
+    materialized = true;
+    await vi.waitFor(() => {
+      expect(changed.length).toBeGreaterThan(0);
+    });
+    expect((await channel.snapshot("native-thread", {})).turnsPage.data[0]?.id).toBe("turn-1");
+  } finally {
+    unsubscribe();
+  }
+});
+
+it("preserves paginated_threads unsupported errors on legacy Threads that were not started as paginated", async () => {
+  const { channel, request } = snapshotChannel();
+  const implementation = request.getMockImplementation();
+  if (!implementation) throw new Error("Missing native fixture");
+  request.mockImplementation(async (method) => {
+    if (method === "thread/read") {
+      return { result: { thread: { ...thread, historyMode: "legacy" } } };
+    }
+    if (method === "thread/turns/list") {
+      return { error: paginatedThreadsUnsupportedError };
+    }
+    return implementation(method);
+  });
+
+  await expect(channel.snapshot("native-thread", {})).rejects.toMatchObject(
+    paginatedThreadsUnsupportedError,
+  );
+});
+
 it("does not retry list_turns unsupported for existing Threads or paged cursors", async () => {
   const { channel, request } = snapshotChannel();
   request.mockResolvedValue({ error: listTurnsUnsupportedError });

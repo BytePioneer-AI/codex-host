@@ -466,10 +466,12 @@ const CHANGED_METHODS = new Set([
 const EMPTY_ROLLOUT_ERROR =
   /^failed to (?:read thread|load thread history for thread ([^\s:]+)): thread-store internal error: failed to read session metadata ([\s\S]+): rollout at \2 is empty$/u;
 const LIST_TURNS_UNSUPPORTED_ERROR = "list_turns is not supported yet";
+const PAGINATED_THREADS_UNSUPPORTED_ERROR = "paginated_threads is not supported yet";
 const HISTORY_MATERIALIZATION_UNSUPPORTED_ERRORS = new Set([
   LIST_TURNS_UNSUPPORTED_ERROR,
-  "paginated_threads is not supported yet",
+  PAGINATED_THREADS_UNSUPPORTED_ERROR,
 ]);
+const PAGINATED_MATERIALIZATION_REFRESH_DELAYS_MS = [150, 300, 600, 1200, 2500, 5000] as const;
 
 /** Native Codex side of the Host client channel. It is attached to the shared
  * service's existing official session; it never creates an app-server. */
@@ -478,6 +480,9 @@ export class NativeClientChannel {
   readonly #knownThreads = new Set<string>();
   readonly #resumedThreads = new Set<string>();
   readonly #startedThreads = new Set<string>();
+  readonly #unmaterializedPaginatedThreads = new Set<string>();
+  readonly #materializedTurnsThreads = new Set<string>();
+  readonly #pendingMaterializationRefreshes = new Map<string, AbortController>();
   readonly #configuration = new Map<string, ReturnType<typeof nativeThreadConfiguration>>();
   readonly #lastConfirmedConfiguration = new Map<
     string,
@@ -553,7 +558,18 @@ export class NativeClientChannel {
             this.#unconfirmedModes.delete(threadId);
         }
       }
-      if (value.method === "thread/started") this.#startedThreads.add(threadId);
+      if (value.method === "thread/started") {
+        this.#startedThreads.add(threadId);
+        if (
+          !(
+            isRecord(params.thread) &&
+            (params.thread.ephemeral === true || params.thread.historyMode === "legacy")
+          ) &&
+          !this.#materializedTurnsThreads.has(threadId)
+        ) {
+          this.#unmaterializedPaginatedThreads.add(threadId);
+        }
+      }
       if (
         value.method === "thread/status/changed" &&
         isRecord(params.status) &&
@@ -581,6 +597,7 @@ export class NativeClientChannel {
         this.#knownRuntimeStatus.delete(threadId);
         this.#knownQueueEmpty.delete(threadId);
         this.#deltaTracker.clearThread(threadId);
+        if (value.method === "thread/closed") this.#cancelMaterializationRefresh(threadId);
       }
       const completedTurn =
         value.method === "turn/completed" && isRecord(params.turn) ? params.turn : undefined;
@@ -720,6 +737,9 @@ export class NativeClientChannel {
     this.#relatedChildren.delete(threadId);
     this.#resumedThreads.delete(threadId);
     this.#startedThreads.delete(threadId);
+    this.#unmaterializedPaginatedThreads.delete(threadId);
+    this.#materializedTurnsThreads.delete(threadId);
+    this.#cancelMaterializationRefresh(threadId);
     this.#configuration.delete(threadId);
     this.#lastConfirmedConfiguration.delete(threadId);
     this.#collaborationModes.delete(threadId);
@@ -740,6 +760,85 @@ export class NativeClientChannel {
     this.#pendingNativeIds.delete(requestKey(pending.nativeRequestId));
   }
 
+  #cancelMaterializationRefresh(threadId?: string): void {
+    if (threadId !== undefined) {
+      const controller = this.#pendingMaterializationRefreshes.get(threadId);
+      if (!controller) return;
+      this.#pendingMaterializationRefreshes.delete(threadId);
+      controller.abort();
+      return;
+    }
+    for (const controller of this.#pendingMaterializationRefreshes.values()) controller.abort();
+    this.#pendingMaterializationRefreshes.clear();
+  }
+
+  #markTurnsMaterialized(threadId: string): void {
+    this.#materializedTurnsThreads.add(threadId);
+    this.#unmaterializedPaginatedThreads.delete(threadId);
+    this.#startedThreads.delete(threadId);
+    this.#cancelMaterializationRefresh(threadId);
+  }
+
+  #scheduleMaterializationRefresh(threadId: string, generation: number): void {
+    if (
+      generation !== this.#generationToken ||
+      this.#materializedTurnsThreads.has(threadId) ||
+      this.#pendingMaterializationRefreshes.has(threadId)
+    )
+      return;
+    const controller = new AbortController();
+    this.#pendingMaterializationRefreshes.set(threadId, controller);
+    void (async () => {
+      try {
+        for (const delayMs of PAGINATED_MATERIALIZATION_REFRESH_DELAYS_MS) {
+          await delay(delayMs, undefined, { ref: false, signal: controller.signal });
+          if (
+            controller.signal.aborted ||
+            generation !== this.#generationToken ||
+            this.#materializedTurnsThreads.has(threadId)
+          )
+            return;
+          const probe = await this.#host.request("thread/turns/list", {
+            threadId,
+            limit: 1,
+            sortDirection: "desc",
+            itemsView: "notLoaded",
+          });
+          if (
+            controller.signal.aborted ||
+            generation !== this.#generationToken ||
+            this.#materializedTurnsThreads.has(threadId)
+          )
+            return;
+          if ("result" in probe) {
+            this.#markTurnsMaterialized(threadId);
+            this.#host.events.changed(threadId, "thread/status/changed");
+            return;
+          }
+          if (
+            (probe.error.code === -32603 && EMPTY_ROLLOUT_ERROR.test(probe.error.message)) ||
+            (probe.error.code === -32601 &&
+              probe.error.message === PAGINATED_THREADS_UNSUPPORTED_ERROR)
+          )
+            continue;
+          if (!(
+            probe.error.code === -32600 &&
+            probe.error.message ===
+              `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`
+          )) {
+            this.#host.events.changed(threadId, "thread/status/changed");
+          }
+          return;
+        }
+      } catch {
+        // Aborted or transport closed before SQLite materialization completed.
+      } finally {
+        if (this.#pendingMaterializationRefreshes.get(threadId) === controller)
+          this.#pendingMaterializationRefreshes.delete(threadId);
+      }
+    })();
+  }
+
   private observeResponse(method: string, params: JsonObject, reply: NativeClientReply): void {
     if ("error" in reply) return;
     const thread = resultThread(reply);
@@ -756,6 +855,15 @@ export class NativeClientChannel {
       this.noteThread(thread.id);
       if (opensThread) this.#resumedThreads.add(thread.id);
       if (method === "thread/start") this.#startedThreads.add(thread.id);
+      if (
+        (method === "thread/start" || method === "thread/fork") &&
+        thread.ephemeral !== true &&
+        thread.historyMode !== "legacy" &&
+        params.historyMode !== "legacy" &&
+        !this.#materializedTurnsThreads.has(thread.id)
+      ) {
+        this.#unmaterializedPaginatedThreads.add(thread.id);
+      }
       if (isRecord(thread.status) && typeof thread.status.type === "string") {
         this.#knownRuntimeStatus.set(thread.id, thread.status.type);
       }
@@ -792,6 +900,10 @@ export class NativeClientChannel {
       if (method === "thread/archive" || method === "thread/unsubscribe") {
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
+        if (method === "thread/archive") {
+          this.#unmaterializedPaginatedThreads.delete(threadId);
+          this.#cancelMaterializationRefresh(threadId);
+        }
         this.#knownRuntimeStatus.delete(threadId);
         this.#knownQueueEmpty.delete(threadId);
         this.#deltaTracker.clearThread(threadId);
@@ -1094,7 +1206,7 @@ export class NativeClientChannel {
       return (
         initialTurnsPage &&
         threadId !== undefined &&
-        this.#startedThreads.has(threadId) &&
+        this.#unmaterializedPaginatedThreads.has(threadId) &&
         current.error.code === -32601 &&
         HISTORY_MATERIALIZATION_UNSUPPORTED_ERRORS.has(current.error.message)
       );
@@ -1111,18 +1223,26 @@ export class NativeClientChannel {
       if (generation !== this.#generationToken) return stale();
     }
     if (method === "thread/turns/list" && threadId && "result" in reply)
-      this.#startedThreads.delete(threadId);
-    // A native Thread exists before its first user message materializes history.
-    // Only that explicit initial-page response means empty history, not a failed read.
+      this.#markTurnsMaterialized(threadId);
+    // A native paginated Thread exists before its first user message or pre-turn
+    // setup flushes paginated SQLite rows. Return empty initial history and emit a
+    // refresh invalidation once background SQLite materialization completes.
     if (
       initialTurnsPage &&
       threadId &&
       "error" in reply &&
-      reply.error.code === -32600 &&
-      reply.error.message ===
-        `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`
-    )
+      ((reply.error.code === -32600 &&
+        reply.error.message ===
+          `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`) ||
+        (this.#unmaterializedPaginatedThreads.has(threadId) &&
+          reply.error.code === -32601 &&
+          reply.error.message === PAGINATED_THREADS_UNSUPPORTED_ERROR))
+    ) {
+      if (reply.error.code === -32601) {
+        this.#scheduleMaterializationRefresh(threadId, generation);
+      }
       reply = { result: { data: [], nextCursor: null } };
+    }
     if (
       method === "thread/turns/list" &&
       threadId &&
@@ -1490,11 +1610,31 @@ export class NativeClientChannel {
         throw new Error("Native Codex did not return the requested Thread");
       if (typeof thread.modelProvider !== "string" || thread.modelProvider.length === 0)
         throw new Error("Native Codex Thread has no modelProvider");
-      if ("error" in turnsReply)
-        throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
+      let resolvedTurnsReply = turnsReply;
+      if (
+        thread.historyMode === "paginated" &&
+        !this.#materializedTurnsThreads.has(threadId) &&
+        "error" in resolvedTurnsReply &&
+        resolvedTurnsReply.error.code === -32601 &&
+        resolvedTurnsReply.error.message === PAGINATED_THREADS_UNSUPPORTED_ERROR
+      ) {
+        this.#unmaterializedPaginatedThreads.add(threadId);
+        resolvedTurnsReply = await this.#request("thread/turns/list", {
+          threadId,
+          limit: 5,
+          sortDirection: "desc",
+          itemsView: "full",
+        });
+        assertGeneration();
+      }
+      if ("error" in resolvedTurnsReply)
+        throw new ClientChannelRequestError(
+          resolvedTurnsReply.error.code,
+          resolvedTurnsReply.error.message,
+        );
       if (queueReply && "error" in queueReply)
         throw new ClientChannelRequestError(queueReply.error.code, queueReply.error.message);
-      const turnsResult = resultObject(turnsReply) ?? {};
+      const turnsResult = resultObject(resolvedTurnsReply) ?? {};
       const data = Array.isArray(turnsResult.data) ? turnsResult.data : [];
       // This is the cursorless newest page, so a full window proves older Turns exist.
       const history = applyHistory(data, { newestWindow: true });
@@ -1626,6 +1766,9 @@ export class NativeClientChannel {
     this.#unconfirmedModes.delete(threadId);
     this.#resumedThreads.delete(threadId);
     this.#startedThreads.delete(threadId);
+    this.#unmaterializedPaginatedThreads.delete(threadId);
+    this.#materializedTurnsThreads.delete(threadId);
+    this.#cancelMaterializationRefresh(threadId);
     this.#configuration.delete(threadId);
     this.#knownRuntimeStatus.delete(threadId);
     this.#knownQueueEmpty.delete(threadId);
@@ -1638,6 +1781,9 @@ export class NativeClientChannel {
     this.#knownThreads.clear();
     this.#resumedThreads.clear();
     this.#startedThreads.clear();
+    this.#unmaterializedPaginatedThreads.clear();
+    this.#materializedTurnsThreads.clear();
+    this.#cancelMaterializationRefresh();
     this.#pending.clear();
     this.#pendingNativeIds.clear();
     this.#unconfirmedResponses.clear();

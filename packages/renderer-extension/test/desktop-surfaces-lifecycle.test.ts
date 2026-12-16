@@ -547,6 +547,34 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(sidebarScroll.querySelector(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)).toBeNull();
   });
 
+  it("dismisses the Main-pane surface on native sidebar thread clicks without the legacy left-panel marker", () => {
+    const { aside, sidebarScroll, nativeThread } = setupCodexDesktopDom();
+    aside.removeAttribute("data-app-shell-left-panel-appearance");
+    const sidebar = document.createElement("div");
+    sidebar.id = "app-shell-sidebar";
+    aside.append(sidebar);
+    sidebar.append(sidebarScroll);
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount() {} }),
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+    try {
+      expect(lifecycle.open("groups", "room-1")).toBe(true);
+      expect(lifecycle.activeKind).toBe("groups");
+      nativeThread.click();
+      expect(lifecycle.activeKind).toBeNull();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
   it("keeps the member return banner through navigation transitions and drops it once the user leaves the target", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { main } = setupCodexDesktopDom();

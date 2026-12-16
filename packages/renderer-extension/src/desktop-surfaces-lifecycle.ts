@@ -41,7 +41,8 @@ export const DESKTOP_SURFACE_HOST_ATTRIBUTE = "data-codexhost-desktop-surface-ho
 export const RETURN_TO_GROUP_BANNER_ATTRIBUTE = "data-codexhost-return-group-banner";
 
 const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
-const LEFT_PANEL_SELECTOR = "aside[data-app-shell-left-panel-appearance]";
+const LEFT_PANEL_SELECTOR =
+  "aside[data-app-shell-left-panel-appearance], #app-shell-sidebar, [data-sidebar-navigation-root]";
 const DOCKED_LEFT_PANEL_SELECTOR =
   "aside[data-app-shell-left-panel-appearance]:not([data-app-shell-floating-left-panel])";
 const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
@@ -780,16 +781,20 @@ export function installDesktopSurfacesLifecycle(
     if (target.closest(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)) return;
     if (target.closest(`[${RETURN_TO_GROUP_BANNER_ATTRIBUTE}]`)) return;
     if (target.closest("[data-codexhost-settings-trigger]")) return;
+    // Thread rows and rail destinations are unambiguous navigation, independent of which
+    // layout marker the current Desktop puts on its sidebar.
+    if (
+      target.closest("[data-app-action-sidebar-thread-row]") ||
+      target.closest(RAIL_DESTINATION_SELECTOR)
+    ) {
+      close();
+      return;
+    }
     const leftPanel = target.closest(LEFT_PANEL_SELECTOR);
     if (!leftPanel) return;
     // Ignore pure collapse/toggle clicks that do not navigate (e.g., section fold headers);
-    // close on thread rows, rail destinations, links, or interactive buttons inside the sidebar.
-    if (
-      target.closest("[data-app-action-sidebar-thread-row]") ||
-      target.closest(RAIL_DESTINATION_SELECTOR) ||
-      target.closest("a[href]") ||
-      target.closest("button")
-    ) {
+    // close on links or interactive buttons inside the sidebar.
+    if (target.closest("a[href]") || target.closest("button")) {
       close();
     }
   };

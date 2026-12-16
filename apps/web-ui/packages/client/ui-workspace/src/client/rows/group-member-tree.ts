@@ -169,19 +169,22 @@ export function resolveGroupMemberNodes(
         pendingFormer.push({ owner: candidate, node });
       }
     }
-    const formerRootIds = new Set(pendingFormer.map(({ node }) => node.id));
+    // A subtree holding a current member root stays in place so that member keeps its own row;
+    // drop such candidates first so they never swallow mountable earlier Threads beneath them.
+    const mountableFormer = pendingFormer.filter(
+      ({ node }) =>
+        !(node.tree?.descendantIds ?? []).some((descendantId) => memberRootIds.has(descendantId)),
+    );
+    const formerRootIds = new Set(mountableFormer.map(({ node }) => node.id));
     const nestedFormerIds = new Set<string>();
-    for (const { node } of pendingFormer) {
+    for (const { node } of mountableFormer) {
       for (const descendantId of node.tree?.descendantIds ?? []) {
         if (formerRootIds.has(descendantId)) nestedFormerIds.add(descendantId);
       }
     }
-    for (const { owner, node } of pendingFormer) {
+    for (const { owner, node } of mountableFormer) {
       if (nestedFormerIds.has(node.id)) continue;
-      const descendantIds = node.tree?.descendantIds ?? [];
-      // A subtree holding a current member root stays in place so that member keeps its own row.
-      if (descendantIds.some((descendantId) => memberRootIds.has(descendantId))) continue;
-      for (const descendantId of descendantIds) {
+      for (const descendantId of node.tree?.descendantIds ?? []) {
         coveredByAncestor.add(descendantId);
       }
       const siblings = formerChildrenByThreadId.get(owner.threadId) ?? [];

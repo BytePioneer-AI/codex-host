@@ -20,6 +20,7 @@ import {
   collectHiddenGroupThreadIds,
   collectHiddenGroupThreadIdsByRoom,
   deriveRoomDelegatedThreads,
+  deriveRoomFormerSeatThreadActivity,
   findRoomForThreadOrDescendant,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
@@ -60,9 +61,9 @@ export interface GroupNeedsYouItem {
 
 export interface GroupRoomActivitySummary {
   readonly activeCount: number;
-  /** Combined running count across members and delegated subsessions. */
+  /** Combined running count across members, earlier seat threads, and delegated subsessions. */
   readonly runningCount: number;
-  /** Combined needs-you count across members and delegated subsessions. */
+  /** Combined needs-you count across members, earlier seat threads, and delegated subsessions. */
   readonly needsYouCount: number;
   /** Direct non-removed members currently running. */
   readonly memberRunningCount: number;
@@ -152,10 +153,11 @@ export function deriveRoomActivity(
     }
   }
   const delegated = deriveRoomDelegatedThreads(room, sessionList, sessionStatuses);
+  const formerSeats = deriveRoomFormerSeatThreadActivity(room, sessionList, sessionStatuses);
   return {
     activeCount,
-    runningCount: memberRunningCount + delegated.runningCount,
-    needsYouCount: memberNeedsYouCount + delegated.needsYouCount,
+    runningCount: memberRunningCount + delegated.runningCount + formerSeats.runningCount,
+    needsYouCount: memberNeedsYouCount + delegated.needsYouCount + formerSeats.needsYouCount,
     memberRunningCount,
     memberNeedsYouCount,
     subsessionRunningCount: delegated.runningCount,

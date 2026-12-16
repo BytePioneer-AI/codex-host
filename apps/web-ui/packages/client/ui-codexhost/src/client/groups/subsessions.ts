@@ -143,9 +143,10 @@ function compareDelegatedThreadItems(
 
 /**
  * Derive all delegated descendant subsessions spawned by non-removed members of `room`
- * (including recursive grandchildren and threads rooted in a seat's earlier bindings),
- * sorted active-first (`needsYou` > `running` > `failed` > `completed`) then newest
- * `updatedAt`, together with per-member active counts for header avatar badges.
+ * (including recursive grandchildren and descendants rooted in a seat's earlier bindings,
+ * but never an earlier seat root itself), sorted active-first
+ * (`needsYou` > `running` > `failed` > `completed`) then newest `updatedAt`, together
+ * with per-member active counts for header avatar badges.
  */
 export function deriveRoomDelegatedThreads(
   room: GroupRoom,
@@ -211,14 +212,6 @@ export function deriveRoomDelegatedThreads(
       }
       cursor = sessionList.byId[parentId as SessionId];
     }
-    if (ownerMember === undefined) {
-      const formerOwner = seatOwnerByThreadId.get(summary.id);
-      if (formerOwner !== undefined) {
-        ownerMember = formerOwner;
-        depth = 1;
-      }
-    }
-
     if (ownerMember === undefined) continue;
 
     const { status, pendingKind } = deriveDelegatedThreadStatus(summary, sessionStatuses);
@@ -287,6 +280,49 @@ export function deriveRoomDelegatedThreads(
     activeCount: runningCount + needsYouCount,
     activeSubsessionsByMember: mutableByMember,
   };
+}
+
+export interface GroupFormerSeatThreadActivitySummary {
+  readonly runningCount: number;
+  readonly needsYouCount: number;
+}
+
+/**
+ * Count a room's earlier seat-bound root Threads (`formerThreadIds`) that are currently
+ * running or waiting for user input. Earlier roots stay out of delegated lists, but room
+ * activity still reflects their live status.
+ */
+export function deriveRoomFormerSeatThreadActivity(
+  room: GroupRoom,
+  sessionList: SessionListState,
+  sessionStatuses: SessionStatusSnapshot,
+): GroupFormerSeatThreadActivitySummary {
+  const hostId = roomHostId(room);
+  const currentMemberThreadIds = new Set<string>();
+  for (const member of room.members) {
+    if (member.status === "removed") continue;
+    currentMemberThreadIds.add(member.threadId);
+  }
+  const seen = new Set<string>();
+  let runningCount = 0;
+  let needsYouCount = 0;
+  for (const member of room.members) {
+    if (member.status === "removed") continue;
+    for (const formerThreadId of member.formerThreadIds ?? []) {
+      if (formerThreadId === member.threadId) continue;
+      if (currentMemberThreadIds.has(formerThreadId)) continue;
+      if (seen.has(formerThreadId)) continue;
+      const summary = sessionList.byId[formerThreadId as SessionId];
+      if (summary === undefined || summary.origin === "subagent") continue;
+      if (sessionHostId(summary) !== hostId) continue;
+      seen.add(formerThreadId);
+      const { status } = deriveDelegatedThreadStatus(summary, sessionStatuses);
+      if (summary.blank && status !== "running" && status !== "needsYou") continue;
+      if (status === "running") runningCount += 1;
+      else if (status === "needsYou") needsYouCount += 1;
+    }
+  }
+  return { runningCount, needsYouCount };
 }
 
 /**

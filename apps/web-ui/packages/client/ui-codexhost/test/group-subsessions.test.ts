@@ -372,7 +372,7 @@ describe("group delegated subsession derivation", () => {
     expect(quietSummary.subsessionTotalCount).toBe(2);
   });
 
-  it("counts a seat's earlier bound threads and their descendants in room activity", () => {
+  it("counts a seat's earlier bound threads' descendants as delegated and keeps earlier roots in room activity", () => {
     const room = makeRoom("room-former", "Former Seats", [
       {
         memberId: "m-1",
@@ -406,16 +406,16 @@ describe("group delegated subsession derivation", () => {
     expect(delegated.items.map((item) => [item.threadId, item.memberId, item.status])).toEqual([
       [SessionId("old-grandchild"), "m-1", "needsYou"],
       [SessionId("old-child"), "m-1", "running"],
-      [SessionId("t-old"), "m-1", "running"],
     ]);
-    expect(delegated.runningCount).toBe(2);
+    expect(delegated.items.some((item) => item.threadId === SessionId("t-old"))).toBe(false);
+    expect(delegated.runningCount).toBe(1);
     expect(delegated.needsYouCount).toBe(1);
-    expect(delegated.totalCount).toBe(3);
+    expect(delegated.totalCount).toBe(2);
     expect(delegated.activeSubsessionsByMember["m-1"]).toEqual({
-      totalCount: 3,
-      runningCount: 2,
+      totalCount: 2,
+      runningCount: 1,
       needsYouCount: 1,
-      activeCount: 3,
+      activeCount: 2,
     });
 
     const activity = deriveRoomActivity(room, list, statuses);
@@ -423,9 +423,9 @@ describe("group delegated subsession derivation", () => {
     expect(activity.memberRunningCount).toBe(0);
     expect(activity.runningCount).toBe(2);
     expect(activity.needsYouCount).toBe(1);
-    expect(activity.subsessionRunningCount).toBe(2);
+    expect(activity.subsessionRunningCount).toBe(1);
     expect(activity.subsessionNeedsYouCount).toBe(1);
-    expect(activity.subsessionTotalCount).toBe(3);
+    expect(activity.subsessionTotalCount).toBe(2);
   });
 
   it("finds owning room for direct members and multi-level descendants", () => {

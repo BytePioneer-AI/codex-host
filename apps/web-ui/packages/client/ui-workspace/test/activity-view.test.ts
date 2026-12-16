@@ -1058,6 +1058,147 @@ describe("deriveActivityView", () => {
     expect(projection.runningCount).toBe(1);
   });
 
+  it("keeps a visible seat's earlier delegated thread as a standalone row", () => {
+    const list = makeList([
+      makeSession("hidden-seat", { updatedAt: 100 }),
+      makeSession("shared-child", { parent: "hidden-seat", running: true, updatedAt: 500 }),
+      makeSession("private-child", { parent: "hidden-seat", running: true, updatedAt: 400 }),
+      makeSession("visible-seat", { updatedAt: 120 }),
+    ]);
+    const statuses = makeStatuses({
+      "shared-child": { running: true },
+      "private-child": { running: true },
+    });
+    const rooms = [
+      makeRoom("room-shared-former", {
+        updatedAt: 100,
+        memberThreadIds: ["hidden-seat", "visible-seat"],
+        hiddenMemberThreadIds: ["hidden-seat", "shared-child", "private-child"],
+        formerThreadIds: { "visible-seat": ["shared-child"] },
+      }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    // `shared-child` is hidden for its own seat but also an earlier thread of the visible
+    // seat, so it stays a standalone row; its hidden sibling still folds into the group row.
+    expect(projection.entries.map(entryLabel)).toEqual([
+      "session:shared-child",
+      "group:room-shared-former",
+    ]);
+    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("shared-child")]);
+    expect(projection.runningCount).toBe(2);
+    const groupEntry = projection.entries[1];
+    if (groupEntry?.kind !== "group") throw new Error("expected a group entry");
+    expect(groupEntry.priority).toBe(1);
+    expect(groupEntry.memberNodes[0]?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("shared-child"),
+      SessionId("private-child"),
+    ]);
+  });
+
+  it("mounts an earlier thread beneath its seat when an enclosing earlier thread cannot attach to a current member", () => {
+    const list = makeList([
+      makeSession("old-enclosing", { updatedAt: 100 }),
+      makeSession("current-in-old", { parent: "old-enclosing", updatedAt: 110 }),
+      makeSession("old-nested", { parent: "old-enclosing", updatedAt: 120 }),
+      makeSession("old-nested-child", { parent: "old-nested", running: true, updatedAt: 500 }),
+      makeSession("new-seat", { updatedAt: 130 }),
+    ]);
+    const statuses = makeStatuses({ "old-nested-child": { running: true } });
+    const room = makeRoom("room-partial-former", {
+      updatedAt: 100,
+      memberThreadIds: ["current-in-old", "new-seat"],
+      hiddenMemberThreadIds: ["new-seat"],
+      formerThreadIds: { "new-seat": ["old-enclosing", "old-nested"] },
+    });
+    const forestById = indexThreadForest(deriveThreadForest(list, defaultRowState, statuses));
+    const context = { list, statuses };
+
+    const resolved = resolveGroupMemberNodes(
+      room,
+      "activity-group:room-partial-former",
+      forestById,
+      context,
+      { includeFormerThreads: true },
+    );
+
+    // `old-enclosing` holds the current member `current-in-old`, so it cannot attach;
+    // `old-nested` still mounts beneath `new-seat` with its running child.
+    expect(resolved.map((node) => node.id)).toEqual([
+      SessionId("current-in-old"),
+      SessionId("new-seat"),
+    ]);
+    expect(resolved[0]?.tree?.children).toEqual([]);
+    expect(resolved[1]?.tree?.children.map((child) => child.id)).toEqual([SessionId("old-nested")]);
+    expect(resolved[1]?.tree?.children[0]?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("old-nested-child"),
+    ]);
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, [room]);
+    expect(projection.entries.map(entryLabel)).toEqual(["group:room-partial-former"]);
+    expect(projection.rows).toEqual([]);
+    expect(projection.entries[0]?.priority).toBe(1);
+    expect(projection.runningCount).toBe(1);
+    const groupEntry = projection.entries[0];
+    if (groupEntry?.kind !== "group") throw new Error("expected a group entry");
+    expect(groupEntry.memberNodes[1]?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("old-nested"),
+    ]);
+    expect(
+      groupEntry.memberNodes[1]?.tree?.children[0]?.tree?.children.map((child) => child.id),
+    ).toEqual([SessionId("old-nested-child")]);
+  });
+
+  it("still mounts an enclosing earlier thread once and nests its earlier descendant beneath it", () => {
+    const list = makeList([
+      makeSession("old-enclosing", { updatedAt: 100 }),
+      makeSession("old-nested", { parent: "old-enclosing", updatedAt: 120 }),
+      makeSession("old-nested-child", { parent: "old-nested", running: true, updatedAt: 500 }),
+      makeSession("current", { updatedAt: 130 }),
+    ]);
+    const statuses = makeStatuses({ "old-nested-child": { running: true } });
+    const room = makeRoom("room-outer-former", {
+      updatedAt: 100,
+      memberThreadIds: ["current"],
+      hiddenMemberThreadIds: ["current"],
+      formerThreadIds: { current: ["old-enclosing", "old-nested"] },
+    });
+    const forestById = indexThreadForest(deriveThreadForest(list, defaultRowState, statuses));
+    const context = { list, statuses };
+
+    const resolved = resolveGroupMemberNodes(
+      room,
+      "activity-group:room-outer-former",
+      forestById,
+      context,
+      { includeFormerThreads: true },
+    );
+
+    expect(resolved.map((node) => node.id)).toEqual([SessionId("current")]);
+    expect(resolved[0]?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("old-enclosing"),
+    ]);
+    expect(resolved[0]?.tree?.children[0]?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("old-nested"),
+    ]);
+    expect(
+      resolved[0]?.tree?.children[0]?.tree?.children[0]?.tree?.children.map((child) => child.id),
+    ).toEqual([SessionId("old-nested-child")]);
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, [room]);
+    expect(projection.entries.map(entryLabel)).toEqual(["group:room-outer-former"]);
+    expect(projection.rows).toEqual([]);
+    expect(projection.entries[0]?.priority).toBe(1);
+    expect(projection.runningCount).toBe(1);
+    const groupEntry = projection.entries[0];
+    if (groupEntry?.kind !== "group") throw new Error("expected a group entry");
+    expect(groupEntry.memberNodes.map((node) => node.id)).toEqual([SessionId("current")]);
+    expect(groupEntry.memberNodes[0]?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("old-enclosing"),
+    ]);
+  });
+
   it("keeps group-only activity out of the empty state and reflects pending/unread groups in hasAttention", () => {
     const list = makeList([makeSession("idle-session", { updatedAt: 10 })]);
     const runningStatuses = makeStatuses({ "g-running": { running: true } });

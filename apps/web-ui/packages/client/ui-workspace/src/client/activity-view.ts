@@ -203,7 +203,7 @@ export function deriveActivityView(
     };
     for (const memberNodes of memberNodesByRoom) {
       for (const id of collectGroupShownMemberIds(memberNodes)) {
-        if (hiddenMemberIds.has(id)) shownHiddenIds.add(id);
+        if (hiddenMemberIds.has(id) && !visibleSeatIds.has(id)) shownHiddenIds.add(id);
       }
       // Earlier Threads sit directly beneath their hidden seat's row, which may itself be
       // nested inside another member's subtree.

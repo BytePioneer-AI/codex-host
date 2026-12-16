@@ -53,13 +53,15 @@ export interface ActivityViewProjection {
   readonly entries: readonly ActivityEntry[];
   /** All unread completed session IDs in scope, including visible thread-tree descendants. */
   readonly unreadSessionIds: readonly SessionId[];
+  /** Group Chat room IDs in scope whose own messages are unread, deduplicated in display order. */
+  readonly unreadRoomIds: readonly string[];
   /** Total sessions (including descendants) with a pending user interaction. */
   readonly pendingCount: number;
   /** Total sessions (including descendants) running or hosting running subagents. */
   readonly runningCount: number;
   /** Total sessions (including descendants) with an unread completion reminder. */
   readonly unreadCount: number;
-  /** True when at least one session in scope needs interaction or has an unread completion. */
+  /** True when a session needs interaction, has an unread completion, or a group has unread messages. */
   readonly hasAttention: boolean;
 }
 
@@ -211,6 +213,8 @@ export function deriveActivityView(
     for (const member of memberNodes) {
       visitSubtree(member, consider);
     }
+    // Group messages are unread independently of member Session activity; they rank like unread completions.
+    if (priority === null && room.hasUnreadMessages === true) priority = 2;
     if (priority === null) continue;
     candidates.push({
       kind: "group",
@@ -233,6 +237,8 @@ export function deriveActivityView(
   const activeFacts = new Map<SessionId, SessionActivityFacts>();
   const unreadSessionIds: SessionId[] = [];
   const seenUnread = new Set<SessionId>();
+  const unreadRoomIds: string[] = [];
+  const seenUnreadRooms = new Set<string>();
   const record = (node: SessionNode): void => {
     if (node.archived) return;
     const facts = sessionFactsOf(node);
@@ -262,6 +268,10 @@ export function deriveActivityView(
     } else {
       const room = candidate.room as SidebarGroupRoomItem;
       const memberNodes = candidate.memberNodes ?? [];
+      if (room.hasUnreadMessages === true && !seenUnreadRooms.has(room.roomId)) {
+        seenUnreadRooms.add(room.roomId);
+        unreadRoomIds.push(room.roomId);
+      }
       entries.push({
         kind: "group",
         room,
@@ -287,9 +297,10 @@ export function deriveActivityView(
     rows,
     entries,
     unreadSessionIds,
+    unreadRoomIds,
     pendingCount,
     runningCount,
     unreadCount,
-    hasAttention: pendingCount > 0 || unreadCount > 0,
+    hasAttention: pendingCount > 0 || unreadCount > 0 || unreadRoomIds.length > 0,
   };
 }

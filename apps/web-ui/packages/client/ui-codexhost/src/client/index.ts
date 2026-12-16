@@ -1103,6 +1103,9 @@ export function apply(ctx: ClientContext): void {
           (roomId, threadId) => {
             groupStore.jumpToMemberThread(roomId, threadId);
           },
+          (roomIds) => {
+            groupStore.markGroupRoomsRead(roomIds);
+          },
         ),
       "ui-codexhost: bind group sidebar source",
     );

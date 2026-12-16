@@ -124,6 +124,7 @@ function makeRoom(
     hiddenMemberThreadIds?: readonly string[];
     title?: string;
     pinned?: boolean;
+    hasUnreadMessages?: boolean;
   } = {},
 ): SidebarGroupRoomItem {
   const memberThreadIds = options.memberThreadIds ?? [];
@@ -140,6 +141,9 @@ function makeRoom(
       displayName: id,
       openable: true,
     })),
+    ...(options.hasUnreadMessages === undefined
+      ? {}
+      : { hasUnreadMessages: options.hasUnreadMessages }),
   };
 }
 
@@ -563,6 +567,7 @@ describe("deriveActivityView", () => {
       SessionId("room2-unread"),
     ]);
     expect(projection.unreadCount).toBe(3);
+    expect(projection.unreadRoomIds).toEqual([]);
     expect(projection.hasAttention).toBe(true);
 
     const afterMarkRead = new Map(statuses);
@@ -575,7 +580,138 @@ describe("deriveActivityView", () => {
     expect(nextProjection.rows).toEqual([]);
     expect(nextProjection.unreadSessionIds).toEqual([]);
     expect(nextProjection.unreadCount).toBe(0);
+    expect(nextProjection.unreadRoomIds).toEqual([]);
     expect(nextProjection.hasAttention).toBe(false);
+  });
+
+  it("keeps a group whose only activity is unread group messages and drops it once the group read cursor advances", () => {
+    const list = makeList([makeSession("idle-member", { updatedAt: 10 })]);
+    const statuses = makeStatuses({ "idle-member": {} });
+    const unreadRoom = makeRoom("room-messages", {
+      updatedAt: 300,
+      memberThreadIds: ["idle-member"],
+      hiddenMemberThreadIds: ["idle-member"],
+      hasUnreadMessages: true,
+    });
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, [unreadRoom]);
+
+    expect(projection.rows).toEqual([]);
+    expect(projection.entries.map(entryLabel)).toEqual(["group:room-messages"]);
+    expect(projection.entries[0]?.priority).toBe(2);
+    expect(projection.hasAttention).toBe(true);
+    // Group message unread state is reported as room IDs; it never leaks into Session unread IDs.
+    expect(projection.unreadRoomIds).toEqual(["room-messages"]);
+    expect(projection.unreadSessionIds).toEqual([]);
+    expect(projection.unreadCount).toBe(0);
+    expect(projection.pendingCount).toBe(0);
+    expect(projection.runningCount).toBe(0);
+
+    // Marking the group read (cursor advanced upstream) removes the pure message-unread activity.
+    const after = deriveActivityView(list, defaultRowState, statuses, [
+      { ...unreadRoom, hasUnreadMessages: false },
+    ]);
+    expect(after.entries).toEqual([]);
+    expect(after.unreadRoomIds).toEqual([]);
+    expect(after.hasAttention).toBe(false);
+  });
+
+  it("ranks pending and running group members above unread group messages and retains them after messages are read", () => {
+    const list = makeList([
+      makeSession("mix-pending", { updatedAt: 50 }),
+      makeSession("mix-running", { running: true, updatedAt: 60 }),
+      makeSession("mix-idle", { updatedAt: 70 }),
+      makeSession("run-only", { running: true, updatedAt: 80 }),
+    ]);
+    const statuses = makeStatuses({
+      "mix-pending": { pendingKind: "approval" },
+      "mix-running": { running: true },
+    });
+    const unreadRoom = (roomId: string, memberThreadIds: readonly string[]): SidebarGroupRoomItem =>
+      makeRoom(roomId, {
+        updatedAt: 900,
+        memberThreadIds,
+        hiddenMemberThreadIds: memberThreadIds,
+        hasUnreadMessages: true,
+      });
+    const unreadRooms = [
+      unreadRoom("room-mixed", ["mix-pending", "mix-running", "mix-idle"]),
+      unreadRoom("room-running", ["run-only"]),
+      unreadRoom("room-messages", []),
+    ];
+
+    const before = deriveActivityView(list, defaultRowState, statuses, unreadRooms);
+
+    expect(before.entries.map(entryLabel)).toEqual([
+      "group:room-mixed",
+      "group:room-running",
+      "group:room-messages",
+    ]);
+    expect(before.entries.map((entry) => entry.priority)).toEqual([0, 1, 2]);
+    expect(before.unreadRoomIds).toEqual(["room-mixed", "room-running", "room-messages"]);
+    expect(before.unreadSessionIds).toEqual([]);
+    expect(before.unreadCount).toBe(0);
+    expect(before.pendingCount).toBe(1);
+    expect(before.runningCount).toBe(2);
+    expect(before.hasAttention).toBe(true);
+
+    // Marking the groups read only advances the message cursors; member Session activity is untouched.
+    const readRooms = unreadRooms.map((room) => ({ ...room, hasUnreadMessages: false }));
+    const after = deriveActivityView(list, defaultRowState, statuses, readRooms);
+    expect(after.entries.map(entryLabel)).toEqual(["group:room-mixed", "group:room-running"]);
+    expect(after.entries.map((entry) => entry.priority)).toEqual([0, 1]);
+    expect(after.unreadRoomIds).toEqual([]);
+    expect(after.pendingCount).toBe(1);
+    expect(after.runningCount).toBe(2);
+    expect(after.hasAttention).toBe(true);
+
+    // A running-only group whose messages are read stays listed without asking for attention.
+    const runningList = makeList([makeSession("run-only", { running: true, updatedAt: 80 })]);
+    const runningStatuses = makeStatuses({ "run-only": { running: true } });
+    const runningUnread = deriveActivityView(runningList, defaultRowState, runningStatuses, [
+      unreadRooms[1]!,
+    ]);
+    expect(runningUnread.entries.map(entryLabel)).toEqual(["group:room-running"]);
+    expect(runningUnread.unreadRoomIds).toEqual(["room-running"]);
+    expect(runningUnread.hasAttention).toBe(true);
+    const runningOnly = deriveActivityView(runningList, defaultRowState, runningStatuses, [
+      readRooms[1]!,
+    ]);
+    expect(runningOnly.entries.map(entryLabel)).toEqual(["group:room-running"]);
+    expect(runningOnly.unreadRoomIds).toEqual([]);
+    expect(runningOnly.hasAttention).toBe(false);
+  });
+
+  it("counts a running delegated descendant for the group row even when it is not promoted as a standalone row", () => {
+    const list = makeList([
+      makeSession("delegator", { updatedAt: 100 }),
+      makeSession("delegated-runner", { parent: "delegator", running: true, updatedAt: 500 }),
+    ]);
+    const statuses = makeStatuses({ "delegated-runner": { running: true } });
+    const rooms = [
+      makeRoom("room-delegated", {
+        updatedAt: 100,
+        memberThreadIds: ["delegator"],
+        hiddenMemberThreadIds: ["delegator", "delegated-runner"],
+      }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    // Both nodes are hidden, so no standalone row exists; the running count can only come from the group subtree.
+    expect(projection.rows).toEqual([]);
+    expect(projection.entries.map(entryLabel)).toEqual(["group:room-delegated"]);
+    expect(projection.entries[0]?.priority).toBe(1);
+    expect(projection.runningCount).toBe(1);
+    expect(projection.pendingCount).toBe(0);
+    expect(projection.unreadSessionIds).toEqual([]);
+    expect(projection.hasAttention).toBe(false);
+    const groupEntry = projection.entries[0];
+    if (groupEntry?.kind !== "group") throw new Error("expected a group entry");
+    expect(groupEntry.memberNodes.map((node) => node.id)).toEqual([SessionId("delegator")]);
+    expect(groupEntry.memberNodes[0]?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("delegated-runner"),
+    ]);
   });
 
   it("keeps group-only activity out of the empty state and reflects pending/unread groups in hasAttention", () => {

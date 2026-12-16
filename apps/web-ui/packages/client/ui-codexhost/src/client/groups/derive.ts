@@ -452,15 +452,30 @@ export function deriveSessionGroupPrefixes(
   return prefixes;
 }
 
+/** Read-cursor inputs deciding whether a room shows unread group messages. */
+export interface GroupSidebarReadCursor {
+  readonly lastReadSeqByRoom: Readonly<Record<string, number>>;
+  /** Room selected in the active Group Chat panel, or `null` when none is selected. */
+  readonly selectedRoomId: string | null;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(
   rooms: readonly GroupRoom[],
   sessionList?: SessionListState,
+  readCursor?: GroupSidebarReadCursor,
 ): SidebarGroupRoomItem[] {
   const hiddenByRoom =
     sessionList !== undefined ? collectHiddenGroupThreadIdsByRoom(rooms, sessionList) : undefined;
   return rooms.map((room) => {
     const activeMembers = room.members.filter((member) => member.status !== "removed");
+    const lastReadSeq = readCursor?.lastReadSeqByRoom[room.roomId];
+    // Same rule as the sidebar row: unselected rooms with a recorded cursor behind the latest message.
+    const hasUnreadMessages =
+      readCursor !== undefined &&
+      readCursor.selectedRoomId !== room.roomId &&
+      lastReadSeq !== undefined &&
+      room.lastSeq > lastReadSeq;
     const directHidden = activeMembers
       .filter((member) => !isGroupMemberVisibleInSidebar(member))
       .map((member) => member.threadId as SessionId);
@@ -499,6 +514,7 @@ export function deriveSidebarGroupRooms(
         };
       }),
       ...(room.remote !== undefined ? { remote: room.remote } : {}),
+      ...(readCursor === undefined ? {} : { hasUnreadMessages }),
     };
   });
 }

@@ -174,6 +174,11 @@ export interface SidebarGroupRoomItem {
         readonly color?: string | undefined;
       }
     | undefined;
+  /**
+   * True while the room has group messages newer than the user's read cursor and is not
+   * selected (same rule as the Group Chat sidebar row). Absent when the source has no cursor.
+   */
+  readonly hasUnreadMessages?: boolean | undefined;
 }
 
 /** Loading / remote-failure status for the Group Chats sidebar section. */
@@ -430,6 +435,8 @@ export type WorkspaceBrowserInjected = {
   cancelPrewarmSession?: (() => void) | undefined;
   /** Acknowledge unread completion reminders for the given Sessions without opening them. */
   markCompletionsRead?: ((sessionIds: Iterable<SessionId>) => void) | undefined;
+  /** Advance the Group Chat read cursor for the given rooms without opening them. */
+  markGroupRoomsRead?: ((roomIds: readonly string[]) => void) | undefined;
   /**
    * Search current visible conversation messages. The Host fixes the result
    * bound; `hasMore` means the query needs narrowing.

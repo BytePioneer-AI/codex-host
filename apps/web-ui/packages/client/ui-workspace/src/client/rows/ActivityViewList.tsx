@@ -1,6 +1,7 @@
 /**
- * Sidebar Activity View list: renders pending, running, and unread-completed
- * sessions with a compact header bar for one-click "Mark all read".
+ * Sidebar Activity View list: renders pending, running, and unread sessions
+ * (Session completions and Group Chat messages alike) with a compact header
+ * bar for one-click "Mark all read".
  */
 import clsx from "clsx";
 import { memo, useCallback, type ComponentProps, type ReactNode } from "react";
@@ -113,6 +114,8 @@ export interface ActivityViewListProps
   onOpenMemberThread: (roomId: string, threadId: SessionId, options?: SessionOpenOptions) => void;
   onSessionRenameRequest: (id: SessionNode["id"], currentTitle: string) => void;
   onMarkAllRead: (sessionIds: readonly SessionId[]) => void;
+  /** Advance the Group Chat read cursor of rooms whose own messages are unread. */
+  onMarkGroupRoomsRead?: ((roomIds: readonly string[]) => void) | undefined;
   sectionExpansion?: Readonly<Record<string, boolean>> | undefined;
   onToggleGroup: (groupKey: string, expanded: boolean) => void;
   useMovingSectionSessions?: WorkspaceBrowserProps["useMovingSectionSessions"];
@@ -132,6 +135,7 @@ export function ActivityViewList({
   onOpenMemberThread,
   onSessionRenameRequest,
   onMarkAllRead,
+  onMarkGroupRoomsRead,
   sectionExpansion,
   onToggleGroup,
   useMovingSectionSessions = useNoMovingSectionSessions,
@@ -140,7 +144,8 @@ export function ActivityViewList({
   t,
 }: ActivityViewListProps) {
   const threadView = useThreadTreeView();
-  const { entries, unreadSessionIds, unreadCount } = projection;
+  const { entries, unreadSessionIds, unreadCount, unreadRoomIds } = projection;
+  const totalUnread = unreadCount + unreadRoomIds.length;
   const groupKeyOf = (roomId: string): string => `activity-group:${roomId}`;
   const isGroupExpanded = (groupKey: string): boolean => sectionExpansion?.[groupKey] === true;
   const renderGroupEntry = (entry: ActivityGroupEntry): ReactNode => {
@@ -201,13 +206,13 @@ export function ActivityViewList({
       <div className={css.toolbar} role="region" aria-label={t("activityView.label")}>
         <div className={css.titleGroup}>
           <span className={css.title}>{t("activityView.label")}</span>
-          {unreadCount > 0 && (
+          {totalUnread > 0 && (
             <span className={css.unreadMeta}>
               {t(
-                unreadCount === 1
+                totalUnread === 1
                   ? "activityView.unreadCount.one"
                   : "activityView.unreadCount.other",
-                { n: unreadCount },
+                { n: totalUnread },
               )}
             </span>
           )}
@@ -215,9 +220,10 @@ export function ActivityViewList({
         <button
           type="button"
           className={css.markAllReadButton}
-          disabled={unreadCount === 0}
+          disabled={totalUnread === 0}
           onClick={() => {
-            onMarkAllRead(unreadSessionIds);
+            if (unreadSessionIds.length > 0) onMarkAllRead(unreadSessionIds);
+            if (unreadRoomIds.length > 0) onMarkGroupRoomsRead?.(unreadRoomIds);
           }}
         >
           {t("activityView.markAllRead")}

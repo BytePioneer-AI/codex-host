@@ -3048,6 +3048,7 @@ function WorkspaceBrowserContent({
   open,
   openGroupMemberThread,
   markCompletionsRead,
+  markGroupRoomsRead,
   requestSessionRename,
   notifyArchivedNotOpenable,
   renameWorkspace,
@@ -4508,6 +4509,7 @@ function WorkspaceBrowserContent({
               onOpenMemberThread={guardedOpenMemberThread}
               onSessionRenameRequest={requestSessionRename}
               onMarkAllRead={markAllActivityRead}
+              onMarkGroupRoomsRead={markGroupRoomsRead}
               sectionExpansion={sectionExpansion}
               onToggleGroup={(groupKey, expanded) => {
                 actions.setSectionExpanded(groupKey, expanded);

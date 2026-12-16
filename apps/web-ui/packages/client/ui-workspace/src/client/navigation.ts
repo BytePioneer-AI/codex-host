@@ -231,9 +231,12 @@ export interface UiWorkspace {
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
     onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
+    onMarkGroupRoomsRead?: (roomIds: readonly string[]) => void,
   ): () => void;
   /** Open a Group Chat member Thread via the bound group sidebar opener, falling back to `openSession`. */
   openGroupMemberThread(roomId: string, threadId: SessionId): void;
+  /** Advance the Group Chat read cursor of the given rooms via the bound group sidebar source. */
+  markGroupRoomsRead(roomIds: readonly string[]): void;
   /**
    * Register a redirect handler for hidden related Threads (direct subagents & persistent Side Chats)
    * intercepted before `replaceMain()` on cached, sync, or cold `openSession()` paths.
@@ -298,6 +301,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   });
   private disposeGroupRoomsSource: (() => void) | undefined;
   private groupMemberOpener: ((roomId: string, threadId: SessionId) => void) | undefined;
+  private groupRoomsReadMarker: ((roomIds: readonly string[]) => void) | undefined;
   /** Blanks this client pointed at a section; a plain New Session reusing one clears it. */
   private readonly sectionTargetedDrafts = new Set<SessionId>();
 
@@ -355,9 +359,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     source: HostObservable<readonly SidebarGroupRoomItem[]>,
     statusSource?: HostObservable<SidebarGroupListStatus>,
     onOpenMemberThread?: (roomId: string, threadId: SessionId) => void,
+    onMarkGroupRoomsRead?: (roomIds: readonly string[]) => void,
   ): () => void {
     this.disposeGroupRoomsSource?.();
     this.groupMemberOpener = onOpenMemberThread;
+    this.groupRoomsReadMarker = onMarkGroupRoomsRead;
     const syncRooms = (): void => {
       this.groupRooms.set(source.getSnapshot());
     };
@@ -379,6 +385,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       if (this.disposeGroupRoomsSource === dispose) {
         this.disposeGroupRoomsSource = undefined;
         this.groupMemberOpener = undefined;
+        this.groupRoomsReadMarker = undefined;
         this.groupRooms.set([]);
         this.groupListStatus.set({ loading: false, listError: false, failedHostIds: [] });
       }
@@ -393,6 +400,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       return;
     }
     this.openSession(threadId);
+  }
+
+  markGroupRoomsRead(roomIds: readonly string[]): void {
+    this.groupRoomsReadMarker?.(roomIds);
   }
 
   async connectWorkspace(workspaceId: WorkspaceId): Promise<SessionId> {

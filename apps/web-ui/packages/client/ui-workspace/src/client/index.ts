@@ -710,6 +710,9 @@ export function apply(ctx: Context): void {
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
     },
+    markGroupRoomsRead: (roomIds) => {
+      uiWorkspace.markGroupRoomsRead(roomIds);
+    },
     searchSessions,
     refreshSessions: () => {
       void sessions.refresh();

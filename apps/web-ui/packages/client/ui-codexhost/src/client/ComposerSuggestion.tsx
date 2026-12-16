@@ -167,11 +167,7 @@ function Suggestion({
         return value;
     }
     const hide = () => {
-      if (document.hidden) {
-        request.abort();
-        setVisible(undefined);
-        setNotice(undefined);
-      }
+      if (document.hidden) dismiss();
     };
     document.addEventListener("visibilitychange", hide, { signal });
     if (manual) setNotice("waiting");
@@ -191,6 +187,8 @@ function Suggestion({
   function dismiss() {
     task.current?.abort();
     setVisible(undefined);
+    setChecking(false);
+    setNotice(undefined);
   }
 
   async function adopt(suggestion: Ready) {

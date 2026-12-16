@@ -1730,6 +1730,109 @@ describe("Renderer Connections page", () => {
     if (typeof cleanup === "function") cleanup();
     scope.dispose();
   });
+  it.each(["empty", "existing", "changed", "unreadable", "stale", "missing", "source changed"])(
+    "guides a saved WorkBuddy path without overwriting settings (%s)",
+    async (scenario) => {
+      const messages = rendererSettingsMessages(scenario === "existing" ? "en" : "zh-CN");
+      const path = "D:/Apps/WorkBuddy";
+      const source = scenario === "existing" ? "workbuddy-cn" : "workbuddy";
+      const target = source === "workbuddy" ? "workbuddy-cn" : "workbuddy";
+      const from = pluginDescriptor(source).name;
+      const to = pluginDescriptor(target).name;
+      let original = scenario === "missing" ? null : scenario === "stale" ? "D:/New" : path;
+      let destination = scenario === "existing" ? "D:/Other" : null;
+      const writes: unknown[] = [];
+      const diagnostics: RendererConnectionDiagnostics = {
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [
+                {
+                  agent: source,
+                  plugin: pluginDescriptor(source),
+                  availability: "unavailable",
+                  error: {
+                    code: "invalidRequest",
+                    retryable: false,
+                    message: `${from}: ${path} is ${to}, not ${from}; select the ${target} Harness for it`,
+                  },
+                },
+                {
+                  agent: target,
+                  plugin: pluginDescriptor(target),
+                  availability: "notInstalled",
+                  error: null,
+                },
+              ],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+        getLaunchSettings: async (_, agent) => {
+          if (agent === target && scenario === "unreadable") throw new Error("read failed");
+          return { path: agent === source ? original : destination, restartRequired: false };
+        },
+        setLaunchSettings: async (host, agent, value) => {
+          writes.push([host, agent, value]);
+          return { path: value, restartRequired: true };
+        },
+      };
+      const page = createConnectionsSettingsPage(messages, () => diagnostics);
+      const content = new FakeDocument("Win32").createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (op, handlers) => scope.runLatest(op, handlers),
+      });
+      try {
+        const find = (label: string) => descendants(content).find((el) => el.textContent === label);
+        descendants(content)
+          .find((el) => el.dataset.connectionItem === source)!
+          .dispatch("click", { target: null });
+        const input = () =>
+          descendants(content).find((el) => el.tagName === "input" && el.type === "text")!;
+        await vi.waitFor(() => expect(input().disabled).toBe(false));
+        const open = find((scenario === "existing" ? "Go to " : "前往 ") + to);
+        if (scenario === "stale" || scenario === "missing") {
+          expect(open).toBeUndefined();
+          return;
+        }
+        expect(open).toBeDefined();
+        open!.click();
+        await vi.waitFor(() => expect(find(messages.launchPathLoading)).toBeUndefined());
+        expect(input().value).toBe(scenario === "unreadable" ? "" : (destination ?? path));
+        expect(writes).toEqual([]);
+        expect(find(messages.launchPathReset)?.disabled).toBe(true);
+        if (scenario === "existing" || scenario === "unreadable") {
+          expect(find(messages.launchPathSave)?.disabled).toBe(true);
+          expect(
+            find(
+              scenario === "existing"
+                ? messages.launchPathOccupied
+                : messages.launchPathCheckFailed,
+            ),
+          ).toBeDefined();
+          return;
+        }
+        if (scenario === "source changed") original = null;
+        if (scenario === "changed") destination = "D:/Other";
+        find(messages.launchPathSave)!.click();
+        await vi.waitFor(() => expect(find(messages.launchPathSaving)).toBeUndefined());
+        expect(writes).toEqual(destination || !original ? [] : [["local", target, path]]);
+        expect(input().value).toBe(destination ?? path);
+        if (scenario === "empty")
+          expect(find(messages.launchPathCleanup.replace("{source}", from))).toBeDefined();
+      } finally {
+        if (typeof cleanup === "function") cleanup();
+        scope.dispose();
+      }
+    },
+  );
   it.each(["workbuddy", "workbuddy-cn", "zcode"] as const)(
     "edits %s launch settings in the local right-side inspector",
     async (agent) => {

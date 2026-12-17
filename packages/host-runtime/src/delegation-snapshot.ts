@@ -8,6 +8,7 @@ import {
   type DelegationThreadStatus,
   type ThreadReadInput,
 } from "./delegation-types.js";
+import { threadRoleFields } from "./role-threads.js";
 
 const DEFAULT_TURN_COUNT = 10;
 const MAX_TURN_COUNT = 50;
@@ -200,6 +201,7 @@ export function projectDelegationThreadSnapshot(
     thread: JsonObject;
     turns: readonly (JsonObject | undefined)[];
     running: boolean;
+    roleSnapshot?: unknown;
   },
 ): DelegationThreadSnapshot {
   validateReadOptions(input);
@@ -230,11 +232,16 @@ export function projectDelegationThreadSnapshot(
             : {}),
         } as const);
   const title = threadTitle(input.thread);
+  const role = threadRoleFields(
+    input.roleSnapshot !== undefined ? input.roleSnapshot : input.thread.roleSnapshot,
+  );
   const snapshot: DelegationThreadSnapshot = {
     threadId: input.threadId,
     harnessId: input.harnessId,
     ...(typeof input.thread.cwd === "string" && input.thread.cwd ? { cwd: input.thread.cwd } : {}),
     ...(title ? { title } : {}),
+    ...(role.roleSlug !== undefined ? { roleSlug: role.roleSlug } : {}),
+    ...(role.roleName !== undefined ? { roleName: role.roleName } : {}),
     status,
     turn:
       latestTurnId && latestTurnStatus ? { turnId: latestTurnId, status: latestTurnStatus } : null,

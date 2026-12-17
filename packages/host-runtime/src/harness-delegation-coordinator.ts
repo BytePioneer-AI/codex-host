@@ -70,7 +70,7 @@ import {
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
 import type { DelegatedParentProjectInput } from "./delegation-project.js";
-import { roleThreadStartup } from "./role-threads.js";
+import { roleThreadStartup, threadRoleFields } from "./role-threads.js";
 import type { RoleStore } from "./role-store.js";
 
 type ResolvedStart = DelegationStartInput & { harnessId: RoutedHarnessId };
@@ -743,6 +743,7 @@ export class HarnessDelegationCoordinator {
         harnessId: source.record.harnessId as RoutedHarnessId,
         turns: coldTurns ?? source.turns,
         running: false,
+        roleSnapshot: source.record.roleSnapshot,
       });
       if (coldTurns) {
         const delegation = await this.#repository.getDelegationByChild(source.record.hostThreadId);
@@ -762,6 +763,7 @@ export class HarnessDelegationCoordinator {
       thread: thread.thread,
       turns,
       running: busy,
+      roleSnapshot: thread.record.roleSnapshot,
     });
     const delegation = await this.#repository.getDelegationByChild(
       hostThreadIdSchema.parse(thread.id),
@@ -923,7 +925,15 @@ export class HarnessDelegationCoordinator {
         .map((record) => [record.hostThreadId, record] as const),
     );
     const active = new Set(this.#activeOverlayThreadIds());
-    const rows = delegations.map((delegation) => {
+    const roleSnapshots = await Promise.all(
+      delegations.map(
+        async (delegation) =>
+          byId.get(delegation.childHostThreadId)?.roleSnapshot ??
+          (await this.#repository.getOfficialRoleSnapshot(delegation.childHostThreadId)) ??
+          undefined,
+      ),
+    );
+    const rows = delegations.map((delegation, index) => {
       const record = byId.get(delegation.childHostThreadId);
       return {
         threadId: delegation.childHostThreadId,
@@ -941,6 +951,7 @@ export class HarnessDelegationCoordinator {
               createdAt: delegation.createdAt,
               updatedAt: delegation.updatedAt,
             }),
+        ...threadRoleFields(roleSnapshots[index]),
       };
     });
     const [field, direction] = input.sort.split("-") as [

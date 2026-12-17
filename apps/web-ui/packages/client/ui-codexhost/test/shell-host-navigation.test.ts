@@ -251,6 +251,40 @@ describe("shell host navigation", () => {
     },
   );
 
+  it("starts the subscription grace as soon as a route is queued before parsing", () => {
+    const { dispatch, navigation, parseAppRoot, finishParsing, resolveDispatch, timers } =
+      createShellDocument();
+
+    dispatch("/?session=a", 1);
+    expect(timers.pendingDelays()).toEqual([5000]);
+    dispatch("/?session=b", 2);
+    expect(timers.pendingDelays()).toEqual([5000]);
+    timers.runPending();
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 2, accepted: false }]]);
+    expect(timers.pendingDelays()).toEqual([]);
+
+    parseAppRoot();
+    finishParsing();
+    const listener = vi.fn();
+    navigation.onRoute(listener);
+    expect(listener).not.toHaveBeenCalled();
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 2, accepted: false }]]);
+  });
+
+  it("cancels the queued route grace when the Web UI subscribes during parsing", () => {
+    const { dispatch, navigation, resolveDispatch, timers } = createShellDocument();
+
+    dispatch("/?session=a", 1);
+    expect(timers.pendingDelays()).toEqual([5000]);
+    const listener = vi.fn();
+    navigation.onRoute(listener);
+    expect(listener.mock.calls).toEqual([["/?session=a"]]);
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 1, accepted: true }]]);
+    expect(timers.pendingDelays()).toEqual([]);
+    timers.runPending();
+    expect(resolveDispatch.mock.calls).toEqual([[{ revision: 1, accepted: true }]]);
+  });
+
   it("ignores a window without the bridge", () => {
     expect(getShellHostNavigationBridge({} as Window)).toBeUndefined();
     expect(

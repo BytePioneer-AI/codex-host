@@ -351,8 +351,13 @@ function __codexhostDesktopShellInit(config) {
       if (pendingHostRoute === null) return;
       if (document.getElementById("root") === null) {
         // Wait for the parser to finish before classifying a document without
-        // the app root as a standalone sign-in page.
-        if (document.readyState === "loading") return;
+        // the app root as a standalone sign-in page. The subscription grace
+        // starts as soon as the route is queued so deferred module loading
+        // cannot push it past its deadline.
+        if (document.readyState === "loading") {
+          armPendingHostRouteTimer();
+          return;
+        }
         declinePendingHostRoute();
         return;
       }

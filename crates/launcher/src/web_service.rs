@@ -257,7 +257,7 @@ fn serve_command(options: &Options, node_ready: &Path) -> Result<Command, Box<dy
     clean(&mut command);
     command
         .current_dir(&options.data)
-        .arg("--disable-warning=UNDICI-EHPA")
+        .args(crate::NODE_RUNTIME_ARGS)
         .arg(node_entrypoint_path(&options.runtime))
         .arg("--background")
         .arg("--ready-file")

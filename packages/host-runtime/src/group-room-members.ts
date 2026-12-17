@@ -36,7 +36,12 @@ export type NewGroupThread = Pick<GroupMember, "harnessId"> & {
 export interface GroupMemberThreads {
   environment?: NodeJS.ProcessEnv | undefined;
   getRole(slug: string): Promise<AgentRole | null>;
-  getThread(threadId: HostThreadId): Promise<MemberThread | null>;
+  /** `metadataOnly` accepts an official Codex Thread from its ID alone instead of reading it
+   * from the official runtime; a stored External Thread record is checked the same either way. */
+  getThread(
+    threadId: HostThreadId,
+    options?: { metadataOnly?: boolean },
+  ): Promise<MemberThread | null>;
   createThread(input: NewGroupThread): Promise<{ threadId: HostThreadId }>;
   getRemoteRole?(hostId: RemotePeerHostId, slug: string): Promise<AgentRole | null>;
   getRemoteThread?(hostId: RemotePeerHostId, threadId: HostThreadId): Promise<MemberThread | null>;

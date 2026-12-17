@@ -172,6 +172,7 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
     expect(direct.stdout).toContain("https://app.chost.dev/install.sh");
     expect(direct.stdout).toContain("--domain <hostname>");
     expect(direct.stdout).toContain("--proxy <url-or-host>");
+    expect(direct.stdout).toContain("--uninstall");
     expect(direct.stderr).toBe("");
 
     const scriptContent = await readFile(INSTALL_SCRIPT, "utf8");
@@ -326,8 +327,8 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
     expect(res.status).toBe(0);
     // Transient curl timeout errors must never leak to stderr!
     expect(res.stderr).toBe("");
-    expect(res.stdout).toContain("[1/3] Downloading codexhost-relay-v2 v0.56.0 (source: CNB)...");
-    expect(res.stdout).toContain("falling back to GitHub...");
+    expect(res.stdout).toContain("[1/3] Downloading codexhost-relay-v2 v0.56.0 (CNB)...");
+    expect(res.stdout).toContain("falling back to GitHub... ✓");
     expect(res.stdout).toContain("RESULT=v0.56.0|CNB|GitHub");
 
     const downloaded = await readFile(destBin, "utf8");
@@ -399,7 +400,7 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
 
     expect(res.status).toBe(0);
     expect(res.stderr).toBe("");
-    expect(res.stdout).toContain("[1/3] Downloading codexhost-relay-v2 v0.57.0 (source: R2)...");
+    expect(res.stdout).toContain("[1/3] Downloading codexhost-relay-v2 v0.57.0 (R2)... ✓");
     expect(res.stdout).toContain("RESULT=v0.57.0|R2|R2");
     expect(await readFile(destBin, "utf8")).toBe(binaryBody);
   });
@@ -455,5 +456,214 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
       "proxy=1|0.56.0",
       "domain=1|0.56.0|ACME HTTPS for relay.example.com; cert issues on first external visit",
     ]);
+  });
+
+  it("stops systemd service, removes files and user on --uninstall, and renders minimalist summary without ANSI in non-TTY", async () => {
+    const root = await makeTempWorkspace();
+    const binDir = path.join(root, "bin");
+    const fakeSystemdDir = path.join(root, "run-systemd");
+    const fakeServiceFile = path.join(root, "codexhost-relay-v2.service");
+    const fakeBinPath = path.join(root, "codexhost-relay-v2");
+    const fakeDataDir = path.join(root, "data");
+    const callLog = path.join(root, "calls.log");
+
+    await mkdir(fakeSystemdDir, { recursive: true });
+    await mkdir(fakeDataDir, { recursive: true });
+    await writeFile(fakeServiceFile, "[Unit]\n", "utf8");
+    await writeFile(fakeBinPath, "binary", "utf8");
+    await writeFile(path.join(fakeDataDir, "state.json"), "{}", "utf8");
+    await writeFile(callLog, "", "utf8");
+
+    const systemctlStub = path.join(binDir, "systemctl");
+    await writeFile(
+      systemctlStub,
+      `#!/usr/bin/env bash\nprintf 'systemctl %s\\n' "$*" >> "${callLog}"\n`,
+      "utf8",
+    );
+    await chmodAsync(systemctlStub, 0o755);
+
+    const idStub = path.join(binDir, "id");
+    await writeFile(
+      idStub,
+      `#!/usr/bin/env bash\nif [[ "$*" == *"-u codexhost-relay-v2"* ]]; then echo 999; exit 0; fi\n/usr/bin/id "$@"\n`,
+      "utf8",
+    );
+    await chmodAsync(idStub, 0o755);
+
+    const userdelStub = path.join(binDir, "userdel");
+    await writeFile(
+      userdelStub,
+      `#!/usr/bin/env bash\nprintf 'userdel %s\\n' "$*" >> "${callLog}"\n`,
+      "utf8",
+    );
+    await chmodAsync(userdelStub, 0o755);
+
+    const uninstallRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --uninstall --data-dir "${fakeDataDir}"
+      SERVICE_FILE="${fakeServiceFile}"
+      BIN_PATH="${fakeBinPath}"
+      SYSTEMD_DIR="${fakeSystemdDir}"
+      init_colors
+      uninstall_relay`,
+      { binDir },
+    );
+
+    expect(uninstallRes.status, uninstallRes.stderr).toBe(0);
+    expect(uninstallRes.stdout.trim()).toBe("✓ Uninstalled codexhost-relay-v2");
+    expect(uninstallRes.stdout).not.toContain("\x1b[");
+    const calls = (await readFile(callLog, "utf8")).trim().split("\n");
+    expect(calls).toEqual([
+      "systemctl stop codexhost-relay-v2",
+      "systemctl disable codexhost-relay-v2",
+      "systemctl daemon-reload",
+      "userdel codexhost-relay-v2",
+    ]);
+
+    const existsCheck = runSnippet(
+      `test ! -e "${fakeServiceFile}" && test ! -e "${fakeBinPath}" && test ! -e "${fakeDataDir}"`,
+      { binDir },
+    );
+    expect(existsCheck.status).toBe(0);
+
+    const summaryRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args
+      RESOLVED_VERSION="0.57.0"
+      LIVE_VERSION="0.57.0"
+      HEALTH_OK=1
+      init_colors
+      print_summary 1 "codexhost://relay?url=https%3A%2F%2F1.2.3.4%3A18443"`,
+      { binDir },
+    );
+    expect(summaryRes.status, summaryRes.stderr).toBe(0);
+    expect(summaryRes.stdout).not.toContain("\x1b[");
+    expect(summaryRes.stdout).toContain("✓ Relay v2 v0.57.0 is running on :18443");
+    expect(summaryRes.stdout).toContain("1. Open inbound TCP port 18443");
+    expect(summaryRes.stdout).toContain("2. Paste into CodexHost -> Settings -> Remote Access:");
+    expect(summaryRes.stdout).toContain("codexhost://relay?url=https%3A%2F%2F1.2.3.4%3A18443");
+    expect(summaryRes.stdout).toContain(
+      "Uninstall: curl -fsSL https://dl.chost.dev/install.sh | sudo bash -s -- --uninstall --data-dir /var/lib/codexhost-relay-v2",
+    );
+
+    const customDir = "/srv/relay state/v2's";
+    const customSummaryRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --data-dir "$CUSTOM_DIR"
+      RESOLVED_VERSION="0.57.0"
+      LIVE_VERSION="0.57.0"
+      HEALTH_OK=1
+      init_colors
+      print_summary 1 "codexhost://relay?url=https%3A%2F%2F1.2.3.4%3A18443"`,
+      { binDir, env: { CUSTOM_DIR: customDir } },
+    );
+    expect(customSummaryRes.status, customSummaryRes.stderr).toBe(0);
+    const uninstallLine = customSummaryRes.stdout
+      .split("\n")
+      .find((line) => line.includes("Uninstall:"));
+    expect(uninstallLine).toBeTruthy();
+    const argsPart = uninstallLine.split("sudo bash -s -- ")[1]?.trim();
+    expect(argsPart).toBeTruthy();
+    const roundTripRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      eval "parse_args ${argsPart}"
+      printf '%s|%s\n' "$UNINSTALL" "$DATA_DIR"`,
+      { binDir },
+    );
+    expect(roundTripRes.status, roundTripRes.stderr).toBe(0);
+    expect(roundTripRes.stdout.trim()).toBe(`1|${customDir}`);
+  });
+
+  it("preserves files when systemctl stop cannot confirm stopped state, while keeping repeated uninstall idempotent", async () => {
+    const root = await makeTempWorkspace();
+    const binDir = path.join(root, "bin");
+    const fakeSystemdDir = path.join(root, "run-systemd");
+    const fakeServiceFile = path.join(root, "codexhost-relay-v2.service");
+    const fakeBinPath = path.join(root, "codexhost-relay-v2");
+    const fakeDataDir = path.join(root, "data");
+
+    await mkdir(fakeSystemdDir, { recursive: true });
+    await mkdir(fakeDataDir, { recursive: true });
+    await writeFile(fakeServiceFile, "[Unit]\n", "utf8");
+    await writeFile(fakeBinPath, "binary", "utf8");
+    await writeFile(path.join(fakeDataDir, "state.json"), "{}", "utf8");
+
+    const systemctlStub = path.join(binDir, "systemctl");
+    await writeFile(
+      systemctlStub,
+      `#!/usr/bin/env bash
+case "$1" in
+  stop)
+    if [[ "\${FAKE_SYSTEMCTL_MODE:-}" == "bus-error" ]]; then
+      echo "Failed to connect to bus: No such file or directory" >&2
+      exit 1
+    elif [[ "\${FAKE_SYSTEMCTL_MODE:-}" == "still-active" ]]; then
+      echo "Failed to stop codexhost-relay-v2.service: Unit not loaded?" >&2
+      exit 1
+    elif [[ "\${FAKE_SYSTEMCTL_MODE:-}" == "not-loaded" ]]; then
+      echo "Failed to stop codexhost-relay-v2.service: Unit codexhost-relay-v2.service not loaded." >&2
+      exit 5
+    fi
+    ;;
+  is-active)
+    if [[ "\${FAKE_SYSTEMCTL_MODE:-}" == "bus-error" ]]; then
+      echo "Failed to connect to bus: No such file or directory" >&2
+      exit 1
+    elif [[ "\${FAKE_SYSTEMCTL_MODE:-}" == "still-active" ]]; then
+      echo "active"
+      exit 0
+    elif [[ "\${FAKE_SYSTEMCTL_MODE:-}" == "not-loaded" ]]; then
+      echo "inactive"
+      exit 3
+    fi
+    ;;
+  disable)
+    if [[ "\${FAKE_SYSTEMCTL_MODE:-}" == "not-loaded" ]]; then
+      echo "Failed to disable unit: Unit file codexhost-relay-v2.service does not exist." >&2
+      exit 1
+    fi
+    ;;
+esac
+`,
+      "utf8",
+    );
+    await chmodAsync(systemctlStub, 0o755);
+
+    for (const mode of ["bus-error", "still-active"]) {
+      const failRes = runSnippet(
+        `source "${INSTALL_SCRIPT}"
+        parse_args --uninstall --data-dir "${fakeDataDir}"
+        SERVICE_FILE="${fakeServiceFile}"
+        BIN_PATH="${fakeBinPath}"
+        SYSTEMD_DIR="${fakeSystemdDir}"
+        init_colors
+        uninstall_relay`,
+        { binDir, env: { FAKE_SYSTEMCTL_MODE: mode } },
+      );
+      expect(failRes.status).toBe(1);
+      expect(failRes.stderr).toContain("Failed to stop codexhost-relay-v2");
+      const preservedCheck = runSnippet(
+        `test -f "${fakeServiceFile}" && test -f "${fakeBinPath}" && test -f "${fakeDataDir}/state.json"`,
+        { binDir },
+      );
+      expect(preservedCheck.status).toBe(0);
+    }
+
+    await rm(fakeServiceFile, { force: true });
+    await rm(fakeBinPath, { force: true });
+    await rm(fakeDataDir, { recursive: true, force: true });
+
+    const repeatRes = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      parse_args --uninstall --data-dir "${fakeDataDir}"
+      SERVICE_FILE="${fakeServiceFile}"
+      BIN_PATH="${fakeBinPath}"
+      SYSTEMD_DIR="${fakeSystemdDir}"
+      init_colors
+      uninstall_relay`,
+      { binDir, env: { FAKE_SYSTEMCTL_MODE: "not-loaded" } },
+    );
+    expect(repeatRes.status, repeatRes.stderr).toBe(0);
+    expect(repeatRes.stdout.trim()).toBe("✓ Uninstalled codexhost-relay-v2");
   });
 });

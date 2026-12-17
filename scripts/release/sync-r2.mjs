@@ -14,11 +14,31 @@ import { compareReleasesNewestFirst } from "./sync-cnb.mjs";
 const execFileAsync = promisify(execFile);
 
 export const DEFAULT_R2_KEEP_RELEASES = 5;
+export const DEFAULT_R2_PREFIX = "releases/";
 export const MAX_LIST_PAGES = 50;
 
-const VERSION_PREFIX_PATTERN = /^releases\/(v[^/]+)\/$/u;
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 const POSITIVE_INT_PATTERN = /^[1-9]\d*$/u;
+
+function normalizeR2Prefix(prefix = DEFAULT_R2_PREFIX) {
+  if (typeof prefix !== "string") {
+    throw new Error("R2 prefix must be a non-empty string");
+  }
+  const trimmed = prefix.trim().replace(/^\/+/u, "").replace(/\/+$/u, "");
+  if (!trimmed || trimmed.includes("..")) {
+    throw new Error(`invalid R2 prefix: ${prefix}`);
+  }
+  return `${trimmed}/`;
+}
+
+function extractVersionTagFromPrefix(entryPrefix, basePrefix) {
+  if (typeof entryPrefix !== "string" || !entryPrefix.startsWith(basePrefix)) return null;
+  const remainder = entryPrefix.slice(basePrefix.length);
+  if (!remainder.endsWith("/")) return null;
+  const tagName = remainder.slice(0, -1);
+  if (!tagName.startsWith("v") || tagName.includes("/") || tagName.length <= 1) return null;
+  return tagName;
+}
 
 function compareAscii(left, right) {
   if (left < right) return -1;
@@ -157,35 +177,38 @@ export function shouldUpdateLatestManifest({ npmTag, version, prerelease }) {
 }
 
 /**
- * Selects old `releases/v*\/` prefixes to prune, keeping the newest `keep` version prefixes
- * plus `currentTag` and `latestTag` (when present). Never returns `releases/latest/` or any
- * non-`releases/v*\/` prefix.
+ * Selects old `<prefix>v*\/` prefixes to prune, keeping the newest `keep` version prefixes
+ * plus `currentTag` and `latestTag` (when present). Never returns `<prefix>latest/` or any
+ * non-`<prefix>v*\/` prefix.
  */
 export function selectR2PrefixesToPrune(
   prefixes,
-  { keep = DEFAULT_R2_KEEP_RELEASES, currentTag, latestTag } = {},
+  { keep = DEFAULT_R2_KEEP_RELEASES, currentTag, latestTag, prefix = DEFAULT_R2_PREFIX } = {},
 ) {
   if (!Array.isArray(prefixes) || prefixes.length === 0) return [];
+  const basePrefix = normalizeR2Prefix(prefix);
   const uniqueEntries = new Map();
-  for (const prefix of prefixes) {
-    if (typeof prefix !== "string") continue;
-    const match = VERSION_PREFIX_PATTERN.exec(prefix);
-    if (!match) continue;
-    const tagName = match[1];
-    if (!uniqueEntries.has(prefix)) {
-      uniqueEntries.set(prefix, { prefix, tag_name: tagName });
+  for (const entryPrefix of prefixes) {
+    const tagName = extractVersionTagFromPrefix(entryPrefix, basePrefix);
+    if (!tagName) continue;
+    if (!uniqueEntries.has(entryPrefix)) {
+      uniqueEntries.set(entryPrefix, { prefix: entryPrefix, tag_name: tagName });
     }
   }
   const sorted = [...uniqueEntries.values()].sort(compareReleasesNewestFirst);
   if (sorted.length <= keep) return [];
 
   const protectedPrefixes = new Set();
-  if (currentTag) protectedPrefixes.add(`releases/${currentTag}/`);
-  if (latestTag) protectedPrefixes.add(`releases/${latestTag}/`);
+  if (currentTag) protectedPrefixes.add(`${basePrefix}${currentTag}/`);
+  if (latestTag) protectedPrefixes.add(`${basePrefix}${latestTag}/`);
   return sorted
     .slice(keep)
     .map((entry) => entry.prefix)
-    .filter((prefix) => !protectedPrefixes.has(prefix) && VERSION_PREFIX_PATTERN.test(prefix));
+    .filter(
+      (entryPrefix) =>
+        !protectedPrefixes.has(entryPrefix) &&
+        extractVersionTagFromPrefix(entryPrefix, basePrefix) !== null,
+    );
 }
 
 async function defaultRunAws(args) {
@@ -226,7 +249,13 @@ async function readR2LatestTag({ bucket, endpoint, runAws }) {
   return null;
 }
 
-export async function listR2ReleasePrefixes({ bucket, endpoint, runAws = defaultRunAws }) {
+export async function listR2ReleasePrefixes({
+  bucket,
+  endpoint,
+  prefix = DEFAULT_R2_PREFIX,
+  runAws = defaultRunAws,
+}) {
+  const basePrefix = normalizeR2Prefix(prefix);
   const prefixes = [];
   let continuationToken = null;
   for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
@@ -236,7 +265,7 @@ export async function listR2ReleasePrefixes({ bucket, endpoint, runAws = default
       "--bucket",
       bucket,
       "--prefix",
-      "releases/",
+      basePrefix,
       "--delimiter",
       "/",
       "--endpoint-url",
@@ -260,6 +289,69 @@ export async function listR2ReleasePrefixes({ bucket, endpoint, runAws = default
     continuationToken = parsed.NextContinuationToken;
   }
   return prefixes;
+}
+
+async function deleteR2Prefixes({ prefixes, bucket, endpoint, dryRun, runAws, log }) {
+  for (const prefix of prefixes) {
+    const target = `s3://${bucket}/${prefix}`;
+    if (dryRun) {
+      log(`[dry-run] would prune ${target}`);
+    } else {
+      await runAws(["s3", "rm", target, "--recursive", "--endpoint-url", endpoint]);
+      log(`Pruned old R2 release prefix ${target}`);
+    }
+  }
+}
+
+export async function pruneR2Prefixes({
+  bucket,
+  endpoint,
+  prefix = DEFAULT_R2_PREFIX,
+  keep = DEFAULT_R2_KEEP_RELEASES,
+  currentTag,
+  latestTag,
+  dryRun = false,
+  runAws = defaultRunAws,
+  log = console.log,
+} = {}) {
+  const safeBucket = typeof bucket === "string" ? bucket.trim() : "";
+  const safeEndpoint = typeof endpoint === "string" ? endpoint.trim() : "";
+  if (!safeBucket || !safeEndpoint) {
+    const missing = [];
+    if (!safeEndpoint) missing.push("R2_ENDPOINT");
+    if (!safeBucket) missing.push("R2_BUCKET");
+    const reason = `missing ${missing.join(" and ")}`;
+    log(`Skipping R2 prefix prune (${reason}).`);
+    return { skipped: true, reason };
+  }
+
+  const basePrefix = normalizeR2Prefix(prefix);
+  const existingPrefixes = await listR2ReleasePrefixes({
+    bucket: safeBucket,
+    endpoint: safeEndpoint,
+    prefix: basePrefix,
+    runAws,
+  });
+  const prefixesToPrune = selectR2PrefixesToPrune(existingPrefixes, {
+    keep,
+    prefix: basePrefix,
+    ...(currentTag ? { currentTag } : {}),
+    ...(latestTag ? { latestTag } : {}),
+  });
+  await deleteR2Prefixes({
+    prefixes: prefixesToPrune,
+    bucket: safeBucket,
+    endpoint: safeEndpoint,
+    dryRun,
+    runAws,
+    log,
+  });
+
+  return {
+    skipped: false,
+    prefix: basePrefix,
+    prunedPrefixes: prefixesToPrune,
+  };
 }
 
 export async function syncR2Release({
@@ -385,15 +477,14 @@ export async function syncR2Release({
     currentTag: plan.tag,
     ...(updateLatest ? {} : existingLatestTag ? { latestTag: existingLatestTag } : {}),
   });
-  for (const prefix of prefixesToPrune) {
-    const target = `s3://${safeBucket}/${prefix}`;
-    if (dryRun) {
-      log(`[dry-run] would prune ${target}`);
-    } else {
-      await runAws(["s3", "rm", target, "--recursive", "--endpoint-url", safeEndpoint]);
-      log(`Pruned old R2 release prefix ${target}`);
-    }
-  }
+  await deleteR2Prefixes({
+    prefixes: prefixesToPrune,
+    bucket: safeBucket,
+    endpoint: safeEndpoint,
+    dryRun,
+    runAws,
+    log,
+  });
 
   return {
     skipped: false,
@@ -411,7 +502,11 @@ export function parseSyncR2Arguments(arguments_, env = process.env) {
   let npmTag = env.NPM_TAG ?? "";
   let bucket = env.R2_BUCKET ?? "";
   let endpoint = env.R2_ENDPOINT ?? "";
+  let prefix = DEFAULT_R2_PREFIX;
+  let currentTag;
+  let latestTag;
   let keep = DEFAULT_R2_KEEP_RELEASES;
+  let pruneOnly = false;
   let dryRun = false;
 
   for (let index = 0; index < arguments_.length; index += 1) {
@@ -442,6 +537,18 @@ export function parseSyncR2Arguments(arguments_, env = process.env) {
       endpoint = readValue(argument);
     } else if (argument.startsWith("--endpoint=")) {
       endpoint = argument.slice(11);
+    } else if (argument === "--prefix") {
+      prefix = readValue(argument);
+    } else if (argument.startsWith("--prefix=")) {
+      prefix = argument.slice(9);
+    } else if (argument === "--current-tag") {
+      currentTag = readValue(argument);
+    } else if (argument.startsWith("--current-tag=")) {
+      currentTag = argument.slice(14);
+    } else if (argument === "--latest-tag") {
+      latestTag = readValue(argument);
+    } else if (argument.startsWith("--latest-tag=")) {
+      latestTag = argument.slice(13);
     } else if (argument === "--keep") {
       const raw = readValue(argument);
       if (!POSITIVE_INT_PATTERN.test(raw)) throw new Error("--keep must be a positive integer");
@@ -450,6 +557,8 @@ export function parseSyncR2Arguments(arguments_, env = process.env) {
       const raw = argument.slice(7);
       if (!POSITIVE_INT_PATTERN.test(raw)) throw new Error("--keep must be a positive integer");
       keep = Number(raw);
+    } else if (argument === "--prune-only") {
+      pruneOnly = true;
     } else if (argument === "--dry-run") {
       dryRun = true;
     } else if (argument === "--help" || argument === "-h") {
@@ -466,7 +575,11 @@ export function parseSyncR2Arguments(arguments_, env = process.env) {
     npmTag,
     bucket,
     endpoint,
+    prefix,
+    currentTag,
+    latestTag,
     keep,
+    pruneOnly,
     dryRun,
   };
 }
@@ -481,9 +594,14 @@ export async function runSyncR2Cli(
       [
         "usage: node scripts/release/sync-r2.mjs --dir <assets-dir> --manifest <release-manifest.json>",
         "         [--npm-tag <latest|next|...>] [--keep <n>] [--bucket <name>] [--endpoint <url>] [--dry-run]",
+        "   or: node scripts/release/sync-r2.mjs --prune-only [--prefix <prefix>] [--keep <n>]",
+        "         [--current-tag <tag>] [--latest-tag <tag>] [--bucket <name>] [--endpoint <url>] [--dry-run]",
       ].join("\n") + "\n",
     );
     return null;
+  }
+  if (parsed.pruneOnly) {
+    return pruneR2Prefixes(parsed);
   }
   return syncR2Release(parsed);
 }

@@ -531,12 +531,20 @@ jobs:
             echo "Cloudflare R2 secrets are not configured; skipping R2 binary sync."
           fi
 
-      - name: Checkout release commit (for install.sh)
+      - name: Checkout release commit (for install.sh and R2 prune script)
         if: steps.check.outputs.configured == 'true'
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          sparse-checkout: services/relay-v2/install.sh
+          sparse-checkout: |
+            services/relay-v2/install.sh
+            scripts/release
           persist-credentials: false
+
+      - name: Setup Node.js
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
 
       - name: Download Relay v2 binaries
         if: steps.check.outputs.configured == 'true'
@@ -611,6 +619,12 @@ jobs:
                 --cache-control "public, max-age=60"
             fi
           fi
+
+          node scripts/release/sync-r2.mjs \
+            --prune-only \
+            --prefix relay-v2/ \
+            --keep 10 \
+            --current-tag "$TAG"
 
           echo "Synced Relay v2 ${TAG} binaries and manifest to R2 bucket ${R2_BUCKET}"
 

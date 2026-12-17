@@ -6,7 +6,9 @@
  * reload or a phone switching networks reattaches, and the browser exits when no tab remains.
  */
 
+import { accessSync, constants } from "node:fs";
 import type { IncomingMessage } from "node:http";
+import { join } from "node:path";
 import type { Duplex } from "node:stream";
 
 import type { BrowserContext, Page } from "playwright-core";
@@ -197,9 +199,75 @@ export class SidebarBrowser {
   }
 }
 
+const LINUX_CHROMIUM_PATHS = [
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/snap/bin/chromium",
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+] as const;
+
+const LINUX_CHROMIUM_BINS = [
+  "chromium",
+  "chromium-browser",
+  "google-chrome",
+  "google-chrome-stable",
+] as const;
+
+function defaultIsExecutable(filePath: string): boolean {
+  try {
+    accessSync(filePath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve Playwright browser launch candidates in priority order:
+ * explicit `CODEXHOST_BROWSER_EXECUTABLE`, else Chrome/Edge channels,
+ * else detected Linux system Chromium binaries, else Playwright-managed Chromium.
+ */
+export function resolveBrowserCandidates(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  isExecutable: (filePath: string) => boolean = defaultIsExecutable,
+): Array<{ channel?: string; executablePath?: string }> {
+  const executable = env.CODEXHOST_BROWSER_EXECUTABLE;
+  if (executable !== undefined && executable !== "") {
+    return [{ executablePath: executable }];
+  }
+  const candidates: Array<{ channel?: string; executablePath?: string }> = [
+    { channel: "chrome" },
+    { channel: "msedge" },
+  ];
+  if (platform === "linux") {
+    const seen = new Set<string>();
+    const probe = (candidatePath: string): void => {
+      if (seen.has(candidatePath)) return;
+      seen.add(candidatePath);
+      if (isExecutable(candidatePath)) {
+        candidates.push({ executablePath: candidatePath });
+      }
+    };
+    for (const fixedPath of LINUX_CHROMIUM_PATHS) {
+      probe(fixedPath);
+    }
+    for (const dir of (env.PATH ?? "").split(":")) {
+      if (dir === "") continue;
+      for (const bin of LINUX_CHROMIUM_BINS) {
+        probe(join(dir, bin));
+      }
+    }
+  }
+  candidates.push({});
+  return candidates;
+}
+
 /**
  * Launch headless Chrome with a persistent profile: `CODEXHOST_BROWSER_EXECUTABLE`, else the
- * installed Chrome or Edge, else a Playwright-managed Chromium. Nothing is downloaded on demand.
+ * installed Chrome or Edge, else detected Linux system Chromium, else a Playwright-managed
+ * Chromium. Nothing is downloaded on demand.
  *
  * A person drives this browser, so it presents as ordinary Chrome: sites such as Google answer the
  * headless user agent or `navigator.webdriver` with a bot check. The user agent carries the running
@@ -211,11 +279,7 @@ async function launch(
   knownUserAgent: string | undefined,
 ): Promise<{ context: BrowserContext; userAgent: string | undefined }> {
   const { chromium } = await import("playwright-core");
-  const executable = process.env.CODEXHOST_BROWSER_EXECUTABLE;
-  const candidates: Array<{ channel?: string; executablePath?: string }> =
-    executable === undefined || executable === ""
-      ? [{ channel: "chrome" }, { channel: "msedge" }, {}]
-      : [{ executablePath: executable }];
+  const candidates = resolveBrowserCandidates();
   let failure: unknown;
   for (const candidate of candidates) {
     const open = (userAgent: string | undefined) =>

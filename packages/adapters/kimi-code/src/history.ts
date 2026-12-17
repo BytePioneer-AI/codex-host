@@ -346,6 +346,14 @@ function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBu
         typeof record.turnId === "number" ? record.turnId : (Array.from(turns.keys()).pop() ?? 0);
       const turn = getOrCreateTurn(turnId);
       turn.reason = "cancelled";
+      // "aborted" confirms the native loop stopped without always writing turn.ended;
+      // a bare cancel request without that reason is not terminal evidence.
+      if (record.reason === "aborted") {
+        turn.terminal = true;
+        if (turn.completedAtMs === undefined && typeof record.time === "number") {
+          turn.completedAtMs = record.time;
+        }
+      }
     } else if (type === "turn.step.interrupted") {
       const turnId =
         typeof record.turnId === "number" ? record.turnId : (Array.from(turns.keys()).pop() ?? 0);

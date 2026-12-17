@@ -54,6 +54,7 @@ async function createFixture(initialRecords: object[] = []) {
     cwd: home,
     kimiCodeHome: home,
     initialState: {},
+    nativeTurnFlushTimeoutMs: 0,
   });
   const outputs: HarnessOutput[] = [];
   const drain = (async () => {
@@ -219,6 +220,49 @@ it("rejects a new prompt as sessionBusy while a notification turn runs and cance
       outcome: { status: "cancelled" },
     });
     expect(session.hasActiveTurn).toBe(false);
+  } finally {
+    await cleanup();
+  }
+});
+
+it("settles an aborted-only cancel record without turn.ended and accepts the next prompt", async () => {
+  const fixture = await createFixture();
+  const { session, events, append, cleanup } = fixture;
+  try {
+    expect(await session.readSnapshot()).toMatchObject({ ok: true });
+    await append([prompt(1)]);
+    await vi.waitFor(() => expect(events("turn.autonomous.started")).toHaveLength(1), {
+      timeout: 2500,
+    });
+    const started = events("turn.autonomous.started")[0];
+    if (!started || started.type !== "turn.autonomous.started")
+      throw new Error("Missing autonomous start");
+    expect(session.hasActiveTurn).toBe(true);
+    expect(await session.execute({ type: "turn.cancel", turnId: started.turnId })).toEqual({
+      ok: true,
+      value: { cancellationRequested: true },
+    });
+
+    // Native sessions only record the aborted cancel and do not append turn.ended.
+    await append([{ type: "turn.cancel", turnId: 1, reason: "aborted", time: 1000 }]);
+    await vi.waitFor(() => expect(events("turn.completed")).toHaveLength(1), { timeout: 2500 });
+    expect(events("turn.completed")[0]).toMatchObject({
+      turnId: started.turnId,
+      nativeTurnRef: { nativeTurnKey: "turn:1" },
+      outcome: { status: "cancelled" },
+    });
+    expect(session.hasActiveTurn).toBe(false);
+
+    expect(
+      await session.execute({
+        type: "turn.start",
+        turnId: hostTurnIdSchema.parse("host-after-abort"),
+        input: [{ type: "text", text: "Next prompt" }],
+      }),
+    ).toEqual({
+      ok: true,
+      value: { turnId: hostTurnIdSchema.parse("host-after-abort") },
+    });
   } finally {
     await cleanup();
   }

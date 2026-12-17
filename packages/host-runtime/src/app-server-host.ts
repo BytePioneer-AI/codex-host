@@ -1,4 +1,5 @@
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
+import { formatUpdateError } from "@codexhost/update-manager";
 import { harnessInspectionChangedParamsSchema } from "@codexhost/shared-contracts";
 import { HarnessEnablement } from "./harness-enablement.js";
 import {
@@ -8818,7 +8819,13 @@ export class AppServerHost {
       const result = updateStartResultSchema.parse(await coordinator.start());
       await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
     } catch (error) {
-      await this.#writer.json(rpcError(request, -32091, errorMessage(error).slice(0, 500)));
+      await this.#writer.json(
+        rpcError(
+          request,
+          -32091,
+          formatUpdateError(error, { fallback: "Update operation failed" }),
+        ),
+      );
     }
   }
 

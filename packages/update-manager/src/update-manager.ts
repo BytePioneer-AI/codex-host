@@ -43,6 +43,7 @@ import {
   type BackgroundUpdateStatus,
 } from "./status.js";
 
+import { formatUpdateError } from "./error-format.js";
 import { waitForUpdaterReady } from "./updater-ready.js";
 
 const REQUEST_SCHEMA_VERSION = 1;
@@ -205,7 +206,7 @@ interface PreparedCommonUpdate {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return formatUpdateError(error, { fallback: "Update operation failed" });
 }
 
 function systemErrorCode(error: unknown): string | null {
@@ -345,7 +346,7 @@ export function createBackgroundUpdateManager(
         ? {}
         : { downloadedBytes: progress.downloadedBytes }),
       ...(progress?.totalBytes === undefined ? {} : { totalBytes: progress.totalBytes }),
-      ...(error === undefined ? {} : { error: errorMessage(error).slice(0, 500) }),
+      ...(error === undefined ? {} : { error: errorMessage(error) }),
     };
   }
 

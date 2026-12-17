@@ -323,3 +323,43 @@ it.each([
     }
   },
 );
+
+it("skips redundant subscriber notifications on no-op retainAccountKeys and syncSessionOrders calls", () => {
+  const snapshot = list();
+  const view = createWorkspaceViewStore().create();
+  const source = pinOrderSource([], snapshot, rowState);
+  view.actions.setGroupExpanded("ws-1", true);
+  view.actions.setOrderBy(
+    "manual",
+    {
+      [FLAT_SESSION_ORDER_KEY]: [active],
+      [UNGROUPED_KEY]: [active],
+    },
+    source,
+  );
+
+  let notifications = 0;
+  const unsubscribe = view.subscribe(() => {
+    notifications += 1;
+  });
+
+  try {
+    view.actions.retainAccountKeys(["ws-1", UNGROUPED_KEY, FLAT_SESSION_ORDER_KEY]);
+    expect(notifications).toBe(0);
+
+    view.actions.syncSessionOrders(
+      {
+        [FLAT_SESSION_ORDER_KEY]: [active],
+        [UNGROUPED_KEY]: [active],
+      },
+      source,
+    );
+    expect(notifications).toBe(0);
+
+    view.actions.retainAccountKeys([UNGROUPED_KEY, FLAT_SESSION_ORDER_KEY]);
+    expect(notifications).toBe(1);
+    expect(view.getSnapshot().groupExpansion).toEqual({});
+  } finally {
+    unsubscribe();
+  }
+});

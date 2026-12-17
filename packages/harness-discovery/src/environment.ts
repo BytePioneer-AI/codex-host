@@ -64,7 +64,11 @@ export function subdirectoryNames(directory: string): string[] {
   try {
     return fs
       .readdirSync(directory, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
+      .filter(
+        (entry) =>
+          entry.isDirectory() ||
+          (entry.isSymbolicLink() && isDirectory(path.join(directory, entry.name))),
+      )
       .map((entry) => entry.name);
   } catch {
     return [];

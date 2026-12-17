@@ -85,6 +85,22 @@ export async function resolveRealPathBestEffort(target: string): Promise<string>
   }
 }
 
+export async function resolvePathComparison(
+  target: string,
+): Promise<{ realPath: string | undefined; key: string }> {
+  // Normalizing parent segments before following symlinks can change the physical directory.
+  const realPath = await realpath(target).catch(() => undefined);
+  return {
+    realPath,
+    key: normalizePathKey(realPath ?? (await resolveRealPathBestEffort(target))),
+  };
+}
+
+/** Comparison key for workspace directories, resolving symlinks when the path exists. */
+export async function resolvePathComparisonKey(target: string): Promise<string> {
+  return (await resolvePathComparison(target)).key;
+}
+
 async function pathKeyVariants(target: string): Promise<Set<string>> {
   const keys = new Set<string>([normalizePathKey(target)]);
   const real = await resolveRealPathBestEffort(target);

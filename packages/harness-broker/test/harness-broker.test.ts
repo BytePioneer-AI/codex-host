@@ -1341,6 +1341,63 @@ describe("macOS Aqua Harness broker", () => {
     }
   });
 
+  it("delivers a Stop while a steer still waits for native consumption", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
+    roots.push(root);
+    const descriptorPath = path.join(root, "broker-v1.json");
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\codexhost-harness-broker-${process.pid}-${randomUUID()}`
+        : path.join(root, "broker.sock");
+    const native = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    native.supportsSteer = true;
+    const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+    const adapter = new BrokeredHarnessAdapter({ descriptorPath });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: root });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const session = native.sessions[0];
+      if (!session) throw new Error("Native Session was not opened");
+      const turnId = hostTurnIdSchema.parse("broker-steer-stop-turn");
+      await opened.value.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: "ping" }],
+      });
+
+      const gate = Promise.withResolvers<undefined>();
+      vi.spyOn(session, "execute").mockImplementationOnce(async (command: HostCommand) => {
+        if (command.type !== "turn.steer") throw new Error("expected steer");
+        await gate.promise;
+        return { ok: true as const, value: { accepted: true as const } };
+      });
+      let steerSettled = false;
+      const steer = opened.value.execute({
+        type: "turn.steer",
+        turnId,
+        input: [{ type: "text", text: "wait for the step boundary" }],
+      });
+      void steer.finally(() => {
+        steerSettled = true;
+      });
+      await vi.waitFor(() => expect(session.execute).toHaveBeenCalledTimes(1));
+
+      // The serial queue must not hold the Stop behind the waiting steer.
+      await expect(opened.value.execute({ type: "turn.cancel", turnId })).resolves.toEqual({
+        ok: true,
+        value: { cancellationRequested: true },
+      });
+      expect(steerSettled).toBe(false);
+
+      gate.resolve(undefined);
+      await expect(steer).resolves.toEqual({ ok: true, value: { accepted: true } });
+      await opened.value.close();
+    } finally {
+      await adapter.close();
+      await server.close();
+    }
+  });
+
   it("forwards adapter.readSnapshot when supported and returns unsupported when absent", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
     roots.push(root);

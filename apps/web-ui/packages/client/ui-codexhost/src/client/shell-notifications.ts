@@ -2,9 +2,16 @@
 
 export type ShellNotificationPermission = "granted" | "denied" | "prompt" | "unsupported";
 
+/** Reminder style once native-shell notifications are enabled. */
+export type ShellNotificationMode = "banner" | "badge" | "both";
+
 export interface ShellNotificationState {
   readonly enabled: boolean;
   readonly permission: ShellNotificationPermission;
+  /** Absent on shells that predate reminder styles; treated as `banner`. */
+  readonly mode?: ShellNotificationMode;
+  /** Absent or false when the shell platform has no application-icon badge. */
+  readonly badgeSupported?: boolean;
 }
 
 export interface ShellNotificationPayload {
@@ -26,6 +33,10 @@ export interface ShellNotificationBridge {
   requestPermission(): Promise<ShellNotificationPermission>;
   setEnabled(enabled: boolean): Promise<boolean>;
   send(payload: ShellNotificationPayload): Promise<boolean>;
+  /** Selects the reminder style; only shells that know reminder styles provide it. */
+  setMode?(mode: ShellNotificationMode): Promise<ShellNotificationMode>;
+  /** Shows the unread session count on the application icon; `0` clears it. */
+  setBadgeCount?(count: number): Promise<boolean>;
   onClick(listener: (payload: ShellNotificationClickPayload) => void): () => void;
   openSystemSettings?: () => Promise<void>;
 }

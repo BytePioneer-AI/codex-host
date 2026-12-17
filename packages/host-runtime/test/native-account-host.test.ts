@@ -107,6 +107,7 @@ function nativeFixture() {
   });
   return {
     requests,
+    connections,
     start,
     connect,
     stop,
@@ -1139,4 +1140,151 @@ describe("local Codex read-only identity startup", () => {
     ).toBe(true);
     expect(f.connect).toHaveBeenCalledOnce();
   });
+
+  it("finishes an in-flight account refresh before releasing Desktop registration", async () => {
+    const fakeHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-refresh-"));
+    temporaryDirectories.add(fakeHome);
+    vi.stubEnv("HOME", fakeHome);
+    vi.stubEnv("USERPROFILE", fakeHome);
+    try {
+      const startup = {
+        stockCodexPath: "/synthetic/codex",
+        arguments: ["app-server"],
+        environment: {},
+      };
+      const local = await prepareLocalCodex({
+        ...startup,
+        diagnosticOutput: new PassThrough(),
+        deferStart: true,
+      });
+      prepared.add(local);
+      const desktop = new AbortController();
+      await configureStartup(local, startup, desktop.signal);
+      const backend = nativeFixture();
+      const scope = local.officialRuntimeScope;
+      await scope.start();
+      const { stdout } = backend.connections[0]!;
+      stdout.cork();
+      const refresh = local.accountControl.refresh?.().catch((error: unknown) => error);
+      await vi.waitFor(() => expect(backend.requests.at(-1)?.method).toBe("account/read"));
+      expect(scope.gate.busy).toBe(false);
+      desktop.abort();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(backend.stop).not.toHaveBeenCalled();
+      stdout.uncork();
+      expect(await refresh).toMatchObject({ phase: "ready" });
+      await vi.waitFor(() => expect(backend.stop).toHaveBeenCalledOnce());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([false, true])(
+    "reconciles shared-home Remote Control without another request (active Turn=%s)",
+    async (active) => {
+      const fakeHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-attach-"));
+      temporaryDirectories.add(fakeHome);
+      vi.stubEnv("HOME", fakeHome);
+      vi.stubEnv("USERPROFILE", fakeHome);
+      try {
+        const startup = {
+          stockCodexPath: "/synthetic/codex",
+          arguments: ["-c", "features.code_mode_host=true", "app-server"],
+          environment: {},
+        };
+        const local = await prepareLocalCodex({
+          ...startup,
+          diagnosticOutput: new PassThrough(),
+          deferStart: true,
+        });
+        prepared.add(local);
+        const scope = local.officialRuntimeScope;
+        const disabled = () =>
+          vi.mocked(createOwnedLoopbackBackend).mock.lastCall?.[0].environment
+            .CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED;
+        const web = nativeFixture();
+        await scope.start();
+        expect(disabled()).toBe("1");
+        const turn = { threadId: "shared", turn: { id: "turn", status: "inProgress" } };
+        const beginWork = async (backend: ReturnType<typeof nativeFixture>) => {
+          backend.notify({ method: "turn/started", params: turn });
+          await vi.waitFor(() => expect(scope.owner.hasActiveWork).toBe(true));
+        };
+        const finishWork = (backend: ReturnType<typeof nativeFixture>) => {
+          expect(backend.stop).not.toHaveBeenCalled();
+          backend.notify({
+            method: "turn/completed",
+            params: { ...turn, turn: { ...turn.turn, status: "completed" } },
+          });
+        };
+        if (active) await beginWork(web);
+        const first = new AbortController();
+        const desktop = nativeFixture();
+        await configureStartup(local, startup, first.signal);
+        if (active) {
+          finishWork(web);
+          await vi.waitFor(() => expect(scope.owner.generation).toBe(2));
+        } else {
+          await scope.start();
+        }
+        expect(web.stop).toHaveBeenCalledOnce();
+        expect(disabled()).toBeUndefined();
+        const second = new AbortController();
+        await configureStartup(local, startup, second.signal);
+        first.abort();
+        await scope.refreshBeforeRequest();
+        expect(desktop.stop).not.toHaveBeenCalled();
+        await scope.stop();
+        const restarted = nativeFixture();
+        await scope.start();
+        expect(disabled()).toBeUndefined();
+        if (active) await beginWork(restarted);
+        second.abort();
+        if (active) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          finishWork(restarted);
+        }
+        await vi.waitFor(() => expect(restarted.stop).toHaveBeenCalledOnce());
+        expect(scope.owner.running).toBe(false);
+        nativeFixture();
+        await scope.start();
+        expect(disabled()).toBe("1");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each([
+    ["direct Desktop", false, false, undefined, true],
+    ["default ~/.codex", false, undefined, "1", false],
+    ["default ~/.codex with remoteControl: false", false, false, "1", false],
+    ["default ~/.codex with remoteControl: true", false, true, undefined, false],
+    ["custom CODEX_HOME", true, undefined, undefined, false],
+  ] as const)(
+    "wires Remote Control disable env for %s",
+    async (_label, customHome, remoteControl, disabled, directDesktop) => {
+      nativeFixture();
+      const fakeHome = await mkdtemp(path.join(os.tmpdir(), "codexhost-rc-env-"));
+      temporaryDirectories.add(fakeHome);
+      vi.stubEnv("HOME", fakeHome);
+      vi.stubEnv("USERPROFILE", fakeHome);
+      try {
+        const local = await prepareLocalCodex({
+          stockCodexPath: "/synthetic/codex",
+          arguments: ["app-server"],
+          environment: customHome ? { CODEX_HOME: path.join(fakeHome, "custom") } : {},
+          diagnosticOutput: new PassThrough(),
+          directDesktop,
+          ...(remoteControl !== undefined ? { remoteControl } : {}),
+        });
+        prepared.add(local);
+        expect(createOwnedLoopbackBackend).toHaveBeenCalledOnce();
+        const env = vi.mocked(createOwnedLoopbackBackend).mock.lastCall?.[0].environment;
+        expect(env?.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED).toBe(disabled);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });

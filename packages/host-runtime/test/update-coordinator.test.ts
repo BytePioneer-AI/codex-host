@@ -446,12 +446,14 @@ describe("Host update coordinator", () => {
       platform: "darwin",
       architecture: "arm64",
     });
-    await expect(coordinator.check()).resolves.toMatchObject({
+    const result = await coordinator.check();
+    expect(result).toMatchObject({
       latestVersion: null,
       updateAvailable: false,
       installationAvailable: false,
-      error: "GitHub latest Release request failed with HTTP 403",
     });
+    expect(result.error).toContain("GitHub: GitHub latest Release request failed with HTTP 403");
+    expect(result.error).toContain("CNB: CNB mirror unavailable in default mock");
     expect(npmRegistry.latest).not.toHaveBeenCalled();
   });
 
@@ -1174,5 +1176,28 @@ describe("Host update coordinator", () => {
       coordinator.dispose?.();
     }
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("surfaces expanded fetch causes and redacts proxy credentials from check() errors", async () => {
+    const fixture = await macFixture();
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest: async () => {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(
+            new Error("certificate has expired via http://bob:topsecret@proxy.internal:8080"),
+            { code: "CERT_HAS_EXPIRED" },
+          ),
+        });
+      },
+    });
+    const result = await coordinator.check();
+    expect(result.error).toContain("fetch failed");
+    expect(result.error).toContain("CERT_HAS_EXPIRED");
+    expect(result.error).toContain("http://proxy.internal:8080");
+    expect(result.error).not.toContain("bob");
+    expect(result.error).not.toContain("topsecret");
   });
 });

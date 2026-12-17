@@ -121,6 +121,9 @@ export interface DelegationThreadSnapshot {
   harnessId: RoutedHarnessId;
   cwd?: string;
   title?: string;
+  /** Role identity captured at Thread creation; omitted when the Thread has no Role. */
+  roleSlug?: string;
+  roleName?: string;
   status: DelegationThreadStatus;
   turn: { turnId: string; status: DelegationThreadStatus } | null;
   progress: DelegationProgress[];
@@ -370,6 +373,9 @@ export interface DelegationThreadListItem {
   status: DelegationThreadStatus;
   cwd?: string;
   title?: string;
+  /** Role identity captured at Thread creation; omitted when the Thread has no Role. */
+  roleSlug?: string;
+  roleName?: string;
   createdAt?: string;
   updatedAt?: string;
   /** Set by native rows; recency-* sorts order by it, falling back to updatedAt. */

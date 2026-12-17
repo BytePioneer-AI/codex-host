@@ -7052,7 +7052,7 @@ describe("Claude Code HarnessAdapter", () => {
     await session.close();
   });
 
-  it("uses auto Permission Mode for unattended delegation sessions", async () => {
+  it("uses bypass permissions for unattended delegation sessions", async () => {
     const { adapter, dependencies } = fixture();
     const opened = await adapter.open({
       kind: "create",
@@ -7063,8 +7063,34 @@ describe("Claude Code HarnessAdapter", () => {
 
     await opened.value.execute(textTurn("unattended"));
     expect(dependencies.createTransport).toHaveBeenCalledWith(
-      expect.objectContaining({ permissionMode: "auto" }),
+      expect.objectContaining({
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+      }),
     );
+    await opened.value.close();
+  });
+
+  it("falls back to auto Permission Mode for unattended sessions when bypass is unavailable", async () => {
+    const { adapter, dependencies, transports } = fixture(
+      {},
+      { bypassPermissionsAvailable: false },
+    );
+    const opened = await adapter.open({
+      kind: "create",
+      cwd: "/synthetic",
+      executionPolicy: "unattended-full-access",
+    });
+    if (!opened.ok) throw new Error(opened.error.message);
+
+    await opened.value.execute(textTurn("unattended-without-bypass"));
+    expect(dependencies.createTransport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        permissionMode: "auto",
+        allowDangerouslySkipPermissions: false,
+      }),
+    );
+    transports[0]?.finish({ status: "succeeded" });
     await opened.value.close();
   });
 

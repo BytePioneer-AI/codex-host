@@ -61,6 +61,7 @@ import { DelegationWatchService, type ClientEventSink } from "./delegation-watch
 import type { DelegationWatchStore } from "./delegation-watch-store.js";
 import { clientOrigin, isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { interruptAndSend } from "./delegation-interrupt-send.js";
+import { threadRoleFields } from "./role-threads.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
 import type { PeerStartIdempotencyStore } from "./peer-start-idempotency-store.js";
 import { mergeRefs, normalizeRefs, type ThreadRefsStore } from "./thread-refs.js";
@@ -1249,6 +1250,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
                 status: snapshot.status,
                 ...(cwd ? { cwd } : {}),
                 ...(resolvedTitle ? { title: resolvedTitle } : {}),
+                ...threadRoleFields({
+                  ...(snapshot.roleSlug !== undefined ? { slug: snapshot.roleSlug } : {}),
+                  ...(snapshot.roleName !== undefined ? { name: snapshot.roleName } : {}),
+                }),
               },
               snapshot.refs ?? [],
             );

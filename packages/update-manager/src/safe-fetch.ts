@@ -1,4 +1,6 @@
-export type RedirectHostPolicy = "github" | "github-static" | "cnb";
+export type RedirectHostPolicy = "github" | "github-static" | "cnb" | "r2";
+
+export const OFFICIAL_R2_HOST = "dl.chost.dev";
 
 export interface SafeRedirectFetchOptions {
   fetch?: typeof fetch;
@@ -48,10 +50,15 @@ export function isAllowedCnbHost(hostname: string): boolean {
   return normalized === "cnb.cool" || normalized === "asset.cnb.cool";
 }
 
+export function isAllowedR2Host(hostname: string): boolean {
+  return hostname.toLowerCase() === OFFICIAL_R2_HOST;
+}
+
 export function inferRedirectPolicy(rawUrl: string | URL): RedirectHostPolicy {
   const url = typeof rawUrl === "string" ? new URL(rawUrl) : rawUrl;
   if (isAllowedGitHubHost(url.hostname)) return "github";
   if (isAllowedCnbHost(url.hostname)) return "cnb";
+  if (isAllowedR2Host(url.hostname)) return "r2";
   throw new Error(`disallowed update host: ${url.hostname}`);
 }
 
@@ -65,7 +72,9 @@ export function validateAllowedHttpsUrl(rawUrl: string | URL, policy: RedirectHo
       ? isAllowedGitHubHost(url.hostname)
       : policy === "github-static"
         ? isAllowedGitHubStaticHost(url.hostname)
-        : isAllowedCnbHost(url.hostname);
+        : policy === "cnb"
+          ? isAllowedCnbHost(url.hostname)
+          : isAllowedR2Host(url.hostname);
   if (!allowed) {
     throw new Error(`update URL host '${url.hostname}' is not allowed for ${policy}`);
   }

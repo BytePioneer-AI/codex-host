@@ -252,6 +252,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     expect(selected.source).toEqual({
       url: "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       alternateUrls: [
+        "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
         "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       ],
       sha256: manifest.assets[0]!.sha256,
@@ -310,6 +311,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });
@@ -342,6 +344,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });
@@ -376,8 +379,46 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
+  });
+
+  it("preserves both GitHub and CNB underlying causes (redacted) when all discovery sources fail", async () => {
+    const githubError = new TypeError("fetch failed", {
+      cause: Object.assign(
+        new Error("unable to verify the first certificate via http://user:pass@proxy.corp:8080"),
+        { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" },
+      ),
+    });
+    const cnbError = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:7890"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+
+    await expect(
+      fetchLatestRelease({
+        r2Mirror: false,
+        fetchGitHub: async () => {
+          throw githubError;
+        },
+        fetchCnb: async () => {
+          throw cnbError;
+        },
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(Error);
+      const message = (error as Error).message;
+      expect(message).toContain("GitHub:");
+      expect(message).toContain("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+      expect(message).toContain("CNB:");
+      expect(message).toContain("ECONNREFUSED");
+      expect(message).toContain("http://proxy.corp:8080");
+      expect(message).not.toContain("user:pass");
+      expect(message.length).toBeLessThanOrEqual(500);
+      return true;
+    });
   });
 
   it("preserves an already-received CNB candidate when overall timeoutMs fires, while still honoring user cancellation", async () => {
@@ -440,6 +481,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     expect(release.version).toBe("1.3.0");
     expect(release.assets[0]?.downloadUrl).toContain("https://github.com/");
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });

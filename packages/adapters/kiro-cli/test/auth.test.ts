@@ -750,11 +750,15 @@ describe("KiroAdapter auth capability", () => {
       });
       expect(await exists(sqliteFile)).toBe(false);
 
-      // Wait for timeout -> SIGTERM -> SIGKILL -> child exit -> restore.
-      await new Promise((resolve) => setTimeout(resolve, 160));
+      // The timeout is reported before the child exits and SQLite is restored.
+      await vi.waitFor(
+        async () => {
+          expect(await readFile(sqliteFile, "utf8")).toBe("ORIGINAL-SQLITE");
+        },
+        { timeout: 2_000 },
+      );
       expect(proc?.killedSignals).toEqual(["SIGTERM", "SIGKILL"]);
       expect(events).toEqual(["kill:SIGTERM", "kill:SIGKILL", "child-exit"]);
-      expect((await readFile(sqliteFile)).toString()).toBe("ORIGINAL-SQLITE");
 
       const status = await adapter.auth.handle({
         harnessId: "kiro-cli",
@@ -773,9 +777,9 @@ describe("KiroAdapter auth capability", () => {
     const root = await makeTempDir();
     const slotsDir = path.join(root, "auth-slots");
     const envCaptureFile = path.join(root, "child-env.json");
-    const fakeKiro = path.join(root, "fake-kiro.mjs");
+    const script = path.join(root, "fake-kiro.mjs");
     await writeFile(
-      fakeKiro,
+      script,
       [
         "#!/usr/bin/env node",
         'import { writeFileSync } from "node:fs";',
@@ -784,6 +788,11 @@ describe("KiroAdapter auth capability", () => {
       ].join("\n"),
       { mode: 0o755 },
     );
+
+    const fakeKiro = process.platform === "win32" ? path.join(root, "fake-kiro.cmd") : script;
+    if (process.platform === "win32") {
+      await writeFile(fakeKiro, `@"${process.execPath}" "%~dp0fake-kiro.mjs" %*\r\n`);
+    }
 
     const prevKey = process.env.KIRO_API_KEY;
     process.env.KIRO_API_KEY = "ksk_ambient_process_env_secret";

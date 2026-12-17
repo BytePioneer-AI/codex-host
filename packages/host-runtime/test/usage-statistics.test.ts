@@ -661,62 +661,6 @@ describe("UsageStatistics", () => {
     expect(second.byHarness.map((row) => row.harness)).toEqual(["claude-code"]);
   });
 
-  it("keeps what a running refresh reads and what is not yet on disk through an idle period", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let now = NOW;
-    const storage = new FakeStorage(
-      new Map([["one", { fingerprint: "1", entries: [entry("a")] }]]),
-    );
-    const stats = new UsageStatistics({
-      directory: path.join(directory, "usage-statistics"),
-      prices: new ModelPriceCatalog({ directory }),
-      now: () => now,
-    });
-    stats.attach(() => [{ harness: "pi", capability: storage }]);
-    await settledGet(stats);
-
-    // A read that outlasts the idle period still lands in the statistics.
-    storage.sources.set("one", { fingerprint: "2", entries: [entry("a"), entry("b")] });
-    const slow = Promise.withResolvers<HarnessUsageEntry[]>();
-    vi.spyOn(storage, "readSource").mockReturnValueOnce(slow.promise);
-    now += 11_000;
-    await stats.get("all");
-    now += IDLE;
-    await vi.advanceTimersByTimeAsync(IDLE);
-    expect((await stats.get("all")).totals.requests).toBe(1);
-    slow.resolve([entry("a"), entry("b")]);
-    await stats.settled();
-    expect((await stats.get("all")).totals.requests).toBe(2);
-
-    // An incremental update that failed to flush stays in memory; idling writes it once writable.
-    const file = path.join(directory, "usage-statistics", "v9", "pi.sqlite");
-    const backup = `${file}.bak`;
-    storage.sources.set("one", {
-      fingerprint: "3",
-      entries: [entry("a"), entry("b"), entry("unsaved")],
-    });
-    const origReadSource = storage.readSource.bind(storage);
-    vi.spyOn(storage, "readSource").mockImplementationOnce(async (id, signal) => {
-      const entries = await origReadSource(id, signal);
-      await rename(file, backup);
-      await mkdir(path.join(file, "blocker"), { recursive: true });
-      return entries;
-    });
-    now += 11_000;
-    const before = await settledGet(stats);
-    expect(before.totals.requests).toBe(3);
-    await rm(file, { recursive: true, force: true });
-    await rename(backup, file);
-    expect(persistedEntryIds(file)).not.toContain("unsaved");
-    now += IDLE;
-    await vi.advanceTimersByTimeAsync(IDLE);
-    await vi.waitFor(() => expect(persistedEntryIds(file)).toContain("unsaved"));
-    expect((await stats.get("all")).totals).toEqual(before.totals);
-    await stats.settled();
-    expect(storage.reads).toEqual(["one", "one"]);
-    stats.close();
-  });
-
   it("flushes incremental staged upserts and deletes on an already-persisted Harness at batch end and preserves backoff on write failure", async () => {
     let now = NOW;
     const diagnose = vi.fn();

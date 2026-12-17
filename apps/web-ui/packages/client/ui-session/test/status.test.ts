@@ -193,3 +193,100 @@ it("uses retainSnapshot in isMain without allocating retainInfo observers during
   expect(retainInfoCalls).toEqual([]);
   expect(retainSnapshotCalls.length).toBeGreaterThanOrEqual(ids.length);
 });
+
+it("retains completionUnread for a main-view session while covered by a panel until uncovered, switched, or marked read", () => {
+  const idA = SessionId("covered-main-a");
+  const idB = SessionId("main-b");
+  let emitRemoteStatus: ((sessionId: SessionId, running: boolean) => void) | undefined;
+  const makeList = (mainId: SessionId, runningA: boolean): SessionListState => ({
+    ids: [idA, idB],
+    phase: "ready",
+    projectionsBySession: {},
+    byId: {
+      [idA]: {
+        id: idA,
+        running: runningA,
+        agentAvailable: true,
+        displayTitle: "Main A",
+        retainedBy: mainId === idA ? { mainView: 1 } : {},
+        blank: false,
+        updatedAt: 1,
+      },
+      [idB]: {
+        id: idB,
+        running: false,
+        agentAvailable: true,
+        displayTitle: "Main B",
+        retainedBy: mainId === idB ? { mainView: 1 } : {},
+        blank: false,
+        updatedAt: 2,
+      },
+    },
+  });
+  const list = createSnapshotStore(makeList(idA, true));
+  const retainA = createSnapshotStore<SessionRetainInfo>({
+    referenceCount: 1,
+    retainedBy: { mainView: 1 },
+  });
+  const retainB = createSnapshotStore<SessionRetainInfo>({ referenceCount: 0, retainedBy: {} });
+  const ctx = new Context();
+  ctx.provide("remote", {
+    $on: (event: string, listener: (sessionId: SessionId, running: boolean) => void) => {
+      if (event === "api-session/status") emitRemoteStatus = listener;
+      return () => {};
+    },
+  } as Context["remote"]);
+  const ui = new UiSession(ctx, {
+    list,
+    retainInfo: (id: SessionId) => (id === idA ? retainA : retainB),
+    binding: () => undefined,
+  } as unknown as ISessions);
+  let covered = true;
+  let notifyCoverage: (() => void) | undefined;
+  const disposeCoverage = ui.registerMainViewCoverage(
+    () => covered,
+    (listener) => {
+      notifyCoverage = listener;
+      return () => {
+        notifyCoverage = undefined;
+      };
+    },
+  );
+  const acked: SessionId[][] = [];
+  ui.onCompletionsRead((ids) => acked.push([...ids]));
+
+  // Completing while covered keeps completionUnread on A.
+  emitRemoteStatus?.(idA, false);
+  list.set(makeList(idA, false));
+  expect(ui.sessionStatus.getSnapshot().get(idA)?.completionUnread).toBe(true);
+
+  // Opening B while A was never uncovered keeps A unread in the background:
+  // B acquires mainView and A releases it before the panel closes.
+  retainB.set({ referenceCount: 1, retainedBy: { mainView: 1 } });
+  retainA.set({ referenceCount: 0, retainedBy: {} });
+  list.set(makeList(idB, false));
+  covered = false;
+  notifyCoverage?.();
+  expect(ui.sessionStatus.getSnapshot().get(idA)?.completionUnread).toBe(true);
+  expect(ui.sessionStatus.getSnapshot().get(idB)?.completionUnread).toBe(false);
+
+  // Mark-all-read clears A and notifies listeners.
+  ui.markCompletionsRead([idA]);
+  expect(ui.sessionStatus.getSnapshot().get(idA)?.completionUnread).toBe(false);
+  expect(acked).toEqual([[idA]]);
+
+  // Completing while covered again, then uncovering A directly, clears A's completionUnread.
+  covered = true;
+  retainA.set({ referenceCount: 1, retainedBy: { mainView: 1 } });
+  retainB.set({ referenceCount: 0, retainedBy: {} });
+  list.set(makeList(idA, true));
+  notifyCoverage?.();
+  emitRemoteStatus?.(idA, false);
+  list.set(makeList(idA, false));
+  expect(ui.sessionStatus.getSnapshot().get(idA)?.completionUnread).toBe(true);
+
+  covered = false;
+  notifyCoverage?.();
+  expect(ui.sessionStatus.getSnapshot().get(idA)?.completionUnread).toBe(false);
+  disposeCoverage();
+});

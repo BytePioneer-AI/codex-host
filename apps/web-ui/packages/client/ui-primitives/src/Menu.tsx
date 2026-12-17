@@ -329,18 +329,27 @@ export function Menu({
   };
   const openRef = useRef(open);
   openRef.current = open;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const getAnchorRectRef = useRef(getAnchorRect);
+  getAnchorRectRef.current = getAnchorRect;
+  const hasAnchorRect = getAnchorRect !== undefined;
   const [openSubmenuId, setOpenSubmenuId] = useState<string | null>(null);
+  const openSubmenuIdRef = useRef(openSubmenuId);
+  openSubmenuIdRef.current = openSubmenuId;
   const [fixedPlacement, setFixedPlacement] = useState<{
     style: CSSProperties;
     side: "bottom" | "top" | "right";
   } | null>(null);
+  const fixedPlacementRef = useRef(fixedPlacement);
+  fixedPlacementRef.current = fixedPlacement;
   const { arm: armClose, cancel: cancelClose } = usePointerGrace(onClose);
   useBackDismiss(listRef, open && !phoneView, () => {
     if (openSubmenuId !== null) {
       setOpenSubmenuId(null);
       return;
     }
-    onClose();
+    onCloseRef.current();
     refocusAnchor();
   });
 
@@ -351,13 +360,14 @@ export function Menu({
   // effect measures stale here — the host callback owns the truth instead.
   useLayoutEffect(() => {
     if (!open || !anchoredPortal) {
-      setFixedPlacement(null);
+      if (fixedPlacementRef.current !== null) setFixedPlacement(null);
       return;
     }
     const place = () => {
       let r: DOMRect | null;
-      if (getAnchorRect !== undefined) {
-        r = getAnchorRect();
+      const anchorRect = getAnchorRectRef.current;
+      if (anchorRect !== undefined) {
+        r = anchorRect();
       } else {
         /* v8 ignore next 2 -- the ref is attached before the layout effect runs and the listeners die with it. */
         r = rootRef.current?.getBoundingClientRect() ?? null;
@@ -402,6 +412,7 @@ export function Menu({
 
       if (lw > 0) x = Math.min(Math.max(x, MARGIN), vw - lw - MARGIN);
       if (lh > 0) y = Math.min(Math.max(y, topMargin), vh - lh - MARGIN);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
 
       setFixedPlacement((current) =>
         current?.style.left === x && current.style.top === y && current.side === resolvedSide
@@ -426,7 +437,7 @@ export function Menu({
       window.removeEventListener("scroll", place, true);
       window.removeEventListener("resize", place);
     };
-  }, [open, anchoredPortal, align, side, getAnchorRect]);
+  }, [open, anchoredPortal, align, side, hasAnchorRect]);
 
   // Opening remembers where the keyboard was, so closing can hand it back to
   // that control — an anchor wrapping several (a split button) cannot be asked
@@ -467,7 +478,7 @@ export function Menu({
 
   useEffect(() => {
     if (!open) {
-      setOpenSubmenuId(null);
+      if (openSubmenuIdRef.current !== null) setOpenSubmenuId(null);
       walkIndex.current = null;
       return;
     }
@@ -477,7 +488,7 @@ export function Menu({
       // The portaled list is outside the anchor subtree; check both (including Shadow DOM composedPath).
       if (eventTargetsNode(e, rootRef.current)) return;
       if (eventTargetsNode(e, listRef.current)) return;
-      onClose();
+      onCloseRef.current();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -514,7 +525,7 @@ export function Menu({
         // Closing hands the keyboard back when the menu had it — and, as this
         // primitive always did for autoFocus menus, when it held the keyboard
         // and lost it again (a row that unmounted under it).
-        onClose();
+        onCloseRef.current();
         if (anchored || autoFocus || hasSearch) refocusAnchor();
       }
       // Tab settles like Enter and Shift+Tab leaves like Escape, so a menu's
@@ -527,7 +538,7 @@ export function Menu({
         if ((!e.shiftKey && inSearch && hasSearchClear) || (e.shiftKey && onClearSearch)) return;
         if (e.shiftKey) {
           e.preventDefault();
-          onClose();
+          onCloseRef.current();
           refocusAnchor(true);
           return;
         }
@@ -597,7 +608,7 @@ export function Menu({
     // instead. Only that case closes: an app or tab switch leaves the
     // document's focus where it was, so activeElement is not an iframe.
     const onWindowBlur = () => {
-      if (document.activeElement instanceof HTMLIFrameElement) onClose();
+      if (document.activeElement instanceof HTMLIFrameElement) onCloseRef.current();
     };
     document.addEventListener("pointerdown", onPointerDown);
     const onEscape = (event: KeyboardEvent): void => {
@@ -616,12 +627,12 @@ export function Menu({
       document.removeEventListener("keydown", onEscape, true);
       window.removeEventListener("blur", onWindowBlur);
     };
-  }, [open, onClose, autoFocus, hasSearch, hasSearchClear, phoneView, focusReturnTarget]);
+  }, [open, autoFocus, hasSearch, hasSearchClear, phoneView, focusReturnTarget]);
 
   // A close from selection/Escape/outside click outruns a pending grace close;
   // left armed it would shut a list reopened inside the grace window. Its own
-  // effect, not the listener effect above: that one re-runs on every `onClose`
-  // identity change and would cancel the grace mid-transit.
+  // effect, not the listener effect above: that one re-runs when search or
+  // focus options change and would cancel the grace mid-transit.
   useEffect(() => {
     if (!open) cancelClose();
   }, [open, cancelClose]);
@@ -664,7 +675,7 @@ export function Menu({
             : undefined
         }
         onMouseLeave={() => {
-          setOpenSubmenuId(null);
+          if (openSubmenuIdRef.current !== null) setOpenSubmenuId(null);
         }}
       >
         <button
@@ -748,7 +759,7 @@ export function Menu({
     if (row === null || row.getAttribute("aria-haspopup") === "menu") return;
     const menuContainer = hasSearch ? searchRowsRef.current : e.currentTarget;
     if (row.closest('[role="menu"]') !== menuContainer) return;
-    setOpenSubmenuId(null);
+    if (openSubmenuIdRef.current !== null) setOpenSubmenuId(null);
   };
 
   const updateSearch = (value: string): void => {

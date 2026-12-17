@@ -17,13 +17,21 @@
   padding-top: calc(20px + var(--dsh-frame-top-clearance, 0px));
 }
 
-.tabList {
+.tabBar {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   margin: 0 var(--plugin-workspace-gutter) 12px;
   padding-bottom: 4px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.tabList {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scroll-behavior: smooth;

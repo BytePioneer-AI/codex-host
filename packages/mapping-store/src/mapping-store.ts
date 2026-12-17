@@ -137,7 +137,7 @@ export interface UpsertTurnMappingsMetadataBatch {
     readonly expectedNativeSessionRef: NativeSessionRef;
     readonly values: PersistedThreadUsageValues | null;
   };
-  readonly metadataPatch?: ThreadMetadataPatch;
+  readonly metadataPatch?: Omit<ThreadMetadataPatch, "cwd">;
   readonly onMetadataError?: (error: unknown) => void;
 }
 
@@ -383,6 +383,12 @@ function applyThreadMetadataPatch(
   patch: ThreadMetadataPatch,
 ): StoredThreadRecordV1 {
   const next = { ...current };
+  if (patch.cwd !== undefined) {
+    if (!patch.cwd || !path.isAbsolute(patch.cwd)) {
+      throw new Error("External Thread cwd must be an absolute path");
+    }
+    next.cwd = patch.cwd;
+  }
   if (patch.preview !== undefined) {
     if (patch.preview === null) delete next.preview;
     else next.preview = patch.preview;
@@ -1329,6 +1335,16 @@ export class MappingStore {
       }));
     }
     this.#requireInitialized();
+    if (
+      batch.metadataPatch &&
+      "cwd" in batch.metadataPatch &&
+      batch.metadataPatch.cwd !== undefined
+    ) {
+      throw new MappingStoreError(
+        "INVALID_RECORD",
+        "upsertTurnMappings metadataPatch cannot modify cwd; use updateMetadata instead",
+      );
+    }
     const parsedTimes = batch.turnTimes
       ? Object.entries(batch.turnTimes).map(
           ([turnId, timing]) =>
@@ -1661,7 +1677,7 @@ export class MappingStore {
   async updateMetadata(
     hostThreadId: HostThreadId,
     patch: ThreadMetadataPatch,
-    options: { ifProjectId?: string } = {},
+    options: { ifProjectId?: string; ifCwd?: string } = {},
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
@@ -1669,11 +1685,14 @@ export class MappingStore {
         if (options.ifProjectId !== undefined && current.projectId !== options.ifProjectId) {
           return null;
         }
+        if (options.ifCwd !== undefined && current.cwd !== options.ifCwd) {
+          return null;
+        }
         const next = applyThreadMetadataPatch(current, patch);
         return sameJson(next, current) ? null : next;
       },
-      // Backfilling a display hint is not new conversation activity.
-      Object.keys(patch).every((key) => key === "preview"),
+      // Backfilling display hints or migrating a renamed cwd is not new conversation activity.
+      Object.keys(patch).every((key) => key === "preview" || key === "cwd"),
     );
   }
 
@@ -2018,6 +2037,12 @@ export class MappingStore {
     return this.#groupRooms.list();
   }
 
+  /** Like listGroupRooms, but throws when any room file exists and cannot be read or parsed. */
+  async listGroupRoomsStrict(): Promise<GroupRoom[]> {
+    this.#requireInitialized();
+    return this.#groupRooms.listStrict();
+  }
+
   async listGroupRoomIds(): Promise<string[]> {
     this.#requireInitialized();
     return this.#groupRooms.listIds();
@@ -2026,6 +2051,12 @@ export class MappingStore {
   async getGroupRoom(roomId: string): Promise<GroupRoom | null> {
     this.#requireInitialized();
     return this.#groupRooms.get(roomId);
+  }
+
+  /** Like getGroupRoom, but throws when the room file exists and cannot be read or parsed. */
+  async getGroupRoomStrict(roomId: string): Promise<GroupRoom | null> {
+    this.#requireInitialized();
+    return this.#groupRooms.getStrict(roomId);
   }
 
   async saveGroupRoom(room: GroupRoom): Promise<GroupRoom> {

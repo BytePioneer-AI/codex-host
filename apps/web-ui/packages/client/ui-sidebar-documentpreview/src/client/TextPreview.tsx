@@ -29,6 +29,7 @@ import {
   IconPauseOutlineRegular,
   IconPlayOutlineRegular,
   IconRefreshOutlineRegular,
+  IconSearchOutlineRegular,
   IconWarningTriangleOutlineRegular,
   IconWrapFillRegular,
   Menu,
@@ -52,7 +53,9 @@ import {
   type RemoteHostWorkspaceCapabilities,
 } from "./failure-line.ts";
 import { InlineTextEditor } from "./InlineTextEditor.tsx";
+import { DocumentFindBar } from "./DocumentFindBar.tsx";
 import { LoadingIndicator } from "./LoadingIndicator.tsx";
+import { useDocumentFind } from "./use-document-find.ts";
 import {
   hostFileOf,
   WorkspaceFileWriteRpcError,
@@ -360,6 +363,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
 
   const previewRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const diffContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollportRef = useRef<HTMLElement | null>(null);
   const splitPreviewRef = useRef<HTMLDivElement | null>(null);
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -816,6 +820,47 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
   const compactHeader = containerWidth > 0 && containerWidth < 560;
   const showShortcutHint = containerWidth >= 660;
   const shortcutLabel = useMemo(() => (isMacPlatform() ? "⌘S" : "Ctrl+S"), []);
+  const findShortcutKeys = useMemo(() => (isMacPlatform() ? ["⌘", "F"] : ["Ctrl", "F"]), []);
+  const showingChanges =
+    change !== undefined && change.diffs.length > 0 && fileViewMode === "changes";
+  const canFind =
+    showingChanges ||
+    (isEditing && !loadingEditSource) ||
+    (!isEditing &&
+      mode === "text-pages" &&
+      hasContent &&
+      current?.failure === undefined &&
+      remoteBlockKey === undefined);
+  const findSearchRootRef = showingChanges ? diffContainerRef : bodyRef;
+  const findScrollportRef = showingChanges ? diffContainerRef : scrollportRef;
+  const findContentSignature = showingChanges
+    ? `changes:${change.diffs.length}:${navigation.revision}`
+    : `${selected?.id ?? ""}:${editState.mode}:${loaded.length}:${previewText?.length ?? 0}:${current?.eof ? 1 : 0}`;
+  const docFind = useDocumentFind({
+    enabled: canFind,
+    isEditing: !showingChanges && isEditing,
+    editText: editState.draftContent,
+    contentSignature: findContentSignature,
+    docKey,
+    previewRef,
+    searchRootRef: findSearchRootRef,
+    scrollportRef: findScrollportRef,
+    editorTextareaRef,
+  });
+  const findToolButton = canFind ? (
+    <Tooltip label={t("find.open")} shortcutKeys={findShortcutKeys} side="bottom" delayMs={400}>
+      <button
+        type="button"
+        className={css.tool}
+        aria-label={t("find.open")}
+        aria-pressed={docFind.open}
+        data-textpreview-tool="find"
+        onClick={docFind.toggleFind}
+      >
+        <IconSearchOutlineRegular size={15} />
+      </button>
+    </Tooltip>
+  ) : null;
 
   // Extract Markdown headings for the TOC from current rendered or live-split content.
   const markdownSourceForToc = isMarkdown
@@ -1307,7 +1352,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     />
   );
 
-  if (change !== undefined && change.diffs.length > 0 && fileViewMode === "changes") {
+  if (showingChanges) {
     return (
       <div
         ref={previewRef}
@@ -1319,10 +1364,31 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
           {pathLabel}
           <div className={css.headerControls}>
             {viewTabs}
+            {findToolButton}
             {renderSlot("sidebar.right.tab.document.actions", fileOwner)}
           </div>
         </div>
-        <FileChangeDiffView change={change} t={t} />
+        <div className={css.stage}>
+          {docFind.open && (
+            <DocumentFindBar
+              query={docFind.query}
+              matchCase={docFind.matchCase}
+              matchCount={docFind.matchCount}
+              activeIndex={docFind.activeIndex}
+              truncated={docFind.truncated}
+              inputRef={docFind.inputRef}
+              onQueryChange={docFind.setQuery}
+              onToggleMatchCase={docFind.toggleMatchCase}
+              onNext={docFind.nextMatch}
+              onPrev={docFind.prevMatch}
+              onClose={docFind.closeFind}
+              t={t}
+            />
+          )}
+          <div ref={diffContainerRef} className={css.changesHost} data-textpreview-changes-body>
+            <FileChangeDiffView change={change} t={t} />
+          </div>
+        </div>
         {unsavedModal}
       </div>
     );
@@ -1640,6 +1706,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
             </Tooltip>
           )}
           {/* jscpd:ignore-end */}
+          {findToolButton}
           {renderSlot("sidebar.right.tab.document.actions", fileOwner)}
         </div>
       </div>
@@ -1688,6 +1755,24 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
       )}
 
       <div className={css.stage}>
+        {docFind.open && (
+          <DocumentFindBar
+            query={docFind.query}
+            matchCase={docFind.matchCase}
+            matchCount={docFind.matchCount}
+            activeIndex={docFind.activeIndex}
+            truncated={docFind.truncated}
+            partialContent={!isEditing && mode === "text-pages" && current?.eof === false}
+            onLoadMore={loadNext}
+            inputRef={docFind.inputRef}
+            onQueryChange={docFind.setQuery}
+            onToggleMatchCase={docFind.toggleMatchCase}
+            onNext={docFind.nextMatch}
+            onPrev={docFind.prevMatch}
+            onClose={docFind.closeFind}
+            t={t}
+          />
+        )}
         {tocOpen && showTocControl && (
           <MarkdownToc
             headings={tocHeadings}
@@ -1719,6 +1804,8 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
                 saveError={editState.saveError}
                 initialScrollRatio={editorInitialScrollRatio}
                 textareaRef={editorTextareaRef}
+                findMatches={docFind.open ? docFind.editMatches : undefined}
+                activeFindIndex={docFind.activeIndex}
                 t={t}
               />
             </div>

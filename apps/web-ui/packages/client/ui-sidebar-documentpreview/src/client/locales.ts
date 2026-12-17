@@ -97,6 +97,15 @@ export const zh = {
   "selection.commentSubmit": "添加",
   "selection.commentCancel": "取消",
   "selection.commentUnavailable": "当前无法添加批注，请稍后重试。",
+  "find.open": "在文档中查找",
+  "find.placeholder": "在文档中查找…",
+  "find.ariaLabel": "在文档中查找",
+  "find.noResults": "无结果",
+  "find.matchCase": "区分大小写",
+  "find.previous": "上一个匹配",
+  "find.next": "下一个匹配",
+  "find.close": "关闭查找",
+  "find.partialHint": "仅搜索已加载内容",
 } satisfies Record<string, string>;
 
 /** Text-preview dictionary key union. */
@@ -197,4 +206,13 @@ export const en = {
   "selection.commentSubmit": "Add",
   "selection.commentCancel": "Cancel",
   "selection.commentUnavailable": "Could not add the comment. Try again in a moment.",
+  "find.open": "Find in file",
+  "find.placeholder": "Find in file…",
+  "find.ariaLabel": "Find in file",
+  "find.noResults": "No results",
+  "find.matchCase": "Match case",
+  "find.previous": "Previous match",
+  "find.next": "Next match",
+  "find.close": "Close find",
+  "find.partialHint": "Loaded pages only",
 } satisfies Record<SidebarDocumentPreviewKey, string>;

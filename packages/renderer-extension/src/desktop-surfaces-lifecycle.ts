@@ -1542,6 +1542,7 @@ export function installDesktopSurfacesLifecycle(
     openThreadController?.abort();
     openThreadController = new AbortController();
     const { signal } = openThreadController;
+    const ownerHost = hostContainer;
     const previous = roleOpeningSettled;
     const opening = (async () => {
       // A superseding selection waits for the canceled draft switch to release its state.
@@ -1549,7 +1550,9 @@ export function installDesktopSurfacesLifecycle(
       signal.throwIfAborted();
       await options.openRoleDraft(role, signal);
       signal.throwIfAborted();
-      close();
+      if (ownerHost !== null && hostContainer === ownerHost) {
+        close();
+      }
       removeReturnBanner();
     })();
     const settled = opening.then(

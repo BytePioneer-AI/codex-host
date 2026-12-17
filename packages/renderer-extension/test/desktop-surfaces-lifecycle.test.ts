@@ -1823,4 +1823,93 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       lifecycle.dispose();
     }
   });
+
+  it("does not let a stale role launch close a newly reopened Roles host after Escape or popstate", async () => {
+    setupCodexDesktopDom();
+    let capturedAdapter:
+      Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2] | null = null;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: (_kind, _shadow, adapter) => {
+        capturedAdapter = adapter;
+        return { unmount: () => undefined };
+      },
+      mountGroupsSidebar: () => ({ unmount: () => undefined }),
+    };
+
+    let pendingLaunch: PromiseWithResolvers<void> | null = null;
+    const openRoleDraft = vi.fn(async () => {
+      await pendingLaunch?.promise;
+    });
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft,
+    });
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: "antigravity",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+      instructions: "Review this change.",
+      description: "",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    } as const satisfies Parameters<typeof lifecycle.openRoleDraft>[0];
+
+    try {
+      // Escape closes the original host; reopening creates a new host that the stale launch must not close.
+      expect(lifecycle.open("roles")).toBe(true);
+      pendingLaunch = Promise.withResolvers<void>();
+      const firstLaunch = capturedAdapter!.openRoleDraft(role);
+      const originalHost = document.querySelector(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`);
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      expect(lifecycle.activeKind).toBeNull();
+
+      expect(lifecycle.open("roles")).toBe(true);
+      const reopenedAfterEscape = document.querySelector(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
+      );
+      expect(reopenedAfterEscape).not.toBeNull();
+      expect(reopenedAfterEscape).not.toBe(originalHost);
+
+      pendingLaunch.resolve();
+      await firstLaunch;
+      expect(lifecycle.activeKind).toBe("roles");
+      expect(document.querySelector(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`)).toBe(
+        reopenedAfterEscape,
+      );
+
+      // Same ownership constraint when dismissed via popstate before reopening.
+      pendingLaunch = Promise.withResolvers<void>();
+      const secondLaunch = capturedAdapter!.openRoleDraft(role);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(lifecycle.activeKind).toBeNull();
+
+      expect(lifecycle.open("roles")).toBe(true);
+      const reopenedAfterPopstate = document.querySelector(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
+      );
+      expect(reopenedAfterPopstate).not.toBe(reopenedAfterEscape);
+
+      pendingLaunch.resolve();
+      await secondLaunch;
+      expect(lifecycle.activeKind).toBe("roles");
+      expect(document.querySelector(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`)).toBe(
+        reopenedAfterPopstate,
+      );
+
+      // Without dismissing/reopening, completing the launch still closes its owning host.
+      pendingLaunch = Promise.withResolvers<void>();
+      const ownedLaunch = capturedAdapter!.openRoleDraft(role);
+      pendingLaunch.resolve();
+      await ownedLaunch;
+      expect(lifecycle.activeKind).toBeNull();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
 });

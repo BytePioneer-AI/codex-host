@@ -2093,7 +2093,7 @@ export class AppServerHost {
       environment: hostEnv,
       allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),
       getRole: (slug) => this.#roles.get(slug),
-      getThread: (id) => this.#getGroupThread(id),
+      getThread: (id, options) => this.#getGroupThread(id, options),
       verifyThreadSession: (id) => this.#verifyGroupThreadSession(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       discardUnstartedThread: (id) =>
@@ -5550,14 +5550,26 @@ export class AppServerHost {
     };
   }
 
-  /** Rejects a group rebind target whose stored record is `ready` but can no longer open its
-   * native Session, reporting what `thread/read` reports for that Thread. */
+  /** Rejects a group rebind target whose stored record is `ready` but whose native Session
+   * cannot be opened or read, reporting what `thread/read` reports for that Thread. A running
+   * Thread is not read, because its Session cannot serve history during a Turn. */
   async #verifyGroupThreadSession(threadId: HostThreadId): Promise<void> {
     const resolution = await this.#resolveExternalThread(threadId);
     if (resolution.kind === "error") throw externalThreadError(resolution.error);
+    if (
+      resolution.kind === "external" &&
+      !resolution.historyFresh &&
+      !resolution.thread.running &&
+      !resolution.thread.admittingTurnId
+    ) {
+      const refreshed = await this.#refreshExternalThread(resolution.thread, {
+        preserveUpdatedAt: true,
+      });
+      if (refreshed) throw externalThreadError(refreshed);
+    }
   }
 
-  async #getGroupThread(threadId: HostThreadId) {
+  async #getGroupThread(threadId: HostThreadId, options?: { metadataOnly?: boolean }) {
     const record = await this.#repository.find(threadId);
     if (record) {
       if (record.subagent || record.ephemeral || record.archived) return null;
@@ -5567,16 +5579,19 @@ export class AppServerHost {
         roleSnapshot: record.roleSnapshot,
       };
     }
-    const nativeThread = await this.#readLocalNativeThread(threadId);
-    if (!nativeThread) {
-      if (
-        !this.#officialRuntime.knowsThread(threadId) ||
-        (await this.#repository.getThreadHandoff(threadId)) === null
-      ) {
+    // A metadata-only check leaves the official read to the swap that follows.
+    if (!options?.metadataOnly) {
+      const nativeThread = await this.#readLocalNativeThread(threadId);
+      if (!nativeThread) {
+        if (
+          !this.#officialRuntime.knowsThread(threadId) ||
+          (await this.#repository.getThreadHandoff(threadId)) === null
+        ) {
+          return null;
+        }
+      } else if (isArchivedOfficialThread(nativeThread)) {
         return null;
       }
-    } else if (isArchivedOfficialThread(nativeThread)) {
-      return null;
     }
     return {
       threadId,

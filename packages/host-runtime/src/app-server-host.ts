@@ -1906,6 +1906,7 @@ export class AppServerHost {
       onWorkspace: (cwd) => this.#skills?.prepare(cwd),
       onHistoryHydrated: (threadId) =>
         this.clientEvents.changed(threadId, "thread/history/hydrated"),
+      resolveProjectRoots: (projectId) => this.#readProjectRootPaths(projectId),
       diagnose: (error) => this.#diagnose(error),
       subagentRunning: (threadId) => this.#subagentThreadStatuses.get(threadId) === "active",
       hasRunningDescendants: (threadId) => this.#hasRunningSubagents(threadId),
@@ -8583,6 +8584,28 @@ export class AppServerHost {
     );
   }
 
+  #readProjectRootPaths(projectId: string): Promise<string[]> {
+    return this.#requestOfficial("project/read", { projectId }).then(
+      (response) => {
+        if (
+          isRecord(response.error) ||
+          !isRecord(response.result) ||
+          !isRecord(response.result.project) ||
+          response.result.project.id !== projectId ||
+          !Array.isArray(response.result.project.roots)
+        ) {
+          return [];
+        }
+        return response.result.project.roots.flatMap((root) =>
+          isRecord(root) && typeof root.path === "string" && root.path.length > 0
+            ? [root.path]
+            : [],
+        );
+      },
+      () => [],
+    );
+  }
+
   async #listDelegationNativeProjects() {
     if (!this.#options.externalOnly && !this.#officialRuntime.hasProtocolInitialization()) {
       return undefined;
@@ -10929,7 +10952,7 @@ export class AppServerHost {
 
   async #resolveExternalThread(
     threadId: string,
-    options?: { skipInitialSnapshot?: boolean },
+    options?: { skipInitialSnapshot?: boolean; cwd?: string },
   ): Promise<ExternalThreadResolution> {
     const initialRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
     if (initialRestoreError) return initialRestoreError;

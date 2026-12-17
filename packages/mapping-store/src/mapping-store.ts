@@ -383,6 +383,12 @@ function applyThreadMetadataPatch(
   patch: ThreadMetadataPatch,
 ): StoredThreadRecordV1 {
   const next = { ...current };
+  if (patch.cwd !== undefined) {
+    if (!patch.cwd || !path.isAbsolute(patch.cwd)) {
+      throw new Error("External Thread cwd must be an absolute path");
+    }
+    next.cwd = patch.cwd;
+  }
   if (patch.preview !== undefined) {
     if (patch.preview === null) delete next.preview;
     else next.preview = patch.preview;
@@ -1672,8 +1678,8 @@ export class MappingStore {
         const next = applyThreadMetadataPatch(current, patch);
         return sameJson(next, current) ? null : next;
       },
-      // Backfilling a display hint is not new conversation activity.
-      Object.keys(patch).every((key) => key === "preview"),
+      // Backfilling display hints or migrating a renamed cwd is not new conversation activity.
+      Object.keys(patch).every((key) => key === "preview" || key === "cwd"),
     );
   }
 

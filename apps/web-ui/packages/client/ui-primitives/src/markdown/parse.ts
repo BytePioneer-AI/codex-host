@@ -29,10 +29,14 @@ const gfmOptions = { singleTilde: false };
  * @param text - Markdown source.
  * @returns The mdast root.
  */
-export function parseGfm(text: string): Root {
+export function parseGfm(text: string, streaming = false): Root {
   return recoverLocalImages(
     fromMarkdown(text, {
-      extensions: [gfm(gfmOptions), cjkFriendlyStrong(), annotationDirectiveSyntax(text)],
+      extensions: [
+        gfm(gfmOptions),
+        cjkFriendlyStrong(),
+        annotationDirectiveSyntax(text, streaming),
+      ],
       mdastExtensions: [gfmFromMarkdown(), windowsPathDestinations(), annotationDirectiveMdast()],
     }),
     text,

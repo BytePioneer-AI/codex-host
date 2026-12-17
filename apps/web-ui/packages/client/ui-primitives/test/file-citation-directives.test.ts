@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Root as MdastRoot } from "mdast";
-import { parseGfmWithMath } from "../src/markdown/parse.ts";
+import { parseGfm, parseGfmWithMath } from "../src/markdown/parse.ts";
 import { extractMarkdownPlainText } from "../src/markdown/plain-text.ts";
 
 function firstChildOf(markdown: string): MdastRoot["children"][number] | undefined {
@@ -56,5 +56,50 @@ describe("file-citation directive grammar", () => {
     expect(
       extractMarkdownPlainText('see :codex-file-citation{path="notes.md"} here'),
     ).not.toContain(":codex-file-citation");
+  });
+});
+
+describe("skill outputs", () => {
+  const path = "D:\\Demo #1\\50%\\图.html";
+  const marker = "\ue200visualize\ue202" + JSON.stringify({ path, mode: "wide" }) + "\ue201";
+  const template =
+    '::artifact-template{skill_name="artifact-template-report" skill_directory="/tmp/My Template" display_name="Report" artifact_kind="document"}';
+
+  it.each([parseGfm, parseGfmWithMath])("parses local outputs in %s", (parse) => {
+    expect(parse(marker + " " + template).children[0]).toMatchObject({
+      children: [
+        { type: "codexFileCitation", path, label: "图.html" },
+        { type: "text", value: " " },
+        { type: "codexFileCitation", path: "/tmp/My Template/SKILL.md", label: "Report" },
+      ],
+    });
+    expect(extractMarkdownPlainText(marker)).toBe("图.html");
+  });
+
+  it("defers only unfinished output tails during streaming", () => {
+    const incomplete = marker.slice(0, -4);
+    expect(parseGfm(incomplete, true).children[0]).toMatchObject({
+      children: [{ type: "codexFileCitation", path: "" }],
+    });
+    expect(parseGfm(incomplete).children[0]).toMatchObject({ children: [{ type: "text" }] });
+  });
+
+  it("leaves examples, malformed payloads and unsupported targets intact", () => {
+    for (const input of [
+      marker.slice(0, -1),
+      marker.replace("{", "{!"),
+      '\ue200visualize\ue202{"path":"https://example.org/page.html"}\ue201',
+      '\ue200visualize\ue202{"path":"//share/a.html"}\ue201',
+      '\ue200visualize\ue202{"path":"/tmp/a.txt"}\ue201',
+      marker.replace("visualize", "other"),
+      template.replace("/tmp/My Template", "javascript:bad"),
+    ]) {
+      expect(firstChildOf(input)?.type).not.toBe("codexFileCitation");
+    }
+    expect(firstChildOf("`" + marker + "`")).toMatchObject({ type: "inlineCode", value: marker });
+    expect(parseGfm("~~~\n" + template + "\n~~~").children[0]).toMatchObject({
+      type: "code",
+      value: template,
+    });
   });
 });

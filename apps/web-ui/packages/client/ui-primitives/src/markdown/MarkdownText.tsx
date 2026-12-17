@@ -89,7 +89,7 @@ function renderSettled(
  * final, so the tail continues from a copy of it each frame).
  */
 class StreamingRenderer {
-  private readonly parser = new IncrementalMarkdownParser(parseGfm);
+  private readonly parser = new IncrementalMarkdownParser((text) => parseGfm(text, true));
   private generation = -1;
   private frozenCount = 0;
   private frozenElements: ReactNode[] = [];
@@ -238,7 +238,7 @@ export const MarkdownText = memo(function MarkdownText({
   fileMentions?: MarkdownFileMentions | undefined;
   pathImages?: MarkdownPathImages | undefined;
   responseAnnotations?: MarkdownResponseAnnotations | undefined;
-  /** Harness file citations: opens `:codex-file-citation{path="..."}` markers; absent keeps the marker text. */
+  /** Harness file citations: opens `:codex-file-citation{path="..."}` markers; absent keeps the readable label. */
   fileCitations?: MarkdownFileMentions | undefined;
   variant?: "body" | "compact";
 }) {

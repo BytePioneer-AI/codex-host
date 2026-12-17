@@ -3,6 +3,7 @@ import type { Text } from "mdast";
 import type { CompileContext, Extension as MdastExtension, Token } from "mdast-util-from-markdown";
 import type { Construct, Extension, State } from "micromark-util-types";
 import { decodeString } from "micromark-util-decode-string";
+import { isLocalFilePath } from "./file-link.ts";
 import { codes } from "micromark-util-symbol";
 
 declare module "micromark-util-types" {
@@ -29,6 +30,8 @@ export interface CodexFileCitationNode {
   type: "codexFileCitation";
   /** Cited file path exactly as the attribute carried it (decoded once). */
   path: string;
+  /** Friendly name for a skill output. */
+  label?: string | undefined;
   /** Optional citation purpose (`source`, `workspace`, …); absent when unattributed. */
   purpose?: string | undefined;
   position?: Text["position"];
@@ -47,22 +50,20 @@ declare module "mdast" {
 
 const ANNOTATION_DIRECTIVE = ":codex-annotation";
 const FILE_CITATION_DIRECTIVE = ":codex-file-citation";
+const VISUALIZE = "\ue200visualize\ue202";
+const TEMPLATE = "::artifact-template";
 const SPACE = /[ \t\v\f\ufeff]/;
 const NUMBER =
   /^-?(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[oO][0-7](?:_?[0-7])*|0[bB][01](?:_?[01])*|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?)n?/;
 
-type DirectiveToken = Token & {
-  kind: "annotation" | "file-citation";
-  index: string;
-  path: string;
-  purpose: string | undefined;
-};
+type DirectiveToken = Token & Omit<Directive, "end">;
 interface Directive {
   end: number;
   kind: "annotation" | "file-citation";
   index: string;
   path: string;
   purpose: string | undefined;
+  label?: string | undefined;
 }
 
 /** Decode references without treating ordinary backslashes as Markdown escapes. */
@@ -77,13 +78,18 @@ function attributeText(value: string): string {
  */
 function readAttributes(
   raw: string,
-): { index: string; path: string; purpose: string | undefined } | undefined {
+  template = false,
+):
+  | { index: string; path: string; purpose: string | undefined; label?: string | undefined }
+  | undefined {
   const namePattern = /[^\s\x00"'>/=\x00-\x1f\x7f-\x9f]+/y;
   const barePattern = /[^"\s'`=<>\x00]+/y;
   let at = 0;
   let index = "";
   let path = "";
   let purpose: string | undefined;
+  let directory: string | undefined;
+  let label: string | undefined;
   while (at < raw.length) {
     if (SPACE.test(raw[at]!)) {
       at++;
@@ -132,8 +138,42 @@ function readAttributes(
     if (name === "index") index = value;
     if (name === "path") path = value;
     if (name === "purpose") purpose = value;
+    if (name === "skill_directory") directory = value;
+    if (name === "display_name") label = value;
+  }
+  if (template) {
+    if (!absoluteLocalPath(directory) || !label?.trim()) return undefined;
+    const separator = directory.includes("\\") ? "\\" : "/";
+    path = directory.replace(/[\\/]+$/, "") + separator + "SKILL.md";
+    return { index, path, purpose: "output", label };
   }
   return { index, path, purpose };
+}
+
+function absoluteLocalPath(path: unknown): path is string {
+  return typeof path === "string" && /^(?:\/|[a-z]:[\\/])/i.test(path) && isLocalFilePath(path);
+}
+
+/** Native visualization markers carry a literal JSON path, not a Markdown URL. */
+function readVisualization(source: string, start: number): Directive | undefined {
+  const payload = start + VISUALIZE.length;
+  const match = /^[^\r\n\ue200\ue201]*\ue201/u.exec(source.slice(payload));
+  if (!match) return undefined;
+  let path: unknown;
+  try {
+    path = JSON.parse(match[0].slice(0, -1))?.path;
+  } catch {
+    return undefined;
+  }
+  if (!absoluteLocalPath(path) || !/\.html?$/i.test(path)) return undefined;
+  return {
+    end: payload + match[0].length,
+    kind: "file-citation",
+    index: "",
+    path,
+    purpose: "output",
+    label: path.split(/[\\/]/).pop(),
+  };
 }
 
 /** Consume contiguous label/attribute fragments before reading the final index. */
@@ -142,11 +182,10 @@ function readDirective(
   start: number,
   lastClosingBrace: number,
 ): Directive | undefined {
-  // Longest match first: the file-citation name extends the annotation name's
-  // `codex-` prefix, so the annotation name alone would swallow it.
-  const matchedName =
-    source.startsWith(FILE_CITATION_DIRECTIVE, start) &&
-    !/[\w-]/.test(source[start + FILE_CITATION_DIRECTIVE.length] ?? "")
+  if (source.startsWith(VISUALIZE, start)) return readVisualization(source, start);
+  const matchedName = source.startsWith(TEMPLATE + "{", start)
+    ? TEMPLATE
+    : source.startsWith(FILE_CITATION_DIRECTIVE, start)
       ? FILE_CITATION_DIRECTIVE
       : ANNOTATION_DIRECTIVE;
   if (!source.startsWith(matchedName, start)) return undefined;
@@ -206,11 +245,11 @@ function readDirective(
   // The native attribute lexer reads one span, including intervening `}{` or
   // labels. In particular, `{index="1"}{index="2"}` does not reassign `index`,
   // whereas `{index="1"}{ index="2"}` does.
-  const kind = kindOf(matchedName);
+  const kind = matchedName === ANNOTATION_DIRECTIVE ? "annotation" : "file-citation";
   const attributes =
     attributesStart < 0
       ? { index: "", path: "", purpose: undefined }
-      : readAttributes(source.slice(attributesStart + 1, attributesEnd));
+      : readAttributes(source.slice(attributesStart + 1, attributesEnd), matchedName === TEMPLATE);
   if (attributes === undefined) return undefined;
   if (kind === "file-citation") {
     if (attributesStart < 0 || name !== matchedName.slice(1) || attributes.path.trim() === "") {
@@ -222,11 +261,6 @@ function readDirective(
   return { end, kind, ...attributes };
 }
 
-/** Which renderer node a matched directive name produces. */
-function kindOf(directive: string): "annotation" | "file-citation" {
-  return directive === FILE_CITATION_DIRECTIVE ? "file-citation" : "annotation";
-}
-
 function enterDirective(this: CompileContext, token: Token): void {
   const directive = token as DirectiveToken;
   const node =
@@ -234,6 +268,7 @@ function enterDirective(this: CompileContext, token: Token): void {
       ? ({
           type: "codexFileCitation",
           path: directive.path,
+          ...(directive.label === undefined ? {} : { label: directive.label }),
           ...(directive.purpose === undefined ? {} : { purpose: directive.purpose }),
         } as CodexFileCitationNode)
       : ({ type: "codexAnnotation", index: directive.index } as CodexAnnotationNode);
@@ -245,11 +280,11 @@ function exitDirective(this: CompileContext, token: Token): void {
 }
 
 /**
- * Register only at the raw colon: code spans, code blocks and escaped colons
+ * Register at raw directive delimiters: code spans, code blocks and escaped colons
  * retain Markdown semantics. Read attributes from source offsets, not from
  * micromark codes (tabs expand to virtual spaces and line endings are virtual).
  */
-export function annotationDirectiveSyntax(source: string): Extension {
+export function annotationDirectiveSyntax(source: string, streaming = false): Extension {
   // Past the last closing brace, only name tokens are possible. This avoids
   // scanning the same unfinished tail at every directive in a streaming reply.
   const lastClosingBrace = source.lastIndexOf("}");
@@ -257,13 +292,40 @@ export function annotationDirectiveSyntax(source: string): Extension {
     name: "codexAnnotation",
     tokenize(effects, ok, nok) {
       const context = this;
-      const directive = readDirective(source, context.now().offset, lastClosingBrace);
+      const offset = context.now().offset;
+      let directive = readDirective(source, offset, lastClosingBrace);
+      // Reserve only the unfinished tail of a known output. A newline or
+      // settlement restores malformed input verbatim. Code never enters here.
+      if (
+        !directive &&
+        streaming &&
+        (source[offset] === "\ue200" ||
+          source.startsWith(TEMPLATE, offset) ||
+          source.startsWith(FILE_CITATION_DIRECTIVE, offset))
+      ) {
+        const tail = source.slice(offset);
+        if (
+          (tail[0] === "\ue200" && VISUALIZE.startsWith(tail)) ||
+          /^(?:\ue200visualize\ue202[^\r\n\ue200\ue201]*|(?:::artifact-template|:codex-file-citation)\{[^}\r\n]*)$/u.test(
+            tail,
+          )
+        ) {
+          directive = {
+            end: source.length,
+            kind: "file-citation",
+            index: "",
+            path: "",
+            purpose: undefined,
+          };
+        }
+      }
       if (directive === undefined) return nok;
       const end = directive.end;
       const kind = directive.kind;
       const index = directive.index;
       const path = directive.path;
       const purpose = directive.purpose;
+      const label = directive.label;
       return start;
 
       function start(code: number | null): State | undefined {
@@ -273,11 +335,13 @@ export function annotationDirectiveSyntax(source: string): Extension {
         token.kind = kind;
         token.index = index;
         token.path = path;
+        token.label = label;
         token.purpose = purpose;
         return consume(code);
       }
 
       function consume(code: number | null): State | undefined {
+        if (code === null && context.now().offset !== end) return nok(code);
         if (context.now().offset === end) {
           effects.exit(kind === "file-citation" ? "codexFileCitation" : "codexAnnotation");
           return ok(code);
@@ -287,7 +351,7 @@ export function annotationDirectiveSyntax(source: string): Extension {
       }
     },
   };
-  return { text: { [codes.colon]: construct } };
+  return { text: { [codes.colon]: construct, [0xe200]: construct } };
 }
 
 /** Convert each recognized reference to the node consumed by the renderer. */

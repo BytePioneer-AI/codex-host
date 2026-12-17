@@ -24,7 +24,6 @@ import type * as Md from "mdast";
 import type {} from "mdast-util-math";
 import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
-import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { isLocalFilePath, parseFileLink } from "./file-link.ts";
@@ -502,17 +501,14 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       );
     }
     case "codexFileCitation": {
-      // Desktop opens a cited file through the owner's vocabulary, exactly like
-      // an inline-code file mention; inside an anchor the marker stays text.
-      const citation =
-        context.inLink === true || node.path.trim() === ""
-          ? undefined
-          : context.fileCitations?.resolve(node.path);
-      if (citation !== undefined)
-        return <MarkdownFileCitation key={key} path={node.path} citation={citation} />;
-      // Without an opener vocabulary the marker keeps its raw spelling, so no
-      // citation information is lost (matching the file-mention fallback).
-      return <Fragment key={key}>{fileCitationMarker(node)}</Fragment>;
+      const label = node.label ?? node.path;
+      if (context.inLink || !node.path.trim()) return label;
+      if (/^https?:\/\//i.test(node.path)) return renderSafeLink(node.path, [label], key);
+      const citation = isLocalFilePath(node.path)
+        ? context.fileCitations?.resolve(node.path)
+        : undefined;
+      if (citation === undefined) return label;
+      return <MarkdownFileCitation key={key} path={node.path} label={label} citation={citation} />;
     }
     case "html":
       // No HTML parser enters the pipeline: raw HTML stays literal text.
@@ -933,9 +929,11 @@ function MarkdownFileLink({
 
 function MarkdownFileCitation({
   path,
+  label,
   citation,
 }: {
   readonly path: string;
+  readonly label: string;
   readonly citation: NonNullable<ReturnType<MarkdownFileMentions["resolve"]>>;
 }): ReactNode {
   const { openFile, onLinkContextMenu } = useMarkdownDelegate();
@@ -953,21 +951,11 @@ function MarkdownFileCitation({
       >
         {withLeadingGlyph(
           <LinkIconMedium kind={classifyLinkPath(path)} className={css.linkIcon} />,
-          [path],
+          [label],
         )}
       </button>
     </code>
   );
-}
-
-/** Rebuild the raw marker of an unresolvable file citation, preserving the data. */
-function fileCitationMarker(node: CodexFileCitationNode): string {
-  const path = node.path.replaceAll('"', '\\"');
-  const attributes =
-    node.purpose === undefined
-      ? `path="${path}"`
-      : `path="${path}" purpose="${node.purpose.replaceAll('"', '\\"')}"`;
-  return `:codex-file-citation{${attributes}}`;
 }
 
 /**

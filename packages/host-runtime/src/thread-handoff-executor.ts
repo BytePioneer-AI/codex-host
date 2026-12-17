@@ -22,12 +22,14 @@ import {
   type HarnessId,
   type HarnessModelRef,
   type HarnessThinkingOptionId,
+  type HostThreadId,
   type ThreadHandoffParams,
   type ThreadHandoffResult,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 
 import { threadDelegationEnvironment } from "./bearer-token.js";
+import { resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { errorMessage } from "./desktop-rpc.js";
 import {
   createExternalThreadRecordInput,
@@ -199,6 +201,10 @@ export type ThreadHandoffExecutionResult =
   | {
       ok: true;
       result: ThreadHandoffResult;
+      /** Resolved target workspace after any group-seat context override. */
+      targetCwd: string;
+      /** Source Thread workspace used to recompute group-seat workspaces during rebinding. */
+      sourceCwd: string;
       externalStartedThread?: JsonObject;
       officialStartedThread?: JsonObject;
       officialStartedResult?: JsonObject;
@@ -219,6 +225,19 @@ export interface ExecuteThreadHandoffInput {
   externalHistoryTurns(thread: ExternalThread): JsonObject[];
   registerExternalThread(input: Parameters<ExternalThreadRuntime["register"]>[0]): ExternalThread;
   requestOfficial(method: string, params: JsonObject): Promise<JsonObject>;
+  /** Overrides target cwd/title when the handoff rebinds a local group seat. */
+  resolveHandoffTargetContext?(input: {
+    sourceThreadId: HostThreadId;
+    sourceCwd: string;
+    sourceTitle?: string | undefined;
+  }): Promise<
+    | {
+        cwd?: string | undefined;
+        title?: string | undefined;
+        projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
+      }
+    | undefined
+  >;
   diagnose?(error: unknown): void;
 }
 
@@ -357,6 +376,34 @@ export async function executeThreadHandoff(
     latestPlan = resolveExternalPlan(source, turns, params.lastTurnId);
   }
 
+  const sourceCwd = cwd;
+  let targetProjectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"];
+  if (input.resolveHandoffTargetContext) {
+    let target:
+      | {
+          cwd?: string | undefined;
+          title?: string | undefined;
+          projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
+        }
+      | undefined;
+    try {
+      target = await input.resolveHandoffTargetContext({
+        sourceThreadId: params.sourceThreadId,
+        sourceCwd,
+        ...(title !== undefined ? { sourceTitle: title } : {}),
+      });
+    } catch (error) {
+      return { ok: false, error: { code: -32000, message: errorMessage(error) } };
+    }
+    if (target?.cwd !== undefined) cwd = target.cwd;
+    if (target?.title !== undefined) title = target.title;
+    targetProjectlessWorkspace = target?.projectlessWorkspace;
+  }
+  const targetWorkspaceChanged =
+    (await resolvePathComparisonKey(cwd)) !== (await resolvePathComparisonKey(sourceCwd));
+  const projectlessWorkspace =
+    targetProjectlessWorkspace ?? (targetWorkspaceChanged ? undefined : sourceProjectlessWorkspace);
+
   let sourceRole: AgentRole | undefined;
   if (!targetRole && sourceRoleSnapshot && input.getRole) {
     sourceRole = (await input.getRole(sourceRoleSnapshot.slug).catch(() => null)) ?? undefined;
@@ -391,7 +438,7 @@ export async function executeThreadHandoff(
     targetHarnessId,
     targetHarnessLabel,
     ...(targetModelRef ? { targetModel: targetModelRef.id } : {}),
-    cwd,
+    cwd: sourceCwd,
     ...(title ? { title } : {}),
     turns,
     ...(params.lastTurnId ? { lastTurnId: params.lastTurnId } : {}),
@@ -405,6 +452,7 @@ export async function executeThreadHandoff(
   if (targetHarnessId === "codex") {
     return createOfficialHandoffTarget({
       cwd,
+      sourceCwd,
       ...(title ? { title } : {}),
       ...(targetModelRef ? { targetModelRef } : {}),
       ...(targetThinkingOptionId ? { targetThinkingOptionId } : {}),
@@ -428,6 +476,7 @@ export async function executeThreadHandoff(
 
   return createExternalHandoffTarget({
     adapter: targetAdapter,
+    sourceCwd,
     targetHarnessId: targetHarnessId as ExternalHarnessId,
     cwd,
     ...(title ? { title } : {}),
@@ -435,7 +484,7 @@ export async function executeThreadHandoff(
     ...(targetThinkingOptionId ? { targetThinkingOptionId } : {}),
     ...(role ? { role } : {}),
     ...(roleSnapshot ? { roleSnapshot } : {}),
-    ...(sourceProjectlessWorkspace ? { projectlessWorkspace: sourceProjectlessWorkspace } : {}),
+    ...(projectlessWorkspace ? { projectlessWorkspace } : {}),
     contextText: built.value.contextText,
     metadata: built.value.metadata,
     repository,
@@ -469,6 +518,7 @@ async function resolveTargetRole(
 
 async function createOfficialHandoffTarget(input: {
   cwd: string;
+  sourceCwd: string;
   title?: string;
   targetModelRef?: HarnessModelRef;
   targetThinkingOptionId?: HarnessThinkingOptionId;
@@ -571,6 +621,8 @@ async function createOfficialHandoffTarget(input: {
     return {
       ok: true,
       result: threadHandoffResultSchema.parse({ threadId: parsedTargetId, handoff: metadata }),
+      targetCwd: input.cwd,
+      sourceCwd: input.sourceCwd,
       officialStartedThread,
       officialStartedResult,
     };
@@ -611,6 +663,7 @@ async function createExternalHandoffTarget(input: {
   adapter: HarnessAdapter;
   targetHarnessId: ExternalHarnessId;
   cwd: string;
+  sourceCwd: string;
   title?: string;
   targetModelRef?: HarnessModelRef;
   targetThinkingOptionId?: HarnessThinkingOptionId;
@@ -721,6 +774,8 @@ async function createExternalHandoffTarget(input: {
           threadId: record.hostThreadId,
           handoff: metadata,
         }),
+        targetCwd: cwd,
+        sourceCwd: input.sourceCwd,
         externalStartedThread: thread,
       };
     } catch (error) {

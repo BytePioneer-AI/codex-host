@@ -39,7 +39,7 @@
 3. **二维码路径防护**：`readValidatedQrPngDataUrl` 先经 `lstat` 拒绝符号链接与非普通文件，再校验 `realpath` 严格位于白名单目录内、以 `O_NOFOLLOW` 打开、校验 PNG 魔数与 512 KiB 上限。
 4. **macOS Keychain 与本地数据库安全**：
    - `claude-code`：NFC 规范化 `CLAUDE_CONFIG_DIR` 派生 Keychain service；仅 `exitCode === 44` 回退 `.credentials.json`，非 44 错误立即中止；通过 `security -i` stdin `-X <hex>` `-U` 写入单行 JSON；按固定顺序获取并逆序释放三级 `mkdir` 锁；保留 `mcpOAuth` 键；切槽绝不调用 `claude auth logout`。
-   - `antigravity`：Keyring `(service="gemini", account="antigravity")` 采用 `go-keyring-base64:` 编解码；切槽前检测环境变量覆盖、拒绝活跃 Turn 与 60 秒内非空 `*.db-wal` 外部写入、关闭空闲 ACP 会话，并在写入后回读校验 `email` 与 `refresh_token`，不一致即回滚。
+   - `antigravity`：Keyring `(service="gemini", account="antigravity")` 采用 `go-keyring-base64:` 编解码；切槽前检测环境变量覆盖、拒绝活跃 Turn 与 60 秒内非空 `*.db-wal` 外部写入、关闭空闲 ACP 会话，并在写入后回读校验 `email` 与 `refresh_token`，不一致即回滚。`agy acp` 只在启动时读取一次 Keyring，因此每个 Session 记录启动时的 Keyring 账号；在 CodexHost 之外（如终端 `agy` 重新登录）切换账号后，下一个 Turn 开始前若 Session 空闲且账号已变化，会重启 `agy acp` 并恢复同一原生会话。
    - `kiro-cli`：切槽前同样检查活跃 Turn、关闭空闲会话并拒绝 60 秒内非空 `-wal`；严格校验 `startUrl`（仅允许无凭据的公网 `https:`）与 `region` 格式。
 5. **外部应用安全启动**：Windows 平台直接 `spawn(executable, [])` 启动目标可执行文件，不经过 `cmd.exe /c start`。
 6. **官方 Codex 文件型槽位与隔离登录约束**：

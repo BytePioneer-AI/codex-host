@@ -1077,7 +1077,8 @@ const server = createWebServer((request, response) => {
       return;
     }
     if (pathname === "/api/file" && (request.method === "GET" || request.method === "HEAD")) {
-      const path = new URL(url, "http://localhost").searchParams.get("path");
+      const params = new URL(url, "http://localhost").searchParams;
+      const path = params.get("path");
       if (!path) {
         response
           .writeHead(400, { "Cache-Control": "private, no-store" })
@@ -1085,7 +1086,13 @@ const server = createWebServer((request, response) => {
         return;
       }
       try {
-        const image = inspectImage(readImageFile(path));
+        const sessionId = params.get("sessionId");
+        const image = inspectImage(
+          readImageFile(
+            path,
+            sessionId ? () => sessions.markdownImageCwd(sessionId, path) : undefined,
+          ),
+        );
         const etag = `"${image.leaf}"`;
         const cacheHeaders = {
           "Cache-Control": "private, no-cache",

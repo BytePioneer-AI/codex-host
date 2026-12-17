@@ -450,7 +450,7 @@ import type {
   ThreadSendResult,
 } from "./delegation-types.js";
 import { exportDelegationThread, type ThreadExportInput } from "./delegation-thread-export.js";
-import { projectDelegationThreadSnapshot } from "./delegation-snapshot.js";
+import { delegationThreadStatus, projectDelegationThreadSnapshot } from "./delegation-snapshot.js";
 import {
   externalSelectionDetails,
   externalTurnDetails,
@@ -1033,25 +1033,42 @@ const OFFICIAL_RETRYABLE_QUOTA_ERROR_INFO = new Set([
   "rateLimitExceeded",
 ]);
 
-function officialThreadHasRetryableQuotaError(thread: Record<string, unknown> | null): boolean {
-  const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
-  const latestTurn = turns.at(-1);
-  if (!isRecord(latestTurn) || !isRecord(latestTurn.error)) {
-    return false;
+function officialRetryReason(
+  thread: Record<string, unknown> | null,
+  input: ThreadSendInput,
+): "quota" | "overload" | undefined {
+  if (
+    input[AUTOMATIC_THREAD_DELIVERY] ||
+    !thread ||
+    !isRecord(thread.status) ||
+    thread.status.type !== "systemError"
+  ) {
+    return;
   }
+  const turns = Array.isArray(thread.turns) ? thread.turns : [];
+  const latestTurn = turns.at(-1);
+  if (!isRecord(latestTurn) || !isRecord(latestTurn.error)) return;
   const codexErrorInfo = latestTurn.error.codexErrorInfo;
-  return (
-    typeof codexErrorInfo === "string" && OFFICIAL_RETRYABLE_QUOTA_ERROR_INFO.has(codexErrorInfo)
-  );
+  if (typeof codexErrorInfo !== "string") return;
+  if (OFFICIAL_RETRYABLE_QUOTA_ERROR_INFO.has(codexErrorInfo)) return "quota";
+  if (
+    codexErrorInfo === "serverOverloaded" &&
+    latestTurn.status === "failed" &&
+    thread.id === input.threadId &&
+    !input.steer
+  ) {
+    return "overload";
+  }
+}
+
+function officialTurnRunning(turn: unknown): boolean {
+  return isRecord(turn) && (turn.status === "inProgress" || turn.status === "running");
 }
 
 function officialThreadBusy(thread: Record<string, unknown> | null): boolean {
   if (thread && isRecord(thread.status) && thread.status.type === "active") return true;
   const turns = thread && Array.isArray(thread.turns) ? thread.turns : [];
-  const latestTurn = turns.at(-1);
-  return (
-    isRecord(latestTurn) && (latestTurn.status === "inProgress" || latestTurn.status === "running")
-  );
+  return officialTurnRunning(turns.at(-1));
 }
 
 function officialThreadReadError(error: Record<string, unknown>): DelegationControlError {
@@ -1925,14 +1942,7 @@ export class AppServerHost {
     this.#nativeIdleRelease = this.#options.externalOnly
       ? new NativeThreadIdleRelease({
           queue: this.#desktopRequests,
-          isRunning: (threadId) =>
-            this.#activeOfficialTurns.has(threadId) ||
-            this.#pendingOfficialDelegationThreads.has(threadId) ||
-            [...this.#pendingOfficialTurnStarts.values()].some(
-              (pending) => pending.threadId === threadId,
-            ) ||
-            this.#officialRuntimeScope.owner.hasPendingTurnStart(threadId) ||
-            this.#officialRuntimeScope.owner.hasActiveTurn(threadId),
+          isRunning: (threadId) => this.#hasActiveOrPendingOfficialTurn(threadId),
           canRelease: (threadId) =>
             !this.#officialRuntimeScope.owner.hasPendingServerRequest(threadId) &&
             this.#client.nativeChannel().interactions(threadId).length === 0 &&
@@ -4942,6 +4952,18 @@ export class AppServerHost {
     return this.#officialRuntimeScope.owner.hasActiveTurn(threadId);
   }
 
+  #hasActiveOrPendingOfficialTurn(threadId: string): boolean {
+    return (
+      this.#activeOfficialTurns.has(threadId) ||
+      this.#pendingOfficialDelegationThreads.has(threadId) ||
+      [...this.#pendingOfficialTurnStarts.values()].some(
+        (pending) => pending.threadId === threadId,
+      ) ||
+      this.#officialRuntimeScope.owner.hasPendingTurnStart(threadId) ||
+      this.#hasActiveOfficialTurn(threadId)
+    );
+  }
+
   #hasLiveActiveOfficialTurn(threadId: string): boolean {
     return this.#officialRuntimeScope.owner.hasLiveActiveTurn(threadId);
   }
@@ -6710,24 +6732,35 @@ export class AppServerHost {
     if (officialThreadBusy(resumedThread)) {
       throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
     }
-    // Automatic delivery must stay queued: turn/start can accept before quota fails again.
-    const retryableQuotaError =
-      !input[AUTOMATIC_THREAD_DELIVERY] &&
-      isRecord(currentThread?.status) &&
-      currentThread.status.type === "systemError" &&
-      officialThreadHasRetryableQuotaError(currentThread);
     const resumedStatus = isRecord(resumedThread.status) ? resumedThread.status.type : undefined;
-    if (resumedStatus !== "idle" && !(resumedStatus === "systemError" && retryableQuotaError)) {
+    // Automatic delivery must stay queued: turn/start can accept before the Turn fails again.
+    const retryReason =
+      resumedStatus === "systemError" ? officialRetryReason(currentThread, input) : undefined;
+    if (resumedStatus !== "idle" && !retryReason) {
       throw new DelegationControlError(
         "DELEGATION_FAILED",
         "Official Thread is not idle after resume",
         { notStarted: true },
       );
     }
+    let beforeSend: (() => void) | undefined;
+    if (retryReason === "overload") {
+      const { threadId } = input;
+      const hasRunningTurn = [currentThread, resumedThread].some(
+        (thread) => Array.isArray(thread?.turns) && thread.turns.some(officialTurnRunning),
+      );
+      // Recheck at dispatch, immediately before the runtime registers this pending start.
+      beforeSend = () => {
+        if (hasRunningTurn || this.#hasActiveOrPendingOfficialTurn(threadId)) {
+          throw new DelegationControlError("THREAD_BUSY", "Thread already has an active Turn");
+        }
+      };
+      beforeSend();
+    }
     if (!input[AUTOMATIC_THREAD_DELIVERY]) {
       await this.#notifyGroupDirectInput(input.threadId);
     }
-    const response = await this.#requestOfficial("turn/start", turnInput);
+    const response = await this.#requestOfficial("turn/start", turnInput, true, beforeSend);
     if (isRecord(response.error)) {
       // app-server answered turn/start with an error, so no Turn was started.
       throw new DelegationControlError(
@@ -7046,12 +7079,11 @@ export class AppServerHost {
           : (owners.get(threadId) ?? record?.harnessId ?? "codex");
         // Never mislabel a shared External Thread as native Codex when ownership is unconfirmed.
         if (!harnessId) return [];
-        const status =
-          isRecord(entry.status) && entry.status.type === "active" ? "running" : "completed";
+        const isOfficial = !isShared && !record && !owners.has(threadId);
+        const status = delegationThreadStatus(entry.status, isOfficial);
         const parentThreadId =
           parents.get(threadId) ??
           (typeof entry.parentThreadId === "string" ? entry.parentThreadId : undefined);
-        const isOfficial = !isShared && !record && !owners.has(threadId);
         // The Registry filters out rows outside cwdPrefix after merging sources; skip detail
         // reads here so out-of-prefix running Threads never read Turn history.
         const detailsPromise = inPrefix

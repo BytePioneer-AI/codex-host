@@ -35,9 +35,13 @@ function textFromUserItem(item: JsonObject): string {
     .join("\n");
 }
 
-function threadStatus(value: unknown, running: boolean): DelegationThreadStatus {
-  if (running) return "running";
-  if (isRecord(value) && value.type === "active") return "running";
+export function delegationThreadStatus(
+  value: unknown,
+  useOfficialError: boolean,
+): DelegationThreadStatus {
+  if (!isRecord(value)) return "completed";
+  if (value.type === "active") return "running";
+  if (useOfficialError && value.type === "systemError") return "failed";
   return "completed";
 }
 
@@ -206,7 +210,7 @@ export function projectDelegationThreadSnapshot(
     ? "running"
     : latestTurnStatus === "failed" || latestTurnStatus === "interrupted"
       ? latestTurnStatus
-      : threadStatus(input.thread.status, input.running);
+      : delegationThreadStatus(input.thread.status, input.harnessId === "codex" && !latestTurn);
   const latestTurnMessages = latestAgentMessages(latestTurn);
   const final = latestTurnMessages.filter((message) => message.phase === "final").at(-1);
   const progress =

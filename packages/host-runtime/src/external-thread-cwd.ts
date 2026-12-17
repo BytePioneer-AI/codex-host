@@ -62,9 +62,9 @@ export type OpenWithMissingCwdRecoveryResult =
   | { ok: false; error: ExternalThreadRpcError };
 
 /**
- * Open an External Thread Session, recovering once when the persisted `cwd` no
- * longer exists and a trusted replacement directory is available. On normal opens
- * (or virtual-cwd test fixtures), zero extra filesystem checks are performed.
+ * Open an External Thread Session, migrating a missing persisted `cwd` to a
+ * trusted replacement directory before `adapter.open` runs so lazy-transport
+ * adapters (such as Claude Code) also receive the updated directory on resume.
  */
 export async function openWithMissingCwdRecovery(options: {
   record: StoredThreadRecordV1;
@@ -78,33 +78,38 @@ export async function openWithMissingCwdRecovery(options: {
   resolveProjectRoots?: ProjectRootsResolver;
   checkDirectory?: (directory: string) => Promise<boolean>;
 }): Promise<OpenWithMissingCwdRecoveryResult> {
-  const initial = await options.open(options.record);
-  if (initial.ok) {
-    return { ok: true, session: initial.value, record: options.record };
-  }
   const check = options.checkDirectory ?? isExistingDirectory;
-  if (await check(options.record.cwd)) {
-    return {
-      ok: false,
-      error: mapExternalThreadHarnessError(initial.error, options.operation),
-    };
+  const hasReplacementCandidate =
+    Boolean(options.requestedCwd && options.requestedCwd !== options.record.cwd) ||
+    Boolean(options.record.projectId && options.resolveProjectRoots);
+
+  let targetRecord = options.record;
+  let checkedOriginalMissing = false;
+  if (hasReplacementCandidate && !(await check(options.record.cwd))) {
+    checkedOriginalMissing = true;
+    const replacement = await resolveReplacementExternalCwd({
+      record: options.record,
+      ...(options.requestedCwd ? { requestedCwd: options.requestedCwd } : {}),
+      ...(options.resolveProjectRoots ? { resolveProjectRoots: options.resolveProjectRoots } : {}),
+      checkDirectory: check,
+    });
+    if (replacement) {
+      targetRecord = await options.persistCwd(options.record.hostThreadId, replacement);
+    }
   }
-  const replacement = await resolveReplacementExternalCwd({
-    record: options.record,
-    ...(options.requestedCwd ? { requestedCwd: options.requestedCwd } : {}),
-    ...(options.resolveProjectRoots ? { resolveProjectRoots: options.resolveProjectRoots } : {}),
-    checkDirectory: check,
-  });
-  if (!replacement) {
-    return { ok: false, error: missingExternalThreadCwdError(options.record.cwd) };
+
+  const opened = await options.open(targetRecord);
+  if (opened.ok) {
+    return { ok: true, session: opened.value, record: targetRecord };
   }
-  const updatedRecord = await options.persistCwd(options.record.hostThreadId, replacement);
-  const retried = await options.open(updatedRecord);
-  if (retried.ok) {
-    return { ok: true, session: retried.value, record: updatedRecord };
+  if (targetRecord === options.record) {
+    const missing = checkedOriginalMissing || !(await check(options.record.cwd));
+    if (missing) {
+      return { ok: false, error: missingExternalThreadCwdError(options.record.cwd) };
+    }
   }
   return {
     ok: false,
-    error: mapExternalThreadHarnessError(retried.error, options.operation),
+    error: mapExternalThreadHarnessError(opened.error, options.operation),
   };
 }

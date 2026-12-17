@@ -75,6 +75,7 @@ async function setupFixture(options: {
   projectId?: string;
   resolveProjectRoots?: (projectId: string) => Promise<readonly string[]>;
   failWhenDirExists?: boolean;
+  lazyOpen?: boolean;
 }) {
   const storeDir = await makeTempDir("codexhost-ext-cwd-store-");
   const store = new MappingStore({ directory: storeDir });
@@ -113,6 +114,9 @@ async function setupFixture(options: {
     },
     async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
       openedCwds.push(input.cwd);
+      if (options.lazyOpen) {
+        return { ok: true, value: createSession("native-session-1") };
+      }
       const exists = await stat(input.cwd)
         .then((s) => s.isDirectory())
         .catch(() => false);
@@ -180,7 +184,29 @@ describe("external thread missing cwd recovery and diagnostics", () => {
         expect(resolution.thread.cwd).toBe(newCwd);
         expect(resolution.thread.record.cwd).toBe(newCwd);
       }
-      expect(fixture.openedCwds).toEqual([oldCwd, newCwd]);
+      expect(fixture.openedCwds).toEqual([newCwd]);
+      const stored = (await fixture.repository.find(fixture.hostThreadId)) as StoredThreadRecordV1;
+      expect(stored.cwd).toBe(newCwd);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("migrates missing cwd before open for lazy-transport adapters such as Claude Code", async () => {
+    const base = await makeTempDir("codexhost-rename-lazy-");
+    const oldCwd = path.join(base, "zabx");
+    const newCwd = path.join(base, "pulsehub");
+    await mkdir(newCwd, { recursive: true });
+
+    const fixture = await setupFixture({ initialCwd: oldCwd, lazyOpen: true });
+    try {
+      const resolution = await fixture.runtime.resolve(fixture.hostThreadId, { cwd: newCwd });
+      expect(resolution.kind).toBe("external");
+      if (resolution.kind === "external") {
+        expect(resolution.thread.cwd).toBe(newCwd);
+        expect(resolution.thread.record.cwd).toBe(newCwd);
+      }
+      expect(fixture.openedCwds).toEqual([newCwd]);
       const stored = (await fixture.repository.find(fixture.hostThreadId)) as StoredThreadRecordV1;
       expect(stored.cwd).toBe(newCwd);
     } finally {
@@ -205,7 +231,7 @@ describe("external thread missing cwd recovery and diagnostics", () => {
       if (resolution.kind === "external") {
         expect(resolution.thread.cwd).toBe(newCwd);
       }
-      expect(fixture.openedCwds).toEqual([oldCwd, newCwd]);
+      expect(fixture.openedCwds).toEqual([newCwd]);
       const stored = (await fixture.repository.find(fixture.hostThreadId)) as StoredThreadRecordV1;
       expect(stored.cwd).toBe(newCwd);
     } finally {

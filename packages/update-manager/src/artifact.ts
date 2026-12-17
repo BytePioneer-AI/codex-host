@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { link, lstat, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, lstat, open, readFile, rm, writeFile } from "node:fs/promises";
 
 import { fetchWithAllowedRedirects } from "./safe-fetch.js";
 
@@ -11,7 +11,7 @@ const DEFAULT_PROBE_TIMEOUT_MS = 1_800;
 const DEFAULT_STALL_TIMEOUT_MS = 20_000;
 const DEFAULT_LOW_SPEED_WINDOW_MS = 15_000;
 const DEFAULT_MIN_SPEED_BYTES_PER_SECOND = 16 * 1024;
-const WINDOWS_RENAME_RETRY_DELAYS_MS = [20, 50, 100, 200, 350, 500, 800] as const;
+const EXCLUSIVE_COPY_BUFFER_BYTES = 64 * 1024;
 
 export interface ArtifactSource {
   url: string;
@@ -68,10 +68,6 @@ function systemErrorCode(error: unknown): string | null {
     : null;
 }
 
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
 function partFilePath(destination: string): string {
   return `${destination}.part`;
 }
@@ -101,26 +97,29 @@ async function assertDestinationAbsent(destination: string): Promise<void> {
   throw error;
 }
 
-async function renameWithWindowsRetry(sourcePath: string, destinationPath: string): Promise<void> {
-  let retryIndex = 0;
-  for (;;) {
-    try {
-      await rename(sourcePath, destinationPath);
-      return;
-    } catch (error) {
-      const retryDelay = WINDOWS_RENAME_RETRY_DELAYS_MS[retryIndex];
-      const code = systemErrorCode(error);
-      if (
-        process.platform !== "win32" ||
-        retryDelay === undefined ||
-        (code !== "EACCES" && code !== "EBUSY" && code !== "EPERM")
-      ) {
-        throw error;
-      }
-      retryIndex += 1;
-      await delay(retryDelay);
+async function copyFileExclusive(sourcePath: string, destinationPath: string): Promise<void> {
+  // O_CREAT | O_EXCL ensures an already-created destination is never overwritten.
+  const destFile = await open(destinationPath, "wx", 0o600);
+  let srcFile: Awaited<ReturnType<typeof open>> | null = null;
+  try {
+    srcFile = await open(sourcePath, "r");
+    const buffer = Buffer.allocUnsafe(EXCLUSIVE_COPY_BUFFER_BYTES);
+    let position = 0;
+    for (;;) {
+      const { bytesRead } = await srcFile.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      await writeChunkAt(destFile, buffer.subarray(0, bytesRead), position);
+      position += bytesRead;
     }
+    await destFile.sync();
+  } catch (error) {
+    await srcFile?.close().catch(() => undefined);
+    await destFile.close().catch(() => undefined);
+    await rm(destinationPath, { force: true }).catch(() => undefined);
+    throw error;
   }
+  await srcFile.close();
+  await destFile.close();
 }
 
 async function commitPartToDestination(
@@ -137,8 +136,8 @@ async function commitPartToDestination(
       throw error;
     }
     if (code === "EXDEV" || code === "ENOTSUP" || code === "ENOSYS" || code === "EPERM") {
-      await assertDestinationAbsent(destination);
-      await renameWithWindowsRetry(partPath, destination);
+      await copyFileExclusive(partPath, destination);
+      await rm(partPath, { force: true }).catch(() => undefined);
     } else {
       throw error;
     }
@@ -680,6 +679,7 @@ async function downloadSingleAttempt(
     if (lowSpeedActive) {
       const tickMs = Math.min(1_000, Math.max(15, Math.floor(options.lowSpeedWindowMs / 4)));
       lowSpeedInterval = setInterval(() => {
+        if (source.size !== undefined && bytes >= source.size) return;
         const lowSpeedError = checkLowSpeed(Date.now());
         if (lowSpeedError) {
           attemptController.abort(lowSpeedError);
@@ -741,7 +741,9 @@ async function downloadSingleAttempt(
       throw new Error("downloaded update artifact is empty");
     }
     if (source.size !== undefined && bytes !== source.size) {
-      discardPartOnError = true;
+      if (bytes > source.size) {
+        discardPartOnError = true;
+      }
       throw new Error(`update artifact size mismatch: expected ${source.size}, got ${bytes}`);
     }
 

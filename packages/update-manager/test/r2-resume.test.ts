@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -9,12 +9,14 @@ import {
   CODEXHOST_CNB_LATEST_MANIFEST_URL,
   CODEXHOST_GITHUB_LATEST_MANIFEST_URL,
   CODEXHOST_R2_LATEST_MANIFEST_URL,
+  createBackgroundUpdateManager,
   downloadArtifact,
   fetchLatestR2Release,
   fetchLatestRelease,
   fetchWithAllowedRedirects,
   isAllowedR2Host,
   r2AssetDownloadUrl,
+  raceReleaseDiscoveryDetailed,
   reportReleaseDownload,
   selectInstallerReleaseArtifact,
   stageArtifact,
@@ -500,6 +502,229 @@ describe(".part cross-mirror Range resume and low-speed watchdog", () => {
     expect(seenRanges).toEqual([null, `bytes=${midpoint}-`]);
     expect(staged.version).toBe("1.5.0");
     expect(await readFile(staged.artifactPath as string)).toEqual(payload);
+  });
+
+  it("does not abort an already-received full response as low-speed when async onProgress outlasts lowSpeedWindowMs", async () => {
+    const root = await temporaryDirectory();
+    const payload = Buffer.from("single-chunk-complete-payload");
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get("range");
+      if (range === "bytes=0-0") return new Response(payload.subarray(0, 1), { status: 206 });
+      return new Response(payload, {
+        status: 200,
+        headers: { "content-length": String(payload.length) },
+      });
+    }) as unknown as typeof fetch;
+
+    const destination = path.join(root, "slow-onprogress.dmg");
+    const result = await downloadArtifact(
+      { url: r2Url, alternateUrls: [cnbUrl], sha256: sha256(payload), size: payload.length },
+      destination,
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 110));
+      },
+      {
+        fetch: fetchImpl,
+        probeTimeoutMs: 200,
+        stallTimeoutMs: 1_000,
+        lowSpeedWindowMs: 40,
+        minSpeedBytesPerSecond: 16 * 1024,
+      },
+    );
+
+    expect(result).toEqual({ bytes: payload.length, finalUrl: r2Url });
+    expect(await readFile(destination)).toEqual(payload);
+  });
+
+  it("preserves a non-empty .part prefix when a chunked 200 response closes early without Content-Length", async () => {
+    const root = await temporaryDirectory();
+    const payload = Buffer.from("early-eof-chunked-200-payload-0123456789");
+    const midpoint = 16;
+    const seenRanges: Array<{ host: string; range: string | null }> = [];
+
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      const range = new Headers(init?.headers).get("range");
+      if (range === "bytes=0-0") {
+        if (url === r2Url) return new Response(payload.subarray(0, 1), { status: 206 });
+        await new Promise((resolve) => setTimeout(resolve, 35));
+        return new Response(payload.subarray(0, 1), { status: 206 });
+      }
+      seenRanges.push({ host: new URL(url).hostname, range });
+      if (url === r2Url) {
+        // Closes cleanly at midpoint without Content-Length header.
+        return new Response(payload.subarray(0, midpoint), { status: 200 });
+      }
+      if (url === cnbUrl) {
+        const rest = payload.subarray(midpoint);
+        return new Response(rest, {
+          status: 206,
+          headers: {
+            "content-range": `bytes ${midpoint}-${payload.length - 1}/${payload.length}`,
+            "content-length": String(rest.length),
+          },
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const destination = path.join(root, "early-eof.dmg");
+    const result = await downloadArtifact(
+      { url: r2Url, alternateUrls: [cnbUrl], sha256: sha256(payload), size: payload.length },
+      destination,
+      undefined,
+      { fetch: fetchImpl, probeTimeoutMs: 250, stallTimeoutMs: 500 },
+    );
+
+    expect(seenRanges).toEqual([
+      { host: "dl.chost.dev", range: null },
+      { host: "cnb.cool", range: `bytes=${midpoint}-` },
+    ]);
+    expect(result).toEqual({ bytes: payload.length, finalUrl: cnbUrl });
+    expect(await readFile(destination)).toEqual(payload);
+  });
+
+  it("cleans up foreground .part and .part.meta files when all candidate mirrors fail", async () => {
+    const root = await temporaryDirectory();
+    const stateDirectory = path.join(root, "state");
+    const launcherExecutable = path.join(root, "codexhost");
+    const updaterExecutable = path.join(root, "codexhost-updater");
+    await writeFile(launcherExecutable, "launcher\n");
+    await writeFile(updaterExecutable, "updater\n");
+
+    const payload = Buffer.from("foreground-cleanup-payload-0123456789");
+    const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get("range");
+      if (range === "bytes=0-0") return new Response(payload.subarray(0, 1), { status: 206 });
+      let sent = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(payload.subarray(0, 10));
+            return;
+          }
+          controller.error(new Error("mid-stream failure"));
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-length": String(payload.length) },
+      });
+    }) as unknown as typeof fetch;
+
+    const manager = createBackgroundUpdateManager({
+      platform: "darwin",
+      randomId: () => "fg-fail",
+      download: (source, destination, onProgress) =>
+        downloadArtifact(source, destination, onProgress, {
+          fetch: fetchImpl,
+          stallTimeoutMs: 500,
+        }),
+    });
+
+    await expect(
+      manager.prepareMacOsDmg({
+        version: "1.5.0",
+        launcherPid: process.pid,
+        launcherExecutable,
+        runtimeDescriptorPath: path.join(root, "runtime-v1.json"),
+        updaterExecutable,
+        stateDirectory,
+        appPath: path.join(root, "Applications", "codexhost.app"),
+        artifact: { url: r2Url, sha256: sha256(payload), size: payload.length },
+      }),
+    ).rejects.toThrow("mid-stream failure");
+
+    const workDirEntries = await readdir(path.join(stateDirectory, "update-1.5.0-fg-fail"));
+    expect(workDirEntries.some((name) => name.includes(".part"))).toBe(false);
+    expect(workDirEntries.some((name) => name.endsWith(".download"))).toBe(false);
+  });
+
+  it("recovers on the first stageArtifact() retry from a leftover .download file without failing EEXIST", async () => {
+    const root = await temporaryDirectory();
+    const stateDirectory = path.join(root, "state");
+    const payload = Buffer.from("crash-leftover-download-payload");
+    const assetName = "codexhost-1.5.0-macos-arm64.dmg";
+    const versionDirectory = path.join(stateDirectory, "staged", "update-1.5.0");
+    await mkdir(versionDirectory, { recursive: true });
+    // Simulate a crash after downloadArtifact committed `.download` before replaceFile ran.
+    await writeFile(path.join(versionDirectory, `.${assetName}.download`), payload);
+
+    const downloadSpy = vi.fn();
+    const staged = await stageArtifact({
+      stateDirectory,
+      version: "1.5.0",
+      target: "macos-arm64",
+      assetName,
+      source: { url: r2Url, sha256: sha256(payload), size: payload.length },
+      download: downloadSpy,
+      reportDownload: async () => false,
+    });
+
+    expect(downloadSpy).not.toHaveBeenCalled();
+    expect(staged.size).toBe(payload.length);
+    expect(await readFile(staged.artifactPath as string)).toEqual(payload);
+  });
+
+  it("discards a corrupt leftover .download file while preserving .part for Range resume on the next stageArtifact() attempt", async () => {
+    const root = await temporaryDirectory();
+    const stateDirectory = path.join(root, "state");
+    const payload = Buffer.from("corrupt-download-with-resumable-part-0123456789");
+    const midpoint = 18;
+    const assetName = "codexhost-1.5.0-macos-arm64.dmg";
+    const versionDirectory = path.join(stateDirectory, "staged", "update-1.5.0");
+    const temporaryPath = path.join(versionDirectory, `.${assetName}.download`);
+    await mkdir(versionDirectory, { recursive: true });
+    await writeFile(temporaryPath, Buffer.from("corrupt-leftover-download"));
+    await writeFile(`${temporaryPath}.part`, payload.subarray(0, midpoint));
+    await writeFile(
+      `${temporaryPath}.part.meta`,
+      JSON.stringify({ version: "1.5.0", sha256: sha256(payload), size: payload.length }),
+    );
+
+    const seenRanges: Array<string | null> = [];
+    const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const range = new Headers(init?.headers).get("range");
+      seenRanges.push(range);
+      expect(range).toBe(`bytes=${midpoint}-`);
+      const rest = payload.subarray(midpoint);
+      return new Response(rest, {
+        status: 206,
+        headers: {
+          "content-range": `bytes ${midpoint}-${payload.length - 1}/${payload.length}`,
+          "content-length": String(rest.length),
+        },
+      });
+    }) as unknown as typeof fetch;
+
+    const staged = await stageArtifact({
+      stateDirectory,
+      version: "1.5.0",
+      target: "macos-arm64",
+      assetName,
+      source: { url: r2Url, sha256: sha256(payload), size: payload.length },
+      download: (src, dest, onProgress) =>
+        downloadArtifact(src, dest, onProgress, { fetch: fetchImpl, version: "1.5.0" }),
+      reportDownload: async () => false,
+    });
+
+    expect(seenRanges).toEqual([`bytes=${midpoint}-`]);
+    expect(staged.size).toBe(payload.length);
+    expect(await readFile(staged.artifactPath as string)).toEqual(payload);
+  });
+
+  it("never lets an invalid non-semver candidate from a higher-ranked source overwrite a valid SemVer", async () => {
+    const winner = await raceReleaseDiscoveryDetailed({
+      fetchR2: async () => ({ version: "1.6.0" }),
+      fetchGitHub: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        return { version: "nightly" };
+      },
+      getVersion: (entry) => entry.version,
+      freshnessWaitMs: 100,
+    });
+    expect(winner).toEqual({ source: "r2", value: { version: "1.6.0" } });
   });
 });
 

@@ -50,6 +50,21 @@ describe("scripts/release/sync-r2.mjs", () => {
     expect(selectR2PrefixesToPrune(prefixes, { keep: 5, currentTag: "v0.40.0" })).toEqual([
       "releases/v0.41.0/",
     ]);
+
+    // Preserves latestTag when newer prereleases push the formal latest outside keep=5.
+    expect(
+      selectR2PrefixesToPrune(
+        [
+          "releases/v1.5.0/",
+          "releases/v1.6.0-rc.1/",
+          "releases/v1.6.0-rc.2/",
+          "releases/v1.6.0-rc.3/",
+          "releases/v1.6.0-rc.4/",
+          "releases/v1.6.0-rc.5/",
+        ],
+        { keep: 5, currentTag: "v1.6.0-rc.5", latestTag: "v1.5.0" },
+      ),
+    ).toEqual([]);
   });
 
   it("updates latest manifest only for stable non-prerelease latest releases", () => {
@@ -167,7 +182,9 @@ describe("scripts/release/sync-r2.mjs", () => {
     });
 
     // Verify immutable cache-control on versioned objects and 60s on latest manifest.
-    const cpCalls = awsCalls.filter((args) => args[0] === "s3" && args[1] === "cp");
+    const cpCalls = awsCalls.filter(
+      (args) => args[0] === "s3" && args[1] === "cp" && args[3] !== "-",
+    );
     expect(cpCalls).toHaveLength(5);
     expect(cpCalls[3]).toContain("s3://test-bucket/releases/v0.45.0/release-manifest.json");
     expect(cpCalls[3]).toContain("public, max-age=31536000, immutable");
@@ -228,5 +245,81 @@ describe("scripts/release/sync-r2.mjs", () => {
       }),
     ).rejects.toThrow("sha256 mismatch");
     expect(runAws).not.toHaveBeenCalled();
+  });
+
+  it("does not overwrite newer R2 latest on older formal re-sync and protects latest during pruning", async () => {
+    const root = await tempDir();
+    const assetsDir = path.join(root, "assets");
+    await mkdir(assetsDir, { recursive: true });
+    const dmgBytes = Buffer.from("resynced-1.5.0-dmg");
+    await writeFile(path.join(assetsDir, "codexhost-1.5.0-macos-arm64.dmg"), dmgBytes);
+
+    const manifestPath = path.join(root, "release-manifest.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        tagName: "v1.5.0",
+        version: "1.5.0",
+        prerelease: false,
+        assets: [
+          {
+            name: "codexhost-1.5.0-macos-arm64.dmg",
+            size: dmgBytes.length,
+            sha256: sha256(dmgBytes),
+          },
+        ],
+      }),
+    );
+
+    const runAws = vi.fn(async (args) => {
+      if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+        return JSON.stringify({
+          CommonPrefixes: [
+            { Prefix: "releases/latest/" },
+            { Prefix: "releases/v1.4.0/" },
+            { Prefix: "releases/v1.5.0/" },
+            { Prefix: "releases/v1.6.0/" },
+            { Prefix: "releases/v1.7.0-rc.1/" },
+            { Prefix: "releases/v1.7.0-rc.2/" },
+            { Prefix: "releases/v1.7.0-rc.3/" },
+            { Prefix: "releases/v1.7.0-rc.4/" },
+            { Prefix: "releases/v1.7.0-rc.5/" },
+          ],
+          IsTruncated: false,
+        });
+      }
+      if (
+        args[0] === "s3" &&
+        args[1] === "cp" &&
+        args[2] === "s3://test-bucket/releases/latest/release-manifest.json" &&
+        args[3] === "-"
+      ) {
+        return JSON.stringify({
+          schemaVersion: 1,
+          tagName: "v1.6.0",
+          version: "1.6.0",
+          prerelease: false,
+          assets: [],
+        });
+      }
+      return "";
+    });
+
+    const result = await syncR2Release({
+      dir: assetsDir,
+      manifestPath,
+      npmTag: "latest",
+      bucket: "test-bucket",
+      endpoint: "https://r2.example.test",
+      keep: 5,
+      runAws,
+      log: () => undefined,
+    });
+
+    expect(result.updatedLatest).toBe(false);
+    expect(result.uploadedKeys).not.toContain("releases/latest/release-manifest.json");
+    // Only v1.4.0 is outside keep=5 and unprotected; both currentTag (v1.5.0) and latestTag (v1.6.0) survive.
+    expect(result.prunedPrefixes).toEqual(["releases/v1.4.0/"]);
   });
 });

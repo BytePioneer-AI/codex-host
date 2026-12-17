@@ -516,7 +516,11 @@ export function createBackgroundUpdateManager(
       await rename(temporaryPath, artifactPath);
       return { source, artifactPath };
     } catch (error) {
-      await rm(temporaryPath, { force: true });
+      await Promise.all([
+        rm(temporaryPath, { force: true }),
+        rm(`${temporaryPath}.part`, { force: true }),
+        rm(`${temporaryPath}.part.meta`, { force: true }),
+      ]);
       await progress?.flush();
       await writeFailedStatus(common.statusPath, common.version, installation, error);
       throw error;

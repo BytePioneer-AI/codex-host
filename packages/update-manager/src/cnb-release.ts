@@ -366,7 +366,11 @@ export async function raceReleaseDiscoveryDetailed<T>(
       } else if (candidateVersion !== null && bestVersion === null) {
         best = candidate;
         bestVersion = candidateVersion;
-      } else if (SOURCE_TIEBREAK_RANK[candidate.source] > SOURCE_TIEBREAK_RANK[best.source]) {
+      } else if (
+        bestVersion === null &&
+        candidateVersion === null &&
+        SOURCE_TIEBREAK_RANK[candidate.source] > SOURCE_TIEBREAK_RANK[best.source]
+      ) {
         best = candidate;
       }
     }

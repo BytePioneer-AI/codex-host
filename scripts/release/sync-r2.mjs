@@ -158,11 +158,12 @@ export function shouldUpdateLatestManifest({ npmTag, version, prerelease }) {
 
 /**
  * Selects old `releases/v*\/` prefixes to prune, keeping the newest `keep` version prefixes
- * plus `currentTag` (if present). Never returns `releases/latest/` or any non-`releases/v*\/` prefix.
+ * plus `currentTag` and `latestTag` (when present). Never returns `releases/latest/` or any
+ * non-`releases/v*\/` prefix.
  */
 export function selectR2PrefixesToPrune(
   prefixes,
-  { keep = DEFAULT_R2_KEEP_RELEASES, currentTag } = {},
+  { keep = DEFAULT_R2_KEEP_RELEASES, currentTag, latestTag } = {},
 ) {
   if (!Array.isArray(prefixes) || prefixes.length === 0) return [];
   const uniqueEntries = new Map();
@@ -178,16 +179,51 @@ export function selectR2PrefixesToPrune(
   const sorted = [...uniqueEntries.values()].sort(compareReleasesNewestFirst);
   if (sorted.length <= keep) return [];
 
-  const currentPrefix = currentTag ? `releases/${currentTag}/` : null;
+  const protectedPrefixes = new Set();
+  if (currentTag) protectedPrefixes.add(`releases/${currentTag}/`);
+  if (latestTag) protectedPrefixes.add(`releases/${latestTag}/`);
   return sorted
     .slice(keep)
     .map((entry) => entry.prefix)
-    .filter((prefix) => prefix !== currentPrefix && VERSION_PREFIX_PATTERN.test(prefix));
+    .filter((prefix) => !protectedPrefixes.has(prefix) && VERSION_PREFIX_PATTERN.test(prefix));
 }
 
 async function defaultRunAws(args) {
   const { stdout } = await execFileAsync("aws", args, { maxBuffer: 10 * 1024 * 1024 });
   return stdout;
+}
+
+async function readR2LatestTag({ bucket, endpoint, runAws }) {
+  const latestUri = `s3://${bucket}/releases/latest/${RELEASE_MANIFEST_FILENAME}`;
+  let raw;
+  try {
+    raw = await runAws(["s3", "cp", latestUri, "-", "--endpoint-url", endpoint]);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/NoSuchKey|NotFound|404|does not exist/iu.test(message)) {
+      return null;
+    }
+    throw error;
+  }
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      typeof parsed.tagName === "string" &&
+      parsed.tagName.startsWith("v") &&
+      !parsed.tagName.includes("/")
+    ) {
+      return parsed.tagName.trim();
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export async function listR2ReleasePrefixes({ bucket, endpoint, runAws = defaultRunAws }) {
@@ -297,11 +333,30 @@ export async function syncR2Release({
   }
   uploadedKeys.push(versionedManifestKey);
 
-  const updateLatest = shouldUpdateLatestManifest({
+  const existingPrefixes = await listR2ReleasePrefixes({
+    bucket: safeBucket,
+    endpoint: safeEndpoint,
+    runAws,
+  });
+  const existingLatestTag = existingPrefixes.includes("releases/latest/")
+    ? await readR2LatestTag({ bucket: safeBucket, endpoint: safeEndpoint, runAws })
+    : null;
+
+  let updateLatest = shouldUpdateLatestManifest({
     npmTag,
     version: plan.version,
     prerelease: plan.prerelease,
   });
+  if (
+    updateLatest &&
+    existingLatestTag &&
+    compareReleasesNewestFirst({ tag_name: plan.tag }, { tag_name: existingLatestTag }) > 0
+  ) {
+    updateLatest = false;
+    log(
+      `Skipping R2 latest manifest update: ${plan.tag} is older than current latest ${existingLatestTag}.`,
+    );
+  }
   if (updateLatest) {
     const latestKey = `releases/latest/${RELEASE_MANIFEST_FILENAME}`;
     const latestDest = `s3://${safeBucket}/${latestKey}`;
@@ -325,14 +380,10 @@ export async function syncR2Release({
     uploadedKeys.push(latestKey);
   }
 
-  const existingPrefixes = await listR2ReleasePrefixes({
-    bucket: safeBucket,
-    endpoint: safeEndpoint,
-    runAws,
-  });
   const prefixesToPrune = selectR2PrefixesToPrune(existingPrefixes, {
     keep,
     currentTag: plan.tag,
+    ...(updateLatest ? {} : existingLatestTag ? { latestTag: existingLatestTag } : {}),
   });
   for (const prefix of prefixesToPrune) {
     const target = `s3://${safeBucket}/${prefix}`;

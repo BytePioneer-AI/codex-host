@@ -559,7 +559,15 @@ it("preserves grace on transient manifest 503 during epoch change and skips grac
 
   // Once manifest recovers within grace, the new epoch is verified and accepted without ever going offline.
   manifestMode = "ok";
-  for (let i = 0; i < 50 && peer.manifest?.epoch !== epoch2; i++) await sleep(15);
+  for (
+    let i = 0;
+    i < 50 &&
+    (peer.manifest?.epoch !== epoch2 ||
+      !events.some((e) => e.type === "hello" && e.cursor.epoch === epoch2));
+    i++
+  ) {
+    await sleep(15);
+  }
   assert.equal(peer.manifest?.epoch, epoch2);
   assert.equal(peer.state, "connected");
   assert.equal(observedStates.includes("offline"), false);

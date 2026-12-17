@@ -619,22 +619,48 @@ export async function stageArtifact(options: StageArtifactOptions): Promise<Stag
 
     await removeOtherStagedVersionDirectories(root, version);
     await mkdir(versionDirectory, { recursive: true, mode: 0o700 });
-    const result = await download(source, temporaryPath, options.onProgress);
-    const finalUrl = new URL(result.finalUrl);
-    if (finalUrl.protocol !== "https:" || finalUrl.username || finalUrl.password) {
-      throw new Error("update artifact downloader returned a non-HTTPS URL");
+
+    let reusedBytes: number | null = null;
+    try {
+      const temporaryStat = await lstat(temporaryPath);
+      if (!temporaryStat.isFile() || temporaryStat.isSymbolicLink()) {
+        await rm(temporaryPath, { recursive: true, force: true });
+      } else {
+        try {
+          reusedBytes = await verifyArtifactFile(source, temporaryPath);
+        } catch {
+          // Discard only an invalid leftover .download file; keep .part/.part.meta for resume.
+          await rm(temporaryPath, { force: true });
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
     }
-    await verifyDownloadedArtifact(source, temporaryPath, result);
-    void reportDownload({
-      version,
-      source,
-      finalUrl: result.finalUrl,
-      assetName,
-      platform: options.target,
-      distribution: "installer",
-      ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}),
-      ...(options.environment ? { environment: options.environment } : {}),
-    }).catch(() => undefined);
+
+    let resultBytes: number;
+    if (reusedBytes !== null) {
+      resultBytes = reusedBytes;
+    } else {
+      const result = await download(source, temporaryPath, options.onProgress);
+      const finalUrl = new URL(result.finalUrl);
+      if (finalUrl.protocol !== "https:" || finalUrl.username || finalUrl.password) {
+        throw new Error("update artifact downloader returned a non-HTTPS URL");
+      }
+      await verifyDownloadedArtifact(source, temporaryPath, result);
+      void reportDownload({
+        version,
+        source,
+        finalUrl: result.finalUrl,
+        assetName,
+        platform: options.target,
+        distribution: "installer",
+        ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}),
+        ...(options.environment ? { environment: options.environment } : {}),
+      }).catch(() => undefined);
+      resultBytes = result.bytes;
+    }
     await replaceFile(temporaryPath, artifactPath);
 
     const record: StagedUpdateRecord = {
@@ -646,7 +672,7 @@ export async function stageArtifact(options: StageArtifactOptions): Promise<Stag
       assetName,
       artifactPath,
       sha256: source.sha256,
-      size: result.bytes,
+      size: resultBytes,
     };
     await writeStagedMetadata(root, record);
     await removeOtherStagedVersionDirectories(root, version);

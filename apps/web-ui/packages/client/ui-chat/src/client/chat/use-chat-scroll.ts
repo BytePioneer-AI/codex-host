@@ -399,6 +399,11 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       beforeDetach: () => {
         if (content.current.opened) reading.flushForDetach();
       },
+      tailSettled: (metrics) => {
+        if (!content.current.opened) return;
+        reading.adoptTailFloor(metrics.floor);
+        recordBaseline(metrics);
+      },
     });
     const disconnectReading = reading.connect((sample) => {
       navigation.readerSampled(sample);

@@ -36,6 +36,7 @@ export class ChatReading {
   private probeFrame: number | null = null;
   private sampled: ((sample: ReadingSample) => void) | null = null;
   private pendingMovedByReader = false;
+  private pendingTowardStart = false;
   private tailBounded = false;
   private tailHydrating = false;
   private restoreMode: BoundedRestoreMode = null;
@@ -133,8 +134,16 @@ export class ChatReading {
   pauseFollowing(): void {
     this.restoreMode = null;
     this.tailAnchorFloor = null;
+    this.viewport.cancelTailSettle();
     this.cancelPending();
     this.publish({ ...this.state, followingTail: false });
+  }
+
+  /** Adopt an updated tail floor after a multi-frame bottom settle catches async growth. */
+  adoptTailFloor(floor: number): void {
+    if (this.state.followingTail) {
+      this.tailAnchorFloor = floor;
+    }
   }
 
   /**
@@ -144,14 +153,17 @@ export class ChatReading {
   flushForDetach(): void {
     if (!this.pending) return;
     const hadReaderMove = this.pendingMovedByReader;
+    const hadTowardStart = this.pendingTowardStart;
     this.cancelPending();
     const scroll = this.viewport.readScroll();
     if (scroll === null) return;
     const movedByReader = hadReaderMove || scroll.movedByReader;
+    const movedTowardStart = hadTowardStart || (scroll.movedByReader && scroll.towardStart);
     if (movedByReader) this.restoreMode = null;
     const followingTail =
       !this.tailBounded &&
-      (this.withinTailAnchor(scroll.metrics) || this.follow.sample(scroll.metrics, movedByReader));
+      ((!movedTowardStart && this.withinTailAnchor(scroll.metrics)) ||
+        this.follow.sample(scroll.metrics, movedByReader));
     if (followingTail) {
       this.store.save(null);
       return;
@@ -254,7 +266,10 @@ export class ChatReading {
       this.sampled?.({ position: null, movedByReader, followingTail: true });
       return;
     }
-    if (scroll.movedByReader) this.pendingMovedByReader = true;
+    if (scroll.movedByReader) {
+      this.pendingMovedByReader = true;
+      if (scroll.towardStart) this.pendingTowardStart = true;
+    }
     this.sampleTimer ??= window.setTimeout(this.flushSample, SCROLL_SAMPLE_INTERVAL_MS);
   };
 
@@ -271,6 +286,7 @@ export class ChatReading {
         const scroll = this.viewport.readScroll();
         if (
           scroll !== null &&
+          !this.pendingTowardStart &&
           this.withinTailAnchor(scroll.metrics) &&
           !this.follow.nearBottom(scroll.metrics)
         ) {
@@ -286,7 +302,8 @@ export class ChatReading {
       if (scroll === null) return;
       if (
         !this.tailBounded &&
-        (this.follow.nearBottom(scroll.metrics) || this.withinTailAnchor(scroll.metrics))
+        (this.follow.nearBottom(scroll.metrics) ||
+          (!this.pendingTowardStart && this.withinTailAnchor(scroll.metrics)))
       ) {
         this.followTail();
         this.sampled?.({ position: null, movedByReader: true, followingTail: true });
@@ -366,6 +383,7 @@ export class ChatReading {
     this.sampleTimer = null;
     this.probeFrame = null;
     this.pendingMovedByReader = false;
+    this.pendingTowardStart = false;
   }
 
   private readonly probe = (): void => {
@@ -383,13 +401,16 @@ export class ChatReading {
   private readonly flushSample = (): void => {
     if (!this.pending) return;
     const hadReaderMove = this.pendingMovedByReader;
+    const hadTowardStart = this.pendingTowardStart;
     this.cancelPending();
     const scroll = this.viewport.readScroll();
     if (scroll === null) return;
     const movedByReader = hadReaderMove || scroll.movedByReader;
+    const movedTowardStart = hadTowardStart || (scroll.movedByReader && scroll.towardStart);
     if (movedByReader) this.restoreMode = null;
     const grewWhileAtTail =
       !this.tailBounded &&
+      !movedTowardStart &&
       !this.follow.nearBottom(scroll.metrics) &&
       this.withinTailAnchor(scroll.metrics);
     const followingTail =

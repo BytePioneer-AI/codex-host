@@ -25,6 +25,9 @@ type Config struct {
 	TLSCert           string
 	TLSKey            string
 	TLSSelfSigned     bool
+	TLSDomain         string
+	ACMEHTTPListen    string
+	ACMEEmail         string
 	MaxConns          int
 	MaxClientsPerHost int
 	MaxStandbyPerHost int
@@ -63,6 +66,7 @@ func DefaultConfig() Config {
 	return Config{
 		Listen:             ":8080",
 		DataDir:            "./data",
+		ACMEHTTPListen:     DefaultACMEHTTPListen,
 		MaxConns:           DefaultMaxConns,
 		MaxClientsPerHost:  DefaultMaxClientsHost,
 		MaxStandbyPerHost:  DefaultMaxStandbyPerHost,
@@ -80,7 +84,14 @@ func DefaultConfig() Config {
 func (c *Config) normalize() {
 	def := DefaultConfig()
 	if c.Listen == "" {
-		c.Listen = def.Listen
+		if strings.TrimSpace(c.TLSDomain) != "" {
+			c.Listen = ":443"
+		} else {
+			c.Listen = def.Listen
+		}
+	}
+	if c.ACMEHTTPListen == "" {
+		c.ACMEHTTPListen = DefaultACMEHTTPListen
 	}
 	if c.MaxConns <= 0 {
 		c.MaxConns = def.MaxConns
@@ -188,39 +199,28 @@ func ResolveAccessKey(cfg Config) (key string, required bool, err error) {
 	return key, true, nil
 }
 
-// ResolveTLS loads explicit or self-signed TLS credentials when enabled.
+// ResolveTLS loads explicit, self-signed, or ACME TLS credentials when enabled.
 // Returns (nil, "", nil) when running in plain HTTP mode (e.g. behind a reverse proxy).
 func ResolveTLS(cfg Config) (*tls.Config, string, error) {
-	if cfg.TLSCert != "" || cfg.TLSKey != "" {
-		if cfg.TLSCert == "" || cfg.TLSKey == "" {
-			return nil, "", fmt.Errorf("both --tls-cert and --tls-key must be provided")
-		}
-		cert, err := tls.LoadX509KeyPair(cfg.TLSCert, cfg.TLSKey)
-		if err != nil {
-			return nil, "", fmt.Errorf("load TLS keypair: %w", err)
-		}
-		return &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{cert},
-		}, "", nil
+	rt, err := ResolveTLSRuntime(cfg)
+	if err != nil {
+		return nil, "", err
 	}
-	if cfg.TLSSelfSigned {
-		cert, pin, err := LoadOrCreateSelfSignedTLS(cfg.DataDir, cfg.Listen, cfg.PublicURL)
-		if err != nil {
-			return nil, "", err
-		}
-		return &tls.Config{
-			MinVersion:   tls.VersionTLS12,
-			Certificates: []tls.Certificate{cert},
-		}, pin, nil
-	}
-	return nil, "", nil
+	return rt.Config, rt.Pin, nil
 }
 
 // ResolveBaseURL computes the public base URL used for pairing links.
 func ResolveBaseURL(cfg Config) string {
 	if strings.TrimSpace(cfg.PublicURL) != "" {
 		return strings.TrimRight(strings.TrimSpace(cfg.PublicURL), "/")
+	}
+	if domain, err := NormalizeTLSDomain(cfg.TLSDomain); err == nil && domain != "" {
+		if cfg.Listen != "" {
+			if _, port, err := net.SplitHostPort(cfg.Listen); err == nil && port != "" && port != "443" {
+				return "https://" + net.JoinHostPort(domain, port)
+			}
+		}
+		return "https://" + domain
 	}
 	scheme := "http"
 	if cfg.TLSSelfSigned || cfg.TLSCert != "" {

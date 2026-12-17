@@ -3304,6 +3304,68 @@ describe("Renderer Updates page", () => {
     cleanup?.();
     scope.dispose();
   });
+
+  it("renders custom progressbar for background byte downloads and keeps release announcement in resources group", async () => {
+    const client = {
+      checkUpdate: vi.fn(async () => ({
+        ...updateCheck(),
+        installation: "macos-dmg" as const,
+        backgroundPhase: "downloading" as const,
+        backgroundDownload: { downloadedBytes: 25 * 1024 * 1024, totalBytes: 50 * 1024 * 1024 },
+      })),
+      startUpdate: vi.fn(),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+      getReleaseAnnouncement: vi.fn(async () => ({
+        announcement: {
+          version: "1.2.2",
+          publishedAt: "2026-06-01T00:00:00Z",
+          url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.2",
+          zh: { summary: "版本亮点", themes: [] },
+          en: { summary: "Highlights", themes: [] },
+        },
+        unread: false,
+      })),
+    };
+    const page = createDefaultRendererSettingsPages(
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    ).find(({ id }) => id === "updates");
+    if (!page) throw new Error("Updates page is not registered");
+
+    const document = new FakeDocument();
+    const content = document.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+
+    const header = elementWithClass(content, "settings-update-header");
+    const panel = elementWithClass(content, "settings-update-panel");
+    const controls = elementWithClass(content, "settings-update-controls");
+    await vi.waitFor(() => expect(panel.dataset.updateState).toBe("downloading"));
+
+    // Header has no announcement button colliding with Web modal close button.
+    expect(descendants(header).some(({ tagName }) => tagName === "button")).toBe(false);
+    // Announcement entry lives in the grouped Releases & manual install card.
+    const announcementRow = descendants(controls).find((el) =>
+      el.className.includes("settings-update-announcement-row"),
+    );
+    await vi.waitFor(() => expect(announcementRow?.hidden).toBe(false));
+    expect(visibleText(announcementRow!)).toContain("本版更新公告");
+    expect(visibleText(announcementRow!)).toContain("v1.2.2");
+
+    // Custom progressbar replaces native <progress>.
+    expect(descendants(panel).some(({ tagName }) => tagName === "progress")).toBe(false);
+    const bar = descendants(panel).find((el) => el.getAttribute("role") === "progressbar");
+    expect(bar?.getAttribute("aria-valuenow")).toBe("50");
+    expect(visibleText(panel)).toContain("50%");
+    expect(visibleText(panel)).toContain("25 MB / 50 MB");
+
+    cleanup?.();
+    scope.dispose();
+  });
 });
 
 it("recovers the Inspector switch and groups disabled Agents below the active list", async () => {

@@ -412,6 +412,12 @@ export interface RendererSettingsMessages {
   readonly launchPathLoading: string;
   readonly launchPathLoadError: string;
   readonly launchPathSaveError: string;
+  readonly launchPathMismatch: string;
+  readonly launchPathOpen: string;
+  readonly launchPathDraft: string;
+  readonly launchPathOccupied: string;
+  readonly launchPathCheckFailed: string;
+  readonly launchPathCleanup: string;
   readonly connectionOfficialWebsite: string;
   readonly connectionOpenHarnessWeb: string;
   readonly connectionDeepSeekTestedVersions: string;
@@ -775,6 +781,15 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     "Could not load launch settings. Save an installation directory or reset to automatic discovery to replace them.",
   launchPathSaveError:
     "Could not save. Enter an existing absolute installation folder on this Host and check configuration permissions.",
+  launchPathMismatch:
+    "This path belongs to {target}. Review it there before saving. The original path will stay here.",
+  launchPathOpen: "Go to {target}",
+  launchPathDraft: "Path from {source}. Review it before saving.",
+  launchPathOccupied: "This engine already has a path. Its settings are unchanged.",
+  launchPathCheckFailed:
+    "Could not verify both paths. Nothing was saved. Reopen the engine to check again.",
+  launchPathCleanup:
+    "Saved. Restart codexhost and verify the connection. Then clear the old path in {source} manually and restart again.",
   connectionOfficialWebsite: "Visit official website",
   connectionOpenHarnessWeb: "Open DeepSeek Harness Web",
   connectionDeepSeekTestedVersions:
@@ -1166,6 +1181,13 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   launchPathLoading: "正在读取启动设置…",
   launchPathLoadError: "无法读取启动设置。保存安装目录或恢复自动发现即可替换。",
   launchPathSaveError: "保存失败。请填写此 Host 上实际存在的安装目录绝对路径，并确认配置目录可写。",
+  launchPathMismatch: "此路径属于 {target}。前往核对后再保存，这里的路径会保留。",
+  launchPathOpen: "前往 {target}",
+  launchPathDraft: "已从 {source} 预填路径，请核对后保存。",
+  launchPathOccupied: "此引擎已有自定义路径，已保留原设置。",
+  launchPathCheckFailed: "无法确认两边的路径，未保存。请重新打开引擎检查。",
+  launchPathCleanup:
+    "已保存。重启 codexhost 并确认连接正常后，再手动清除 {source} 的旧路径并再次重启。",
   connectionOfficialWebsite: "访问官网",
   connectionOpenHarnessWeb: "打开 DeepSeek Harness Web",
   connectionDeepSeekTestedVersions:

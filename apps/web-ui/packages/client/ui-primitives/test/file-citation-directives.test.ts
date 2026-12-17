@@ -79,12 +79,30 @@ describe("skill outputs", () => {
   it("defers only unfinished output tails during streaming", () => {
     const incomplete = marker.slice(0, -4);
     expect(parseGfm(incomplete, true).children[0]).toMatchObject({
-      children: [{ type: "codexFileCitation", path: "" }],
+      children: [{ type: "codexOutputText", value: "" }],
     });
     expect(parseGfm(incomplete).children[0]).toMatchObject({ children: [{ type: "text" }] });
   });
 
-  it("leaves examples, malformed payloads and unsupported targets intact", () => {
+  it.each([parseGfm, parseGfmWithMath])(
+    "keeps unknown outputs inert, including embedded links",
+    (parse) => {
+      const payload = '{"path":"/tmp/new.html","text":"[x](https://example.org)"}';
+      const input = "\ue200new-output\ue202" + payload + "\ue201";
+      expect(parse(input).children[0]).toMatchObject({
+        children: [{ type: "codexOutputText", value: "new-output · " + payload }],
+      });
+      expect(extractMarkdownPlainText("\ue200cite\ue202ref1\ue202ref2\ue201")).toBe(
+        "cite · ref1 · ref2",
+      );
+      expect(firstChildOf("\u0060" + input + "\u0060")).toMatchObject({
+        type: "inlineCode",
+        value: input,
+      });
+    },
+  );
+
+  it("keeps examples literal and unsupported targets inactive", () => {
     for (const input of [
       marker.slice(0, -1),
       marker.replace("{", "{!"),

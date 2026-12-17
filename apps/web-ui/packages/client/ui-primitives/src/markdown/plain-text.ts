@@ -29,6 +29,7 @@ interface MarkdownNode {
 
 function inlineText(node: MarkdownNode): string {
   switch (node.type) {
+    case "codexOutputText":
     case "text":
     case "inlineCode":
     case "code":

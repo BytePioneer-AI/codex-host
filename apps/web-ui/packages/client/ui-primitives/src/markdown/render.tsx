@@ -500,6 +500,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
         </span>
       );
     }
+    case "codexOutputText":
+      return node.value;
     case "codexFileCitation": {
       const label = node.label ?? node.path;
       if (context.inLink || !node.path.trim()) return label;

@@ -234,7 +234,7 @@ fn npm_launch_starts_recovery_console_without_desktop_or_bundled_node() {
     fs::write(root.join("console-server.mjs"), "fixture").unwrap();
     let node = root.join("npm-node");
     let calls = root.join("calls");
-    fs::write(&node, "#!/bin/sh\nprintf '%s\n' \"$3\" >> \"$TEST_CONSOLE_CALLS\"\necho 'codexhost console: http://127.0.0.1:4399/'\n").unwrap();
+    fs::write(&node, "#!/bin/sh\nprintf '%s\n' \"$4\" >> \"$TEST_CONSOLE_CALLS\"\necho 'codexhost console: http://127.0.0.1:4399/'\n").unwrap();
     fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
 
     let output = output_of_copied_binary(

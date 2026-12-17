@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -61,6 +62,7 @@ import {
   hostItemIdSchema,
   hostThreadIdSchema,
   hostTurnIdSchema,
+  nativeSessionRefSchema,
   resolveGroupMaxAgentHops,
   rolesSaveResultSchema,
   threadHandoffResultSchema,
@@ -171,6 +173,32 @@ async function setup(options?: Parameters<typeof createFixture>[0]) {
     expect((await readJsonLine(fixture.official.stdin)).method).toBe("initialized");
   };
   return { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize };
+}
+
+/** A stored External Thread whose record is `ready` but whose Native Session no longer exists. */
+async function storeThreadWithVanishedSession(
+  fixture: ReturnType<typeof createFixture>,
+  nativeSessionId: string,
+) {
+  const record = await fixture.mappingStore.createProvisional({
+    hostThreadId: hostThreadIdSchema.parse(randomUUID()),
+    createRequestId: `synthetic-rebind-${nativeSessionId}`,
+    harnessId: harnessIdSchema.parse("pi"),
+    cwd: tmpdir(),
+    title: "Stale",
+    transportModelId: "codexhost/pi-native",
+    ephemeral: false,
+    historyMode: "legacy",
+  });
+  await fixture.mappingStore.commitReady({
+    hostThreadId: record.hostThreadId,
+    nativeSessionRef: nativeSessionRefSchema.parse({
+      harnessId: "pi",
+      nativeSessionId,
+      formatVersion: 1,
+    }),
+  });
+  return record.hostThreadId;
 }
 
 it("serves mixed member CRUD over the client channel and preserves underlying Threads on removal/deletion", async () => {
@@ -1503,6 +1531,129 @@ it("rebinds a member seat while preserving identity, clearing old queued wakes, 
     threadId: reviewer!.threadId,
   });
   expect("error" in removedMemberResult).toBe(true);
+});
+
+it("rejects member rebind to an External Thread whose record is ready but whose Native Session cannot be opened", async () => {
+  const { fixture, call, create, post } = await setup();
+  const {
+    roomId,
+    members: [member],
+    rosterVersion,
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "worker" }]);
+  await post(roomId, "Context message");
+  // A Thread left behind by a Native Session that no longer exists: metadata says ready.
+  const staleThreadId = await storeThreadWithVanishedSession(fixture, "vanished-native-session");
+  expect(await fixture.mappingStore.getThread(staleThreadId)).toMatchObject({
+    state: "ready",
+  });
+  const before = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room;
+
+  const rejected = await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId,
+    memberId: member!.memberId,
+    threadId: staleThreadId,
+    redeliverFrom: 1,
+  });
+  expect(rejected).toEqual({
+    error: { code: -32000, message: "External Native Session is unavailable" },
+  });
+  // The seat keeps its Thread, the roster is unchanged, and nothing was queued for the stale Thread.
+  expect(groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room).toEqual(
+    before,
+  );
+  const staleRecord = await fixture.mappingStore.getThread(staleThreadId);
+  expect(staleRecord?.pendingInjectedText ?? []).toEqual([]);
+
+  // A never-run Thread whose Native Session opens still takes the seat.
+  const freshThread = await startPiThread(fixture);
+  expect(
+    await call(GROUPS_REBIND_MEMBER_METHOD, {
+      roomId,
+      memberId: member!.memberId,
+      threadId: freshThread,
+    }),
+  ).toMatchObject({
+    previousThreadId: member!.threadId,
+    room: { rosterVersion: rosterVersion + 1 },
+    member: { memberId: member!.memberId, threadId: freshThread, harnessId: "pi" },
+  });
+});
+
+it("rejects member rebind to a loaded idle External Thread whose Session can no longer be read, keeping the seat's queued wake", async () => {
+  const { fixture, call, create, post } = await setup();
+  const {
+    roomId,
+    members: [member],
+  } = await create([{ kind: "harness", harnessId: "pi", handle: "worker" }]);
+  await post(roomId, "Context message");
+  const loaded = await startPiThread(fixture);
+  // The Thread stays loaded and idle, but its Session can no longer read history.
+  vi.spyOn(fixture.adapter.sessions.at(-1)!, "readSnapshot").mockResolvedValue({
+    ok: false,
+    error: {
+      code: "sessionNotFound",
+      message: "Fake Native Session was not found",
+      retryable: false,
+    },
+  });
+  // Keep the seat's own Thread busy so the room queues a wake for it.
+  await startPiTurn(fixture, member!.threadId);
+  await post(roomId, `${formatGroupMemberMentionLink("worker", member!.memberId)} queued task`);
+  const before = groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room;
+  expect(before.pendingWakes?.length ?? 0).toBeGreaterThan(0);
+
+  expect(
+    await fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+      roomId,
+      memberId: member!.memberId,
+      threadId: loaded,
+      redeliverFrom: 1,
+    }),
+  ).toEqual({ error: { code: -32000, message: "External Native Session is unavailable" } });
+  expect(groupsGetResultSchema.parse(await call(GROUPS_GET_METHOD, { roomId })).room).toEqual(
+    before,
+  );
+});
+
+it("declines an invalid member rebind before opening the target Session", async () => {
+  const { fixture, create } = await setup();
+  const {
+    roomId,
+    members: [member, peer],
+  } = await create([
+    { kind: "harness", harnessId: "pi", handle: "worker" },
+    { kind: "harness", harnessId: "pi", handle: "peer" },
+  ]);
+  const staleThreadId = await storeThreadWithVanishedSession(fixture, "stale-for-invalid");
+  const archivedThreadId = await storeThreadWithVanishedSession(fixture, "stale-archived");
+  await fixture.mappingStore.setArchived(archivedThreadId, true);
+  const rebind = (overrides: JsonObject) =>
+    fixture.host.handleClientRequest(GROUPS_REBIND_MEMBER_METHOD, {
+      roomId,
+      memberId: member!.memberId,
+      threadId: staleThreadId,
+      ...overrides,
+    });
+  // Only the last, valid request reaches the Session check; each target would be resumed if it did.
+  const open = vi.spyOn(fixture.adapter, "open");
+  const missingRoomId = randomUUID();
+  expect(await rebind({ roomId: missingRoomId })).toEqual({
+    error: { code: -32602, message: `Group Room not found: ${missingRoomId}` },
+  });
+  expect(await rebind({ memberId: randomUUID() })).toEqual({
+    error: { code: -32602, message: "Group member not found" },
+  });
+  expect(await rebind({ threadId: peer!.threadId })).toEqual({
+    error: { code: -32602, message: "This Thread is already a member of the room" },
+  });
+  expect(await rebind({ threadId: archivedThreadId })).toEqual({
+    error: { code: -32000, message: "Member Thread is unavailable" },
+  });
+  expect(open).not.toHaveBeenCalled();
+  expect(await rebind({})).toEqual({
+    error: { code: -32000, message: "External Native Session is unavailable" },
+  });
+  expect(open).toHaveBeenCalledTimes(1);
 });
 
 it("resets member sessions in place: keeps seat identity, sidebar choice, cursor and queued wake, re-injects rules and memory, and rejects busy or broken seats before creating a Thread", async () => {

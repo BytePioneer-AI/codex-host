@@ -20,6 +20,7 @@ import {
   fetchManifestJson,
   parseReleaseManifest,
 } from "./release-manifest.js";
+import { formatUpdateError } from "./error-format.js";
 import { SEMVER_PATTERN } from "./status.js";
 
 export {
@@ -276,6 +277,34 @@ const SOURCE_TIEBREAK_RANK: Readonly<Record<ReleaseDiscoverySource, number>> = {
   cnb: 0,
 };
 
+const RELEASE_DISCOVERY_SOURCE_ORDER: readonly ReleaseDiscoverySource[] = ["github", "cnb", "r2"];
+const RELEASE_DISCOVERY_SOURCE_LABELS: Readonly<Record<ReleaseDiscoverySource, string>> = {
+  github: "GitHub",
+  cnb: "CNB",
+  r2: "R2",
+};
+
+function combineReleaseDiscoveryErrors(
+  errors: ReadonlyMap<ReleaseDiscoverySource, unknown>,
+  fallback: unknown,
+): unknown {
+  if (errors.size <= 1) return errors.get("github") ?? fallback;
+  const perSourceMax = errors.size >= 3 ? 140 : 210;
+  const parts: string[] = [];
+  for (const source of RELEASE_DISCOVERY_SOURCE_ORDER) {
+    if (!errors.has(source)) continue;
+    const summary = formatUpdateError(errors.get(source), {
+      maxLength: perSourceMax,
+      fallback: "request failed",
+    });
+    parts.push(`${RELEASE_DISCOVERY_SOURCE_LABELS[source]}: ${summary}`);
+  }
+  if (parts.length === 0) return errors.get("github") ?? fallback;
+  return new Error(
+    formatUpdateError(`Release check failed across all sources (${parts.join("; ")})`),
+  );
+}
+
 /**
  * Symmetrically races GitHub, CNB, and R2 release discovery:
  * - Whichever source succeeds first, waits up to `freshnessWaitMs` for remaining sources
@@ -474,7 +503,7 @@ export async function raceReleaseDiscoveryDetailed<T>(
                   rejectOnce(options.signal?.reason ?? error);
                   return;
                 }
-                rejectOnce(errors.get("github") ?? error);
+                rejectOnce(combineReleaseDiscoveryErrors(errors, error));
               }
             },
           );

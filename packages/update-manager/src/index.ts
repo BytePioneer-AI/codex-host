@@ -1,5 +1,11 @@
 export { readRuntimeMetadata } from "./runtime-metadata.js";
 export {
+  UPDATE_ERROR_MAX_LENGTH,
+  formatUpdateError,
+  sanitizeUpdateErrorText,
+  type FormatUpdateErrorOptions,
+} from "./error-format.js";
+export {
   artifactCandidateUrls,
   downloadArtifact,
   type ArtifactDownloadProgress,

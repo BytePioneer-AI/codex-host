@@ -341,7 +341,6 @@ export function registerCommandPalette(
           .unarchiveSession(sessionId)
           .then(() => {
             if (navigation.aborted) return;
-            scope.layout.selectPanel(null, navigation);
             scope.uiWorkspace.openSession(sessionId);
             onNavigated?.();
           })
@@ -352,7 +351,6 @@ export function registerCommandPalette(
           });
         return;
       }
-      scope.layout.selectPanel(null);
       scope.uiWorkspace.openSession(sessionId);
       onNavigated?.();
     };
@@ -363,8 +361,10 @@ export function registerCommandPalette(
       kind: "file" | "directory",
     ): void => {
       const sidebar = scope.get("sidebarRight");
-      scope.layout.selectPanel(null);
-      if (sidebar === undefined) return;
+      if (sidebar === undefined) {
+        scope.layout.selectPanel(null);
+        return;
+      }
       const openNow = (): void => {
         const cwd = scope.sessions.list.getSnapshot().byId[sessionId]?.cwd;
         if (kind === "directory") {
@@ -374,6 +374,7 @@ export function registerCommandPalette(
         sidebar.openResourceIn(sessionId, fileAddressFor(sessionId, cwd, path));
       };
       if (sidebar.mounted.getSnapshot() === sessionId) {
+        scope.layout.selectPanel(null);
         openNow();
         return;
       }
@@ -396,7 +397,6 @@ export function registerCommandPalette(
     };
 
     const startSessionInWorkspace = (workspaceId: WorkspaceId): void => {
-      scope.layout.selectPanel(null);
       scope.uiWorkspace.startSession(workspaceId);
     };
 

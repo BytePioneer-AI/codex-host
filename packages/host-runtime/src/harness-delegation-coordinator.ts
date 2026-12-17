@@ -104,7 +104,8 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-function externalThreadError(
+/** Surfaces an External Thread RPC failure to control-plane callers unchanged. */
+export function externalThreadError(
   error: ExternalThreadRpcError,
   details?: { notStarted: true },
 ): DelegationControlError {

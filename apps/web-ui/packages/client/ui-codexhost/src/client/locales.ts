@@ -1371,6 +1371,14 @@ export const en = {
     "No test notification was sent. Check your connection and retry; if it keeps happening, turn notifications off and on again.",
   "notifications.testFailed":
     "Could not send a test notification. Check your connection and try again.",
+  "notifications.badge.style": "Alert style",
+  "notifications.badge.mode.banner": "Banner",
+  "notifications.badge.mode.badge": "Badge",
+  "notifications.badge.mode.both": "Banner + badge",
+  "notifications.badge.on":
+    "The application icon shows how many sessions finished or need you. No banners pop up.",
+  "notifications.badge.testSent":
+    "Test badge shown on the application icon. It clears in a few seconds.",
   "desktop.label": "Desktop screenshot",
   "desktop.primary": "Connected computer · Main display",
   "desktop.refresh": "Take another screenshot",
@@ -2506,6 +2514,12 @@ export const zh: Record<ImportLocaleKey, string> = {
   "notifications.testSent": "测试通知已提交到这台设备，请检查通知中心。",
   "notifications.testNotSent": "测试通知未发送。请检查连接后重试；若仍失败，请关闭再重新开启通知。",
   "notifications.testFailed": "无法发送测试通知。请检查连接后重试。",
+  "notifications.badge.style": "提醒方式",
+  "notifications.badge.mode.banner": "系统弹窗",
+  "notifications.badge.mode.badge": "数字角标",
+  "notifications.badge.mode.both": "弹窗+角标",
+  "notifications.badge.on": "一轮结束或需要处理时，在应用图标上显示未读会话数，不弹出横幅。",
+  "notifications.badge.testSent": "测试角标已显示在应用图标上，几秒后恢复。",
   "desktop.label": "桌面截图",
   "desktop.primary": "当前连接的电脑 · 主屏",
   "desktop.refresh": "重新截图",

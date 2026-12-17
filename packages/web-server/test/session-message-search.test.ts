@@ -696,9 +696,10 @@ it("preserves archived and page-2+ sessions across restarts, hydrates hidden gro
       },
     ],
   };
+  let groupRooms = [hiddenRoom];
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === GROUPS_LIST_METHOD) {
-      return { rooms: [hiddenRoom] } as T;
+      return { rooms: groupRooms } as T;
     }
     if (method === "codexhost/thread/catalog/read" && catalogPageMode === "partial-head") {
       // Simulate page 1 omitting archived-1 and page2-1 with non-null cursor.
@@ -814,6 +815,7 @@ it("preserves archived and page-2+ sessions across restarts, hydrates hidden gro
   const streams2 = new StreamRegistry();
   streams2.routeSessions = () => {};
   sessions2.register(rpc2, streams2);
+  groups2.register(rpc2);
   remote2.install(rpc2, streams2);
   await remote2.refresh();
 
@@ -849,6 +851,24 @@ it("preserves archived and page-2+ sessions across restarts, hydrates hidden gro
   });
   assert.ok(search2.ok);
   assert.equal((search2.value as { items: unknown[] }).items.length, 2);
+
+  // Make page 2 visible again between filtering a hit and the queued index cleanup.
+  groupRooms = [
+    { ...hiddenRoom, members: hiddenRoom.members.map((m) => ({ ...m, threadId: "page2-1" })) },
+  ];
+  assert.ok((await rpc2.dispatch(GROUPS_LIST_METHOD, {})).ok);
+  const pageQuery = { args: { request: { query: "second page context", scope: "messages" } } };
+  const denied = rpc2.dispatch("session/search", pageQuery);
+  groupRooms = [hiddenRoom];
+  const restored = rpc2.dispatch(GROUPS_LIST_METHOD, {});
+  assert.deepEqual(await denied, { ok: true, value: { items: [], hasMore: false } });
+  assert.ok((await restored).ok);
+  const visibleAgain = await rpc2.dispatch("session/search", pageQuery);
+  assert.ok(visibleAgain.ok);
+  assert.deepEqual(visibleAgain.value, {
+    items: items1.filter((item) => item.sessionId === "page2-1"),
+    hasMore: false,
+  });
 
   // Unscoped search with 20 local message hits must still surface remote matches!
   const quotaRes = await rpc2.dispatch("session/search", {

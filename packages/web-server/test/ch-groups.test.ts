@@ -481,6 +481,59 @@ it("bridges Host groups-changed and hello realtime events to EventHub and unsubs
   assert.equal(pushed.length, 3);
 });
 
+for (const refresh of ["newer list", "newer room", "groups-changed", "hello"] as const) {
+  it(`does not restore stale group visibility after ${refresh}`, async (t) => {
+    const release = Promise.withResolvers<void>();
+    let listener: ((event: HostClientUpdate) => void) | undefined;
+    let current = ROOM;
+    const groups = new WebGroups(
+      {
+        request: async <T>(method: string) => {
+          if (method === GROUPS_GET_METHOD) {
+            return { room: current, messages: [], hasMore: false } as T;
+          }
+          const room = current;
+          if (room === ROOM) await release.promise;
+          return { rooms: [room] } as T;
+        },
+        realtime: {
+          subscribe(fn) {
+            listener = fn;
+            return () => {
+              listener = undefined;
+            };
+          },
+        },
+      },
+      new EventHub("/tmp/home"),
+    );
+    t.after(() => groups.close());
+    const rpc = new RpcRegistry();
+    groups.register(rpc);
+    const pending =
+      refresh === "hello"
+        ? groups.ensureSidebarVisibility()
+        : rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
+    current = { ...ROOM, members: [{ ...MEMBER, showInSidebar: false }] };
+    const cursor = { epoch: EPOCH, sequence: 2 };
+    assert.ok(listener);
+    if (refresh === "newer list") {
+      assert.ok((await rpc.dispatch(GROUPS_LIST_METHOD, {})).ok);
+    } else if (refresh === "newer room") {
+      assert.ok((await rpc.dispatch(GROUPS_GET_METHOD, { args: { roomId: ROOM_ID } })).ok);
+    } else if (refresh === "hello") {
+      listener({ type: "hello", version: 1, cursor, reset: false });
+    } else {
+      listener({ type: "groups-changed", cursor, roomId: ROOM_ID });
+    }
+    release.resolve();
+    const result = await pending;
+    if ("hiddenIds" in result) assert.ok(result.hiddenIds.has(MEMBER.threadId));
+    else assert.ok(result.ok);
+    assert.ok((await groups.ensureSidebarVisibility()).hiddenIds.has(MEMBER.threadId));
+  });
+}
+
 it("allows all 10 Group Chat RPC methods through DesktopChHostClient allowlist", async (t) => {
   const host = new FakeChHost();
   const baseRequest = host.request.bind(host);

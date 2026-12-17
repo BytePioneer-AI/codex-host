@@ -474,6 +474,7 @@ export function apply(ctx: Context): void {
         locale: NS,
         inject: (sessionId: SessionId): ReadOnlyChatInjected => ({
           ...injectReadOnlyChat(),
+          showTurnNavigation: true,
           openFile: (path, options) => {
             // The side chat is detached; use the owning parent workspace for in-app previews.
             // Even a modifier-click must not invoke OS-level actions from the transcript.

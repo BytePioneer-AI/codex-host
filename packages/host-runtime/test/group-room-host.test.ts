@@ -5516,18 +5516,22 @@ it.each(["direct", "symlink-parent"])(
       mkdirSync(realDir);
       mkdirSync(path.join(otherDir, "child"), { recursive: true });
       const linkDir = path.join(realDir, "link");
-      symlinkSync(path.join(otherDir, "child"), linkDir, "dir");
+      symlinkSync(
+        path.join(otherDir, "child"),
+        linkDir,
+        process.platform === "win32" ? "junction" : "dir",
+      );
       const conflictingCwd = kind === "direct" ? otherDir : `${linkDir}${path.sep}..`;
       // Windows may resolve .. before following directory links; compare native OS results.
       const conflictingKey = normalizePathKey(realpathSync.native(conflictingCwd));
       const referenceDir = conflictingKey === normalizePathKey(realDir) ? otherDir : realDir;
       expect(await resolvePathComparisonKey(conflictingCwd)).toBe(conflictingKey);
-      symlinkSync(referenceDir, aliasDir, "dir");
+      symlinkSync(referenceDir, aliasDir, process.platform === "win32" ? "junction" : "dir");
       expect(await resolvePathComparisonKey(path.join(aliasDir, "missing", "child"))).toBe(
         normalizePathKey(path.join(referenceDir, "missing", "child")),
       );
       const sourceId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
-        cwd: "/old-workspace",
+        cwd: conflictingCwd,
         historyMode: "paginated",
       });
       await completePiTurn(fixture, sourceId, 2, 0);
@@ -5563,7 +5567,11 @@ it.each(["direct", "symlink-parent"])(
       expect(await fixture.mappingStore.getGroupRoom(roomB.roomId)).toEqual(beforeB);
 
       const currentB = await fixture.mappingStore.getGroupRoom(roomB.roomId);
-      await fixture.mappingStore.saveGroupRoom({ ...currentB!, defaultCwd: aliasDir });
+      const successCwd = kind === "symlink-parent" ? conflictingCwd : aliasDir;
+      await fixture.mappingStore.saveGroupRoom({ ...currentB!, defaultCwd: successCwd });
+      if (kind === "symlink-parent") {
+        await fixture.mappingStore.saveGroupRoom({ ...beforeA!, defaultCwd: successCwd });
+      }
       const handedOff = threadHandoffResultSchema.parse(
         await call(THREAD_HANDOFF_METHOD, {
           sourceThreadId: sourceId,
@@ -5574,13 +5582,46 @@ it.each(["direct", "symlink-parent"])(
       );
       expect(claudeAdapter.sessions).toHaveLength(1);
       const targetCwd = claudeAdapter.sessions[0]?.cwd;
-      expect([referenceDir, aliasDir]).toContain(targetCwd);
+      if (kind === "symlink-parent") {
+        expect(targetCwd).toBe(realpathSync.native(conflictingCwd));
+        // Doubao normalizes cwd before creating its native session.
+        expect(normalizePathKey(realpathSync.native(path.resolve(targetCwd!)))).toBe(
+          conflictingKey,
+        );
+      } else {
+        expect([referenceDir, aliasDir]).toContain(targetCwd);
+      }
+      expect(
+        (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(handedOff.threadId)))?.cwd,
+      ).toBe(targetCwd);
+      expect(handedOff.groupRebindFailures).toBeUndefined();
       expect(handedOff.reboundGroups).toHaveLength(2);
+      const afterB = await fixture.mappingStore.getGroupRoom(roomB.roomId);
+      expect(afterB?.members[0]).toMatchObject({ threadId: handedOff.threadId, cwd: targetCwd });
       const afterA = await fixture.mappingStore.getGroupRoom(roomA.roomId);
       expect(afterA?.members.find((member) => member.memberId === seatA.memberId)).toMatchObject({
         threadId: handedOff.threadId,
         cwd: targetCwd,
       });
+      await call(THREAD_HANDOFF_METHOD, {
+        sourceThreadId: sourceId,
+        targetHarnessId: "claude-code",
+        rebindGroupMembers: false,
+      });
+      expect(claudeAdapter.sessions.at(-1)?.cwd).toBe(conflictingCwd);
+      if (kind === "symlink-parent") {
+        const missingCwd = `${realDir}${path.sep}missing${path.sep}..${path.sep}uncreated`;
+        await call(GROUPS_CREATE_METHOD, {
+          defaultCwd: missingCwd,
+          members: [{ kind: "existing", threadId: sourceId }],
+        });
+        await call(THREAD_HANDOFF_METHOD, {
+          sourceThreadId: sourceId,
+          targetHarnessId: "claude-code",
+          rebindGroupMembers: true,
+        });
+        expect(claudeAdapter.sessions.at(-1)?.cwd).toBe(missingCwd);
+      }
     } finally {
       rmSync(baseTmp, { recursive: true, force: true });
     }
@@ -5659,7 +5700,7 @@ it("attributes group handoff preparation failures to the affected seat room with
 it("rejects group-synced handoff on corrupted room records while normal room reads and standalone handoff still work", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
   const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
-  const { fixture, call } = await setup({
+  const { fixture, call, nativeInitialize, nativeReply } = await setup({
     externalAdapters: new Map([
       ["pi", piAdapter],
       ["claude-code", claudeAdapter],
@@ -5746,6 +5787,35 @@ it("rejects group-synced handoff on corrupted room records while normal room rea
     } finally {
       listSpy.mockRestore();
     }
+
+    writeFileSync(roomBFile, validRoomB);
+    await nativeInitialize();
+    const pending = call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sourceId,
+      targetHarnessId: "codex",
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: roomA.roomId, memberId: seatA.memberId },
+    });
+    const start = await readJsonLine(fixture.official.stdin);
+    expect(start.method).toBe("thread/start");
+    writeFileSync(roomBFile, "{broken after target creation");
+    const targetId = "corrupt-room-batch-handoff";
+    writeRequest(fixture.official.stdout, {
+      id: requiredMessageId(start),
+      result: { thread: { id: targetId, cwd: "/shared-workspace" }, model: "gpt-5.4" },
+    });
+    await nativeReply("thread/inject_items", {});
+    await nativeReply("thread/name/set", {});
+    const batchFailure = threadHandoffResultSchema.parse(await pending);
+    expect(batchFailure.groupRebindFailures).toEqual([
+      { message: expect.stringContaining(roomB.roomId) },
+    ]);
+    expect(batchFailure.reboundGroups).toBeUndefined();
+    expect(await fixture.mappingStore.getGroupRoom(roomA.roomId)).toEqual(beforeA);
+    expect(readFileSync(roomBFile, "utf8")).toBe("{broken after target creation");
+    expect(await fixture.mappingStore.getThreadHandoff(hostThreadIdSchema.parse(targetId))).toEqual(
+      batchFailure.handoff,
+    );
 
     const standalone = threadHandoffResultSchema.parse(
       await call(THREAD_HANDOFF_METHOD, {

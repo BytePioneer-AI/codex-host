@@ -79,7 +79,7 @@ import {
   isLinkedGitWorktreeOf,
   startWithDelegationWorktree,
 } from "./delegation-worktree.js";
-import { resolvePathComparisonKey } from "./delegation-worktree-paths.js";
+import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import {
   backfillFormerSeatThreads,
@@ -2493,12 +2493,6 @@ export class GroupRoomHost {
         reboundGroups: [],
         failures: [
           {
-            ...(input.expectedGroupMember
-              ? {
-                  roomId: input.expectedGroupMember.roomId,
-                  memberId: input.expectedGroupMember.memberId,
-                }
-              : {}),
             message: nonBlankErrorMessage(
               error,
               "Failed to load group rooms while rebinding after handoff.",
@@ -2691,7 +2685,8 @@ export class GroupRoomHost {
     if (lockedIds.size === 0) return undefined;
     try {
       return await this.#withRoomLocks([...lockedIds].sort(), async () => {
-        const seats: Array<{ room: GroupRoom; member: GroupMember; cwd: string }> = [];
+        const seats: Array<{ room: GroupRoom; member: GroupMember; cwd: string; pathKey: string }> =
+          [];
         for (const roomSnapshot of rooms) {
           if (!lockedIds.has(roomSnapshot.roomId)) continue;
           let room: GroupRoom | null;
@@ -2708,7 +2703,18 @@ export class GroupRoomHost {
           if (!member) continue;
           const cwd =
             (await this.#memberWorkspaceCwd(room, member, input.sourceCwd)) ?? room.defaultCwd;
-          seats.push({ room, member, cwd });
+          const resolved = await resolvePathComparison(cwd);
+          // Adapters may normalize cwd before opening it, so parent segments must not change
+          // the physical workspace approved here. Plain aliases and missing paths stay unchanged.
+          const hasParentSegment = cwd
+            .split(process.platform === "win32" ? /[\\/]/u : "/")
+            .includes("..");
+          seats.push({
+            room,
+            member,
+            cwd: hasParentSegment ? (resolved.realPath ?? cwd) : cwd,
+            pathKey: resolved.key,
+          });
         }
         if (
           expected !== undefined &&
@@ -2723,10 +2729,7 @@ export class GroupRoomHost {
           );
         }
         if (seats.length === 0) return undefined;
-        const seatPathKeys = await Promise.all(
-          seats.map((seat) => resolvePathComparisonKey(seat.cwd)),
-        );
-        if (new Set(seatPathKeys).size > 1) {
+        if (new Set(seats.map((seat) => seat.pathKey)).size > 1) {
           const details = seats
             .map(
               (seat) =>
@@ -2747,8 +2750,7 @@ export class GroupRoomHost {
         const targetSeat = titleSeat ?? seats[0]!;
         const projectlessWorkspace =
           targetSeat.room.projectlessWorkspace !== undefined &&
-          (await resolvePathComparisonKey(targetSeat.cwd)) ===
-            (await resolvePathComparisonKey(targetSeat.room.defaultCwd))
+          targetSeat.pathKey === (await resolvePathComparisonKey(targetSeat.room.defaultCwd))
             ? targetSeat.room.projectlessWorkspace
             : undefined;
         return {

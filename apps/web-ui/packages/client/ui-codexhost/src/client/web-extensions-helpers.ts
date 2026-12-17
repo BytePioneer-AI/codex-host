@@ -2,8 +2,8 @@
 import {
   HOST_EXTENSION_FEATURED_LIMIT,
   HOST_EXTENSION_MARKETPLACE_SORT_MODES,
+  isHostExtensionArchived,
   isHostExtensionCompatibleWithHost,
-  isHostExtensionDeprecated,
   rankHostExtensionCatalogEntries,
   selectFeaturedHostExtensions,
   type HostExtensionMarketplaceSortMode,
@@ -76,88 +76,12 @@ export const SORT_MODE_ORDER: readonly HostExtensionMarketplaceSortMode[] =
   HOST_EXTENSION_MARKETPLACE_SORT_MODES;
 
 export {
+  isHostExtensionArchived,
   isHostExtensionCompatibleWithHost,
-  isHostExtensionDeprecated,
   rankHostExtensionCatalogEntries,
   selectFeaturedHostExtensions,
   type HostExtensionMarketplaceSortMode,
 };
-
-export type ExtensionDeprecationKind = "core" | "extension" | "retired";
-
-export interface ResolvedExtensionDeprecation {
-  readonly kind: ExtensionDeprecationKind;
-  readonly badgeLabel: string;
-  readonly replacementId?: string | undefined;
-  readonly replacementEntry?: HostExtensionCatalogEntry | undefined;
-  readonly replacementName?: string | undefined;
-  readonly reasonText: string | null;
-  readonly since: string | null;
-  readonly installedNoticeText: string;
-  readonly detailNoticeText: string;
-}
-
-export function resolveExtensionDeprecation(
-  entry: HostExtensionCatalogEntry | undefined,
-  catalogById: ReadonlyMap<string, HostExtensionCatalogEntry> | undefined,
-  locale: ExtensionLocale,
-  t: Translate,
-): ResolvedExtensionDeprecation | null {
-  if (!entry || !isHostExtensionDeprecated(entry)) return null;
-  const deprecation = entry.deprecation!;
-  const replacedBy = deprecation.replacedBy;
-  const kind: ExtensionDeprecationKind =
-    replacedBy === "core" ? "core" : replacedBy ? "extension" : "retired";
-
-  const candidateReplacement =
-    kind === "extension" && replacedBy ? catalogById?.get(replacedBy) : undefined;
-  const replacementEntry =
-    candidateReplacement && !isHostExtensionDeprecated(candidateReplacement)
-      ? candidateReplacement
-      : undefined;
-  const replacementName =
-    kind === "extension"
-      ? replacementEntry
-        ? resolveLocalizedExtensionText(replacementEntry.name, locale)
-        : replacedBy
-      : undefined;
-
-  const badgeLabel =
-    kind === "core"
-      ? t("extensions.deprecation.badgeCore")
-      : kind === "extension"
-        ? t("extensions.deprecation.badgeReplaced")
-        : t("extensions.deprecation.badgeArchived");
-
-  const reasonText = resolveOptionalLocalizedText(deprecation.reason, locale);
-  const since = deprecation.since?.trim() || null;
-
-  const installedNoticeText =
-    kind === "core"
-      ? t("extensions.deprecation.installedCore")
-      : kind === "extension"
-        ? t("extensions.deprecation.installedReplaced", { replacement: replacementName ?? "" })
-        : t("extensions.deprecation.installedArchived");
-
-  const detailNoticeText =
-    kind === "core"
-      ? t("extensions.deprecation.detailCore")
-      : kind === "extension"
-        ? t("extensions.deprecation.detailReplaced", { replacement: replacementName ?? "" })
-        : t("extensions.deprecation.detailArchived");
-
-  return {
-    kind,
-    badgeLabel,
-    ...(kind === "extension" && replacedBy ? { replacementId: replacedBy } : {}),
-    ...(replacementEntry ? { replacementEntry } : {}),
-    ...(replacementName ? { replacementName } : {}),
-    reasonText,
-    since,
-    installedNoticeText,
-    detailNoticeText,
-  };
-}
 
 export const MAX_CARD_CATEGORIES = 2;
 

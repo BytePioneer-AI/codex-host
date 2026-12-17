@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   hostExtensionCatalogEntrySchema,
+  isHostExtensionArchived,
   isHostExtensionCompatibleWithHost,
-  isHostExtensionDeprecated,
   rankHostExtensionCatalogEntries,
   scoreHostExtensionForRecommended,
   scoreHostExtensionSearchRelevance,
@@ -54,45 +54,23 @@ describe("hostExtensionCatalogEntrySchema downloads7d", () => {
   });
 });
 
-describe("hostExtensionCatalogEntrySchema deprecation", () => {
-  it("accepts optional deprecation metadata for core or extension replacements and rejects invalid shapes", () => {
+describe("hostExtensionCatalogEntrySchema archived", () => {
+  it("accepts optional boolean archived flag and rejects non-boolean values", () => {
     const base = makeEntry({ id: "legacy-ext" });
-    expect(hostExtensionCatalogEntrySchema.parse(base).deprecation).toBeUndefined();
+    expect(hostExtensionCatalogEntrySchema.parse(base).archived).toBeUndefined();
+    expect(isHostExtensionArchived(base)).toBe(false);
 
-    const coreDep = hostExtensionCatalogEntrySchema.parse({
-      ...base,
-      deprecation: {
-        replacedBy: "core",
-        reason: { en: "Built into CodexHost.", "zh-CN": "已内置。" },
-        since: "2026-12-17",
-      },
-    });
-    expect(coreDep.deprecation).toEqual({
-      replacedBy: "core",
-      reason: { en: "Built into CodexHost.", "zh-CN": "已内置。" },
-      since: "2026-12-17",
-    });
-    expect(isHostExtensionDeprecated(coreDep)).toBe(true);
-    expect(isHostExtensionDeprecated(base)).toBe(false);
+    const archivedEntry = hostExtensionCatalogEntrySchema.parse({ ...base, archived: true });
+    expect(archivedEntry.archived).toBe(true);
+    expect(isHostExtensionArchived(archivedEntry)).toBe(true);
 
-    const extDep = hostExtensionCatalogEntrySchema.parse({
-      ...base,
-      deprecation: { replacedBy: "successor-ext", reason: { en: "Use successor-ext." } },
-    });
-    expect(extDep.deprecation?.replacedBy).toBe("successor-ext");
+    const unarchivedEntry = hostExtensionCatalogEntrySchema.parse({ ...base, archived: false });
+    expect(unarchivedEntry.archived).toBe(false);
+    expect(isHostExtensionArchived(unarchivedEntry)).toBe(false);
 
-    expect(
-      hostExtensionCatalogEntrySchema.safeParse({
-        ...base,
-        deprecation: { replacedBy: "INVALID ID!" },
-      }).success,
-    ).toBe(false);
-    expect(
-      hostExtensionCatalogEntrySchema.safeParse({
-        ...base,
-        deprecation: { reason: { en: "   " } },
-      }).success,
-    ).toBe(false);
+    expect(hostExtensionCatalogEntrySchema.safeParse({ ...base, archived: "yes" }).success).toBe(
+      false,
+    );
   });
 });
 
@@ -199,14 +177,14 @@ describe("selectFeaturedHostExtensions", () => {
     ).toEqual(["ext-1", "ext-2", "ext-3"]);
   });
 
-  it("never includes deprecated extensions in featured selection (explicit or fallback)", () => {
+  it("never includes archived extensions in featured selection (explicit or fallback)", () => {
     const entries = [
       makeEntry({
-        id: "deprecated-featured",
+        id: "archived-featured",
         featured: true,
         featuredOrder: 0,
         downloads: 9999,
-        deprecation: { replacedBy: "core" },
+        archived: true,
       }),
       makeEntry({
         id: "active-featured",
@@ -215,10 +193,10 @@ describe("selectFeaturedHostExtensions", () => {
         downloads: 50,
       }),
       makeEntry({
-        id: "deprecated-popular",
+        id: "archived-popular",
         downloads: 5000,
         downloads7d: 900,
-        deprecation: { replacedBy: "active-1" },
+        archived: true,
       }),
       makeEntry({ id: "active-1", downloads: 100, downloads7d: 20 }),
     ];
@@ -825,15 +803,15 @@ describe("rankHostExtensionCatalogEntries", () => {
     ]);
   });
 
-  it("places deprecated extensions behind active extensions across sort modes without consuming diversity slots", () => {
-    const deprecatedGiant = makeEntry({
-      id: "deprecated-giant",
+  it("places archived extensions behind active extensions across sort modes without consuming diversity slots", () => {
+    const archivedGiant = makeEntry({
+      id: "archived-giant",
       downloads: 50000,
       downloads7d: 5000,
       likes: 999,
       publishedAt: "2026-12-04T11:00:00.000Z",
       updatedAt: "2026-12-04T11:00:00.000Z",
-      deprecation: { replacedBy: "core" },
+      archived: true,
     });
     const activeModest = makeEntry({
       id: "active-modest",
@@ -846,13 +824,13 @@ describe("rankHostExtensionCatalogEntries", () => {
 
     for (const sortMode of ["recommended", "downloads", "likes", "newest", "updated"] as const) {
       expect(
-        rankHostExtensionCatalogEntries([deprecatedGiant, activeModest], {
+        rankHostExtensionCatalogEntries([archivedGiant, activeModest], {
           host: "web",
           sortMode,
           applyDiversity: true,
           nowMs: NOW_MS,
         }).map((e) => e.id),
-      ).toEqual(["active-modest", "deprecated-giant"]);
+      ).toEqual(["active-modest", "archived-giant"]);
     }
   });
 });

@@ -97,7 +97,6 @@
 .formatBadge,
 .trustBadge,
 .statusBadge,
-.deprecationBadge,
 .updateChip,
 .categoryChip,
 .capabilityChip {
@@ -144,18 +143,6 @@
   color: var(--dsw-alias-state-error-primary);
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
-}
-
-.deprecationBadge[data-deprecation-kind="core"] {
-  color: var(--dsw-alias-state-business-primary);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 26%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 9%, transparent);
-}
-
-.deprecationBadge[data-deprecation-kind="extension"] {
-  color: var(--dsw-alias-label-primary);
-  border-color: color-mix(in srgb, var(--dsw-alias-label-secondary) 26%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 10%, transparent);
 }
 
 .updateChip {
@@ -683,67 +670,6 @@
   color: var(--dsw-alias-state-error-primary);
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent);
-}
-
-.deprecationBanner {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 11px 13px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-label-secondary) 18%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 5.5%, transparent);
-  color: var(--dsw-alias-label-primary);
-  font-size: 12.5px;
-  line-height: 18px;
-}
-
-.deprecationBannerIcon {
-  flex: none;
-  margin-top: 2px;
-  color: var(--dsw-alias-state-business-primary);
-}
-
-.deprecationBannerBody {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-}
-
-.deprecationBannerHeader {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 10px;
-}
-
-.deprecationBannerTitle {
-  font-weight: 600;
-  color: var(--dsw-alias-label-primary);
-}
-
-.deprecationSince {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.deprecationBannerText {
-  margin: 0;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.deprecationBannerReason {
-  margin: 2px 0 0;
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 12px;
-}
-
-.deprecationBannerActions {
-  margin-top: 6px;
 }
 
 /* Declarative settings section */

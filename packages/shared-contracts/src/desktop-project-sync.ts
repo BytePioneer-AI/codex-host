@@ -6,6 +6,7 @@ export const presentProjectSchema = z.strictObject({
   projectId: z.string().min(1),
   pinned: z.boolean(),
   register: z.literal(true).optional(),
+  pinToken: z.uuid().optional(),
 });
 
 /** Local Desktop transport only. Never expose the private delivery channel to Web. */
@@ -15,6 +16,7 @@ export const desktopProjectReceiptSchema = z.strictObject({
   outcome: z.enum(["applied", "declined", "stale", "deferred"]),
 });
 export type DesktopProjectReceipt = z.infer<typeof desktopProjectReceiptSchema>;
+export const desktopProjectValidationSchema = z.strictObject({ validate: z.uuid() });
 export const desktopProjectChangeSchema = z.strictObject({
   token: z.string().uuid(),
   home: z.string().min(1),
@@ -27,6 +29,7 @@ export const desktopProjectChangeSchema = z.strictObject({
   name: z.string().min(1).optional(),
   previousName: z.string().optional(),
   pinned: z.boolean().optional(),
+  pinToken: z.uuid().optional(),
   before: z.string().nullable().optional(),
 });
 export type DesktopProjectChange = z.infer<typeof desktopProjectChangeSchema>;

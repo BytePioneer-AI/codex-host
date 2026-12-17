@@ -239,6 +239,8 @@ export async function readExternalWorkspaceSnapshot(
       : undefined;
   const fallback = legacy && legacy.projects.length > 0 ? legacy : undefined;
   const snapshot = fallback ?? workspaceSnapshot(desktop, nativeProjects, pending);
+  if (snapshot.desktopProjectSync && sync)
+    snapshot.desktopProjectPinAcknowledgements = sync.pinAcknowledgements(desktop);
   const owned = new Set([
     ...threads.map((thread) => String(thread.hostThreadId)),
     ...nativeThreadIds,

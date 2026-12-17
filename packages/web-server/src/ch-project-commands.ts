@@ -15,6 +15,7 @@ export function nativeProjectCommands(
   assignSession: (sessionId: string, projectId: string) => Promise<void>,
 ): ProjectCommands {
   let pending = Promise.resolve();
+  let presenting = Promise.resolve();
   const mutate = <T>(operation: () => Promise<T>): Promise<T | undefined> => {
     const result = pending.then(async () => {
       await refresh();
@@ -41,11 +42,17 @@ export function nativeProjectCommands(
       );
     }
   };
-  const present = async (projectId: string, pinned: boolean, register = false) => {
+  const present = async (
+    projectId: string,
+    pinned: boolean,
+    register = false,
+    pinToken?: string,
+  ) => {
     const result = await host.request<{ queued: boolean }>(PRESENT_PROJECT_METHOD, {
       projectId,
       pinned,
       ...(register ? { register: true } : {}),
+      ...(pinToken ? { pinToken } : {}),
     });
     if (!result.queued && register)
       throw new RpcError(
@@ -53,8 +60,27 @@ export function nativeProjectCommands(
         "The project already exists in Web, but its Desktop identity could not be verified. No new project was created.",
       );
   };
+  const enqueuePresentation = (
+    projectId: string,
+    pinned: boolean,
+    register = false,
+    pinToken?: string,
+  ) => {
+    const next = presenting.then(async () => {
+      const currentToken = workspaces.pendingPinToken(projectId);
+      if (pinToken && currentToken !== pinToken) return;
+      // Re-adding a folder can wait behind another browser's pin operation.
+      const target = register
+        ? workspaces.pinnedWorkspaceIds().includes(nativeProjectWorkspaceId(projectId))
+        : pinned;
+      await present(projectId, target, register, register ? currentToken : pinToken);
+    });
+    presenting = next.catch(() => {});
+    return next;
+  };
   return {
-    present,
+    present: (projectId, pinned, pinToken) =>
+      enqueuePresentation(projectId, pinned, false, pinToken),
     create: (path) =>
       mutate(async () => {
         const expanded = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
@@ -67,7 +93,7 @@ export function nativeProjectCommands(
         if (existing) {
           // Explicitly re-adding a folder repairs older Web-only registrations, never duplicates it.
           if (workspaces.desktopProjectSync && existing.projectId) {
-            await present(
+            await enqueuePresentation(
               existing.projectId,
               workspaces.pinnedWorkspaceIds().includes(existing.workspaceId),
               true,

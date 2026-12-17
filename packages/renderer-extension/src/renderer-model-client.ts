@@ -367,6 +367,7 @@ export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
 export interface RendererModelClient extends Partial<RendererSessionImportClient> {
   syncDesktopProject?(receipt?: DesktopProjectReceipt): Promise<DesktopProjectChange | null>;
+  validateDesktopProject?(token: string): Promise<boolean>;
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
@@ -807,6 +808,15 @@ export function createRendererModelClient(
           priority: "background",
         }),
       );
+    },
+    async validateDesktopProject(token: string) {
+      const result: unknown = await manager.sendRequest(
+        DESKTOP_PROJECT_SYNC_METHOD,
+        { validate: token },
+        { priority: "background" },
+      );
+      if (typeof result !== "boolean") throw new Error("Desktop project validation unavailable");
+      return result;
     },
     watchThreadTree,
     async hasDesktopThread(threadId: string) {

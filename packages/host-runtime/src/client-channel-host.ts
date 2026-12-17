@@ -348,10 +348,11 @@ export class ClientChannelHost {
       if (!parsed.success)
         return { error: { code: -32602, message: "Invalid project presentation request" } };
       if (!this.#host.projectSync || !this.#native) return { result: { queued: false } };
-      const projects = await listNativeProjects(this.#native);
       return {
         result: {
-          queued: projects ? await this.#host.projectSync.present(parsed.data, projects) : false,
+          queued: await this.#host.projectSync.present(parsed.data, () =>
+            listNativeProjects(this.#native!),
+          ),
         },
       };
     }

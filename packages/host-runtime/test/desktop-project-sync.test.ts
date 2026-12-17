@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,7 +10,11 @@ import {
   JsonLineCollector,
 } from "./app-server-host-fixture.js";
 import { it, expect, afterEach, vi } from "vitest";
-import { CLIENT_CHANNEL_METHODS, DESKTOP_PROJECT_SYNC_METHOD } from "@codexhost/shared-contracts";
+import {
+  CLIENT_CHANNEL_METHODS,
+  DESKTOP_PROJECT_SYNC_METHOD,
+  desktopProjectChangeSchema,
+} from "@codexhost/shared-contracts";
 import { DesktopProjectSync } from "../src/desktop-project-sync.js";
 import { readExternalWorkspaceSnapshot } from "../src/native-workspace-snapshot.js";
 
@@ -207,7 +211,152 @@ it("routes confirmed creates from the Web owner only to a local Desktop session"
     expect(delivery).toMatchObject({
       result: { register: true, localId: key, nativeId: project.id, pinned: true },
     });
+    const task = desktopProjectChangeSchema.parse(delivery.result);
+    writeRequest(desktop.desktopInput, {
+      id: 3,
+      method: DESKTOP_PROJECT_SYNC_METHOD,
+      params: { validate: task.token },
+    });
+    expect(await desktop.collector.waitFor((message) => message.id === 3)).toMatchObject({
+      result: true,
+    });
   } finally {
     await Promise.all([stopFixture(web), stopFixture(desktop)]);
+  }
+});
+
+it("rebases a newer rename after the delivered rename succeeds", async () => {
+  const { sync, project, mapped, state } = await fixture();
+  await state(mapped);
+  await sync.committed("project/update", { projectId: project.id, name: "First" }, {});
+  const first = await sync.poll({}, async () => [{ ...project, name: "First" }]);
+  await sync.committed("project/update", { projectId: project.id, name: "Latest" }, {});
+  await state({
+    ...mapped,
+    "local-projects": { legacy: { ...project, id: "legacy", name: "First" } },
+  });
+  const next = await sync.poll(
+    { receipt: { token: first!.token, outcome: "applied" } },
+    async () => [{ ...project, name: "Latest" }],
+  );
+  expect(next).toMatchObject({ name: "Latest", previousName: "First" });
+});
+
+it.each([false, true])(
+  "keeps deletion while an earlier registration is delivered (restart=%s)",
+  async (restart) => {
+    const { sync, open, project, create, key, state, scope } = await fixture();
+    await create();
+    const first = await sync.poll({}, async () => [project]);
+    await sync.present({ projectId: project.id, pinned: true }, [project]);
+    const active = restart ? open() : sync;
+    await active.committed("project/delete", { projectId: project.id }, {});
+    await state({
+      "local-projects": { [key]: { ...project, id: key } },
+      "app-server-project-id-by-legacy-project-id-by-host": { [scope]: { [key]: project.id } },
+    });
+    const cleanup = await active.poll(
+      { receipt: { token: first!.token, outcome: "applied" } },
+      async () => [],
+    );
+    expect(cleanup).toMatchObject({ localId: key, remove: true });
+  },
+);
+
+it("serializes presentation catalogue reads before a newer pin intent", async () => {
+  const { sync, project, mapped, state } = await fixture();
+  await state(mapped);
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  const { promise: entered, resolve: started } = Promise.withResolvers<void>();
+  const first = sync.present({ projectId: project.id, pinned: true }, async () => {
+    started();
+    await gate;
+    return [project];
+  });
+  await entered;
+  const latest = sync.present({ projectId: project.id, pinned: false }, async () => [project]);
+  release();
+  await Promise.all([first, latest]);
+  expect(await sync.poll({}, async () => [project])).toMatchObject({ pinned: false });
+});
+
+it("revalidates a claimed registration across restart and rejects a later deletion", async () => {
+  const { sync, open, create, project } = await fixture();
+  await create();
+  const task = await sync.poll({}, async () => [project]);
+  const resumed = open();
+  expect(await resumed.validate(task!.token, async () => [project])).toBe(true);
+  await expect(resumed.validate(task!.token, async () => undefined)).rejects.toThrow(/unavailable/);
+  await resumed.committed("project/delete", { projectId: project.id }, {});
+  expect(await resumed.validate(task!.token, async () => [project])).toBe(false);
+});
+
+it("acknowledges only the newest confirmed pin intent after deferred layout delivery", async () => {
+  const { sync, open, project, state, mapped, env } = await fixture();
+  const firstToken = randomUUID();
+  const lastToken = randomUUID();
+  await state({ ...mapped, "pinned-project-ids": [] });
+  await sync.present({ projectId: project.id, pinned: true, pinToken: firstToken }, [project]);
+  const first = await sync.poll({}, async () => [project]);
+  await sync.present({ projectId: project.id, pinned: false, pinToken: lastToken }, [project]);
+  await state({ ...mapped, "pinned-project-ids": ["legacy"] });
+  const next = await sync.poll(
+    { receipt: { token: first!.token, outcome: "applied" } },
+    async () => [project],
+  );
+  expect(next).toMatchObject({ pinToken: lastToken, pinned: false });
+  expect(
+    (await readExternalWorkspaceSnapshot(env, [], [], [], [project], [], true, sync))
+      .desktopProjectPinAcknowledgements,
+  ).toEqual({});
+  await state({ ...mapped, "pinned-project-ids": [] });
+  await sync.poll({ receipt: { token: next!.token, outcome: "deferred" } }, async () => [project]);
+  expect(
+    (await readExternalWorkspaceSnapshot(env, [], [], [], [project], [], true, open()))
+      .desktopProjectPinAcknowledgements,
+  ).toEqual({ native: lastToken });
+});
+
+it("reads the previous array journal without losing a pending Web project", async () => {
+  const { sync, create, open, home, project, key } = await fixture();
+  await create();
+  const file = path.join(home, "desktop-project-sync-v1.json");
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  await writeFile(file, JSON.stringify(saved.changes));
+  expect(await open().poll({}, async () => [project])).toMatchObject({
+    localId: key,
+    register: true,
+  });
+});
+
+it("retains cancellation for every delivery when a folder dialog outlives its lease", async () => {
+  const { sync, open, create, project, state, scope, key } = await fixture();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    await create();
+    const first = await sync.poll({}, async () => [project]);
+    clock.mockReturnValue(130000);
+    const second = await sync.poll({}, async () => [project]);
+    expect(first?.token).not.toBe(second?.token);
+    await sync.committed("project/delete", { projectId: project.id }, {});
+    await state({
+      "local-projects": { [key]: { ...project, id: key } },
+      "app-server-project-id-by-legacy-project-id-by-host": { [scope]: { [key]: project.id } },
+    });
+    const cleanup = await sync.poll(
+      { receipt: { token: second!.token, outcome: "applied" } },
+      async () => [],
+    );
+    expect(cleanup).toMatchObject({ remove: true });
+    await state();
+    await sync.poll({ receipt: { token: cleanup!.token, outcome: "applied" } }, async () => []);
+    const resumed = open();
+    expect(await resumed.validate(first!.token, async () => [project])).toBe(false);
+    clock.mockReturnValue(200000);
+    expect(
+      await resumed.poll({ receipt: { token: first!.token, outcome: "stale" } }, async () => []),
+    ).toMatchObject({ remove: true });
+  } finally {
+    clock.mockRestore();
   }
 });

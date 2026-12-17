@@ -1134,7 +1134,11 @@ export class ChSessions {
           roots,
           projects.desktopProjectSync,
         );
-        this.workspaces.setReferencePinnedProjects(projects.projects, projects.pinnedProjects);
+        this.workspaces.setReferencePinnedProjects(
+          projects.projects,
+          projects.pinnedProjects,
+          projects.desktopProjectPinAcknowledgements,
+        );
         return;
       }
       if (this.workspaces.usesNativeProjects) {

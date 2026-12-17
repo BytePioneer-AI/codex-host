@@ -1,6 +1,12 @@
 import { expect, it } from "vitest";
 import type { DesktopProjectChange } from "@codexhost/shared-contracts";
-import { applyDesktopProjectChange, type ProjectServices } from "../src/desktop-project-sync.js";
+import {
+  applyDesktopProjectChange as apply,
+  type ProjectServices,
+} from "../src/desktop-project-sync.js";
+
+const applyDesktopProjectChange = (api: ProjectServices, change: DesktopProjectChange) =>
+  apply(api, change, async () => true);
 
 const task: DesktopProjectChange = {
   token: "00000000-0000-4000-8000-000000000001",
@@ -41,9 +47,6 @@ function fixture(accept = true) {
       async read(key) {
         return { value: state[key] };
       },
-      async updatePersistedAtom(key, value) {
-        atoms[key] = value;
-      },
     },
     projectCatalog: {
       async readLocalProjects() {
@@ -57,9 +60,6 @@ function fixture(accept = true) {
       async readPinnedProjects() {
         return layout.pins;
       },
-      async setPinnedProjects(ids) {
-        layout.pins = ids;
-      },
     },
     projects: {
       async upsertLocal({ projectId: id, name, sources }, reason) {
@@ -69,9 +69,6 @@ function fixture(accept = true) {
         mapping[id] = "native";
         projects[id] = { id, name, rootPaths: sources };
         return true;
-      },
-      async setProjectOrder(ids) {
-        layout.order = ids;
       },
       async renameLocal({ projectId, name }) {
         projects[projectId]!.name = name;
@@ -85,36 +82,20 @@ function fixture(accept = true) {
   };
   return { api, projects, layout, orderKey, pinsKey, atoms, state };
 }
-it("registers once via Desktop confirmation and preserves unrelated sidebar entries on edits", async () => {
-  const { api, projects, layout, orderKey, pinsKey, atoms } = fixture();
-  expect(await applyDesktopProjectChange(api, task)).toBe("applied");
-  expect(await applyDesktopProjectChange(api, task)).toBe("applied");
-  expect(layout).toEqual({ order: ["remote", "web", "other"], pins: ["web", "other"] });
-  expect(atoms[pinsKey]).toEqual([
-    "codex:project:web",
-    "codex:thread:local:t",
-    "codex:project:other",
-  ]);
-  expect(atoms[orderKey]).toEqual([
-    "chatgpt:project:x",
-    "codex:project:web",
-    "codex:project:other",
-  ]);
-  const existing = {
-    ...task,
-    register: undefined,
-    previousName: "Studio",
-    name: "New",
-    before: null,
-    pinned: false,
-  };
+it("registers and renames a project while retaining unrelated layout entries", async () => {
+  const { api, projects, layout, atoms } = fixture();
+  const before = structuredClone({ layout, atoms });
+  const { before: _before, pinned: _pinned, ...registration } = task;
+  expect(await applyDesktopProjectChange(api, registration)).toBe("applied");
+  expect(await applyDesktopProjectChange(api, registration)).toBe("applied");
+  expect(projects.web?.name).toBe("Studio");
+  const existing = { ...registration, previousName: "Studio", name: "New" };
   expect(await applyDesktopProjectChange(api, existing)).toBe("applied");
-  expect(layout).toEqual({ order: ["remote", "other", "web"], pins: ["other"] });
   expect(projects.web?.name).toBe("New");
+  expect({ layout, atoms }).toEqual(before);
   expect(await applyDesktopProjectChange(api, { ...existing, remove: true })).toBe("applied");
   expect(projects.web).toBeUndefined();
-  expect(atoms[orderKey]).toEqual(["chatgpt:project:x", "codex:project:other"]);
-  expect(atoms[pinsKey]).toEqual(["codex:thread:local:t", "codex:project:other"]);
+  expect({ layout, atoms }).toEqual(before);
 });
 it("leaves the Desktop alone on permission refusal, conflicting identity or an owner switch", async () => {
   const { api, projects, layout, state } = fixture(false);
@@ -126,4 +107,48 @@ it("leaves the Desktop alone on permission refusal, conflicting identity or an o
   state["electron-renderer-content-owner"] = "another";
   await expect(applyDesktopProjectChange(api, task)).rejects.toThrow(/owner/);
   expect(layout).toEqual({ order: ["remote", "other"], pins: ["other"] });
+});
+
+it("defers list writes when Desktop only exposes replacement setters", async () => {
+  const { api, layout, atoms } = fixture();
+  const before = structuredClone({ layout, atoms });
+  expect(await applyDesktopProjectChange(api, task)).toBe("deferred");
+  expect({ layout, atoms }).toEqual(before);
+});
+
+it("defers an unknown presentation snapshot without replacing it by a singleton", async () => {
+  const { api, layout, atoms } = fixture();
+  const before = structuredClone({ layout, atoms });
+  api.projectPresentation.readPinnedProjects = async () => undefined;
+  api.projectPresentation.readOrder = async () => undefined;
+  await expect(applyDesktopProjectChange(api, task)).rejects.toThrow(/unavailable/);
+  expect({ layout, atoms }).toEqual(before);
+});
+
+it("cleans up a registration cancelled while the folder confirmation was open", async () => {
+  const { api, projects, layout, atoms } = fixture();
+  const before = structuredClone({ layout, atoms });
+  let current = true;
+  const upsert = api.projects.upsertLocal;
+  api.projects.upsertLocal = async (...args) => {
+    const result = await upsert(...args);
+    current = false;
+    return result;
+  };
+  expect(await apply(api, task, async () => current)).toBe("stale");
+  expect(projects.web).toBeUndefined();
+  expect({ layout, atoms }).toEqual(before);
+});
+
+it("waits for the registration mapping without repeating a confirmed upsert", async () => {
+  const { api, projects, state } = fixture();
+  const upsert = api.projects.upsertLocal;
+  api.projects.upsertLocal = async (...args) => {
+    const result = await upsert(...args);
+    state["app-server-project-id-by-legacy-project-id-by-host"] = {};
+    return result;
+  };
+  await expect(applyDesktopProjectChange(api, task)).rejects.toThrow(/registration/);
+  expect(projects.web?.name).toBe("Studio");
+  expect(await applyDesktopProjectChange(api, task)).toBe("deferred");
 });

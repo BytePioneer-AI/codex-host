@@ -530,7 +530,10 @@ type LocalThreadCatalog = {
 };
 
 import { ClientChannelEvents } from "./client-channel-events.js";
-import { DESKTOP_PROJECT_SYNC_METHOD } from "@codexhost/shared-contracts";
+import {
+  DESKTOP_PROJECT_SYNC_METHOD,
+  desktopProjectValidationSchema,
+} from "@codexhost/shared-contracts";
 import type { DesktopProjectSync } from "./desktop-project-sync.js";
 import { ClientChannelHost, prepareClientNativeThreadStart } from "./client-channel-host.js";
 import {
@@ -3777,7 +3780,12 @@ export class AppServerHost {
         return;
       }
       try {
-        const result = await sync.poll(request.params, () => this.#listDelegationNativeProjects());
+        const validation = desktopProjectValidationSchema.safeParse(request.params);
+        const result = validation.success
+          ? await sync.validate(validation.data.validate, () =>
+              this.#listDelegationNativeProjects(),
+            )
+          : await sync.poll(request.params, () => this.#listDelegationNativeProjects());
         await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
       } catch {
         await this.#writer.json(rpcError(request, -32090, "Desktop project sync unavailable"));

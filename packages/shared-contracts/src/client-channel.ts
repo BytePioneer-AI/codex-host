@@ -389,6 +389,7 @@ export const clientWorkspaceSnapshotSchema = z.object({
   ),
   nativeProjects: z.literal(true).optional(),
   desktopProjectSync: z.literal(true).optional(),
+  desktopProjectPinAcknowledgements: z.record(z.string(), z.uuid()).optional(),
   /** The native catalog was confirmed empty and projects contains Desktop's legacy definitions. */
   nativeProjectsEmpty: z.literal(true).optional(),
   assignments: z.record(z.string(), z.string()),

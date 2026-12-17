@@ -17,6 +17,22 @@ const record = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 const localProject = z.object({ id: z.string(), name: z.string(), rootPaths: z.array(z.string()) });
 const uuid = z.uuidv4();
+const deliverySchema = z.object({
+  task: desktopProjectChangeSchema,
+  changeToken: z.uuid().optional(),
+  until: z.number(),
+});
+const acknowledgementSchema = z.object({
+  home: z.string(),
+  owner: z.string(),
+  nativeId: z.string(),
+  pinToken: z.uuid(),
+});
+const journalSchema = z.object({
+  changes: z.array(desktopProjectChangeSchema),
+  deliveries: z.array(deliverySchema).default([]),
+  acknowledgements: z.array(acknowledgementSchema).default([]),
+});
 
 function ownerValue(state: Desktop["state"], key: string) {
   const owner = state["electron-renderer-content-owner"];
@@ -73,7 +89,8 @@ function originalKey(home: string, project: Projects[number]) {
 export class DesktopProjectSync {
   readonly #file: string;
   #changes: DesktopProjectChange[] = [];
-  #lease: { task: DesktopProjectChange; until: number } | undefined;
+  #deliveries: z.infer<typeof deliverySchema>[] = [];
+  #acknowledgements: z.infer<typeof acknowledgementSchema>[] = [];
   readonly #deferred = new Map<string, number>();
   #fingerprint: string | undefined;
   #tail = Promise.resolve();
@@ -85,9 +102,11 @@ export class DesktopProjectSync {
   ) {
     this.#file = path.join(directory, "desktop-project-sync-v1.json");
     try {
-      this.#changes = z
-        .array(desktopProjectChangeSchema)
-        .parse(JSON.parse(readFileSync(this.#file, "utf8")));
+      const saved: unknown = JSON.parse(readFileSync(this.#file, "utf8"));
+      const journal = journalSchema.parse(Array.isArray(saved) ? { changes: saved } : saved);
+      this.#changes = journal.changes;
+      this.#deliveries = journal.deliveries;
+      this.#acknowledgements = journal.acknowledgements;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -100,12 +119,30 @@ export class DesktopProjectSync {
     );
   }
 
-  #save(changes: DesktopProjectChange[]) {
+  pinAcknowledgements(desktop: Desktop): Record<string, string> {
+    const current = identity(desktop);
+    return Object.fromEntries(
+      this.#acknowledgements
+        .filter((entry) => entry.home === current?.home && entry.owner === current?.owner)
+        .map((entry) => [entry.nativeId, entry.pinToken]),
+    );
+  }
+
+  #save(
+    changes: DesktopProjectChange[],
+    deliveries = this.#deliveries,
+    acknowledgements = this.#acknowledgements,
+  ) {
     const temporary = `${this.#file}.${randomUUID()}.tmp`;
     try {
-      writeFileSync(temporary, JSON.stringify(changes), { flag: "wx", mode: 0o600 });
+      writeFileSync(temporary, JSON.stringify({ changes, deliveries, acknowledgements }), {
+        flag: "wx",
+        mode: 0o600,
+      });
       renameSync(temporary, this.#file);
       this.#changes = changes;
+      this.#deliveries = deliveries;
+      this.#acknowledgements = acknowledgements;
       for (const token of this.#deferred.keys())
         if (!changes.some((c) => c.token === token)) this.#deferred.delete(token);
     } finally {
@@ -154,14 +191,36 @@ export class DesktopProjectSync {
     });
   }
 
-  present(input: unknown, projects: Projects) {
+  present(input: unknown, projects: Projects | (() => Promise<Projects | undefined>)) {
     return this.#serial(async () => {
-      const { projectId, pinned, register } = presentProjectSchema.parse(input);
-      const project = projects.find((p) => p.id === projectId);
+      const { projectId, pinned, register, pinToken } = presentProjectSchema.parse(input);
+      const catalog = typeof projects === "function" ? await projects() : projects;
+      const project = catalog?.find((p) => p.id === projectId);
       if (!project) return false;
       const desktop = await readDesktopWorkspaceState(this.environment);
       const current = identity(desktop);
       if (!current) return false;
+      if (
+        pinToken &&
+        this.#acknowledgements.some(
+          (entry) =>
+            entry.home === current.home &&
+            entry.owner === current.owner &&
+            entry.nativeId === projectId &&
+            entry.pinToken === pinToken,
+        )
+      )
+        return true;
+      if (
+        pinToken &&
+        this.pending(desktop)?.some(
+          (change) =>
+            change.nativeId === projectId &&
+            change.pinToken === pinToken &&
+            change.pinned === pinned,
+        )
+      )
+        return true;
       if (
         !localIds(desktop, projectId).length &&
         !this.pending(desktop)?.some((c) => c.nativeId === projectId)
@@ -177,12 +236,12 @@ export class DesktopProjectSync {
         return this.#enqueue(
           desktop,
           projectId,
-          { register: true, name: project.name, pinned },
+          { register: true, name: project.name, pinned, ...(pinToken ? { pinToken } : {}) },
           key,
           project.rootPaths,
         );
       }
-      return this.#enqueue(desktop, projectId, { pinned });
+      return this.#enqueue(desktop, projectId, { pinned, ...(pinToken ? { pinToken } : {}) });
     });
   }
 
@@ -196,23 +255,27 @@ export class DesktopProjectSync {
     const current = identity(desktop);
     if (!current) return false;
     const old = this.pending(desktop)?.find((c) => c.nativeId === nativeId);
+    const delivered = this.#deliveries.find(
+      ({ task }) =>
+        task.home === current.home && task.owner === current.owner && task.nativeId === nativeId,
+    )?.task;
     const ids = localIds(desktop, nativeId);
-    const localId = ids[0] ?? old?.localId ?? key;
+    const localId = ids[0] ?? old?.localId ?? delivered?.localId ?? key;
     if (!localId || ids.length > 1 || deleting(desktop, localId, nativeId)) return false;
     const row = localProject.safeParse(record(desktop.local)[localId]).data;
     const rest = this.#changes.filter((c) => c !== old);
-    if (patch.remove && !row && !old) return false;
-    if (patch.remove && !row && old && old.token !== this.#lease?.task.token) {
+    if (patch.remove && !row && !old && !delivered) return false;
+    if (patch.remove && !row && old && !delivered) {
       this.#save(rest);
       return true;
     }
-    if (!row && !key && !old) return false;
+    if (!row && !key && !old && !delivered) return false;
     if (key && (localId !== key || (row && !ids.includes(localId)))) return false;
     const change = desktopProjectChangeSchema.parse({
       ...current,
       nativeId,
       localId,
-      roots: row?.rootPaths ?? roots ?? old?.roots,
+      roots: row?.rootPaths ?? roots ?? old?.roots ?? delivered?.roots,
       ...(patch.remove ? {} : old),
       ...patch,
       token: randomUUID(),
@@ -222,36 +285,98 @@ export class DesktopProjectSync {
     return true;
   }
 
+  /** Revalidate after a folder dialog, including after a shared Host restart. */
+  validate(token: string, list: () => Promise<Projects | undefined>) {
+    return this.#serial(async () => {
+      const delivery = this.#deliveries.find(({ task }) => task.token === token);
+      if (!delivery) throw new Error("Desktop delivery is no longer held");
+      const delivered = delivery.task;
+      const desktop = await readDesktopWorkspaceState(this.environment);
+      const current = identity(desktop);
+      if (!current || current.home !== delivered.home || current.owner !== delivered.owner)
+        return false;
+      const next = this.pending(desktop)?.find((change) => change.nativeId === delivered.nativeId);
+      if (next?.remove || (!delivered.register && next?.token !== (delivery.changeToken ?? token)))
+        return false;
+      const projects = await list();
+      if (!projects) throw new Error("Native project catalog unavailable");
+      const project = projects.find((project) => project.id === delivered.nativeId);
+      return !!project && JSON.stringify(project.rootPaths) === JSON.stringify(delivered.roots);
+    });
+  }
+
   /** Deliver at most one operation to one window. Recheck stale intents after downtime. */
   poll(input: unknown, list: () => Promise<Projects | undefined>) {
     return this.#serial(async () => {
       const { receipt } = z
         .strictObject({ receipt: desktopProjectReceiptSchema.optional() })
         .parse(input);
-      const claimed = this.#lease?.task;
-      if (receipt && claimed?.token === receipt.token) {
-        if (receipt.outcome === "deferred") {
-          // An unavailable folder or service must not starve unrelated projects.
-          this.#deferred.set(claimed.token, Date.now() + 60_000);
-        } else {
-          this.#save(
-            this.#changes.filter((c) => {
-              if (c.token === claimed.token) return false;
-              // A pin/rename may have superseded the delivery while the folder dialog was open.
-              return !(
-                receipt.outcome === "declined" &&
-                c.register &&
-                c.home === claimed.home &&
-                c.owner === claimed.owner &&
-                c.nativeId === claimed.nativeId
-              );
-            }),
+      const delivery = receipt && this.#deliveries.find(({ task }) => task.token === receipt.token);
+      const claimed = delivery?.task;
+      if (receipt && claimed && delivery) {
+        const changeToken = delivery.changeToken ?? claimed.token;
+        const desktop = await readDesktopWorkspaceState(this.environment);
+        const sameProject = (change: { home: string; owner: string; nativeId: string }) =>
+          change.home === claimed.home &&
+          change.owner === claimed.owner &&
+          change.nativeId === claimed.nativeId;
+        const row = localProject.safeParse(record(desktop.local)[claimed.localId]).data;
+        const renamed =
+          (receipt.outcome === "applied" || receipt.outcome === "deferred") &&
+          row?.name === claimed.name;
+        const outstandingRegistration =
+          claimed.remove &&
+          this.#deliveries.some(
+            ({ task }) => task.token !== claimed.token && task.register && sameProject(task),
           );
-          this.changed();
-        }
-        this.#lease = undefined;
+        const changes = this.#changes
+          .filter((change) => {
+            if (receipt.outcome === "deferred") return true;
+            if (change.token === changeToken) return !!outstandingRegistration;
+            return !(receipt.outcome === "declined" && change.register && sameProject(change));
+          })
+          .map((change) =>
+            renamed &&
+            claimed.name &&
+            sameProject(change) &&
+            change.previousName === claimed.previousName
+              ? { ...change, previousName: claimed.name }
+              : change,
+          );
+        const pins = desktop.state["pinned-project-ids"];
+        const confirmedPin =
+          claimed.pinToken &&
+          Array.isArray(pins) &&
+          pins.includes(claimed.localId) === claimed.pinned &&
+          !changes.some((change) => sameProject(change) && change.pinToken !== claimed.pinToken) &&
+          !this.#deliveries.some(({ task }) => sameProject(task) && task.token !== claimed.token);
+        const acknowledgements = confirmedPin
+          ? [
+              ...this.#acknowledgements.filter((entry) => !sameProject(entry)),
+              {
+                home: claimed.home,
+                owner: claimed.owner,
+                nativeId: claimed.nativeId,
+                pinToken: claimed.pinToken!,
+              },
+            ]
+          : this.#acknowledgements;
+        // A deferred registration may still need compensation after its dialog returns.
+        const cancelledRegistration =
+          claimed.register && changes.some((change) => sameProject(change) && change.remove);
+        const deliveries = this.#deliveries.flatMap((entry) =>
+          entry.task.token !== claimed.token
+            ? [entry]
+            : receipt.outcome === "deferred" && cancelledRegistration
+              ? [{ ...entry, until: 0 }]
+              : [],
+        );
+        if (receipt.outcome === "deferred" || outstandingRegistration)
+          this.#deferred.set(changeToken, Date.now() + 60_000);
+        this.#save(changes, deliveries, acknowledgements);
+        this.changed();
       }
-      if (this.#lease && Date.now() < this.#lease.until) return null;
+      if (this.#deliveries.some(({ until }) => Date.now() < until)) return null;
       const desktop = await readDesktopWorkspaceState(this.environment);
       const { state, local, order } = desktop;
       const atoms = record(
@@ -276,6 +401,19 @@ export class DesktopProjectSync {
       const project = projects.find((p) => p.id === nativeId);
       const ids = localIds(desktop, nativeId);
       const localRow = record(local)[localId];
+      // Keep cancellation durable until the registration's dialog has returned.
+      if (
+        change.remove &&
+        !localRow &&
+        this.#deliveries.some(
+          ({ task }) =>
+            task.register &&
+            task.home === change.home &&
+            task.owner === change.owner &&
+            task.nativeId === nativeId,
+        )
+      )
+        return null;
       const duplicate =
         change.register &&
         !localRow &&
@@ -300,7 +438,8 @@ export class DesktopProjectSync {
         this.#save(this.#changes.filter((c) => c !== change));
         return null;
       }
-      const task = { ...change };
+      // Each delivery has its own receipt, even when a long dialog outlives its lease.
+      const task = { ...change, token: randomUUID() };
       if (task.before !== undefined || task.register) {
         task.before = null;
         for (const later of projects.slice(projects.findIndex((p) => p.id === nativeId) + 1)) {
@@ -311,7 +450,10 @@ export class DesktopProjectSync {
           }
         }
       }
-      this.#lease = { task, until: Date.now() + 120_000 };
+      this.#save(this.#changes, [
+        ...this.#deliveries.filter((entry) => entry.task.token !== task.token),
+        { task, changeToken: change.token, until: Date.now() + 120_000 },
+      ]);
       return task;
     });
   }

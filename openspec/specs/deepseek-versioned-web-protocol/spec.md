@@ -42,9 +42,14 @@ V4 follow SHALL 按原生能力请求 Assistant stream，校验 baseline/start/c
 - **AND** 形状不符的 badge MUST 使目录按协议错误失败
 
 #### Scenario: DSH asks for a permission decision
-- **WHEN** 提问带 `approval` intent：单个问题、带详情、不带等待，选项恰好是允许、拒绝及可选的始终允许动作，或 DSH 0.3.0 的一对“记住选择”动作（`remember`）
+- **WHEN** 提问带 `approval` intent：单个问题、带详情、不带等待（可带截止时间），选项恰好是允许、拒绝及可选的始终允许动作，或 DSH 0.3.0 的一对“记住选择”动作（`remember`）
 - **THEN** Adapter SHALL 将其投影为不允许自由输入的选择题，并原样转发所选动作
 - **AND** 动作与选项不一致、多选、多个问题或带等待时 MUST 拒绝该提问
+
+#### Scenario: DSH gives a question a deadline
+- **WHEN** DSH 0.3.0-rc.3 的提问带 `timeout`：只含非空 `id`，不与 `wait` 同时出现，例如 Computer use 的首次使用说明与授权提问
+- **THEN** Adapter SHALL 照常投影该提问，不设置 Host 截止时间，由 DSH 到期拒绝并取消事件后关闭 Host 交互
+- **AND** `timeout` 形状不合法或与 `wait` 同时出现时 MUST 拒绝该提问
 
 ### Requirement: Documentation and verification match shipped support
 
@@ -57,10 +62,10 @@ V4 follow SHALL 按原生能力请求 Assistant stream，校验 baseline/start/c
 
 ### Requirement: DSH executable versions are selected by native format validation
 
-Adapter MUST 只接受单行规范 SemVer `--version` 输出，并以 `0.1.7-rc.1` 为最低版本：低于它的版本 MUST 在启动 Web 前以 `unsupported` 明确失败，提示 MUST 列出已验证版本、说明高于最新已验证版本的版本可以尝试连接但适配度可能有限，并给出升级方式；不低于它的版本 SHALL 使用 V4 profile 尝试托管 Web，且 MUST 经原生 Remote、历史和流式协议校验才能报告可用。版本号不是兼容证明；已验证版本列表 MUST 仅包含通过固定 tag 源码审计和真实 CLI 生命周期 Gate 的版本，当前为 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1` 至 `0.2.1-rc.5`、`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1`。Legacy Host 协议不得恢复。
+Adapter MUST 只接受单行规范 SemVer `--version` 输出，并以 `0.1.7-rc.1` 为最低版本：低于它的版本 MUST 在启动 Web 前以 `unsupported` 明确失败，提示 MUST 列出已验证版本、说明高于最新已验证版本的版本可以尝试连接但适配度可能有限，并给出升级方式；不低于它的版本 SHALL 使用 V4 profile 尝试托管 Web，且 MUST 经原生 Remote、历史和流式协议校验才能报告可用。版本号不是兼容证明；已验证版本列表 MUST 仅包含通过固定 tag 源码审计和真实 CLI 生命周期 Gate 的版本，当前为 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1` 至 `0.2.1-rc.5`、`0.2.2-rc.1` 至 `0.2.2-rc.5` 与 `0.3.0-rc.1` 至 `0.3.0-rc.3`。Legacy Host 协议不得恢复。
 
 #### Scenario: Exact supported RC is selected
-- **WHEN** `--version` 输出已验证的 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5` 或 `0.3.0-rc.1`
+- **WHEN** `--version` 输出已验证的 `0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2` 或 `0.3.0-rc.3`
 - **THEN** Adapter SHALL 选择 V4 profile，并按原生协议完成连接诊断
 
 #### Scenario: The login cookie carries additional signed members
@@ -83,7 +88,7 @@ Adapter MUST 只接受单行规范 SemVer `--version` 输出，并以 `0.1.7-rc.
 已验证版本及不低于 `0.1.7-rc.1` 的版本 MUST 严格按 V4 读取日志，包括原生 `developer/message`、Fork 结束原因、来源和 surface 关系，以及 DSH 为未完成工具调用写入的合成结果。V0/V3 header 或事件 MUST 作为协议错误拒绝，Adapter 不再保留 V0/V3 解析路径。所有入口 MUST 有界校验；未知 required 事件 MUST 失败，原生 ignorable 事件 SHALL 仅按 V4 规则处理。非法远端整数 MUST 保持 protocolError，不能归类为可重试 unavailable。
 
 #### Scenario: V4 journal is loaded
-- **WHEN** 使用 `0.1.7-rc.1` 至 `0.3.0-rc.1` 中任一已验证版本创建、恢复、导入后打开或分页收到合法 V4 历史或实时事件
+- **WHEN** 使用 `0.1.7-rc.1` 至 `0.3.0-rc.3` 中任一已验证版本创建、恢复、导入后打开或分页收到合法 V4 历史或实时事件
 - **THEN** Adapter SHALL 验证 V4 header、已知事件、来源/替换关系和原生 Fork closers，并只向公共 Harness 输出可表示的内容
 - **AND** 系统与开发者指令 MUST NOT 被伪装成用户输入或 Assistant 回答
 

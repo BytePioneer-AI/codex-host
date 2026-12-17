@@ -137,7 +137,7 @@ export interface UpsertTurnMappingsMetadataBatch {
     readonly expectedNativeSessionRef: NativeSessionRef;
     readonly values: PersistedThreadUsageValues | null;
   };
-  readonly metadataPatch?: ThreadMetadataPatch;
+  readonly metadataPatch?: Omit<ThreadMetadataPatch, "cwd">;
   readonly onMetadataError?: (error: unknown) => void;
 }
 
@@ -383,6 +383,12 @@ function applyThreadMetadataPatch(
   patch: ThreadMetadataPatch,
 ): StoredThreadRecordV1 {
   const next = { ...current };
+  if (patch.cwd !== undefined) {
+    if (!patch.cwd || !path.isAbsolute(patch.cwd)) {
+      throw new Error("External Thread cwd must be an absolute path");
+    }
+    next.cwd = patch.cwd;
+  }
   if (patch.preview !== undefined) {
     if (patch.preview === null) delete next.preview;
     else next.preview = patch.preview;
@@ -1329,6 +1335,16 @@ export class MappingStore {
       }));
     }
     this.#requireInitialized();
+    if (
+      batch.metadataPatch &&
+      "cwd" in batch.metadataPatch &&
+      batch.metadataPatch.cwd !== undefined
+    ) {
+      throw new MappingStoreError(
+        "INVALID_RECORD",
+        "upsertTurnMappings metadataPatch cannot modify cwd; use updateMetadata instead",
+      );
+    }
     const parsedTimes = batch.turnTimes
       ? Object.entries(batch.turnTimes).map(
           ([turnId, timing]) =>
@@ -1661,7 +1677,7 @@ export class MappingStore {
   async updateMetadata(
     hostThreadId: HostThreadId,
     patch: ThreadMetadataPatch,
-    options: { ifProjectId?: string } = {},
+    options: { ifProjectId?: string; ifCwd?: string } = {},
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
@@ -1669,11 +1685,14 @@ export class MappingStore {
         if (options.ifProjectId !== undefined && current.projectId !== options.ifProjectId) {
           return null;
         }
+        if (options.ifCwd !== undefined && current.cwd !== options.ifCwd) {
+          return null;
+        }
         const next = applyThreadMetadataPatch(current, patch);
         return sameJson(next, current) ? null : next;
       },
-      // Backfilling a display hint is not new conversation activity.
-      Object.keys(patch).every((key) => key === "preview"),
+      // Backfilling display hints or migrating a renamed cwd is not new conversation activity.
+      Object.keys(patch).every((key) => key === "preview" || key === "cwd"),
     );
   }
 

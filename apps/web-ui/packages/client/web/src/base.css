@@ -217,10 +217,10 @@ textarea {
    iframe interactions are never frozen.
    Note: because animations pause globally while hidden, animated components
    must not rely on `animationend` for cleanup. */
-html[data-codexhost-window-hidden],
-html[data-codexhost-window-hidden] *,
-html[data-codexhost-window-hidden] *::before,
-html[data-codexhost-window-hidden] *::after {
+/* Root-only fallback for window-hidden state. Targeted animation & backdrop-filter
+   pausing is managed dynamically by `window-visibility.ts` without universal `*`
+   selectors, avoiding full-document style invalidation storms on long sessions. */
+html[data-codexhost-window-hidden] {
   animation-play-state: paused !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;

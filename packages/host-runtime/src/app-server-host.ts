@@ -12927,12 +12927,17 @@ export class AppServerHost {
             thread,
             params[THREAD_STEER_CONFIRM_PARAM] === true ? { ...input, group: {} } : input,
           ),
-        () => {
-          if (!queued) return;
-          this.#externalQueue.restore(thread.id, queued);
-          queued = undefined;
-          void this.#publishExternalQueue(thread.id).catch((error) => this.#diagnose(error));
-        },
+        // Only a steered canonical queue entry owns a replay; a plain Desktop steer has none.
+        queued
+          ? (() => {
+              const entry = queued;
+              return () => {
+                this.#externalQueue.restore(thread.id, entry);
+                queued = undefined;
+                void this.#publishExternalQueue(thread.id).catch((error) => this.#diagnose(error));
+              };
+            })()
+          : undefined,
       );
       accepted = true;
       if (queued) {

@@ -63,6 +63,7 @@ import {
 
 import { consumeBrokerFrames, writeBrokerFrame } from "./framing.js";
 import { createBrokerSessionImportCapability } from "./session-import-client.js";
+import { brokerHostCommandSchema, sessionExecuteParamsSchema } from "./validation.js";
 import {
   defaultHarnessBrokerDescriptorPath,
   harnessBrokerLaunchAgentLabel,
@@ -311,6 +312,23 @@ async function startBrokerLaunchAgent(
   await runLaunchctl(["kickstart", target]);
 }
 
+// A steer is acknowledged only when native input is actually consumed, which can wait through a
+// long model step; it must outlive the default request deadline.
+const HARNESS_BROKER_STEER_TIMEOUT_MS = 5 * 60_000;
+
+// Stop and interaction answers must reach the adapter while a steer still waits for native
+// consumption; keeping them in the serial request queue would stall a user-visible Stop.
+function isUrgentSessionExecute(method: HarnessBrokerMethod, params: unknown): boolean {
+  if (method !== "session.execute") return false;
+  const parsed = sessionExecuteParamsSchema.safeParse(params);
+  if (!parsed.success) return false;
+  const command = brokerHostCommandSchema.safeParse(parsed.data.command);
+  return (
+    command.success &&
+    (command.data.type === "turn.cancel" || command.data.type === "interaction.respond")
+  );
+}
+
 class BrokerConnection {
   #onClose: (() => void) | undefined;
 
@@ -322,6 +340,9 @@ class BrokerConnection {
   readonly #socket: Socket;
   readonly #pending = new Map<string, PendingRequest>();
   readonly #sessions = new Map<string, BrokeredHarnessSession>();
+  // Responses that arrive after their caller gave up. They are ignored instead of faulting
+  // the whole connection, so one slow native reply cannot kill every Session on it.
+  readonly #abandoned = new Set<string>();
   #requestQueue: Promise<void> = Promise.resolve();
   #requestCount = 0;
   #inputSequence = 1;
@@ -429,8 +450,13 @@ class BrokerConnection {
       throw new Error("Aqua Harness broker request limit exceeded");
     }
     this.#requestCount += 1;
-    if (method === "adapter.auth.handle" || method === "adapter.auth.preflightMutation") {
-      // Interactive auth RPCs run off state.queue on the server so they never block sessions or loginCancel.
+    if (
+      method === "adapter.auth.handle" ||
+      method === "adapter.auth.preflightMutation" ||
+      isUrgentSessionExecute(method, params)
+    ) {
+      // Interactive auth and Stop RPCs run off the serial queue so they never wait behind the
+      // request they are meant to interrupt.
       try {
         return await this.#sendRequest(method, params, timeoutMs);
       } finally {
@@ -462,6 +488,7 @@ class BrokerConnection {
     const response = new Promise<unknown>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.#pending.delete(id);
+        this.#abandoned.add(id);
         reject(new Error(`Aqua Harness broker ${method} timed out`));
       }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timeout });
@@ -524,6 +551,8 @@ class BrokerConnection {
     }
     const pending = this.#pending.get(frame.id);
     if (!pending) {
+      // A caller that already timed out is not a protocol fault; its reply is simply late.
+      if (this.#abandoned.delete(frame.id)) return;
       this.#fail(new Error("Aqua Harness broker returned an unknown response ID"));
       return;
     }
@@ -552,6 +581,7 @@ class BrokerConnection {
       pending.reject(error);
     }
     this.#pending.clear();
+    this.#abandoned.clear();
     for (const session of this.#sessions.values()) session.connectionFault(error);
   }
 }
@@ -718,7 +748,13 @@ class BrokeredHarnessSession implements HarnessSession {
       if (!recovered.ok) return recovered;
     }
     try {
-      return parseHarnessResult(await this.#request("session.execute", { command }));
+      return parseHarnessResult(
+        await this.#request(
+          "session.execute",
+          { command },
+          command.type === "turn.steer" ? HARNESS_BROKER_STEER_TIMEOUT_MS : undefined,
+        ),
+      );
     } catch (error) {
       // A missing reply does not prove native input was rejected. Do not invite stop-and-resend.
       if (command.type === "turn.steer") throw error;
@@ -817,12 +853,20 @@ class BrokeredHarnessSession implements HarnessSession {
     return { ok: true, value: undefined };
   }
 
-  #request(method: HarnessBrokerMethod, extra: Record<string, unknown>): Promise<unknown> {
-    return this.#connection.request(method, {
-      sessionId: this.#metadata.sessionId,
-      sessionGeneration: this.#metadata.sessionGeneration,
-      ...extra,
-    });
+  #request(
+    method: HarnessBrokerMethod,
+    extra: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<unknown> {
+    return this.#connection.request(
+      method,
+      {
+        sessionId: this.#metadata.sessionId,
+        sessionGeneration: this.#metadata.sessionGeneration,
+        ...extra,
+      },
+      timeoutMs,
+    );
   }
 }
 

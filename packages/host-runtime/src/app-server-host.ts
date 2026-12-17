@@ -2084,6 +2084,15 @@ export class AppServerHost {
         diagnose: (error) => this.#diagnose(error),
       },
     });
+    const groupsChanged = (roomId?: string) => {
+      this.clientEvents.groupsChanged(roomId);
+      void this.#writer
+        .json({
+          method: GROUPS_CHANGED_EVENT,
+          params: roomId !== undefined ? { roomId } : {},
+        })
+        .catch((error) => this.#diagnose(error));
+    };
     this.#groups = new GroupRoomHost({
       store: this.#repository,
       roomLocks: options.remoteControlGroupRooms?.locks,
@@ -2091,6 +2100,14 @@ export class AppServerHost {
       allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
+      readThreadSummaries: async (threads) => {
+        const external = new Map<string, StoredThreadSummaryV1>();
+        for (const id of threads.keys()) {
+          const record = await this.#repository.findSummary(id);
+          if (record) external.set(id, record);
+        }
+        return this.#treeWatch.readNodes(threads, external, groupsChanged);
+      },
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       discardUnstartedThread: (id) =>
         maintenanceOperation(() => this.#discardUnstartedExternalDraft(id)),
@@ -2133,15 +2150,7 @@ export class AppServerHost {
             this.#pendingDelegationQuestions(id).length > 0,
       memberConfig: this.#groupMemberConfigAccess(),
       memberUsage: this.#groupMemberUsageAccess(),
-      changed: (roomId) => {
-        this.clientEvents.groupsChanged(roomId);
-        void this.#writer
-          .json({
-            method: GROUPS_CHANGED_EVENT,
-            params: roomId !== undefined ? { roomId } : {},
-          })
-          .catch((error) => this.#diagnose(error));
-      },
+      changed: groupsChanged,
       onTurnNotification: (event) => {
         if (event.threadId.includes("\0")) return;
         this.clientEvents.groupTurnNotification(event);

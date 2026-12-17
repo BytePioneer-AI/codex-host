@@ -5355,7 +5355,10 @@ export function installRendererBindingProbe(
     if (!client?.sendDesktopSurfaceRequest || !client.subscribeGroupsChanged) return null;
     return {
       identity: client,
-      listGroups: () => client.sendDesktopSurfaceRequest!<GroupsListResult>(GROUPS_LIST_METHOD, {}),
+      listGroups: () =>
+        client.sendDesktopSurfaceRequest!<GroupsListResult>(GROUPS_LIST_METHOD, {
+          includeThreads: true,
+        }),
       subscribeGroupsChanged: (listener) => client.subscribeGroupsChanged!(() => listener()),
     };
   });

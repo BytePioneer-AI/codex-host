@@ -490,6 +490,7 @@ it("notifies Web after a late on-demand read while a Desktop watches the externa
   const changes: string[] = [];
   const stopEvents = events.subscribe((event) => {
     if (event.type === "changed") changes.push(event.method);
+    if (event.type === "groups-changed") changes.push(event.type);
   });
   const release = Promise.withResolvers<void>();
   const watch = new ThreadTreeWatch({
@@ -512,15 +513,21 @@ it("notifies Web after a late on-demand read while a Desktop watches the externa
   try {
     await watch.handle({ id: 1, method: THREAD_TREE_WATCH_METHOD, params: {} });
     const pending = watch.readSnapshot();
+    const seats = new Map([["seat", harnessIdSchema.parse("codex")]]);
+    const groupsChanged = () => events.groupsChanged();
+    const pendingSeat = watch.readNodes(seats, new Map(), groupsChanged);
     await vi.advanceTimersByTimeAsync(250);
     expect(threadTreeSnapshotSchema.parse(await pending).nodes).toHaveProperty(
       "child.status",
       "unknown",
     );
+    expect((await pendingSeat).seat?.status).toBe("unknown");
     release.resolve();
     await vi.advanceTimersByTimeAsync(0);
     // The Desktop push does not reach Web; only this event makes Web read the tree again.
     expect(changes).toContain("codexhost/thread/tree/changed");
+    expect(changes).toContain("groups-changed");
+    expect((await watch.readNodes(seats, new Map(), groupsChanged)).seat?.title).toBe("seat title");
     expect(threadTreeSnapshotSchema.parse(await watch.readSnapshot()).nodes).toHaveProperty(
       "child.title",
       "child title",

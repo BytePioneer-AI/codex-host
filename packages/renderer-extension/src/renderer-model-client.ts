@@ -1495,7 +1495,14 @@ export function createRendererModelClient(
       if (!ALLOWED_DESKTOP_SURFACE_METHODS.has(method)) {
         throw new Error(`Unsupported Desktop surface method: ${method}`);
       }
-      return (await manager.sendRequest(method, params)) as T;
+      try {
+        return (await manager.sendRequest(method, params)) as T;
+      } catch (error) {
+        if (method !== GROUPS_LIST_METHOD || !params.includeThreads || !isInvalidParams(error)) {
+          throw error;
+        }
+        return (await manager.sendRequest(method, {})) as T;
+      }
     },
     subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
       const notifications = notificationTarget(source);

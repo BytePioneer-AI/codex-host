@@ -41,6 +41,7 @@ import {
   groupsCreateResultSchema,
   groupsGetResultSchema,
   groupsInspectCwdResultSchema,
+  groupsListResultSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryResultSchema,
   groupsReadMessagesResultSchema,
@@ -172,6 +173,39 @@ async function setup(options?: Parameters<typeof createFixture>[0]) {
   };
   return { fixture, call, create, post, read, started, answer, nativeReply, nativeInitialize };
 }
+
+it("lists current and earlier local seat Threads without requiring a tree edge", async () => {
+  const { fixture, create, call, nativeInitialize, nativeReply } = await setup();
+  await nativeInitialize();
+  const previous = hostThreadIdSchema.parse(await startPiThread(fixture));
+  const room = await create([{ kind: "existing", threadId: previous }]);
+  const native = { id: "native-replacement", name: "New draft", status: { type: "idle" } };
+  const rebind = call(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId: room.roomId,
+    memberId: room.members[0]!.memberId,
+    threadId: native.id,
+  });
+  await nativeReply("thread/read", { thread: native });
+  await rebind;
+  await fixture.mappingStore.setTitle(previous, "Earlier draft");
+  const archived = await fixture.mappingStore.setArchived(previous, true);
+  expect(await call(GROUPS_LIST_METHOD)).not.toHaveProperty("threads");
+  const listed = call(GROUPS_LIST_METHOD, { includeThreads: true });
+  expect(await nativeReply("thread/read", { thread: native })).toEqual({
+    threadId: native.id,
+    includeTurns: false,
+  });
+  expect(groupsListResultSchema.parse(await listed).threads).toEqual({
+    [previous]: {
+      title: "Earlier draft",
+      harnessId: "pi",
+      status: "idle",
+      archived: true,
+      updatedAtMs: Date.parse(archived.updatedAt),
+    },
+    [native.id]: { title: "New draft", harnessId: "codex", status: "idle", archived: false },
+  });
+});
 
 it("serves mixed member CRUD over the client channel and preserves underlying Threads on removal/deletion", async () => {
   const adapter = new FakeHarnessAdapter(

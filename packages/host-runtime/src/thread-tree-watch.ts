@@ -7,11 +7,13 @@ import {
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
   THREAD_TREE_WATCH_METHOD,
+  harnessIdSchema,
   threadTreeSnapshotSchema,
   threadTreeUnwatchParamsSchema,
   threadTreeWatchParamsSchema,
   type ThreadTreeDelegation,
   type ThreadTreeSnapshot,
+  type HarnessId,
   type HostThreadId,
   type ThreadTreeStatus,
 } from "@codexhost/shared-contracts";
@@ -24,6 +26,17 @@ import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import type { StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import type { ThreadTree } from "./thread-tree.js";
 
+async function waitForInitialReads(reads: Promise<void>): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, INITIAL_REPLY_BUDGET_MS);
+  try {
+    await Promise.race([reads, promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const CODEX_HARNESS_ID = harnessIdSchema.parse("codex");
 const COALESCE_MS = 250;
 const INITIAL_READ_LIMIT = 32;
 const INITIAL_READ_CONCURRENCY = 4;
@@ -505,6 +518,29 @@ export class ThreadTreeWatch {
     return threadTreeSnapshotSchema.parse(await this.#snapshot(true, true));
   }
 
+  /** Project an explicit set of local Threads without reading or changing tree edges. */
+  async readNodes(
+    threads: ReadonlyMap<string, HarnessId | undefined>,
+    external: ReadonlyMap<string, StoredThreadSummaryV1>,
+    onMetadataReady: () => void,
+  ): Promise<ThreadTreeSnapshot["nodes"]> {
+    const candidates: string[] = [];
+    for (const [id, harness] of threads) {
+      if (external.has(id) || (harness && harness !== CODEX_HARNESS_ID)) continue;
+      if (!this.#read.has(id) && !this.options.shared?.knowsTreeOwner(id)) candidates.push(id);
+    }
+    if (candidates.length && Date.now() >= this.#officialRetryAt) {
+      await waitForInitialReads(this.#startReads(candidates, true));
+    }
+    if (external.size < threads.size && this.#readBatches.size) {
+      this.#notifyAfterReads(onMetadataReady);
+    } else if (candidates.length > INITIAL_READ_LIMIT && this.#read.has(candidates[0]!)) {
+      // The next refresh skips cached IDs and can read the next bounded wave.
+      onMetadataReady();
+    }
+    return this.#buildNodes(threads.keys(), external, threads);
+  }
+
   changed(): void {
     this.#structureEpoch += 1;
     this.#structureDirty = true;
@@ -627,41 +663,18 @@ export class ThreadTreeWatch {
         (id) =>
           !external.has(id) && !this.options.shared?.knowsTreeOwner(id) && !this.#read.has(id),
       );
-      const reads = this.#readInitial(candidates, onDemand);
-      this.#readBatches.add(reads);
-      void reads.finally(() => this.#readBatches.delete(reads)).catch(() => undefined);
+      const reads = this.#startReads(candidates, onDemand);
       if (initial) {
-        let timer: NodeJS.Timeout | undefined;
-        try {
-          await Promise.race([
-            reads,
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, INITIAL_REPLY_BUDGET_MS);
-            }),
-          ]);
-        } finally {
-          clearTimeout(timer);
-        }
+        await waitForInitialReads(reads);
         const projectedAfterReads = projectEdges();
         if (
           !onDemand &&
           projectedAfterReads.extraReadCandidates.length > 0 &&
           Date.now() >= this.#officialRetryAt
         ) {
-          const followUp = this.#readInitial(projectedAfterReads.extraReadCandidates, false);
-          this.#readBatches.add(followUp);
-          void followUp.finally(() => this.#readBatches.delete(followUp)).catch(() => undefined);
-          let followUpTimer: NodeJS.Timeout | undefined;
-          try {
-            await Promise.race([
-              followUp,
-              new Promise<void>((resolve) => {
-                followUpTimer = setTimeout(resolve, INITIAL_REPLY_BUDGET_MS);
-              }),
-            ]);
-          } finally {
-            clearTimeout(followUpTimer);
-          }
+          await waitForInitialReads(
+            this.#startReads(projectedAfterReads.extraReadCandidates, false),
+          );
         }
         const projectedFinal = projectEdges();
         if (
@@ -680,11 +693,9 @@ export class ThreadTreeWatch {
     // An on-demand reply leaves out reads still in flight, its own or a Desktop watch's. Pushes to
     // Desktop subscriptions do not reach Web, so tell Web to read again once those reads finish.
     if (onDemand && this.#readBatches.size > 0) {
-      const updates = this.#officialUpdates;
-      void Promise.allSettled([...this.#readBatches]).then(() => {
+      this.#notifyAfterReads(() => {
         const id = this.#lastOfficialUpdate;
-        if (this.#officialUpdates !== updates && id !== undefined && !this.#closed)
-          this.options.events.changed(id, "codexhost/thread/tree/changed");
+        if (id !== undefined) this.options.events.changed(id, "codexhost/thread/tree/changed");
       });
     }
     if (!onDemand && this.#structureEpoch === structureEpoch) {
@@ -694,13 +705,42 @@ export class ThreadTreeWatch {
     return this.#buildSnapshotFromStructure(external, bounded);
   }
 
+  #startReads(ids: string[], onDemand: boolean): Promise<void> {
+    const reads = this.#readInitial(ids, onDemand);
+    this.#readBatches.add(reads);
+    void reads.finally(() => this.#readBatches.delete(reads)).catch(() => undefined);
+    return reads;
+  }
+
+  #notifyAfterReads(notify: () => void): void {
+    const updates = this.#officialUpdates;
+    void Promise.allSettled([...this.#readBatches]).then(() => {
+      if (this.#officialUpdates !== updates && !this.#closed) notify();
+    });
+  }
+
   #buildSnapshotFromStructure(
     external: ReadonlyMap<string, StoredThreadSummaryV1>,
     bounded: ReturnType<typeof limitTreeEdges>,
   ) {
+    return {
+      revision: ++this.#revision,
+      parents: bounded.parents,
+      ...(Object.keys(bounded.delegations).length ? { delegations: bounded.delegations } : {}),
+      handoffs: bounded.handoffs,
+      nodes: this.#buildNodes(bounded.ids, external),
+      truncated: bounded.truncated,
+    };
+  }
+
+  #buildNodes(
+    ids: Iterable<string>,
+    external: ReadonlyMap<string, StoredThreadSummaryV1>,
+    harnesses?: ReadonlyMap<string, HarnessId | undefined>,
+  ) {
     const waiting = new Set(this.#interactions.values());
-    const nodes = Object.fromEntries(
-      [...bounded.ids].map((id) => {
+    return Object.fromEntries(
+      Array.from(ids, (id) => {
         const record = external.get(id);
         const local = this.options.localStatus(id);
         const owner =
@@ -712,7 +752,8 @@ export class ThreadTreeWatch {
           (record && this.options.shared?.options.delegateCreates && local === undefined);
         const observed = this.#official.get(id);
         const title = record?.title || owner?.title || observed?.title;
-        const harnessId = record?.harnessId ?? owner?.harnessId ?? "codex";
+        const harnessId =
+          record?.harnessId ?? owner?.harnessId ?? harnesses?.get(id) ?? CODEX_HARNESS_ID;
         const status = shared
           ? (owner?.status ?? "unknown")
           : waiting.has(id) || this.options.waiting(id)
@@ -729,17 +770,9 @@ export class ThreadTreeWatch {
             archived: record?.archived ?? (shared ? owner?.archived : observed?.archived) ?? false,
             ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
           },
-        ];
+        ] as const;
       }),
     );
-    return {
-      revision: ++this.#revision,
-      parents: bounded.parents,
-      ...(Object.keys(bounded.delegations).length ? { delegations: bounded.delegations } : {}),
-      handoffs: bounded.handoffs,
-      nodes,
-      truncated: bounded.truncated,
-    };
   }
 
   async #officialArchived(thread: JsonObject): Promise<boolean | undefined> {

@@ -191,6 +191,9 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         forwarded.push({ method, params });
+        if (method === GROUPS_LIST_METHOD && params.includeThreads) {
+          throw new RpcError("host/rejected", "Invalid Group Room request", { hostCode: -32602 });
+        }
         return responses[method] as T;
       },
     },
@@ -306,6 +309,11 @@ it("proxies all Group Chat RPCs, validates schemas, and emits change events on w
     ALL_GROUP_METHODS,
   );
   assert.equal(forwarded.length, ALL_GROUP_METHODS.length);
+
+  // Strict older Hosts reject the opt-in field but still serve ordinary memberships.
+  const legacy = await rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
+  assert.ok(legacy.ok);
+  assert.deepEqual(legacy.value, { rooms: [ROOM] });
 });
 
 it("rejects invalid Group Chat RPC params with groups/invalid before calling Host", async () => {
@@ -509,6 +517,9 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   const PROJECTED_THREAD_ID = remoteSessionId(REMOTE_HOST_ID, REMOTE_THREAD_ID);
   const formerThreadIds = ["shared-old", "remote-old"];
 
+  const localThreads = {
+    "shared-old": { harnessId: "pi", title: "Local draft", archived: true, status: "idle" },
+  };
   const localRoom: GroupRoom = {
     ...ROOM,
     members: [{ ...MEMBER, formerThreadIds: ["shared-old", "local-old"] }],
@@ -549,7 +560,12 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     host: {
       request: async <T>(method: string, params: Record<string, unknown>) => {
         remoteCalls.push({ method, params });
-        if (method === GROUPS_LIST_METHOD) return { rooms: [remoteRoom] } as T;
+        if (method === GROUPS_LIST_METHOD) {
+          return {
+            rooms: [remoteRoom],
+            threads: { "shared-old": { ...localThreads["shared-old"], title: "Remote draft" } },
+          } as T;
+        }
         if (method === GROUPS_GET_METHOD) {
           return { room: remoteRoom, messages: [remoteMessage], hasMore: false } as T;
         }
@@ -618,9 +634,14 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   const rpc = new RpcRegistry();
   const groups = new WebGroups(
     {
-      request: async <T>(method: string) => {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
         localCalls.push(method);
-        if (method === GROUPS_LIST_METHOD) return { rooms: [localRoom] } as T;
+        if (method === GROUPS_LIST_METHOD) {
+          return {
+            rooms: [localRoom],
+            ...(params.includeThreads ? { threads: localThreads } : {}),
+          } as T;
+        }
         throw new Error(`unexpected local method ${method}`);
       },
     },
@@ -638,9 +659,14 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
   );
   groups.register(rpc);
 
-  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
   assert.ok(listResult.ok);
-  const listValue = listResult.value as { rooms: GroupRoom[]; failedHostIds?: string[] };
+  const listValue = listResult.value as {
+    rooms: GroupRoom[];
+    failedHostIds?: string[];
+    threads?: typeof localThreads;
+  };
+  assert.deepEqual(listValue.threads, localThreads);
   const listed = listValue.rooms;
   assert.deepEqual(listValue.failedHostIds, ["remote-peer:peer-legacy"]);
   assert.equal(listed.length, 2);

@@ -173,7 +173,7 @@ export function createDesktopGroupsRelay(getClient: () => DesktopGroupsClient | 
         pending = false;
         const result = await client.listGroups();
         if (currentGen !== generation || subscribers.size === 0) break;
-        const snapshot = buildThreadGroupsSnapshot(result.rooms);
+        const snapshot = buildThreadGroupsSnapshot(result.rooms, result.threads);
         const fingerprint = JSON.stringify(snapshot);
         if (fingerprint !== lastFingerprint) {
           lastFingerprint = fingerprint;

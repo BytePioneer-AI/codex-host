@@ -669,10 +669,22 @@ export class WebGroups {
     };
 
     rpc.register(GROUPS_LIST_METHOD, async (args) => {
-      parseOrThrow(groupsListParamsSchema, args);
-      const localResult = groupsListResultSchema.parse(
-        await this.host.request(GROUPS_LIST_METHOD, {}),
-      );
+      const { includeThreads } = parseOrThrow(groupsListParamsSchema, args);
+      let local: unknown;
+      try {
+        local = await this.host.request(
+          GROUPS_LIST_METHOD,
+          includeThreads ? { includeThreads } : {},
+        );
+      } catch (error) {
+        const hostCode =
+          error instanceof RpcError
+            ? (error.details as { hostCode?: unknown } | undefined)?.hostCode
+            : undefined;
+        if (!includeThreads || hostCode !== -32602) throw error;
+        local = await this.host.request(GROUPS_LIST_METHOD, {});
+      }
+      const localResult = groupsListResultSchema.parse(local);
       const projectedLocalRooms = localResult.rooms.map((room) => this.projectLocalMixedRoom(room));
       this.replaceScopeRoomVisibility(
         projectedLocalRooms,
@@ -727,7 +739,7 @@ export class WebGroups {
       const rooms = [...projectedLocalRooms, ...remoteBatches.flat()].sort(
         (a, b) => roomUpdatedAtMs(b) - roomUpdatedAtMs(a),
       );
-      return failedHostIds.length > 0 ? { rooms, failedHostIds } : { rooms };
+      return { ...localResult, rooms, ...(failedHostIds.length > 0 ? { failedHostIds } : {}) };
     });
 
     rpc.register(GROUPS_GET_METHOD, async (args) => {

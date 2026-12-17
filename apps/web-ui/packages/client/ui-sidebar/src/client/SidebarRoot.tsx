@@ -131,7 +131,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
       wide={wide}
       active={active}
       icon={renderSlot("sidebar.panellist", { size: wide ? 16 : 18, active }, { only: id })}
-      onClick={() => selectPanel(id)}
+      onClick={() => selectPanel(active ? null : id)}
     />
   );
 }

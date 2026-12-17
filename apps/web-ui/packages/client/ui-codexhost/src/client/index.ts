@@ -48,7 +48,7 @@ import {
   SessionSummaryIslandToggle,
   type SessionSummaryIslandInjected,
 } from "./summary-island/SessionSummaryIsland.tsx";
-import { RolesAction, type RolesActionFace } from "./roles/RolesIcon.tsx";
+import { ROLES_PANEL_ID, RolesAction, type RolesActionFace } from "./roles/RolesIcon.tsx";
 import type { RolesPageFace } from "./roles/RolesPage.tsx";
 import { LazyRolesPage } from "./roles/LazyRolesPage.tsx";
 import { registerRoleMentionDiscovery } from "./roles/role-mention-discovery.tsx";
@@ -276,7 +276,7 @@ export const GROUPS_NS = "codexhostGroups";
 export const PANEL_ID = "codexhost-import" as MainPanelId;
 
 /** The id shared by the Roles sidebar entry and its badge gallery panel. */
-export const ROLES_PANEL_ID = "codexhost-roles" as MainPanelId;
+export { ROLES_PANEL_ID };
 
 /** The main panel id for Multi-Harness Group Chat rooms. */
 export const GROUP_CHAT_PANEL_ID = "codexhost-group-chat" as MainPanelId;
@@ -989,6 +989,7 @@ export function apply(ctx: ClientContext): void {
               subscribe: (listener) => ctx.locale.subscribe(listener),
             },
             startChatWithRole,
+            onClose: () => ctx.layout.selectPanel(null),
           }),
         },
         LazyRolesPage,
@@ -1004,6 +1005,7 @@ export function apply(ctx: ClientContext): void {
           locale: ROLES_NS,
           inject: (): RolesActionFace => ({
             openRoles: () => ctx.layout.selectPanel(ROLES_PANEL_ID),
+            closeRoles: () => ctx.layout.selectPanel(null),
           }),
         },
         RolesAction,
@@ -1645,6 +1647,7 @@ export function apply(ctx: ClientContext): void {
               throw new Error(t("catalogPending"));
             face.openSession(threadId);
           },
+          onClose: () => ctx.layout.selectPanel(null),
         }),
       },
       LazyImportPage,
@@ -1675,6 +1678,7 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
         inject: (): PluginsActionFace => ({
           openPlugins: () => ctx.layout.selectPanel(PLUGINS_PANEL_ID),
+          closePlugins: () => ctx.layout.selectPanel(null),
           navigation: plugins,
         }),
       },
@@ -1974,7 +1978,12 @@ export function apply(ctx: ClientContext): void {
         name: "main",
         key: PLUGINS_PANEL_ID,
         locale: NS,
-        inject: (): PluginsSectionFace => ({ locale, colorScheme, navigation: plugins }),
+        inject: (): PluginsSectionFace => ({
+          locale,
+          colorScheme,
+          navigation: plugins,
+          onClose: () => ctx.layout.selectPanel(null),
+        }),
       },
       LazyPluginsSection,
     ),

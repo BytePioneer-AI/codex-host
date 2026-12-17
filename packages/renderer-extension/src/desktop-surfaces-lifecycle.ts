@@ -29,6 +29,7 @@ import {
   type RendererRailTooltipPlacement,
 } from "./renderer-rail-tooltip.js";
 import type { RendererSettingsLocale } from "./settings/localization.js";
+import { RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE } from "./settings/release-announcement-dialog.js";
 import {
   findSidebarNavListInsertionPoint,
   findTitlebarEndInsertionPoint,
@@ -55,6 +56,86 @@ const INACTIVE_PAGE_SELECTOR =
 const INACTIVE_PAGE_ALLOW_ARIA_HIDDEN_SELECTOR =
   '[data-app-shell-active-page="false"], [hidden], [inert]';
 const RAIL_DESTINATION_SELECTOR = "[data-sidebar-destination]";
+const NESTED_ROLES_OVERLAY_SELECTOR = [
+  "dialog[open]",
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  "[data-menu-popup]",
+  "[data-role-editor]",
+  "[data-role-prompt-popover]",
+  "[popover]",
+].join(", ");
+const DOCUMENT_MODAL_OVERLAY_SELECTOR = [
+  "dialog[open]",
+  '[role="dialog"][aria-modal="true"]',
+  '[role="alertdialog"][aria-modal="true"]',
+  `[${RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE}]`,
+].join(", ");
+const NON_TEXT_INPUT_TYPES = new Set(["button", "submit", "reset", "checkbox", "radio"]);
+
+function deepActiveElement(doc: Document): Element | null {
+  let active: Element | null = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+function isEditableElement(node: EventTarget | null | undefined): boolean {
+  if (!(node instanceof Element)) return false;
+  if (node instanceof HTMLElement && node.isContentEditable) return true;
+  if (node.closest('[contenteditable="true"], [contenteditable=""]') !== null) return true;
+  const tag = node.tagName;
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    const type = ((node as HTMLInputElement).type || "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  const role = node.getAttribute("role");
+  return role === "textbox" || role === "combobox" || role === "searchbox";
+}
+
+function isVisibleOverlayElement(element: Element): boolean {
+  if (element.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false;
+  if (element.hasAttribute("popover")) {
+    try {
+      if (!element.matches(":popover-open")) return false;
+    } catch {
+      return false;
+    }
+  }
+  const view = element.ownerDocument.defaultView;
+  if (view !== null) {
+    for (let current: Element | null = element; current !== null; current = current.parentElement) {
+      const style = view.getComputedStyle(current);
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        style.visibility === "collapse"
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function hasVisibleOverlayInRoot(
+  root: ParentNode,
+  selector = NESTED_ROLES_OVERLAY_SELECTOR,
+): boolean {
+  for (const el of root.querySelectorAll(selector)) {
+    if (isVisibleOverlayElement(el)) return true;
+  }
+  if (selector === NESTED_ROLES_OVERLAY_SELECTOR) {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot && hasVisibleOverlayInRoot(el.shadowRoot, selector)) return true;
+    }
+  }
+  return false;
+}
 const RAIL_ICON_COLOR =
   "var(--color-text-secondary-ghost, light-dark(rgba(26, 28, 31, 0.56), rgba(255, 255, 255, 0.62)))";
 const NAV_LIST_ITEM_COLOR =
@@ -799,6 +880,36 @@ export function installDesktopSurfacesLifecycle(
     }
   };
   doc.addEventListener("click", onDocumentClickCapture, true);
+
+  const onDocumentKeyDown = (event: KeyboardEvent): void => {
+    if (activeKind !== "roles") return;
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.repeat ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    if (ownerWindow.__codexhostSettingsShellV1?.open) return;
+    if (hostContainer?.shadowRoot && hasVisibleOverlayInRoot(hostContainer.shadowRoot)) return;
+    if (hasVisibleOverlayInRoot(doc, DOCUMENT_MODAL_OVERLAY_SELECTOR)) return;
+    const target =
+      typeof event.composedPath === "function" ? event.composedPath()[0] : event.target;
+    if (isEditableElement(target) || isEditableElement(deepActiveElement(doc))) return;
+    event.preventDefault();
+    close();
+  };
+  const onWindowPopState = (): void => {
+    if (activeKind === "roles") close();
+  };
+  doc.addEventListener("keydown", onDocumentKeyDown);
+  ownerWindow.addEventListener("popstate", onWindowPopState);
 
   const removeReturnBanner = (): void => {
     if (pendingArrival) ownerWindow.clearTimeout(pendingArrival.timer);
@@ -1814,8 +1925,10 @@ export function installDesktopSurfacesLifecycle(
       if (disposed) return;
       disposed = true;
       ownerWindow.removeEventListener("resize", syncHostBounds);
+      ownerWindow.removeEventListener("popstate", onWindowPopState);
       ownerWindow.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncShowGroupsFromPrefs);
       doc.removeEventListener("click", onDocumentClickCapture, true);
+      doc.removeEventListener("keydown", onDocumentKeyDown);
       openThreadController?.abort();
       openThreadController = null;
       close();

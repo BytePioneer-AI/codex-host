@@ -114,6 +114,7 @@ import {
 import {
   navigateRelatedLink,
   parseRelatedDeepLink,
+  NEW_SESSION_QUERY,
 } from "./related-threads/related-threads-deeplink.ts";
 import {
   en as relatedThreadsEn,
@@ -2214,8 +2215,29 @@ export function apply(ctx: ClientContext): void {
   );
   const openFromUrl = (): void => {
     const url = new URL(window.location.href);
-    const parsed = parseRelatedDeepLink(url);
+    const parsed = parseRelatedDeepLink(url, isNativeShell());
     if (parsed.kind === "none") return;
+    if (parsed.kind === "new-session" || parsed.kind === "invalid-new-session") {
+      for (const key of Object.values(NEW_SESSION_QUERY)) url.searchParams.delete(key);
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      if (parsed.kind === "new-session") {
+        const { harnessId, model, prompt } = parsed;
+        const configured = harnessId !== undefined || model !== undefined || prompt !== undefined;
+        void ctx.uiWorkspace.startSessionInFolder(
+          parsed.path,
+          configured
+            ? {
+                ...(prompt === undefined ? {} : { prompt }),
+                initialModel: {
+                  ...(harnessId === undefined ? {} : { harnessId }),
+                  ...(model === undefined ? {} : { model }),
+                },
+              }
+            : undefined,
+        );
+      }
+      return;
+    }
     url.searchParams.delete("room");
     url.searchParams.delete("session");
     url.searchParams.delete("relatedKind");

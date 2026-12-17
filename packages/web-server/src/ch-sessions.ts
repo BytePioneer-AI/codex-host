@@ -2067,8 +2067,22 @@ export class ChSessions {
       sessionId?: string;
       matchProjectDefault?: boolean;
       roleSlug?: unknown;
+      initialModel?: { harnessId?: string; model?: string };
     }>(args);
     const roleSlug = configuration ? undefined : requestedRoleSlug(request.roleSlug);
+    const initial = request.initialModel;
+    if (
+      initial !== undefined &&
+      (initial === null ||
+        typeof initial !== "object" ||
+        Array.isArray(initial) ||
+        request.sessionId !== undefined ||
+        roleSlug !== undefined ||
+        [initial.harnessId, initial.model].some(
+          (value) => value !== undefined && (typeof value !== "string" || !value.trim()),
+        ))
+    )
+      throw new RpcError("session/model-unavailable", "Invalid initial Model selection.");
     const workspace = request.workspaceId ? this.workspaces.get(request.workspaceId) : undefined;
     const cwd = request.cwd ?? workspace?.path;
     const byCwd = cwd ? this.workspaces.byPath(resolve(cwd)) : undefined;
@@ -2144,10 +2158,42 @@ export class ChSessions {
       !configuration && typeof roleSlug === "string"
         ? await this.roleSelection(roleSlug, preferences)
         : undefined;
-    const selection =
-      configuration?.selection ??
-      roleResolved?.selection ??
-      (await this.catalog.models(false, undefined, preferences, projectHarnessId)).default;
+    const catalog =
+      configuration || roleResolved
+        ? undefined
+        : await this.catalog.models(
+            false,
+            undefined,
+            preferences,
+            initial?.harnessId ?? projectHarnessId,
+          );
+    let selection = configuration?.selection ?? roleResolved?.selection ?? catalog?.default;
+    if (initial?.harnessId !== undefined && selection?.provider !== initial.harnessId) {
+      throw new RpcError("host/no-harness", "The requested Harness has no available models.");
+    }
+    if (
+      initial?.model !== undefined &&
+      selection !== undefined &&
+      initial.model !== selection.model
+    ) {
+      const model = catalog?.groups
+        .find((group) => group.id === selection?.provider)
+        ?.models.find(
+          (candidate) =>
+            candidate.id === initial.model ||
+            candidate.fastModel === initial.model ||
+            candidate.ultrafastModel === initial.model,
+        );
+      if (model === undefined)
+        throw new RpcError("session/model-unavailable", "The requested Model is unavailable.");
+      selection = {
+        provider: selection.provider,
+        model: initial.model,
+        ...(model.reasoning?.defaultEffort === undefined
+          ? {}
+          : { reasoningEffort: model.reasoning.defaultEffort }),
+      };
+    }
     if (!selection)
       throw new RpcError(
         "host/no-harness",
@@ -2158,7 +2204,12 @@ export class ChSessions {
       ...(cwd ? { cwd } : {}),
       ...(projectId ? { projectId } : {}),
       ...(projectHarnessId ? { projectHarnessId } : {}),
-      ...(typeof roleSlug === "string" ? { roleSlug, explicitSelection: true } : {}),
+      ...(typeof roleSlug === "string" ? { roleSlug } : {}),
+      ...(typeof roleSlug === "string" ||
+      initial?.harnessId !== undefined ||
+      initial?.model !== undefined
+        ? { explicitSelection: true }
+        : {}),
       ...(roleResolved?.thinkingCleared ? { thinkingCleared: true } : {}),
       selection,
       createdAt: Date.now(),

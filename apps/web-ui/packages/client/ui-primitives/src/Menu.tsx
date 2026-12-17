@@ -466,11 +466,7 @@ export function Menu({
   }, [open, autoFocus, positioned, hasSearch]);
 
   useEffect(() => {
-    if (!open) {
-      setOpenSubmenuId(null);
-      walkIndex.current = null;
-      return;
-    }
+    if (!open) return;
     const composition = observeComposition(document);
     const onPointerDown = (e: PointerEvent) => {
       if (phoneView || !(e.target instanceof Node)) return;
@@ -618,13 +614,14 @@ export function Menu({
     };
   }, [open, onClose, autoFocus, hasSearch, hasSearchClear, phoneView, focusReturnTarget]);
 
-  // A close from selection/Escape/outside click outruns a pending grace close;
-  // left armed it would shut a list reopened inside the grace window. Its own
-  // effect, not the listener effect above: that one re-runs on every `onClose`
-  // identity change and would cancel the grace mid-transit.
+  // Keep resets independent of onClose identity changes during streaming.
+  // Cancel any pending grace timer so it cannot close a reopened menu.
   useEffect(() => {
-    if (!open) cancelClose();
-  }, [open, cancelClose]);
+    if (open) return;
+    if (openSubmenuId !== null) setOpenSubmenuId(null);
+    walkIndex.current = null;
+    cancelClose();
+  }, [open, openSubmenuId, cancelClose]);
 
   // The submenu card is absolutely positioned outside the list box; the
   // scroll clip would crop it, so only submenu-free menus get the height cap.

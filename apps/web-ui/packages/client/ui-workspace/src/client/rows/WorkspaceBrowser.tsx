@@ -241,6 +241,7 @@ function ViewOptionsMenu({
   t: WorkspaceBrowserProps["t"];
 }) {
   const [open, setOpen] = useState(false);
+  const closeOptions = useCallback(() => setOpen(false), []);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const phoneSidebar = usePhoneSidebar();
   const { collapseStyle, setCollapseStyle } = useThreadTreeView();
@@ -249,9 +250,7 @@ function ViewOptionsMenu({
     <Menu
       phoneSidebarTitle={t("viewOptions.label")}
       open={open}
-      onClose={() => {
-        setOpen(false);
-      }}
+      onClose={closeOptions}
       items={[
         { type: "label" as const, id: "group-by", text: t("groupBy.label") },
         { id: "workspace", label: t("groupBy.workspace"), icon: <IconFolderCloseRegular /> },

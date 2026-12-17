@@ -52,6 +52,7 @@ import {
   hasHostCatalogUpdate,
   hostDescription,
   hostDisplayName,
+  isHostExtensionDeprecated,
   isHostToggleBlocked,
   itemCapabilities,
   itemTargets,
@@ -61,6 +62,7 @@ import {
   needsAttention,
   rankHostExtensionCatalogEntries,
   resolveEligibleGitHubRepository,
+  resolveExtensionDeprecation,
   resolveOptionalLocalizedText,
   selectFeaturedCatalogEntries,
   sortModeLabel,
@@ -280,6 +282,26 @@ function UpdateArrowIcon(): ReactNode {
   );
 }
 
+function ArchiveBoxIcon(): ReactNode {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="4" rx="1.2" />
+      <path d="M5 8v10.2A1.8 1.8 0 0 0 6.8 20h10.4a1.8 1.8 0 0 0 1.8-1.8V8" />
+      <line x1="10" y1="12" x2="14" y2="12" />
+    </svg>
+  );
+}
+
 function MarketSkeleton(): ReactNode {
   return (
     <div className={css.skeletonWrap} aria-hidden="true">
@@ -399,6 +421,7 @@ export function WebExtensionsSection({
   const [installOpen, setInstallOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [recoverOpen, setRecoverOpen] = useState(false);
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [selectedRef, setSelectedRef] = useState<SelectedRef | null>(null);
   const [pendingStarInstall, setPendingStarInstall] = useState<PendingStarInstall | null>(null);
   const [starBackfillCount, setStarBackfillCount] = useState(0);
@@ -900,6 +923,7 @@ export function WebExtensionsSection({
   const availableCategories = useMemo(() => {
     const present = new Set<DesktopExtensionCategory>();
     for (const entry of market.entries) {
+      if (isHostExtensionDeprecated(entry)) continue;
       for (const cat of entry.categories ?? []) present.add(cat);
     }
     return CATEGORY_ORDER.filter((cat) => present.has(cat));
@@ -961,6 +985,15 @@ export function WebExtensionsSection({
     });
   }, [marketEntriesForRanking, capabilityFilter, selectedCategory, normalizedQuery, t]);
 
+  const { activeFilteredMarket, archivedFilteredMarket } = useMemo(() => {
+    const active: HostExtensionCatalogEntry[] = [];
+    const archived: HostExtensionCatalogEntry[] = [];
+    for (const entry of filteredMarket) {
+      (isHostExtensionDeprecated(entry) ? archived : active).push(entry);
+    }
+    return { activeFilteredMarket: active, archivedFilteredMarket: archived };
+  }, [filteredMarket]);
+
   const isDefaultMarketplaceHome =
     activeView === "all" &&
     normalizedQuery === "" &&
@@ -971,7 +1004,7 @@ export function WebExtensionsSection({
     if (!isDefaultMarketplaceHome) {
       return {
         featuredEntries: [] as readonly HostExtensionCatalogEntry[],
-        communityEntries: rankHostExtensionCatalogEntries(filteredMarket, {
+        communityEntries: rankHostExtensionCatalogEntries(activeFilteredMarket, {
           host: hostKind,
           sortMode,
           query: normalizedQuery,
@@ -979,27 +1012,39 @@ export function WebExtensionsSection({
         }),
       };
     }
-    const hasExplicitFeatured = filteredMarket.some((entry) => entry.featured === true);
-    if (!hasExplicitFeatured && filteredMarket.length <= 3) {
+    const hasExplicitFeatured = activeFilteredMarket.some((entry) => entry.featured === true);
+    if (!hasExplicitFeatured && activeFilteredMarket.length <= 3) {
       return {
         featuredEntries: [] as readonly HostExtensionCatalogEntry[],
-        communityEntries: rankHostExtensionCatalogEntries(filteredMarket, {
+        communityEntries: rankHostExtensionCatalogEntries(activeFilteredMarket, {
           host: hostKind,
           sortMode: "recommended",
           applyDiversity: true,
         }),
       };
     }
-    const featured = selectFeaturedCatalogEntries(filteredMarket, 3, hostKind);
+    const featured = selectFeaturedCatalogEntries(activeFilteredMarket, 3, hostKind);
     const featuredIds = new Set(featured.map((entry) => entry.id));
-    const remaining = filteredMarket.filter((entry) => !featuredIds.has(entry.id));
+    const remaining = activeFilteredMarket.filter((entry) => !featuredIds.has(entry.id));
     const community = rankHostExtensionCatalogEntries(remaining, {
       host: hostKind,
       sortMode: "recommended",
       applyDiversity: true,
     });
     return { featuredEntries: featured, communityEntries: community };
-  }, [isDefaultMarketplaceHome, filteredMarket, hostKind, sortMode, normalizedQuery]);
+  }, [isDefaultMarketplaceHome, activeFilteredMarket, hostKind, sortMode, normalizedQuery]);
+
+  const archivedEntries = useMemo(
+    () =>
+      rankHostExtensionCatalogEntries(archivedFilteredMarket, {
+        host: hostKind,
+        sortMode,
+        query: normalizedQuery,
+        applyDiversity: false,
+      }),
+    [archivedFilteredMarket, hostKind, sortMode, normalizedQuery],
+  );
+  const isArchivedOpen = (normalizedQuery !== "" && archivedEntries.length > 0) || archivedExpanded;
 
   const detailTarget: DetailModalTarget | null = useMemo(() => {
     if (selectedRef === null) return null;
@@ -1679,6 +1724,7 @@ export function WebExtensionsSection({
             text: formatHostExtensionOperationError(hostOperation, t),
           }
         : undefined;
+    const deprecation = resolveExtensionDeprecation(entry, catalogById, contentLocale, t);
 
     return (
       <WebExtensionCard
@@ -1717,6 +1763,26 @@ export function WebExtensionsSection({
         incompatiblePlatformLabel={incompatiblePlatformLabel}
         incompatiblePlatformTarget={incompatiblePlatformTarget}
         attention={marketAttention}
+        deprecated={deprecation !== null}
+        deprecationBadge={
+          deprecation ? { kind: deprecation.kind, label: deprecation.badgeLabel } : undefined
+        }
+        deprecationReason={
+          deprecation ? (deprecation.reasonText ?? deprecation.installedNoticeText) : undefined
+        }
+        deprecationAction={
+          deprecation?.replacementEntry
+            ? {
+                label: t("extensions.deprecation.viewReplacement", {
+                  name: deprecation.replacementName ?? deprecation.replacementEntry.id,
+                }),
+                onSelect: () => {
+                  setModalFeedback(null);
+                  setSelectedRef({ kind: "market", id: deprecation.replacementEntry!.id });
+                },
+              }
+            : undefined
+        }
         busy={isEntryBusy}
         contentLocale={contentLocale}
         t={t}
@@ -1805,6 +1871,7 @@ export function WebExtensionsSection({
       item.state === "valid" && !item.enabled && !statusDot
         ? { tone: "neutral" as const, label: t("extensions.disabled") }
         : undefined;
+    const deprecation = resolveExtensionDeprecation(catalogEntry, catalogById, contentLocale, t);
 
     return (
       <WebExtensionCard
@@ -1830,6 +1897,27 @@ export function WebExtensionsSection({
         incompatiblePlatformTarget={incompatiblePlatformTarget}
         statusDot={statusDot}
         stateBadge={stateBadge}
+        deprecationBadge={
+          deprecation ? { kind: deprecation.kind, label: deprecation.badgeLabel } : undefined
+        }
+        deprecationNotice={
+          deprecation
+            ? {
+                text: deprecation.installedNoticeText,
+                ...(deprecation.replacementEntry
+                  ? {
+                      actionLabel: t("extensions.deprecation.viewReplacement", {
+                        name: deprecation.replacementName ?? deprecation.replacementEntry.id,
+                      }),
+                      onAction: () => {
+                        setModalFeedback(null);
+                        setSelectedRef({ kind: "market", id: deprecation.replacementEntry!.id });
+                      },
+                    }
+                  : {}),
+              }
+            : undefined
+        }
         update={
           validItem && catalogEntry && hasHostCatalogUpdate(validItem, catalogEntry)
             ? {
@@ -2505,6 +2593,58 @@ export function WebExtensionsSection({
                       </div>
                     </section>
                   )}
+
+                  {archivedEntries.length > 0 && (
+                    <section
+                      className={css.archivedSection}
+                      data-market-section="archived"
+                      data-archived-expanded={isArchivedOpen ? "true" : undefined}
+                    >
+                      <button
+                        type="button"
+                        className={css.archivedToggle}
+                        aria-expanded={isArchivedOpen}
+                        data-action="toggle-archived"
+                        onClick={() => setArchivedExpanded((open) => !open)}
+                      >
+                        <div className={css.archivedHeaderLeft}>
+                          <span className={css.archivedIcon} aria-hidden="true">
+                            <ArchiveBoxIcon />
+                          </span>
+                          <div className={css.archivedHeaderCopy}>
+                            <div className={css.archivedTitleRow}>
+                              <span className={css.archivedTitle}>
+                                {t("extensions.archived.title")}
+                              </span>
+                              <span className={css.archivedCount}>{archivedEntries.length}</span>
+                            </div>
+                            <p className={css.archivedSubtitle}>
+                              {normalizedQuery !== ""
+                                ? t("extensions.archived.searchHint", {
+                                    count: String(archivedEntries.length),
+                                  })
+                                : t("extensions.archived.subtitle")}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={css.archivedChevron}
+                          data-expanded={isArchivedOpen ? "true" : undefined}
+                          aria-hidden="true"
+                        >
+                          <IconChevronDownOutlineRegular size={14} />
+                        </span>
+                      </button>
+
+                      {isArchivedOpen && (
+                        <div className={css.archivedBody} data-archived-body>
+                          <div className={css.rowGrid}>
+                            {archivedEntries.map((entry) => renderMarketCard(entry, "row"))}
+                          </div>
+                        </div>
+                      )}
+                    </section>
+                  )}
                 </div>
               )}
             </div>
@@ -2578,6 +2718,11 @@ export function WebExtensionsSection({
         }
         myLikes={detailTarget?.catalog ? (market.myLikes[detailTarget.catalog.id] ?? 0) : undefined}
         onLike={detailTarget?.catalog && canLike ? handleLikeExtension : undefined}
+        catalogById={catalogById}
+        onSelectExtension={(id) => {
+          setModalFeedback(null);
+          setSelectedRef({ kind: "market", id });
+        }}
       />
 
       <ExtensionInstallStarModal

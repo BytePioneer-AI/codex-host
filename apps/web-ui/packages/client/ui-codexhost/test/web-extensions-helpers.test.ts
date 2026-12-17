@@ -7,6 +7,7 @@ import {
   needsAttention,
   rankHostExtensionCatalogEntries,
   resolveEligibleGitHubRepository,
+  resolveExtensionDeprecation,
   resolveScreenshotUrls,
   selectFeaturedCatalogEntries,
   sortModeLabel,
@@ -286,5 +287,80 @@ describe("resolveEligibleGitHubRepository", () => {
     [undefined, undefined],
   ] as const)("resolves %s -> %s", (input, expected) => {
     expect(resolveEligibleGitHubRepository(input)).toBe(expected);
+  });
+});
+
+describe("resolveExtensionDeprecation", () => {
+  const t = ((key: string, params?: Record<string, string>) => {
+    if (key === "extensions.deprecation.badgeCore") return "Built into CodexHost";
+    if (key === "extensions.deprecation.badgeReplaced") return "Replacement available";
+    if (key === "extensions.deprecation.badgeArchived") return "Archived";
+    if (key === "extensions.deprecation.installedCore") return "Built-in core notice";
+    if (key === "extensions.deprecation.installedReplaced") {
+      return `Replaced by ${params?.replacement ?? ""}`;
+    }
+    if (key === "extensions.deprecation.installedArchived") return "Archived notice";
+    if (key === "extensions.deprecation.detailCore") return "Detail core";
+    if (key === "extensions.deprecation.detailReplaced") {
+      return `Detail replaced by ${params?.replacement ?? ""}`;
+    }
+    if (key === "extensions.deprecation.detailArchived") return "Detail archived";
+    return key;
+  }) as unknown as Translate;
+
+  it("returns null for active extensions and resolves core, replacement, and retired metadata", () => {
+    const active = makeEntry("successor-ext", {
+      name: { en: "Successor Ext", "zh-CN": "继任插件" },
+    });
+    const coreDep = makeEntry("old-core", {
+      deprecation: {
+        replacedBy: "core",
+        reason: { en: "Now native.", "zh-CN": "已原生内置。" },
+        since: "2026-12-17",
+      },
+    });
+    const extDep = makeEntry("old-ext", {
+      deprecation: {
+        replacedBy: "successor-ext",
+        reason: { en: "Try successor.", "zh-CN": "请切换继任插件。" },
+      },
+    });
+    const retiredDep = makeEntry("old-retired", {
+      deprecation: {},
+    });
+    const catalogById = new Map([
+      [active.id, active],
+      [coreDep.id, coreDep],
+      [extDep.id, extDep],
+      [retiredDep.id, retiredDep],
+    ]);
+
+    expect(resolveExtensionDeprecation(active, catalogById, "en", t)).toBeNull();
+
+    const resolvedCore = resolveExtensionDeprecation(coreDep, catalogById, "zh-CN", t);
+    expect(resolvedCore).toMatchObject({
+      kind: "core",
+      badgeLabel: "Built into CodexHost",
+      reasonText: "已原生内置。",
+      since: "2026-12-17",
+      installedNoticeText: "Built-in core notice",
+    });
+
+    const resolvedExt = resolveExtensionDeprecation(extDep, catalogById, "zh-CN", t);
+    expect(resolvedExt).toMatchObject({
+      kind: "extension",
+      replacementId: "successor-ext",
+      replacementName: "继任插件",
+      installedNoticeText: "Replaced by 继任插件",
+    });
+    expect(resolvedExt?.replacementEntry?.id).toBe("successor-ext");
+
+    const resolvedRetired = resolveExtensionDeprecation(retiredDep, catalogById, "en", t);
+    expect(resolvedRetired).toMatchObject({
+      kind: "retired",
+      badgeLabel: "Archived",
+      reasonText: null,
+      installedNoticeText: "Archived notice",
+    });
   });
 });

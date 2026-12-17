@@ -1280,6 +1280,25 @@ export const en = {
     "Starred {count}, but some didn't go through. You can star the rest from each plugin's GitHub page.",
   "extensions.starBackfill.failed":
     "Couldn't star the repositories. You can still star them from each plugin's GitHub page.",
+  "extensions.archived.title": "Archived extensions",
+  "extensions.archived.subtitle":
+    "Honoring early community work; built-in or superseded plugins live here.",
+  "extensions.archived.searchHint": "Matched {count} archived extension(s)",
+  "extensions.deprecation.badgeCore": "Built into CodexHost",
+  "extensions.deprecation.badgeReplaced": "Replacement available",
+  "extensions.deprecation.badgeArchived": "Archived",
+  "extensions.deprecation.installedCore": "Now built into CodexHost — safe to uninstall.",
+  "extensions.deprecation.installedReplaced":
+    "Replaced by “{replacement}” — safe to switch and uninstall.",
+  "extensions.deprecation.installedArchived": "Archived by maintainer — safe to uninstall.",
+  "extensions.deprecation.viewReplacement": "View {name}",
+  "extensions.deprecation.detailCore":
+    "This capability is now built into CodexHost. Thank you to the early community author — you can safely uninstall this plugin anytime.",
+  "extensions.deprecation.detailReplaced":
+    "The maintainer recommends switching to “{replacement}”. You can safely uninstall this plugin after migrating.",
+  "extensions.deprecation.detailArchived":
+    "This plugin has been archived by its maintainer. Thank you for trying early community work — you can safely uninstall it anytime.",
+  "extensions.deprecation.since": "Archived {since}",
   "extensions.create.button": "Create plugin",
   "extensions.create.title": "Create a codexhost plugin",
   "extensions.create.step1":
@@ -2439,6 +2458,23 @@ export const zh: Record<ImportLocaleKey, string> = {
   "extensions.starBackfill.partial":
     "点上了 {count} 个，还有几个没点上，可以去对应插件的 GitHub 页面手动点。",
   "extensions.starBackfill.failed": "没能点上 Star，之后可以去插件的 GitHub 页面手动点。",
+  "extensions.archived.title": "历史归档插件",
+  "extensions.archived.subtitle": "致敬早期社区贡献；已内置或已有继任的插件收纳于此。",
+  "extensions.archived.searchHint": "在历史归档中匹配到 {count} 个插件",
+  "extensions.deprecation.badgeCore": "已内置于 CodexHost",
+  "extensions.deprecation.badgeReplaced": "已有替代插件",
+  "extensions.deprecation.badgeArchived": "已退役",
+  "extensions.deprecation.installedCore": "已内置到 CodexHost 主程序，可安心卸载。",
+  "extensions.deprecation.installedReplaced": "已有替代插件「{replacement}」，建议切换后卸载。",
+  "extensions.deprecation.installedArchived": "该插件已退役归档，可按需安心卸载。",
+  "extensions.deprecation.viewReplacement": "查看「{name}」",
+  "extensions.deprecation.detailCore":
+    "该能力现已原生内置到 CodexHost。感谢早期社区作者的探索与贡献，你可以随时安心卸载此插件。",
+  "extensions.deprecation.detailReplaced":
+    "作者建议迁移至替代插件「{replacement}」。切换后可随时安心卸载此插件。",
+  "extensions.deprecation.detailArchived":
+    "该插件已由作者退役归档。感谢早期社区贡献，你可以随时安心卸载此插件。",
+  "extensions.deprecation.since": "归档于 {since}",
   "extensions.create.button": "制作插件",
   "extensions.create.title": "制作 codexhost 插件",
   "extensions.create.step1": "复制下方提示词，把【】里的需求换成你的想法，直接发给你的 AI。",

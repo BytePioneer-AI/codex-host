@@ -45,6 +45,13 @@ const INITIAL_REPLY_BUDGET_MS = 200;
 const OFFICIAL_RETRY_BASE_MS = 5_000;
 const OFFICIAL_RETRY_MAX_MS = 300_000;
 
+type ReadSource = "watch" | "snapshot" | "groups";
+
+function retryDeadline(failures: number): number {
+  const delay = Math.min(OFFICIAL_RETRY_MAX_MS, OFFICIAL_RETRY_BASE_MS * 2 ** (failures - 1));
+  return Date.now() + delay;
+}
+
 export interface ThreadTreeHandoffEdgeInput {
   readonly targetThreadId: string;
   readonly handoff: {
@@ -281,6 +288,10 @@ export class ThreadTreeWatch {
   #officialFailures = 0;
   #officialRetryAt = 0;
   #officialRetryTimer: NodeJS.Timeout | undefined;
+  #seats: { threads: ReadonlyMap<string, HarnessId | undefined>; notify(): void } | undefined;
+  #seatFailures = 0;
+  #seatRetryAt = 0;
+  #seatRetryTimer: NodeJS.Timeout | undefined;
   /** Read batches still in flight, and the official reads that have updated a node so far. */
   readonly #readBatches = new Set<Promise<void>>();
   #officialUpdates = 0;
@@ -364,6 +375,9 @@ export class ThreadTreeWatch {
           if (threadId === id) this.#interactions.delete(requestId);
       } else if (method === "thread/name/updated" && typeof params.threadName === "string") {
         this.#official.set(id, { ...before, title: params.threadName });
+        if (before.title !== params.threadName && this.#seats?.threads.has(id)) {
+          this.#seats.notify();
+        }
       } else if (method === "thread/archived" || method === "thread/unarchived") {
         this.#official.set(id, { ...before, archived: method === "thread/archived" });
       } else if (
@@ -429,6 +443,7 @@ export class ThreadTreeWatch {
   officialReady(): void {
     this.#officialFailures = 0;
     this.#officialRetryAt = 0;
+    this.#seatRetryAt = 0;
     clearTimeout(this.#officialRetryTimer);
     this.#officialRetryTimer = undefined;
     this.#cachedStructure = undefined;
@@ -500,6 +515,9 @@ export class ThreadTreeWatch {
 
   close(): void {
     this.#closed = true;
+    clearTimeout(this.#seatRetryTimer);
+    this.#seatRetryTimer = undefined;
+    this.#seats = undefined;
     for (const id of this.#subscriptions) this.release(id);
     this.#stopEvents();
   }
@@ -518,23 +536,29 @@ export class ThreadTreeWatch {
     return threadTreeSnapshotSchema.parse(await this.#snapshot(true, true));
   }
 
-  /** Project an explicit set of local Threads without reading or changing tree edges. */
+  /** Project the latest local group seats without reading or changing tree edges. */
   async readNodes(
     threads: ReadonlyMap<string, HarnessId | undefined>,
     external: ReadonlyMap<string, StoredThreadSummaryV1>,
     onMetadataReady: () => void,
   ): Promise<ThreadTreeSnapshot["nodes"]> {
+    if (this.#closed) return {};
+    this.#seats = { threads, notify: onMetadataReady };
     const candidates: string[] = [];
     for (const [id, harness] of threads) {
       if (external.has(id) || (harness && harness !== CODEX_HARNESS_ID)) continue;
       if (!this.#read.has(id) && !this.options.shared?.knowsTreeOwner(id)) candidates.push(id);
     }
-    if (candidates.length && Date.now() >= this.#officialRetryAt) {
-      await waitForInitialReads(this.#startReads(candidates, true));
+    if (candidates.length && Date.now() >= this.#seatRetryAt) {
+      await waitForInitialReads(this.#startReads(candidates, "groups"));
     }
     if (external.size < threads.size && this.#readBatches.size) {
       this.#notifyAfterReads(onMetadataReady);
-    } else if (candidates.length > INITIAL_READ_LIMIT && this.#read.has(candidates[0]!)) {
+    } else if (
+      candidates.length > INITIAL_READ_LIMIT &&
+      this.#read.has(candidates[0]!) &&
+      Date.now() >= this.#seatRetryAt
+    ) {
       // The next refresh skips cached IDs and can read the next bounded wave.
       onMetadataReady();
     }
@@ -663,7 +687,7 @@ export class ThreadTreeWatch {
         (id) =>
           !external.has(id) && !this.options.shared?.knowsTreeOwner(id) && !this.#read.has(id),
       );
-      const reads = this.#startReads(candidates, onDemand);
+      const reads = this.#startReads(candidates, onDemand ? "snapshot" : "watch");
       if (initial) {
         await waitForInitialReads(reads);
         const projectedAfterReads = projectEdges();
@@ -673,7 +697,7 @@ export class ThreadTreeWatch {
           Date.now() >= this.#officialRetryAt
         ) {
           await waitForInitialReads(
-            this.#startReads(projectedAfterReads.extraReadCandidates, false),
+            this.#startReads(projectedAfterReads.extraReadCandidates, "watch"),
           );
         }
         const projectedFinal = projectEdges();
@@ -705,8 +729,8 @@ export class ThreadTreeWatch {
     return this.#buildSnapshotFromStructure(external, bounded);
   }
 
-  #startReads(ids: string[], onDemand: boolean): Promise<void> {
-    const reads = this.#readInitial(ids, onDemand);
+  #startReads(ids: string[], source: ReadSource): Promise<void> {
+    const reads = this.#readInitial(ids, source);
     this.#readBatches.add(reads);
     void reads.finally(() => this.#readBatches.delete(reads)).catch(() => undefined);
     return reads;
@@ -805,8 +829,6 @@ export class ThreadTreeWatch {
     if (!this.#read.has(id) || this.#closed || generation !== this.#officialGeneration) {
       return { updated: false, edgeChanged: false };
     }
-    // A read that lands during a cooldown keeps the backoff growing.
-    if (Date.now() >= this.#officialRetryAt) this.#officialFailures = 0;
     const before = this.#official.get(id);
     const updatedAtMs =
       normalizeTimestampMs(thread.updatedAt) ?? normalizeTimestampMs(thread.createdAt);
@@ -842,6 +864,18 @@ export class ThreadTreeWatch {
     this.#officialRetryTimer.unref();
   }
 
+  #scheduleSeatRetry(): void {
+    if (Date.now() < this.#seatRetryAt) return;
+    this.#seatRetryAt = retryDeadline(++this.#seatFailures);
+    // groups-changed triggers another list request. Allow one automatic retry until a read succeeds.
+    if (this.#seatFailures > 1 || this.#seatRetryTimer) return;
+    this.#seatRetryTimer = setTimeout(() => {
+      this.#seatRetryTimer = undefined;
+      this.#seats?.notify();
+    }, OFFICIAL_RETRY_BASE_MS);
+    this.#seatRetryTimer.unref();
+  }
+
   #enqueueOfficialReads(ids: readonly string[]): void {
     for (const id of ids) {
       if (this.#read.has(id) || this.#pendingOfficialSet.has(id)) continue;
@@ -850,7 +884,9 @@ export class ThreadTreeWatch {
     }
   }
 
-  async #readInitial(ids: string[], allowEmptySubscriptions = false): Promise<void> {
+  async #readInitial(ids: string[], source: ReadSource): Promise<void> {
+    const allowEmptySubscriptions = source !== "watch";
+    const seats = source === "groups";
     const generation = this.#officialGeneration;
     const initialWave = ids.slice(0, INITIAL_READ_LIMIT);
     const overflow = ids.slice(INITIAL_READ_LIMIT);
@@ -885,7 +921,7 @@ export class ThreadTreeWatch {
             ) {
               // During a cooldown, set by this batch or another one, no new request goes out. A batch
               // with a failed request sends nothing more, even once the cooldown has ended.
-              if (failed || Date.now() < this.#officialRetryAt) break;
+              if (failed || Date.now() < (seats ? this.#seatRetryAt : this.#officialRetryAt)) break;
               const id = wave.shift();
               if (!id) break;
               if (this.#read.has(id)) continue;
@@ -894,25 +930,26 @@ export class ThreadTreeWatch {
               if (generation !== this.#officialGeneration || this.#closed) break;
               const error = reply?.error;
               if (reply === null || (object(error) && !isOfficialThreadMissing(error.message))) {
-                // Transport failures and transient JSON-RPC errors share the same cooldown.
+                // A group list can also be waiting on a tree read of the same Thread.
                 this.#read.delete(id);
+                if (this.#seats?.threads.has(id)) this.#scheduleSeatRetry();
                 if (!failed) {
                   failed = true;
-                  this.#officialFailures += 1;
-                  this.#officialRetryAt =
-                    Date.now() +
-                    Math.min(
-                      OFFICIAL_RETRY_MAX_MS,
-                      OFFICIAL_RETRY_BASE_MS * 2 ** (this.#officialFailures - 1),
-                    );
-                  this.#scheduleOfficialRetry();
+                  if (!seats) {
+                    this.#officialRetryAt = retryDeadline(++this.#officialFailures);
+                    this.#scheduleOfficialRetry();
+                  }
                 }
                 continue;
               }
               const thread = object(reply.result) ? reply.result.thread : null;
               if (!object(thread) || thread.id !== id) continue;
               const outcome = await this.#recordOfficialRead(id, thread, generation);
-              if (outcome.updated) updated = true;
+              if (outcome.updated) {
+                updated = true;
+                // A read that lands during a cooldown keeps the backoff growing.
+                if (!seats && Date.now() >= this.#officialRetryAt) this.#officialFailures = 0;
+              }
               if (outcome.edgeChanged) edgeChanged = true;
             }
           } finally {
@@ -924,6 +961,17 @@ export class ThreadTreeWatch {
     };
 
     const first = await drainWave(initialWave);
+    if (
+      seats &&
+      !first.failed &&
+      !first.exhausted &&
+      generation === this.#officialGeneration &&
+      Date.now() >= this.#seatRetryAt
+    ) {
+      this.#seatFailures = 0;
+      clearTimeout(this.#seatRetryTimer);
+      this.#seatRetryTimer = undefined;
+    }
     if (this.#subscriptions.size > 0 && generation === this.#officialGeneration) {
       if (first.edgeChanged) this.changed();
       else if (first.updated) this.#notifyMetadataChanged();

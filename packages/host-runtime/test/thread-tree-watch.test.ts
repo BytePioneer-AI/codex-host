@@ -532,8 +532,90 @@ it("notifies Web after a late on-demand read while a Desktop watches the externa
       "child.title",
       "child title",
     );
+
+    changes.length = 0;
+    const rename = (threadId: string, threadName: string) =>
+      watch.observe({ method: "thread/name/updated", params: { threadId, threadName } }, true);
+    rename("child", "Other title");
+    rename("seat", "Renamed seat");
+    rename("seat", "Renamed seat");
+    expect(changes).toEqual(["groups-changed"]);
+    expect((await watch.readNodes(seats, new Map(), groupsChanged)).seat?.title).toBe(
+      "Renamed seat",
+    );
   } finally {
     stopEvents();
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
+it("retries seat metadata after cooldown without backing off unrelated tree reads", async () => {
+  vi.useFakeTimers();
+  const events = new ClientChannelEvents();
+  const changes: string[] = [];
+  const stop = events.subscribe((event) => {
+    if (event.type === "groups-changed") changes.push(event.type);
+  });
+  const failure = Promise.withResolvers<JsonObject>();
+  let available = false;
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: { readWithDelegations: async () => ({ delegations: {}, parents: { child: "parent" } }) },
+    repository: { listSummaries: async () => [] },
+    events,
+    externalOnly: true,
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) => {
+      if (id === "seat" && !available) return failure.promise;
+      return { result: { thread: { id, name: `${id} title` } } };
+    },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  const seats = new Map([["seat", harnessIdSchema.parse("codex")]]);
+  const list = () => watch.readNodes(seats, new Map(), () => events.groupsChanged());
+  try {
+    const pending = list();
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await pending).seat?.status).toBe("unknown");
+    failure.reject(new Error("temporarily unavailable"));
+    await vi.advanceTimersByTimeAsync(0);
+    const tree = await watch.readSnapshot();
+    available = true;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect((await list()).seat?.title).toBeUndefined();
+    expect(changes).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect({ title: tree.nodes.child?.title, changes }).toEqual({
+      title: "child title",
+      changes: ["groups-changed"],
+    });
+    expect((await list()).seat?.title).toBe("seat title");
+
+    // A persistent failure must not drive a groups-changed / groups/list loop.
+    watch.resetOfficial();
+    available = false;
+    await list();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(changes).toEqual(["groups-changed", "groups-changed"]);
+    await list();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(changes).toEqual(["groups-changed", "groups-changed"]);
+
+    available = true;
+    await list();
+    watch.resetOfficial();
+    available = false;
+    await list();
+    expect(vi.getTimerCount()).toBe(1);
+    watch.close();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    stop();
     watch.close();
     vi.useRealTimers();
   }

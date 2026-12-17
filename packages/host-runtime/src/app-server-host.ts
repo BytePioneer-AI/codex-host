@@ -197,6 +197,7 @@ import {
   roleSnapshot,
   roleThreadParams,
   roleThreadStartup,
+  threadRoleFields,
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
@@ -6877,9 +6878,11 @@ export class AppServerHost {
       if (history.removed > 0)
         this.clientEvents.changed(input.threadId, "codexhost/thread/questions/updated");
     }
+    const roleSnapshot = await this.#repository.getOfficialRoleSnapshot(input.threadId);
     const snapshot = projectDelegationThreadSnapshot({
       ...input,
       ...source,
+      ...(roleSnapshot ? { roleSnapshot } : {}),
     });
     const delegation = await this.#repository.getDelegationByChild(
       hostThreadIdSchema.parse(input.threadId),
@@ -7018,10 +7021,12 @@ export class AppServerHost {
     };
     const decoded = decodeThreadListRequest(request);
     if (!decoded) throw new Error("Delegation thread/list request could not be decoded");
-    const [{ records, sharedOwners, officialImportTimes }, delegations] = await Promise.all([
-      this.#localThreadCatalog(),
-      this.#repository.listDelegations(),
-    ]);
+    const [{ records, sharedOwners, officialImportTimes }, delegations, officialRoleSnapshots] =
+      await Promise.all([
+        this.#localThreadCatalog(),
+        this.#repository.listDelegations(),
+        this.#repository.listOfficialRoleSnapshots(),
+      ]);
     const shared = this.#options.sharedThreads;
     const sharedThreads = shared ? await shared.list(decoded.params) : undefined;
     const sharedIds = new Set<string>(
@@ -7041,8 +7046,15 @@ export class AppServerHost {
           ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
         };
       },
-      requestOfficialPage: async (params) =>
-        officialThreadListPageFromResponse(await this.#requestOfficial("thread/list", params)),
+      requestOfficialPage: async (params) => {
+        const page = officialThreadListPageFromResponse(
+          await this.#requestOfficial("thread/list", params),
+        );
+        return {
+          ...page,
+          data: this.#attachOfficialRoleSnapshots(page.data, officialRoleSnapshots),
+        };
+      },
     });
     const owners = new Map<string, string>(sharedOwners);
     if (shared && sharedIds.size > 0) {
@@ -7115,6 +7127,7 @@ export class AppServerHost {
                 ...listTimestamp("updatedAt", entry.updatedAt),
                 ...listTimestamp("recencyAt", entry.recencyAt),
                 ...(parentThreadId ? { parentThreadId } : {}),
+                ...threadRoleFields(record?.roleSnapshot ?? entry.roleSnapshot),
                 ...details,
               },
               // Seconds a Date cannot hold are left off the row but still order the merge.

@@ -309,6 +309,7 @@ export const CLIENT_CHANNEL_METHODS = [
 export const clientThreadSectionsSchema = z.object({
   [THREAD_SECTION_CAPABILITY]: z.literal(true).optional(),
   complete: z.literal(false).optional(),
+  officialUnavailable: z.boolean().optional(),
   sections: z.array(
     z.object({
       id: z.string().min(1),

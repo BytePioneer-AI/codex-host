@@ -150,6 +150,7 @@ export function PinnedSection({
         expanded={expanded}
         onToggle={onToggle}
         rowKey={`section:${customSection?.key ?? PINNED_SECTION_KEY}`}
+        orderHandle={customSection !== undefined}
         projectDrop={customSection?.projectDrop}
         dropTarget={isSectionEndTarget}
         onDragOver={handleSectionEndDragOver}

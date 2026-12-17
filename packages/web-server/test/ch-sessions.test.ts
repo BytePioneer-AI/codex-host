@@ -216,7 +216,11 @@ function setupSectionRpc(t: TestContext, host: FakeChHost, { projectCommands = f
     },
     async subscribe(args: Record<string, unknown>, onSections?: (sections: unknown) => void) {
       assert.ok(follow);
-      type Sections = { threadSections: unknown; [THREAD_SECTION_CAPABILITY]?: true };
+      type Sections = {
+        threadSections: unknown;
+        [THREAD_SECTION_CAPABILITY]?: true;
+        threadSectionsComplete?: true;
+      };
       type Frame = { type: "baseline"; value: Sections } | ({ type: "threadSections" } & Sections);
       const frames: Frame[] = [];
       await follow(args, {
@@ -244,6 +248,7 @@ function setupSectionRpc(t: TestContext, host: FakeChHost, { projectCommands = f
 }
 
 const sectionFollowArgs = { [THREAD_SECTION_CAPABILITY]: true };
+const completeSectionFollow = { ...sectionFollowArgs, threadSectionsComplete: true };
 
 it("advertises section capability for an empty list only when both ends opt in", async (t) => {
   const host = new FakeChHost();
@@ -277,19 +282,50 @@ it("advertises section capability for an empty list only when both ends opt in",
   supportsSections = true;
   assert.ok((await list()).ok);
   const empty = { type: "threadSections", threadSections: [] };
-  assert.deepEqual(capable.updates().at(-1), { ...empty, ...sectionFollowArgs });
+  assert.deepEqual(capable.updates().at(-1), { ...empty, ...completeSectionFollow });
   assert.deepEqual(legacy.updates().at(-1), empty);
   const capableBaseline = (await subscribe(sectionFollowArgs)).baseline;
   assert.deepEqual(capableBaseline.threadSections, []);
   assert.equal(capableBaseline[THREAD_SECTION_CAPABILITY], true);
+  assert.equal(capableBaseline.threadSectionsComplete, true);
   const legacyBaseline = (await subscribe({ [THREAD_SECTION_CAPABILITY]: false })).baseline;
   assert.deepEqual(legacyBaseline.threadSections, []);
   assert.equal(Object.hasOwn(legacyBaseline, THREAD_SECTION_CAPABILITY), false);
 
   supportsSections = false;
   assert.ok((await list()).ok);
-  assert.deepEqual(capable.updates(), [legacyFrame, { ...empty, ...sectionFollowArgs }, empty]);
+  assert.deepEqual(capable.updates(), [legacyFrame, { ...empty, ...completeSectionFollow }, empty]);
   assert.deepEqual(legacy.updates(), [legacyFrame, empty]);
+});
+
+it("publishes an empty official catalog as complete only while its source is available", async (t) => {
+  const host = new FakeChHost();
+  const { list, subscribe } = setupSectionRpc(t, host);
+  const request = host.request.bind(host);
+  let status: { officialUnavailable?: true; complete?: false } = { officialUnavailable: true };
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method !== "codexhost/thread/sections/list") return request<T>(method, params);
+    assert.equal(params.requireComplete, true);
+    return { ...sectionFollowArgs, ...status, sections: [] } as T;
+  };
+
+  const beforeLoad = await subscribe(sectionFollowArgs);
+  assert.equal(beforeLoad.baseline.threadSectionsComplete, undefined);
+  assert.ok((await list()).ok);
+  const degraded = await subscribe(sectionFollowArgs);
+  assert.equal(degraded.baseline[THREAD_SECTION_CAPABILITY], true);
+  assert.equal(degraded.baseline.threadSectionsComplete, undefined);
+  assert.deepEqual(degraded.baseline.threadSections, []);
+
+  status = {};
+  assert.ok((await list()).ok);
+  const empty = { type: "threadSections", threadSections: [] };
+  assert.deepEqual(degraded.updates(), [{ ...empty, ...completeSectionFollow }]);
+
+  status = { complete: false };
+  assert.ok((await list()).ok);
+  assert.deepEqual(degraded.updates().at(-1), { ...empty, ...sectionFollowArgs });
+  assert.equal((await subscribe(sectionFollowArgs)).baseline.threadSectionsComplete, undefined);
 });
 
 it("projects confirmed section writes to capable and legacy Workspace followers", async (t) => {
@@ -379,7 +415,7 @@ it("projects confirmed section writes to capable and legacy Workspace followers"
   const frame = (...threadSections: unknown[]) => ({ type: "threadSections", threadSections });
   const capableFrame = (...threadSections: unknown[]) => ({
     ...frame(...threadSections),
-    ...sectionFollowArgs,
+    ...completeSectionFollow,
   });
   const visible = ({ id, name }: typeof created) => ({ id, name, threadIds: [] });
   assert.deepEqual(capable.updates(), [
@@ -540,8 +576,8 @@ it("retries a shared sections change after a catalog read and preserves the proj
     return request<T>(method, params);
   };
   let updates = 0;
-  await subscribe(sectionFollowArgs, (sections) => {
-    if (++updates === 2) published.resolve(sections);
+  const browser = await subscribe(sectionFollowArgs, (sections) => {
+    if (++updates === 3) published.resolve(sections);
   });
   const stale = list();
   await entered.promise;
@@ -556,12 +592,29 @@ it("retries a shared sections change after a catalog read and preserves the proj
   assert.ok((await stale).ok);
   await immediate();
   assert.equal(reads, 2);
+  assert.deepEqual(browser.updates(), [
+    {
+      type: "threadSections",
+      threadSections: [{ id: "shared", name: "Initial", threadIds: [] }],
+      ...completeSectionFollow,
+    },
+    {
+      type: "threadSections",
+      threadSections: [{ id: "shared", name: "Initial", threadIds: [] }],
+      ...sectionFollowArgs,
+    },
+  ]);
   const baseline = (await subscribe(sectionFollowArgs)).baseline;
   assert.equal(baseline[THREAD_SECTION_CAPABILITY], true);
   assert.deepEqual(baseline.threadSections, [{ id: "shared", name: "Initial", threadIds: [] }]);
   t.mock.timers.tick(1000);
   assert.deepEqual(await published.promise, [{ id: "shared", name, threadIds: [] }]);
   assert.equal(reads, 3);
+  assert.deepEqual(browser.updates().at(-1), {
+    type: "threadSections",
+    threadSections: [{ id: "shared", name, threadIds: [] }],
+    ...completeSectionFollow,
+  });
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> =>
     method === "codexhost/thread/sections/list"
       ? ({
@@ -1247,7 +1300,7 @@ it("rereads section placement after an archive notification invalidates the held
   assert.deepEqual(browser.updates(), [
     {
       type: "threadSections",
-      ...sectionFollowArgs,
+      ...completeSectionFollow,
       threadSections: [{ ...section, threadIds: [last.id] }],
     },
   ]);
@@ -1413,7 +1466,7 @@ it("preserves omitted, null and precise section anchors and surfaces Host owner 
   assert.deepEqual(follower.updates(), updates);
   assert.deepEqual(
     capable.updates(),
-    updates.map((frame) => ({ ...frame, ...sectionFollowArgs })),
+    updates.map((frame) => ({ ...frame, ...completeSectionFollow })),
   );
   assert.ok((await rpc.dispatch("workspace/delete", { args: { request: { workspaceId } } })).ok);
   assert.ok((await move({ ...toResearch, beforeSessionId: null })).ok);

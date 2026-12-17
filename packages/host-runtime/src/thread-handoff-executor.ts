@@ -401,9 +401,8 @@ export async function executeThreadHandoff(
   }
   const targetWorkspaceChanged =
     (await resolvePathComparisonKey(cwd)) !== (await resolvePathComparisonKey(sourceCwd));
-  const projectlessWorkspace = targetWorkspaceChanged
-    ? targetProjectlessWorkspace
-    : sourceProjectlessWorkspace;
+  const projectlessWorkspace =
+    targetProjectlessWorkspace ?? (targetWorkspaceChanged ? undefined : sourceProjectlessWorkspace);
 
   let sourceRole: AgentRole | undefined;
   if (!targetRole && sourceRoleSnapshot && input.getRole) {
@@ -439,7 +438,7 @@ export async function executeThreadHandoff(
     targetHarnessId,
     targetHarnessLabel,
     ...(targetModelRef ? { targetModel: targetModelRef.id } : {}),
-    cwd,
+    cwd: sourceCwd,
     ...(title ? { title } : {}),
     turns,
     ...(params.lastTurnId ? { lastTurnId: params.lastTurnId } : {}),

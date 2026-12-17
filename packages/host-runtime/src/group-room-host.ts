@@ -3290,7 +3290,16 @@ export class GroupRoomHost {
     ) {
       return currentCwd;
     }
-    if (this.#isLegacyPinnedMember(member)) return member.cwd ?? currentCwd ?? room.defaultCwd;
+    if (this.#isLegacyPinnedMember(member)) {
+      if (
+        currentCwd !== undefined &&
+        member.cwd !== undefined &&
+        (await isLinkedGitWorktreeOf(currentCwd, member.cwd, this.options.environment))
+      ) {
+        return currentCwd;
+      }
+      return member.cwd ?? currentCwd ?? room.defaultCwd;
+    }
     return room.defaultCwd;
   }
 

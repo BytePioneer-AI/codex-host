@@ -5496,7 +5496,7 @@ it("reports a per-room save failure after finalizing a successfully saved handof
 });
 
 it.each(["direct", "symlink-parent"])(
-  "compares group handoff seat workspaces by real path while still rejecting different directories (%s)",
+  "compares group handoff seat workspaces by real path and preserves the workspace on reset (%s)",
   async (kind) => {
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
     const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
@@ -5622,6 +5622,19 @@ it.each(["direct", "symlink-parent"])(
         });
         expect(claudeAdapter.sessions.at(-1)?.cwd).toBe(missingCwd);
       }
+
+      const reset = groupsResetMemberResultSchema.parse(
+        await call(GROUPS_RESET_MEMBER_METHOD, {
+          roomId: roomB.roomId,
+          memberId: roomB.members[0]!.memberId,
+        }),
+      );
+      const resetCwd = kind === "symlink-parent" ? realpathSync.native(successCwd) : aliasDir;
+      expect(claudeAdapter.sessions.at(-1)?.cwd).toBe(resetCwd);
+      expect((await fixture.mappingStore.getThread(reset.member.threadId))?.cwd).toBe(resetCwd);
+      expect((await fixture.mappingStore.getGroupRoom(roomB.roomId))?.members[0]?.cwd).toBe(
+        resetCwd,
+      );
     } finally {
       rmSync(baseTmp, { recursive: true, force: true });
     }

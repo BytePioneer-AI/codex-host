@@ -2378,9 +2378,8 @@ export class GroupRoomHost {
               });
               continue;
             }
-            const cwd =
-              (await this.#memberWorkspaceCwd(room, member, sourceCwd)) ?? room.defaultCwd;
-            if ((await resolvePathComparisonKey(cwd)) !== targetPathKey) {
+            const { cwd, pathKey } = await this.#resolveMemberWorkspace(room, member, sourceCwd);
+            if (pathKey !== targetPathKey) {
               validationFailures.push({
                 roomId: room.roomId,
                 roomTitle: room.title,
@@ -2701,20 +2700,8 @@ export class GroupRoomHost {
           if (!room) continue;
           const member = this.#handoffMatchingMember(room, input.sourceThreadId, expected);
           if (!member) continue;
-          const cwd =
-            (await this.#memberWorkspaceCwd(room, member, input.sourceCwd)) ?? room.defaultCwd;
-          const resolved = await resolvePathComparison(cwd);
-          // Adapters may normalize cwd before opening it, so parent segments must not change
-          // the physical workspace approved here. Plain aliases and missing paths stay unchanged.
-          const hasParentSegment = cwd
-            .split(process.platform === "win32" ? /[\\/]/u : "/")
-            .includes("..");
-          seats.push({
-            room,
-            member,
-            cwd: hasParentSegment ? (resolved.realPath ?? cwd) : cwd,
-            pathKey: resolved.key,
-          });
+          const workspace = await this.#resolveMemberWorkspace(room, member, input.sourceCwd);
+          seats.push({ room, member, ...workspace });
         }
         if (
           expected !== undefined &&
@@ -3305,14 +3292,27 @@ export class GroupRoomHost {
     return room.defaultCwd;
   }
 
+  async #resolveMemberWorkspace(
+    room: GroupRoom,
+    member: GroupMember,
+    currentCwd: string | undefined,
+  ): Promise<{ cwd: string; pathKey: string }> {
+    const cwd = (await this.#memberWorkspaceCwd(room, member, currentCwd)) ?? room.defaultCwd;
+    const { realPath, key } = await resolvePathComparison(cwd);
+    // Adapters may collapse `..` before following symlinks. Keep ordinary aliases intact.
+    const hasParentSegment = cwd
+      .split(process.platform === "win32" ? /[\\/]/u : "/")
+      .includes("..");
+    return { cwd: hasParentSegment ? (realPath ?? cwd) : cwd, pathKey: key };
+  }
+
   async #resetThreadInput(
     room: GroupRoom,
     member: GroupMember,
     config: InspectedGroupMemberThread,
   ): Promise<NewGroupThread> {
     if (config.error) throw new DelegationControlError("DELEGATION_FAILED", config.error);
-    const cwd =
-      (await this.#memberWorkspaceCwd(room, member, config.cwd ?? member.cwd)) ?? room.defaultCwd;
+    const { cwd } = await this.#resolveMemberWorkspace(room, member, config.cwd ?? member.cwd);
     const role = member.roleSlug
       ? ((await this.options.getRole(member.roleSlug)) ?? undefined)
       : undefined;

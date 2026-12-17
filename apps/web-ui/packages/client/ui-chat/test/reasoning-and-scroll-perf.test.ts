@@ -1,9 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   latestCompletedParagraphFirstLine,
   ReasoningSummaryTracker,
 } from "../src/client/chat/ReasoningRow.tsx";
+import { ChatReading } from "../src/client/chat/use-chat-reading.ts";
 import { ChatViewport } from "../src/client/chat/use-chat-viewport.ts";
+import { ScrollFollow } from "../src/client/chat/use-scroll-follow.ts";
 
 /** Reference full-scan regex implementation for equivalence verification. */
 function referenceLatestCompletedParagraphFirstLine(text: string): string {
@@ -172,6 +174,443 @@ describe("ChatViewport scoped wide-table viewport width publishing", () => {
       unregisterLate();
     } finally {
       globalThis.ResizeObserver = originalResizeObserver;
+    }
+  });
+});
+
+interface MockScrollElement {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  clientWidth: number;
+  isConnected: boolean;
+  dataset: Record<string, string | undefined>;
+  style: ReturnType<typeof createStyleMock>;
+  scrollToCalls: Array<{ top: number; behavior: ScrollBehavior | undefined }>;
+  scrollTo: (options: { top: number; behavior?: ScrollBehavior }) => void;
+  closest: (selector: string) => unknown;
+  querySelector: (selector: string) => unknown;
+  querySelectorAll: (selector: string) => unknown[];
+  contains: (node: unknown) => boolean;
+  getBoundingClientRect: () => DOMRect;
+  addEventListener: (type: string, listener: EventListener) => void;
+  removeEventListener: (type: string, listener: EventListener) => void;
+  dispatch: (type: string, event?: Partial<Event> & Record<string, unknown>) => void;
+}
+
+function createMockScrollElement(initial: {
+  scrollTop?: number;
+  scrollHeight?: number;
+  clientHeight?: number;
+  clientWidth?: number;
+}): MockScrollElement {
+  const listeners = new Map<string, Set<EventListener>>();
+  const scrollToCalls: Array<{ top: number; behavior: ScrollBehavior | undefined }> = [];
+  const el: MockScrollElement = {
+    scrollTop: initial.scrollTop ?? 0,
+    scrollHeight: initial.scrollHeight ?? 2000,
+    clientHeight: initial.clientHeight ?? 600,
+    clientWidth: initial.clientWidth ?? 800,
+    isConnected: true,
+    dataset: {},
+    style: createStyleMock(),
+    scrollToCalls,
+    scrollTo(options) {
+      scrollToCalls.push({ top: options.top, behavior: options.behavior });
+      if (options.behavior === "instant") {
+        el.scrollTop = options.top;
+      }
+    },
+    closest: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    contains: () => false,
+    getBoundingClientRect: () =>
+      ({
+        top: 0,
+        bottom: el.clientHeight,
+        left: 0,
+        right: el.clientWidth,
+        width: el.clientWidth,
+        height: el.clientHeight,
+      }) as DOMRect,
+    addEventListener(type, listener) {
+      let set = listeners.get(type);
+      if (set === undefined) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(listener);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener);
+    },
+    dispatch(type, extra = {}) {
+      const event = { type, target: el, ...extra } as unknown as Event;
+      for (const listener of [...(listeners.get(type) ?? [])]) {
+        listener(event);
+      }
+    },
+  };
+  return el;
+}
+
+function createFakeRaf() {
+  let nextId = 1;
+  const callbacks = new Map<number, FrameRequestCallback>();
+  const request = (cb: FrameRequestCallback): number => {
+    const id = nextId++;
+    callbacks.set(id, cb);
+    return id;
+  };
+  const cancel = (id: number): void => {
+    callbacks.delete(id);
+  };
+  const flushFrame = (): number => {
+    const batch = [...callbacks.entries()];
+    callbacks.clear();
+    for (const [, cb] of batch) {
+      cb(performance.now());
+    }
+    return batch.length;
+  };
+  return { request, cancel, flushFrame };
+}
+
+describe("ScrollFollow in-flight floor growth & motion semantics (#2444)", () => {
+  it("throttles repeated smooth retargets during rapid streaming, retargets after cooldown or near arrival, and keeps instant/reduced-motion semantics", () => {
+    let now = 1000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const originalMatchMedia = globalThis.matchMedia;
+    let reducedMotion = false;
+    let mediaChangeListener: ((event: MediaQueryListEvent) => void) | null = null;
+    globalThis.matchMedia = (() => ({
+      get matches() {
+        return reducedMotion;
+      },
+      addEventListener: (_type: string, cb: (event: MediaQueryListEvent) => void) => {
+        mediaChangeListener = cb;
+      },
+    })) as unknown as typeof matchMedia;
+
+    try {
+      const el = createMockScrollElement({ scrollTop: 0, scrollHeight: 2000, clientHeight: 600 });
+      const follow = new ScrollFollow(true, 25);
+
+      // Initial smooth launch targets current floor (1400).
+      follow.toBottom(el as unknown as HTMLElement, { top: 0, floor: 1400, height: 600 }, "smooth");
+      expect(el.scrollToCalls).toEqual([{ top: 1400, behavior: "smooth" }]);
+
+      // Rapid streaming growth within cooldown (< 180ms) does not spam smooth scrollTo.
+      now += 50;
+      follow.toBottom(
+        el as unknown as HTMLElement,
+        { top: 400, floor: 1600, height: 600 },
+        "smooth",
+      );
+      expect(el.scrollToCalls).toHaveLength(1);
+
+      // Once cooldown elapses, retargets cleanly to the higher floor.
+      now += 150;
+      follow.toBottom(
+        el as unknown as HTMLElement,
+        { top: 800, floor: 1850, height: 600 },
+        "smooth",
+      );
+      expect(el.scrollToCalls).toHaveLength(2);
+      expect(el.scrollToCalls[1]).toEqual({ top: 1850, behavior: "smooth" });
+
+      // Near arrival at current target retargets immediately even inside cooldown.
+      now += 20;
+      follow.toBottom(
+        el as unknown as HTMLElement,
+        { top: 1835, floor: 2100, height: 600 },
+        "smooth",
+      );
+      expect(el.scrollToCalls).toHaveLength(3);
+      expect(el.scrollToCalls[2]).toEqual({ top: 2100, behavior: "smooth" });
+
+      // Explicit "instant" still jumps immediately.
+      const landed = follow.toBottom(
+        el as unknown as HTMLElement,
+        { top: 1835, floor: 2200, height: 600 },
+        "instant",
+      );
+      expect(landed.top).toBe(2200);
+      expect(el.scrollTop).toBe(2200);
+
+      // Reduced motion keeps instant jump semantics even for "smooth" requests.
+      reducedMotion = true;
+      mediaChangeListener?.({ matches: true } as MediaQueryListEvent);
+      el.scrollTop = 100;
+      el.scrollToCalls.length = 0;
+      const reducedLanding = follow.toBottom(
+        el as unknown as HTMLElement,
+        { top: 100, floor: 2400, height: 600 },
+        "smooth",
+      );
+      expect(reducedLanding.top).toBe(2400);
+      expect(el.scrollTop).toBe(2400);
+      expect(el.scrollToCalls).toHaveLength(0);
+    } finally {
+      reducedMotion = false;
+      mediaChangeListener?.({ matches: false } as MediaQueryListEvent);
+      nowSpy.mockRestore();
+      globalThis.matchMedia = originalMatchMedia;
+    }
+  });
+});
+
+describe("ChatViewport bottom-settle & edge cases (#2444)", () => {
+  function setupViewportHarness() {
+    const raf = createFakeRaf();
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCaf = globalThis.cancelAnimationFrame;
+    const originalRo = globalThis.ResizeObserver;
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+    const windowListeners = new Map<string, Set<EventListener>>();
+
+    globalThis.requestAnimationFrame = raf.request;
+    globalThis.cancelAnimationFrame = raf.cancel;
+    globalThis.ResizeObserver = undefined as unknown as typeof ResizeObserver;
+    (globalThis as Record<string, unknown>).document = {};
+    (globalThis as Record<string, unknown>).window = {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener(type: string, listener: EventListener) {
+        let set = windowListeners.get(type);
+        if (set === undefined) {
+          set = new Set();
+          windowListeners.set(type, set);
+        }
+        set.add(listener);
+      },
+      removeEventListener(type: string, listener: EventListener) {
+        windowListeners.get(type)?.delete(listener);
+      },
+      dispatch(type: string, event: Record<string, unknown> = {}) {
+        for (const listener of [...(windowListeners.get(type) ?? [])]) {
+          listener({ type, ...event } as unknown as Event);
+        }
+      },
+    };
+
+    const list = createMockScrollElement({
+      scrollTop: 0,
+      scrollHeight: 4600,
+      clientHeight: 600,
+      clientWidth: 800,
+    });
+    const column = createMockScrollElement({
+      scrollTop: 0,
+      scrollHeight: 4600,
+      clientHeight: 600,
+      clientWidth: 800,
+    });
+    const viewport = new ChatViewport();
+    viewport.attach(list as unknown as HTMLElement, column as unknown as HTMLElement);
+    const follow = new ScrollFollow(true, 25);
+    let savedPosition: unknown = null;
+    let state = { initialized: true, followingTail: true, activeTurn: 10 as number | null };
+    const reading = new ChatReading(
+      viewport,
+      {
+        read: () => savedPosition as never,
+        save: (pos) => {
+          savedPosition = pos;
+        },
+      },
+      state,
+      (next) => {
+        state = next;
+      },
+      follow,
+    );
+    viewport.connect({
+      scroll: (event) => reading.onScroll(event),
+      scrollEnd: () => reading.onScrollEnd(),
+      resize: (widthChanged) => reading.onResize(widthChanged),
+      interact: () => {},
+      olderIntent: () => {},
+      tailSettled: (metrics) => reading.adoptTailFloor(metrics.floor),
+    });
+
+    const cleanup = () => {
+      reading.dispose();
+      viewport.detach();
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCaf;
+      globalThis.ResizeObserver = originalRo;
+      globalThis.window = originalWindow;
+      globalThis.document = originalDocument;
+    };
+
+    return {
+      raf,
+      list,
+      column,
+      viewport,
+      follow,
+      reading,
+      getState: () => state,
+      dispatchWindow: (type: string, event?: Record<string, unknown>) =>
+        (
+          globalThis.window as unknown as {
+            dispatch: (t: string, e?: Record<string, unknown>) => void;
+          }
+        ).dispatch(type, event),
+      cleanup,
+    };
+  }
+
+  it("keeps followingTail and lands at 100% floor across async height growth and passive overflow-anchor shifts", () => {
+    const h = setupViewportHarness();
+    try {
+      h.reading.followTail();
+      expect(h.list.scrollTop).toBe(4000);
+      expect(h.getState().followingTail).toBe(true);
+
+      // Async content expands floor from 4000 -> 4500 and overflow-anchor shifts scrollTop to 4250.
+      h.list.scrollHeight = 5100;
+      h.list.scrollTop = 4250;
+      const scroll = h.viewport.readScroll();
+      expect(scroll?.movedByReader).toBe(false);
+      expect(scroll?.towardStart).toBe(false);
+      h.list.dispatch("scroll");
+      expect(h.list.scrollTop).toBe(4500);
+      expect(h.getState().followingTail).toBe(true);
+
+      // Further late image/code-block growth settled on next animation frame.
+      h.list.scrollHeight = 5400;
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(4800);
+      expect(h.getState().followingTail).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("cancels settle guard and releases followingTail on native scrollbar drag held beyond 800ms", () => {
+    let now = 5000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const h = setupViewportHarness();
+    try {
+      h.reading.followTail();
+      expect(h.list.scrollTop).toBe(4000);
+
+      // User grabs native scrollbar thumb directly on scroller.
+      h.list.dispatch("pointerdown");
+
+      // Hold scrollbar thumb longer than READER_INTENT_LEASE_MS (800ms), then drag upward while floor grows.
+      now += 1500;
+      h.list.scrollHeight = 5000; // floor 4000 -> 4400
+      h.list.scrollTop = 3600;
+      const scroll = h.viewport.readScroll();
+      expect(scroll?.movedByReader).toBe(true);
+      expect(scroll?.towardStart).toBe(true);
+      h.list.dispatch("scroll");
+      h.list.dispatch("scrollend");
+
+      // Flushing animation frames must never pull the user back to the bottom.
+      h.raf.flushFrame();
+      expect(h.getState().followingTail).toBe(false);
+      expect(h.list.scrollTop).toBe(3600);
+
+      // Releasing drag via pointermove with buttons === 0 cleans up active drag state.
+      h.dispatchWindow("pointermove", { buttons: 0 });
+      now += 1000;
+      h.list.scrollHeight = 5200;
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(3600);
+    } finally {
+      nowSpy.mockRestore();
+      h.cleanup();
+    }
+  });
+
+  it.each([
+    "beforematch",
+    "restore",
+    "scrollToTurn",
+    "scrollToResponseAnnotation",
+    "pauseFollowing",
+  ] as const)(
+    "immediately clears tail settle guard on %s without pulling back to bottom",
+    (entry) => {
+      const h = setupViewportHarness();
+      try {
+        h.reading.followTail();
+        expect(h.list.scrollTop).toBe(4000);
+
+        if (entry === "beforematch") {
+          h.list.dispatch("beforematch");
+        } else if (entry === "restore") {
+          h.viewport.restore({ anchorKey: "missing", anchorTop: 0, scrollTop: 1200 }, false);
+        } else if (entry === "scrollToTurn") {
+          h.viewport.scrollToTurn(1);
+        } else if (entry === "scrollToResponseAnnotation") {
+          h.viewport.scrollToResponseAnnotation({
+            id: "a1",
+            text: "quote",
+            comment: "note",
+            anchor: undefined,
+          } as never);
+        } else if (entry === "pauseFollowing") {
+          h.reading.pauseFollowing();
+        }
+
+        // Even if floor grows afterwards, flushing animation frames must not pull back to bottom.
+        h.list.scrollTop = 1200;
+        h.list.scrollHeight = 5600;
+        h.raf.flushFrame();
+        h.raf.flushFrame();
+        expect(h.list.scrollTop).toBe(1200);
+      } finally {
+        h.cleanup();
+      }
+    },
+  );
+
+  it("cancels settle guard on horizontal resize and never overrides widthResizeLock or upward scroll", () => {
+    const h = setupViewportHarness();
+    try {
+      h.reading.followTail();
+      expect(h.list.scrollTop).toBe(4000);
+
+      // Simulate horizontal resize while user is not following tail; settle guard must yield.
+      h.reading.pauseFollowing();
+      h.reading.followTail();
+      h.list.clientWidth = 640;
+      h.column.clientWidth = 640;
+      // Pause tail before width-resize scroll arrives so resize does not re-pin to tail.
+      h.reading.pauseFollowing();
+      h.list.scrollTop = 3200;
+      h.list.dispatch("scroll");
+      h.list.scrollHeight = 5500;
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(3200);
+
+      // Verify widthResizeLock itself suppresses tail settle arming.
+      h.reading.pauseFollowing();
+      h.viewport.alignAnchor({ anchorKey: "turn-1", anchorTop: 120, scrollTop: 1800 });
+      expect(h.viewport.hasActiveWidthResizeLock()).toBe(true);
+      h.list.scrollTop = 1800;
+      h.list.scrollHeight = 5900;
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(1800);
+      h.viewport.clearWidthResizeLock();
+
+      // Even when followTail was armed immediately before an explicit upward scroll (without intent),
+      // settle guard detects upward movement and yields without pulling back down.
+      h.reading.followTail();
+      expect(h.list.scrollTop).toBe(5300);
+      h.list.scrollTop = 2400;
+      h.list.scrollHeight = 6200;
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(2400);
+    } finally {
+      h.cleanup();
     }
   });
 });

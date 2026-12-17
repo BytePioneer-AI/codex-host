@@ -38,6 +38,7 @@ interface ViewportEvents {
   interact: () => void;
   olderIntent: () => void;
   beforeDetach?: () => void;
+  tailSettled?: (metrics: ViewportMetrics) => void;
 }
 
 interface ViewportElements {
@@ -123,6 +124,9 @@ export class ChatViewport {
   } | null = null;
   private readerIntentActive = false;
   private readerIntentDeadline = 0;
+  private scrollbarDragActive = false;
+  private tailSettleFrame: number | null = null;
+  private tailSettleRemaining = 0;
 
   /**
    * Bind to the containing scrollport and observe content and viewport sizes.
@@ -156,6 +160,7 @@ export class ChatViewport {
         if (this.elements !== elements) return;
         this.clearScrollableAncestorCache();
         const widthChanged = this.recordLayoutWidths();
+        if (widthChanged) this.cancelTailSettle();
         this.syncViewportWidth();
         this.invalidate();
         this.events?.resize(widthChanged);
@@ -174,6 +179,8 @@ export class ChatViewport {
     }
     this.stopPreserving();
     this.clearLiveAnchorTimer();
+    this.cancelTailSettle();
+    this.endScrollbarDrag(false);
     this.widthResizeLock = null;
     this.liveAnchor = null;
     this.readerIntentActive = false;
@@ -320,6 +327,7 @@ export class ChatViewport {
   }
 
   private hasActiveReaderIntent(): boolean {
+    if (this.scrollbarDragActive) return true;
     if (!this.readerIntentActive) return false;
     if (this.now() > this.readerIntentDeadline) {
       this.readerIntentActive = false;
@@ -332,6 +340,94 @@ export class ChatViewport {
   private markReaderIntent(): void {
     this.readerIntentActive = true;
     this.readerIntentDeadline = this.now() + READER_INTENT_LEASE_MS;
+  }
+
+  private beginScrollbarDrag(): void {
+    if (this.scrollbarDragActive) return;
+    this.scrollbarDragActive = true;
+    if (typeof window === "undefined") return;
+    window.addEventListener("pointerup", this.onScrollbarDragEnd, true);
+    window.addEventListener("pointercancel", this.onScrollbarDragEnd, true);
+    window.addEventListener("mouseup", this.onScrollbarDragEnd, true);
+    window.addEventListener("blur", this.onScrollbarDragEnd);
+    window.addEventListener("pointermove", this.onScrollbarPointerMove, true);
+  }
+
+  private endScrollbarDrag(extendLease = true): void {
+    if (!this.scrollbarDragActive) return;
+    this.scrollbarDragActive = false;
+    if (extendLease) {
+      this.markReaderIntent();
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pointerup", this.onScrollbarDragEnd, true);
+      window.removeEventListener("pointercancel", this.onScrollbarDragEnd, true);
+      window.removeEventListener("mouseup", this.onScrollbarDragEnd, true);
+      window.removeEventListener("blur", this.onScrollbarDragEnd);
+      window.removeEventListener("pointermove", this.onScrollbarPointerMove, true);
+    }
+  }
+
+  private readonly onScrollbarDragEnd = (): void => {
+    this.endScrollbarDrag(true);
+  };
+
+  private readonly onScrollbarPointerMove = (event: Event): void => {
+    if ("buttons" in event && (event as PointerEvent).buttons === 0) {
+      this.endScrollbarDrag(true);
+    }
+  };
+
+  /** Cancel any in-flight multi-frame bottom-settle guard immediately. */
+  cancelTailSettle(): void {
+    if (this.tailSettleFrame !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.tailSettleFrame);
+    }
+    this.tailSettleFrame = null;
+    this.tailSettleRemaining = 0;
+  }
+
+  /**
+   * Re-pin to the true floor across a few settling frames after `scrollToBottom`
+   * so asynchronous height growth (images, code blocks, collapsible bubbles) does
+   * not leave a tail-following view stranded short of the bottom. Yields
+   * immediately on any reader intent, explicit jump, width resize lock, or
+   * upward scroll movement.
+   */
+  private armTailPin(follow: ScrollFollow, settleFrames = 4): void {
+    this.cancelTailSettle();
+    if (typeof requestAnimationFrame !== "function" || settleFrames <= 0) return;
+    this.tailSettleRemaining = settleFrames;
+    const step = (): void => {
+      this.tailSettleFrame = null;
+      if (
+        this.elements === null ||
+        this.elements.scroller.isConnected === false ||
+        !follow.active ||
+        this.hasActiveReaderIntent() ||
+        this.hasActiveWidthResizeLock() ||
+        this.paging !== null
+      ) {
+        this.tailSettleRemaining = 0;
+        return;
+      }
+      const scroller = this.elements.scroller;
+      const metrics = scrollMetrics(scroller);
+      if (metrics.top < this.observation.top - 0.5) {
+        this.tailSettleRemaining = 0;
+        return;
+      }
+      if (metrics.floor - metrics.top > 1) {
+        const landed = follow.jump(scroller, metrics, metrics.floor);
+        this.observation = { top: landed.top, floor: landed.floor, landing: null };
+        this.events?.tailSettled?.(landed);
+      }
+      this.tailSettleRemaining -= 1;
+      if (this.tailSettleRemaining > 0) {
+        this.tailSettleFrame = requestAnimationFrame(step);
+      }
+    };
+    this.tailSettleFrame = requestAnimationFrame(step);
   }
 
   /**
@@ -351,9 +447,19 @@ export class ChatViewport {
       this.observation.floor !== null &&
       Math.abs(metrics.floor - this.observation.floor) > 0.5 &&
       !this.hasActiveReaderIntent();
+    // Asynchronous height growth (images, code blocks, overflow-anchor adjustments) can
+    // shift `scrollTop` forward by up to the floor growth delta without any reader input.
+    const passiveFloorGrowthShift =
+      !rawTowardStart &&
+      rawMoved &&
+      this.observation.floor !== null &&
+      metrics.floor > this.observation.floor + 0.5 &&
+      metrics.top - expectedTop <= metrics.floor - this.observation.floor + 1 &&
+      !this.hasActiveReaderIntent();
+    const passiveLayoutShift = passiveShrinkGrowClamp || passiveFloorGrowthShift;
     return {
       metrics,
-      movedByReader: rawMoved && !passiveShrinkGrowClamp,
+      movedByReader: rawMoved && !passiveLayoutShift,
       towardStart: rawTowardStart && !passiveShrinkGrowClamp,
     };
   }
@@ -555,6 +661,7 @@ export class ChatViewport {
    * @returns the actual landing, or null when its anchor is unavailable.
    */
   scrollToTurn(turn: number): ViewportLanding | null {
+    this.cancelTailSettle();
     const item = this.turns.find((candidate) => candidate.turn === turn);
     if (item === undefined) return null;
     const row = this.anchor(item.anchorKey, "node");
@@ -567,6 +674,7 @@ export class ChatViewport {
    * @returns the fallback landing, or null when no eligible row exists.
    */
   scrollToTurnAtOrAfter(turn: number): ViewportLanding | null {
+    this.cancelTailSettle();
     if (this.elements === null) return null;
     for (const row of this.elements.list.querySelectorAll<HTMLElement>(
       "[data-chat-turn]:not([hidden]):not([hidden] *)",
@@ -580,6 +688,7 @@ export class ChatViewport {
 
   /** Align the first visible line of a rendered response annotation near the reading line. */
   scrollToResponseAnnotation(annotation: DraftResponseAnnotation): ViewportLanding | null {
+    this.cancelTailSettle();
     const elements = this.elements;
     const anchor = annotation.anchor;
     if (elements === null || anchor === undefined) return null;
@@ -625,6 +734,7 @@ export class ChatViewport {
    * @returns the actual landing, or null while detached.
    */
   restore(position: ChatScrollPosition, deferRawFallback = false): ViewportLanding | null {
+    this.cancelTailSettle();
     this.clearPrependGuard();
     this.clearLiveAnchorTimer();
     this.widthResizeLock = null;
@@ -654,6 +764,7 @@ export class ChatViewport {
     fallbackPosition: ChatScrollPosition | null,
     captureIfMissing = false,
   ): ViewportLanding | null {
+    this.cancelTailSettle();
     const elements = this.elements;
     if (elements === null) return null;
     this.clearLiveAnchorTimer();
@@ -711,6 +822,7 @@ export class ChatViewport {
 
   /** Retain the first eligible transcript seat in DOM order; selection reads no geometry. */
   beginPaging(): void {
+    this.cancelTailSettle();
     this.stopPreserving();
     const row = this.elements?.list.querySelector<HTMLElement>(
       "[data-chat-paging-anchor]:not(:empty):not([hidden]):not([hidden] *)",
@@ -723,6 +835,7 @@ export class ChatViewport {
    * @param position - an explicit landing to retain; omitted callers capture the current reading position.
    */
   beginPreserving(position: ChatScrollPosition | null = this.capturePosition()): void {
+    this.cancelTailSettle();
     this.stopPreserving();
     if (position === null) return;
     const row = this.anchor(position.anchorKey);
@@ -969,10 +1082,14 @@ export class ChatViewport {
       turn: this.latestTurn,
     };
     this.observation = { top: landing.metrics.top, floor: landing.metrics.floor, landing };
+    if (!this.scrollbarDragActive && !this.hasActiveWidthResizeLock()) {
+      this.armTailPin(follow, 4);
+    }
     return landing;
   }
 
   private align(row: HTMLElement, offset: number, turn: number | null): ViewportLanding | null {
+    this.cancelTailSettle();
     this.clearPrependGuard();
     this.clearLiveAnchorTimer();
     this.widthResizeLock = null;
@@ -995,6 +1112,7 @@ export class ChatViewport {
     turn: number | null,
     anchor?: { key: string | undefined; top: number },
   ): ViewportLanding | null {
+    this.cancelTailSettle();
     if (this.elements === null) return null;
     // Preserve native top rubber-band overscroll when the target stays at or above the top edge.
     const preserveRubberBand = target <= 0 && metrics.top < 0;
@@ -1084,6 +1202,7 @@ export class ChatViewport {
     const widthChangedNow = this.hasLayoutWidthChanged();
     const lockActive = this.hasActiveWidthResizeLock();
     if (widthChangedNow) {
+      this.cancelTailSettle();
       this.recordLayoutWidths();
       const metrics = this.metrics();
       if (metrics !== null) {
@@ -1095,6 +1214,7 @@ export class ChatViewport {
       return;
     }
     if (lockActive && this.widthResizeLock !== null) {
+      this.cancelTailSettle();
       const metrics = this.metrics();
       if (metrics !== null) {
         const matchesExpectedTop =
@@ -1127,6 +1247,9 @@ export class ChatViewport {
     // Content commits and ResizeObserver handle prepend compensation separately.
     const scroll = this.readScroll();
     if (scroll !== null) {
+      if (scroll.towardStart) {
+        this.cancelTailSettle();
+      }
       if (scroll.movedByReader) {
         this.liveAnchor = null;
         this.scheduleLiveAnchorCapture();
@@ -1175,8 +1298,24 @@ export class ChatViewport {
       this.scrollableAncestorsCache = null;
       return;
     }
-    const isWheel = event instanceof WheelEvent;
-    if (event.target instanceof Element) {
+    if (event.type === "beforematch") {
+      this.cancelTailSettle();
+      this.markReaderIntent();
+      this.clearWidthResizeLock();
+      this.clearPrependGuard();
+      if (this.paging !== null) {
+        this.stopPreserving();
+        this.events?.interact();
+      }
+      return;
+    }
+    const isWheel = typeof WheelEvent !== "undefined" && event instanceof WheelEvent;
+    const isScrollbarPointerDown =
+      event.type === "pointerdown" && event.target === this.elements?.scroller;
+    if (event.type === "pointerdown" && !isScrollbarPointerDown && this.scrollbarDragActive) {
+      this.endScrollbarDrag(false);
+    }
+    if (typeof Element !== "undefined" && event.target instanceof Element) {
       if (event.target.closest("[data-turn-navigation]")) return;
       if (
         !isWheel &&
@@ -1195,12 +1334,15 @@ export class ChatViewport {
       return;
     if (
       event.type === "keydown" &&
-      (!(event instanceof KeyboardEvent) || !SCROLL_KEYS.has(event.key))
+      (typeof KeyboardEvent === "undefined" ||
+        !(event instanceof KeyboardEvent) ||
+        !SCROLL_KEYS.has(event.key))
     )
       return;
     let older = isWheel
       ? event.deltaY < 0
-      : event instanceof KeyboardEvent &&
+      : typeof KeyboardEvent !== "undefined" &&
+        event instanceof KeyboardEvent &&
         (["ArrowUp", "PageUp", "Home"].includes(event.key) ||
           (event.key === " " && event.shiftKey));
     if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
@@ -1209,7 +1351,10 @@ export class ChatViewport {
       // an in-flight paging anchor (touch pointerdown arrives even earlier).
       if (event.type === "touchstart" || y === undefined || this.touchY === null) {
         this.touchY = y ?? null;
-        if (event.type === "touchstart") this.markReaderIntent();
+        if (event.type === "touchstart") {
+          this.cancelTailSettle();
+          this.markReaderIntent();
+        }
         return;
       }
       const deltaY = y - this.touchY;
@@ -1218,10 +1363,19 @@ export class ChatViewport {
       this.touchY = y;
       older = deltaY > 0;
     }
-    if (event instanceof PointerEvent && event.pointerType === "touch") return;
+    if (
+      typeof PointerEvent !== "undefined" &&
+      event instanceof PointerEvent &&
+      event.pointerType === "touch"
+    )
+      return;
     // Inner scrollports (tool/code panels and multi-line composer editors) own
     // gestures in directions where they still have remaining scroll room.
-    if (event.target instanceof Element && this.elements !== null) {
+    if (
+      typeof Element !== "undefined" &&
+      event.target instanceof Element &&
+      this.elements !== null
+    ) {
       const ancestors = this.scrollableAncestorsFor(event.target, this.elements.scroller);
       for (let i = 0; i < ancestors.length; i += 1) {
         const node = ancestors[i]!;
@@ -1238,15 +1392,16 @@ export class ChatViewport {
         }
       }
     }
-    const isScrollbarPointerDown =
-      event.type === "pointerdown" && event.target === this.elements?.scroller;
     if (
       isWheel ||
       event.type === "touchmove" ||
       event.type === "keydown" ||
-      event.type === "beforematch" ||
       isScrollbarPointerDown
     ) {
+      this.cancelTailSettle();
+      if (isScrollbarPointerDown) {
+        this.beginScrollbarDrag();
+      }
       this.markReaderIntent();
       this.clearWidthResizeLock();
     }

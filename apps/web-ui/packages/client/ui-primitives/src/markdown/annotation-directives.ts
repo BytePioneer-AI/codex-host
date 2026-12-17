@@ -3,14 +3,14 @@ import type { Text } from "mdast";
 import type { CompileContext, Extension as MdastExtension, Token } from "mdast-util-from-markdown";
 import type { Construct, Extension, State } from "micromark-util-types";
 import { decodeString } from "micromark-util-decode-string";
-import { readOutputMarker, templateReference, type OutputText } from "./output-markers.ts";
 import { codes } from "micromark-util-symbol";
+import { outputDirective, readOutputMarker, type OutputNode } from "./output-markers.ts";
 
 declare module "micromark-util-types" {
   interface TokenTypeMap {
     codexAnnotation: "codexAnnotation";
     codexFileCitation: "codexFileCitation";
-    codexOutputText: "codexOutputText";
+    codexOutput: "codexOutput";
   }
 }
 
@@ -31,8 +31,6 @@ export interface CodexFileCitationNode {
   type: "codexFileCitation";
   /** Cited file path exactly as the attribute carried it (decoded once). */
   path: string;
-  /** Friendly name for a skill output. */
-  label?: string | undefined;
   /** Optional citation purpose (`source`, `workspace`, …); absent when unattributed. */
   purpose?: string | undefined;
   position?: Text["position"];
@@ -42,23 +40,22 @@ declare module "mdast" {
   interface PhrasingContentMap {
     codexAnnotation: CodexAnnotationNode;
     codexFileCitation: CodexFileCitationNode;
-    codexOutputText: OutputText;
+    codexOutput: OutputNode;
   }
   interface RootContentMap {
     codexAnnotation: CodexAnnotationNode;
     codexFileCitation: CodexFileCitationNode;
-    codexOutputText: OutputText;
+    codexOutput: OutputNode;
   }
 }
 
 const ANNOTATION_DIRECTIVE = ":codex-annotation";
 const FILE_CITATION_DIRECTIVE = ":codex-file-citation";
-const TEMPLATE = "::artifact-template";
 const SPACE = /[ \t\v\f\ufeff]/;
 const NUMBER =
   /^-?(?:0[xX][\da-fA-F](?:_?[\da-fA-F])*|0[oO][0-7](?:_?[0-7])*|0[bB][01](?:_?[01])*|(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?)n?/;
 
-type DirectiveNode = CodexAnnotationNode | CodexFileCitationNode | OutputText;
+type DirectiveNode = CodexAnnotationNode | CodexFileCitationNode | OutputNode;
 type DirectiveToken = Token & { reference: DirectiveNode };
 interface Directive {
   end: number;
@@ -133,9 +130,10 @@ function readDirective(
   source: string,
   start: number,
   lastClosingBrace: number,
-): Directive | undefined {
-  const matchedName = source.startsWith(TEMPLATE + "{", start)
-    ? TEMPLATE
+  lastLineBreak: number,
+): Directive | "pending" | undefined {
+  const matchedName = source.startsWith(outputDirective.name + "{", start)
+    ? outputDirective.name
     : source.startsWith(FILE_CITATION_DIRECTIVE, start)
       ? FILE_CITATION_DIRECTIVE
       : ANNOTATION_DIRECTIVE;
@@ -156,7 +154,11 @@ function readDirective(
       end = close + 1;
       if (attributesStart < 0) initialLabels++;
     } else if (source[end] === "{") {
-      if (end >= lastClosingBrace) break;
+      const canDefer = matchedName !== ANNOTATION_DIRECTIVE && attributesStart < 0;
+      if (end >= lastClosingBrace) {
+        if (canDefer && end > lastLineBreak) return "pending";
+        break;
+      }
       let quote: string | undefined;
       let quotedBrace = false;
       let close = end + 1;
@@ -174,6 +176,7 @@ function readDirective(
         }
       }
       if (source[close] !== "}") {
+        if (canDefer && close === source.length) return "pending";
         if (quotedBrace) return undefined;
         break;
       }
@@ -209,8 +212,8 @@ function readDirective(
     };
   }
   if (!validName || attributesStart < 0) return undefined;
-  if (matchedName === TEMPLATE) {
-    const node = templateReference(attributes);
+  if (matchedName === outputDirective.name) {
+    const node = outputDirective.decode(attributes);
     return node && { end, node };
   }
   const path = attributes.get("path");
@@ -236,25 +239,24 @@ function exitDirective(this: CompileContext, token: Token): void {
  * micromark codes (tabs expand to virtual spaces and line endings are virtual).
  */
 export function annotationDirectiveSyntax(source: string, streaming = false): Extension {
-  // Past the last closing brace, only name tokens are possible. This avoids
-  // scanning the same unfinished tail at every directive in a streaming reply.
+  // Precompute boundaries so unfinished directives never rescan the entire tail.
   const lastClosingBrace = source.lastIndexOf("}");
+  const lastLineBreak = Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r"));
   const construct: Construct = {
     name: "codexAnnotation",
     tokenize(effects, ok, nok) {
       const context = this;
       const offset = context.now().offset;
-      let directive: Directive | undefined =
+      let directive =
         source[offset] === "\ue200"
-          ? readOutputMarker(source, offset, streaming)
-          : readDirective(source, offset, lastClosingBrace);
-      if (
-        !directive &&
-        streaming &&
-        source[offset] === ":" &&
-        /^(?:::artifact-template|:codex-file-citation)\{[^}\r\n]*$/u.test(source.slice(offset))
-      ) {
-        directive = { end: source.length, node: { type: "codexOutputText", value: "" } };
+          ? readOutputMarker(source, offset)
+          : readDirective(source, offset, lastClosingBrace, lastLineBreak);
+      if (directive === "pending") {
+        // Keep the existing incomplete citation grammar. Interrupted outputs are
+        // literal, so Markdown cannot unescape paths or activate nested links.
+        if (!streaming && source.startsWith(FILE_CITATION_DIRECTIVE, offset)) return nok;
+        const value = streaming ? "" : source.slice(offset);
+        directive = { end: source.length, node: { type: "codexOutput", value } };
       }
       if (!directive) return nok;
       const { end, node } = directive;
@@ -286,12 +288,12 @@ export function annotationDirectiveMdast(): MdastExtension {
     enter: {
       codexAnnotation: enterDirective,
       codexFileCitation: enterDirective,
-      codexOutputText: enterDirective,
+      codexOutput: enterDirective,
     },
     exit: {
       codexAnnotation: exitDirective,
       codexFileCitation: exitDirective,
-      codexOutputText: exitDirective,
+      codexOutput: exitDirective,
     },
   };
 }

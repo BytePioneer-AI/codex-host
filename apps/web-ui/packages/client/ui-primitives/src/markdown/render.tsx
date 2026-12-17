@@ -24,6 +24,7 @@ import type * as Md from "mdast";
 import type {} from "mdast-util-math";
 import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
+import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { isLocalFilePath, parseFileLink } from "./file-link.ts";
@@ -449,7 +450,7 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       // commands, partial URLs, and other schemes stay inert. The value is
       // authored text, not a parsed destination, so no normalizeUri: port,
       // path, and query render unchanged.
-      const href = inlineCodeHttpUrl(value);
+      const href = absoluteHttpUrl(value);
       if (href !== undefined) return <code key={key}>{renderSafeLink(href, [value], "link")}</code>;
       // A token the owner's file-mention vocabulary recognizes opens that
       // file; the resolver, not this renderer, decides what names a file.
@@ -500,17 +501,20 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
         </span>
       );
     }
-    case "codexOutputText":
-      return node.value;
+    case "codexOutput":
     case "codexFileCitation": {
-      const label = node.label ?? node.path;
-      if (context.inLink || !node.path.trim()) return label;
-      if (/^https?:\/\//i.test(node.path)) return renderSafeLink(node.path, [label], key);
-      const citation = isLocalFilePath(node.path)
-        ? context.fileCitations?.resolve(node.path)
-        : undefined;
-      if (citation === undefined) return label;
-      return <MarkdownFileCitation key={key} path={node.path} label={label} citation={citation} />;
+      const path = node.path;
+      const label = node.type === "codexOutput" ? node.value : node.path;
+      if (path && !context.inLink) {
+        if (/^https?:\/\//i.test(path) && absoluteHttpUrl(path)) {
+          return renderSafeLink(path, [label], key);
+        }
+        const citation = isLocalFilePath(path) ? context.fileCitations?.resolve(path) : undefined;
+        if (citation)
+          return <MarkdownFileCitation key={key} path={path} label={label} citation={citation} />;
+      }
+      // Unresolved harness citations retain their purpose and original syntax.
+      return node.type === "codexOutput" ? node.value : fileCitationMarker(node);
     }
     case "html":
       // No HTML parser enters the pipeline: raw HTML stays literal text.
@@ -960,11 +964,18 @@ function MarkdownFileCitation({
   );
 }
 
-/**
- * The complete inline-code value when it is exactly an absolute HTTP(S) URL
- * (no surrounding whitespace); anything else stays inert code.
- */
-function inlineCodeHttpUrl(value: string): string | undefined {
+/** Rebuild the raw marker of an unresolvable file citation, preserving the data. */
+function fileCitationMarker(node: CodexFileCitationNode): string {
+  const path = node.path.replaceAll('"', '\\"');
+  const attributes =
+    node.purpose === undefined
+      ? `path="${path}"`
+      : `path="${path}" purpose="${node.purpose.replaceAll('"', '\\"')}"`;
+  return `:codex-file-citation{${attributes}}`;
+}
+
+/** Only a complete HTTP(S) URL without surrounding whitespace can become a link. */
+function absoluteHttpUrl(value: string): string | undefined {
   if (value.trim() !== value) return undefined;
   try {
     const protocol = new URL(value).protocol;

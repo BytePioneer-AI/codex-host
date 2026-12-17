@@ -238,7 +238,7 @@ export const MarkdownText = memo(function MarkdownText({
   fileMentions?: MarkdownFileMentions | undefined;
   pathImages?: MarkdownPathImages | undefined;
   responseAnnotations?: MarkdownResponseAnnotations | undefined;
-  /** Harness file citations: opens `:codex-file-citation{path="..."}` markers; absent keeps the readable label. */
+  /** Harness file citations: opens `:codex-file-citation{path="..."}` markers; absent keeps the marker text. */
   fileCitations?: MarkdownFileMentions | undefined;
   variant?: "body" | "compact";
 }) {

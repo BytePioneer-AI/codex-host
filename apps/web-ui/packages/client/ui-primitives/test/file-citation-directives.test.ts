@@ -59,52 +59,46 @@ describe("file-citation directive grammar", () => {
   });
 });
 
-describe("skill outputs", () => {
+describe("assistant output markers", () => {
   const path = "D:\\Demo #1\\50%\\图.html";
   const marker = "\ue200visualize\ue202" + JSON.stringify({ path, mode: "wide" }) + "\ue201";
   const template =
     '::artifact-template{skill_name="artifact-template-report" skill_directory="/tmp/My Template" display_name="Report" artifact_kind="document"}';
 
-  it.each([parseGfm, parseGfmWithMath])("parses local outputs in %s", (parse) => {
-    expect(parse(marker + " " + template).children[0]).toMatchObject({
+  it.each([
+    ["GFM", parseGfm],
+    ["GFM with math", parseGfmWithMath],
+  ] as const)("resolves only supported outputs in %s", (_, parse) => {
+    const unknown =
+      '\ue200new-output\ue202{"title":"[x](https://example.org)","path":"/tmp/new.html"}\ue201';
+    const paragraph = parse(marker + " " + template + " " + unknown).children[0];
+    expect(paragraph).toMatchObject({
       children: [
-        { type: "codexFileCitation", path, label: "图.html" },
+        { type: "codexOutput", path, value: "图.html" },
         { type: "text", value: " " },
-        { type: "codexFileCitation", path: "/tmp/My Template/SKILL.md", label: "Report" },
+        { type: "codexOutput", path: "/tmp/My Template/SKILL.md", value: "Report" },
+        { type: "text", value: " " },
+        { type: "codexOutput", value: "new-output · [x](https://example.org)" },
       ],
     });
-    expect(extractMarkdownPlainText(marker)).toBe("图.html");
+    expect(paragraph).not.toHaveProperty("children.4.path");
   });
 
   it("defers only unfinished output tails during streaming", () => {
-    const incomplete = marker.slice(0, -4);
-    expect(parseGfm(incomplete, true).children[0]).toMatchObject({
-      children: [{ type: "codexOutputText", value: "" }],
-    });
-    expect(parseGfm(incomplete).children[0]).toMatchObject({ children: [{ type: "text" }] });
+    for (const input of [
+      marker.slice(0, -4),
+      template.slice(0, -1),
+      ':codex-file-citation{path="a}b',
+    ]) {
+      expect(parseGfm(input, true).children[0]).toMatchObject({
+        children: [{ type: "codexOutput", value: "" }],
+      });
+      expect(firstChildOf(input)).toMatchObject({ value: input });
+    }
   });
-
-  it.each([parseGfm, parseGfmWithMath])(
-    "keeps unknown outputs inert, including embedded links",
-    (parse) => {
-      const payload = '{"path":"/tmp/new.html","text":"[x](https://example.org)"}';
-      const input = "\ue200new-output\ue202" + payload + "\ue201";
-      expect(parse(input).children[0]).toMatchObject({
-        children: [{ type: "codexOutputText", value: "new-output · " + payload }],
-      });
-      expect(extractMarkdownPlainText("\ue200cite\ue202ref1\ue202ref2\ue201")).toBe(
-        "cite · ref1 · ref2",
-      );
-      expect(firstChildOf("\u0060" + input + "\u0060")).toMatchObject({
-        type: "inlineCode",
-        value: input,
-      });
-    },
-  );
 
   it("keeps examples literal and unsupported targets inactive", () => {
     for (const input of [
-      marker.slice(0, -1),
       marker.replace("{", "{!"),
       '\ue200visualize\ue202{"path":"https://example.org/page.html"}\ue201',
       '\ue200visualize\ue202{"path":"//share/a.html"}\ue201',
@@ -112,8 +106,12 @@ describe("skill outputs", () => {
       marker.replace("visualize", "other"),
       template.replace("/tmp/My Template", "javascript:bad"),
     ]) {
-      expect(firstChildOf(input)?.type).not.toBe("codexFileCitation");
+      expect(firstChildOf(input)).not.toHaveProperty("path");
     }
+    expect(extractMarkdownPlainText(marker + " " + template)).toBe("图.html Report");
+    expect(extractMarkdownPlainText("\ue200cite\ue202ref1\ue202ref2\ue201")).toBe(
+      "cite · ref1 · ref2",
+    );
     expect(firstChildOf("`" + marker + "`")).toMatchObject({ type: "inlineCode", value: marker });
     expect(parseGfm("~~~\n" + template + "\n~~~").children[0]).toMatchObject({
       type: "code",

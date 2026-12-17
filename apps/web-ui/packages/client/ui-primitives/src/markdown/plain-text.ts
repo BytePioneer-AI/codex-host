@@ -23,13 +23,12 @@ interface MarkdownNode {
   alt?: string;
   /** Harness file citations carry the path they cite. */
   path?: string;
-  label?: string;
   children?: MarkdownNode[];
 }
 
 function inlineText(node: MarkdownNode): string {
   switch (node.type) {
-    case "codexOutputText":
+    case "codexOutput":
     case "text":
     case "inlineCode":
     case "code":
@@ -48,7 +47,7 @@ function inlineText(node: MarkdownNode): string {
     // A file citation contributes the path it cites: the projection keeps the
     // referenced file name even where no opener exists.
     case "codexFileCitation":
-      return node.label ?? node.path ?? "";
+      return node.path ?? "";
     default:
       return node.children?.map(inlineText).join("") ?? "";
   }

@@ -161,12 +161,18 @@ export interface GroupStoreState {
   readonly createModalOpen: boolean;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
+  /** True while dissolve-triggered member archival is in flight so LazyGroupOverlays stays mounted. */
+  readonly deleteArchiving: boolean;
   /** Whether Group Chats are shown in the sidebar (togglable from sidebar or Settings -> Appearance). */
   readonly showInSidebar: boolean;
   /** Monotonic sequence for the one-shot "Hidden, re-enable in Settings" toast. */
   readonly hideToastSeq: number | null;
   /** Shell-overlay notice toast that survives main-panel unmount (e.g. thread jumps). */
-  readonly noticeToast: { readonly seq: number; readonly text: string } | null;
+  readonly noticeToast: {
+    readonly seq: number;
+    readonly text: string;
+    readonly holdMs?: number | undefined;
+  } | null;
 }
 
 export interface GroupSidebarMetaSnapshot {
@@ -341,6 +347,7 @@ export class GroupStoreCore {
     createModalOpen: false,
     renameRoomId: null,
     deleteRoomId: null,
+    deleteArchiving: false,
     showInSidebar: readPersistedShowInSidebar(),
     hideToastSeq: null,
     noticeToast: null,
@@ -1259,6 +1266,13 @@ export class GroupStoreCore {
     });
   }
 
+  setDeleteArchiving(active: boolean): void {
+    if (this.store.getSnapshot().deleteArchiving === active) return;
+    this.store.update((draft) => {
+      draft.deleteArchiving = active;
+    });
+  }
+
   setShowInSidebar(
     visible: boolean,
     options?: { readonly notify?: boolean; readonly fromSync?: boolean },
@@ -1295,11 +1309,12 @@ export class GroupStoreCore {
   }
 
   /** Show a shell-level toast that stays visible even after jumping from Group Chat to a member Thread. */
-  showNotice(text: string): void {
+  showNotice(text: string, options?: { readonly holdMs?: number | undefined }): void {
     this.noticeToastCounter += 1;
     const seq = this.noticeToastCounter;
+    const holdMs = options?.holdMs;
     this.store.update((draft) => {
-      draft.noticeToast = { seq, text };
+      draft.noticeToast = holdMs !== undefined ? { seq, text, holdMs } : { seq, text };
     });
   }
 

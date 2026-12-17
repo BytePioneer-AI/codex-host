@@ -149,13 +149,32 @@
   letter-spacing: max(0px, calc(2ch - 1em));
 }
 
+/* Preserve a single text selection and center fallback glyphs in their
+   assigned columns. Clip long strokes to the edge of the next cell. */
+.diagramSymbol {
+  display: inline-flex;
+  justify-content: center;
+  vertical-align: top;
+  height: 1lh;
+}
+
+.diagramStroke {
+  overflow: clip;
+}
+
+.diagram[data-code-wrap="false"] :where(pre) {
+  line-height: 1.12;
+  letter-spacing: normal;
+  font-kerning: none;
+}
+
 /* When no custom code font is active, let iOS/Android spatial diagrams resolve
    to system monospace (with 1ch box-drawing glyphs) before Courier + CJK
    fallback, while leaving desktop and ordinary code blocks untouched. */
 :global(html:not([data-dsh-code-font])) .diagram[data-code-wrap="false"] :where(pre) {
   font-family:
     "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, ui-monospace,
-    "Roboto Mono", Courier, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC";
+    "Roboto Mono", Courier, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
 }
 
 .card :where(pre) {

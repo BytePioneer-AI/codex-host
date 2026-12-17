@@ -1568,5 +1568,5 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
 ]);
 
 function isInvalidParams(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && error.code === -32602;
+  return isRecord(error) && (error.code === -32602 || error.jsonRpcCode === -32602);
 }

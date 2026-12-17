@@ -162,19 +162,40 @@ export function deriveActivityView(
   // A hidden seat's earlier Threads fold like the seat's current Thread. A Thread any room
   // shows as a visible seat (current or earlier) stays a row of its own.
   const visibleSeatIds = new Set<string>();
+  const hiddenSeatIds = new Set<string>();
   const hiddenSeatFormerIds = new Set<string>();
   for (const room of groupRooms) {
     const roomHidden = new Set<string>(room.hiddenMemberThreadIds ?? []);
     for (const id of room.memberThreadIds ?? []) {
-      if (!roomHidden.has(id)) visibleSeatIds.add(id);
+      if (roomHidden.has(id)) hiddenSeatIds.add(id);
+      else visibleSeatIds.add(id);
     }
     for (const member of room.members ?? []) {
       const seatIds = roomHidden.has(member.threadId) ? hiddenSeatFormerIds : visibleSeatIds;
       for (const formerThreadId of member.formerThreadIds ?? []) seatIds.add(formerThreadId);
     }
   }
-  for (const id of visibleSeatIds) hiddenSeatFormerIds.delete(id);
+  for (const id of visibleSeatIds) {
+    hiddenSeatFormerIds.delete(id);
+    hiddenSeatIds.delete(id);
+  }
   const rawForestById = indexThreadForest(forest);
+  // A visible seat's ordinary delegated descendants stay in the visible forest with it, even
+  // when a hidden seat encloses the visible seat. Hidden seats and their earlier Threads still
+  // act as boundaries that fold their own subtrees.
+  const protectedIds = new Set<string>();
+  const protectVisibleSeatSubtree = (node: SessionNode): void => {
+    if (protectedIds.has(node.id)) return;
+    protectedIds.add(node.id);
+    for (const child of node.tree?.children ?? []) {
+      if (hiddenSeatIds.has(child.id) || hiddenSeatFormerIds.has(child.id)) continue;
+      protectVisibleSeatSubtree(child);
+    }
+  };
+  for (const id of visibleSeatIds) {
+    const node = rawForestById.get(id);
+    if (node !== undefined) protectVisibleSeatSubtree(node);
+  }
   const memberTreeContext: GroupMemberTreeContext = {
     list,
     pinnedSessionIds: rowState.pinnedSessionIds,
@@ -197,13 +218,15 @@ export function deriveActivityView(
     // contains, so those stay reachable as standalone rows.
     const shownHiddenIds = new Set<string>();
     const fold = (node: SessionNode): void => {
-      if (visibleSeatIds.has(node.id)) return;
+      if (visibleSeatIds.has(node.id) || protectedIds.has(node.id)) return;
       shownHiddenIds.add(node.id);
       for (const child of node.tree?.children ?? []) fold(child);
     };
     for (const memberNodes of memberNodesByRoom) {
       for (const id of collectGroupShownMemberIds(memberNodes)) {
-        if (hiddenMemberIds.has(id) && !visibleSeatIds.has(id)) shownHiddenIds.add(id);
+        if (hiddenMemberIds.has(id) && !visibleSeatIds.has(id) && !protectedIds.has(id)) {
+          shownHiddenIds.add(id);
+        }
       }
       // Earlier Threads sit directly beneath their hidden seat's row, which may itself be
       // nested inside another member's subtree.

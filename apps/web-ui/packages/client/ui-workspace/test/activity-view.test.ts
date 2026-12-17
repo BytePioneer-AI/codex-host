@@ -1097,6 +1097,80 @@ describe("deriveActivityView", () => {
     ]);
   });
 
+  it("keeps a visible seat's earlier delegated descendants when a hidden seat encloses them", () => {
+    const list = makeList([
+      makeSession("hidden-seat", { updatedAt: 100 }),
+      makeSession("earlier", { parent: "hidden-seat", updatedAt: 110 }),
+      makeSession("earlier-runner", { parent: "earlier", running: true, updatedAt: 500 }),
+      makeSession("visible-seat", { updatedAt: 120 }),
+    ]);
+    const statuses = makeStatuses({ "earlier-runner": { running: true } });
+    const rooms = [
+      makeRoom("room-earlier-delegated", {
+        updatedAt: 100,
+        memberThreadIds: ["hidden-seat", "visible-seat"],
+        hiddenMemberThreadIds: ["hidden-seat", "earlier", "earlier-runner"],
+        formerThreadIds: { "visible-seat": ["earlier"] },
+      }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    // `earlier` is a visible seat, so its delegated runner stays in its own row and rolls
+    // activity up to it instead of being folded into the group row alone.
+    expect(projection.entries.map(entryLabel)).toEqual([
+      "session:earlier",
+      "group:room-earlier-delegated",
+    ]);
+    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("earlier")]);
+    expect(projection.entries[0]?.priority).toBe(1);
+    expect(projection.rows[0]?.tree?.children.map((child) => child.id)).toEqual([
+      SessionId("earlier-runner"),
+    ]);
+    expect(projection.runningCount).toBe(1);
+    expect(projection.hasAttention).toBe(false);
+    const groupEntry = projection.entries[1];
+    if (groupEntry?.kind !== "group") throw new Error("expected a group entry");
+    expect(groupEntry.priority).toBe(1);
+    expect(groupEntry.memberNodes[0]?.tree?.descendantIds).toEqual([
+      SessionId("earlier"),
+      SessionId("earlier-runner"),
+    ]);
+  });
+
+  it("still folds a hidden sibling of a visible seat's earlier delegated thread", () => {
+    const list = makeList([
+      makeSession("hidden-seat", { updatedAt: 100 }),
+      makeSession("earlier", { parent: "hidden-seat", updatedAt: 110 }),
+      makeSession("earlier-runner", { parent: "earlier", running: true, updatedAt: 500 }),
+      makeSession("hidden-sibling", { parent: "hidden-seat", running: true, updatedAt: 400 }),
+      makeSession("visible-seat", { updatedAt: 120 }),
+    ]);
+    const statuses = makeStatuses({
+      "earlier-runner": { running: true },
+      "hidden-sibling": { running: true },
+    });
+    const rooms = [
+      makeRoom("room-earlier-delegated", {
+        updatedAt: 100,
+        memberThreadIds: ["hidden-seat", "visible-seat"],
+        hiddenMemberThreadIds: ["hidden-seat", "earlier", "earlier-runner", "hidden-sibling"],
+        formerThreadIds: { "visible-seat": ["earlier"] },
+      }),
+    ];
+
+    const projection = deriveActivityView(list, defaultRowState, statuses, rooms);
+
+    // Only the visible seat keeps its row; the hidden sibling still folds into the group.
+    expect(projection.entries.map(entryLabel)).toEqual([
+      "session:earlier",
+      "group:room-earlier-delegated",
+    ]);
+    expect(projection.rows.map((row) => row.id)).toEqual([SessionId("earlier")]);
+    expect(projection.runningCount).toBe(2);
+    expect(projection.hasAttention).toBe(false);
+  });
+
   it("mounts an earlier thread beneath its seat when an enclosing earlier thread cannot attach to a current member", () => {
     const list = makeList([
       makeSession("old-enclosing", { updatedAt: 100 }),

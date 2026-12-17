@@ -24,7 +24,7 @@ import {
 import type { DockIntents, DockLabels, TabRenderer } from "../contract/adapter.ts";
 import type { FloatRect, LayoutState, PaneId, TabId, TabRecord } from "../contract/types.ts";
 import { FLOAT_MIN_SIZE } from "../engine/constraints.ts";
-import { clampFloatRect, movedRect, resizedRect } from "../engine/geometry.ts";
+import { clampFloatRect, movedRect, passedThreshold, resizedRect } from "../engine/geometry.ts";
 import { floatRect, getPane, getTab, onlyTabId } from "../engine/tree.ts";
 import { useGesture } from "./pointer.ts";
 import { TabTitle } from "./TabTitle.tsx";
@@ -202,8 +202,13 @@ export function useFloatGestures(
     const rect = clampToViewport(saved, liveViewport);
     const start: FloatDrag = { mode, originX: event.clientX, originY: event.clientY, rect };
     const canDockOnMove = mode === "move" && state.expanded && dockDrop !== undefined;
+    let dragging = false;
     begin(event.currentTarget, event.pointerId, {
       move: (moved) => {
+        if (!dragging) {
+          if (!passedThreshold(start.originX, start.originY, moved.clientX, moved.clientY)) return;
+          dragging = true;
+        }
         const docking = canDockOnMove && dockDrop.preview(moved.clientX, moved.clientY);
         setPreview({
           paneId,
@@ -212,6 +217,13 @@ export function useFloatGestures(
         });
       },
       up: (released) => {
+        const dragged =
+          dragging ||
+          passedThreshold(start.originX, start.originY, released.clientX, released.clientY);
+        if (!dragged) {
+          raise(paneId);
+          return;
+        }
         if (canDockOnMove && dockDrop.commit(tabId, released.clientX, released.clientY)) return;
         const next = draggedRect(start, released.clientX, released.clientY, liveViewport);
         if (sameRect(next, saved)) raise(paneId);

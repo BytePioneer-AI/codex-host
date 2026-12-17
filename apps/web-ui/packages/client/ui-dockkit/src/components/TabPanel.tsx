@@ -513,6 +513,7 @@ export function TabStrip({
                 }}
                 onClick={(event) => {
                   event.stopPropagation();
+                  focusWithoutRing(event.currentTarget, { preventScroll: true });
                   activate(tabId);
                 }}
                 onKeyDown={(event) => {
@@ -594,6 +595,7 @@ export function TabStrip({
                       callbacks.onFloatTab !== undefined &&
                       callbacks.labels.floatTab !== undefined
                         ? () => {
+                            focusWithoutRing(menu.anchor, { preventScroll: true });
                             setMenu(undefined);
                             callbacks.onFloatTab?.(tabId);
                           }

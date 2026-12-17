@@ -12,10 +12,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import { focusWithoutRing } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DockIntents, DockLabels, TabMenuExtras, TabRenderer } from "../contract/adapter.ts";
 import type { LayoutState, PaneId, SplitId, TabId } from "../contract/types.ts";
 import { clampSizes, FLOAT_DEFAULT_SIZE, MIN_PANE_FRACTION } from "../engine/constraints.ts";
-import { getSplit, topRightPaneId } from "../engine/tree.ts";
+import { findTabPane, getSplit, topRightPaneId } from "../engine/tree.ts";
 import type { DropTarget, HalvesFit } from "../engine/geometry.ts";
 import {
   containsPoint,
@@ -320,9 +321,29 @@ function Surface({
   const surface = useRef<HTMLDivElement | null>(null);
   const [preview, setPreview] = useState<Preview>(NO_PREVIEW);
   const [fits, setFits] = useState(NO_FITS);
+  const [pendingFloatTab, setPendingFloatTab] = useState<TabId | undefined>(undefined);
   const begin = useGesture(() => {
     setPreview(NO_PREVIEW);
   });
+
+  useEffect(() => {
+    if (pendingFloatTab === undefined) return;
+    setPendingFloatTab(undefined);
+    const root = surface.current;
+    const doc = root?.ownerDocument ?? (typeof document === "undefined" ? undefined : document);
+    if (doc === undefined || state.tabs[pendingFloatTab] === undefined) return;
+    const pane = findTabPane(state, pendingFloatTab);
+    if (pane.host !== "float") return;
+    const findFloat = (scope: ParentNode): HTMLElement | undefined =>
+      [...scope.querySelectorAll<HTMLElement>("[data-dockkit-float]")].find(
+        (element) =>
+          element.dataset.dockkitFloat === pane.id &&
+          element.closest('[inert], [hidden], [aria-hidden="true"]') === null,
+      );
+    const floatElement = (root !== null ? findFloat(root) : undefined) ?? findFloat(doc);
+    if (floatElement === undefined || floatElement.contains(doc.activeElement)) return;
+    focusWithoutRing(floatElement, { preventScroll: true });
+  }, [pendingFloatTab, state]);
 
   /** Run `use` on the surface element, which every commit and every press inside it has mounted. */
   const withSurface = useCallback((use: (root: HTMLElement) => void): void => {
@@ -412,6 +433,7 @@ function Surface({
         },
         readFloatViewport(),
       );
+      setPendingFloatTab(tabId);
       intents.floatTab(tabId, rect);
     },
     // A press is not yet a drag: the chip lifts, and the drop preview follows,

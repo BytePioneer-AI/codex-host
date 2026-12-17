@@ -189,24 +189,24 @@ export class ChatReading {
   }
 
   /** Land at the current floor and clear saved reader position. */
-  followTail(): void {
+  followTail(): ViewportLanding | null {
     this.restoreMode = null;
     const landing = this.viewport.scrollToBottom(this.follow);
-    if (landing === null) return;
+    if (landing === null) return null;
     this.cancelPending();
     this.commit(landing, true, this.viewport.latestTurn);
+    return landing;
   }
 
   /** Restore the Session's semantic position, or follow the tail when none is saved. */
-  restore(): void {
+  restore(): ViewportLanding | null {
     const saved = this.store.read();
     if (saved === null) {
       this.restoreMode = null;
-      this.followTail();
-      return;
+      return this.followTail();
     }
     const landing = this.viewport.restore(saved, this.tailHydrating);
-    if (landing === null) return;
+    if (landing === null) return null;
     this.cancelPending();
     const anchorMissingWhileHydrating = this.tailHydrating && landing.anchorMissing === true;
     const clampedWhileBounded = this.tailBounded && landing.clampedBottom === true;
@@ -225,6 +225,7 @@ export class ChatReading {
       if (position !== null) this.store.save(position);
     }
     this.refreshActiveTurn();
+    return landing;
   }
 
   /**
@@ -366,6 +367,7 @@ export class ChatReading {
 
   private publish(state: ChatReadingState): void {
     this.follow.setFollowing(state.followingTail);
+    this.viewport.setFollowingTailAttr(state.followingTail);
     if (
       state.initialized === this.state.initialized &&
       state.followingTail === this.state.followingTail &&

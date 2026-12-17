@@ -82,6 +82,9 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
 const WIDTH_RESIZE_LOCK_MS = 450;
 const LIVE_ANCHOR_DEBOUNCE_MS = 60;
 const READER_INTENT_LEASE_MS = 800;
+const CHAT_FIRST_VISIBLE_ATTR = "data-chat-first-visible";
+const CHAT_FIND_EXPANDED_ATTR = "data-chat-find-expanded";
+const CHAT_WIDE_TABLE_ATTR = "data-chat-wide-table";
 
 /**
  * Per-scrollport width cache so switching threads inside the resident
@@ -89,6 +92,82 @@ const READER_INTENT_LEASE_MS = 800;
  * forcing a synchronous `clientWidth` layout read during mount.
  */
 const lastViewportWidthByScroller = new WeakMap<HTMLElement, number>();
+const lastFirstVisibleByColumn = new WeakMap<Element, Element>();
+const wideTableCountsBySeat = new WeakMap<Element, number>();
+
+/**
+ * Mark enclosing `[data-chat-flow-key]` seats with `data-chat-wide-table` so
+ * `ChatView.module.css` keeps `content-visibility: visible` (no implicit paint
+ * containment) while any `.md-table-wide` breakout table is mounted inside.
+ */
+export function retainWideTableFlowExemption(element: HTMLElement): () => void {
+  const seats: Element[] = [];
+  if (typeof element.closest === "function") {
+    let cursor: Element | null = element;
+    while (cursor !== null) {
+      const seat = cursor.closest("[data-chat-flow-key]");
+      if (seat === null) break;
+      seats.push(seat);
+      cursor = seat.parentElement;
+    }
+  }
+  for (const seat of seats) {
+    const next = (wideTableCountsBySeat.get(seat) ?? 0) + 1;
+    wideTableCountsBySeat.set(seat, next);
+    if (next === 1) seat.setAttribute(CHAT_WIDE_TABLE_ATTR, "");
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const seat of seats) {
+      const remaining = (wideTableCountsBySeat.get(seat) ?? 0) - 1;
+      if (remaining <= 0) {
+        wideTableCountsBySeat.delete(seat);
+        seat.removeAttribute(CHAT_WIDE_TABLE_ATTR);
+      } else {
+        wideTableCountsBySeat.set(seat, remaining);
+      }
+    }
+  };
+}
+
+function isSkippedColumnChild(element: Element): boolean {
+  if (element.hasAttribute("hidden")) return true;
+  if (element.hasAttribute("data-chat-empty")) return true;
+  if (element.hasAttribute("data-chat-flow-key") && element.firstChild === null) return true;
+  return false;
+}
+
+/**
+ * Mark the first visible direct child of `[data-chat-flow]` when leading
+ * siblings are hidden or empty, replacing the O(N) `:nth-child(1 of ...)`
+ * selector with O(1) attribute matching and exact visual spacing parity.
+ */
+export function syncFirstVisibleColumnChild(column: Element | null): void {
+  if (column == null) return;
+  let firstVisible: Element | null = null;
+  let sawSkippedBefore = false;
+  for (let child = column.firstElementChild; child != null; child = child.nextElementSibling) {
+    if (isSkippedColumnChild(child)) {
+      sawSkippedBefore = true;
+      continue;
+    }
+    firstVisible = child;
+    break;
+  }
+  const target = sawSkippedBefore ? firstVisible : null;
+  const prev = lastFirstVisibleByColumn.get(column) ?? null;
+  if (prev === target) return;
+  if (prev !== null) {
+    prev.removeAttribute(CHAT_FIRST_VISIBLE_ATTR);
+    lastFirstVisibleByColumn.delete(column);
+  }
+  if (target !== null) {
+    target.setAttribute(CHAT_FIRST_VISIBLE_ATTR, "");
+    lastFirstVisibleByColumn.set(column, target);
+  }
+}
 
 /** Owns one Chat scrollport's DOM operations, event listeners, and size observer. */
 export class ChatViewport {
@@ -127,6 +206,8 @@ export class ChatViewport {
   private scrollbarDragActive = false;
   private tailSettleFrame: number | null = null;
   private tailSettleRemaining = 0;
+  private anchorSettleFrame: number | null = null;
+  private findListenerAttached = false;
 
   /**
    * Bind to the containing scrollport and observe content and viewport sizes.
@@ -150,18 +231,21 @@ export class ChatViewport {
     scroller.addEventListener("scrollend", this.onScrollEnd, { passive: true, capture: true });
     for (const type of READING_INTENTS)
       scroller.addEventListener(type, this.onIntent, { passive: true, capture: true });
-    this.lastLayoutWidth = {
-      column: column.clientWidth,
-      scroller: scroller.clientWidth,
-      list: this.viewportWidth ?? 0,
-    };
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("keydown", this.onWindowFindKeyDown, true);
+      this.findListenerAttached = true;
+    }
+    syncFirstVisibleColumnChild(column);
     if (canObserve) {
+      this.lastLayoutWidth = null;
       this.observer = new ResizeObserver(() => {
         if (this.elements !== elements) return;
         this.clearScrollableAncestorCache();
         const widthChanged = this.recordLayoutWidths();
-        if (widthChanged) this.cancelTailSettle();
-        this.syncViewportWidth();
+        if (widthChanged) {
+          this.cancelTailSettle();
+          this.cancelAnchorSettle();
+        }
         this.invalidate();
         this.events?.resize(widthChanged);
       });
@@ -169,6 +253,12 @@ export class ChatViewport {
       this.observer.observe(scroller);
       if (list !== scroller) this.observer.observe(list);
       if (composer !== null) this.observer.observe(composer);
+    } else {
+      this.lastLayoutWidth = {
+        column: column.clientWidth,
+        scroller: scroller.clientWidth,
+        list: this.viewportWidth ?? 0,
+      };
     }
   }
 
@@ -181,6 +271,7 @@ export class ChatViewport {
     this.clearLiveAnchorTimer();
     this.cancelTailSettle();
     this.endScrollbarDrag(false);
+    this.cancelAnchorSettle();
     this.widthResizeLock = null;
     this.liveAnchor = null;
     this.readerIntentActive = false;
@@ -188,6 +279,16 @@ export class ChatViewport {
     for (const table of this.wideTables) {
       table.style.removeProperty("--dsh-chat-viewport-width");
     }
+    this.elements?.scroller.removeAttribute?.("data-chat-following-tail");
+    this.elements?.list.removeAttribute?.(CHAT_FIND_EXPANDED_ATTR);
+    if (
+      this.findListenerAttached &&
+      typeof window !== "undefined" &&
+      typeof window.removeEventListener === "function"
+    ) {
+      window.removeEventListener("keydown", this.onWindowFindKeyDown, true);
+    }
+    this.findListenerAttached = false;
     this.elements?.scroller.removeEventListener("scroll", this.onScroll);
     this.elements?.scroller.removeEventListener("scrollend", this.onScrollEnd, true);
     for (const type of READING_INTENTS)
@@ -249,6 +350,7 @@ export class ChatViewport {
    */
   readonly registerWideTable = (element: HTMLElement): (() => void) => {
     this.wideTables.add(element);
+    const releaseFlowExemption = retainWideTableFlowExemption(element);
     if (this.viewportWidth !== null) {
       const next = `${this.viewportWidth}px`;
       if (element.style.getPropertyValue("--dsh-chat-viewport-width") !== next) {
@@ -256,6 +358,7 @@ export class ChatViewport {
       }
     }
     return () => {
+      releaseFlowExemption();
       this.wideTables.delete(element);
       element.style.removeProperty("--dsh-chat-viewport-width");
     };
@@ -311,6 +414,83 @@ export class ChatViewport {
    */
   get latestTurn(): number | null {
     return this.turns.at(-1)?.turn ?? null;
+  }
+
+  /** Mirror tail-following state directly on the scrollport to avoid `:has()` invalidations. */
+  setFollowingTailAttr(active: boolean): void {
+    const scroller = this.elements?.scroller;
+    if (scroller === undefined || typeof scroller.hasAttribute !== "function") return;
+    if (active) {
+      if (!scroller.hasAttribute("data-chat-following-tail")) {
+        scroller.setAttribute("data-chat-following-tail", "");
+      }
+    } else if (scroller.hasAttribute("data-chat-following-tail")) {
+      scroller.removeAttribute("data-chat-following-tail");
+    }
+  }
+
+  /** Lift `content-visibility: auto` synchronously for exact browser Find-in-Page jumps. */
+  expandForFind(): void {
+    const list = this.elements?.list;
+    if (list === undefined || typeof list.setAttribute !== "function") return;
+    if (!list.hasAttribute?.(CHAT_FIND_EXPANDED_ATTR)) {
+      list.setAttribute(CHAT_FIND_EXPANDED_ATTR, "");
+    }
+  }
+
+  private readonly onWindowFindKeyDown = (event: KeyboardEvent): void => {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "f") {
+      this.expandForFind();
+    }
+  };
+
+  private cancelAnchorSettle(): void {
+    if (this.anchorSettleFrame !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.anchorSettleFrame);
+    }
+    this.anchorSettleFrame = null;
+  }
+
+  /**
+   * Re-align a restored or navigated anchor row on the next 1–2 frames once
+   * off-screen `content-visibility: auto` neighbors brought into view finish
+   * resolving their true intrinsic heights.
+   */
+  private armAnchorSettle(row: HTMLElement, offset: number, remainingFrames = 2): void {
+    this.cancelAnchorSettle();
+    if (typeof requestAnimationFrame !== "function" || remainingFrames <= 0) return;
+    let remaining = remainingFrames;
+    const step = (): void => {
+      this.anchorSettleFrame = null;
+      const elements = this.elements;
+      if (
+        elements === null ||
+        row.isConnected === false ||
+        this.hasActiveReaderIntent() ||
+        this.hasActiveWidthResizeLock() ||
+        this.paging !== null
+      ) {
+        return;
+      }
+      const metrics = this.metrics();
+      if (metrics === null) return;
+      const scrollerTop = elements.scroller.getBoundingClientRect().top;
+      const actualTop = row.getBoundingClientRect().top - scrollerTop;
+      const drift = actualTop - offset;
+      if (Math.abs(drift) > 1) {
+        const nextTop = Math.max(0, Math.min(metrics.floor, metrics.top + drift));
+        if (Math.abs(nextTop - metrics.top) > 0.5) {
+          elements.scroller.scrollTop = nextTop;
+          this.observation = { top: nextTop, floor: metrics.floor, landing: null };
+          this.captureLiveAnchor();
+        }
+      }
+      remaining -= 1;
+      if (remaining > 0) {
+        this.anchorSettleFrame = requestAnimationFrame(step);
+      }
+    };
+    this.anchorSettleFrame = requestAnimationFrame(step);
   }
 
   /** Discard geometry-dependent landing knowledge while retaining scroll attribution. */
@@ -534,9 +714,15 @@ export class ChatViewport {
   private recordLayoutWidths(): boolean {
     const elements = this.elements;
     if (elements === null) return false;
+    // Batch all clientWidth reads before any style writes so lastLayoutWidth,
+    // hasLayoutWidthChanged(), and --dsh-chat-viewport-width share the exact
+    // same padding-box width without interleaved reflows.
     const columnWidth = elements.column.clientWidth;
     const scrollerWidth = elements.scroller.clientWidth;
     const listWidth = elements.list.clientWidth;
+    if (listWidth > 0) {
+      this.applyViewportWidth(listWidth);
+    }
     const prev = this.lastLayoutWidth;
     const widthChanged =
       prev !== null &&
@@ -1065,6 +1251,7 @@ export class ChatViewport {
    * @returns the actual floor landing, or null while detached.
    */
   scrollToBottom(follow: ScrollFollow): ViewportLanding | null {
+    this.cancelAnchorSettle();
     this.clearPrependGuard();
     this.clearLiveAnchorTimer();
     this.widthResizeLock = null;
@@ -1090,6 +1277,7 @@ export class ChatViewport {
 
   private align(row: HTMLElement, offset: number, turn: number | null): ViewportLanding | null {
     this.cancelTailSettle();
+    this.cancelAnchorSettle();
     this.clearPrependGuard();
     this.clearLiveAnchorTimer();
     this.widthResizeLock = null;
@@ -1102,7 +1290,10 @@ export class ChatViewport {
       key: row.dataset.chatAnchorKey,
       top,
     });
-    if (landing !== null) this.captureLiveAnchor();
+    if (landing !== null) {
+      this.captureLiveAnchor();
+      this.armAnchorSettle(row, offset);
+    }
     return landing;
   }
 
@@ -1113,6 +1304,7 @@ export class ChatViewport {
     anchor?: { key: string | undefined; top: number },
   ): ViewportLanding | null {
     this.cancelTailSettle();
+    this.cancelAnchorSettle();
     if (this.elements === null) return null;
     // Preserve native top rubber-band overscroll when the target stays at or above the top edge.
     const preserveRubberBand = target <= 0 && metrics.top < 0;
@@ -1203,12 +1395,12 @@ export class ChatViewport {
     const lockActive = this.hasActiveWidthResizeLock();
     if (widthChangedNow) {
       this.cancelTailSettle();
+      this.cancelAnchorSettle();
       this.recordLayoutWidths();
       const metrics = this.metrics();
       if (metrics !== null) {
         this.observation = { top: metrics.top, floor: metrics.floor, landing: null };
       }
-      this.syncViewportWidth();
       this.invalidate();
       this.events?.resize(true);
       return;
@@ -1251,6 +1443,7 @@ export class ChatViewport {
         this.cancelTailSettle();
       }
       if (scroll.movedByReader) {
+        this.cancelAnchorSettle();
         this.liveAnchor = null;
         this.scheduleLiveAnchorCapture();
       }
@@ -1300,6 +1493,8 @@ export class ChatViewport {
     }
     if (event.type === "beforematch") {
       this.cancelTailSettle();
+      this.cancelAnchorSettle();
+      this.expandForFind();
       this.markReaderIntent();
       this.clearWidthResizeLock();
       this.clearPrependGuard();
@@ -1353,6 +1548,7 @@ export class ChatViewport {
         this.touchY = y ?? null;
         if (event.type === "touchstart") {
           this.cancelTailSettle();
+          this.cancelAnchorSettle();
           this.markReaderIntent();
         }
         return;
@@ -1399,6 +1595,7 @@ export class ChatViewport {
       isScrollbarPointerDown
     ) {
       this.cancelTailSettle();
+      this.cancelAnchorSettle();
       if (isScrollbarPointerDown) {
         this.beginScrollbarDrag();
       }

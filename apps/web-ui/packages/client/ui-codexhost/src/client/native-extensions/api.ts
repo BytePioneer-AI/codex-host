@@ -847,6 +847,15 @@ export function createWebExtensionApi(
           await sessions.loadSummary(target).catch(() => undefined);
           guard();
         }
+        if (
+          typeof requestAnimationFrame === "function" &&
+          (typeof document === "undefined" || document.visibilityState !== "hidden")
+        ) {
+          await new Promise<void>((resolveFrame) => {
+            requestAnimationFrame(() => resolveFrame());
+          });
+          guard();
+        }
         uiWorkspace.openSession(target);
       },
     },

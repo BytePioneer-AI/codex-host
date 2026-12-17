@@ -51,6 +51,7 @@ export class ScrollFollow {
   private smoothRetargetAt = 0;
   private sampledTop: number | undefined;
   private syncFrame: number | null = null;
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private followFrame: number | null = null;
   private pendingFollowBehavior: "instant" | "smooth" | null = null;
 
@@ -68,6 +69,10 @@ export class ScrollFollow {
       cancelAnimationFrame(this.syncFrame);
     }
     this.syncFrame = null;
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+    }
+    this.syncTimer = null;
     if (this.followFrame !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(this.followFrame);
     }
@@ -76,18 +81,25 @@ export class ScrollFollow {
   }
 
   /**
-   * Reconcile `sampledTop` in the next animation frame's read phase after a write
-   * so subpixel scroll clamping stays accurate without forcing a synchronous reflow.
+   * Reconcile `sampledTop` in a post-paint macrotask after a write so subpixel
+   * scroll clamping stays accurate without forcing a mid-frame reflow.
    */
   private scheduleSampleSync(element: HTMLElement): void {
     if (typeof requestAnimationFrame !== "function") return;
     if (this.syncFrame !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(this.syncFrame);
     }
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
     this.syncFrame = requestAnimationFrame(() => {
       this.syncFrame = null;
-      if (!element.isConnected) return;
-      this.sampledTop = element.scrollTop;
+      this.syncTimer = setTimeout(() => {
+        this.syncTimer = null;
+        if (!element.isConnected) return;
+        this.sampledTop = element.scrollTop;
+      }, 0);
     });
   }
 
@@ -167,6 +179,14 @@ export class ScrollFollow {
     metrics: ViewportMetrics,
     movedByReader = this.sampledTop === undefined || Math.abs(metrics.top - this.sampledTop) > 0.5,
   ): boolean {
+    if (this.syncFrame !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.syncFrame);
+      this.syncFrame = null;
+    }
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
     this.sampledTop = metrics.top;
     if (!this.animating && movedByReader) this.following = this.nearBottom(metrics);
     return this.active;

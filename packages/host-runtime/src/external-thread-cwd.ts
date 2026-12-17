@@ -89,6 +89,7 @@ export async function openWithMissingCwdRecovery(options: {
     cwd: string,
     conditions: PersistExternalCwdConditions,
   ) => Promise<StoredThreadRecordV1>;
+  releaseSession: (session: HarnessSession) => Promise<void>;
   requestedCwd?: string;
   resolveProjectRoots?: ProjectRootsResolver;
   checkDirectory?: (directory: string) => Promise<boolean>;
@@ -132,11 +133,11 @@ export async function openWithMissingCwdRecovery(options: {
         conditions,
       );
     } catch (error) {
-      await opened.value.close().catch(() => undefined);
+      await options.releaseSession(opened.value);
       throw error;
     }
     if (persisted.cwd !== replacement.cwd) {
-      await opened.value.close().catch(() => undefined);
+      await options.releaseSession(opened.value);
       return {
         ok: false,
         error: { code: -32076, message: "External Thread recovery failed; retry the request" },

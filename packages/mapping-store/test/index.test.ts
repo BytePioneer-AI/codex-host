@@ -1051,6 +1051,12 @@ describe("mapping-store package", () => {
     await expect(store.updateMetadata(threadId, { cwd: "relative/path" })).rejects.toThrow(
       "External Thread cwd must be an absolute path",
     );
+    await expect(
+      store.upsertTurnMappings(threadId, [mapping(1)], {
+        metadataPatch: { cwd: "/workspace/other", preview: "ignored" } as never,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RECORD" });
+    expect((await store.getThread(threadId))?.cwd).toBe("/workspace/renamed-project");
     await store.close();
   });
 

@@ -1542,6 +1542,10 @@ export class ExternalThreadRuntime {
               }),
             persistCwd: (hostThreadId, cwd, conditions) =>
               this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
+            releaseSession: async (openedSession) => {
+              // Hand off to the enclosing finally block so release uses #lifecycle with lease ownership.
+              session = openedSession;
+            },
             ...(this.#resolveProjectRoots
               ? { resolveProjectRoots: this.#resolveProjectRoots }
               : {}),
@@ -2117,6 +2121,7 @@ export class ExternalThreadRuntime {
             }),
       persistCwd: (hostThreadId, cwd, conditions) =>
         this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
+      releaseSession: (session) => this.#lifecycle.release(thread.id, session, Promise.resolve()),
       ...(this.#resolveProjectRoots ? { resolveProjectRoots: this.#resolveProjectRoots } : {}),
     });
     if (!opened.ok) {
@@ -2925,6 +2930,8 @@ export class ExternalThreadRuntime {
                 }),
           persistCwd: (hostThreadId, cwd, conditions) =>
             this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
+          releaseSession: (session) =>
+            this.#lifecycle.release(record.hostThreadId, session, Promise.resolve()),
           ...(options?.cwd ? { requestedCwd: options.cwd } : {}),
           ...(this.#resolveProjectRoots ? { resolveProjectRoots: this.#resolveProjectRoots } : {}),
         });

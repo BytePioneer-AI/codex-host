@@ -137,7 +137,7 @@ export interface UpsertTurnMappingsMetadataBatch {
     readonly expectedNativeSessionRef: NativeSessionRef;
     readonly values: PersistedThreadUsageValues | null;
   };
-  readonly metadataPatch?: ThreadMetadataPatch;
+  readonly metadataPatch?: Omit<ThreadMetadataPatch, "cwd">;
   readonly onMetadataError?: (error: unknown) => void;
 }
 
@@ -1335,6 +1335,16 @@ export class MappingStore {
       }));
     }
     this.#requireInitialized();
+    if (
+      batch.metadataPatch &&
+      "cwd" in batch.metadataPatch &&
+      batch.metadataPatch.cwd !== undefined
+    ) {
+      throw new MappingStoreError(
+        "INVALID_RECORD",
+        "upsertTurnMappings metadataPatch cannot modify cwd; use updateMetadata instead",
+      );
+    }
     const parsedTimes = batch.turnTimes
       ? Object.entries(batch.turnTimes).map(
           ([turnId, timing]) =>

@@ -77,6 +77,7 @@ async function setupFixture(options: {
   failWhenDirExists?: boolean;
   lazyOpen?: boolean;
   rejectReplacementCwd?: boolean;
+  failCloseAttempts?: number;
   onBeforeOpen?: (input: OpenSessionInput, repository: ExternalThreadRepository) => Promise<void>;
 }) {
   const storeDir = await makeTempDir("codexhost-ext-cwd-store-");
@@ -110,6 +111,7 @@ async function setupFixture(options: {
 
   const openedCwds: string[] = [];
   const closedSessions: string[] = [];
+  let remainingCloseFailures = options.failCloseAttempts ?? 0;
   const adapter = {
     harnessId,
     async inspect() {
@@ -133,6 +135,10 @@ async function setupFixture(options: {
         const originalClose = session.close.bind(session);
         session.close = async () => {
           closedSessions.push(input.cwd);
+          if (remainingCloseFailures > 0) {
+            remainingCloseFailures -= 1;
+            throw new Error("synthetic close failure");
+          }
           await originalClose();
         };
         return session;
@@ -339,6 +345,48 @@ describe("external thread missing cwd recovery and diagnostics", () => {
       const stored = (await fixture.repository.find(fixture.hostThreadId)) as StoredThreadRecordV1;
       expect(stored.cwd).toBe(oldCwd);
       expect(stored.projectId).toBeUndefined();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("retains the lifecycle release blocker when closing an unpersisted replacement session fails", async () => {
+    const base = await makeTempDir("codexhost-release-blocker-");
+    const oldCwd = path.join(base, "zabx");
+    const newCwd = path.join(base, "pulsehub");
+    await mkdir(newCwd, { recursive: true });
+
+    let clearedProject = false;
+    const fixture = await setupFixture({
+      initialCwd: oldCwd,
+      projectId: "project-pulsehub",
+      resolveProjectRoots: async () => [newCwd],
+      failCloseAttempts: 1,
+      onBeforeOpen: async (_input, repo) => {
+        if (clearedProject) return;
+        clearedProject = true;
+        await repo.updateMetadata(
+          hostThreadIdSchema.parse("582edee1-b728-4ebe-9d55-f4f5d888a852"),
+          { projectId: null },
+          { ifProjectId: "project-pulsehub" },
+        );
+      },
+    });
+    try {
+      const first = await fixture.runtime.resolve(fixture.hostThreadId);
+      expect(first.kind).toBe("error");
+      if (first.kind === "error") {
+        expect(first.error.code).toBe(-32075);
+      }
+      expect(fixture.closedSessions).toEqual([newCwd]);
+
+      const second = await fixture.runtime.resolve(fixture.hostThreadId, { cwd: newCwd });
+      expect(second.kind).toBe("external");
+      // The second request retried closing the failed session before opening the new one.
+      expect(fixture.closedSessions).toEqual([newCwd, newCwd]);
+      expect(fixture.openedCwds).toEqual([newCwd, newCwd]);
+      const stored = (await fixture.repository.find(fixture.hostThreadId)) as StoredThreadRecordV1;
+      expect(stored.cwd).toBe(newCwd);
     } finally {
       await fixture.cleanup();
     }

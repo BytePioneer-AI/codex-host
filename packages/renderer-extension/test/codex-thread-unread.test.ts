@@ -233,6 +233,13 @@ it("does not attach native listeners after unloading during discovery or guess w
   expect(isNativeSidebarUnread(f.nativeSummarySet)).toBe(false);
   expect(isNativeSidebarUnread(f.nativeUnreadFactory)).toBe(false);
   expect(isNativeSidebarUnread(f.callableProxy)).toBe(false);
+  const sharedSetAndLive = new Function(
+    "e",
+    "t",
+    "return e(catalog).byKey.has(t) ? e(shared).has(t) : e(shared, t);",
+  );
+  expect(sharedSetAndLive.length).toBe(2);
+  expect(isNativeSidebarUnread(sharedSetAndLive)).toBe(false);
   let close = () => {};
   close = f.watch(["read"], (value) => {
     if (typeof value.read === "boolean") close();

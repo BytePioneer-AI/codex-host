@@ -40,6 +40,8 @@ type WorkspaceViewState = {
   sessionOrderByAccount: Record<string, string[]>;
   /** Archived-row visibility for the current page; page startup resets it to 'default'. */
   archivedFilter?: ArchivedFilter;
+  /** Browser-local top-level sidebar block order; unknown/deleted keys are pruned on read. */
+  sectionOrder?: string[];
 };
 
 /**
@@ -74,6 +76,7 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void;
   setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void;
+  setSectionOrder: (draft: WorkspaceViewState, order: readonly string[]) => void;
   setThreadsExpanded: (
     draft: WorkspaceViewState,
     ids: readonly string[],
@@ -150,6 +153,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
       groupExpansion: {},
       threadExpansion: {},
       sectionExpansion: {},
+      sectionOrder: [],
       sessionOrderByAccount: {},
       archivedFilter: "default",
     }),
@@ -176,23 +180,36 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
       setSectionExpanded: (d, key: string, expanded: boolean) => {
         d.sectionExpansion = { ...d.sectionExpansion, [key]: expanded };
       },
+      setSectionOrder: (d, order: readonly string[]) => {
+        d.sectionOrder = [...order];
+      },
       retainAccountKeys: (d, workspaceKeys: readonly string[]) => {
         const retained = new Set(workspaceKeys);
-        d.groupExpansion = Object.fromEntries(
-          Object.entries(d.groupExpansion).filter(([key]) => retained.has(key)),
-        );
-        d.sessionOrderByAccount = Object.fromEntries(
-          Object.entries(d.sessionOrderByAccount).filter(([key]) => retained.has(key)),
-        );
-        delete (d as WorkspaceViewState & { sessionUpdatedAtByAccount?: unknown })
-          .sessionUpdatedAtByAccount;
+        for (const key of Object.keys(d.groupExpansion)) {
+          if (!retained.has(key)) delete d.groupExpansion[key];
+        }
+        for (const key of Object.keys(d.sessionOrderByAccount)) {
+          if (!retained.has(key)) delete d.sessionOrderByAccount[key];
+        }
+        const legacy = d as WorkspaceViewState & { sessionUpdatedAtByAccount?: unknown };
+        if ("sessionUpdatedAtByAccount" in legacy) {
+          delete legacy.sessionUpdatedAtByAccount;
+        }
       },
       syncSessionOrders: (d, orders, source) => {
         if (d.orderBy !== "manual") return;
-        Object.assign(
-          d.sessionOrderByAccount,
-          copySessionOrders(orders, d.sessionOrderByAccount, source),
-        );
+        const next = copySessionOrders(orders, d.sessionOrderByAccount, source);
+        for (const [key, ids] of Object.entries(next)) {
+          const prev = d.sessionOrderByAccount[key];
+          if (
+            prev !== undefined &&
+            prev.length === ids.length &&
+            prev.every((id, index) => id === ids[index])
+          ) {
+            continue;
+          }
+          d.sessionOrderByAccount[key] = ids;
+        }
       },
       setSessionOrder: (d, accountKey, order, initialOrders, source) => {
         const orders = copySessionOrders(

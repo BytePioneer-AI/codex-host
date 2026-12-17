@@ -20,28 +20,31 @@
   min-height: 0;
 }
 
-/* Editorial hero header: title + 1-line subtitle on left, Create + Import buttons on right */
+/* Editorial hero header: title + 1-line subtitle on left, Create + Import + close on right */
 .heroHeader {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "title actions close"
+    "subtitle actions close";
   align-items: center;
-  justify-content: space-between;
-  gap: 12px 16px;
   margin-bottom: 18px;
 }
 
-.heroCopy {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-
 .heroActions {
+  grid-area: actions;
   display: flex;
   align-items: center;
   gap: 8px;
   flex: none;
+  margin-left: 16px;
+}
+
+.closeSlot {
+  grid-area: close;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
 }
 
 .createHeaderButton {
@@ -115,6 +118,7 @@
 }
 
 .title {
+  grid-area: title;
   margin: 0;
   color: var(--dsw-alias-label-primary);
   font-size: 24px;
@@ -124,10 +128,37 @@
 }
 
 .subtitle {
-  margin: 0;
+  grid-area: subtitle;
+  margin: 5px 0 0;
   color: var(--dsw-alias-label-secondary);
   font-size: 13.5px;
   line-height: 20px;
+}
+
+.subtitle:first-child {
+  margin-top: 0;
+}
+
+@media (max-width: 640px) {
+  .heroHeader {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "title close"
+      "subtitle subtitle"
+      "actions actions";
+    column-gap: 12px;
+  }
+
+  .heroActions {
+    margin-top: 12px;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+
+  .closeSlot {
+    margin-left: 0;
+    margin-right: -6px;
+  }
 }
 
 /* Single sticky bar: flat tabs on left; Search + Filter + primary "+ Add" + More on right */

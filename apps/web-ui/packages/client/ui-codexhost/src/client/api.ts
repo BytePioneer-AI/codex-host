@@ -26,6 +26,7 @@ import type {
   CodexAccountListResult,
   CodexAccountUsageResult,
   CodexInstallationState,
+  CodexInstallationTask,
   CodexResetCreditsConsumeResult,
   DelegationHostHarnessesResult,
   DelegationRemoteHostsResult,
@@ -38,6 +39,7 @@ import type {
   HarnessAccountSourceListResult,
   HarnessCommandCatalog,
   HarnessInstallationState,
+  HarnessInstallationTask,
   HarnessPluginListResult,
   HarnessSessionImportCandidate,
   HarnessSessionImportResult,
@@ -320,12 +322,82 @@ export const opsStripApi = {
       signal,
       "Harness installation check failed",
     ),
+  startHarnessUpdate: async (
+    harnessId: string,
+    confirmedVersion: string | undefined,
+    signal: AbortSignal,
+  ): Promise<HarnessInstallationTask> =>
+    callHostRpc<HarnessInstallationTask>(
+      `${HARNESS_INSTALLATION_METHOD}/start`,
+      {
+        harnessId,
+        action: "update",
+        ...(confirmedVersion ? { confirmedVersion } : {}),
+      },
+      signal,
+      "Harness update start failed",
+      "high",
+    ),
+  getHarnessUpdateStatus: async (
+    taskId: string,
+    signal: AbortSignal,
+  ): Promise<HarnessInstallationTask> =>
+    callHostRpc<HarnessInstallationTask>(
+      `${HARNESS_INSTALLATION_METHOD}/status`,
+      { taskId },
+      signal,
+      "Harness update status failed",
+      "auto",
+    ),
+  updateHarnessInstallationDirect: async (
+    harnessId: string,
+    confirmedVersion: string | undefined,
+    signal: AbortSignal,
+  ): Promise<HarnessInstallationState> =>
+    callHostRpc<HarnessInstallationState>(
+      HARNESS_INSTALLATION_METHOD,
+      {
+        harnessId,
+        action: "update",
+        ...(confirmedVersion ? { confirmedVersion } : {}),
+      },
+      signal,
+      "Harness update failed",
+      "high",
+    ),
   checkCodexInstallation: async (signal: AbortSignal): Promise<CodexInstallationState> =>
     callHostRpc<CodexInstallationState>(
       CODEX_INSTALLATION_METHOD,
       { action: "check" },
       signal,
       "Codex installation check failed",
+    ),
+  startCodexUpdate: async (signal: AbortSignal): Promise<CodexInstallationTask> =>
+    callHostRpc<CodexInstallationTask>(
+      `${CODEX_INSTALLATION_METHOD}/start`,
+      { action: "update" },
+      signal,
+      "Codex update start failed",
+      "high",
+    ),
+  getCodexUpdateStatus: async (
+    taskId: string,
+    signal: AbortSignal,
+  ): Promise<CodexInstallationTask> =>
+    callHostRpc<CodexInstallationTask>(
+      `${CODEX_INSTALLATION_METHOD}/status`,
+      { taskId },
+      signal,
+      "Codex update status failed",
+      "auto",
+    ),
+  updateCodexInstallationDirect: async (signal: AbortSignal): Promise<CodexInstallationState> =>
+    callHostRpc<CodexInstallationState>(
+      CODEX_INSTALLATION_METHOD,
+      { action: "update" },
+      signal,
+      "Codex update failed",
+      "high",
     ),
 };
 

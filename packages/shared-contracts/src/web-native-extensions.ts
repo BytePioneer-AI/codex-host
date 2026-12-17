@@ -134,6 +134,8 @@ export interface WebExtensionApi {
   tabIcon?: { set(pngDataUrl: string | null): void };
   settings: { registerPage(page: WebExtensionContribution): () => void };
   panels: {
+    /** Select this extension's registered main panel by local id. Returns false if unavailable. */
+    openMain?(id: string): boolean;
     register(panel: WebExtensionContribution & { placement: "main" | "sidebar" }): () => void;
   };
   rightSidebar?: WebExtensionRightSidebarApi;

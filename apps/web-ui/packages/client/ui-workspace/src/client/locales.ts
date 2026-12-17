@@ -288,6 +288,12 @@ export const zh = {
   "toast.pinFailed": "置顶未确认，请刷新后检查：{message}",
   "toast.unpinFailed": "取消置顶未确认，请刷新后检查：{message}",
   "toast.createFailed": "新建会话失败：{message}",
+  "toast.folderOpenFailed": "无法打开「{folder}」的会话。{message}",
+  "folderLink.invalidPath": "请检查链接里的目录是否仍然存在，再打开链接。",
+  "folderLink.projectNotSynced":
+    "请在 Codex Desktop 检查该项目，刷新 CodexHost 项目列表后再打开链接。",
+  "folderLink.refreshFailed": "项目已创建。请刷新项目列表后再打开链接。",
+  "folderLink.unavailable": "请检查本机服务是否可用，再打开链接。",
   "toast.forkFailed": "分叉未完成：{message}",
   "sessions.count.one": "{n} 个会话",
   "sessions.count.other": "{n} 个会话",
@@ -625,6 +631,14 @@ export const en = {
   "toast.pinFailed": "Pin not confirmed. Refresh to check: {message}",
   "toast.unpinFailed": "Unpin not confirmed. Refresh to check: {message}",
   "toast.createFailed": "New session failed: {message}",
+  "toast.folderOpenFailed": "Could not open a session in {folder}. {message}",
+  "folderLink.invalidPath":
+    "Check that the folder in the link still exists, then open the link again.",
+  "folderLink.projectNotSynced":
+    "Check the project in Codex Desktop, refresh the CodexHost project list, and open the link again.",
+  "folderLink.refreshFailed":
+    "The project was created. Refresh the project list, then open the link again.",
+  "folderLink.unavailable": "Check that the local service is running, then open the link again.",
   "toast.forkFailed": "Fork did not complete: {message}",
   "sessions.count.one": "{n} session",
   "sessions.count.other": "{n} sessions",

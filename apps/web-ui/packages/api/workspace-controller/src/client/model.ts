@@ -62,6 +62,7 @@ export interface WorkspaceSnapshot {
   readonly pinnedWorkspaceIds?: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"];
   readonly threadSections?: readonly WorkspaceThreadSection[];
   readonly threadSectionsV1?: true;
+  readonly threadSectionsComplete?: true;
   readonly state: "idle" | "loading" | "error";
   readonly phase: WorkspaceListPhase;
   readonly error: RemoteFailure | null;
@@ -85,7 +86,11 @@ export interface WorkspaceFollowSink {
   replacePinnedWorkspaces(
     pinnedWorkspaceIds: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"],
   ): void;
-  replaceThreadSections(sections: readonly WorkspaceThreadSection[], capability?: true): void;
+  replaceThreadSections(
+    sections: readonly WorkspaceThreadSection[],
+    capability?: true,
+    complete?: true,
+  ): void;
 }
 
 /**
@@ -99,6 +104,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   private pinnedWorkspaceIds: WorkspacePinnedWorkspacesValue["pinnedWorkspaceIds"] = [];
   private threadSections: readonly WorkspaceThreadSection[] = [];
   private threadSectionsV1: true | undefined;
+  private threadSectionsComplete: true | undefined;
   private state: WorkspaceSnapshot["state"] = "loading";
   private phase: WorkspaceListPhase = "pending";
   private error: RemoteFailure | null = null;
@@ -367,6 +373,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.installPinnedWorkspaces(baseline.pinnedWorkspaceIds ?? []);
     this.threadSections = baseline.threadSections ?? [];
     this.threadSectionsV1 = baseline.threadSectionsV1;
+    this.threadSectionsComplete = baseline.threadSectionsComplete;
     this.state = "idle";
     this.phase = "ready";
     this.error = null;
@@ -465,9 +472,14 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.installPinnedWorkspaces(pinnedWorkspaceIds);
   }
 
-  replaceThreadSections(sections: readonly WorkspaceThreadSection[], capability?: true): void {
+  replaceThreadSections(
+    sections: readonly WorkspaceThreadSection[],
+    capability?: true,
+    complete?: true,
+  ): void {
     this.threadSections = sections;
     this.threadSectionsV1 = capability;
+    this.threadSectionsComplete = complete;
     this.invalidate();
   }
 
@@ -528,6 +540,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       pinnedWorkspaceIds: this.pinnedWorkspaceIds,
       threadSections: this.threadSections,
       ...(this.threadSectionsV1 ? { threadSectionsV1: true } : {}),
+      ...(this.threadSectionsComplete ? { threadSectionsComplete: true } : {}),
       state: this.state,
       phase: this.phase,
       error: this.error,

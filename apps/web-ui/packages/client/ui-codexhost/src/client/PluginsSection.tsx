@@ -9,6 +9,7 @@ import {
 } from "react";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import { PluginsIcon } from "./PluginsIcon.tsx";
+import { PanelCloseButton } from "./PanelCloseButton.tsx";
 import {
   WebExtensionsSection,
   type ContentLocalePreference,
@@ -33,6 +34,7 @@ import css from "./PluginsSection.module.css";
 
 export interface PluginsSectionFace extends Pick<WebExtensionsFace, "locale" | "colorScheme"> {
   navigation: PluginsNavigation;
+  onClose?: (() => void) | undefined;
 }
 
 function readContentLocalePreference(): ContentLocalePreference {
@@ -46,6 +48,7 @@ export function PluginsSection({
   navigation,
   locale,
   colorScheme,
+  onClose,
   t,
 }: PropsLocale<"codexhostImport"> & PluginsSectionFace) {
   const { pages, selectedPage, hasUpdates } = useSyncExternalStore(
@@ -117,39 +120,42 @@ export function PluginsSection({
           content, plus the page tabs when there are any. */}
       <div className={css.head} data-window-drag>
         {hasTabs && (
-          <div className={css.tabList} role="tablist" aria-label={t("extensions.pageTabsLabel")}>
-            {tabs.map((page, index) => {
-              const selected = page?.id === selectedPage?.id;
-              const title =
-                page === null
-                  ? t("extensions.centerTab")
-                  : extensionPageTitle(page.manifest, contentLocale);
-              return (
-                <button
-                  key={tabId(page?.id)}
-                  id={tabId(page?.id)}
-                  ref={selected ? activeTab : undefined}
-                  type="button"
-                  className={css.tab}
-                  role="tab"
-                  aria-selected={selected}
-                  aria-controls={panelId}
-                  tabIndex={selected ? 0 : -1}
-                  title={title}
-                  onClick={() => navigation.selectPage(page)}
-                  onKeyDown={(event) => moveTab(event, index)}
-                >
-                  <span className={css.tabIcon} aria-hidden="true">
-                    {page === null ? (
-                      <PluginsIcon size={16} updateAvailable={hasUpdates} />
-                    ) : (
-                      <ExtensionIcon src={extensionPageIconUrl(page)} size="sidebar" />
-                    )}
-                  </span>
-                  <span className={css.tabLabel}>{title}</span>
-                </button>
-              );
-            })}
+          <div className={css.tabBar}>
+            <div className={css.tabList} role="tablist" aria-label={t("extensions.pageTabsLabel")}>
+              {tabs.map((page, index) => {
+                const selected = page?.id === selectedPage?.id;
+                const title =
+                  page === null
+                    ? t("extensions.centerTab")
+                    : extensionPageTitle(page.manifest, contentLocale);
+                return (
+                  <button
+                    key={tabId(page?.id)}
+                    id={tabId(page?.id)}
+                    ref={selected ? activeTab : undefined}
+                    type="button"
+                    className={css.tab}
+                    role="tab"
+                    aria-selected={selected}
+                    aria-controls={panelId}
+                    tabIndex={selected ? 0 : -1}
+                    title={title}
+                    onClick={() => navigation.selectPage(page)}
+                    onKeyDown={(event) => moveTab(event, index)}
+                  >
+                    <span className={css.tabIcon} aria-hidden="true">
+                      {page === null ? (
+                        <PluginsIcon size={16} updateAvailable={hasUpdates} />
+                      ) : (
+                        <ExtensionIcon src={extensionPageIconUrl(page)} size="sidebar" />
+                      )}
+                    </span>
+                    <span className={css.tabLabel}>{title}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {onClose !== undefined && <PanelCloseButton label={t("close")} onClose={onClose} />}
           </div>
         )}
       </div>
@@ -182,6 +188,7 @@ export function PluginsSection({
             />
           )}
           hasPageTabs={hasTabs}
+          onClose={hasTabs ? undefined : onClose}
           onUpdatesChange={navigation.setHasUpdates}
         />
       </div>

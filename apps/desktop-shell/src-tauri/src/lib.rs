@@ -11,6 +11,8 @@ mod linux_file_drop;
 mod menu;
 mod navigation;
 mod notifications;
+#[cfg(target_os = "macos")]
+mod open_url;
 mod preview_window;
 mod readiness;
 mod sidebar_webview;
@@ -1824,6 +1826,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     begin_web(&app_handle, false);
                 }
             }
+            #[cfg(target_os = "macos")]
+            open_url::finish_setup(&app_handle);
             Ok(())
         })
         .build(tauri::generate_context!())?;
@@ -1882,6 +1886,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main(app, None),
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            for url in &urls {
+                open_url::receive(app, url);
+            }
+        }
         _ => (),
     });
     Ok(())

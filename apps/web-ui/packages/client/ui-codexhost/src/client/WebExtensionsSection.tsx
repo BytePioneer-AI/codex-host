@@ -82,6 +82,7 @@ import {
 import { ExtensionInstallStarModal } from "./ExtensionInstallStarModal.tsx";
 import { ExtensionStarBackfillCard } from "./ExtensionStarBackfillCard.tsx";
 import { CreateWebExtensionDialog } from "./CreateWebExtensionDialog.tsx";
+import { PanelCloseButton } from "./PanelCloseButton.tsx";
 import css from "./WebExtensionsSection.module.css";
 
 type NavView = "all" | "installed" | DesktopExtensionCategory;
@@ -195,6 +196,7 @@ export interface WebExtensionsFace {
   renderStandalonePage?:
     ((page: HostExtensionInstallation, catalogIcon?: string) => ReactNode) | undefined;
   hasPageTabs?: boolean | undefined;
+  onClose?: (() => void) | undefined;
   onUpdatesChange?: (hasUpdates: boolean) => void;
 }
 
@@ -346,6 +348,7 @@ export function WebExtensionsSection({
   selectPage,
   renderStandalonePage,
   hasPageTabs = false,
+  onClose,
   onUpdatesChange,
 }: PropsLocale<"codexhostImport"> & WebExtensionsFace): ReactNode {
   const hostKind = adapter.host;
@@ -1904,10 +1907,8 @@ export function WebExtensionsSection({
     >
       {/* Clean editorial header: title + 1-line subtitle on left; direct Create & Import actions on right */}
       <header className={css.heroHeader}>
-        <div className={css.heroCopy}>
-          {!hasPageTabs && <h1 className={css.title}>{t("extensions.center")}</h1>}
-          <p className={css.subtitle}>{t("extensions.subtitle")}</p>
-        </div>
+        {!hasPageTabs && <h1 className={css.title}>{t("extensions.center")}</h1>}
+        <p className={css.subtitle}>{t("extensions.subtitle")}</p>
         {listView.kind !== "disabled" && (
           <div className={css.heroActions}>
             <button
@@ -1933,6 +1934,11 @@ export function WebExtensionsSection({
               <UploadArrowIcon />
               <span>{t("extensions.add")}</span>
             </button>
+          </div>
+        )}
+        {onClose !== undefined && (
+          <div className={css.closeSlot}>
+            <PanelCloseButton label={t("close")} onClose={onClose} />
           </div>
         )}
       </header>

@@ -278,6 +278,15 @@
   overflow: hidden;
 }
 
+.changesHost {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
 .splitContainer {
   display: flex;
   flex: 1 1 auto;

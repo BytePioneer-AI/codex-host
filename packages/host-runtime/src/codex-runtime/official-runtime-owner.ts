@@ -46,6 +46,7 @@ interface PendingTurnStart {
   threadId: string;
   completedTurnIds: Set<string>;
 }
+
 interface Pending {
   id: string | number;
   method: string;
@@ -105,6 +106,14 @@ const RESUME_FIELDS = new Set([
   "personality",
 ]);
 
+function pendingTurnStart(method: string, params: JsonObject): PendingTurnStart | undefined {
+  if (
+    (method === "turn/start" || method === "thread/queue/start") &&
+    typeof params.threadId === "string"
+  )
+    return { threadId: params.threadId, completedTurnIds: new Set() };
+}
+
 /** One process owner, many native client connections; never a per-Account pool. */
 export class OfficialRuntimeOwner {
   readonly gate: OfficialWorkGate;
@@ -116,6 +125,8 @@ export class OfficialRuntimeOwner {
   readonly #clientRequestSentListeners = new Set<(method: string, params: JsonObject) => void>();
   /** Observed active official Turns per Thread, keyed by Turn ID -> live observer clients. */
   readonly #activeTurns = new Map<string, Map<string | null, Set<Client>>>();
+  /** Start acknowledged but not yet visible in notifications or active history. */
+  readonly #startingTurns = new WeakSet<Set<Client>>();
   readonly #executionHosts = new WeakMap<Set<Client>, string>();
   /** Bounded set of recently completed `threadId\0turnId` pairs to reject late starts/responses. */
   readonly #completedTurns = new Set<string>();
@@ -531,10 +542,7 @@ export class OfficialRuntimeOwner {
   ): Promise<JsonObject> {
     this.#checkMethod(method);
     const finish = this.gate.admit();
-    const turnStart =
-      method === "turn/start" && typeof params.threadId === "string"
-        ? { threadId: params.threadId, completedTurnIds: new Set<string>() }
-        : undefined;
+    const turnStart = pendingTurnStart(method, params);
     let response: JsonObject | undefined;
     try {
       const runtime = await this.#connection(client);
@@ -580,10 +588,7 @@ export class OfficialRuntimeOwner {
     const params = object(value.params) ? value.params : {};
     this.#checkMethod(method);
     const finish = this.gate.admit();
-    const turnStart =
-      method === "turn/start" && typeof params.threadId === "string"
-        ? { threadId: params.threadId, completedTurnIds: new Set<string>() }
-        : undefined;
+    const turnStart = pendingTurnStart(method, params);
     let pendingKey: string | undefined;
     try {
       const runtime = await this.#connection(client);
@@ -696,7 +701,7 @@ export class OfficialRuntimeOwner {
         const turn = object(value.params.turn) ? value.params.turn : null;
         const turnId = turn && typeof turn.id === "string" ? turn.id : null;
         if (!turnId || !this.isTurnCompleted(value.params.threadId, turnId)) {
-          this.#markActiveTurn(client, value.params.threadId, turnId);
+          this.#markActiveTurn(client, value.params.threadId, turnId, "turn/started");
         }
       }
       if (value.method === "turn/completed") {
@@ -806,7 +811,12 @@ export class OfficialRuntimeOwner {
     }
   }
 
-  #markActiveTurn(client: Client, threadId: string, turnId: string | null): void {
+  #markActiveTurn(
+    client: Client,
+    threadId: string,
+    turnId: string | null,
+    source: "reply" | "turn/started",
+  ): void {
     let active = this.#activeTurns.get(threadId);
     if (!active) {
       active = new Map();
@@ -823,7 +833,9 @@ export class OfficialRuntimeOwner {
       if (!observers) {
         observers = new Set();
         active.set(turnId, observers);
+        if (source === "reply") this.#startingTurns.add(observers);
       }
+      if (source === "turn/started") this.#startingTurns.delete(observers);
       observers.add(client);
     } else if (active.size === 0) {
       active.set(null, new Set([client]));
@@ -850,6 +862,8 @@ export class OfficialRuntimeOwner {
     thread: JsonObject,
     snapshotOrdinal: number,
   ): void {
+    const active = this.#activeTurns.get(threadId);
+    const newerStart = (this.#threadStartOrdinal.get(threadId) ?? 0) > snapshotOrdinal;
     const snapshotActiveIds = new Set<string>();
     const snapshotCompletedIds = new Set<string>();
     if (Array.isArray(thread.turns)) {
@@ -863,11 +877,16 @@ export class OfficialRuntimeOwner {
           entry.status === "interrupted" ||
           entry.status === "cancelled"
         ) {
+          // An unfinished rollout can look interrupted before turn/started. Automatic
+          // queue consumption may have no start reply at all.
+          if (entry.status === "interrupted" && entry.completedAt == null) {
+            const observers = active?.get(entry.id);
+            if (!observers || newerStart || this.#isStarting(observers)) continue;
+          }
           snapshotCompletedIds.add(entry.id);
         }
       }
     }
-    const active = this.#activeTurns.get(threadId);
     if (active) {
       for (const existingId of [...active.keys()]) {
         if (existingId === null) continue;
@@ -883,15 +902,14 @@ export class OfficialRuntimeOwner {
     for (const recentId of [...snapshotCompletedIds].slice(-MAX_SNAPSHOT_COMPLETED_TO_REMEMBER)) {
       this.#rememberCompletedTurn(threadId, recentId);
     }
-    if ((this.#threadStartOrdinal.get(threadId) ?? 0) > snapshotOrdinal) return;
+    if (newerStart) return;
     const statusType = object(thread.status) ? thread.status.type : undefined;
     if (
       (statusType === "idle" || statusType === "notLoaded" || statusType === "systemError") &&
       snapshotActiveIds.size === 0
     ) {
-      // No Turn start was observed after this snapshot was sent, so every tracked Turn has ended.
-      // Remember them so an older out-of-order active snapshot cannot resurrect them.
-      this.#clearThreadActiveTurns(threadId);
+      // An idle read can still describe the previous Turn just after a start reply.
+      this.#clearThreadActiveTurns(threadId, statusType === "idle");
       return;
     }
     if (statusType === "active" && snapshotActiveIds.size > 0) {
@@ -919,6 +937,7 @@ export class OfficialRuntimeOwner {
           current.set(activeId, observers);
           discovered = true;
         }
+        if (this.#startingTurns.delete(observers)) discovered = true;
         if (subscribed) observers.add(client);
       }
       if (current && current.size === 0) {
@@ -934,13 +953,19 @@ export class OfficialRuntimeOwner {
     }
   }
 
-  #clearThreadActiveTurns(threadId: string): void {
+  #isStarting(observers: Set<Client>): boolean {
+    return this.#startingTurns.has(observers) && this.#hasLiveObserver(observers);
+  }
+
+  #clearThreadActiveTurns(threadId: string, keepStarting = false): void {
     const active = this.#activeTurns.get(threadId);
     if (!active) return;
-    for (const existingId of active.keys()) {
+    for (const [existingId, observers] of active) {
+      if (keepStarting && this.#isStarting(observers)) continue;
       if (existingId !== null) this.#rememberCompletedTurn(threadId, existingId);
+      active.delete(existingId);
     }
-    this.#activeTurns.delete(threadId);
+    if (active.size === 0) this.#activeTurns.delete(threadId);
   }
 
   #rememberCompletedTurn(threadId: string, turnId: string): void {
@@ -972,15 +997,14 @@ export class OfficialRuntimeOwner {
           turn.status === "running" ||
           (turn.status === undefined && turnId !== null));
       if (
-        method === "turn/start" &&
-        typeof params.threadId === "string" &&
+        turnStart &&
         activeStatus &&
         (!turnId ||
-          (!turnStart?.completedTurnIds.has(turnId) &&
-            !this.isTurnCompleted(params.threadId, turnId)))
+          (!turnStart.completedTurnIds.has(turnId) &&
+            !this.isTurnCompleted(turnStart.threadId, turnId)))
       ) {
-        this.#markActiveTurn(client, params.threadId, turnId);
-        if (turnId) this.#rememberExecutionHost(params.threadId, turnId, params);
+        this.#markActiveTurn(client, turnStart.threadId, turnId, "reply");
+        if (turnId) this.#rememberExecutionHost(turnStart.threadId, turnId, params);
       }
       if (
         method === "turn/steer" &&

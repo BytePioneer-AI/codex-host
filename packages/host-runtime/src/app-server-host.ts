@@ -11280,6 +11280,16 @@ export class AppServerHost {
               },
             }
           : {}),
+        ...(shouldRebindGroups
+          ? {
+              resolveHandoffTargetContext: (source) =>
+                this.#groups.resolveHandoffTargetContext({
+                  sourceThreadId: source.sourceThreadId,
+                  sourceCwd: source.sourceCwd,
+                  expectedGroupMember: params.expectedGroupMember,
+                }),
+            }
+          : {}),
         params,
         adapters: this.#externalAdapters,
         repository: this.#repository,
@@ -11304,6 +11314,8 @@ export class AppServerHost {
             targetThread: {
               threadId: execution.result.threadId,
               harnessId: execution.result.handoff.targetHarnessId,
+              cwd: execution.targetCwd,
+              sourceCwd: execution.sourceCwd,
             },
             expectedGroupMember: params.expectedGroupMember,
           });

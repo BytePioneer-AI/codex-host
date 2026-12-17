@@ -25,6 +25,7 @@ import {
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_STEER_WAKE_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -90,6 +91,7 @@ import {
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import {
   closeFixture,
+  completePiTurn,
   createFixture,
   messageParams,
   readJsonLine,
@@ -1709,6 +1711,7 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
         displayName: reviewer!.displayName,
         roleSlug: role.slug,
         showInSidebar: false,
+        cwd: "/synthetic",
         lastDeliveredSeq: beforeReset.lastDeliveredSeq,
         lastRosterVersion: 0,
         lastMemoryVersion: 0,
@@ -1717,7 +1720,7 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
     expect(result.member.threadId).not.toBe(reviewerThread);
     expect(created.at(-1)).toEqual({
       harnessId: "pi",
-      cwd: "/reviewer/custom",
+      cwd: "/synthetic",
       title: "Reviewer",
       role,
       model: "fake-model-v1~fast",
@@ -1891,6 +1894,44 @@ it("resets member sessions in place: keeps seat identity, sidebar choice, cursor
   } finally {
     host.close();
   }
+});
+
+it("keeps explicit per-member cwd across reset while unpinned seats follow room defaultCwd", async () => {
+  const { fixture, call } = await setup();
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Workspace Policy",
+      defaultCwd: "/room/default",
+      members: [
+        {
+          kind: "harness",
+          harnessId: "pi",
+          handle: "custom",
+          displayName: "Custom",
+          cwd: "/custom/workspace",
+        },
+        { kind: "harness", harnessId: "pi", handle: "plain", displayName: "Plain" },
+      ],
+    }),
+  ).room;
+  const custom = room.members[0]!;
+  const plain = room.members[1]!;
+  expect(custom.cwdPinned).toBe(true);
+  expect(plain.cwdPinned).toBeUndefined();
+  expect(fixture.adapter.sessions[0]?.cwd).toBe("/custom/workspace");
+  expect(fixture.adapter.sessions[1]?.cwd).toBe("/room/default");
+
+  const resetCustom = groupsResetMemberResultSchema.parse(
+    await call(GROUPS_RESET_MEMBER_METHOD, { roomId: room.roomId, memberId: custom.memberId }),
+  );
+  expect(fixture.adapter.sessions.at(-1)?.cwd).toBe("/custom/workspace");
+  expect(resetCustom.member.cwd).toBe("/custom/workspace");
+
+  const resetPlain = groupsResetMemberResultSchema.parse(
+    await call(GROUPS_RESET_MEMBER_METHOD, { roomId: room.roomId, memberId: plain.memberId }),
+  );
+  expect(fixture.adapter.sessions.at(-1)?.cwd).toBe("/room/default");
+  expect(resetPlain.member.cwd).toBe("/room/default");
 });
 
 it("allocates a projectless defaultCwd when omitted, marks members projectless, and inspects Git repos", async () => {
@@ -4670,6 +4711,419 @@ it.each(["live", "restarted"])("wakes a Codex role after handoff (%s Host)", asy
   });
 });
 
+it("uses room defaultCwd and member displayName for group seat handoff while standalone handoff keeps source context", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const { fixture, call } = await setup({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  const sourceId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+    cwd: "/old-workspace",
+    historyMode: "paginated",
+  });
+  expect(piAdapter.sessions[0]?.cwd).toBe("/old-workspace");
+  await completePiTurn(fixture, sourceId, 2, 0);
+  writeRequest(fixture.desktopInput, {
+    id: 3,
+    method: "thread/name/set",
+    params: { threadId: sourceId, name: "Old Source Title" },
+  });
+  await fixture.collector.waitFor((message) => requestId(message, 3));
+
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Stale Context Squad",
+      defaultCwd: "/new-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "WorkerW" }],
+    }),
+  ).room;
+  const worker = room.members[0]!;
+  expect(worker.cwdPinned).toBeUndefined();
+
+  const handedOff = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sourceId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: room.roomId, memberId: worker.memberId },
+    }),
+  );
+  expect(claudeAdapter.sessions.at(-1)?.cwd).toBe("/new-workspace");
+  const storedTarget = await fixture.mappingStore.getThread(
+    hostThreadIdSchema.parse(handedOff.threadId),
+  );
+  expect(storedTarget?.title).toBe("WorkerW");
+  expect(handedOff.handoff.preview).toContain("Working Directory: /new-workspace");
+  const rebound = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(rebound.members[0]).toMatchObject({
+    threadId: handedOff.threadId,
+    cwd: "/new-workspace",
+  });
+
+  // A handoff that does not rebind the group seat keeps the source workspace and title.
+  const standalone = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sourceId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: false,
+    }),
+  );
+  expect(standalone.threadId).not.toBe(handedOff.threadId);
+  expect(claudeAdapter.sessions.at(-1)?.cwd).toBe("/old-workspace");
+  const storedStandalone = await fixture.mappingStore.getThread(
+    hostThreadIdSchema.parse(standalone.threadId),
+  );
+  expect(storedStandalone?.title).toBe("Old Source Title");
+});
+
+it("rejects group handoff before creating a target when matched room seats resolve to different workspaces", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const { fixture, call } = await setup({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  const sourceId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+    cwd: "/old-workspace",
+    historyMode: "paginated",
+  });
+  await completePiTurn(fixture, sourceId, 2, 0);
+  const roomA = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Room A",
+      defaultCwd: "/new-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "SeatA" }],
+    }),
+  ).room;
+  const roomB = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Room B",
+      defaultCwd: "/second-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "SeatB" }],
+    }),
+  ).room;
+  const seatA = roomA.members[0]!;
+  const beforeA = await fixture.mappingStore.getGroupRoom(roomA.roomId);
+  const beforeB = await fixture.mappingStore.getGroupRoom(roomB.roomId);
+
+  for (const groupParams of [
+    { expectedGroupMember: { roomId: roomA.roomId, memberId: seatA.memberId } },
+    {},
+  ]) {
+    const response = await fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sourceId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+      ...groupParams,
+    });
+    expect("error" in response ? response.error.message : "").toMatch(
+      /Group handoff workspace conflict: matched group seats resolve to different working directories/i,
+    );
+    expect(claudeAdapter.sessions).toHaveLength(0);
+    expect(await fixture.mappingStore.getGroupRoom(roomA.roomId)).toEqual(beforeA);
+    expect(await fixture.mappingStore.getGroupRoom(roomB.roomId)).toEqual(beforeB);
+  }
+});
+
+it("rebinds every matched group seat when they resolve to the same workspace", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const { fixture, call } = await setup({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  const sourceId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+    cwd: "/old-workspace",
+    historyMode: "paginated",
+  });
+  await completePiTurn(fixture, sourceId, 2, 0);
+  const roomA = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Same Workspace A",
+      defaultCwd: "/shared-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "SeatA" }],
+    }),
+  ).room;
+  const roomB = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Same Workspace B",
+      defaultCwd: "/shared-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "SeatB" }],
+    }),
+  ).room;
+  const seatA = roomA.members[0]!;
+
+  const handedOff = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sourceId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: roomA.roomId, memberId: seatA.memberId },
+    }),
+  );
+  expect(claudeAdapter.sessions).toHaveLength(1);
+  expect(claudeAdapter.sessions[0]?.cwd).toBe("/shared-workspace");
+  expect((await fixture.mappingStore.getThread(handedOff.threadId))?.title).toBe("SeatA");
+  expect(handedOff.reboundGroups?.map((group) => group.roomId).sort()).toEqual(
+    [roomA.roomId, roomB.roomId].sort(),
+  );
+  for (const { roomId, memberId } of [
+    { roomId: roomA.roomId, memberId: seatA.memberId },
+    { roomId: roomB.roomId, memberId: roomB.members[0]!.memberId },
+  ]) {
+    const stored = await fixture.mappingStore.getGroupRoom(roomId);
+    expect(stored?.members.find((member) => member.memberId === memberId)).toMatchObject({
+      threadId: handedOff.threadId,
+      harnessId: "claude-code",
+      cwd: "/shared-workspace",
+    });
+  }
+});
+
+it("rechecks every matched seat under room locks before writing handoff rebinds", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const { fixture, call } = await setup({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  const sourceId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+    cwd: "/old-workspace",
+    historyMode: "paginated",
+  });
+  await completePiTurn(fixture, sourceId, 2, 0);
+  const roomA = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Race Room A",
+      defaultCwd: "/shared-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "SeatA" }],
+    }),
+  ).room;
+  const roomB = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Race Room B",
+      defaultCwd: "/shared-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "SeatB" }],
+    }),
+  ).room;
+  const seatA = roomA.members[0]!;
+  const seatB = roomB.members[0]!;
+  const beforeA = await fixture.mappingStore.getGroupRoom(roomA.roomId);
+  const beforeB = await fixture.mappingStore.getGroupRoom(roomB.roomId);
+
+  const originalList = fixture.mappingStore.listGroupRooms.bind(fixture.mappingStore);
+  let listCalls = 0;
+  const listSpy = vi.spyOn(fixture.mappingStore, "listGroupRooms").mockImplementation(async () => {
+    listCalls++;
+    if (listCalls === 2) {
+      const currentB = await fixture.mappingStore.getGroupRoom(roomB.roomId);
+      if (currentB) {
+        await fixture.mappingStore.saveGroupRoom({
+          ...currentB,
+          defaultCwd: "/changed-workspace",
+        });
+      }
+    }
+    return originalList();
+  });
+
+  try {
+    const handedOff = threadHandoffResultSchema.parse(
+      await call(THREAD_HANDOFF_METHOD, {
+        sourceThreadId: sourceId,
+        targetHarnessId: "claude-code",
+        rebindGroupMembers: true,
+        expectedGroupMember: { roomId: roomA.roomId, memberId: seatA.memberId },
+      }),
+    );
+    expect(claudeAdapter.sessions).toHaveLength(1);
+    expect(claudeAdapter.sessions[0]?.cwd).toBe("/shared-workspace");
+    expect(handedOff.reboundGroups).toBeUndefined();
+    expect(handedOff.groupRebindFailures).toEqual([
+      expect.objectContaining({
+        roomId: roomB.roomId,
+        memberId: seatB.memberId,
+        message: expect.stringMatching(/workspace conflict.*changed-workspace/i),
+      }),
+    ]);
+    const afterA = await fixture.mappingStore.getGroupRoom(roomA.roomId);
+    const afterB = await fixture.mappingStore.getGroupRoom(roomB.roomId);
+    expect(afterA?.members.find((member) => member.memberId === seatA.memberId)).toEqual(
+      beforeA?.members.find((member) => member.memberId === seatA.memberId),
+    );
+    expect(afterB?.members.find((member) => member.memberId === seatB.memberId)).toEqual(
+      beforeB?.members.find((member) => member.memberId === seatB.memberId),
+    );
+  } finally {
+    listSpy.mockRestore();
+  }
+});
+
+it("fails group handoff before creating a target when group context cannot be read, while ungrouped fallback still works", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const { fixture, call } = await setup({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  const sourceId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+    cwd: "/old-workspace",
+    historyMode: "paginated",
+  });
+  await completePiTurn(fixture, sourceId, 2, 0);
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Same Workspace A",
+      defaultCwd: "/shared-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "SeatA" }],
+    }),
+  ).room;
+  const seatA = room.members[0]!;
+  const before = await fixture.mappingStore.getGroupRoom(room.roomId);
+
+  const listSpy = vi
+    .spyOn(fixture.mappingStore, "listGroupRooms")
+    .mockRejectedValueOnce(new Error("group store offline"));
+  try {
+    const response = await fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sourceId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+      expectedGroupMember: { roomId: room.roomId, memberId: seatA.memberId },
+    });
+    expect("error" in response ? response.error.message : "").toMatch(
+      /Group handoff could not read group rooms: group store offline/i,
+    );
+    expect(claudeAdapter.sessions).toHaveLength(0);
+    expect(await fixture.mappingStore.getGroupRoom(room.roomId)).toEqual(before);
+  } finally {
+    listSpy.mockRestore();
+  }
+
+  const getSpy = vi
+    .spyOn(fixture.mappingStore, "getGroupRoom")
+    .mockRejectedValueOnce(new Error("room store offline"));
+  try {
+    const response = await fixture.host.handleClientRequest(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: sourceId,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+    });
+    expect("error" in response ? response.error.message : "").toMatch(
+      /Group handoff could not read group room "Same Workspace A": room store offline/i,
+    );
+    expect(claudeAdapter.sessions).toHaveLength(0);
+    expect(await fixture.mappingStore.getGroupRoom(room.roomId)).toEqual(before);
+  } finally {
+    getSpy.mockRestore();
+  }
+
+  // A source Thread with no matching group seat still falls back to its own context.
+  const ungroupedSource = await startExternalThread(fixture, "codexhost/pi-native", 7, {
+    cwd: "/ungrouped-workspace",
+    historyMode: "paginated",
+  });
+  await completePiTurn(fixture, ungroupedSource, 8, 1);
+  const standalone = threadHandoffResultSchema.parse(
+    await call(THREAD_HANDOFF_METHOD, {
+      sourceThreadId: ungroupedSource,
+      targetHarnessId: "claude-code",
+      rebindGroupMembers: true,
+    }),
+  );
+  expect(claudeAdapter.sessions).toHaveLength(1);
+  expect(claudeAdapter.sessions[0]?.cwd).toBe("/ungrouped-workspace");
+  expect(standalone.reboundGroups).toBeUndefined();
+});
+
+it("reports a per-room save failure after finalizing a successfully saved handoff seat without claiming rollback", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const { fixture, call } = await setup({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  const sourceId = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+    cwd: "/old-workspace",
+    historyMode: "paginated",
+  });
+  await completePiTurn(fixture, sourceId, 2, 0);
+  const roomA = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Save Room A",
+      defaultCwd: "/shared-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "SeatA" }],
+    }),
+  ).room;
+  const roomB = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Save Room B",
+      defaultCwd: "/shared-workspace",
+      members: [{ kind: "existing", threadId: sourceId, displayName: "SeatB" }],
+    }),
+  ).room;
+  const seatA = roomA.members[0]!;
+  const beforeA = await fixture.mappingStore.getGroupRoom(roomA.roomId);
+  const beforeB = await fixture.mappingStore.getGroupRoom(roomB.roomId);
+
+  const originalSave = fixture.mappingStore.saveGroupRoom.bind(fixture.mappingStore);
+  let saveCalls = 0;
+  const saveSpy = vi
+    .spyOn(fixture.mappingStore, "saveGroupRoom")
+    .mockImplementation(async (room) => {
+      saveCalls++;
+      if (saveCalls === 1) return originalSave(room);
+      throw new Error("storage full");
+    });
+  try {
+    const handedOff = threadHandoffResultSchema.parse(
+      await call(THREAD_HANDOFF_METHOD, {
+        sourceThreadId: sourceId,
+        targetHarnessId: "claude-code",
+        rebindGroupMembers: true,
+        expectedGroupMember: { roomId: roomA.roomId, memberId: seatA.memberId },
+      }),
+    );
+    expect(claudeAdapter.sessions).toHaveLength(1);
+    expect(handedOff.reboundGroups).toHaveLength(1);
+    const success = handedOff.reboundGroups![0]!;
+    const failedRoomId = success.roomId === roomA.roomId ? roomB.roomId : roomA.roomId;
+    expect(handedOff.groupRebindFailures).toEqual([
+      expect.objectContaining({ roomId: failedRoomId, message: "storage full" }),
+    ]);
+    expect(JSON.stringify(handedOff.groupRebindFailures)).not.toMatch(/rolled back/i);
+    expect(saveCalls).toBe(2);
+
+    const savedRoom = await fixture.mappingStore.getGroupRoom(success.roomId);
+    expect(savedRoom?.members.find((member) => member.memberId === success.memberId)).toMatchObject(
+      {
+        threadId: handedOff.threadId,
+        harnessId: "claude-code",
+        cwd: "/shared-workspace",
+      },
+    );
+    const failedRoom = await fixture.mappingStore.getGroupRoom(failedRoomId);
+    expect(failedRoom).toEqual(failedRoomId === roomA.roomId ? beforeA : beforeB);
+  } finally {
+    saveSpy.mockRestore();
+  }
+});
+
 it("rejects group-synced handoff while a group Turn is in flight or expected seat moved, without creating an orphan Thread", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
   const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
@@ -5176,6 +5630,101 @@ it("keeps v0.35.1 strict result compatibility when legacy handoff callers omit g
   expect(updatedRoom.members[0]?.threadId).toBe(legacyOk.threadId);
   expect(updatedRoom.members[0]?.harnessId).toBe("claude-code");
 });
+
+it("keeps worktree members on their checkout through reset and group handoff, including legacy records", async () => {
+  const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+  const { fixture, call, post, read, started, answer } = await setup({
+    externalAdapters: new Map([
+      ["pi", piAdapter],
+      ["claude-code", claudeAdapter],
+    ]),
+  });
+  const baseTmp = realpathSync.native(
+    mkdtempSync(path.join(tmpdir(), "codexhost-group-wt-policy-")),
+  );
+  const repoDir = path.join(baseTmp, "repo");
+  mkdirSync(repoDir);
+  execFileSync("git", ["-C", repoDir, "init", "-q"]);
+  writeFileSync(path.join(repoDir, "app.ts"), "export const ok = true;\n");
+  execFileSync("git", ["-C", repoDir, "add", "app.ts"]);
+  execFileSync("git", [
+    "-C",
+    repoDir,
+    "-c",
+    "user.name=Dev",
+    "-c",
+    "user.email=dev@local",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-m",
+    "feat: initial app",
+  ]);
+  try {
+    const room = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Worktree Policy Room",
+        defaultCwd: repoDir,
+        members: [
+          { kind: "harness", harnessId: "pi", handle: "wt", displayName: "WT", worktree: true },
+          { kind: "harness", harnessId: "pi", handle: "main", displayName: "Main" },
+        ],
+      }),
+    ).room;
+    const wt = room.members[0]!;
+    expect(wt.cwdPinned).toBe(true);
+    const wtCwd = (
+      await delegationWorktreeTarget(repoDir, `codexhost-group-${wt.memberId}`, {
+        CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+      })
+    ).path;
+    expect(piAdapter.sessions[0]?.cwd).toBe(wtCwd);
+    expect(piAdapter.sessions[1]?.cwd).toBe(repoDir);
+
+    await post(room.roomId, `${formatGroupMemberMentionLink("WT", wt.memberId)} inspect worktree`);
+    const turn = await started(wt.threadId);
+    await answer(turn, 0, "worktree ready");
+    await vi.waitFor(async () => expect(await read(room.roomId)).toHaveLength(2));
+
+    const handedOff = threadHandoffResultSchema.parse(
+      await call(THREAD_HANDOFF_METHOD, {
+        sourceThreadId: wt.threadId,
+        targetHarnessId: "claude-code",
+        rebindGroupMembers: true,
+        expectedGroupMember: { roomId: room.roomId, memberId: wt.memberId },
+      }),
+    );
+    expect(claudeAdapter.sessions.at(-1)?.cwd).toBe(wtCwd);
+    expect(
+      (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(handedOff.threadId)))?.title,
+    ).toBe("WT");
+
+    const reset = groupsResetMemberResultSchema.parse(
+      await call(GROUPS_RESET_MEMBER_METHOD, { roomId: room.roomId, memberId: wt.memberId }),
+    );
+    expect(claudeAdapter.sessions.at(-1)?.cwd).toBe(wtCwd);
+    expect(reset.member.cwd).toBe(wtCwd);
+
+    // Legacy records without cwdPinned still preserve a linked worktree of the room repository.
+    const stored = (await fixture.mappingStore.getGroupRoom(room.roomId))!;
+    await fixture.mappingStore.saveGroupRoom({
+      ...stored,
+      members: stored.members.map((member) => {
+        if (member.memberId !== wt.memberId) return member;
+        const { cwdPinned: _omitted, ...legacy } = member;
+        return legacy;
+      }),
+    });
+    const legacyReset = groupsResetMemberResultSchema.parse(
+      await call(GROUPS_RESET_MEMBER_METHOD, { roomId: room.roomId, memberId: wt.memberId }),
+    );
+    expect(claudeAdapter.sessions.at(-1)?.cwd).toBe(wtCwd);
+    expect(legacyReset.member.cwd).toBe(wtCwd);
+  } finally {
+    rmSync(baseTmp, { recursive: true, force: true });
+  }
+}, 30_000);
 
 it("auto-initializes Git with an empty root commit for non-Git and unborn group worktrees while preserving existing files and repositories", async () => {
   const { fixture, call } = await setup();

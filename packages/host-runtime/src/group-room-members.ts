@@ -201,9 +201,9 @@ export async function planGroupMember(
           ...(input.cwd === undefined ? { projectlessPrompt: room.title || title } : {}),
         });
     } else {
-      start = () => {
+      start = async () => {
         const targetCwd = input.cwd ?? room.defaultCwd;
-        return startWithDelegationWorktree(
+        const created = await startWithDelegationWorktree(
           {
             cwd: targetCwd,
             environment: threads.environment,
@@ -231,6 +231,7 @@ export async function planGroupMember(
                 : {}),
             }),
         );
+        return "worktree" in created ? { ...created, cwd: created.worktree.path } : created;
       };
     }
   }
@@ -250,6 +251,9 @@ export async function planGroupMember(
     threadId: thread.threadId,
     ...(targetHostId !== undefined ? { hostId: targetHostId } : {}),
     ...(initialCwd !== undefined ? { cwd: initialCwd } : {}),
+    ...(input.kind !== "existing" && (input.cwd !== undefined || input.worktree === true)
+      ? { cwdPinned: true }
+      : {}),
     harnessId: thread.harnessId,
     handle: input.handle ?? newHandle(snapshot?.slug ?? thread.harnessId, takenHandles),
     displayName,

@@ -76,8 +76,10 @@ import type { TurnNotificationClassification } from "./client-channel-events.js"
 import {
   canAutoInitGitDirectory,
   inspectGitWorkingTree,
+  isLinkedGitWorktreeOf,
   startWithDelegationWorktree,
 } from "./delegation-worktree.js";
+import { normalizePathKey } from "./delegation-worktree-paths.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import {
   backfillFormerSeatThreads,
@@ -2166,6 +2168,261 @@ export class GroupRoomHost {
     }
   }
 
+  #handoffMatchingMember(
+    room: GroupRoom,
+    sourceThreadId: HostThreadId,
+    expected: ThreadHandoffExpectedGroupMember | undefined,
+  ): GroupMember | undefined {
+    if (expected?.roomId === room.roomId) {
+      return room.members.find(
+        (member) =>
+          member.status !== "removed" &&
+          member.hostId === undefined &&
+          member.memberId === expected.memberId &&
+          member.threadId === sourceThreadId,
+      );
+    }
+    return room.members.find(
+      (member) =>
+        member.status !== "removed" &&
+        member.hostId === undefined &&
+        member.threadId === sourceThreadId,
+    );
+  }
+
+  async #withRoomLocks<T>(roomIds: readonly string[], work: () => Promise<T>): Promise<T> {
+    const next = async (index: number): Promise<T> =>
+      index >= roomIds.length ? work() : this.#lock(roomIds[index]!, () => next(index + 1));
+    return next(0);
+  }
+
+  async #handoffDeliveredInfo(
+    room: GroupRoom,
+    member: GroupMember,
+  ): Promise<{
+    previousThreadId: HostThreadId;
+    matchingFlight: Flight | undefined;
+    nextDeliveredSeq: number;
+  }> {
+    const previousThreadId = member.threadId;
+    const currentBindingGeneration = this.#memberBindingGeneration(room.roomId, member.memberId);
+    const activeFlight = this.#flights.get(previousThreadId);
+    const matchingFlight =
+      activeFlight &&
+      activeFlight.wake.roomId === room.roomId &&
+      activeFlight.wake.memberId === member.memberId &&
+      activeFlight.bindingGeneration === currentBindingGeneration
+        ? activeFlight
+        : undefined;
+    let nextDeliveredSeq = Math.min(member.lastDeliveredSeq, room.lastSeq);
+    if (matchingFlight) {
+      nextDeliveredSeq = Math.min(nextDeliveredSeq, matchingFlight.previousDeliveredSeq);
+    }
+    if (nextDeliveredSeq < room.lastSeq) {
+      const { messages } = await this.options.store.readGroupMessages(room.roomId, {
+        fromSeq: nextDeliveredSeq + 1,
+      });
+      for (const msg of messages) {
+        if (
+          msg.senderMemberId === member.memberId ||
+          msg.senderType === "system" ||
+          !isGroupMessageVisibleToMember(msg, member.memberId)
+        ) {
+          nextDeliveredSeq = msg.seq;
+        } else {
+          break;
+        }
+      }
+    }
+    return { previousThreadId, matchingFlight, nextDeliveredSeq };
+  }
+
+  #finalizeHandoffRebind(
+    saved: GroupRoom,
+    member: GroupMember,
+    previousThreadId: HostThreadId,
+    matchingFlight: Flight | undefined,
+  ): ThreadHandoffReboundGroup {
+    this.#bumpMemberBindingGeneration(saved.roomId, member.memberId);
+    this.#invalidateStickyForRoomMember(saved.roomId, member.memberId, previousThreadId);
+    this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, previousThreadId));
+    this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, member.threadId));
+    this.#excludeUnresolvedCompaction(saved.roomId, previousThreadId);
+    this.#excludeUnresolvedCompaction(saved.roomId, member.threadId);
+    const migratedWake = this.#carriedWake(
+      saved.roomId,
+      previousThreadId,
+      member.memberId,
+      matchingFlight ? { ...matchingFlight.wake, memberId: member.memberId } : undefined,
+    );
+    this.#clearPending(
+      saved.roomId,
+      (wake, wakeThreadId) =>
+        wakeThreadId === previousThreadId || wake.memberId === member.memberId,
+    );
+    if (migratedWake && member.status === "active") {
+      const nextWake: Wake =
+        migratedWake.hop === 0
+          ? { ...migratedWake, relayGeneration: this.#relayGeneration(saved.roomId) }
+          : migratedWake;
+      this.#enqueue(member.threadId, nextWake);
+    }
+    return {
+      roomId: saved.roomId,
+      roomTitle: saved.title,
+      memberId: member.memberId,
+      displayName: member.displayName,
+    };
+  }
+
+  async #rebindThreadsForHandoffWithWorkspace(
+    input: {
+      sourceThreadId: HostThreadId;
+      targetThread: {
+        threadId: HostThreadId;
+        harnessId: HarnessId;
+        cwd?: string | undefined;
+        sourceCwd?: string | undefined;
+      };
+      expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
+    },
+    candidates: Array<{
+      roomId: string;
+      roomTitle: string;
+      memberId: string;
+      displayName: string;
+    }>,
+    targetCwd: string,
+    expectedFailure: ThreadHandoffGroupRebindFailure | undefined,
+  ): Promise<{
+    reboundGroups: ThreadHandoffReboundGroup[];
+    failures: ThreadHandoffGroupRebindFailure[];
+  }> {
+    if (expectedFailure) return { reboundGroups: [], failures: [expectedFailure] };
+    const roomIds = [...new Set(candidates.map((candidate) => candidate.roomId))].sort();
+    if (roomIds.length === 0) return { reboundGroups: [], failures: [] };
+    const sourceCwd = input.targetThread.sourceCwd ?? targetCwd;
+    const expected = input.expectedGroupMember;
+    try {
+      return await this.#withRoomLocks(roomIds, async () => {
+        type Prepared = {
+          room: GroupRoom;
+          member: GroupMember;
+          previousThreadId: HostThreadId;
+          matchingFlight: Flight | undefined;
+          nextDeliveredSeq: number;
+        };
+        const prepared: Prepared[] = [];
+        const validationFailures: ThreadHandoffGroupRebindFailure[] = [];
+        for (const candidate of candidates) {
+          const room = await this.options.store.getGroupRoom(candidate.roomId);
+          if (!room) {
+            validationFailures.push({
+              roomId: candidate.roomId,
+              roomTitle: candidate.roomTitle,
+              memberId: candidate.memberId,
+              displayName: candidate.displayName,
+              message: "Group room no longer exists.",
+            });
+            continue;
+          }
+          const member = this.#handoffMatchingMember(room, input.sourceThreadId, expected);
+          if (!member || member.memberId !== candidate.memberId) {
+            validationFailures.push({
+              roomId: room.roomId,
+              roomTitle: room.title,
+              memberId: candidate.memberId,
+              displayName: candidate.displayName,
+              message: "Group member seat changed during handoff; no group seats were updated.",
+            });
+            continue;
+          }
+          if (
+            room.members.some(
+              (m) =>
+                m.status !== "removed" &&
+                m.hostId === undefined &&
+                m.threadId === input.targetThread.threadId,
+            )
+          ) {
+            validationFailures.push({
+              roomId: room.roomId,
+              roomTitle: room.title,
+              memberId: member.memberId,
+              displayName: member.displayName,
+              message: "Target Thread is already a member of this room.",
+            });
+            continue;
+          }
+          const cwd = (await this.#memberWorkspaceCwd(room, member, sourceCwd)) ?? room.defaultCwd;
+          if (normalizePathKey(cwd) !== normalizePathKey(targetCwd)) {
+            validationFailures.push({
+              roomId: room.roomId,
+              roomTitle: room.title,
+              memberId: member.memberId,
+              displayName: member.displayName,
+              message: `Group handoff workspace conflict: this seat now resolves to '${cwd}', but the handoff target uses '${targetCwd}'. No group seats were updated.`,
+            });
+            continue;
+          }
+          const delivered = await this.#handoffDeliveredInfo(room, member);
+          prepared.push({ room, member, ...delivered });
+        }
+        if (validationFailures.length > 0) {
+          return { reboundGroups: [], failures: validationFailures };
+        }
+        const reboundGroups: ThreadHandoffReboundGroup[] = [];
+        const writeFailures: ThreadHandoffGroupRebindFailure[] = [];
+        for (const entry of prepared) {
+          const { room, member, nextDeliveredSeq } = entry;
+          try {
+            replaceSeatThread(member, input.targetThread, { createdByRoom: false });
+            member.cwd = targetCwd;
+            member.lastDeliveredSeq = nextDeliveredSeq;
+            room.rosterVersion++;
+            validateGroupRoster(room);
+            const saved = await this.#save(room);
+            reboundGroups.push(
+              this.#finalizeHandoffRebind(
+                saved,
+                member,
+                entry.previousThreadId,
+                entry.matchingFlight,
+              ),
+            );
+          } catch (error) {
+            this.options.diagnose(error);
+            writeFailures.push({
+              roomId: room.roomId,
+              roomTitle: room.title,
+              memberId: member.memberId,
+              displayName: member.displayName,
+              message: nonBlankErrorMessage(
+                error,
+                "Failed to update group member binding after handoff.",
+              ),
+            });
+          }
+        }
+        return { reboundGroups, failures: writeFailures };
+      });
+    } catch (error) {
+      this.options.diagnose(error);
+      return {
+        reboundGroups: [],
+        failures: [
+          {
+            ...(expected ? { roomId: expected.roomId, memberId: expected.memberId } : {}),
+            message: nonBlankErrorMessage(
+              error,
+              "Failed to update group member bindings after handoff.",
+            ),
+          },
+        ],
+      };
+    }
+  }
+
   /**
    * Rebind every non-removed group member seat currently pointing at `sourceThreadId`
    * to the freshly handed-off `targetThread`, preserving seat identity, sidebar visibility,
@@ -2173,7 +2430,12 @@ export class GroupRoomHost {
    */
   async rebindThreadsForHandoff(input: {
     sourceThreadId: HostThreadId;
-    targetThread: { threadId: HostThreadId; harnessId: HarnessId };
+    targetThread: {
+      threadId: HostThreadId;
+      harnessId: HarnessId;
+      cwd?: string | undefined;
+      sourceCwd?: string | undefined;
+    };
     expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
   }): Promise<{
     reboundGroups: ThreadHandoffReboundGroup[];
@@ -2213,21 +2475,7 @@ export class GroupRoomHost {
       displayName: string;
     }> = [];
     for (const room of rooms) {
-      const member =
-        expected?.roomId === room.roomId
-          ? room.members.find(
-              (m) =>
-                m.status !== "removed" &&
-                m.hostId === undefined &&
-                m.memberId === expected.memberId &&
-                m.threadId === input.sourceThreadId,
-            )
-          : room.members.find(
-              (m) =>
-                m.status !== "removed" &&
-                m.hostId === undefined &&
-                m.threadId === input.sourceThreadId,
-            );
+      const member = this.#handoffMatchingMember(room, input.sourceThreadId, expected);
       if (member) {
         matchingRooms.push({
           roomId: room.roomId,
@@ -2237,26 +2485,38 @@ export class GroupRoomHost {
         });
       }
     }
-    const reboundGroups: ThreadHandoffReboundGroup[] = [];
-    const failures: ThreadHandoffGroupRebindFailure[] = [];
-    if (
+    const expectedFailure =
       expected !== undefined &&
       !matchingRooms.some(
         (candidate) =>
           candidate.roomId === expected.roomId && candidate.memberId === expected.memberId,
       )
-    ) {
-      const expectedRoom = rooms.find((room) => room.roomId === expected.roomId);
-      const expectedMember = expectedRoom?.members.find((m) => m.memberId === expected.memberId);
-      failures.push({
-        roomId: expected.roomId,
-        ...(expectedRoom ? { roomTitle: expectedRoom.title } : {}),
-        memberId: expected.memberId,
-        ...(expectedMember ? { displayName: expectedMember.displayName } : {}),
-        message:
-          "Group member seat changed during handoff; target session was created without updating the seat.",
-      });
+        ? (() => {
+            const expectedRoom = rooms.find((room) => room.roomId === expected.roomId);
+            const expectedMember = expectedRoom?.members.find(
+              (m) => m.memberId === expected.memberId,
+            );
+            return {
+              roomId: expected.roomId,
+              ...(expectedRoom ? { roomTitle: expectedRoom.title } : {}),
+              memberId: expected.memberId,
+              ...(expectedMember ? { displayName: expectedMember.displayName } : {}),
+              message:
+                "Group member seat changed during handoff; target session was created without updating the seat.",
+            } satisfies ThreadHandoffGroupRebindFailure;
+          })()
+        : undefined;
+    if (input.targetThread.cwd !== undefined) {
+      return this.#rebindThreadsForHandoffWithWorkspace(
+        input,
+        matchingRooms,
+        input.targetThread.cwd,
+        expectedFailure,
+      );
     }
+    const reboundGroups: ThreadHandoffReboundGroup[] = [];
+    const failures: ThreadHandoffGroupRebindFailure[] = [];
+    if (expectedFailure) failures.push(expectedFailure);
     for (const candidate of matchingRooms) {
       if (this.#closed) break;
       try {
@@ -2283,20 +2543,7 @@ export class GroupRoomHost {
               return { ok: false };
             }
             const isExpectedRoom = expected?.roomId === room.roomId;
-            const member = isExpectedRoom
-              ? room.members.find(
-                  (m) =>
-                    m.status !== "removed" &&
-                    m.hostId === undefined &&
-                    m.memberId === expected.memberId &&
-                    m.threadId === input.sourceThreadId,
-                )
-              : room.members.find(
-                  (m) =>
-                    m.status !== "removed" &&
-                    m.hostId === undefined &&
-                    m.threadId === input.sourceThreadId,
-                );
+            const member = this.#handoffMatchingMember(room, input.sourceThreadId, expected);
             if (!member) {
               if (isExpectedRoom && expected.memberId === candidate.memberId) {
                 return {
@@ -2332,76 +2579,16 @@ export class GroupRoomHost {
                 },
               };
             }
-            const previousThreadId = member.threadId;
-            const currentBindingGeneration = this.#memberBindingGeneration(
-              room.roomId,
-              member.memberId,
-            );
-            const activeFlight = this.#flights.get(previousThreadId);
-            const matchingFlight =
-              activeFlight &&
-              activeFlight.wake.roomId === room.roomId &&
-              activeFlight.wake.memberId === member.memberId &&
-              activeFlight.bindingGeneration === currentBindingGeneration
-                ? activeFlight
-                : undefined;
-            let nextDeliveredSeq = Math.min(member.lastDeliveredSeq, room.lastSeq);
-            if (matchingFlight) {
-              nextDeliveredSeq = Math.min(nextDeliveredSeq, matchingFlight.previousDeliveredSeq);
-            }
-            if (nextDeliveredSeq < room.lastSeq) {
-              const { messages } = await this.options.store.readGroupMessages(room.roomId, {
-                fromSeq: nextDeliveredSeq + 1,
-              });
-              for (const msg of messages) {
-                if (
-                  msg.senderMemberId === member.memberId ||
-                  msg.senderType === "system" ||
-                  !isGroupMessageVisibleToMember(msg, member.memberId)
-                ) {
-                  nextDeliveredSeq = msg.seq;
-                } else {
-                  break;
-                }
-              }
-            }
+            const { previousThreadId, matchingFlight, nextDeliveredSeq } =
+              await this.#handoffDeliveredInfo(room, member);
             replaceSeatThread(member, input.targetThread, { createdByRoom: false });
             member.lastDeliveredSeq = nextDeliveredSeq;
             room.rosterVersion++;
             validateGroupRoster(room);
             const saved = await this.#save(room);
-            this.#bumpMemberBindingGeneration(saved.roomId, member.memberId);
-            this.#invalidateStickyForRoomMember(saved.roomId, member.memberId, previousThreadId);
-            this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, previousThreadId));
-            this.#compactedRoomThreads.delete(roomThreadKey(saved.roomId, member.threadId));
-            this.#excludeUnresolvedCompaction(saved.roomId, previousThreadId);
-            this.#excludeUnresolvedCompaction(saved.roomId, member.threadId);
-            const migratedWake = this.#carriedWake(
-              saved.roomId,
-              previousThreadId,
-              member.memberId,
-              matchingFlight ? { ...matchingFlight.wake, memberId: member.memberId } : undefined,
-            );
-            this.#clearPending(
-              saved.roomId,
-              (wake, wakeThreadId) =>
-                wakeThreadId === previousThreadId || wake.memberId === member.memberId,
-            );
-            if (migratedWake && member.status === "active") {
-              const nextWake: Wake =
-                migratedWake.hop === 0
-                  ? { ...migratedWake, relayGeneration: this.#relayGeneration(saved.roomId) }
-                  : migratedWake;
-              this.#enqueue(member.threadId, nextWake);
-            }
             return {
               ok: true,
-              entry: {
-                roomId: saved.roomId,
-                roomTitle: saved.title,
-                memberId: member.memberId,
-                displayName: member.displayName,
-              },
+              entry: this.#finalizeHandoffRebind(saved, member, previousThreadId, matchingFlight),
             };
           },
         );
@@ -2425,6 +2612,105 @@ export class GroupRoomHost {
       }
     }
     return { reboundGroups, failures };
+  }
+
+  /**
+   * Target workspace and title for a handoff that will rebind local group seats. Every matching
+   * local seat is resolved independently; seats with different effective workspaces reject the
+   * handoff before any target Thread is created. Explicit cwd/worktree seats and legacy linked
+   * worktrees keep their checkout, other local seats follow the room's current defaultCwd, and
+   * the title comes from the expected seat or the first matching seat.
+   */
+  async resolveHandoffTargetContext(input: {
+    sourceThreadId: HostThreadId;
+    sourceCwd: string;
+    expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
+  }): Promise<{ cwd?: string; title: string } | undefined> {
+    if (this.#closed) return undefined;
+    let rooms: GroupRoom[];
+    try {
+      rooms = await this.options.store.listGroupRooms();
+    } catch (error) {
+      this.options.diagnose(error);
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        `Group handoff could not read group rooms: ${nonBlankErrorMessage(error, "Group rooms are unavailable")}`,
+      );
+    }
+    const expected = input.expectedGroupMember;
+    const lockedIds = new Set<string>();
+    for (const room of rooms) {
+      if (this.#handoffMatchingMember(room, input.sourceThreadId, expected)) {
+        lockedIds.add(room.roomId);
+      }
+    }
+    if (expected) lockedIds.add(expected.roomId);
+    if (lockedIds.size === 0) return undefined;
+    try {
+      return await this.#withRoomLocks([...lockedIds].sort(), async () => {
+        const seats: Array<{ room: GroupRoom; member: GroupMember; cwd: string }> = [];
+        for (const roomSnapshot of rooms) {
+          if (!lockedIds.has(roomSnapshot.roomId)) continue;
+          let room: GroupRoom | null;
+          try {
+            room = await this.options.store.getGroupRoom(roomSnapshot.roomId);
+          } catch (error) {
+            throw new DelegationControlError(
+              "DELEGATION_FAILED",
+              `Group handoff could not read group room "${roomSnapshot.title}": ${nonBlankErrorMessage(error, "Group room is unavailable")}`,
+            );
+          }
+          if (!room) continue;
+          const member = this.#handoffMatchingMember(room, input.sourceThreadId, expected);
+          if (!member) continue;
+          const cwd =
+            (await this.#memberWorkspaceCwd(room, member, input.sourceCwd)) ?? room.defaultCwd;
+          seats.push({ room, member, cwd });
+        }
+        if (
+          expected !== undefined &&
+          !seats.some(
+            (seat) =>
+              seat.room.roomId === expected.roomId && seat.member.memberId === expected.memberId,
+          )
+        ) {
+          throw new DelegationControlError(
+            "CONFLICT",
+            "This group member's session changed before handoff started. Refresh and try again.",
+          );
+        }
+        if (seats.length === 0) return undefined;
+        if (new Set(seats.map((seat) => normalizePathKey(seat.cwd))).size > 1) {
+          const details = seats
+            .map(
+              (seat) =>
+                `"${seat.room.title}" (${seat.member.displayName}) resolves to '${seat.cwd}'`,
+            )
+            .join("; ");
+          throw new DelegationControlError(
+            "CONFLICT",
+            `Group handoff workspace conflict: matched group seats resolve to different working directories (${details}). Align the room defaultCwd values or turn off group seat sync.`,
+          );
+        }
+        const titleSeat = expected
+          ? seats.find(
+              (seat) =>
+                seat.room.roomId === expected.roomId && seat.member.memberId === expected.memberId,
+            )
+          : undefined;
+        return {
+          cwd: seats[0]!.cwd,
+          title: (titleSeat ?? seats[0]!).member.displayName,
+        };
+      });
+    } catch (error) {
+      if (error instanceof DelegationControlError) throw error;
+      this.options.diagnose(error);
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        `Group handoff could not read group context: ${nonBlankErrorMessage(error, "Group context is unavailable")}`,
+      );
+    }
   }
 
   #seatMember(
@@ -2646,9 +2932,11 @@ export class GroupRoomHost {
   }
 
   /**
-   * Replaces a member's Thread with a fresh empty one that keeps the seat's Harness, cwd, Role,
-   * Model, reasoning effort and Permission Mode, without any handoff summary. A running member is
-   * rejected before a Thread is created.
+   * Replaces a member's Thread with a fresh empty one created from the seat's Harness, Role,
+   * Model, reasoning effort and Permission Mode, without any handoff summary. Local seats use the
+   * room's current defaultCwd unless they own an explicit cwd/worktree or a linked worktree;
+   * remote seats keep their remote workspace. A running member is rejected before a Thread is
+   * created.
    */
   async #resetMemberLocked(
     room: GroupRoom,
@@ -2665,9 +2953,10 @@ export class GroupRoomHost {
     try {
       const config = await this.#inspectIdleSeat(member);
       let threadId: HostThreadId;
-      let nextCwd = config.cwd ?? member.cwd;
+      let nextCwd: string | undefined;
       if (member.hostId !== undefined) {
         if (config.error) throw new DelegationControlError("DELEGATION_FAILED", config.error);
+        nextCwd = config.cwd ?? member.cwd;
         if (!this.options.createRemoteThread) {
           throw new DelegationControlError(
             "UNSUPPORTED",
@@ -2721,9 +3010,9 @@ export class GroupRoomHost {
         threadId = created.threadId;
         nextCwd = created.cwd ?? nextCwd;
       } else {
-        ({ threadId } = await this.options.createThread(
-          await this.#resetThreadInput(room, member, config),
-        ));
+        const resetInput = await this.#resetThreadInput(room, member, config);
+        nextCwd = resetInput.cwd;
+        ({ threadId } = await this.options.createThread(resetInput));
       }
       try {
         const { room: saved, member: seat } = await this.#swapSeat(
@@ -2912,18 +3201,41 @@ export class GroupRoomHost {
     };
   }
 
+  /**
+   * Workspace for a local seat. Remote seats keep their remote checkout; explicit cwd/worktree
+   * seats and legacy linked worktrees keep their current checkout; other local seats follow the
+   * room's current defaultCwd.
+   */
+  async #memberWorkspaceCwd(
+    room: GroupRoom,
+    member: GroupMember,
+    currentCwd: string | undefined,
+  ): Promise<string | undefined> {
+    if (member.hostId !== undefined) return currentCwd ?? member.cwd;
+    if (member.cwdPinned === true) return currentCwd ?? member.cwd ?? room.defaultCwd;
+    if (
+      currentCwd !== undefined &&
+      (await isLinkedGitWorktreeOf(currentCwd, room.defaultCwd, this.options.environment))
+    ) {
+      return currentCwd;
+    }
+    return room.defaultCwd;
+  }
+
   async #resetThreadInput(
     room: GroupRoom,
     member: GroupMember,
     config: InspectedGroupMemberThread,
   ): Promise<NewGroupThread> {
     if (config.error) throw new DelegationControlError("DELEGATION_FAILED", config.error);
+    const cwd =
+      (await this.#memberWorkspaceCwd(room, member, config.cwd ?? member.cwd)) ?? room.defaultCwd;
     const role = member.roleSlug
       ? ((await this.options.getRole(member.roleSlug)) ?? undefined)
       : undefined;
     return {
       harnessId: member.harnessId,
-      cwd: config.cwd ?? room.defaultCwd,
+      cwd,
       title: member.displayName,
       ...(role ? { role } : {}),
       ...(config.effectiveModel ? { model: formatRoleModel(config.effectiveModel) } : {}),

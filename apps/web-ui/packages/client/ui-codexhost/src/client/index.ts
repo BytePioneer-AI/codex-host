@@ -2192,7 +2192,7 @@ export function apply(ctx: ClientContext): void {
       };
       const sync = startShellBadge(shellNotifications, badgeSource);
       scope.effect(
-        () => splitWorkspace?.subscribe(sync),
+        () => splitWorkspace?.subscribe(sync) ?? (() => {}),
         "ui-codexhost: application badge visible split panes",
       );
       scope.effect(

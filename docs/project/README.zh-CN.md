@@ -19,7 +19,7 @@
   <b><a href="#下载与安装">下载</a></b> &nbsp;·&nbsp;
   <a href="https://chost.dev">官网</a> &nbsp;·&nbsp;
   <a href="#常见问题">常见问题</a> &nbsp;·&nbsp;
-  <a href="#微信交流群">微信交流群</a> &nbsp;·&nbsp;
+  <a href="#微信交流群">加入微信群</a> &nbsp;·&nbsp;
   <a href="../../README.md">English</a>
 </p>
 

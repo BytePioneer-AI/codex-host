@@ -19,7 +19,7 @@
   <b><a href="#download--install">Download</a></b> &nbsp;·&nbsp;
   <a href="https://chost.dev/en">Website</a> &nbsp;·&nbsp;
   <a href="#faq">FAQ</a> &nbsp;·&nbsp;
-  <a href="#微信交流群">Community</a> &nbsp;·&nbsp;
+  <a href="#微信交流群">加入微信群</a> &nbsp;·&nbsp;
   <a href="docs/project/README.zh-CN.md">简体中文</a>
 </p>
 

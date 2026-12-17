@@ -9,6 +9,7 @@
 /** Simplified Chinese dictionary and key-set source of truth. */
 export const zh = {
   loading: "文档渲染中...",
+  "loading.image": "图片加载中...",
   loadMore: "加载更多",
   changed: "文件已更新，当前显示为旧内容",
   reloadNow: "重新载入",
@@ -114,6 +115,7 @@ export type SidebarDocumentPreviewKey = keyof typeof zh;
 /** English dictionary, checked against the Chinese key set. */
 export const en = {
   loading: "Rendering document...",
+  "loading.image": "Loading image...",
   loadMore: "Load more",
   changed: "The file has changed, showing the previous content.",
   reloadNow: "Reload",

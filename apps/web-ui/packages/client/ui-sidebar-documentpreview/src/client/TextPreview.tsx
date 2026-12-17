@@ -18,6 +18,7 @@ import type {
   PropsStore,
 } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type {} from "@deepseek-ai/dsh-client-ui-sidebar-files/client";
 import {
   Button,
   FileTypeIcon,
@@ -47,6 +48,7 @@ import { pathPartsOf, relativizeToCwd } from "@deepseek-ai/dsh-util-workspace-pa
 import type { TextInjected } from "./face.ts";
 import { deliverPreviewSelection, resolvePreviewSelectionLineRange } from "./preview-selection.ts";
 import {
+  directoryPathFromFailure,
   emptyFailureRecourse,
   failureLine,
   remoteWorkspacePreviewBlockKey,
@@ -93,6 +95,7 @@ import {
   type DocumentPaneMode,
   type EditSessionState,
 } from "./edit-state.ts";
+import { IMAGE_BODY_ID } from "./image/index.ts";
 import { MARKDOWN_BODY_ID } from "./markdown/index.ts";
 import { MarkdownToc } from "./markdown/MarkdownToc.tsx";
 import {
@@ -355,6 +358,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     candidates.find((candidate) => candidate.id === state?.rendererId) ?? candidates[0];
   const mode = selected?.loading;
   const isMarkdown = selected?.id === MARKDOWN_BODY_ID;
+  const loadingLabel = selected?.id === IMAGE_BODY_ID ? t("loading.image") : t("loading");
   const contentRendererId = mode === "renderer" ? selected?.id : undefined;
   const current =
     (state?.mode ?? "text-pages") === mode && state?.contentRendererId === contentRendererId
@@ -379,6 +383,8 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
   const [openError, setOpenError] = useState<string>();
   const [tocOpen, setTocOpen] = useState(false);
   const [activeHeadingIndex, setActiveHeadingIndex] = useState(0);
+  const [directoryRedirectFailed, setDirectoryRedirectFailed] = useState(false);
+  const directoryRedirectedRef = useRef<string | undefined>(undefined);
   const docKey = useMemo(
     () => editDocumentKey(file.sessionId, file.path),
     [file.sessionId, file.path],
@@ -431,6 +437,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     setActiveHeadingIndex(0);
     setPendingLeaveAction(null);
     setLoadingEditSource(false);
+    setDirectoryRedirectFailed(false);
     setEditorInitialScrollRatio(undefined);
     pendingPreviewScrollRatioRef.current = null;
   }, [docKey]);
@@ -549,6 +556,30 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     mode === "renderer"
       ? current?.version !== undefined
       : loaded.length > 0 || current?.complete !== undefined;
+  const directoryTarget =
+    !hasContent && !isEditing
+      ? (directoryPathFromFailure(meta.failure, file.path) ??
+        directoryPathFromFailure(current?.failure, file.path))
+      : undefined;
+
+  useEffect(() => {
+    if (directoryTarget === undefined || signal.aborted) return;
+    const redirectKey = `${tab.id}:${tab.contentId}`;
+    if (directoryRedirectedRef.current === redirectKey) return;
+    if (typeof tab.actions.openTab !== "function") {
+      setDirectoryRedirectFailed(true);
+      return;
+    }
+    directoryRedirectedRef.current = redirectKey;
+    try {
+      tab.actions.openTab("files", {
+        replaceTab: true,
+        params: { directory: directoryTarget },
+      });
+    } catch {
+      setDirectoryRedirectFailed(true);
+    }
+  }, [directoryTarget, signal, tab.actions, tab.contentId, tab.id]);
   storedScrollTopRef.current = state?.scrollTop ?? 0;
   const bindBody = useCallback((body: HTMLDivElement | null): void => {
     const previous = bodyRef.current;
@@ -1394,6 +1425,20 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
     );
   }
 
+  if (directoryTarget !== undefined && !directoryRedirectFailed) {
+    return (
+      <div ref={previewRef} className={css.preview} data-textpreview-state="loading">
+        <div className={clsx(css.header, compactHeader && css.headerCompact)}>
+          {pathLabel}
+          <div className={css.headerControls}>{viewTabs}</div>
+        </div>
+        <div className={clsx(css.status, css.loadingBody)}>
+          <LoadingIndicator label={loadingLabel} />
+        </div>
+      </div>
+    );
+  }
+
   if (selected === undefined && unviewable) {
     const { name: unsupportedName } = pathPartsOf(displayPath);
     const spec = fileSpecLine(unsupportedName, meta.value?.bytes);
@@ -1468,7 +1513,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
           {meta.status === "none" ? (
             <p className={css.statusLine}>{t("resourceUnavailable")}</p>
           ) : (
-            <LoadingIndicator label={t("loading")} />
+            <LoadingIndicator label={loadingLabel} />
           )}
         </div>
       </div>
@@ -1863,7 +1908,7 @@ export function TextPreview(props: TextPreviewProps): ReactNode {
             }}
           >
             {mode !== "renderer" && !hasContent && current?.failure === undefined && (
-              <LoadingIndicator label={t("loading")} />
+              <LoadingIndicator label={loadingLabel} />
             )}
             {content !== undefined &&
               renderSlot(

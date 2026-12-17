@@ -300,8 +300,7 @@ export function apply(ctx: Context): void {
                 if (!result.ok) throw new Error(result.error.message);
                 return;
               }
-              await openWorkspaceLink(
-                ctx.remote.workspaceFiles,
+              openWorkspaceLink(
                 ctx.sidebarRight,
                 sessionId,
                 cwd,
@@ -481,15 +480,14 @@ export function apply(ctx: Context): void {
             if (options?.external || options?.reveal) return;
             const parent = ctx.sessions.list.getSnapshot().byId[sessionId];
             if (parent === undefined || parent.projectionValues?.remoteHost != null) return;
-            void openWorkspaceLink(
-              ctx.remote.workspaceFiles,
+            openWorkspaceLink(
               ctx.sidebarRight,
               sessionId,
               parent.cwd,
               path,
               options?.line,
               options?.change,
-            ).catch(() => {});
+            );
           },
         }),
       },

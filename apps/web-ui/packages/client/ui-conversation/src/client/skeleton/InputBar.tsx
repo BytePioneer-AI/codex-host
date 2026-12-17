@@ -118,6 +118,8 @@ export const InputBar = memo(function InputBar({
   const inputStartsWithSlash = useInput((s) => s.draft.trimStart().startsWith("/")) ?? false;
   const inputPhase = useInput((s) => s.phase);
   const inputAttachmentIds = useInput((s) => s.attachmentIds);
+  const replacingAttachments =
+    useInput((s) => (s.replacingAttachmentIds?.length ?? 0) > 0) ?? false;
   const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
   const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
   const primaryAction = useInput((s) => s.primaryAction);
@@ -612,7 +614,7 @@ export const InputBar = memo(function InputBar({
         }
       }
       const dropSession = sessionId;
-      const error = await replaceDraftAttachment(id, file);
+      const error = await replaceDraftAttachment(id, file, imageLimits);
       if (error !== null) {
         if (shownSessionRef.current === dropSession) showToast(error);
         return false;
@@ -916,6 +918,7 @@ export const InputBar = memo(function InputBar({
     : (primaryAction === undefined ? empty && !primaryResumes : primaryAction.disabled) ||
       disabled ||
       machineBusy ||
+      replacingAttachments ||
       (primaryResumes && resumePending);
   const interruptible = running && continuable;
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, "enter", steeringAvailable);
@@ -974,7 +977,7 @@ export const InputBar = memo(function InputBar({
       return;
     }
     if (keyboard === undefined) return; // absent machine: the button is disabled
-    if (!empty && !disabled && !machineBusy) {
+    if (!empty && !disabled && !machineBusy && !replacingAttachments) {
       dismissTouchDraftFocus();
       keyboard.submit(primarySubmitMode, "click");
     }

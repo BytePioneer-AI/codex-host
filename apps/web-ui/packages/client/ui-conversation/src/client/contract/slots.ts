@@ -621,7 +621,17 @@ export interface ComposerBarInjected {
    * Stage and upload a replacement image outside the sendable draft, then atomically swap it
    * in place of `id` once ready. Resolves to `null` on success or an error string on failure.
    */
-  replaceAttachment?: ((id: DraftAttachmentId, file: File) => Promise<string | null>) | undefined;
+  replaceAttachment?:
+    | ((
+        id: DraftAttachmentId,
+        file: File,
+        limits?: {
+          readonly maxImagesPerMessage: number;
+          readonly maxImageBytes: number;
+          readonly maxMessageImageBytes: number;
+        },
+      ) => Promise<string | null>)
+    | undefined;
   resolveDraftAttachments:
     ((ids: readonly DraftAttachmentId[]) => readonly ComposerAttachment[]) | undefined;
   /** Restart one failed file upload; absent without a session. */

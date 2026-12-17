@@ -149,6 +149,7 @@ export interface ImageAnnotatorLabels {
   readonly toastFallbackCopy: string;
   readonly toastCorsError: string;
   readonly toastExportError: string;
+  readonly toastTextTooTall?: string;
 }
 
 /** Default English labels used when an opener supplies only partial or omitted annotator labels. */
@@ -191,6 +192,7 @@ export const DEFAULT_IMAGE_ANNOTATOR_LABELS: ImageAnnotatorLabels = {
   toastFallbackCopy: "Composer unavailable — annotations kept; click Copy or Save to export",
   toastCorsError: "This cross-origin image cannot be exported due to CORS",
   toastExportError: "Failed to export annotated image",
+  toastTextTooTall: "Text is taller than the image; shorten it or use a smaller size",
 };
 
 /** Merge optional caller-provided labels onto the English defaults. */
@@ -235,23 +237,43 @@ export function constrainDragPoint(
   start: AnnotationPoint,
   end: AnnotationPoint,
   shiftKey: boolean,
+  bounds?: { readonly width: number; readonly height: number },
 ): AnnotationPoint {
   if (!shiftKey) return end;
   const dx = end.x - start.x;
   const dy = end.y - start.y;
+  const hasBounds = bounds !== undefined && bounds.width > 0 && bounds.height > 0;
   if (tool === "rect" || tool === "ellipse") {
-    const side = Math.max(Math.abs(dx), Math.abs(dy));
+    const sx = Math.sign(dx || 1);
+    const sy = Math.sign(dy || 1);
+    let side = Math.max(Math.abs(dx), Math.abs(dy));
+    if (hasBounds) {
+      const maxX = sx > 0 ? Math.max(0, bounds.width - start.x) : Math.max(0, start.x);
+      const maxY = sy > 0 ? Math.max(0, bounds.height - start.y) : Math.max(0, start.y);
+      side = Math.min(side, maxX, maxY);
+    }
     return {
-      x: start.x + Math.sign(dx || 1) * side,
-      y: start.y + Math.sign(dy || 1) * side,
+      x: start.x + sx * side,
+      y: start.y + sy * side,
     };
   }
   const distance = Math.hypot(dx, dy);
   if (distance === 0) return end;
   const snappedAngle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+  const cos = Math.cos(snappedAngle);
+  const sin = Math.sin(snappedAngle);
+  let clampedDist = distance;
+  if (hasBounds) {
+    let maxDist = Number.POSITIVE_INFINITY;
+    if (cos > 1e-6) maxDist = Math.min(maxDist, Math.max(0, bounds.width - start.x) / cos);
+    else if (cos < -1e-6) maxDist = Math.min(maxDist, Math.max(0, start.x) / -cos);
+    if (sin > 1e-6) maxDist = Math.min(maxDist, Math.max(0, bounds.height - start.y) / sin);
+    else if (sin < -1e-6) maxDist = Math.min(maxDist, Math.max(0, start.y) / -sin);
+    clampedDist = Math.min(distance, maxDist);
+  }
   return {
-    x: start.x + Math.cos(snappedAngle) * distance,
-    y: start.y + Math.sin(snappedAngle) * distance,
+    x: start.x + cos * clampedDist,
+    y: start.y + sin * clampedDist,
   };
 }
 
@@ -473,13 +495,54 @@ function wrapCanvasTextLine(
   return wrapped;
 }
 
+export interface TextAnnotationLayout {
+  readonly lines: readonly string[];
+  readonly lineHeight: number;
+  readonly startY: number;
+  readonly totalHeight: number;
+  readonly overflowsHeight: boolean;
+}
+
+/**
+ * Compute wrapped lines and vertical start offset for a text annotation so both live canvas
+ * preview and PNG export share identical bottom-edge clamping and overflow detection.
+ */
+export function layoutTextAnnotation(
+  ctx: CanvasRenderingContext2D,
+  item: Pick<TextAnnotation, "x" | "y" | "text" | "fontSize">,
+  naturalWidth: number,
+  naturalHeight: number,
+): TextAnnotationLayout {
+  const fontSize = item.fontSize;
+  const lineHeight = fontSize * 1.25;
+  ctx.save();
+  ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
+  const maxWidth =
+    naturalWidth > 0
+      ? Math.max(fontSize * 2, naturalWidth - item.x - Math.max(8, fontSize * 0.4))
+      : 0;
+  const lines = item.text
+    .split(/\r?\n/u)
+    .flatMap((paragraph) => wrapCanvasTextLine(ctx, paragraph, maxWidth));
+  ctx.restore();
+  const totalHeight = lines.length * lineHeight;
+  const bottomPad = Math.max(6, fontSize * 0.2);
+  const overflowsHeight = naturalHeight > 0 && totalHeight > naturalHeight;
+  const startY =
+    naturalHeight > 0
+      ? Math.max(0, Math.min(item.y, Math.max(0, naturalHeight - totalHeight - bottomPad)))
+      : item.y;
+  return { lines, lineHeight, startY, totalHeight, overflowsHeight };
+}
+
 function drawTextAnnotation(
   ctx: CanvasRenderingContext2D,
   item: TextAnnotation,
   naturalWidth: number,
+  naturalHeight: number,
 ): void {
   const fontSize = item.fontSize;
-  const lineHeight = fontSize * 1.25;
+  const layout = layoutTextAnnotation(ctx, item, naturalWidth, naturalHeight);
   ctx.save();
   ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
   ctx.textBaseline = "top";
@@ -489,16 +552,9 @@ function drawTextAnnotation(
   ctx.strokeStyle = isLight ? "rgba(0, 0, 0, 0.78)" : "rgba(255, 255, 255, 0.92)";
   ctx.lineWidth = Math.max(2.5, fontSize * 0.16);
   ctx.fillStyle = item.color;
-  const maxWidth =
-    naturalWidth > 0
-      ? Math.max(fontSize * 2, naturalWidth - item.x - Math.max(8, fontSize * 0.4))
-      : 0;
-  const lines = item.text
-    .split(/\r?\n/u)
-    .flatMap((paragraph) => wrapCanvasTextLine(ctx, paragraph, maxWidth));
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    const y = item.y + i * lineHeight;
+  for (let i = 0; i < layout.lines.length; i += 1) {
+    const line = layout.lines[i]!;
+    const y = layout.startY + i * layout.lineHeight;
     ctx.strokeText(line, item.x, y);
     ctx.fillText(line, item.x, y);
   }
@@ -633,7 +689,7 @@ export function renderAnnotationItem(
       drawSmoothPath(ctx, item.points, item.width * 3.4, item.color, 0.34);
       return;
     case "text":
-      drawTextAnnotation(ctx, item, naturalWidth);
+      drawTextAnnotation(ctx, item, naturalWidth, naturalHeight);
       return;
     case "number":
       drawNumberBadge(ctx, item);

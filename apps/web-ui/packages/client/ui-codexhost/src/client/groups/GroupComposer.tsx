@@ -712,7 +712,12 @@ export const GroupComposer = memo(function GroupComposer({
       return false;
     }
     setLocalError(null);
-    return draftStoreRef.current.replaceAttachment(activeRoomRef.current, id, file);
+    return draftStoreRef.current.replaceAttachment(
+      activeRoomRef.current,
+      id,
+      file,
+      t("composer.replaceFailed"),
+    );
   };
 
   const removeAttachment = (id: string): void => {
@@ -795,7 +800,10 @@ export const GroupComposer = memo(function GroupComposer({
   const readyAttachments = attachments
     .filter(
       (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
-        item.status === "ready" && item.uploaded !== undefined && item.replacing !== true,
+        item.status === "ready" &&
+        item.uploaded !== undefined &&
+        item.replacing !== true &&
+        item.replaceError === undefined,
     )
     .map((item) => item.uploaded);
   const privateSupported = room.remote === undefined;
@@ -834,7 +842,10 @@ export const GroupComposer = memo(function GroupComposer({
       const currentReadyAttachments = currentAttachments
         .filter(
           (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
-            item.status === "ready" && item.uploaded !== undefined && item.replacing !== true,
+            item.status === "ready" &&
+            item.uploaded !== undefined &&
+            item.replacing !== true &&
+            item.replaceError === undefined,
         )
         .map((item) => item.uploaded);
       if (currentReadyAttachments.length !== currentAttachments.length) return;
@@ -1470,19 +1481,33 @@ export const GroupComposer = memo(function GroupComposer({
                     key={item.id}
                     className={clsx(
                       css.attachmentThumbWrap,
-                      item.status === "uploading" && css.attachmentPending,
-                      item.status === "error" && css.attachmentError,
+                      (item.status === "uploading" || item.replacing === true) &&
+                        css.attachmentPending,
+                      (item.status === "error" || item.replaceError !== undefined) &&
+                        css.attachmentError,
                     )}
-                    title={item.error ?? item.name}
+                    title={item.replaceError ?? item.error ?? item.name}
+                    aria-busy={item.status === "uploading" || item.replacing === true || undefined}
                   >
                     <button
                       type="button"
                       className={css.attachmentThumbBtn}
                       aria-label={t("composer.previewAttachment", { name: item.name })}
+                      disabled={item.replacing === true}
                       onClick={() => setPreviewAttachmentId(item.id)}
                     >
                       <img src={item.previewUrl} alt={item.name} className={css.attachmentThumb} />
                     </button>
+                    {item.replacing === true && (
+                      <span className={css.attachmentStatusBadge} role="status">
+                        {t("composer.replacing")}
+                      </span>
+                    )}
+                    {item.replaceError !== undefined && item.replacing !== true && (
+                      <span className={css.attachmentErrorBadge} role="alert">
+                        !
+                      </span>
+                    )}
                     <button
                       type="button"
                       className={css.attachmentRemoveBtn}

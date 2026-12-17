@@ -669,6 +669,7 @@ export class SessionInputShell implements SessionInput {
       return false;
     }
     this.replacingAttachments.add(id);
+    this.publish();
     return true;
   }
 
@@ -678,12 +679,20 @@ export class SessionInputShell implements SessionInput {
    */
   finishAttachmentReplacement(oldId: DraftAttachmentId, newId: DraftAttachmentId | null): boolean {
     const held = this.replacingAttachments.delete(oldId);
-    if (!held || newId === null || this.disposed) return false;
-    if (this.snapshot.phase === "adjudicating" || this.snapshot.phase === "submitting") {
+    if (!held || this.disposed) return false;
+    if (
+      newId === null ||
+      this.snapshot.phase === "adjudicating" ||
+      this.snapshot.phase === "submitting"
+    ) {
+      this.publish();
       return false;
     }
     const index = this.attachmentIds.indexOf(oldId);
-    if (index === -1) return false;
+    if (index === -1) {
+      this.publish();
+      return false;
+    }
     this.attachmentIds = this.attachmentIds.map((item, idx) => (idx === index ? newId : item));
     this.publish();
     return true;
@@ -696,7 +705,14 @@ export class SessionInputShell implements SessionInput {
   pruneAttachments(available: readonly DraftAttachmentId[]): void {
     const keep = new Set(available);
     const next = this.attachmentIds.filter((id) => keep.has(id));
-    if (next.length === this.attachmentIds.length) return;
+    let replacingChanged = false;
+    for (const id of [...this.replacingAttachments]) {
+      if (!keep.has(id)) {
+        this.replacingAttachments.delete(id);
+        replacingChanged = true;
+      }
+    }
+    if (next.length === this.attachmentIds.length && !replacingChanged) return;
     this.attachmentIds = next;
     this.publish();
   }
@@ -1849,6 +1865,9 @@ export class SessionInputShell implements SessionInput {
     return {
       draft: this.projection.clipboardText,
       attachmentIds: this.attachmentIds,
+      ...(this.replacingAttachments.size === 0
+        ? {}
+        : { replacingAttachmentIds: [...this.replacingAttachments] }),
       responseAnnotations: this.responseAnnotations,
       ...(this.hoveredResponseAnnotationId === undefined
         ? {}

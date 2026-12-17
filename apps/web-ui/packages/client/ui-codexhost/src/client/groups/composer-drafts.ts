@@ -43,6 +43,8 @@ export interface GroupPendingAttachment {
   readonly status: "uploading" | "ready" | "error";
   /** True while an annotated replacement is uploading in place; blocks sending the unredacted original. */
   readonly replacing?: boolean;
+  /** Visible failure message when a replacement upload failed; keeps sending blocked until retried or removed. */
+  readonly replaceError?: string;
   readonly uploaded?: GroupAttachment;
   readonly error?: string;
 }
@@ -497,7 +499,15 @@ export class GroupComposerDraftStore {
     if (target === undefined) return;
     if (target.previewUrl !== undefined) this.revokePreviewUrl(target.previewUrl);
     const nextAttachments = current.attachments.filter((item) => item.id !== attachmentId);
-    this.commitRoom(roomId, { ...current, attachments: nextAttachments });
+    const clearSendError =
+      target.replaceError !== undefined &&
+      current.sendError === target.replaceError &&
+      !nextAttachments.some((item) => item.replaceError !== undefined);
+    this.commitRoom(roomId, {
+      ...current,
+      attachments: nextAttachments,
+      ...(clearSendError ? { sendError: null } : {}),
+    });
   }
 
   /**
@@ -505,9 +515,15 @@ export class GroupComposerDraftStore {
    * removing the original attachment until the replacement upload is ready.
    * Marks the original attachment `replacing: true` while uploading so sending cannot
    * capture the unredacted original prematurely, rejects duplicate concurrent replacements
-   * for the same attachment, and restores the original untouched if upload fails.
+   * for the same attachment, and records a visible `replaceError` + `sendError` if upload
+   * fails so the unredacted original can never be sent silently after the lightbox closes.
    */
-  async replaceAttachment(roomId: string, attachmentId: string, file: File): Promise<boolean> {
+  async replaceAttachment(
+    roomId: string,
+    attachmentId: string,
+    file: File,
+    failureFallbackMessage = "Image replacement failed. Retry annotation or remove the original image.",
+  ): Promise<boolean> {
     if (this.disposed) return false;
     const current = this.entries.get(roomId);
     if (current === undefined || current.sending) return false;
@@ -516,12 +532,18 @@ export class GroupComposerDraftStore {
 
     this.commitRoom(roomId, {
       ...current,
-      attachments: current.attachments.map((item) =>
-        item.id === attachmentId ? { ...item, replacing: true } : item,
-      ),
+      sendError:
+        initialTarget.replaceError !== undefined && current.sendError === initialTarget.replaceError
+          ? null
+          : current.sendError,
+      attachments: current.attachments.map((item) => {
+        if (item.id !== attachmentId) return item;
+        const { replaceError: _clearedError, ...rest } = item;
+        return { ...rest, replacing: true };
+      }),
     });
 
-    const clearReplacing = (): void => {
+    const failReplacing = (reason: string): void => {
       if (this.disposed) return;
       const latest = this.entries.get(roomId);
       if (latest === undefined) return;
@@ -530,10 +552,11 @@ export class GroupComposerDraftStore {
       }
       this.commitRoom(roomId, {
         ...latest,
+        sendError: reason,
         attachments: latest.attachments.map((item) => {
           if (item.id !== attachmentId) return item;
           const { replacing: _cleared, ...rest } = item;
-          return rest;
+          return { ...rest, replaceError: reason };
         }),
       });
     };
@@ -541,15 +564,16 @@ export class GroupComposerDraftStore {
     let uploaded: GroupAttachment;
     try {
       uploaded = await this.uploadAttachment(roomId, file);
-    } catch {
-      clearReplacing();
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message.trim() : "";
+      failReplacing(detail ? `${failureFallbackMessage} (${detail})` : failureFallbackMessage);
       return false;
     }
 
     if (this.disposed) return false;
     const latest = this.entries.get(roomId);
     if (latest === undefined || latest.sending) {
-      clearReplacing();
+      failReplacing(failureFallbackMessage);
       return false;
     }
     const targetIndex = latest.attachments.findIndex((item) => item.id === attachmentId);
@@ -591,7 +615,10 @@ export class GroupComposerDraftStore {
   beginSend(roomId: string): boolean {
     if (this.disposed) return false;
     const current = this.getSnapshot(roomId);
-    if (current.sending || current.attachments.some((item) => item.replacing === true)) {
+    if (
+      current.sending ||
+      current.attachments.some((item) => item.replacing === true || item.replaceError !== undefined)
+    ) {
       return false;
     }
     this.commitRoom(roomId, { ...current, sending: true, sendError: null });

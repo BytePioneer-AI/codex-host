@@ -381,6 +381,9 @@ export const en = {
   "composer.attachImage": "Upload image",
   "composer.attach": "Upload file",
   "composer.uploading": "Uploading…",
+  "composer.replacing": "Updating…",
+  "composer.replaceFailed":
+    "Image replacement failed. Retry annotation or remove the original image.",
   "composer.removeAttachment": "Remove {name}",
   "composer.previewAttachment": "Preview and annotate {name}",
   "composer.attachmentLimit": "Up to {max} attachments per message",
@@ -1074,6 +1077,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "composer.attachImage": "上传图片",
   "composer.attach": "上传文件",
   "composer.uploading": "上传中…",
+  "composer.replacing": "替换中…",
+  "composer.replaceFailed": "图片替换失败，请重试标注或先移除原图。",
   "composer.removeAttachment": "移除 {name}",
   "composer.previewAttachment": "查看并标注 {name}",
   "composer.attachmentLimit": "单条消息最多添加 {max} 个附件",

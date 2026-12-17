@@ -7,25 +7,22 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
 } from "react";
-import clsx from "clsx";
 import {
   ANNOTATION_COLORS,
   ANNOTATION_SIZE_PRESETS,
   buildAnnotatedFilename,
-  constrainDragPoint,
-  nextAnnotationNumber,
+  layoutTextAnnotation,
   renderAnnotationItem,
   resolveImageAnnotatorLabels,
   scaleAnnotationItem,
-  scaleStrokeWidth,
   type AnnotationItem,
   type AnnotationPoint,
   type AnnotationSizeKey,
@@ -33,12 +30,15 @@ import {
   type ImageAnnotatorLabels,
 } from "./image-annotator-core.ts";
 import {
-  IconCheckOutlineRegular,
-  IconCopyOutlineRegular,
-  IconDownloadOutlineRegular,
-  IconPlusOutlineRegular,
-  IconTrashOutlineRegular,
-} from "./icons/index.tsx";
+  copyPngPromiseToClipboard,
+  downloadPngBlob,
+  exportCompositePng,
+  probeImagePixelReadable,
+  readImagePixels,
+} from "./image-annotator-export.ts";
+import { ImageAnnotatorToolbar } from "./ImageAnnotatorToolbar.tsx";
+import { useImageAnnotatorPointer, type TextDraftState } from "./useImageAnnotatorPointer.ts";
+import { useImageAnnotatorShortcuts } from "./useImageAnnotatorShortcuts.ts";
 import { observeComposition } from "./keyboard-composition.ts";
 import css from "./ImageAnnotator.module.css";
 
@@ -63,297 +63,6 @@ export interface ImageAnnotatorProps {
   readonly onActiveToolChange?: ((tool: AnnotationTool) => void) | undefined;
 }
 
-interface TextDraftState {
-  readonly naturalX: number;
-  readonly naturalY: number;
-  readonly screenX: number;
-  readonly screenY: number;
-  readonly fontSizeNatural: number;
-  readonly fontSizeScreen: number;
-  readonly color: string;
-}
-
-const TOOL_SHORTCUTS: Readonly<Record<string, AnnotationTool>> = {
-  v: "view",
-  r: "rect",
-  o: "ellipse",
-  a: "arrow",
-  p: "pen",
-  h: "highlighter",
-  t: "text",
-  n: "number",
-  m: "mosaic",
-};
-
-const TOOL_ORDER: readonly AnnotationTool[] = [
-  "view",
-  "rect",
-  "ellipse",
-  "arrow",
-  "pen",
-  "highlighter",
-  "text",
-  "number",
-  "mosaic",
-];
-
-function ToolGlyph({ tool }: { readonly tool: AnnotationTool }): ReactNode {
-  switch (tool) {
-    case "view":
-      return (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M5 4l6.5 16 2.6-5.9L20 11.5z" />
-        </svg>
-      );
-    case "rect":
-      return (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="3.5" y="5.5" width="17" height="13" rx="2.5" />
-        </svg>
-      );
-    case "ellipse":
-      return (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          aria-hidden="true"
-        >
-          <ellipse cx="12" cy="12" rx="8.5" ry="6.5" />
-        </svg>
-      );
-    case "arrow":
-      return (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M6 18L18 6" />
-          <path d="M9.5 6H18v8.5" />
-        </svg>
-      );
-    case "pen":
-      return (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M17 3.5a2.12 2.12 0 0 1 3 3L7.5 19l-4 1 1-4z" />
-        </svg>
-      );
-    case "highlighter":
-      return (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m9 11-6 6v3h9l3-3" />
-          <path d="m21 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L13 4" />
-        </svg>
-      );
-    case "text":
-      return (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.85"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M5 7V5h14v2" />
-          <path d="M12 5v14" />
-          <path d="M9 19h6" />
-        </svg>
-      );
-    case "number":
-      return (
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.75"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="8.5" />
-          <path d="M10.5 9.8 12.2 8.2V16" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case "mosaic":
-      return (
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          <rect x="4" y="4" width="4.5" height="4.5" rx="1" />
-          <rect x="13" y="4" width="4.5" height="4.5" rx="1" opacity="0.45" />
-          <rect x="8.5" y="8.5" width="4.5" height="4.5" rx="1" opacity="0.72" />
-          <rect x="17.5" y="8.5" width="2.5" height="4.5" rx="0.8" opacity="0.35" />
-          <rect x="4" y="13" width="4.5" height="4.5" rx="1" opacity="0.45" />
-          <rect x="13" y="13" width="4.5" height="4.5" rx="1" />
-          <rect x="8.5" y="17.5" width="4.5" height="2.5" rx="0.8" opacity="0.4" />
-          <rect x="17.5" y="17.5" width="2.5" height="2.5" rx="0.8" />
-        </svg>
-      );
-  }
-}
-
-function ActionGlyph({
-  kind,
-}: {
-  readonly kind: "undo" | "redo" | "clear" | "copy" | "save" | "check" | "plus";
-}): ReactNode {
-  switch (kind) {
-    case "undo":
-      return (
-        <svg
-          width="15"
-          height="15"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M9 14 4 9l5-5" />
-          <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
-        </svg>
-      );
-    case "redo":
-      return (
-        <svg
-          width="15"
-          height="15"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m15 14 5-5-5-5" />
-          <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
-        </svg>
-      );
-    case "clear":
-      return <IconTrashOutlineRegular size={15} aria-hidden="true" />;
-    case "copy":
-      return <IconCopyOutlineRegular size={15} aria-hidden="true" />;
-    case "save":
-      return <IconDownloadOutlineRegular size={15} aria-hidden="true" />;
-    case "check":
-      return <IconCheckOutlineRegular size={14} aria-hidden="true" />;
-    case "plus":
-      return <IconPlusOutlineRegular size={15} aria-hidden="true" />;
-  }
-}
-
-async function copyPngPromiseToClipboard(blobPromise: Promise<Blob>): Promise<boolean> {
-  if (
-    typeof navigator === "undefined" ||
-    !navigator.clipboard ||
-    typeof ClipboardItem === "undefined"
-  ) {
-    // Ensure caller still observes rejection if encoding itself failed.
-    await blobPromise;
-    return false;
-  }
-  try {
-    // Pass the PNG Blob Promise synchronously inside the user gesture so Safari/WebKit
-    // preserves clipboard activation across async canvas encoding.
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": blobPromise })]);
-    return true;
-  } catch (writeError) {
-    // Rethrow underlying encoding/CORS errors so the caller surfaces the real export error.
-    const blob = await blobPromise;
-    try {
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-      return true;
-    } catch {
-      void writeError;
-      return false;
-    }
-  }
-}
-
-function readImagePixels(
-  sourceImg: HTMLImageElement,
-  natW: number,
-  natH: number,
-): ImageData | null {
-  try {
-    const offscreen = document.createElement("canvas");
-    offscreen.width = natW;
-    offscreen.height = natH;
-    const ctx = offscreen.getContext("2d", { willReadFrequently: true });
-    if (ctx === null) return null;
-    ctx.drawImage(sourceImg, 0, 0, natW, natH);
-    return ctx.getImageData(0, 0, natW, natH);
-  } catch {
-    return null;
-  }
-}
-
-function downloadPngBlob(blob: Blob, filename: string, doc: Document): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = doc.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  doc.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
 /** Inline image annotation canvas + floating toolbar dock. */
 export default function ImageAnnotator({
   imageRef,
@@ -371,6 +80,8 @@ export default function ImageAnnotator({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dockWrapRef = useRef<HTMLDivElement | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const styleTriggerRef = useRef<HTMLButtonElement | null>(null);
   const textEditorRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [tool, setTool] = useState<AnnotationTool>("rect");
@@ -387,23 +98,26 @@ export default function ImageAnnotator({
   const [mosaicAvailable, setMosaicAvailable] = useState<boolean>(true);
 
   const itemsRef = useRef<readonly AnnotationItem[]>(items);
-  itemsRef.current = items;
   const redoRef = useRef<readonly AnnotationItem[]>(redoStack);
-  redoRef.current = redoStack;
   const toolRef = useRef<AnnotationTool>(tool);
-  toolRef.current = tool;
   const colorRef = useRef<string>(color);
-  colorRef.current = color;
   const sizeKeyRef = useRef<AnnotationSizeKey>(sizeKey);
-  sizeKeyRef.current = sizeKey;
   const textDraftRef = useRef<TextDraftState | null>(textDraft);
-  textDraftRef.current = textDraft;
   const textValueRef = useRef<string>(textValue);
-  textValueRef.current = textValue;
   const styleOpenRef = useRef<boolean>(styleOpen);
-  styleOpenRef.current = styleOpen;
   const mosaicAvailableRef = useRef<boolean>(mosaicAvailable);
-  mosaicAvailableRef.current = mosaicAvailable;
+
+  useLayoutEffect(() => {
+    itemsRef.current = items;
+    redoRef.current = redoStack;
+    toolRef.current = tool;
+    colorRef.current = color;
+    sizeKeyRef.current = sizeKey;
+    textDraftRef.current = textDraft;
+    textValueRef.current = textValue;
+    styleOpenRef.current = styleOpen;
+    mosaicAvailableRef.current = mosaicAvailable;
+  }, [items, redoStack, tool, color, sizeKey, textDraft, textValue, styleOpen, mosaicAvailable]);
 
   const activeDraftRef = useRef<AnnotationItem | null>(null);
   const dragStartRef = useRef<AnnotationPoint | null>(null);
@@ -483,24 +197,14 @@ export default function ImageAnnotator({
     if (sourceImageDataRef.current !== null && sourceSnapshotKeyRef.current === key) {
       return sourceImageDataRef.current;
     }
-    const directData = readImagePixels(img, img.naturalWidth, img.naturalHeight);
-    if (directData !== null) {
-      sourceImageDataRef.current = directData;
+    const sourceImg =
+      readableSourceImgRef.current?.key === key ? readableSourceImgRef.current.img : img;
+    const data = readImagePixels(sourceImg, img.naturalWidth, img.naturalHeight);
+    if (data !== null) {
+      sourceImageDataRef.current = data;
       sourceSnapshotKeyRef.current = key;
-      readableSourceImgRef.current = { key, img };
-      return directData;
-    }
-    if (readableSourceImgRef.current?.key === key) {
-      const cachedData = readImagePixels(
-        readableSourceImgRef.current.img,
-        img.naturalWidth,
-        img.naturalHeight,
-      );
-      if (cachedData !== null) {
-        sourceImageDataRef.current = cachedData;
-        sourceSnapshotKeyRef.current = key;
-        return cachedData;
-      }
+      readableSourceImgRef.current = { key, img: sourceImg };
+      return data;
     }
     sourceImageDataRef.current = null;
     return null;
@@ -518,7 +222,9 @@ export default function ImageAnnotator({
     if (mosaicProbeKeyRef.current === key) return;
     mosaicProbeKeyRef.current = key;
 
-    if (ensureSourceSnapshot() !== null) {
+    // Use a 1x1 canvas probe on open; full-resolution RGBA pixels are read lazily on first Mosaic stroke.
+    if (probeImagePixelReadable(img)) {
+      readableSourceImgRef.current = { key, img };
       if (mountedRef.current) setMosaicAvailable(true);
       return;
     }
@@ -540,11 +246,8 @@ export default function ImageAnnotator({
     reloaded.crossOrigin = "anonymous";
     reloaded.onload = () => {
       if (!mountedRef.current || mosaicProbeKeyRef.current !== key) return;
-      const data = readImagePixels(reloaded, natW, natH);
-      if (data !== null) {
+      if (probeImagePixelReadable(reloaded)) {
         readableSourceImgRef.current = { key, img: reloaded };
-        sourceImageDataRef.current = data;
-        sourceSnapshotKeyRef.current = key;
         setMosaicAvailable(true);
       } else {
         setMosaicAvailable(false);
@@ -555,7 +258,7 @@ export default function ImageAnnotator({
       setMosaicAvailable(false);
     };
     reloaded.src = candidateSrc;
-  }, [ensureSourceSnapshot, imageRef, src]);
+  }, [imageRef, src]);
 
   const redrawCanvas = useCallback(
     (overrideItems?: readonly AnnotationItem[]) => {
@@ -703,37 +406,62 @@ export default function ImageAnnotator({
     };
   }, [dialogRef, imageRef, probePixelReadability, src, styleOpen, syncCanvasRect]);
 
-  const commitTextDraft = useCallback((save: boolean) => {
-    const draft = textDraftRef.current;
-    if (draft === null) return;
-    const value = textValueRef.current.trim();
-    setTextDraft(null);
-    setTextValue("");
-    textDraftRef.current = null;
-    textValueRef.current = "";
-    if (save && value.length > 0) {
-      const nextItem: AnnotationItem = {
-        type: "text",
-        x: draft.naturalX,
-        y: draft.naturalY,
-        text: value,
-        color: draft.color,
-        fontSize: draft.fontSizeNatural,
-      };
-      const nextItems = [...itemsRef.current, nextItem];
-      itemsRef.current = nextItems;
-      redoRef.current = [];
-      setItems(nextItems);
-      setRedoStack([]);
-    }
-  }, []);
+  const commitTextDraft = useCallback(
+    (save: boolean, options?: { readonly allowKeepOpenOnOverflow?: boolean }) => {
+      const draft = textDraftRef.current;
+      if (draft === null) return;
+      const value = textValueRef.current.trim();
+      if (save && value.length > 0) {
+        const { width: natW, height: natH } = naturalSizeRef.current;
+        const ctx = canvasRef.current?.getContext("2d") ?? null;
+        if (ctx !== null && natW > 0 && natH > 0) {
+          const layout = layoutTextAnnotation(
+            ctx,
+            {
+              x: draft.naturalX,
+              y: draft.naturalY,
+              text: value,
+              fontSize: draft.fontSizeNatural,
+            },
+            natW,
+            natH,
+          );
+          if (layout.overflowsHeight) {
+            announceStatus(
+              labels.toastTextTooTall ??
+                "Text is taller than the image; shorten it or use a smaller size",
+              { holdMs: 3600 },
+            );
+            if (options?.allowKeepOpenOnOverflow === true) return;
+          }
+        }
+      }
+      setTextDraft(null);
+      setTextValue("");
+      textDraftRef.current = null;
+      textValueRef.current = "";
+      if (save && value.length > 0) {
+        const nextItem: AnnotationItem = {
+          type: "text",
+          x: draft.naturalX,
+          y: draft.naturalY,
+          text: value,
+          color: draft.color,
+          fontSize: draft.fontSizeNatural,
+        };
+        const nextItems = [...itemsRef.current, nextItem];
+        itemsRef.current = nextItems;
+        redoRef.current = [];
+        setItems(nextItems);
+        setRedoStack([]);
+      }
+    },
+    [announceStatus, labels.toastTextTooTall],
+  );
 
   useEffect(() => {
     if (textDraft === null) return;
-    const el = textEditorRef.current;
-    if (el !== null) {
-      el.focus();
-    }
+    textEditorRef.current?.focus();
   }, [textDraft]);
 
   const selectTool = useCallback(
@@ -778,72 +506,25 @@ export default function ImageAnnotator({
     setRedoStack([]);
   }, [commitTextDraft]);
 
-  const renderCompositeBlob = useCallback(async (): Promise<{
-    readonly blob: Blob;
-    readonly width: number;
-    readonly height: number;
-  }> => {
+  const renderCompositeBlob = useCallback(async () => {
     commitTextDraft(true);
     const snapshotItems: readonly AnnotationItem[] = [...itemsRef.current];
     const img = imageRef.current;
     if (img === null || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
       throw new Error("Image is not ready");
     }
-    const natW = img.naturalWidth;
-    const natH = img.naturalHeight;
-    const sourceKey = `${img.currentSrc || img.src}:${natW}x${natH}`;
-    const preferredSource =
-      readableSourceImgRef.current?.key === sourceKey ? readableSourceImgRef.current.img : img;
-
-    const drawFrom = (
-      sourceImg: HTMLImageElement,
-    ): Promise<{ blob: Blob; width: number; height: number }> =>
-      new Promise((resolve, reject) => {
-        const out = document.createElement("canvas");
-        out.width = natW;
-        out.height = natH;
-        const ctx = out.getContext("2d", { willReadFrequently: true });
-        if (ctx === null) {
-          reject(new Error("Canvas 2D context unavailable"));
-          return;
-        }
-        ctx.drawImage(sourceImg, 0, 0, natW, natH);
-        let sourceData: ImageData | null = null;
-        if (snapshotItems.some((item) => item.type === "mosaic")) {
-          try {
-            sourceData = ctx.getImageData(0, 0, natW, natH);
-          } catch {
-            sourceData = null;
-          }
-        }
-        for (const item of snapshotItems) {
-          renderAnnotationItem(ctx, item, sourceData, natW, natH);
-        }
-        try {
-          out.toBlob((blob) => {
-            if (blob === null) reject(new Error("PNG export returned empty blob"));
-            else resolve({ blob, width: natW, height: natH });
-          }, "image/png");
-        } catch (error) {
-          reject(error);
-        }
-      });
-
-    try {
-      return await drawFrom(preferredSource);
-    } catch (firstError) {
-      const candidateSrc = img.currentSrc || src;
-      if (/^(?:data|blob):/iu.test(candidateSrc)) throw firstError;
-      const corsImage = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const reloaded = new Image();
-        reloaded.crossOrigin = "anonymous";
-        reloaded.onload = () => resolve(reloaded);
-        reloaded.onerror = () => reject(firstError);
-        reloaded.src = candidateSrc;
-      });
-      readableSourceImgRef.current = { key: sourceKey, img: corsImage };
-      return drawFrom(corsImage);
-    }
+    const sourceKey = `${img.currentSrc || img.src}:${img.naturalWidth}x${img.naturalHeight}`;
+    const readableSource =
+      readableSourceImgRef.current?.key === sourceKey ? readableSourceImgRef.current.img : null;
+    return exportCompositePng({
+      img,
+      fallbackSrc: src,
+      readableSource,
+      items: snapshotItems,
+      onCorsImageLoaded: (corsImage) => {
+        readableSourceImgRef.current = { key: sourceKey, img: corsImage };
+      },
+    });
   }, [commitTextDraft, imageRef, src]);
 
   const handleExportError = useCallback(
@@ -856,8 +537,6 @@ export default function ImageAnnotator({
 
   const handleCopyPng = useCallback(async () => {
     try {
-      // Initiate clipboard write synchronously inside the user gesture with a PNG Blob Promise
-      // so Safari/WebKit retains gesture activation across async encoding.
       const blobPromise = renderCompositeBlob().then((res) => res.blob);
       const copied = await copyPngPromiseToClipboard(blobPromise);
       announceStatus(copied ? labels.toastCopied : labels.toastExportError);
@@ -889,7 +568,6 @@ export default function ImageAnnotator({
       committingRef.current = true;
       setCommitting(true);
       setStyleOpen(false);
-      // Cancel any unfinished pointer drag before snapshotting so edits stay locked while exporting.
       const hadActiveDraft = activeDraftRef.current !== null;
       drawingPointerIdRef.current = null;
       dragStartRef.current = null;
@@ -912,8 +590,6 @@ export default function ImageAnnotator({
             return;
           }
         }
-        // Keep annotations open and offer an explicit user-gesture Copy button rather than
-        // attempting a post-await clipboard write that Safari rejects outside gesture activation.
         announceStatus(labels.toastFallbackCopy, { showCopyAction: true, holdMs: 5000 });
       } catch (error) {
         if (mountedRef.current) handleExportError(error);
@@ -935,382 +611,55 @@ export default function ImageAnnotator({
     ],
   );
 
-  // Prevent accidental lightbox dismissal right after finishing a canvas drag or when clicking the dock.
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog === null) return;
-    const guardClick = (event: MouseEvent) => {
-      if (event.target instanceof Node && dockWrapRef.current?.contains(event.target)) {
-        return;
-      }
-      if (Date.now() - lastDrawEndAtRef.current < 260) {
-        event.stopPropagation();
-        event.preventDefault();
-      }
-    };
-    const closeStyleOnOutside = (event: PointerEvent) => {
-      if (!styleOpenRef.current) return;
-      if (event.target instanceof Node && dockWrapRef.current?.contains(event.target)) return;
-      setStyleOpen(false);
-    };
-    dialog.addEventListener("click", guardClick, true);
-    dialog.addEventListener("pointerdown", closeStyleOnOutside, true);
-    return () => {
-      dialog.removeEventListener("click", guardClick, true);
-      dialog.removeEventListener("pointerdown", closeStyleOnOutside, true);
-    };
-  }, [dialogRef]);
-
-  // Keyboard shortcuts while the lightbox is open.
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const target = event.target;
-      const composing = isImeGuarded(event);
-      if (textDraftRef.current !== null && target === textEditorRef.current) {
-        if (event.key === "Escape") {
-          if (composing) {
-            // Preserve the IME's own cancel handling while preventing ImageLightbox's window
-            // Escape listener from dismissing the entire dialog when compositionend preceded keydown.
-            event.stopImmediatePropagation();
-          } else {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            commitTextDraft(false);
-          }
-        }
-        return;
-      }
-      if (
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
-      ) {
-        return;
-      }
-
-      if (event.key === "Escape" && styleOpenRef.current) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        setStyleOpen(false);
-        return;
-      }
-
-      const mod = event.ctrlKey || event.metaKey;
-      const lower = event.key.toLowerCase();
-
-      if (mod && lower === "z" && !event.shiftKey) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        handleUndo();
-        return;
-      }
-      if (mod && (lower === "y" || (lower === "z" && event.shiftKey))) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        handleRedo();
-        return;
-      }
-      if (
-        mod &&
-        event.key === "Enter" &&
-        !event.repeat &&
-        (onReplace !== undefined || onInsert !== undefined)
-      ) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        void handleCommitToComposer(onReplace !== undefined ? "replace" : "insert");
-        return;
-      }
-      if (mod && lower === "c" && !window.getSelection()?.toString()) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        void handleCopyPng();
-        return;
-      }
-
-      if (!mod && !event.altKey) {
-        const mapped = TOOL_SHORTCUTS[lower];
-        if (mapped !== undefined) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          selectTool(mapped);
-        }
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [
-    commitTextDraft,
-    handleCommitToComposer,
-    handleCopyPng,
-    handleRedo,
-    handleUndo,
+  useImageAnnotatorShortcuts({
+    dialogRef,
+    dockWrapRef,
+    toolbarRef,
+    popoverRef,
+    styleTriggerRef,
+    textEditorRef,
+    textDraftRef,
+    styleOpenRef,
+    lastDrawEndAtRef,
+    hasInsert: onInsert !== undefined,
+    hasReplace: onReplace !== undefined,
     isImeGuarded,
-    onInsert,
-    onReplace,
+    setStyleOpen,
+    commitTextDraft,
     selectTool,
-  ]);
+    handleUndo,
+    handleRedo,
+    handleCopyPng,
+    handleCommitToComposer,
+  });
 
-  // Lightweight roving-tabindex fallback when native `focusgroup` is not supported by the browser.
-  useEffect(() => {
-    const bar = toolbarRef.current;
-    if (bar === null || "focusGroup" in HTMLElement.prototype) return;
-
-    const controls = () => Array.from(bar.querySelectorAll<HTMLButtonElement>("button"));
-    const itemsList = controls();
-    itemsList.forEach((button, index) => {
-      button.tabIndex = index === 0 ? 0 : -1;
-    });
-
-    const onFocusIn = (event: FocusEvent) => {
-      const target = event.target;
-      if (!(target instanceof HTMLButtonElement) || !bar.contains(target)) return;
-      for (const button of controls()) {
-        button.tabIndex = button === target ? 0 : -1;
-      }
-    };
-
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const target = event.target;
-      if (!(target instanceof HTMLButtonElement) || !bar.contains(target)) return;
-      const list = controls();
-      const idx = list.indexOf(target);
-      if (idx === -1) return;
-      const rtl = window.getComputedStyle(bar).direction === "rtl";
-      let nextIdx: number | null = null;
-      if (event.key === "ArrowRight") nextIdx = (idx + (rtl ? -1 : 1) + list.length) % list.length;
-      else if (event.key === "ArrowLeft")
-        nextIdx = (idx + (rtl ? 1 : -1) + list.length) % list.length;
-      else if (event.key === "Home") nextIdx = 0;
-      else if (event.key === "End") nextIdx = list.length - 1;
-      if (nextIdx === null) return;
-      event.preventDefault();
-      const nextButton = list[nextIdx];
-      if (nextButton !== undefined) {
-        for (const button of list) button.tabIndex = button === nextButton ? 0 : -1;
-        nextButton.focus();
-      }
-    };
-
-    bar.addEventListener("focusin", onFocusIn);
-    bar.addEventListener("keydown", onKeyDown);
-    return () => {
-      bar.removeEventListener("focusin", onFocusIn);
-      bar.removeEventListener("keydown", onKeyDown);
-    };
-  }, [onInsert, onReplace]);
-
-  const toNaturalPoint = useCallback((clientX: number, clientY: number): AnnotationPoint => {
-    const canvas = canvasRef.current;
-    const { width: natW, height: natH } = naturalSizeRef.current;
-    if (canvas === null || natW <= 0 || natH <= 0) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    const x = ((clientX - rect.left) / Math.max(1, rect.width)) * natW;
-    const y = ((clientY - rect.top) / Math.max(1, rect.height)) * natH;
-    return {
-      x: Math.max(0, Math.min(natW, x)),
-      y: Math.max(0, Math.min(natH, y)),
-    };
-  }, []);
-
-  const currentStrokeWidth = useCallback((): number => {
-    const preset =
-      ANNOTATION_SIZE_PRESETS.find((entry) => entry.key === sizeKeyRef.current) ??
-      ANNOTATION_SIZE_PRESETS[1]!;
-    const { width, height } = naturalSizeRef.current;
-    return scaleStrokeWidth(preset.factor, width, height);
-  }, []);
-
-  const handleCanvasPointerDown = useCallback(
-    (event: ReactPointerEvent<HTMLCanvasElement>) => {
-      if (committingRef.current || toolRef.current === "view" || event.button !== 0) return;
-      const activePointerId = drawingPointerIdRef.current;
-      if (activePointerId !== null && activePointerId !== event.pointerId) {
-        let stillCaptured = false;
-        try {
-          stillCaptured = event.currentTarget.hasPointerCapture(activePointerId);
-        } catch {
-          stillCaptured = false;
-        }
-        if (stillCaptured) return;
-        drawingPointerIdRef.current = null;
-        dragStartRef.current = null;
-        activeDraftRef.current = null;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      setStyleOpen(false);
-      syncCanvasRect();
-
-      if (textDraftRef.current !== null) {
-        commitTextDraft(true);
-      }
-
-      const pt = toNaturalPoint(event.clientX, event.clientY);
-      const activeTool = toolRef.current;
-      const strokeWidth = currentStrokeWidth();
-      const activeColor = colorRef.current;
-
-      if (activeTool === "text") {
-        const canvas = canvasRef.current;
-        const rect = canvas?.getBoundingClientRect();
-        const natW = Math.max(1, naturalSizeRef.current.width);
-        const scale = (rect?.width ?? natW) / natW;
-        const fontSizeNatural = Math.max(18, Math.round(strokeWidth * 6.5));
-        const isCoarsePointer =
-          typeof window !== "undefined" &&
-          typeof window.matchMedia === "function" &&
-          window.matchMedia("(pointer: coarse)").matches;
-        const minScreenFontSize = isCoarsePointer ? 16 : 14;
-        const fontSizeScreen = Math.max(
-          minScreenFontSize,
-          Math.min(38, Math.round(fontSizeNatural * scale)),
-        );
-        const margin = 12;
-        const minEditorWidth = 108;
-        const maxLeft = Math.max(margin, window.innerWidth - minEditorWidth - margin);
-        setTextValue("");
-        setTextDraft({
-          naturalX: pt.x,
-          naturalY: pt.y,
-          screenX: Math.max(margin, Math.min(maxLeft, event.clientX)),
-          screenY: Math.max(
-            16,
-            Math.min(window.innerHeight - 130, event.clientY - fontSizeScreen * 0.45),
-          ),
-          fontSizeNatural,
-          fontSizeScreen,
-          color: activeColor,
-        });
-        return;
-      }
-
-      if (activeTool === "number") {
-        const nextNum = nextAnnotationNumber(itemsRef.current);
-        const radius = Math.max(13, Math.round(strokeWidth * 4.2));
-        setItems((prev) => [
-          ...prev,
-          { type: "number", x: pt.x, y: pt.y, num: nextNum, color: activeColor, radius },
-        ]);
-        setRedoStack([]);
-        lastDrawEndAtRef.current = Date.now();
-        return;
-      }
-
-      if (activeTool === "mosaic" && ensureSourceSnapshot() === null) {
-        setMosaicAvailable(false);
-        announceStatus(labels.toastCorsError);
-        return;
-      }
-
-      drawingPointerIdRef.current = event.pointerId;
-      dragStartRef.current = pt;
-      try {
-        event.currentTarget.setPointerCapture(event.pointerId);
-      } catch {
-        // Synthetic pointer events in automated tests may not have an active pointer ID.
-      }
-
-      if (activeTool === "rect" || activeTool === "ellipse" || activeTool === "arrow") {
-        activeDraftRef.current = {
-          type: activeTool,
-          x1: pt.x,
-          y1: pt.y,
-          x2: pt.x,
-          y2: pt.y,
-          color: activeColor,
-          width: strokeWidth,
-        };
-      } else if (activeTool === "pen" || activeTool === "highlighter") {
-        activeDraftRef.current = {
-          type: activeTool,
-          points: [pt],
-          color: activeColor,
-          width: strokeWidth,
-        };
-      } else if (activeTool === "mosaic") {
-        const blockSize = Math.max(10, Math.round(strokeWidth * 3.0));
-        const radius = Math.max(16, Math.round(strokeWidth * 5.2));
-        activeDraftRef.current = {
-          type: "mosaic",
-          points: [pt],
-          radius,
-          blockSize,
-        };
-      }
-      redrawCanvas();
-    },
-    [
-      announceStatus,
-      commitTextDraft,
-      currentStrokeWidth,
-      ensureSourceSnapshot,
-      labels.toastCorsError,
-      redrawCanvas,
+  const { handleCanvasPointerDown, handleCanvasPointerMove, finishCanvasStroke } =
+    useImageAnnotatorPointer({
+      canvasRef,
+      naturalSizeRef,
+      committingRef,
+      toolRef,
+      colorRef,
+      sizeKeyRef,
+      itemsRef,
+      textDraftRef,
+      activeDraftRef,
+      dragStartRef,
+      drawingPointerIdRef,
+      lastDrawEndAtRef,
+      corsErrorMessage: labels.toastCorsError,
+      setStyleOpen,
+      setTextValue,
+      setTextDraft,
+      setItems,
+      setRedoStack,
+      setMosaicAvailable,
       syncCanvasRect,
-      toNaturalPoint,
-    ],
-  );
-
-  const handleCanvasPointerMove = useCallback(
-    (event: ReactPointerEvent<HTMLCanvasElement>) => {
-      if (
-        committingRef.current ||
-        drawingPointerIdRef.current !== event.pointerId ||
-        activeDraftRef.current === null
-      )
-        return;
-      event.preventDefault();
-      const pt = toNaturalPoint(event.clientX, event.clientY);
-      const draft = activeDraftRef.current;
-
-      if (draft.type === "rect" || draft.type === "ellipse" || draft.type === "arrow") {
-        const start = dragStartRef.current ?? { x: draft.x1, y: draft.y1 };
-        const constrained = constrainDragPoint(draft.type, start, pt, event.shiftKey);
-        activeDraftRef.current = { ...draft, x2: constrained.x, y2: constrained.y };
-      } else if (draft.type === "pen" || draft.type === "highlighter" || draft.type === "mosaic") {
-        const prev = draft.points[draft.points.length - 1];
-        if (prev === undefined || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.5) {
-          activeDraftRef.current = { ...draft, points: [...draft.points, pt] };
-        }
-      }
-      redrawCanvas();
-    },
-    [redrawCanvas, toNaturalPoint],
-  );
-
-  const finishCanvasStroke = useCallback(
-    (event: ReactPointerEvent<HTMLCanvasElement>) => {
-      if (drawingPointerIdRef.current !== event.pointerId) return;
-      drawingPointerIdRef.current = null;
-      dragStartRef.current = null;
-      lastDrawEndAtRef.current = Date.now();
-      try {
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-      } catch {
-        // Ignore release errors when pointer capture was skipped.
-      }
-      const draft = activeDraftRef.current;
-      activeDraftRef.current = null;
-      if (draft === null || committingRef.current) return;
-
-      const meaningful =
-        draft.type === "rect" || draft.type === "ellipse" || draft.type === "arrow"
-          ? Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) >= 3
-          : true;
-
-      if (meaningful) {
-        setItems((prev) => [...prev, draft]);
-        setRedoStack([]);
-      } else {
-        redrawCanvas();
-      }
-    },
-    [redrawCanvas],
-  );
+      commitTextDraft,
+      ensureSourceSnapshot,
+      announceStatus,
+      redrawCanvas,
+    });
 
   const handleTextEditorKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
     const composing = isImeGuarded(event.nativeEvent);
@@ -1321,7 +670,7 @@ export default function ImageAnnotator({
     } else if (event.key === "Enter" && !event.shiftKey && !composing) {
       event.preventDefault();
       event.stopPropagation();
-      commitTextDraft(true);
+      commitTextDraft(true, { allowKeepOpenOnOverflow: true });
     }
   };
 
@@ -1333,9 +682,6 @@ export default function ImageAnnotator({
     textDraft === null
       ? 440
       : Math.max(108, Math.min(440, window.innerWidth - textDraft.screenX - 12));
-
-  const sizeLabelOf = (key: AnnotationSizeKey): string =>
-    key === "s" ? labels.sizeSmall : key === "m" ? labels.sizeMedium : labels.sizeLarge;
 
   return (
     <>
@@ -1366,7 +712,7 @@ export default function ImageAnnotator({
             top: `${textDraft.screenY}px`,
             maxWidth: `${maxTextEditorWidth}px`,
             fontSize: `${textDraft.fontSizeScreen}px`,
-            color: textDraft.color,
+            color: "var(--dsw-alias-label-primary)",
           }}
           onChange={(event) => {
             setTextValue(event.target.value);
@@ -1388,235 +734,38 @@ export default function ImageAnnotator({
         />
       )}
 
-      <div
-        ref={dockWrapRef}
-        className={css.dockWrap}
-        data-image-annotator-ui=""
-        onMouseDown={(event) => event.stopPropagation()}
-        onClick={(event) => event.stopPropagation()}
-      >
-        {styleOpen && (
-          <div
-            id={popoverId}
-            className={css.popover}
-            role="group"
-            aria-label={labels.stylePopoverAria}
-          >
-            <div className={css.colors} role="group" aria-label={labels.colorsGroupAria}>
-              {ANNOTATION_COLORS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  className={css.colorSwatch}
-                  aria-label={hex}
-                  aria-pressed={color === hex}
-                  onClick={() => setColor(hex)}
-                >
-                  <span
-                    className={css.colorDot}
-                    style={{ backgroundColor: hex }}
-                    aria-hidden="true"
-                  />
-                </button>
-              ))}
-            </div>
-            <span className={css.separator} role="separator" aria-orientation="vertical" />
-            <div className={css.sizes} role="group" aria-label={labels.sizesGroupAria}>
-              {ANNOTATION_SIZE_PRESETS.map((preset) => {
-                const label = sizeLabelOf(preset.key);
-                return (
-                  <button
-                    key={preset.key}
-                    type="button"
-                    className={css.sizeBtn}
-                    title={label}
-                    aria-label={label}
-                    aria-pressed={sizeKey === preset.key}
-                    onClick={() => setSizeKey(preset.key)}
-                  >
-                    <span
-                      className={css.sizeDot}
-                      style={{ width: `${preset.dot}px`, height: `${preset.dot}px` }}
-                      aria-hidden="true"
-                    />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        <div
-          ref={toolbarRef}
-          className={css.toolbar}
-          role="toolbar"
-          aria-label={labels.toolbarAria}
-          {...({ focusgroup: "toolbar wrap" } as Record<string, string>)}
-        >
-          <div className={css.group} role="group" aria-label={labels.toolsGroupAria}>
-            {TOOL_ORDER.map((entry) => {
-              const mosaicDisabled = entry === "mosaic" && !mosaicAvailable;
-              const tip = mosaicDisabled ? labels.toastCorsError : labels[entry];
-              return (
-                <button
-                  key={entry}
-                  type="button"
-                  className={css.btn}
-                  data-tool-btn={entry}
-                  data-tip={tip}
-                  title={tip}
-                  aria-label={tip}
-                  aria-pressed={tool === entry}
-                  aria-disabled={committing || mosaicDisabled || undefined}
-                  onClick={() => selectTool(entry)}
-                >
-                  <ToolGlyph tool={entry} />
-                </button>
-              );
-            })}
-          </div>
-
-          <span className={css.separator} role="separator" aria-orientation="vertical" />
-
-          <button
-            type="button"
-            className={clsx(css.btn, css.styleTrigger)}
-            data-tip={labels.style}
-            title={labels.style}
-            aria-label={labels.style}
-            aria-haspopup="true"
-            aria-expanded={styleOpen}
-            aria-controls={popoverId}
-            onClick={() => setStyleOpen((open) => !open)}
-          >
-            <span
-              className={css.swatchRing}
-              style={{ backgroundColor: color }}
-              aria-hidden="true"
-            />
-            <span
-              className={css.sizeBar}
-              style={{ height: `${activeSizePreset.bar}px` }}
-              aria-hidden="true"
-            />
-          </button>
-
-          <span className={css.separator} role="separator" aria-orientation="vertical" />
-
-          <div className={css.group} role="group" aria-label={labels.historyGroupAria}>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.undo}
-              title={labels.undo}
-              aria-label={labels.undo}
-              aria-disabled={!canUndo}
-              onClick={() => {
-                if (canUndo) handleUndo();
-              }}
-            >
-              <ActionGlyph kind="undo" />
-            </button>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.redo}
-              title={labels.redo}
-              aria-label={labels.redo}
-              aria-disabled={!canRedo}
-              onClick={() => {
-                if (canRedo) handleRedo();
-              }}
-            >
-              <ActionGlyph kind="redo" />
-            </button>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.clear}
-              title={labels.clear}
-              aria-label={labels.clear}
-              aria-disabled={!canUndo}
-              onClick={() => {
-                if (canUndo) handleClear();
-              }}
-            >
-              <ActionGlyph kind="clear" />
-            </button>
-          </div>
-
-          <span className={css.separator} role="separator" aria-orientation="vertical" />
-
-          <div className={css.group} role="group" aria-label={labels.exportGroupAria}>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.copy}
-              title={labels.copy}
-              aria-label={labels.copy}
-              onClick={() => void handleCopyPng()}
-            >
-              <ActionGlyph kind="copy" />
-            </button>
-            <button
-              type="button"
-              className={css.btn}
-              data-tip={labels.save}
-              title={labels.save}
-              aria-label={labels.save}
-              onClick={() => void handleSavePng()}
-            >
-              <ActionGlyph kind="save" />
-            </button>
-            {onReplace !== undefined && onInsert !== undefined && (
-              <button
-                type="button"
-                className={css.btn}
-                data-tip={labels.addAsNewTip}
-                title={labels.addAsNewTip}
-                aria-label={labels.addAsNewTip}
-                onClick={() => void handleCommitToComposer("insert")}
-              >
-                <ActionGlyph kind="plus" />
-              </button>
-            )}
-            {hasComposerAction && (
-              <button
-                type="button"
-                className={clsx(css.btn, css.primaryBtn)}
-                data-tip={primaryMode === "replace" ? labels.replaceTip : labels.insertTip}
-                title={primaryMode === "replace" ? labels.replaceTip : labels.insertTip}
-                onClick={() => void handleCommitToComposer(primaryMode)}
-              >
-                <ActionGlyph kind="check" />
-                <span>{primaryMode === "replace" ? labels.replace : labels.insert}</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Live status region stays mounted outside the toolbar so screen readers announce copy/save outcomes. */}
-      <div className={css.statusRegion} role="status" aria-live="polite" aria-atomic="true">
-        {statusMessage.length > 0 && (
-          <div className={css.statusToast}>
-            <span>{statusMessage}</span>
-            {statusShowCopyAction && (
-              <button
-                type="button"
-                className={css.statusActionBtn}
-                onMouseDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleCopyPng();
-                }}
-              >
-                {labels.copy}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      <ImageAnnotatorToolbar
+        dockWrapRef={dockWrapRef}
+        toolbarRef={toolbarRef}
+        popoverRef={popoverRef}
+        styleTriggerRef={styleTriggerRef}
+        popoverId={popoverId}
+        labels={labels}
+        tool={tool}
+        color={color}
+        sizeKey={sizeKey}
+        activeSizePreset={activeSizePreset}
+        styleOpen={styleOpen}
+        committing={committing}
+        mosaicAvailable={mosaicAvailable}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        hasComposerAction={hasComposerAction}
+        hasDualComposerActions={onReplace !== undefined && onInsert !== undefined}
+        primaryMode={primaryMode}
+        statusMessage={statusMessage}
+        statusShowCopyAction={statusShowCopyAction}
+        onSelectTool={selectTool}
+        onSelectColor={setColor}
+        onSelectSize={setSizeKey}
+        onToggleStyle={() => setStyleOpen((open) => !open)}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onClear={handleClear}
+        onCopyPng={() => void handleCopyPng()}
+        onSavePng={() => void handleSavePng()}
+        onCommitToComposer={(mode) => void handleCommitToComposer(mode)}
+      />
     </>
   );
 }

@@ -248,17 +248,24 @@ describe("GroupComposerDraftStore", () => {
       status: "ready",
       previewUrl: "blob:test-preview-1",
       uploaded: makeUploadedAttachment("img-orig", "image", "orig.png"),
+      replaceError: expect.stringContaining("upload timeout"),
     });
     expect(store.getSnapshot("room-a").attachments[0]?.replacing).toBeUndefined();
+    // Failed replacement must keep a visible error and continue blocking send so the
+    // unredacted original cannot be sent silently after closing the lightbox.
+    expect(store.getSnapshot("room-a").sendError).toContain("upload timeout");
+    expect(store.beginSend("room-a")).toBe(false);
     expect(revokeObjectURLSpy).not.toHaveBeenCalled();
 
-    // Successful replacement swaps in place and revokes old preview only after upload resolves.
+    // Successful replacement clears replaceError, swaps in place, and revokes old preview only after upload resolves.
     const okPromise = store.replaceAttachment(
       "room-a",
       original.id,
       new File([new Uint8Array([5, 6])], "annotated.png", { type: "image/png" }),
     );
     expect(store.getSnapshot("room-a").attachments[0]?.id).toBe(original.id);
+    expect(store.getSnapshot("room-a").attachments[0]?.replaceError).toBeUndefined();
+    expect(store.getSnapshot("room-a").sendError).toBeNull();
     expect(revokeObjectURLSpy).not.toHaveBeenCalled();
     okReplacement.resolve(makeUploadedAttachment("img-new", "image", "annotated.png"));
     expect(await okPromise).toBe(true);
@@ -268,6 +275,8 @@ describe("GroupComposerDraftStore", () => {
       previewUrl: "blob:test-preview-2",
       uploaded: makeUploadedAttachment("img-new", "image", "annotated.png"),
     });
+    expect(store.getSnapshot("room-a").attachments[0]?.replaceError).toBeUndefined();
+    expect(store.beginSend("room-a")).toBe(true);
     expect(revokeObjectURLSpy).toHaveBeenCalledTimes(1);
     expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:test-preview-1");
 

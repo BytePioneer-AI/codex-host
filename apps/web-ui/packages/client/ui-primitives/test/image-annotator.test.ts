@@ -17,6 +17,7 @@ import {
   scaleStrokeWidth,
   type AnnotatedImageInsertDetail,
 } from "../src/index.ts";
+import { layoutTextAnnotation } from "../src/image-annotator-core.ts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -54,6 +55,49 @@ describe("image-annotator core helpers", () => {
 
     const diagonal = constrainDragPoint("arrow", start, { x: 170, y: 165 }, true);
     expect(diagonal.x - start.x).toBeCloseTo(diagonal.y - start.y, 5);
+
+    // Bounds clamping keeps Shift-constrained square and 45° arrow inside the canvas.
+    const boundedSquare = constrainDragPoint("rect", { x: 100, y: 180 }, { x: 200, y: 190 }, true, {
+      width: 400,
+      height: 200,
+    });
+    expect(boundedSquare).toEqual({ x: 120, y: 200 });
+
+    const boundedArrow = constrainDragPoint("arrow", { x: 100, y: 180 }, { x: 190, y: 250 }, true, {
+      width: 400,
+      height: 200,
+    });
+    expect(boundedArrow.y).toBeCloseTo(200, 5);
+    expect(boundedArrow.x).toBeCloseTo(120, 5);
+  });
+
+  it("shifts bottom-edge multi-line text upward and flags text taller than the image", () => {
+    const fakeCtx = {
+      font: "",
+      save: () => undefined,
+      restore: () => undefined,
+      measureText: (value: string) => ({ width: value.length * 10 }),
+    } as unknown as CanvasRenderingContext2D;
+
+    const nearBottom = layoutTextAnnotation(
+      fakeCtx,
+      { x: 20, y: 185, text: "Line 1\nLine 2", fontSize: 20 },
+      400,
+      200,
+    );
+    expect(nearBottom.lines).toEqual(["Line 1", "Line 2"]);
+    expect(nearBottom.overflowsHeight).toBe(false);
+    expect(nearBottom.startY + nearBottom.totalHeight).toBeLessThanOrEqual(200);
+    expect(nearBottom.startY).toBeLessThan(185);
+
+    const tooTall = layoutTextAnnotation(
+      fakeCtx,
+      { x: 20, y: 10, text: "1\n2\n3\n4\n5\n6", fontSize: 40 },
+      400,
+      200,
+    );
+    expect(tooTall.overflowsHeight).toBe(true);
+    expect(tooTall.startY).toBe(0);
   });
 
   it("computes the next sequential number badge index", () => {

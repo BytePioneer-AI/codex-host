@@ -20,8 +20,8 @@
 
 | 原语 | 适用场景 | 远程 Web 兼容方式 |
 | --- | --- | --- |
-| `device-code` | 设备码登录（Kimi、Grok、Copilot、Kiro、Hermes 等） | 展示等宽短码、一键复制与验证链接，1.5s 轮询 `loginStatus` |
-| `browser-oauth` | 浏览器 OAuth 登录（Codex、Claude Code、Antigravity、OpenCode、Cursor 等） | 展示授权链接，并提供可折叠的回调链接 / 授权码提交框 |
+| `device-code` | 设备码登录（Kimi、Grok、Copilot、Kiro、Hermes 等） | 展示等宽短码、一键复制验证码与验证链接（链接可复制到其他浏览器），1.5s 轮询 `loginStatus` |
+| `browser-oauth` | 浏览器 OAuth 登录（Codex、Claude Code、Antigravity、OpenCode、Cursor 等） | 展示授权链接（可复制到其他浏览器），并提供可折叠的回调链接 / 授权码提交框 |
 | `qr-image` | 二维码扫码登录（Doubao） | 内存读取经路径与魔数校验的 PNG，居中白底静区展示并轮询状态 |
 | `secret-form` | API Key / PAT / 网关 Token 录入 | 表单提交瞬间同步清空 DOM 与内存草稿，密钥仅走环境变量 / stdin / `0o600` 文件 |
 | `external-app-handoff` | 强绑定官方桌面端加密态（WorkBuddy、ZCode） | 本机拉起官方应用并在完成后重新检测，不绕过原生加密 |

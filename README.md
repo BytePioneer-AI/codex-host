@@ -26,7 +26,7 @@
 <p>
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="release" src="https://img.shields.io/github/v/release/BytePioneer-AI/codex-host?label=release&style=flat-square&labelColor=262a30&color=0d9488" /></a>
   <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fext-stats.chost.dev%2Fbadges%2Fdownloads.json&style=flat-square&labelColor=262a30" /></a>
-  <a href="#supported-agents"><img alt="agents" src="https://img.shields.io/badge/agents-22%2B-444c56?style=flat-square&labelColor=262a30" /></a>
+  <a href="#download--install"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux-444c56?style=flat-square&labelColor=262a30" /></a>
   <a href="https://linux.do"><img alt="LINUX DO" src="docs/imgs/badge-linuxdo.svg" /></a>
 </p>
 

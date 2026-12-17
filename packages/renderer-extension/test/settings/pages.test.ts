@@ -1047,7 +1047,7 @@ describe("Renderer Connections page", () => {
       const page = createConnectionsSettingsPage(
         rendererSettingsMessages("en"),
         () => diagnostics,
-        store,
+        () => store,
       );
       const document = new FakeDocument("Win32");
       const content = document.createElement("main");
@@ -1066,7 +1066,10 @@ describe("Renderer Connections page", () => {
         expect(text).not.toContain("Could not sync Harness order");
       } else {
         expect(text).not.toContain("WSL");
-        expect(text).toContain("Could not sync Harness order");
+        // A remote Host tab without the RPCs keeps its own order read-only.
+        expect(text).toContain(
+          directoryUnsupported ? "Harness order is read-only" : "Could not sync Harness order",
+        );
       }
       expect(elementWithClass(content, "settings-connection-stderr").textContent).toContain(
         `retryable: ${!directoryUnsupported}`,
@@ -1076,17 +1079,18 @@ describe("Renderer Connections page", () => {
     },
   );
 
-  it("keeps the last confirmed Harness order read-only until the local RPCs are available", async () => {
+  it("keeps the last confirmed Harness order read-only until the selected Host's RPCs are available", async () => {
     let directoryUnsupported = true;
     let notify: () => void = () => undefined;
     const diagnostics: RendererConnectionDiagnostics = {
       snapshot: () => ({
         adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
         hosts: [
-          { hostId: "local", active: false, agents: [], directoryUnsupported },
+          { hostId: "local", active: false, agents: [] },
           {
             hostId: "remote-test",
             active: true,
+            directoryUnsupported,
             agents: [
               { agent: "pi", plugin: pluginDescriptor("pi"), availability: "ready", error: null },
             ],
@@ -1107,7 +1111,7 @@ describe("Renderer Connections page", () => {
     const page = createConnectionsSettingsPage(
       rendererSettingsMessages("en"),
       () => diagnostics,
-      store,
+      () => store,
     );
     const content = new FakeDocument().createElement("main");
     const scope = new RendererSettingsPageScope();
@@ -1137,6 +1141,62 @@ describe("Renderer Connections page", () => {
       expect(toggle.disabled).toBe(false);
       expect(visibleText(content)).not.toContain("Harness order is read-only");
     });
+    cleanup?.();
+    scope.dispose();
+  });
+
+  it("edits the selected Host tab's Harness order, not another Host's order", async () => {
+    const diagnostics: RendererConnectionDiagnostics = {
+      snapshot: () => ({
+        adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
+        hosts: ["local", "remote-test"].map((hostId) => ({
+          hostId,
+          active: hostId === "local",
+          agents: [
+            { agent: "pi", plugin: pluginDescriptor("pi"), availability: "ready", error: null },
+          ],
+        })),
+      }),
+      refresh: vi.fn(async () => undefined),
+      subscribe: () => () => undefined,
+    };
+    const stores = new Map(
+      ["local", "remote-test"].map((hostId) => {
+        const store = createAgentGroupPreferenceStore(null);
+        store.setSyncStatus("ready");
+        store.setWriter((entries) => store.replace(entries));
+        return [hostId, store] as const;
+      }),
+    );
+    const page = createConnectionsSettingsPage(
+      rendererSettingsMessages("en"),
+      () => diagnostics,
+      (hostId) => stores.get(hostId) ?? createAgentGroupPreferenceStore(null),
+    );
+    const content = new FakeDocument().createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (op, handlers) => scope.runLatest(op, handlers),
+    });
+    const piSection = () =>
+      descendants(content).find(({ dataset }) => dataset.connectionItem === "pi")?.dataset
+        .connectionGroupSection;
+    descendants(content)
+      .find(({ dataset }) => dataset.connectionHostTab === "remote-test")
+      ?.dispatch("click");
+    elementWithClass(content, "settings-connection-row__group-toggle").click();
+    await vi.waitFor(() => expect(piSection()).toBe("more"));
+    expect(stores.get("remote-test")?.sectionOf("pi")).toBe("more");
+    expect(stores.get("local")?.sectionOf("pi")).toBe("main");
+
+    descendants(content)
+      .find(({ dataset }) => dataset.connectionHostTab === "local")
+      ?.dispatch("click");
+    expect(piSection()).toBe("main");
+    elementWithClass(content, "settings-connection-group-reset").click();
+    expect(stores.get("remote-test")?.sectionOf("pi")).toBe("more");
     cleanup?.();
     scope.dispose();
   });
@@ -1670,6 +1730,109 @@ describe("Renderer Connections page", () => {
     if (typeof cleanup === "function") cleanup();
     scope.dispose();
   });
+  it.each(["empty", "existing", "changed", "unreadable", "stale", "missing", "source changed"])(
+    "guides a saved WorkBuddy path without overwriting settings (%s)",
+    async (scenario) => {
+      const messages = rendererSettingsMessages(scenario === "existing" ? "en" : "zh-CN");
+      const path = "D:/Apps/WorkBuddy";
+      const source = scenario === "existing" ? "workbuddy-cn" : "workbuddy";
+      const target = source === "workbuddy" ? "workbuddy-cn" : "workbuddy";
+      const from = pluginDescriptor(source).name;
+      const to = pluginDescriptor(target).name;
+      let original = scenario === "missing" ? null : scenario === "stale" ? "D:/New" : path;
+      let destination = scenario === "existing" ? "D:/Other" : null;
+      const writes: unknown[] = [];
+      const diagnostics: RendererConnectionDiagnostics = {
+        snapshot: () => ({
+          adapter: { state: "ready", reason: "ready", modelUpdates: 1, hook: "request-bridge" },
+          hosts: [
+            {
+              hostId: "local",
+              active: true,
+              agents: [
+                {
+                  agent: source,
+                  plugin: pluginDescriptor(source),
+                  availability: "unavailable",
+                  error: {
+                    code: "invalidRequest",
+                    retryable: false,
+                    message: `${from}: ${path} is ${to}, not ${from}; select the ${target} Harness for it`,
+                  },
+                },
+                {
+                  agent: target,
+                  plugin: pluginDescriptor(target),
+                  availability: "notInstalled",
+                  error: null,
+                },
+              ],
+            },
+          ],
+        }),
+        refresh: async () => undefined,
+        subscribe: () => () => undefined,
+        getLaunchSettings: async (_, agent) => {
+          if (agent === target && scenario === "unreadable") throw new Error("read failed");
+          return { path: agent === source ? original : destination, restartRequired: false };
+        },
+        setLaunchSettings: async (host, agent, value) => {
+          writes.push([host, agent, value]);
+          return { path: value, restartRequired: true };
+        },
+      };
+      const page = createConnectionsSettingsPage(messages, () => diagnostics);
+      const content = new FakeDocument("Win32").createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (op, handlers) => scope.runLatest(op, handlers),
+      });
+      try {
+        const find = (label: string) => descendants(content).find((el) => el.textContent === label);
+        descendants(content)
+          .find((el) => el.dataset.connectionItem === source)!
+          .dispatch("click", { target: null });
+        const input = () =>
+          descendants(content).find((el) => el.tagName === "input" && el.type === "text")!;
+        await vi.waitFor(() => expect(input().disabled).toBe(false));
+        const open = find((scenario === "existing" ? "Go to " : "前往 ") + to);
+        if (scenario === "stale" || scenario === "missing") {
+          expect(open).toBeUndefined();
+          return;
+        }
+        expect(open).toBeDefined();
+        open!.click();
+        await vi.waitFor(() => expect(find(messages.launchPathLoading)).toBeUndefined());
+        expect(input().value).toBe(scenario === "unreadable" ? "" : (destination ?? path));
+        expect(writes).toEqual([]);
+        expect(find(messages.launchPathReset)?.disabled).toBe(true);
+        if (scenario === "existing" || scenario === "unreadable") {
+          expect(find(messages.launchPathSave)?.disabled).toBe(true);
+          expect(
+            find(
+              scenario === "existing"
+                ? messages.launchPathOccupied
+                : messages.launchPathCheckFailed,
+            ),
+          ).toBeDefined();
+          return;
+        }
+        if (scenario === "source changed") original = null;
+        if (scenario === "changed") destination = "D:/Other";
+        find(messages.launchPathSave)!.click();
+        await vi.waitFor(() => expect(find(messages.launchPathSaving)).toBeUndefined());
+        expect(writes).toEqual(destination || !original ? [] : [["local", target, path]]);
+        expect(input().value).toBe(destination ?? path);
+        if (scenario === "empty")
+          expect(find(messages.launchPathCleanup.replace("{source}", from))).toBeDefined();
+      } finally {
+        if (typeof cleanup === "function") cleanup();
+        scope.dispose();
+      }
+    },
+  );
   it.each(["workbuddy", "workbuddy-cn", "zcode"] as const)(
     "edits %s launch settings in the local right-side inspector",
     async (agent) => {
@@ -1925,7 +2088,7 @@ describe("Renderer Connections page", () => {
     );
     if (!dshRow) throw new Error("DeepSeek Harness row is not rendered");
     dshRow.dispatch("click", { target: null });
-    expect(visibleText(content)).toContain("0.3.0-rc.1");
+    expect(visibleText(content)).toContain("0.3.0-rc.3");
     expect(visibleText(content)).toContain(
       pluginDescriptor("deepseek-harness").notice?.["zh-CN"] ?? "missing plugin notice",
     );
@@ -2099,7 +2262,7 @@ describe("Renderer Connections page", () => {
     const page = createConnectionsSettingsPage(
       rendererSettingsMessages("zh-CN"),
       () => diagnostics,
-      store,
+      () => store,
     );
 
     // Mount #1: start batch update, wait until Pi finishes (1/2) while Oh My Pi is still updating, then close Settings.
@@ -3141,6 +3304,68 @@ describe("Renderer Updates page", () => {
     cleanup?.();
     scope.dispose();
   });
+
+  it("renders custom progressbar for background byte downloads and keeps release announcement in resources group", async () => {
+    const client = {
+      checkUpdate: vi.fn(async () => ({
+        ...updateCheck(),
+        installation: "macos-dmg" as const,
+        backgroundPhase: "downloading" as const,
+        backgroundDownload: { downloadedBytes: 25 * 1024 * 1024, totalBytes: 50 * 1024 * 1024 },
+      })),
+      startUpdate: vi.fn(),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+      getReleaseAnnouncement: vi.fn(async () => ({
+        announcement: {
+          version: "1.2.2",
+          publishedAt: "2026-06-01T00:00:00Z",
+          url: "https://github.com/BytePioneer-AI/codex-host/releases/tag/v1.2.2",
+          zh: { summary: "版本亮点", themes: [] },
+          en: { summary: "Highlights", themes: [] },
+        },
+        unread: false,
+      })),
+    };
+    const page = createDefaultRendererSettingsPages(
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    ).find(({ id }) => id === "updates");
+    if (!page) throw new Error("Updates page is not registered");
+
+    const document = new FakeDocument();
+    const content = document.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+
+    const header = elementWithClass(content, "settings-update-header");
+    const panel = elementWithClass(content, "settings-update-panel");
+    const controls = elementWithClass(content, "settings-update-controls");
+    await vi.waitFor(() => expect(panel.dataset.updateState).toBe("downloading"));
+
+    // Header has no announcement button colliding with Web modal close button.
+    expect(descendants(header).some(({ tagName }) => tagName === "button")).toBe(false);
+    // Announcement entry lives in the grouped Releases & manual install card.
+    const announcementRow = descendants(controls).find((el) =>
+      el.className.includes("settings-update-announcement-row"),
+    );
+    await vi.waitFor(() => expect(announcementRow?.hidden).toBe(false));
+    expect(visibleText(announcementRow!)).toContain("本版更新公告");
+    expect(visibleText(announcementRow!)).toContain("v1.2.2");
+
+    // Custom progressbar replaces native <progress>.
+    expect(descendants(panel).some(({ tagName }) => tagName === "progress")).toBe(false);
+    const bar = descendants(panel).find((el) => el.getAttribute("role") === "progressbar");
+    expect(bar?.getAttribute("aria-valuenow")).toBe("50");
+    expect(visibleText(panel)).toContain("50%");
+    expect(visibleText(panel)).toContain("25 MB / 50 MB");
+
+    cleanup?.();
+    scope.dispose();
+  });
 });
 
 it("recovers the Inspector switch and groups disabled Agents below the active list", async () => {
@@ -3189,7 +3414,7 @@ it("recovers the Inspector switch and groups disabled Agents below the active li
   const page = createConnectionsSettingsPage(
     rendererSettingsMessages("en"),
     () => diagnostics,
-    groups,
+    () => groups,
   );
   const content = new FakeDocument().createElement("main");
   const scope = new RendererSettingsPageScope();

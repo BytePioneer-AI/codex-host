@@ -19,6 +19,7 @@ export const WEB_TEST_INCLUDE = [
   "apps/web-ui/packages/client/ui-workspace/test/startup-restoration.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/session-action-capabilities.test.ts",
   "apps/web-ui/packages/client/ui-workspace/test/touch-workspace-drag.test.ts",
+  "apps/web-ui/packages/client/ui-workspace/test/section-order.test.ts",
 ];
 
 export function collectWebTestFiles({

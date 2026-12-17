@@ -8,11 +8,14 @@ import {
   officeScopeForSession,
   type OfficeFileBytes,
 } from "../src/client/office/cache.ts";
+import { createOfficeReader } from "../src/client/office/face.ts";
 import {
+  directoryPathFromFailure,
   emptyFailureRecourse,
   failureLine,
   remoteWorkspacePreviewBlockKey,
 } from "../src/client/failure-line.ts";
+import { createFileResourceProvider } from "../../../api/workspace-files/src/client/provider.ts";
 import { en, zh, type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
 import { markdownImageUrl } from "../src/client/markdown/path-images.ts";
 import {
@@ -37,6 +40,55 @@ function makeTranslator(dict: Record<SidebarDocumentPreviewKey, string>) {
     return text;
   };
 }
+
+describe("Office preview reader registration", () => {
+  const file = { sessionId: "local" as SessionId, path: "/report.docx" };
+
+  it("resumes restored reads when the reader registers and cancels closed tabs", async () => {
+    const reader = createOfficeReader(() => new Error("unavailable"));
+    const closed = new AbortController();
+    const cancelled = reader.read(file, closed.signal);
+    const pending = reader.read(file, new AbortController().signal);
+    closed.abort();
+
+    reader.bind(async ({ path }) => ({
+      ok: true,
+      value: {
+        absolutePath: path,
+        version: "v1",
+        data: new Uint8Array([1]),
+        bytes: 1,
+        offset: 0,
+        eof: true,
+        missingFonts: [],
+        generation: "v1" as OfficeToPdfGeneration,
+      },
+    }));
+    await Promise.all([
+      expect(cancelled).rejects.toBe(closed.signal.reason),
+      expect(pending).resolves.toMatchObject({ ok: true, value: { absolutePath: file.path } }),
+    ]);
+  });
+
+  it("reports an unavailable reader after a bounded wait and allows a later retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const reader = createOfficeReader(() => new Error("unavailable"));
+      const signal = new AbortController().signal;
+      const first = expect(reader.read(file, signal)).rejects.toThrow("unavailable");
+      await vi.runAllTimersAsync();
+      await first;
+
+      const failure = new Error("conversion failed");
+      reader.bind(async () => {
+        throw failure;
+      });
+      await expect(reader.read(file, signal)).rejects.toBe(failure);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe("OfficePreviewCache host-scope isolation & stale generation protection", () => {
   it("checks the renderer generation and source metadata concurrently", async () => {
@@ -259,6 +311,13 @@ describe("Remote workspace file preview failure messages, capability gating, men
     ).toBe("error.remoteUnsupported");
     expect(
       remoteWorkspacePreviewBlockKey(peerSession, {
+        hostId: "remote-ssh-discovered:build",
+        state: "connected",
+        workspaceFiles: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      remoteWorkspacePreviewBlockKey(peerSession, {
         hostId: "remote-peer:p1",
         state: "disconnected",
         workspaceFiles: false,
@@ -384,5 +443,79 @@ describe("Remote workspace file preview failure messages, capability gating, men
       "local-1",
     );
     expect(localUrl).toContain("/api/file?");
+  });
+
+  it("extracts target directory paths only from directory not-regular-file failures", () => {
+    const dirErr = {
+      code: "workspace-file/not-regular-file",
+      message: "is a directory",
+      details: { path: "docs/guides", kind: "directory" },
+    } as unknown as RemoteFailure;
+    expect(directoryPathFromFailure(dirErr, "fallback")).toBe("docs/guides");
+
+    const emptyPathDirErr = {
+      code: "workspace-file/not-regular-file",
+      message: "is a directory",
+      details: { path: "", kind: "directory" },
+    } as unknown as RemoteFailure;
+    expect(directoryPathFromFailure(emptyPathDirErr, "docs/guides")).toBe("docs/guides");
+    expect(directoryPathFromFailure(emptyPathDirErr)).toBe(".");
+
+    const symlinkErr = {
+      code: "workspace-file/not-regular-file",
+      message: "is a symlink",
+      details: { path: "alias", kind: "symlink" },
+    } as unknown as RemoteFailure;
+    expect(directoryPathFromFailure(symlinkErr, "alias")).toBeUndefined();
+    expect(directoryPathFromFailure(undefined)).toBeUndefined();
+  });
+
+  it("skips doomed workspaceFiles/changes watches for remote sessions and stats directly", async () => {
+    const remoteSession = makeRemoteSessionId("remote-peer:peer-1", "t1");
+    const remoteControlSession = "remote-control:box-1" as SessionId;
+    const localSession = "local-thread-1" as SessionId;
+
+    const stat = vi.fn(async (_sid: SessionId, path: string) => ({
+      ok: true as const,
+      value: { absolutePath: `/workspace/${path}`, version: "v1", bytes: 42 },
+    }));
+    const follow = vi.fn(() => ({
+      ready: Promise.resolve(false),
+      bind: vi.fn(),
+      dispose: vi.fn(),
+      async *[Symbol.asyncIterator]() {},
+    }));
+    const provider = createFileResourceProvider(
+      {
+        $stream: vi.fn(),
+        workspaceFiles: { stat, changes: vi.fn() },
+      } as never,
+      { follow } as never,
+    );
+
+    const readFrames = async (sid: SessionId, path: string) => {
+      const frames = [];
+      for await (const frame of provider.open(`dsh-resource://file/session/${sid}/${path}`, {
+        signal: new AbortController().signal,
+      })) {
+        frames.push(frame);
+      }
+      return frames;
+    };
+
+    const remoteFrames = await readFrames(remoteSession, "before.png");
+    expect(remoteFrames).toEqual([
+      { ok: true, value: { absolutePath: "/workspace/before.png", version: "v1", bytes: 42 } },
+    ]);
+    expect(follow).not.toHaveBeenCalled();
+
+    const controlFrames = await readFrames(remoteControlSession, "before.png");
+    expect(controlFrames).toHaveLength(1);
+    expect(follow).not.toHaveBeenCalled();
+
+    const localFrames = await readFrames(localSession, "before.png");
+    expect(localFrames).toHaveLength(1);
+    expect(follow).toHaveBeenCalledTimes(1);
+    expect(stat).toHaveBeenCalledTimes(3);
   });
 });

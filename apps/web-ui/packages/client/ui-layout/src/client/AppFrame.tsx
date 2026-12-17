@@ -15,10 +15,11 @@
  * shares — zero cordis or framework imports, zero self-made hooks.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import {
   dismissBackLayer,
   focusWithoutRing,
+  observeComposition,
   PhoneSidebarProvider,
   Toast,
   useModalLayer,
@@ -46,6 +47,7 @@ import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
 import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
 import { useMobileWebBack } from "./use-mobile-web-back.ts";
+import { isMainPanelDismissibleByEscape, shouldDismissMainPanelOnEscape } from "./panel-escape.ts";
 import type { MainPanelId } from "./service.ts";
 import type { createLayoutStore } from "./stores.ts";
 import css from "./AppFrame.module.css";
@@ -63,7 +65,11 @@ export type AppFrameProps = PropsRuntime<"root"> &
 
 /** Center column grid item (session-body building block). */
 function CenterColumn(props: { children?: ReactNode }) {
-  return <div className={css.centerCol}>{props.children}</div>;
+  return (
+    <div className={css.centerCol} data-layout-center-col>
+      {props.children}
+    </div>
+  );
 }
 
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
@@ -80,9 +86,9 @@ function MainPanel({
  * occupant's panel is positioned against the column's right edge, which never
  * moves, so it can hang over the centre when there is no track.
  */
-function RightbarColumn(props: { children?: ReactNode }) {
+function RightbarColumn(props: { children?: ReactNode; style?: CSSProperties | undefined }) {
   return (
-    <div className={css.rightbarCol} data-rightbar-col>
+    <div className={css.rightbarCol} data-rightbar-col style={props.style}>
       {props.children}
     </div>
   );
@@ -259,6 +265,30 @@ export function AppFrame({
   );
   const leftDrawerOpen = phone && !sidebarCollapsed;
   const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
+  useEffect(() => {
+    if (!isMainPanelDismissibleByEscape(activeMainPanelId)) return;
+    const composition = observeComposition(document);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const composing = composition.guards(event);
+      if (
+        !shouldDismissMainPanelOnEscape(event, {
+          activePanelId: activeMainPanelId,
+          doc: document,
+          leftDrawerOpen,
+          composing,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      dismissMainPanel();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      composition.dispose();
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeMainPanelId, dismissMainPanel, leftDrawerOpen]);
   const exitPrompt = useMobileWebBack(
     mobileWebBack,
     () => {
@@ -444,14 +474,16 @@ export function AppFrame({
   const leadingMounted = phone || (darwin && sidebarHidden);
   const gridSidebar = phone ? 0 : cols.sidebar;
 
+  const windowsTitlebar = document.documentElement.hasAttribute("data-windows-titlebar");
+  const rightbarColumnStyle = windowsTitlebar
+    ? ({ "--dsh-windows-sidebar-width": `${cols.sidebar}px` } as CSSProperties)
+    : undefined;
+
   const frame = (
     <div
       ref={frameRef}
       className={css.frame}
       style={{
-        ...(document.documentElement.hasAttribute("data-windows-titlebar")
-          ? { "--dsh-windows-sidebar-width": `${cols.sidebar}px` }
-          : {}),
         gridTemplateColumns: `${gridSidebar}px minmax(${cols.rightbar === 0 || phone ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${phone ? 0 : rightbarMax}px)`,
       }}
       data-phone={phone || undefined}
@@ -511,7 +543,7 @@ export function AppFrame({
       )}
       <>
         <CenterColumn>{main}</CenterColumn>
-        <RightbarColumn>
+        <RightbarColumn style={rightbarColumnStyle}>
           {renderSlot("rightbar", {
             width: normal.rightbar,
             viewportWidth: viewport,

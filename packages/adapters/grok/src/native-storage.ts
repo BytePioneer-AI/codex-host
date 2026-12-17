@@ -162,11 +162,9 @@ export function grokSameWorkspace(left: string, right: string): boolean {
   }
 }
 
-function hasUnifiedSessionArtifactsSync(directory: string): boolean {
-  return (
-    existsSync(path.join(directory, "session.sqlite")) ||
-    existsSync(path.join(directory, "meta.json"))
-  );
+function hasUnifiedSessionArtifactsSync(directory: string, legacyUpdatesPath: string): boolean {
+  if (existsSync(path.join(directory, "session.sqlite"))) return true;
+  return existsSync(path.join(directory, "meta.json")) && !existsSync(legacyUpdatesPath);
 }
 
 export function grokNativeSessionDirectory(
@@ -174,11 +172,14 @@ export function grokNativeSessionDirectory(
   sessionId: string,
 ): string {
   const home = grokHomeDir(options);
+  const legacy = grokLegacySessionDirectory(home, options.cwd, sessionId);
   if (sessionId.length > 0 && !sessionId.includes("/") && !sessionId.includes("\\")) {
     const unified = grokUnifiedSessionDirectory(home, sessionId);
-    if (hasUnifiedSessionArtifactsSync(unified)) return unified;
+    if (hasUnifiedSessionArtifactsSync(unified, path.join(legacy, "updates.jsonl"))) {
+      return unified;
+    }
   }
-  return grokLegacySessionDirectory(home, options.cwd, sessionId);
+  return legacy;
 }
 
 /** Bounded protobuf wire decoder for Grok unified `session.sqlite` blobs. */
@@ -296,7 +297,7 @@ export async function readUnifiedSessionUsage(
     raw = await readFile(path.join(sessionDirectory, "usage.json"), { encoding: "utf8", signal });
   } catch (error) {
     if (isMissingFile(error)) return null;
-    return null;
+    throw error;
   }
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -365,14 +366,21 @@ function extractUserQueryText(message: Record<string, unknown>): string | null {
   return null;
 }
 
+function textHasSubagentMarker(text: string): boolean {
+  const withoutUserQuery = text.replace(/<user_query>[\s\S]*?<\/user_query>/gu, "");
+  return (
+    withoutUserQuery.includes("<system_reminder>") &&
+    withoutUserQuery.includes(SUBAGENT_SYSTEM_MARKER)
+  );
+}
+
 function messageHasSubagentMarker(message: Record<string, unknown>): boolean {
   if (typeof message.content === "string") {
-    return message.content.includes(SUBAGENT_SYSTEM_MARKER);
+    return textHasSubagentMarker(message.content);
   }
   if (!Array.isArray(message.content)) return false;
   return message.content.some(
-    (part) =>
-      isRecord(part) && typeof part.text === "string" && part.text.includes(SUBAGENT_SYSTEM_MARKER),
+    (part) => isRecord(part) && typeof part.text === "string" && textHasSubagentMarker(part.text),
   );
 }
 
@@ -505,7 +513,7 @@ export async function readUnifiedSessionHistory(
   }
   const [rewindLimit, usageFile] = await Promise.all([
     readPendingRewindLimit(sessionDirectory, signal),
-    readUnifiedSessionUsage(sessionDirectory, signal),
+    readUnifiedSessionUsage(sessionDirectory, signal).catch(() => null),
   ]);
   signal?.throwIfAborted();
 
@@ -768,15 +776,21 @@ export async function locateGrokNativeSessionInStores(
   const home = grokHomeDir(options);
 
   let unifiedMatch: GrokNativeSessionLocation | null = null;
+  let unifiedError: unknown = null;
   if (!sessionId.includes("/") && !sessionId.includes("\\")) {
     const unifiedDir = grokUnifiedSessionDirectory(home, sessionId);
-    const meta = await readUnifiedSessionMeta(unifiedDir, sessionId);
-    if (meta) {
-      unifiedMatch = { cwd: meta.cwd };
+    try {
+      const meta = await readUnifiedSessionMeta(unifiedDir, sessionId);
+      if (meta) {
+        unifiedMatch = { cwd: meta.cwd };
+      }
+    } catch (error) {
+      unifiedError = error;
     }
   }
 
   const legacyMatches: GrokNativeSessionLocation[] = [];
+  let legacyError: unknown = null;
   let entries: Array<{ name: string; isDirectory(): boolean }> = [];
   try {
     entries = await readdir(grokLegacySessionsRoot(home), { withFileTypes: true });
@@ -796,7 +810,8 @@ export async function locateGrokNativeSessionInStores(
       );
     } catch (error) {
       if (isMissingFile(error)) continue;
-      throw error;
+      legacyError ??= error;
+      continue;
     }
     let parsed: unknown;
     try {
@@ -832,7 +847,12 @@ export async function locateGrokNativeSessionInStores(
       ? { cwd: unifiedMatch.cwd, sourceWorkspaceDir: sameLegacy.sourceWorkspaceDir }
       : unifiedMatch;
   }
-  return legacyMatches.length === 1 ? (legacyMatches[0] ?? null) : null;
+  if (legacyMatches.length === 1) return legacyMatches[0] ?? null;
+  if (legacyMatches.length === 0) {
+    const firstError = unifiedError ?? legacyError;
+    if (firstError) throw firstError;
+  }
+  return null;
 }
 
 /**

@@ -102,6 +102,7 @@ function PanelNavigationRow({
   icon: ReactNode;
   onClick: () => void;
 }) {
+  const phoneSidebar = usePhoneSidebar();
   return (
     <Tooltip label={label} delayMs={500} disabled={wide}>
       <button
@@ -110,7 +111,10 @@ function PanelNavigationRow({
         data-sidebar-entry={entryId}
         aria-label={label}
         aria-current={active ? "page" : undefined}
-        onClick={onClick}
+        onClick={() => {
+          phoneSidebar?.close();
+          onClick();
+        }}
       >
         <span className={css.panelGlyph} aria-hidden="true">
           {icon}
@@ -131,7 +135,7 @@ function PanelRow({ id, label, wide, usePanelInfo, selectPanel, renderSlot }: Pa
       wide={wide}
       active={active}
       icon={renderSlot("sidebar.panellist", { size: wide ? 16 : 18, active }, { only: id })}
-      onClick={() => selectPanel(id)}
+      onClick={() => selectPanel(active ? null : id)}
     />
   );
 }

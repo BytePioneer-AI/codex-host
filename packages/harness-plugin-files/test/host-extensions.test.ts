@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -31,6 +31,7 @@ import {
   readHostExtensionConfiguration,
   readHostExtensionSettings,
   readSeededDefaultHostExtensions,
+  releaseHostExtensionCatalog,
   reportHostExtensionInstall,
   resolveHostExtensionStatsUrl,
   rollbackHostExtension,
@@ -38,6 +39,12 @@ import {
   updateHostExtensionConfiguration,
   writeHostExtensionSettings,
 } from "../src/index.js";
+import { rewriteLegacyGitHubZipballUrl } from "../src/host-extension-sources.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 
 const label = { en: "Fixture", "zh-CN": "测试" };
 const desktop = { apiVersion: 1, script: "desktop.js" };
@@ -95,6 +102,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
+  await releaseHostExtensionCatalog(dataDir);
   await rm(dataDir, { force: true, recursive: true });
 });
 
@@ -446,13 +454,21 @@ it("races validated catalog mirrors, caches only successful results, and install
     ],
   };
   let rawIsValid = false;
+  const legacySha = "127af5944ae2e8370af0f68c15d3cf129c470ef8";
+  const latestAssetUrl = "https://github.com/owner/repo/releases/latest/download/sample.zip";
+  const archiveUrl = "https://github.com/owner/repo/archive/main.zip";
+  const codeloadLegacyUrl = `https://codeload.github.com/owner/repo/legacy.zip/${legacySha}`;
   const fetch = vi.fn(async (request: string) => {
+    expect(request).not.toContain("api.github.com");
     if (request === HOST_EXTENSION_CATALOG_URL)
       return rawIsValid ? Response.json(catalog) : Response.json({ schemaVersion: 1 });
     if (request === HOST_EXTENSION_CATALOG_MIRROR_URL) return Response.json(catalog);
-    if (request === "https://api.github.com/repos/owner/repo/releases/tags/v1")
-      return Response.json({ assets: [{ name: "sample.zip", browser_download_url: url }] });
-    if (request === url || request === "https://api.github.com/repos/owner/repo/zipball/main")
+    if (
+      request === url ||
+      request === latestAssetUrl ||
+      request === archiveUrl ||
+      request === codeloadLegacyUrl
+    )
       return new Response(Uint8Array.from(zip));
     throw new Error(`Unexpected URL ${request}`);
   });
@@ -479,14 +495,31 @@ it("races validated catalog mirrors, caches only successful results, and install
     dataDir,
     source: { type: "github", repository: "owner/repo", tag: "v1", asset: "sample.zip" },
   });
+  const latestAsset = await prepareHostExtension({
+    dataDir,
+    source: { type: "github", repository: "owner/repo", asset: "sample.zip" },
+  });
   const zipball = await prepareHostExtension({
     dataDir,
     source: { type: "github", repository: "owner/repo", ref: "main" },
   });
+  const legacyPinned = await prepareHostExtension({
+    dataDir,
+    source: {
+      type: "pinnedUrl",
+      url: `https://api.github.com/repos/owner/repo/zipball/${legacySha}`,
+      provenance: { type: "catalog", id: "sample" },
+    },
+    expected: { id: "sample", sha256: catalog.extensions[0]!.sha256 },
+  });
   expect(release.digest).toBe(installed.digest);
+  expect(latestAsset.digest).toBe(installed.digest);
   expect(zipball.digest).toBe(installed.digest);
+  expect(legacyPinned.digest).toBe(installed.digest);
   await release.dispose();
+  await latestAsset.dispose();
   await zipball.dispose();
+  await legacyPinned.dispose();
   await expect(
     prepareHostExtension({
       dataDir,
@@ -494,6 +527,18 @@ it("races validated catalog mirrors, caches only successful results, and install
       expected: { id: "sample", sha256: "0".repeat(64) },
     }),
   ).rejects.toThrow("SHA-256 mismatch");
+
+  for (const unsafeUrl of [
+    "https://api.github.com/repos/owner/./zipball/main",
+    "https://api.github.com/repos/owner/../zipball/main",
+    "https://api.github.com/repos/owner/repo/zipball/.",
+    "https://api.github.com/repos/owner/repo/zipball/..",
+  ]) {
+    expect(rewriteLegacyGitHubZipballUrl(unsafeUrl)).toBe(unsafeUrl);
+  }
+  expect(
+    rewriteLegacyGitHubZipballUrl("https://api.github.com/repos/owner/foo..bar/zipball/main"),
+  ).toBe("https://codeload.github.com/owner/foo..bar/legacy.zip/main");
 });
 
 it("overlays live download counts from the stats worker onto catalog entries", async () => {
@@ -984,6 +1029,35 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
   await expect(
     fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: privateRedirectUrl }),
   ).rejects.toThrow("Unsafe download URL");
+});
+
+it("waits for an in-flight catalog rename before releasing the data directory", async () => {
+  const catalog = { schemaVersion: 2, generatedAt: "2026-12-07T00:00:00.000Z", extensions: [] };
+  vi.stubGlobal("fetch", async () => Response.json(catalog));
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(rename).mockImplementationOnce(async (src, dest) => {
+    started.resolve();
+    await resume.promise;
+    await fs.rename(src, dest);
+  });
+
+  await fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  await started.promise;
+  let released = false;
+  const release = releaseHostExtensionCatalog(dataDir).then(() => {
+    released = true;
+  });
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(released).toBe(false);
+  } finally {
+    resume.resolve();
+    await release;
+  }
+  const file = path.join(dataDir, "cache", "host-extension-catalog.v2.json");
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject(catalog);
 });
 
 it("waits for primary when mirror returns stale version, never downgrades fresher cache, and falls back to disk cache with dataDir", async () => {

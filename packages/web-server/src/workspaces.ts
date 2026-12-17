@@ -418,6 +418,11 @@ export class Workspaces {
     this.data.writeJson(FILE, this.state);
   }
 
+  /** Resolve a derived data file path under the Web server data directory. */
+  dataPath(...parts: string[]): string {
+    return this.data.path(...parts);
+  }
+
   rememberRemoteProject(sessionId: string, projectId: string): void {
     (this.state.remoteProjectIds ??= {})[sessionId] = projectId;
     this.save();
@@ -853,6 +858,7 @@ export class Workspaces {
   private referenceThreadSections: ThreadSectionView[] = [];
   private legacyThreadSections: ThreadSectionView[] = [];
   private referenceThreadSectionsV1: true | undefined;
+  private referenceThreadSectionsComplete = false;
   private referenceSectionWorkspaceIdsDirty = false;
 
   hasThreadSection(id: string): boolean {
@@ -876,7 +882,7 @@ export class Workspaces {
   ): void {
     if (!sections) {
       this.officialThreadSectionsV1 = undefined;
-      this.publishProjectSections();
+      this.publishProjectSections(false);
       return;
     }
     const paths = this.nativeWorkspaces
@@ -939,7 +945,12 @@ export class Workspaces {
     this.officialThreadSections = next;
     this.referenceSectionWorkspaceIdsDirty = false;
     this.officialThreadSectionsV1 = threadSectionsV1;
-    this.publishProjectSections();
+    this.publishProjectSections(threadSectionsV1 === true && !officialUnavailable);
+  }
+
+  /** Keep the last projection during a failed read without confirming deletions. */
+  invalidateThreadSectionCatalog(): void {
+    if (this.referenceThreadSectionsComplete) this.publishProjectSections(false);
   }
 
   /** Removes persisted workspace section placements/order for an explicitly deleted section. */
@@ -991,6 +1002,7 @@ export class Workspaces {
     sections: ReadonlyArray<Omit<ThreadSectionView, "workspaceIds">>,
     threadSectionsV1: true | undefined,
     movedId?: string,
+    officialUnavailable = false,
   ): boolean {
     const current = this.officialThreadSections ?? [];
     if (
@@ -1026,11 +1038,13 @@ export class Workspaces {
       const workspaceIds = current[i]?.workspaceIds;
       return workspaceIds === undefined ? section : { ...section, workspaceIds };
     });
-    this.publishProjectSections();
+    this.publishProjectSections(threadSectionsV1 === true && !officialUnavailable);
     return true;
   }
 
-  private publishProjectSections(): void {
+  private publishProjectSections(
+    threadSectionsComplete = this.referenceThreadSectionsComplete,
+  ): void {
     const official = this.officialThreadSections ?? [];
     const registered = this.localWorkspaceIds();
     const rawOverrides = this.state.projectSectionOverrides;
@@ -1076,18 +1090,21 @@ export class Workspaces {
     const projected = threadSectionsV1 ? next : legacy;
     if (
       threadSectionsV1 === this.referenceThreadSectionsV1 &&
+      threadSectionsComplete === this.referenceThreadSectionsComplete &&
       JSON.stringify(projected) === JSON.stringify(this.referenceThreadSections)
     )
       return;
     const legacyChanged = JSON.stringify(legacy) !== JSON.stringify(this.legacyThreadSections);
     this.referenceThreadSections = projected;
     this.referenceThreadSectionsV1 = threadSectionsV1;
+    this.referenceThreadSectionsComplete = threadSectionsComplete;
     this.legacyThreadSections = legacy;
     this.broadcast(
       {
         type: "threadSections",
         threadSections: projected,
         ...(threadSectionsV1 ? { [THREAD_SECTION_CAPABILITY]: true } : {}),
+        ...(threadSectionsComplete ? { threadSectionsComplete: true } : {}),
       },
       true,
     );
@@ -2040,6 +2057,9 @@ export class Workspaces {
           threadSections: capable ? this.referenceThreadSections : this.legacyThreadSections,
           ...(capable && this.referenceThreadSectionsV1
             ? { [THREAD_SECTION_CAPABILITY]: true }
+            : {}),
+          ...(capable && this.referenceThreadSectionsComplete
+            ? { threadSectionsComplete: true }
             : {}),
           archivedSessionIds: this.archivedSessionIds(),
           ...(this.referenceOnlyDefault ? { canStartProjectless: true } : {}),

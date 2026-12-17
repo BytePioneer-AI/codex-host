@@ -1,9 +1,11 @@
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 
 export const CLI_UPDATES_MUTED_KEY = "codexhost.ops.cliUpdatesMuted";
+export const CLI_UPDATES_DISMISSED_VERSIONS_KEY = "codexhost.ops.cliUpdatesDismissedVersions";
 export const QUOTA_ORB_HIDDEN_KEY = "codexhost.ops.quotaOrbHidden";
 export const QUOTA_ORB_TOP_RATIO_KEY = "codexhost.ops.quotaOrbTopRatio";
 export const QUOTA_ORB_POSITION_KEY = "codexhost.ops.quotaOrbPosition";
+export const QUOTA_ORB_HIDDEN_ACCOUNTS_KEY = "codexhost.ops.quotaOrbHiddenAccounts";
 
 export const DEFAULT_ORB_TOP_RATIO = 0.46;
 
@@ -21,11 +23,30 @@ export const DEFAULT_ORB_POSITION: QuotaOrbPosition = {
   edge: "right",
 };
 
+/** Identity snapshot of an account hidden from the quota orb, kept for re-enabling after reload. */
+export interface HiddenQuotaOrbAccount {
+  /** Stable account key (`codex:<accountId>` / `harness:<harnessId>:<identity>`), never an index. */
+  readonly key: string;
+  readonly harnessId: string;
+  readonly harnessName: string;
+  readonly accountLabel?: string;
+  readonly plan?: string;
+}
+
+/** Last observed account keys per Harness with hidden entries; drives all-hidden probe skipping. */
+export type KnownHarnessAccountKeys = Readonly<Record<string, readonly string[]>>;
+
+/** Per-CLI latestVersion map muted by "Ignore current"; resurfaces once any CLI publishes a newer version. */
+export type DismissedCliUpdateVersions = Readonly<Record<string, string>>;
+
 export interface OpsPreferencesSnapshot {
   readonly cliUpdatesMuted: boolean;
+  readonly dismissedCliUpdateVersions: DismissedCliUpdateVersions;
   readonly quotaOrbHidden: boolean;
   readonly quotaOrbPosition: QuotaOrbPosition;
   readonly hasCustomOrbPosition: boolean;
+  readonly quotaOrbHiddenAccounts: readonly HiddenQuotaOrbAccount[];
+  readonly knownHarnessAccountKeys: KnownHarnessAccountKeys;
 }
 
 function clampUnitRatio(value: number, fallback: number): number {
@@ -62,6 +83,44 @@ function writeStorage(key: string, value: string): void {
   } catch {
     // Ignore storage errors in restricted browser contexts.
   }
+}
+
+function removeStorage(key: string): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors in restricted browser contexts.
+  }
+}
+
+function parseDismissedCliUpdateVersions(): DismissedCliUpdateVersions {
+  const raw = readStorage(CLI_UPDATES_DISMISSED_VERSIONS_KEY)?.trim() ?? "";
+  if (raw.length === 0) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const result: Record<string, string> = {};
+    for (const [id, version] of Object.entries(parsed as Record<string, unknown>)) {
+      const normalizedId = id.trim();
+      const normalizedVersion = typeof version === "string" ? version.trim() : "";
+      if (normalizedId.length > 0 && normalizedVersion.length > 0) {
+        result[normalizedId] = normalizedVersion;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writeDismissedCliUpdateVersions(versions: DismissedCliUpdateVersions): void {
+  const entries = Object.entries(versions).sort(([left], [right]) => left.localeCompare(right));
+  if (entries.length === 0) {
+    removeStorage(CLI_UPDATES_DISMISSED_VERSIONS_KEY);
+    return;
+  }
+  writeStorage(CLI_UPDATES_DISMISSED_VERSIONS_KEY, JSON.stringify(Object.fromEntries(entries)));
 }
 
 function parseStoredPosition(): {
@@ -114,13 +173,93 @@ function parseStoredPosition(): {
   return { position: DEFAULT_ORB_POSITION, hasCustom: false };
 }
 
+function parseStoredHiddenAccount(value: unknown): HiddenQuotaOrbAccount | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.key !== "string" || record.key.trim().length === 0) return null;
+  if (typeof record.harnessId !== "string" || record.harnessId.trim().length === 0) return null;
+  if (typeof record.harnessName !== "string" || record.harnessName.trim().length === 0) return null;
+  return {
+    key: record.key,
+    harnessId: record.harnessId,
+    harnessName: record.harnessName,
+    ...(typeof record.accountLabel === "string" && record.accountLabel.length > 0
+      ? { accountLabel: record.accountLabel }
+      : {}),
+    ...(typeof record.plan === "string" && record.plan.length > 0 ? { plan: record.plan } : {}),
+  };
+}
+
+function parseStoredHiddenAccounts(): {
+  readonly accounts: readonly HiddenQuotaOrbAccount[];
+  readonly knownHarnessAccountKeys: KnownHarnessAccountKeys;
+} {
+  const raw = readStorage(QUOTA_ORB_HIDDEN_ACCOUNTS_KEY)?.trim() ?? "";
+  if (raw.length === 0) return { accounts: [], knownHarnessAccountKeys: {} };
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return { accounts: [], knownHarnessAccountKeys: {} };
+    const record = parsed as Record<string, unknown>;
+    const seen = new Set<string>();
+    const accounts: HiddenQuotaOrbAccount[] = [];
+    if (Array.isArray(record.accounts)) {
+      for (const value of record.accounts) {
+        const entry = parseStoredHiddenAccount(value);
+        // Corrupt or duplicate rows are dropped, keeping the surviving set valid.
+        if (entry && !seen.has(entry.key)) {
+          seen.add(entry.key);
+          accounts.push(entry);
+        }
+      }
+    }
+    const knownHarnessAccountKeys: Record<string, readonly string[]> = {};
+    if (record.knownHarnessKeys && typeof record.knownHarnessKeys === "object") {
+      for (const [harnessId, keys] of Object.entries(
+        record.knownHarnessKeys as Record<string, unknown>,
+      )) {
+        if (!Array.isArray(keys)) continue;
+        const valid = keys.filter((key): key is string => typeof key === "string");
+        if (valid.length > 0) knownHarnessAccountKeys[harnessId] = valid;
+      }
+    }
+    return { accounts, knownHarnessAccountKeys };
+  } catch {
+    return { accounts: [], knownHarnessAccountKeys: {} };
+  }
+}
+
+function writeStoredHiddenAccounts(
+  accounts: readonly HiddenQuotaOrbAccount[],
+  knownHarnessAccountKeys: KnownHarnessAccountKeys,
+): void {
+  if (accounts.length === 0) {
+    // Zero hidden entries means zero hidden state to persist.
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        window.localStorage.removeItem(QUOTA_ORB_HIDDEN_ACCOUNTS_KEY);
+      }
+    } catch {
+      // Ignore storage errors in restricted browser contexts.
+    }
+    return;
+  }
+  writeStorage(
+    QUOTA_ORB_HIDDEN_ACCOUNTS_KEY,
+    JSON.stringify({ accounts, knownHarnessKeys: knownHarnessAccountKeys }),
+  );
+}
+
 function loadInitialSnapshot(): OpsPreferencesSnapshot {
   const { position, hasCustom } = parseStoredPosition();
+  const { accounts, knownHarnessAccountKeys } = parseStoredHiddenAccounts();
   return {
     cliUpdatesMuted: readStorage(CLI_UPDATES_MUTED_KEY) === "1",
+    dismissedCliUpdateVersions: parseDismissedCliUpdateVersions(),
     quotaOrbHidden: readStorage(QUOTA_ORB_HIDDEN_KEY) === "1",
     quotaOrbPosition: position,
     hasCustomOrbPosition: hasCustom,
+    quotaOrbHiddenAccounts: accounts,
+    knownHarnessAccountKeys,
   };
 }
 
@@ -131,21 +270,65 @@ function positionsEqual(a: QuotaOrbPosition, b: QuotaOrbPosition): boolean {
   return a.xRatio === b.xRatio && a.yRatio === b.yRatio && a.edge === b.edge;
 }
 
+function hiddenAccountsEqual(
+  a: readonly HiddenQuotaOrbAccount[],
+  b: readonly HiddenQuotaOrbAccount[],
+): boolean {
+  return a.length === b.length && a.every((entry, index) => entry.key === b[index]?.key);
+}
+
+function knownHarnessKeysEqual(a: KnownHarnessAccountKeys, b: KnownHarnessAccountKeys): boolean {
+  const aIds = Object.keys(a);
+  const bIds = Object.keys(b);
+  return (
+    aIds.length === bIds.length &&
+    aIds.every((id) => {
+      const aKeys = a[id];
+      const bKeys = b[id];
+      return (
+        aKeys !== undefined &&
+        bKeys !== undefined &&
+        aKeys.length === bKeys.length &&
+        aKeys.every((key, index) => key === bKeys[index])
+      );
+    })
+  );
+}
+
+function dismissedCliVersionsEqual(
+  a: DismissedCliUpdateVersions,
+  b: DismissedCliUpdateVersions,
+): boolean {
+  const aIds = Object.keys(a);
+  const bIds = Object.keys(b);
+  return aIds.length === bIds.length && aIds.every((id) => a[id] === b[id]);
+}
+
 function updateSnapshot(patch: Partial<OpsPreferencesSnapshot>): void {
   const next: OpsPreferencesSnapshot = {
     cliUpdatesMuted: patch.cliUpdatesMuted ?? snapshot.cliUpdatesMuted,
+    dismissedCliUpdateVersions:
+      patch.dismissedCliUpdateVersions ?? snapshot.dismissedCliUpdateVersions,
     quotaOrbHidden: patch.quotaOrbHidden ?? snapshot.quotaOrbHidden,
     quotaOrbPosition:
       patch.quotaOrbPosition === undefined
         ? snapshot.quotaOrbPosition
         : normalizeOrbPosition(patch.quotaOrbPosition),
     hasCustomOrbPosition: patch.hasCustomOrbPosition ?? snapshot.hasCustomOrbPosition,
+    quotaOrbHiddenAccounts: patch.quotaOrbHiddenAccounts ?? snapshot.quotaOrbHiddenAccounts,
+    knownHarnessAccountKeys: patch.knownHarnessAccountKeys ?? snapshot.knownHarnessAccountKeys,
   };
   if (
     next.cliUpdatesMuted === snapshot.cliUpdatesMuted &&
+    dismissedCliVersionsEqual(
+      next.dismissedCliUpdateVersions,
+      snapshot.dismissedCliUpdateVersions,
+    ) &&
     next.quotaOrbHidden === snapshot.quotaOrbHidden &&
     positionsEqual(next.quotaOrbPosition, snapshot.quotaOrbPosition) &&
-    next.hasCustomOrbPosition === snapshot.hasCustomOrbPosition
+    next.hasCustomOrbPosition === snapshot.hasCustomOrbPosition &&
+    hiddenAccountsEqual(next.quotaOrbHiddenAccounts, snapshot.quotaOrbHiddenAccounts) &&
+    knownHarnessKeysEqual(next.knownHarnessAccountKeys, snapshot.knownHarnessAccountKeys)
   ) {
     return;
   }
@@ -166,7 +349,41 @@ export const opsPreferencesStore: HostObservable<OpsPreferencesSnapshot> = {
 
 export function setCliUpdatesMuted(muted: boolean): void {
   writeStorage(CLI_UPDATES_MUTED_KEY, muted ? "1" : "0");
-  updateSnapshot({ cliUpdatesMuted: muted });
+  if (!muted) {
+    removeStorage(CLI_UPDATES_DISMISSED_VERSIONS_KEY);
+    updateSnapshot({ cliUpdatesMuted: false, dismissedCliUpdateVersions: {} });
+    return;
+  }
+  updateSnapshot({ cliUpdatesMuted: true });
+}
+
+export function dismissCliUpdateVersions(
+  updates: readonly { readonly harnessId: string; readonly latestVersion: string }[],
+): void {
+  const next: Record<string, string> = {};
+  for (const item of updates) {
+    const id = item.harnessId.trim();
+    const version = item.latestVersion.trim();
+    if (id.length > 0 && version.length > 0) {
+      next[id] = version;
+    }
+  }
+  writeDismissedCliUpdateVersions(next);
+  updateSnapshot({ dismissedCliUpdateVersions: next });
+}
+
+export function clearDismissedCliUpdateVersions(): void {
+  removeStorage(CLI_UPDATES_DISMISSED_VERSIONS_KEY);
+  updateSnapshot({ dismissedCliUpdateVersions: {} });
+}
+
+/** True when every currently available CLI update matches a version already ignored by the user. */
+export function areCliUpdatesDismissed(
+  updates: readonly { readonly harnessId: string; readonly latestVersion: string }[],
+  dismissed: DismissedCliUpdateVersions,
+): boolean {
+  if (updates.length === 0) return false;
+  return updates.every((item) => dismissed[item.harnessId] === item.latestVersion);
 }
 
 export function setQuotaOrbHidden(hidden: boolean): void {
@@ -182,6 +399,78 @@ export function setQuotaOrbPosition(position: QuotaOrbPosition): void {
   });
   writeStorage(QUOTA_ORB_POSITION_KEY, JSON.stringify(normalized));
   updateSnapshot({ quotaOrbPosition: normalized, hasCustomOrbPosition: true });
+}
+
+/**
+ * Hides one quota-orb account. `knownKeysForHarness` records the Harness's full observed key set
+ * (used later to decide whether the whole Harness can skip passive probes); it may be omitted for
+ * Codex, whose accounts are skipped individually.
+ */
+export function setQuotaOrbAccountHidden(
+  entry: HiddenQuotaOrbAccount,
+  knownKeysForHarness?: readonly string[],
+): void {
+  const accounts = snapshot.quotaOrbHiddenAccounts.some((hidden) => hidden.key === entry.key)
+    ? snapshot.quotaOrbHiddenAccounts
+    : [...snapshot.quotaOrbHiddenAccounts, entry];
+  let knownHarnessAccountKeys = snapshot.knownHarnessAccountKeys;
+  if (knownKeysForHarness !== undefined && knownKeysForHarness.length > 0) {
+    knownHarnessAccountKeys = {
+      ...knownHarnessAccountKeys,
+      [entry.harnessId]: knownKeysForHarness,
+    };
+  }
+  writeStoredHiddenAccounts(accounts, knownHarnessAccountKeys);
+  updateSnapshot({ quotaOrbHiddenAccounts: accounts, knownHarnessAccountKeys });
+}
+
+/** Re-shows one hidden account; drops the Harness bookkeeping once nothing of its stays hidden. */
+export function setQuotaOrbAccountVisible(key: string): void {
+  const removed = snapshot.quotaOrbHiddenAccounts.find((hidden) => hidden.key === key);
+  if (!removed) return;
+  const accounts = snapshot.quotaOrbHiddenAccounts.filter((hidden) => hidden.key !== key);
+  let knownHarnessAccountKeys = snapshot.knownHarnessAccountKeys;
+  if (!accounts.some((hidden) => hidden.harnessId === removed.harnessId)) {
+    knownHarnessAccountKeys = { ...knownHarnessAccountKeys };
+    delete knownHarnessAccountKeys[removed.harnessId];
+  }
+  writeStoredHiddenAccounts(accounts, knownHarnessAccountKeys);
+  updateSnapshot({ quotaOrbHiddenAccounts: accounts, knownHarnessAccountKeys });
+}
+
+/**
+ * Records the latest observed account keys of a probed Harness so cold starts can still tell
+ * whether every account of that Harness is hidden. Bookkeeping only exists for Harnesses that
+ * currently hide at least one account.
+ */
+export function syncKnownHarnessAccountKeys(
+  harnessId: string,
+  observedKeys: readonly string[],
+): void {
+  const hasHidden = snapshot.quotaOrbHiddenAccounts.some(
+    (hidden) => hidden.harnessId === harnessId,
+  );
+  const current = snapshot.knownHarnessAccountKeys[harnessId];
+  if (!hasHidden) {
+    if (current === undefined) return;
+    const knownHarnessAccountKeys = { ...snapshot.knownHarnessAccountKeys };
+    delete knownHarnessAccountKeys[harnessId];
+    writeStoredHiddenAccounts(snapshot.quotaOrbHiddenAccounts, knownHarnessAccountKeys);
+    updateSnapshot({ knownHarnessAccountKeys });
+    return;
+  }
+  if (
+    observedKeys.length === 0 ||
+    (current !== undefined && current.join("\n") === observedKeys.join("\n"))
+  ) {
+    return;
+  }
+  const knownHarnessAccountKeys = {
+    ...snapshot.knownHarnessAccountKeys,
+    [harnessId]: observedKeys,
+  };
+  writeStoredHiddenAccounts(snapshot.quotaOrbHiddenAccounts, knownHarnessAccountKeys);
+  updateSnapshot({ knownHarnessAccountKeys });
 }
 
 /** Re-sync from localStorage (useful when storage is updated externally or in tests). */

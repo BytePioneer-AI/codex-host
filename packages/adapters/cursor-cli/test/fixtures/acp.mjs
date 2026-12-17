@@ -1,5 +1,16 @@
 import readline from "node:readline";
 const scenario = process.argv[2];
+if (process.argv[3] === "status") {
+  if (process.argv.slice(4).join(" ") !== "--format json") process.exit(8);
+  const signedIn =
+    scenario !== "signed-out" &&
+    !(scenario === "os-store" && process.env.AGENT_CLI_CREDENTIAL_STORE === "file");
+  const userInfo = { email: "user@example.com" };
+  console.log(JSON.stringify({ isAuthenticated: signedIn, hasAccessToken: signedIn, userInfo }));
+  process.exit(0);
+}
+const needsHandshake = ["login-required", "signed-out", "login-rejected"].includes(scenario);
+let authenticated = false;
 const sessionId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 let promptId;
 const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
@@ -28,13 +39,31 @@ lines.on("line", (line) => {
     if (scenario === "hang-startup") return;
     send({
       id: message.id,
-      result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [] },
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+        authMethods:
+          needsHandshake || scenario === "normal"
+            ? [{ id: "cursor_login", name: "Cursor Login" }]
+            : [],
+      },
     });
   } else if (message.method === "authenticate") {
-    // Interactive authentication must never be requested by the Host.
-    process.exit(9);
+    if (
+      !needsHandshake ||
+      scenario === "signed-out" ||
+      authenticated ||
+      message.params.methodId !== "cursor_login"
+    )
+      process.exit(9);
+    authenticated = true;
+    send({ id: message.id, result: {} });
   } else if (message.method === "session/new" || message.method === "session/load") {
-    if (scenario === "unauthenticated") {
+    if (
+      scenario === "unauthenticated" ||
+      (scenario === "os-store" && process.env.AGENT_CLI_CREDENTIAL_STORE === "file") ||
+      (needsHandshake && !authenticated)
+    ) {
       send({
         id: message.id,
         error: {
@@ -44,12 +73,16 @@ lines.on("line", (line) => {
       });
       return;
     }
+    if (scenario === "login-rejected") {
+      send({ id: message.id, error: { code: -32000, message: "Authentication still required" } });
+      return;
+    }
     const opened = {
       id: message.id,
       result: {
         sessionId,
         configOptions:
-          scenario === "cached-models" || scenario === "changed-models"
+          scenario === "cached-models" || scenario === "changed-models" || scenario === "os-store"
             ? [
                 {
                   id: "model",

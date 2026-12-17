@@ -10,7 +10,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { h } from "../dom.js";
-import { usageModelLabel } from "../usage/model-labels.js";
+import { createUsageModelLabelLookup } from "../usage/model-labels.js";
 import {
   ALL_USAGE_HOSTS,
   LOCAL_USAGE_HOST_ID,
@@ -21,7 +21,13 @@ import {
   type RendererUsageStatisticsHostsProvider,
 } from "../usage/usage-hosts.js";
 import { mergeUsageStatistics } from "../usage/merge-hosts.js";
-import { costWithCredits } from "../usage/credits.js";
+import {
+  sameHostFailures,
+  sameStringList,
+  sameUsageData,
+  sameUsageReading,
+} from "../usage/snapshot-equal.js";
+import { costWithCredits, indexUsageCredits, type UsageCreditsIndex } from "../usage/credits.js";
 import { summaryTiles } from "../usage/summary.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
@@ -77,6 +83,7 @@ export type RendererUsageStatisticsRequest = (
   method: string,
   params: unknown,
   hostId: string,
+  signal?: AbortSignal,
 ) => Promise<unknown>;
 
 export type {
@@ -85,9 +92,51 @@ export type {
 } from "../usage/usage-hosts.js";
 type Granularity = "day" | "week" | "month";
 
+type HostSlot =
+  | { status: "pending" }
+  | { status: "ready"; result: UsageStatisticsResult }
+  | { status: "error"; message: string };
+
+interface QuerySession {
+  readonly requested: UsageStatisticsParams;
+  readonly hostIds: readonly string[];
+  readonly slots: Map<string, HostSlot>;
+  hasPublished: boolean;
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      window.clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(!signal.aborted);
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function sameNameMap(
+  left: ReadonlyMap<string, string>,
+  right: ReadonlyMap<string, string>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [key, value] of left) {
+    if (right.get(key) !== value) return false;
+  }
+  return true;
+}
+
 /** Console Host method that names the installed Harness plugins. */
 const HARNESS_PLUGIN_LIST_METHOD = "codexhost/harness/plugins/list";
 const POLL_MS = 2_000;
+/** Per-machine wait budget for usage reads; leaves model-price write timeouts untouched. */
+const USAGE_READ_TIMEOUT_MS = 20_000;
+/** Wait budget for one background host-list discovery check during polling. */
+const HOST_DISCOVERY_TIMEOUT_MS = 10_000;
 /** Filter key of the requests whose record names no Model or project; never a real value. */
 const UNKNOWN = "\u0000unknown";
 const OTHERS = "\u0000others";
@@ -114,6 +163,8 @@ function usageViewStorageKey(): string {
 }
 const AUTO_REFRESH_CHOICES = [0, 30_000, 60_000, 300_000] as const;
 const TABLE_LIMIT = 6;
+const PROJECT_INITIAL_LIMIT = 10;
+const PROJECT_BATCH_SIZE = 50;
 const SESSION_LIMIT = 10;
 
 interface View {
@@ -223,6 +274,13 @@ export function createUsageStatisticsPage(
     label: messages.label,
     icon: "dashboard" as const,
     mount(context: RendererSettingsPageMountContext) {
+      const mountController = new AbortController();
+      const onContextAbort = (): void => mountController.abort();
+      if (context.signal.aborted) {
+        mountController.abort();
+      } else {
+        context.signal.addEventListener("abort", onContextAbort, { once: true });
+      }
       const document = context.content.ownerDocument;
       const locale = pageLocale ?? (document.documentElement.lang || "en");
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -246,28 +304,59 @@ export function createUsageStatisticsPage(
       let error: string | null = null;
       /** Machines the combined view could not read; the figures cover the others. */
       let hostFailures: readonly { hostId: string; message: string }[] = [];
+      /** Machines still answering in the current multi-host query generation. */
+      let pendingHostIds: readonly string[] = [];
       let loadedAt = 0;
-      let poll: number | undefined;
+      let autoRefreshTimer: number | undefined;
+      let activeSession: QuerySession | null = null;
       const tables: Record<"harness" | "model" | "project" | "sessions" | "recent", TableState> = {
         harness: { sort: "share", descending: true, expanded: false },
         model: { sort: "share", descending: true, expanded: false },
-        project: { sort: "share", descending: true, expanded: false },
+        project: {
+          sort: "share",
+          descending: true,
+          expanded: false,
+          visibleLimit: PROJECT_INITIAL_LIMIT,
+        },
         sessions: { sort: "measure", descending: true, expanded: false },
         recent: { sort: "last", descending: true, expanded: false },
       };
+      let projectLimitDirty = false;
+      const resetProjectLimit = (): void => {
+        if (tables.project.expanded || tables.project.visibleLimit !== PROJECT_INITIAL_LIMIT) {
+          tables.project = {
+            ...tables.project,
+            expanded: false,
+            visibleLimit: PROJECT_INITIAL_LIMIT,
+          };
+          projectLimitDirty = true;
+        }
+      };
       const pointer: ChartPointer = { index: -1, x: 0 };
       const names = new Map<string, string>();
+      const hostPluginNames = new Map<string, readonly { id: string; name: string }[]>();
+      const inflightPluginReads = new Map<
+        string,
+        Promise<readonly { id: string; name: string }[]>
+      >();
       let copiedSession: string | null = null;
 
       const save = (): void => writeView(view);
       const harnessName = (id: string): string => names.get(id) ?? id;
+      let modelLabelLookup: (model: string, harness?: string) => string = (model) => model;
+      let creditsIndex: UsageCreditsIndex = { byHarness: new Map(), byModel: new Map() };
       const modelName = (key: string, harness = view.harness): string =>
-        key === UNKNOWN
-          ? messages.unknownModel
-          : usageModelLabel(key, result?.modelLabels, harness);
+        key === UNKNOWN ? messages.unknownModel : modelLabelLookup(key, harness);
       let projectLabel = new Map<string, string>();
       const projectName = (key: string): string =>
         key === UNKNOWN ? messages.unknownProject : (projectLabel.get(key) ?? baseName(key));
+      const prepareResultIndexes = (data: UsageStatisticsResult): void => {
+        projectLabel = projectNames(
+          data.options.projects.filter((project): project is string => project !== null),
+        );
+        modelLabelLookup = createUsageModelLabelLookup(data.modelLabels);
+        creditsIndex = indexUsageCredits(data.credits);
+      };
       const measureLabel = (measure: Measure): string =>
         measure === "cost" ? messages.cost : messages.tokens;
       const dateFormat = (options: Intl.DateTimeFormatOptions) =>
@@ -294,7 +383,7 @@ export function createUsageStatisticsPage(
         document,
         consoleMessages,
         (method, params) => request(method, params, view.hostId),
-        context.signal,
+        mountController.signal,
         load,
       );
 
@@ -307,7 +396,7 @@ export function createUsageStatisticsPage(
         label: messages.host,
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
-        signal: context.signal,
+        signal: mountController.signal,
         searchable: false,
         display: (option) => `${messages.host} · ${option.label}`,
         onChange: (key) => {
@@ -322,13 +411,15 @@ export function createUsageStatisticsPage(
           result = null;
           error = null;
           hostFailures = [];
+          pendingHostIds = [];
           loadedAt = 0;
+          resetProjectLimit();
           // The previous machine's Harness names must not label the new machine's numbers.
           names.clear();
           save();
           hostOptions();
           render();
-          void refreshHarnessNames();
+          void refreshHarnessNames(false);
           load();
         },
       });
@@ -347,30 +438,36 @@ export function createUsageStatisticsPage(
       let awaitingHosts = usageHosts !== undefined && view.hostId === ALL_USAGE_HOSTS;
       let hostsFailed = false;
       let hostsGeneration = 0;
-      const offerHosts = (): void => {
+      const offerHosts = (options: { loadAfter?: boolean; forceNames?: boolean } = {}): void => {
+        if (mountController.signal.aborted) return;
+        const loadAfter = options.loadAfter ?? true;
+        const forceNames = options.forceNames ?? false;
         if (!usageHosts) {
-          load();
+          if (forceNames) void refreshHarnessNames(true);
+          if (loadAfter) load();
           return;
         }
         const generation = ++hostsGeneration;
         void usageHosts().then(
           (hosts) => {
-            if (context.signal.aborted || generation !== hostsGeneration) return;
+            if (mountController.signal.aborted || generation !== hostsGeneration) return;
             const before = usageHostIds(offeredHosts, view.hostId).join("\n");
             offeredHosts = hosts;
             hostsFailed = false;
             awaitingHosts = false;
             hostOptions();
-            if (usageHostIds(offeredHosts, view.hostId).join("\n") !== before) {
-              void refreshHarnessNames();
+            const after = usageHostIds(offeredHosts, view.hostId).join("\n");
+            if (after !== before) resetProjectLimit();
+            if (forceNames || after !== before) {
+              void refreshHarnessNames(forceNames);
             }
-            load();
+            if (loadAfter || after !== before) load();
           },
           () => {
-            if (context.signal.aborted || generation !== hostsGeneration) return;
+            if (mountController.signal.aborted || generation !== hostsGeneration) return;
             hostsFailed = true;
             awaitingHosts = false;
-            load();
+            if (loadAfter || view.hostId === ALL_USAGE_HOSTS) load();
           },
         );
       };
@@ -391,13 +488,13 @@ export function createUsageStatisticsPage(
       );
       refresh.addEventListener("click", () => {
         // A remote Host appears when its connection does; refresh also re-offers the machines.
-        offerHosts();
+        offerHosts({ loadAfter: true, forceNames: true });
       });
       const auto = new ComboBox(document, {
         label: messages.autoRefresh,
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
-        signal: context.signal,
+        signal: mountController.signal,
         searchable: false,
         display: (option) => `${messages.autoRefresh} · ${option.label}`,
         onChange: (key) => {
@@ -425,10 +522,26 @@ export function createUsageStatisticsPage(
       const exportButton = h(
         document,
         "button",
-        { type: "button", className: "settings-command-button settings-command-button--secondary" },
+        {
+          type: "button",
+          className: "settings-command-button settings-command-button--secondary",
+          disabled: true,
+        },
         messages.exportCsv,
       );
       exportButton.addEventListener("click", () => exportCsv());
+      function canExportCsv(): boolean {
+        return (
+          result !== null &&
+          result.reading.complete &&
+          activeSession !== null &&
+          activeSession.hasPublished &&
+          pendingHostIds.length === 0
+        );
+      }
+      function updateExportState(): void {
+        exportButton.disabled = !canExportCsv();
+      }
       const header = h(
         document,
         "div",
@@ -450,7 +563,7 @@ export function createUsageStatisticsPage(
         label: messages.filterModel,
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
-        signal: context.signal,
+        signal: mountController.signal,
         onChange: (key) => {
           view.model = key;
           changed();
@@ -460,7 +573,7 @@ export function createUsageStatisticsPage(
         label: messages.filterProject,
         searchLabel: messages.search,
         emptyLabel: messages.noMatches,
-        signal: context.signal,
+        signal: mountController.signal,
         onChange: (key) => {
           view.project = key;
           changed();
@@ -481,10 +594,48 @@ export function createUsageStatisticsPage(
       );
       const notices = h(document, "div", { className: "console-usage-notices" });
       const body = h(document, "div", { className: "console-usage" });
+      const summarySlot = h(document, "div", { className: "console-usage-slot" });
+      const trendSlot = h(document, "div", { className: "console-usage-slot" });
+      const harnessPanelSlot = h(document, "div", { className: "console-usage-slot" });
+      const modelPanelSlot = h(document, "div", { className: "console-usage-slot" });
+      const projectPanelSlot = h(document, "div", { className: "console-usage-slot" });
+      const hourlyPanelSlot = h(document, "div", { className: "console-usage-slot" });
+      const gridContainer = h(
+        document,
+        "div",
+        { className: "console-usage-grid" },
+        harnessPanelSlot,
+        modelPanelSlot,
+        projectPanelSlot,
+        hourlyPanelSlot,
+      );
+      const recentSlot = h(document, "div", { className: "console-usage-slot" });
+      const sessionsSlot = h(document, "div", { className: "console-usage-slot" });
+      let hasDashboardLayout = false;
+      let trendController: AbortController | null = null;
+      let hourlyController: AbortController | null = null;
 
-      /** A filter changed: the Host aggregates again. */
+      function createChartSignal(previous: AbortController | null): AbortController {
+        previous?.abort();
+        const controller = new AbortController();
+        if (mountController.signal.aborted) controller.abort();
+        return controller;
+      }
+
+      function abortChartControllers(): void {
+        trendController?.abort();
+        trendController = null;
+        hourlyController?.abort();
+        hourlyController = null;
+      }
+      mountController.signal.addEventListener("abort", abortChartControllers, { once: true });
+
+      /** A filter changed: reflect selection immediately, keep previous data dimmed, then fetch. */
       function changed(): void {
         save();
+        resetProjectLimit();
+        renderRangeControl();
+        if (result) renderFilters(result);
         load();
       }
 
@@ -495,7 +646,23 @@ export function createUsageStatisticsPage(
 
       function selectDate(next: string | null): void {
         date = next;
+        resetProjectLimit();
+        if (result) renderFilters(result);
         load();
+      }
+
+      function setCopiedSession(id: string): void {
+        copiedSession = id;
+        for (const container of [recentSlot, sessionsSlot]) {
+          for (const button of container.querySelectorAll<HTMLButtonElement>(
+            "[data-copy-session]",
+          )) {
+            button.textContent =
+              button.dataset.copySession === id
+                ? messages.copied
+                : (button.dataset.copyLabel ?? "");
+          }
+        }
       }
 
       function updatedText(): void {
@@ -516,7 +683,7 @@ export function createUsageStatisticsPage(
       const clock = window.setInterval(updatedText, 5_000);
 
       // --- Rendering -----------------------------------------------------------------------------
-      function render(): void {
+      function renderRangeControl(): void {
         rebuildKeepingFocus(rangeSlot, [
           segmented(
             document,
@@ -530,8 +697,104 @@ export function createUsageStatisticsPage(
             "range",
           ),
         ]);
+      }
+
+      function ensureDashboardLayout(): void {
+        if (hasDashboardLayout) return;
+        hasDashboardLayout = true;
+        body.replaceChildren(summarySlot, trendSlot, gridContainer, recentSlot, sessionsSlot);
+      }
+
+      function renderSummaryPanel(data: UsageStatisticsResult): void {
+        rebuildKeepingFocus(summarySlot, [summaryTiles(document, data.totals, messages, locale)]);
+      }
+
+      function renderTrendPanel(data: UsageStatisticsResult): void {
+        if (data.range === "today") {
+          trendController?.abort();
+          trendController = null;
+          rebuildKeepingFocus(trendSlot, []);
+          return;
+        }
+        trendController = createChartSignal(trendController);
+        rebuildKeepingFocus(trendSlot, [trendPanel(data, trendController.signal)]);
+      }
+
+      function renderHarnessPanel(data: UsageStatisticsResult): void {
+        rebuildKeepingFocus(harnessPanelSlot, [harnessPanel(data)]);
+      }
+
+      function renderModelPanel(data: UsageStatisticsResult): void {
+        rebuildKeepingFocus(modelPanelSlot, [modelPanel(data)]);
+      }
+
+      function renderProjectPanel(data: UsageStatisticsResult): void {
+        rebuildKeepingFocus(projectPanelSlot, [projectPanel(data)]);
+      }
+
+      function renderHourlyPanel(data: UsageStatisticsResult): void {
+        hourlyController = createChartSignal(hourlyController);
+        rebuildKeepingFocus(hourlyPanelSlot, [hourlyPanel(data, hourlyController.signal)]);
+      }
+
+      function renderRecentPanel(data: UsageStatisticsResult): void {
+        rebuildKeepingFocus(
+          recentSlot,
+          data.recentSessions
+            ? [sessionsPanel(messages.recentSessions, data.recentSessions, "recent")]
+            : [],
+        );
+      }
+
+      function renderSessionsPanel(data: UsageStatisticsResult): void {
+        rebuildKeepingFocus(sessionsSlot, [
+          sessionsPanel(messages.topSessions, data.sessions, "sessions"),
+        ]);
+      }
+
+      function renderMeasureDependentPanels(data: UsageStatisticsResult): void {
+        if (!hasDashboardLayout) return;
+        renderTrendPanel(data);
+        renderHarnessPanel(data);
+        renderModelPanel(data);
+        renderProjectPanel(data);
+        renderHourlyPanel(data);
+        renderRecentPanel(data);
+        renderSessionsPanel(data);
+      }
+
+      function renderBody(data: UsageStatisticsResult): void {
+        projectLimitDirty = false;
+        if (data.totals.requests === 0) {
+          abortChartControllers();
+          hasDashboardLayout = false;
+          rebuildKeepingFocus(body, [
+            // While the first read or remote hosts are still in flight, no usage yet is not "no usage".
+            data.reading.complete && pendingHostIds.length === 0
+              ? h(document, "p", { className: "console-muted" }, messages.empty)
+              : h(document, "span", {}),
+          ]);
+          return;
+        }
+        ensureDashboardLayout();
+        renderSummaryPanel(data);
+        renderTrendPanel(data);
+        renderHarnessPanel(data);
+        renderModelPanel(data);
+        renderProjectPanel(data);
+        renderHourlyPanel(data);
+        renderRecentPanel(data);
+        renderSessionsPanel(data);
+      }
+
+      function render(): void {
+        renderRangeControl();
         updatedText();
+        updateExportState();
         if (!result) {
+          abortChartControllers();
+          hasDashboardLayout = false;
+          body.classList.remove("is-pending");
           rebuildKeepingFocus(harnessSlot, []);
           rebuildKeepingFocus(chipSlot, []);
           modelCombo.element.hidden = true;
@@ -548,38 +811,10 @@ export function createUsageStatisticsPage(
           return;
         }
         const data = result;
-        projectLabel = projectNames(
-          data.options.projects.filter((project): project is string => project !== null),
-        );
+        prepareResultIndexes(data);
         renderFilters(data);
         renderNotices(data);
-        if (data.totals.requests === 0) {
-          rebuildKeepingFocus(body, [
-            // While the first read runs, no usage yet is not "no usage".
-            data.reading.complete
-              ? h(document, "p", { className: "console-muted" }, messages.empty)
-              : h(document, "span", {}),
-          ]);
-          return;
-        }
-        rebuildKeepingFocus(body, [
-          summaryTiles(document, data.totals, messages, locale),
-          // One day has one column: the hourly panel shows that day instead.
-          data.range === "today" ? null : trendPanel(data),
-          h(
-            document,
-            "div",
-            { className: "console-usage-grid" },
-            harnessPanel(data),
-            modelPanel(data),
-            projectPanel(data),
-            hourlyPanel(data),
-          ),
-          data.recentSessions
-            ? sessionsPanel(messages.recentSessions, data.recentSessions, "recent")
-            : null,
-          sessionsPanel(messages.topSessions, data.sessions, "sessions"),
-        ]);
+        renderBody(data);
       }
 
       function renderFilters(data: UsageStatisticsResult): void {
@@ -664,6 +899,18 @@ export function createUsageStatisticsPage(
 
       function renderNotices(data: UsageStatisticsResult): void {
         notices.replaceChildren(
+          ...(pendingHostIds.length > 0
+            ? [
+                h(
+                  document,
+                  "p",
+                  { className: "console-muted", role: "status" },
+                  fill(messages.hostLoading, {
+                    hosts: pendingHostIds.map(hostName).join(", "),
+                  }),
+                ),
+              ]
+            : []),
           ...(data.reading.complete
             ? []
             : [
@@ -716,7 +963,7 @@ export function createUsageStatisticsPage(
         );
       }
 
-      function trendPanel(data: UsageStatisticsResult): HTMLElement {
+      function trendPanel(data: UsageStatisticsResult, signal: AbortSignal): HTMLElement {
         const first = data.from ?? data.daily[0]?.date ?? data.to;
         const dates = datesBetween(first, data.to);
         const granularity: Granularity =
@@ -797,7 +1044,7 @@ export function createUsageStatisticsPage(
             (value) => {
               view.measure = value;
               save();
-              render();
+              if (result) renderMeasureDependentPanels(result);
             },
             "measure",
           ),
@@ -814,7 +1061,7 @@ export function createUsageStatisticsPage(
                   view.granularity = value;
                   pointer.index = -1;
                   save();
-                  render();
+                  if (result) renderTrendPanel(result);
                 },
                 "granularity",
               )
@@ -852,6 +1099,7 @@ export function createUsageStatisticsPage(
                 }
               : {}),
             pointer,
+            signal,
           }),
         );
       }
@@ -1044,6 +1292,7 @@ export function createUsageStatisticsPage(
         name: Column<Row>,
         selected: (row: Row) => boolean,
         costCell?: (row: Row) => string | HTMLElement,
+        options: { limit?: number; batchSize?: number; onUpdate?: () => void } = {},
       ): HTMLElement {
         const whole = rows.reduce((total, row) => total + measured(row, view.measure), 0);
         return dataTable(document, {
@@ -1051,13 +1300,20 @@ export function createUsageStatisticsPage(
           columns: [name, ...figureColumns<Row>(whole, costCell)],
           rows,
           state: tables[key],
-          limit: TABLE_LIMIT,
+          limit: options.limit ?? TABLE_LIMIT,
+          ...(options.batchSize !== undefined
+            ? {
+                batchSize: options.batchSize,
+                moreBatchLabel: (nextCount: number, remaining: number) =>
+                  fill(messages.showMoreBatch, { count: nextCount, remaining }),
+              }
+            : {}),
           sortLabel: (label) => fill(messages.sortBy, { name: label }),
           moreLabel: (hidden) => fill(messages.showMore, { count: hidden }),
           lessLabel: messages.showLess,
           onState: (state) => {
             tables[key] = state;
-            render();
+            options.onUpdate?.();
           },
           rowClass: (row) => (selected(row) ? "is-selected" : undefined),
         });
@@ -1076,12 +1332,8 @@ export function createUsageStatisticsPage(
               cell: (row) => rowFilter("harness", row.harness, harnessName(row.harness)),
             },
             (row) => view.harness === row.harness,
-            (row) =>
-              creditCost(
-                row,
-                data.credits?.filter((entry) => entry.harness === row.harness),
-                row.harness,
-              ),
+            (row) => creditCost(row, creditsIndex.byHarness.get(row.harness), row.harness),
+            { onUpdate: () => result && renderHarnessPanel(result) },
           ),
         );
       }
@@ -1109,7 +1361,7 @@ export function createUsageStatisticsPage(
           : null;
         toggle?.addEventListener("click", () => {
           unpricedOnly = !unpricedOnly;
-          render();
+          if (result) renderModelPanel(result);
         });
         return panel(
           messages.byModel,
@@ -1164,11 +1416,8 @@ export function createUsageStatisticsPage(
               },
             },
             (row) => view.model === keyOf(row.model),
-            (row) =>
-              creditCost(
-                row,
-                data.credits?.filter((entry) => entry.model === row.model),
-              ),
+            (row) => creditCost(row, creditsIndex.byModel.get(row.model)),
+            { onUpdate: () => result && renderModelPanel(result) },
           ),
           toggle,
         );
@@ -1190,11 +1439,17 @@ export function createUsageStatisticsPage(
               },
             },
             (row) => view.project === keyOf(row.project),
+            undefined,
+            {
+              limit: PROJECT_INITIAL_LIMIT,
+              batchSize: PROJECT_BATCH_SIZE,
+              onUpdate: () => result && renderProjectPanel(result),
+            },
           ),
         );
       }
 
-      function hourlyPanel(data: UsageStatisticsResult): HTMLElement {
+      function hourlyPanel(data: UsageStatisticsResult, signal: AbortSignal): HTMLElement {
         const singleDay = data.filters.date !== null || data.range === "today";
         return panel(
           singleDay ? messages.hourlyDay : messages.hourly,
@@ -1209,6 +1464,7 @@ export function createUsageStatisticsPage(
             locale,
             weekStartsOnMonday: !locale.startsWith("en"),
             labels: { cost: messages.cost, tokens: messages.tokens },
+            signal,
           }),
           h(document, "span", { className: "console-muted console-usage-zone" }, timeZone),
         );
@@ -1236,6 +1492,8 @@ export function createUsageStatisticsPage(
                     type: "button",
                     className: "console-usage-link console-usage-copy is-title",
                     title: `${label} · ${messages.copyId}: ${row.sessionId}`,
+                    "data-copy-session": id,
+                    "data-copy-label": label,
                   },
                   copiedSession === id ? messages.copied : label,
                 ),
@@ -1245,8 +1503,7 @@ export function createUsageStatisticsPage(
                 void navigator.clipboard
                   ?.writeText(row.sessionId)
                   .then(() => {
-                    copiedSession = id;
-                    render();
+                    setCopiedSession(id);
                   })
                   .catch(() => undefined);
               });
@@ -1326,7 +1583,9 @@ export function createUsageStatisticsPage(
                 lessLabel: messages.showLess,
                 onState: (state) => {
                   tables[tableKey] = state;
-                  render();
+                  if (!result) return;
+                  if (tableKey === "recent") renderRecentPanel(result);
+                  else renderSessionsPanel(result);
                 },
               }),
           null,
@@ -1335,7 +1594,7 @@ export function createUsageStatisticsPage(
       }
 
       function exportCsv(): void {
-        if (!result) return;
+        if (!canExportCsv() || !result) return;
         const lines = [
           [
             "date",
@@ -1391,106 +1650,399 @@ export function createUsageStatisticsPage(
       }
 
       function schedule(): void {
-        window.clearTimeout(poll);
-        if (context.signal.aborted) return;
-        // Keep asking while the first read is under way; the Host answers from what it has.
-        if (result && !result.reading.complete) poll = window.setTimeout(offerHosts, POLL_MS);
-        else if (view.autoRefreshMs > 0) poll = window.setTimeout(offerHosts, view.autoRefreshMs);
+        window.clearTimeout(autoRefreshTimer);
+        if (mountController.signal.aborted) return;
+        if (view.autoRefreshMs > 0) {
+          autoRefreshTimer = window.setTimeout(
+            () => offerHosts({ loadAfter: true }),
+            view.autoRefreshMs,
+          );
+        }
       }
 
       /**
        * Harness display names come from the selected Hosts' own plugin directories; in the
-       * combined view the first machine that names a Harness names it.
+       * combined view the first machine that names a Harness names it. Completed per-host reads
+       * are reused across mount/host-list updates unless a manual refresh requests fresh names.
        */
+      function readHostPlugins(
+        hostId: string,
+        force: boolean,
+      ): Promise<readonly { id: string; name: string }[]> {
+        if (!force) {
+          const cached = hostPluginNames.get(hostId);
+          if (cached) return Promise.resolve(cached);
+          const inflight = inflightPluginReads.get(hostId);
+          if (inflight) return inflight;
+        }
+        const pending = request(HARNESS_PLUGIN_LIST_METHOD, {}, hostId, mountController.signal)
+          .then((value) => {
+            const plugins = harnessPluginListResultSchema.parse(value).plugins;
+            if (inflightPluginReads.get(hostId) === pending) {
+              hostPluginNames.set(hostId, plugins);
+            }
+            return plugins;
+          })
+          // Names fall back to cached names, or Harness IDs if none exist.
+          .catch(() => hostPluginNames.get(hostId) ?? [])
+          .finally(() => {
+            if (inflightPluginReads.get(hostId) === pending) inflightPluginReads.delete(hostId);
+          });
+        inflightPluginReads.set(hostId, pending);
+        return pending;
+      }
+
       const harnessNamesRead = createLatestKeyGuard<string>();
-      async function refreshHarnessNames(): Promise<void> {
+      async function refreshHarnessNames(force = false): Promise<void> {
         const hostIds = usageHostIds(offeredHosts, view.hostId);
         const isCurrent = harnessNamesRead.begin(hostIds.join("\n"));
-        names.clear();
-        const lists = await Promise.all(
-          hostIds.map((hostId) =>
-            request(HARNESS_PLUGIN_LIST_METHOD, {}, hostId)
-              .then((value) => harnessPluginListResultSchema.parse(value).plugins)
-              // Names fall back to Harness IDs.
-              .catch(() => []),
-          ),
-        );
+        const lists = await Promise.all(hostIds.map((hostId) => readHostPlugins(hostId, force)));
         // A slower response for an earlier machine must not name this one's Harnesses.
-        if (!isCurrent()) return;
+        if (!isCurrent() || mountController.signal.aborted) return;
+        const nextNames = new Map<string, string>();
         for (const plugin of lists.flat()) {
-          if (!names.has(plugin.id)) names.set(plugin.id, plugin.name);
+          if (!nextNames.has(plugin.id)) nextNames.set(plugin.id, plugin.name);
         }
-        if (!context.signal.aborted) render();
+        if (sameNameMap(names, nextNames)) return;
+        names.clear();
+        for (const [id, name] of nextNames) names.set(id, name);
+        if (!mountController.signal.aborted && result) render();
+      }
+
+      function allHostsFailedMessage(
+        failures: readonly { hostId: string; message: string }[],
+      ): string {
+        return failures.length === 1
+          ? (failures[0]?.message ?? messages.restartHost)
+          : failures
+              .map((failure) =>
+                fill(messages.hostFailed, {
+                  host: hostName(failure.hostId),
+                  message: failure.message,
+                }),
+              )
+              .join("\n");
+      }
+
+      function publishSession(session: QuerySession): void {
+        if (mountController.signal.aborted || activeSession !== session) return;
+        const orderedResults: UsageStatisticsResult[] = [];
+        const failures: { hostId: string; message: string }[] = [];
+        const pending: string[] = [];
+        for (const hostId of session.hostIds) {
+          const entry = session.slots.get(hostId);
+          if (!entry || entry.status === "pending") {
+            pending.push(hostId);
+          } else if (entry.status === "ready") {
+            orderedResults.push(entry.result);
+          } else {
+            failures.push({ hostId, message: entry.message });
+          }
+        }
+        const merged = mergeUsageStatistics(orderedResults);
+        if (merged === null) {
+          if (pending.length > 0) {
+            // Wait for remaining hosts before transitioning to a full-page error state.
+            pendingHostIds = pending;
+            hostFailures = failures;
+            updateExportState();
+            return;
+          }
+          error = allHostsFailedMessage(failures);
+          result = null;
+          hostFailures = [];
+          pendingHostIds = [];
+          loadedAt = 0;
+          body.classList.remove("is-pending");
+          render();
+          return;
+        }
+
+        const prevResult = result;
+        const prevFailures = hostFailures;
+        const prevPending = pendingHostIds;
+        const wasPublishedInSession = session.hasPublished;
+        session.hasPublished = true;
+        result = merged;
+        hostFailures = failures;
+        pendingHostIds = pending;
+        error = null;
+        loadedAt = Date.now();
+        const previousDate = date;
+        if (pending.length === 0) {
+          // A day the Host ignored (outside the new range) is no longer selected.
+          date = merged.filters.date;
+        }
+        body.classList.remove("is-pending");
+        updatedText();
+        updateExportState();
+
+        const dataUnchanged =
+          prevResult !== null &&
+          sameUsageData(prevResult, merged) &&
+          hasDashboardLayout === merged.totals.requests > 0;
+        if (dataUnchanged) {
+          if (!wasPublishedInSession || date !== previousDate) renderFilters(merged);
+          if (projectLimitDirty) {
+            projectLimitDirty = false;
+            if (hasDashboardLayout) renderProjectPanel(merged);
+          }
+          const noticesChanged =
+            !sameUsageReading(prevResult.reading, merged.reading) ||
+            !sameHostFailures(prevFailures, failures) ||
+            !sameStringList(prevPending, pending);
+          if (noticesChanged) renderNotices(merged);
+          if (
+            merged.totals.requests === 0 &&
+            (prevResult.reading.complete && prevPending.length === 0) !==
+              (merged.reading.complete && pending.length === 0)
+          ) {
+            renderBody(merged);
+          }
+          return;
+        }
+
+        prepareResultIndexes(merged);
+        renderRangeControl();
+        renderFilters(merged);
+        renderNotices(merged);
+        renderBody(merged);
+      }
+
+      function readHostOnce(
+        hostId: string,
+        requested: UsageStatisticsParams,
+        sessionSignal: AbortSignal,
+      ): Promise<unknown> {
+        const attemptController = new AbortController();
+        let timedOut = false;
+        const onSessionAbort = (): void => attemptController.abort();
+        if (sessionSignal.aborted) {
+          attemptController.abort();
+        } else {
+          sessionSignal.addEventListener("abort", onSessionAbort, { once: true });
+        }
+        return new Promise<unknown>((resolve, reject) => {
+          const cleanup = (): void => {
+            window.clearTimeout(timer);
+            sessionSignal.removeEventListener("abort", onSessionAbort);
+            sessionSignal.removeEventListener("abort", onAbort);
+          };
+          const timer = window.setTimeout(() => {
+            timedOut = true;
+            attemptController.abort();
+            cleanup();
+            reject(
+              new Error(fill(messages.readTimeout, { seconds: USAGE_READ_TIMEOUT_MS / 1_000 })),
+            );
+          }, USAGE_READ_TIMEOUT_MS);
+          const onAbort = (): void => {
+            if (timedOut) return;
+            cleanup();
+            const aborted = new Error("Request aborted");
+            aborted.name = "AbortError";
+            reject(aborted);
+          };
+          if (sessionSignal.aborted) {
+            onAbort();
+            return;
+          }
+          sessionSignal.addEventListener("abort", onAbort, { once: true });
+          Promise.resolve()
+            .then(() =>
+              request(USAGE_STATISTICS_METHOD, requested, hostId, attemptController.signal),
+            )
+            .then(
+              (value) => {
+                if (timedOut || sessionSignal.aborted) return;
+                cleanup();
+                resolve(value);
+              },
+              (err: unknown) => {
+                if (timedOut || sessionSignal.aborted) return;
+                cleanup();
+                reject(err);
+              },
+            );
+        });
       }
 
       /**
-       * Reads the selected machine, or every offered machine for the combined view. A machine
-       * that fails leaves the others' figures standing and is named in a notice; only when none
-       * answers does the page show an error instead of numbers.
+       * Reads the selected machine, or every offered machine concurrently for the combined view.
+       * Each machine updates its own slot and publishes progressively in fixed host order so slow
+       * or unreachable peers never block local figures; only incomplete hosts continue polling
+       * while host-set membership is checked in the background.
        */
-      async function readUsage(requested: UsageStatisticsParams): Promise<{
-        result: UsageStatisticsResult;
-        hostFailures: { hostId: string; message: string }[];
-      }> {
-        if (view.hostId === ALL_USAGE_HOSTS && hostsFailed) throw new Error(messages.hostsFailed);
-        const hostIds = usageHostIds(offeredHosts, view.hostId);
-        const settled = await Promise.allSettled(
-          hostIds.map((hostId) => request(USAGE_STATISTICS_METHOD, requested, hostId)),
-        );
-        const results: UsageStatisticsResult[] = [];
-        const failures: { hostId: string; message: string }[] = [];
-        settled.forEach((outcome, index) => {
-          const hostId = hostIds[index] ?? view.hostId;
-          if (outcome.status === "rejected") {
-            const reason: unknown = outcome.reason;
-            failures.push({
-              hostId,
-              message: reason instanceof Error ? reason.message : String(reason),
-            });
-            return;
-          }
-          const parsed = usageStatisticsResultSchema.safeParse(outcome.value);
-          // An older Host still answers in the previous shape.
-          if (parsed.success) results.push(parsed.data);
-          else failures.push({ hostId, message: messages.restartHost });
-        });
-        const merged = mergeUsageStatistics(results);
-        if (merged === null) {
-          throw new Error(
-            failures.length === 1
-              ? (failures[0]?.message ?? messages.restartHost)
-              : failures
-                  .map((failure) =>
-                    fill(messages.hostFailed, {
-                      host: hostName(failure.hostId),
-                      message: failure.message,
-                    }),
-                  )
-                  .join("\n"),
-          );
+      async function runSession(session: QuerySession, requestSignal: AbortSignal): Promise<void> {
+        if (view.hostId === ALL_USAGE_HOSTS && hostsFailed) {
+          throw new Error(messages.hostsFailed);
         }
-        return { result: merged, hostFailures: failures };
+        const sessionController = new AbortController();
+        const abortSession = (): void => sessionController.abort();
+        if (requestSignal.aborted || mountController.signal.aborted) {
+          sessionController.abort();
+        } else {
+          requestSignal.addEventListener("abort", abortSession, { once: true });
+          mountController.signal.addEventListener("abort", abortSession, { once: true });
+        }
+        const signal = sessionController.signal;
+        const pollWatchController = new AbortController();
+        const stopPollWatch = (): void => pollWatchController.abort();
+        signal.addEventListener("abort", stopPollWatch, { once: true });
+
+        const readHostsOnce = (
+          watchSignal: AbortSignal,
+        ): Promise<readonly RendererUsageStatisticsHost[] | null> => {
+          if (!usageHosts || watchSignal.aborted) return Promise.resolve(null);
+          const attemptController = new AbortController();
+          const onWatchAbort = (): void => attemptController.abort();
+          watchSignal.addEventListener("abort", onWatchAbort, { once: true });
+          return new Promise<readonly RendererUsageStatisticsHost[] | null>((resolve) => {
+            let settled = false;
+            const finish = (value: readonly RendererUsageStatisticsHost[] | null): void => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timer);
+              watchSignal.removeEventListener("abort", onWatchAbort);
+              watchSignal.removeEventListener("abort", onAbort);
+              resolve(value);
+            };
+            const timer = window.setTimeout(() => {
+              attemptController.abort();
+              finish(null);
+            }, HOST_DISCOVERY_TIMEOUT_MS);
+            const onAbort = (): void => finish(null);
+            if (watchSignal.aborted) {
+              finish(null);
+              return;
+            }
+            watchSignal.addEventListener("abort", onAbort, { once: true });
+            Promise.resolve()
+              .then(() => usageHosts(attemptController.signal))
+              .then(
+                (hosts) => finish(hosts),
+                () => finish(null),
+              );
+          });
+        };
+
+        const watchHostsDuringPolling = async (): Promise<void> => {
+          if (!usageHosts || view.hostId !== ALL_USAGE_HOSTS) return;
+          while (
+            !pollWatchController.signal.aborted &&
+            !signal.aborted &&
+            !mountController.signal.aborted &&
+            activeSession === session
+          ) {
+            const waited = await sleepAbortable(POLL_MS, pollWatchController.signal);
+            if (
+              !waited ||
+              signal.aborted ||
+              mountController.signal.aborted ||
+              activeSession !== session
+            ) {
+              return;
+            }
+            const hosts = await readHostsOnce(pollWatchController.signal);
+            if (
+              pollWatchController.signal.aborted ||
+              signal.aborted ||
+              mountController.signal.aborted ||
+              activeSession !== session
+            ) {
+              return;
+            }
+            if (!hosts) continue;
+            const nextHostIds = usageHostIds(hosts, view.hostId);
+            offeredHosts = hosts;
+            hostsFailed = false;
+            hostOptions();
+            if (!sameStringList(nextHostIds, session.hostIds)) {
+              hostsGeneration += 1;
+              resetProjectLimit();
+              void refreshHarnessNames(false);
+              load();
+              return;
+            }
+          }
+        };
+
+        const runHost = async (hostId: string): Promise<void> => {
+          while (!signal.aborted && !mountController.signal.aborted && activeSession === session) {
+            let raw: unknown;
+            try {
+              raw = await readHostOnce(hostId, session.requested, signal);
+            } catch (err) {
+              // Exit silently only when this query generation was superseded or the page unmounted.
+              if (signal.aborted || mountController.signal.aborted || activeSession !== session) {
+                return;
+              }
+              session.slots.set(hostId, {
+                status: "error",
+                message: err instanceof Error ? err.message : String(err),
+              });
+              publishSession(session);
+              return;
+            }
+            if (signal.aborted || mountController.signal.aborted || activeSession !== session) {
+              return;
+            }
+            const parsed = usageStatisticsResultSchema.safeParse(raw);
+            // An older Host still answers in the previous shape.
+            if (!parsed.success) {
+              session.slots.set(hostId, { status: "error", message: messages.restartHost });
+              publishSession(session);
+              return;
+            }
+            session.slots.set(hostId, { status: "ready", result: parsed.data });
+            publishSession(session);
+            if (parsed.data.reading.complete) return;
+            const shouldContinue = await sleepAbortable(POLL_MS, signal);
+            if (!shouldContinue) return;
+          }
+        };
+
+        const hostWatcher = watchHostsDuringPolling();
+        try {
+          await Promise.all(session.hostIds.map((hostId) => runHost(hostId)));
+        } finally {
+          stopPollWatch();
+          signal.removeEventListener("abort", stopPollWatch);
+          requestSignal.removeEventListener("abort", abortSession);
+          mountController.signal.removeEventListener("abort", abortSession);
+          await hostWatcher;
+        }
       }
 
       function load(): void {
+        if (mountController.signal.aborted) return;
         if (awaitingHosts && view.hostId === ALL_USAGE_HOSTS) return;
-        window.clearTimeout(poll);
+        window.clearTimeout(autoRefreshTimer);
         const requested = params();
-        void context.runLatest(() => readUsage(requested), {
-          success(value) {
-            result = value.result;
-            hostFailures = value.hostFailures;
-            error = null;
-            loadedAt = Date.now();
-            // A day the Host ignored (outside the new range) is no longer selected.
-            date = value.result.filters.date;
-            render();
+        const hostIds = usageHostIds(offeredHosts, view.hostId);
+        const session: QuerySession = {
+          requested,
+          hostIds,
+          slots: new Map(hostIds.map((hostId) => [hostId, { status: "pending" as const }])),
+          hasPublished: false,
+        };
+        activeSession = session;
+        updateExportState();
+        if (result !== null) body.classList.add("is-pending");
+        void context.runLatest((signal) => runSession(session, signal), {
+          success() {
+            if (mountController.signal.aborted || activeSession !== session) return;
+            body.classList.remove("is-pending");
+            updateExportState();
             schedule();
           },
           failure(failure) {
+            if (mountController.signal.aborted || activeSession !== session) return;
             error = failure instanceof Error ? failure.message : String(failure);
             result = null;
             hostFailures = [];
+            pendingHostIds = [];
+            body.classList.remove("is-pending");
             render();
             schedule();
           },
@@ -1499,11 +2051,20 @@ export function createUsageStatisticsPage(
 
       context.content.replaceChildren(header, prices.element, filters, notices, body);
       render();
-      void refreshHarnessNames();
-      offerHosts();
+      void refreshHarnessNames(false);
+      if (usageHosts && view.hostId !== ALL_USAGE_HOSTS) {
+        load();
+        offerHosts({ loadAfter: false });
+      } else {
+        offerHosts({ loadAfter: true });
+      }
       return () => {
-        window.clearTimeout(poll);
+        context.signal.removeEventListener("abort", onContextAbort);
+        activeSession = null;
+        mountController.abort();
+        window.clearTimeout(autoRefreshTimer);
         window.clearInterval(clock);
+        abortChartControllers();
       };
     },
   });

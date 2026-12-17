@@ -71,13 +71,15 @@ afterEach(() => {
 });
 
 describe("Updates page macOS local signing controls", () => {
-  it("toggles local signing directly without a second confirmation step for macos-dmg installations", async () => {
+  it("toggles local signing via switch with busy state and no enabled badge pill", async () => {
     const enabledStatus = signingStatus({
       enabled: true,
       certificatePresent: true,
       appSignedWithLocalCert: true,
       certificateSha1: "53DCA7F81873FBB433FB4873628452BC22C7CE73",
     });
+    const setupDeferred = Promise.withResolvers<MacOsLocalSigningStatus>();
+    const removeDeferred = Promise.withResolvers<MacOsLocalSigningStatus>();
     const client: RendererUpdateClient = {
       checkUpdate: vi.fn(async () => macosCheck(true)),
       startUpdate: vi.fn(async () => {
@@ -85,32 +87,83 @@ describe("Updates page macOS local signing controls", () => {
       }),
       readUpdateStatus: vi.fn(async () => ({ status: null })),
       getMacOsSigningStatus: vi.fn(async () => signingStatus()),
-      setupMacOsSigning: vi.fn(async () => enabledStatus),
-      removeMacOsSigning: vi.fn(async () => signingStatus()),
+      setupMacOsSigning: vi.fn(() => setupDeferred.promise),
+      removeMacOsSigning: vi.fn(() => removeDeferred.promise),
     };
 
     const content = await mountUpdates(client);
     const card = content.querySelector<HTMLElement>(".settings-macos-signing");
     expect(card?.hidden).toBe(false);
+    expect(card?.textContent).toContain(messages.updateOptionsGroup);
     expect(card?.textContent).toContain(messages.macosSigningTitle);
+    expect(card?.querySelector('[role="tooltip"]')?.textContent).toContain(
+      messages.macosSigningHelpLines[0],
+    );
 
-    const enableButton = card?.querySelector("button");
-    expect(enableButton?.textContent).toBe(messages.macosSigningEnableButton);
-    if (!enableButton) throw new Error("Expected enable signing button");
-    enableButton.click();
+    const switchInput = () =>
+      card?.querySelector<HTMLInputElement>('input[type="checkbox"][role="switch"]');
+    expect(switchInput()?.checked).toBe(false);
+    expect(switchInput()?.disabled).toBe(false);
+
+    switchInput()?.click();
+    expect(client.setupMacOsSigning).toHaveBeenCalledOnce();
+    expect(switchInput()?.disabled).toBe(true);
+    expect(card?.textContent).toContain(messages.macosSigningSettingUp);
+
+    setupDeferred.resolve(enabledStatus);
+    await flush();
+
+    expect(switchInput()?.checked).toBe(true);
+    expect(switchInput()?.disabled).toBe(false);
+    expect(card?.querySelector(".settings-macos-signing__badge")).toBeNull();
+
+    switchInput()?.click();
+    expect(client.removeMacOsSigning).toHaveBeenCalledOnce();
+    expect(switchInput()?.disabled).toBe(true);
+    expect(card?.textContent).toContain(messages.macosSigningRemoving);
+
+    removeDeferred.resolve(signingStatus());
+    await flush();
+
+    expect(switchInput()?.checked).toBe(false);
+    expect(switchInput()?.disabled).toBe(false);
+  });
+
+  it("shows warning badge and Re-sign action when enabled app needs re-signing, and surfaces errors as alert", async () => {
+    const needsResignStatus = signingStatus({
+      enabled: true,
+      certificatePresent: true,
+      appSignedWithLocalCert: false,
+    });
+    const client: RendererUpdateClient = {
+      checkUpdate: vi.fn(async () => macosCheck(false)),
+      startUpdate: vi.fn(async () => {
+        throw new Error("not used");
+      }),
+      readUpdateStatus: vi.fn(async () => ({ status: null })),
+      getMacOsSigningStatus: vi.fn(async () => needsResignStatus),
+      setupMacOsSigning: vi.fn(async () => {
+        throw new Error("Keychain permission denied");
+      }),
+      removeMacOsSigning: vi.fn(async () => signingStatus()),
+    };
+
+    const content = await mountUpdates(client);
+    const card = content.querySelector<HTMLElement>(".settings-macos-signing");
+    const badge = card?.querySelector<HTMLElement>(".settings-macos-signing__badge");
+    expect(badge?.dataset.state).toBe("warn");
+    expect(badge?.textContent).toBe(messages.macosSigningStatusNeedsResign);
+
+    const resignButton = [...(card?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
+      (button) => button.textContent === messages.macosSigningResignButton,
+    );
+    expect(resignButton).toBeDefined();
+    resignButton?.click();
     await flush();
 
     expect(client.setupMacOsSigning).toHaveBeenCalledOnce();
-    expect(card?.textContent).toContain(messages.macosSigningStatusEnabled);
-
-    const removeButton = card?.querySelector("button");
-    expect(removeButton?.textContent).toBe(messages.macosSigningRemoveButton);
-    if (!removeButton) throw new Error("Expected remove signing button");
-    removeButton.click();
-    await flush();
-
-    expect(client.removeMacOsSigning).toHaveBeenCalledOnce();
-    expect(card?.querySelector("button")?.textContent).toBe(messages.macosSigningEnableButton);
+    const alert = card?.querySelector<HTMLElement>('[role="alert"]');
+    expect(alert?.textContent).toBe("Keychain permission denied");
   });
 
   it("hides the local signing card for non-macos-dmg installations", async () => {

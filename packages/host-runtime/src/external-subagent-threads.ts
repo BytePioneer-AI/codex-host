@@ -16,7 +16,12 @@ import { hostThreadIdSchema, type NativeSessionRef } from "@codexhost/shared-con
 import { withoutInjectedText } from "./external-thread-side-chat.js";
 import { normalizeTurnTiming, type ExternalThreadStore } from "./external-thread-repository.js";
 
-const GENERIC_SUBAGENT_TOOL_TITLES = new Set(["invoke_subagent", "send_message"]);
+const GENERIC_SUBAGENT_TOOL_TITLES = new Set([
+  "invoke_subagent",
+  "send_message",
+  "swarm",
+  "run swarm",
+]);
 
 function isGenericSubagentToolTitle(title: string | null | undefined): boolean {
   if (typeof title !== "string") return true;

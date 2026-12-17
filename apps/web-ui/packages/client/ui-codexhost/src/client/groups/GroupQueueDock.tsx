@@ -22,7 +22,7 @@ import {
   splitGroupMentionSegments,
   stripGroupMentionLinks,
 } from "@codexhost/shared-contracts/group-chat";
-import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupRoom, GroupSteerTarget } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
@@ -34,6 +34,7 @@ import {
   IconEditOutlineRegular,
   IconQueueOutlineRegular,
   IconRefreshOutlineRegular,
+  IconSendOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningOutlineRegular,
   Tooltip,
@@ -48,9 +49,13 @@ import {
   type GroupQueuedMessage,
   type GroupWaitingMember,
 } from "./message-queue.ts";
+import { isValidPrivateReplyTarget, type GroupReplyTargetResolution } from "./reply-target.ts";
 import css from "./GroupQueueDock.module.css";
 
+export type GroupQueueSteerSource = { itemId: string } | { triggerSeq: number };
+
 export interface GroupQueueDockProps {
+  readonly onSteer: (source: GroupQueueSteerSource, target: GroupSteerTarget) => Promise<void>;
   readonly room: GroupRoom;
   readonly pendingDeliveries: readonly GroupPendingDeliveryItem[];
   readonly items: readonly GroupQueuedMessage[];
@@ -114,6 +119,23 @@ export function resolveQueuedItemBadgeState(input: {
   return { tone: "ready", label: t("queue.readyToSend") };
 }
 
+/** Validate inline edit content for a queued item, enforcing explicit active @mentions for private whispers. */
+export function canSaveQueuedItemEdit(input: {
+  readonly item: Pick<GroupQueuedMessage, "attachments" | "annotations" | "private">;
+  readonly editText: string;
+  readonly target: GroupReplyTargetResolution | null;
+}): boolean {
+  const hasContent =
+    input.editText.trim().length > 0 ||
+    input.item.attachments.length > 0 ||
+    input.item.annotations.length > 0;
+  if (!hasContent) return false;
+  if (input.item.private === true) {
+    return input.target !== null && isValidPrivateReplyTarget(input.target);
+  }
+  return true;
+}
+
 export function formatWaitingMembersSummary(
   waitingMembers: readonly GroupWaitingMember[],
   t: TranslateNS<"codexhostGroups">,
@@ -167,6 +189,28 @@ function previewTitleText(rawContent: string, fallbackText: string): string {
   return stripGroupMentionLinks(raw);
 }
 
+function PrivateLockIcon({ size = 10 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect
+        x="3.25"
+        y="7.25"
+        width="9.5"
+        height="6.5"
+        rx="1.75"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M5.5 7.25V5.25a2.5 2.5 0 0 1 5 0v2"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export const GroupQueueDock = memo(function GroupQueueDock({
   room,
   pendingDeliveries,
@@ -191,9 +235,11 @@ export const GroupQueueDock = memo(function GroupQueueDock({
   onMove,
   onReorder,
   onRetry,
+  onSteer,
   onJumpThread,
   t,
 }: GroupQueueDockProps): ReactNode {
+  const [steering, setSteering] = useState(false);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [editText, setEditText] = useState("");
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -270,6 +316,46 @@ export const GroupQueueDock = memo(function GroupQueueDock({
 
   const canReorder = items.length > 1 && !dispatching;
 
+  const steerButton = (
+    entry: GroupWaitingMember,
+    source: GroupQueueSteerSource,
+    privateMessage: boolean,
+    variant: "row" | "chip" = "row",
+  ) => {
+    const { member } = entry;
+    const target = room.steerTargets?.find((candidate) => candidate.memberId === member.memberId);
+    if (!target || Boolean(target.private) !== privateMessage || entry.reason === "needs-you")
+      return null;
+    const label = t("queue.steerMember", { name: member.displayName });
+    const isChip = variant === "chip";
+    return (
+      <Tooltip portal label={label} side="top" delayMs={300}>
+        <button
+          type="button"
+          className={isChip ? css.waitDetailSteer : clsx(css.action, css.actionSteer)}
+          aria-label={label}
+          data-group-queue-steer={member.memberId}
+          disabled={
+            dispatching ||
+            steering ||
+            cancellingMemberIds?.has(member.memberId) ||
+            remotePeerOffline ||
+            isMemberHostOffline(member, room, workspacesSnapshot, peersByHostId)
+          }
+          onClick={() => {
+            setSteering(true);
+            void onSteer(source, {
+              memberId: member.memberId,
+              expectedTurnId: target.expectedTurnId,
+            }).finally(() => setSteering(false));
+          }}
+        >
+          <IconSendOutlineRegular size={isChip ? 12 : 14} />
+        </button>
+      </Tooltip>
+    );
+  };
+
   const toggleExpand = (rowId: string): void => {
     setExpandedIds((prev) => {
       const next = new Set(prev);
@@ -279,13 +365,21 @@ export const GroupQueueDock = memo(function GroupQueueDock({
     });
   };
 
+  const editPrivateTargetInvalid =
+    editingItem?.private === true &&
+    (editPreviewWait === null || !isValidPrivateReplyTarget(editPreviewWait.target));
+
   const handleSaveCurrentEdit = (): void => {
     if (editingItem === null) return;
-    const hasContent =
-      editText.trim().length > 0 ||
-      editingItem.attachments.length > 0 ||
-      editingItem.annotations.length > 0;
-    if (!hasContent) return;
+    if (
+      !canSaveQueuedItemEdit({
+        item: editingItem,
+        editText,
+        target: editPreviewWait?.target ?? null,
+      })
+    ) {
+      return;
+    }
     onSaveEdit(editingItem.id, editText);
   };
 
@@ -421,6 +515,12 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                         ? t("queue.relayFrom", { name: msg.senderName })
                         : t("queue.sentBadge")}
                     </span>
+                    {msg?.visibleToMemberIds !== undefined && msg.visibleToMemberIds.length > 0 && (
+                      <span className={css.privateTag} data-group-queue-private="">
+                        <PrivateLockIcon size={10} />
+                        <span>{t("queue.privateBadge")}</span>
+                      </span>
+                    )}
                     {annotationCount > 0 && (
                       <span className={css.metaTag}>
                         {t("annotation.trayCount", { count: String(annotationCount) })}
@@ -466,7 +566,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                           aria-hidden="true"
                         />
                         <span className={css.waitBadgeText}>{waitSummary}</span>
-                        {(waitingMembers.length >= 3 || isExpanded) &&
+                        {(waitingMembers.length > 1 || isExpanded) &&
                           (isExpanded ? (
                             <IconChevronUpOutlineRegular size={11} className={css.waitChevron} />
                           ) : (
@@ -476,6 +576,15 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                     </Tooltip>
 
                     <div className={css.actions}>
+                      {!isExpanded &&
+                        waitingMembers.length === 1 &&
+                        msg &&
+                        steerButton(
+                          waitingMembers[0]!,
+                          { triggerSeq: msg.seq },
+                          msg.visibleToMemberIds !== undefined,
+                          "row",
+                        )}
                       <Tooltip portal label={t("queue.cancelRemaining")} side="top" delayMs={350}>
                         <button
                           type="button"
@@ -525,6 +634,13 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                               {t("live.handle")}
                             </button>
                           )}
+                          {msg &&
+                            steerButton(
+                              entry,
+                              { triggerSeq: msg.seq },
+                              msg.visibleToMemberIds !== undefined,
+                              "chip",
+                            )}
                           <Tooltip
                             portal
                             label={t("queue.cancelMember", { name: entry.member.displayName })}
@@ -590,10 +706,11 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                   : badgeState.label;
             const busyDisabled = dispatching || item.sending === true;
             const isDraggable = canReorder && !isEditing && !busyDisabled;
-            const canSaveEdit =
-              editText.trim().length > 0 ||
-              item.attachments.length > 0 ||
-              item.annotations.length > 0;
+            const canSaveEdit = canSaveQueuedItemEdit({
+              item,
+              editText,
+              target: isEditing ? (editPreviewWait?.target ?? null) : null,
+            });
 
             return (
               <li
@@ -627,12 +744,22 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                       onKeyDown={handleEditKeyDown}
                     />
                     <div className={css.editFooter}>
-                      <span className={css.editHint}>
-                        {editPreviewWait !== null && editPreviewWait.shouldQueue
-                          ? formatWaitingMembersSummary(editPreviewWait.waitingMembers, t)
-                          : paused
-                            ? t("queue.editPausedHint")
-                            : t("queue.editReadyHint")}
+                      <span
+                        className={clsx(css.editHint, editPrivateTargetInvalid && css.editHintWarn)}
+                        role={editPrivateTargetInvalid ? "status" : undefined}
+                        title={
+                          editPrivateTargetInvalid
+                            ? t("composer.privateRequiresMention")
+                            : undefined
+                        }
+                      >
+                        {editPrivateTargetInvalid
+                          ? t("composer.privateRequiresMention")
+                          : editPreviewWait !== null && editPreviewWait.shouldQueue
+                            ? formatWaitingMembersSummary(editPreviewWait.waitingMembers, t)
+                            : paused
+                              ? t("queue.editPausedHint")
+                              : t("queue.editReadyHint")}
                       </span>
                       <div className={css.editActions}>
                         <button type="button" className={css.editCancelBtn} onClick={onCancelEdit}>
@@ -663,6 +790,12 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                       </span>
 
                       <div className={css.contentWrap}>
+                        {item.private === true && (
+                          <span className={css.privateTag} data-group-queue-private="">
+                            <PrivateLockIcon size={10} />
+                            <span>{t("queue.privateBadge")}</span>
+                          </span>
+                        )}
                         {item.annotations.length > 0 && (
                           <span className={css.metaTag}>
                             {t("annotation.trayCount", { count: String(item.annotations.length) })}
@@ -729,7 +862,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                               />
                               <span className={css.waitBadgeText}>{badgeState.label}</span>
                               {badgeState.tone === "waiting" &&
-                                (waitingMembers.length >= 3 || isExpanded) &&
+                                (waitingMembers.length > 1 || isExpanded) &&
                                 (isExpanded ? (
                                   <IconChevronUpOutlineRegular
                                     size={11}
@@ -746,6 +879,14 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                         )}
 
                         <div className={css.actions}>
+                          {!isExpanded &&
+                            waitingMembers.length === 1 &&
+                            steerButton(
+                              waitingMembers[0]!,
+                              { itemId: item.id },
+                              item.private === true,
+                              "row",
+                            )}
                           <Tooltip portal label={t("queue.edit")} side="top" delayMs={350}>
                             <button
                               type="button"
@@ -788,7 +929,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                             </>
                           )}
 
-                          {item.error !== undefined && (
+                          {hasError && (
                             <Tooltip
                               portal
                               label={t("queue.retryTooltip")}
@@ -844,6 +985,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
                             >
                               {waitingReasonLabel(entry, t)}
                             </span>
+                            {steerButton(entry, { itemId: item.id }, item.private === true, "chip")}
                             {entry.reason === "needs-you" && onJumpThread !== undefined && (
                               <button
                                 type="button"

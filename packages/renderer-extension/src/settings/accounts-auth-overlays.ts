@@ -10,6 +10,7 @@ import { accountDisplayText } from "./account-privacy.js";
 import {
   isHarnessAuthLoginPending,
   mountHarnessAuthPanel,
+  resolveCachedQuotaSummary,
   type HarnessAuthPanelHandle,
   type RendererHarnessAuthClient,
 } from "./harness-auth.js";
@@ -368,7 +369,11 @@ export function openAccountSwitcherPopover(options: {
         }
         if (account.plan) metaParts.push(account.plan);
         if (account.provider) metaParts.push(account.provider);
-        if (account.cachedQuotaSummary) metaParts.push(account.cachedQuotaSummary);
+        const resolvedQuotaSummary = resolveCachedQuotaSummary(
+          account.cachedQuotaSummary,
+          messages,
+        );
+        if (resolvedQuotaSummary) metaParts.push(resolvedQuotaSummary.text);
         if (metaParts.length > 0) {
           const desc = doc.createElement("span");
           desc.className = "accounts-popover__desc";
@@ -517,9 +522,16 @@ export function openAccountOverflowMenu(options: {
         });
       }
 
+      const activeAccount = status.accounts.find(
+        (account) => account.active || account.id === status.activeAccountId,
+      );
+      const canSignOutSingleSlot =
+        status.mode === "single-slot" &&
+        (!activeAccount || activeAccount.removable !== false) &&
+        (options.harnessId !== "codex" || Boolean(status.activeAccountId));
       const canSignOut =
         status.authenticated &&
-        (status.mode === "single-slot" ||
+        (canSignOutSingleSlot ||
           (status.mode === "coexistence" &&
             status.accounts.length === 1 &&
             status.accounts[0]?.removable !== false));
@@ -573,7 +585,11 @@ export function openAddAccountDialog(options: {
     readonly candidate: AccountsAuthPickerCandidate;
     readonly mode: "add" | "relogin" | "continue";
   };
-  readonly onAuthChanged: (harnessId: HarnessId, status: HarnessAuthStatus) => void;
+  readonly onAuthChanged: (
+    harnessId: HarnessId,
+    status: HarnessAuthStatus,
+    context?: { readonly authMode: "add" | "relogin" | "continue"; readonly addAsNewSlot: boolean },
+  ) => void;
   readonly onClose?: () => void;
 }): AddAccountDialogHandle {
   const { root, signal, messages } = options;
@@ -633,6 +649,7 @@ export function openAddAccountDialog(options: {
   };
 
   const filteredCandidates = (): {
+    pinned: AccountsAuthPickerCandidate[];
     available: AccountsAuthPickerCandidate[];
     signedIn: AccountsAuthPickerCandidate[];
     flat: AccountsAuthPickerCandidate[];
@@ -643,11 +660,43 @@ export function openAddAccountDialog(options: {
       const hint = methodHintLabel(c.status, messages) ?? "";
       return `${c.name} ${c.id} ${hint}`.toLocaleLowerCase().includes(q);
     });
-    const available = matched.filter(
+    const codexCandidate = matched.find((c) => c.id === "codex");
+    const externalMatched = matched.filter((c) => c.id !== "codex");
+    const externalAvailable = externalMatched.filter(
       (c) => !c.status.authenticated || c.status.accounts.length === 0,
     );
-    const signedIn = matched.filter((c) => c.status.authenticated && c.status.accounts.length > 0);
-    return { available, signedIn, flat: [...available, ...signedIn] };
+    const externalSignedIn = externalMatched.filter(
+      (c) => c.status.authenticated && c.status.accounts.length > 0,
+    );
+
+    if (!codexCandidate) {
+      return {
+        pinned: [],
+        available: externalAvailable,
+        signedIn: externalSignedIn,
+        flat: [...externalAvailable, ...externalSignedIn],
+      };
+    }
+
+    const codexSignedIn =
+      codexCandidate.status.authenticated && codexCandidate.status.accounts.length > 0;
+    if (codexSignedIn && externalAvailable.length > 0) {
+      return {
+        pinned: [codexCandidate],
+        available: externalAvailable,
+        signedIn: externalSignedIn,
+        flat: [codexCandidate, ...externalAvailable, ...externalSignedIn],
+      };
+    }
+
+    const available = codexSignedIn ? externalAvailable : [codexCandidate, ...externalAvailable];
+    const signedIn = codexSignedIn ? [codexCandidate, ...externalSignedIn] : externalSignedIn;
+    return {
+      pinned: [],
+      available,
+      signedIn,
+      flat: [...available, ...signedIn],
+    };
   };
 
   const enterAuthStep = (
@@ -700,7 +749,7 @@ export function openAddAccountDialog(options: {
 
     const renderList = (): void => {
       listEl.replaceChildren();
-      const { available, signedIn, flat } = filteredCandidates();
+      const { pinned, available, signedIn, flat } = filteredCandidates();
       if (flat.length === 0) {
         const empty = document.createElement("div");
         empty.className = "accounts-cmd__empty";
@@ -712,7 +761,7 @@ export function openAddAccountDialog(options: {
       if (highlightedIndex >= flat.length) highlightedIndex = flat.length - 1;
       if (highlightedIndex < 0) highlightedIndex = 0;
 
-      const showGroups = available.length > 0 && signedIn.length > 0;
+      const showGroups = available.length > 0 && (signedIn.length > 0 || pinned.length > 0);
       let flatCursor = 0;
 
       const appendGroup = (
@@ -797,8 +846,14 @@ export function openAddAccountDialog(options: {
         }
       };
 
+      if (pinned.length > 0) {
+        appendGroup(null, pinned);
+        const sep = document.createElement("div");
+        sep.className = "accounts-cmd__sep";
+        listEl.append(sep);
+      }
       appendGroup(showGroups ? messages.pickerGroupAvailable : null, available);
-      if (showGroups) {
+      if (showGroups && signedIn.length > 0) {
         const sep = document.createElement("div");
         sep.className = "accounts-cmd__sep";
         listEl.append(sep);
@@ -902,7 +957,9 @@ export function openAddAccountDialog(options: {
     const addAsNewSlot =
       authMode === "add" &&
       candidate.status.mode === "single-slot" &&
-      candidate.status.accounts.length > 0;
+      (candidate.id === "codex"
+        ? candidate.status.authenticated
+        : candidate.status.accounts.length > 0);
 
     activePanelController = new AbortController();
     activePanel = mountHarnessAuthPanel(
@@ -921,7 +978,7 @@ export function openAddAccountDialog(options: {
         initialAddAsNewSlot: addAsNewSlot,
         hideEmails: options.hideEmails,
         onAuthChanged: (next) => {
-          options.onAuthChanged(candidate.id, next);
+          options.onAuthChanged(candidate.id, next, { authMode, addAsNewSlot });
         },
         onLoginSuccess: () => {
           close();

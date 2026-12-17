@@ -316,6 +316,7 @@ export interface RendererSettingsMessages {
   readonly accountCreditsRemainingQuota: string;
   readonly accountCreditsUsedQuota: string;
   readonly accountBalanceRemaining: string;
+  readonly accountCreditBalance: string;
   readonly accountCreditsLoading: string;
   readonly accountCreditsEmpty: string;
   readonly accountCreditsFailed: string;
@@ -411,6 +412,12 @@ export interface RendererSettingsMessages {
   readonly launchPathLoading: string;
   readonly launchPathLoadError: string;
   readonly launchPathSaveError: string;
+  readonly launchPathMismatch: string;
+  readonly launchPathOpen: string;
+  readonly launchPathDraft: string;
+  readonly launchPathOccupied: string;
+  readonly launchPathCheckFailed: string;
+  readonly launchPathCleanup: string;
   readonly connectionOfficialWebsite: string;
   readonly connectionOpenHarnessWeb: string;
   readonly connectionDeepSeekTestedVersions: string;
@@ -527,6 +534,12 @@ export interface RendererSettingsMessages {
   readonly updateDownloadFromReleases: string;
   readonly updateDownloadWindowsInstaller: string;
   readonly updateViewAnnouncement: string;
+  readonly updateOptionsGroup: string;
+  readonly updateResourcesGroup: string;
+  readonly updateAnnouncementRowTitle: string;
+  readonly updateAnnouncementRowDescription: string;
+  readonly updateReleasesRowTitle: string;
+  readonly updateNotesTitle: string;
   readonly releaseAnnouncement: {
     readonly title: string;
     readonly acknowledge: string;
@@ -544,6 +557,8 @@ export interface RendererSettingsMessages {
   readonly githubStarCardClose: string;
   readonly macosSigningTitle: string;
   readonly macosSigningDescription: string;
+  readonly macosSigningHelpLabel: string;
+  readonly macosSigningHelpLines: readonly string[];
   readonly macosSigningStatusEnabled: string;
   readonly macosSigningStatusNeedsResign: string;
   readonly macosSigningEnableButton: string;
@@ -668,6 +683,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsRemainingQuota: "Remaining quota",
   accountCreditsUsedQuota: "Used quota",
   accountBalanceRemaining: "remaining balance",
+  accountCreditBalance: "Credit balance",
   accountCreditsLoading: "Loading limits…",
   accountCreditsEmpty: "No limit data available",
   accountCreditsFailed: "Could not load limits",
@@ -773,10 +789,19 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     "Could not load launch settings. Save an installation directory or reset to automatic discovery to replace them.",
   launchPathSaveError:
     "Could not save. Enter an existing absolute installation folder on this Host and check configuration permissions.",
+  launchPathMismatch:
+    "This path belongs to {target}. Review it there before saving. The original path will stay here.",
+  launchPathOpen: "Go to {target}",
+  launchPathDraft: "Path from {source}. Review it before saving.",
+  launchPathOccupied: "This engine already has a path. Its settings are unchanged.",
+  launchPathCheckFailed:
+    "Could not verify both paths. Nothing was saved. Reopen the engine to check again.",
+  launchPathCleanup:
+    "Saved. Restart codexhost and verify the connection. Then clear the old path in {source} manually and restart again.",
   connectionOfficialWebsite: "Visit official website",
   connectionOpenHarnessWeb: "Open DeepSeek Harness Web",
   connectionDeepSeekTestedVersions:
-    "Supported DSH versions: 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.1, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.2-rc.4, 0.2.2-rc.5 and 0.3.0-rc.1. Versions newer than 0.3.0-rc.1 can be tried, but compatibility may be limited; versions older than 0.1.7-rc.1 must be upgraded first.",
+    "Supported DSH versions: 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.1, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.2-rc.4, 0.2.2-rc.5, 0.3.0-rc.1, 0.3.0-rc.2 and 0.3.0-rc.3. Versions newer than 0.3.0-rc.3 can be tried, but compatibility may be limited; versions older than 0.1.7-rc.1 must be upgraded first.",
   connectionInstall: "Install",
   connectionInstallDescription: "This Harness was not detected.",
   connectionInstallRunning:
@@ -832,7 +857,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionGroupSyncFailed:
     "Could not sync Harness order. The last confirmed order is shown; check codexhost and retry your change.",
   connectionGroupUnavailable:
-    "Harness order is read-only because the local connection does not support it. The last confirmed order is kept.",
+    "Harness order is read-only because this connection does not support it. The last confirmed order is kept.",
   connectionLocalHarnessUnsupported:
     "This local connection does not support codexhost Harnesses. You can still use Codex. On Windows, if Agent environment is set to WSL, switch it to Windows in Codex Settings → General, then restart Desktop through codexhost. To use Harnesses installed in WSL, connect to WSL through Remote SSH instead.",
   pickerMoreAgentsLabel: "More agents",
@@ -909,6 +934,12 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateDownloadFromReleases: "Download from GitHub Releases",
   updateDownloadWindowsInstaller: "Download Windows installer",
   updateViewAnnouncement: "View release announcement",
+  updateOptionsGroup: "Update options",
+  updateResourcesGroup: "Releases & manual install",
+  updateAnnouncementRowTitle: "Release announcement",
+  updateAnnouncementRowDescription: "Highlights and key changes in this release.",
+  updateReleasesRowTitle: "GitHub Releases",
+  updateNotesTitle: "Release notes",
   releaseAnnouncement: Object.freeze({
     title: "Release announcement",
     acknowledge: "Got it",
@@ -926,8 +957,12 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStarCardThanks: "Thanks for starring CodexHost!",
   githubStarCardClose: "Dismiss",
   macosSigningTitle: "Keep macOS permissions after updates",
-  macosSigningDescription:
-    "Avoid re-granting notification or microphone permissions on updates (verified once on this Mac).",
+  macosSigningDescription: "Keep notification and microphone permissions across updates.",
+  macosSigningHelpLabel: "How local signing keeps macOS permissions",
+  macosSigningHelpLines: Object.freeze([
+    "Verified once on this Mac with a local signing certificate.",
+    "Future DMG updates reuse the same local identity so macOS does not reset app permissions.",
+  ]),
   macosSigningStatusEnabled: "On",
   macosSigningStatusNeedsResign: "Needs re-sign",
   macosSigningEnableButton: "Enable",
@@ -1064,6 +1099,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   accountCreditsRemainingQuota: "剩余额度",
   accountCreditsUsedQuota: "已用额度",
   accountBalanceRemaining: "剩余余额",
+  accountCreditBalance: "剩余额度",
   accountCreditsLoading: "正在读取额度…",
   accountCreditsEmpty: "暂无额度数据",
   accountCreditsFailed: "额度读取失败",
@@ -1163,10 +1199,17 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   launchPathLoading: "正在读取启动设置…",
   launchPathLoadError: "无法读取启动设置。保存安装目录或恢复自动发现即可替换。",
   launchPathSaveError: "保存失败。请填写此 Host 上实际存在的安装目录绝对路径，并确认配置目录可写。",
+  launchPathMismatch: "此路径属于 {target}。前往核对后再保存，这里的路径会保留。",
+  launchPathOpen: "前往 {target}",
+  launchPathDraft: "已从 {source} 预填路径，请核对后保存。",
+  launchPathOccupied: "此引擎已有自定义路径，已保留原设置。",
+  launchPathCheckFailed: "无法确认两边的路径，未保存。请重新打开引擎检查。",
+  launchPathCleanup:
+    "已保存。重启 codexhost 并确认连接正常后，再手动清除 {source} 的旧路径并再次重启。",
   connectionOfficialWebsite: "访问官网",
   connectionOpenHarnessWeb: "打开 DeepSeek Harness Web",
   connectionDeepSeekTestedVersions:
-    "支持 DSH 版本：0.1.7-rc.1、0.1.7-rc.2、0.2.0-rc.1、0.2.0-rc.2、0.2.1-rc.1、0.2.1-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.2.2-rc.4、0.2.2-rc.5 和 0.3.0-rc.1。高于 0.3.0-rc.1 的版本可以尝试连接，但适配度可能有限；低于 0.1.7-rc.1 的版本需要先升级。",
+    "支持 DSH 版本：0.1.7-rc.1、0.1.7-rc.2、0.2.0-rc.1、0.2.0-rc.2、0.2.1-rc.1、0.2.1-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.2.2-rc.4、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2 和 0.3.0-rc.3。高于 0.3.0-rc.3 的版本可以尝试连接，但适配度可能有限；低于 0.1.7-rc.1 的版本需要先升级。",
   connectionInstall: "安装",
   connectionInstallDescription: "尚未检测到该 Harness。",
   connectionInstallRunning: "正在所选 Host 上安装，离开页面不会中断。安装后可能仍需登录或配置。",
@@ -1217,7 +1260,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   connectionGroupSaving: "正在保存共享 Harness 排序…",
   connectionGroupSyncFailed:
     "Harness 排序同步失败，当前显示上次确认的顺序。请确认 codexhost 正常运行后重试修改。",
-  connectionGroupUnavailable: "本地连接不支持修改 Harness 排序，已保留上次确认的顺序。",
+  connectionGroupUnavailable: "此连接不支持修改 Harness 排序，已保留上次确认的顺序。",
   connectionLocalHarnessUnsupported:
     "此本地连接不支持 codexhost Harness，仍可使用原生 Codex。在 Windows 上，如果 Agent environment 设为 WSL，请在 Codex「设置 → 常规」中切换到 Windows，再通过 codexhost 重启 Desktop。若要使用安装在 WSL 内的 Harness，请改用 Remote SSH 连接 WSL。",
   pickerMoreAgentsLabel: "更多 Agent",
@@ -1289,6 +1332,12 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateDownloadFromReleases: "前往 GitHub Releases 下载",
   updateDownloadWindowsInstaller: "下载 Windows 安装包",
   updateViewAnnouncement: "查看本版公告",
+  updateOptionsGroup: "更新选项",
+  updateResourcesGroup: "发布与获取",
+  updateAnnouncementRowTitle: "本版更新公告",
+  updateAnnouncementRowDescription: "查看当前版本的重点更新与亮点。",
+  updateReleasesRowTitle: "GitHub Releases",
+  updateNotesTitle: "更新日志",
   releaseAnnouncement: Object.freeze({
     title: "更新公告",
     acknowledge: "我知道了",
@@ -1305,7 +1354,12 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   githubStarCardThanks: "感谢你的 Star 支持！",
   githubStarCardClose: "关闭",
   macosSigningTitle: "更新后保留系统权限",
-  macosSigningDescription: "避免每次更新后重新授予通知、麦克风等权限（仅需本机验证一次）。",
+  macosSigningDescription: "更新后无需重新授予通知、麦克风等系统权限。",
+  macosSigningHelpLabel: "了解本机签名如何保留系统权限",
+  macosSigningHelpLines: Object.freeze([
+    "仅需在本机验证一次，通过本机自签证书保持应用签名身份一致。",
+    "开启后，后续 DMG 更新会自动复用同一签名，避免系统重置通知与麦克风权限。",
+  ]),
   macosSigningStatusEnabled: "已开启",
   macosSigningStatusNeedsResign: "需重新验证",
   macosSigningEnableButton: "开启",

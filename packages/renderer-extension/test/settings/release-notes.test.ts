@@ -183,4 +183,22 @@ describe("Release notes Markdown", () => {
     expect(visibleText(inside)).toBe("Still inside the outer details.");
     expect(visibleText(outside)).toBe("Outside the details.");
   });
+
+  it("renders a Lucide chevron SVG inside details summary when createElementNS is available", () => {
+    class SvgCapableDocument extends FakeDocument {
+      createElementNS(_namespace: string, tagName: string): FakeElement {
+        return new FakeElement(tagName, this);
+      }
+    }
+    const root = createReleaseNotesElement(
+      new SvgCapableDocument() as unknown as Document,
+      "<details>\n<summary>Changelog</summary>\n\n- Fix issue\n</details>",
+    ) as unknown as FakeElement;
+    const details = root.children[0] as FakeElement;
+    const summary = details.children[0] as FakeElement;
+    const chevron = descendants(summary).find((el) => el.tagName === "svg");
+    expect(chevron).toBeDefined();
+    expect(chevron?.attributes.get("class")).toBe("settings-update-notes-chevron");
+    expect(visibleText(summary)).toBe("Changelog");
+  });
 });

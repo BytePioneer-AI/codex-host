@@ -271,9 +271,12 @@ button.crumb:hover {
 
 :global([data-split-pane="true"]) .body {
   --dsh-chat-content-width: min(calc(100% - 32px), 920px);
-  --dsh-composer-card-max-width: min(calc(100% - 20px), 952px);
   --dsh-composer-side-clearance: 10px;
   --dsh-composer-dock-inset: 8px;
+}
+
+:global([data-split-pane="true"]) .body .composerSeat {
+  --dsh-composer-card-max-width: min(calc(100% - 20px), 952px);
 }
 
 :global([data-split-pane="true"]) .widthHandle {
@@ -319,10 +322,24 @@ button.crumb:hover {
   pointer-events: auto;
 }
 
+/* Pad `.viewArea` rather than `.scrollBody`: WebKit offsets `position: sticky`
+   descendants by the scroll container's `padding-top`, which pins headers below
+   the floating glass chrome while scrolled lines bleed out above them. */
 :global([data-phone])
   .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-  .scrollBody {
+  .viewArea {
   padding-top: var(--dsh-phone-header-height);
+}
+
+/* Keep code-block banners in flow under the floating translucent phone header
+   instead of pinning them behind the status bar and glass controls. */
+:global([data-phone])
+  .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
+  .viewArea
+  :global(.md-code-block)
+  > :has(> :global([data-code-block-banner])) {
+  position: static;
+  z-index: auto;
 }
 
 :global([data-phone])
@@ -608,7 +625,7 @@ button.crumb:hover {
 
   :global([data-phone])
     .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-    .scrollBody {
+    .viewArea {
     padding-top: 0;
   }
 
@@ -651,7 +668,7 @@ button.crumb:hover {
 
   :global([data-phone])
     .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-    .scrollBody {
+    .viewArea {
     padding-top: 0;
   }
 
@@ -720,6 +737,7 @@ button.crumb:hover {
 }
 
 .viewArea {
+  box-sizing: border-box;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -843,6 +861,7 @@ button.crumb:hover {
      the seat because it is the chain's only shared ancestor — fallback and
      elected overlay are siblings — and custom properties inherit down to
      whichever entry is mounted. */
+  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   --dsh-composer-text-max-height: 336px;
 }
 
@@ -903,7 +922,6 @@ button.crumb:hover {
     clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
   );
   --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   --dsh-composer-side-clearance: 16px;
   --dsh-composer-dock-inset: 8px;
 }
@@ -911,9 +929,12 @@ button.crumb:hover {
 .embeddedBody {
   overflow: hidden;
   --dsh-chat-content-width: min(calc(100% - 32px), 920px);
-  --dsh-composer-card-max-width: min(calc(100% - 16px), 952px);
   --dsh-composer-side-clearance: 8px;
   --dsh-composer-dock-inset: 8px;
+}
+
+.embeddedBody .composerSeat {
+  --dsh-composer-card-max-width: min(calc(100% - 16px), 952px);
 }
 
 .scrollBody {

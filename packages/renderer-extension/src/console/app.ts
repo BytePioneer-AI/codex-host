@@ -5,7 +5,7 @@ import {
 } from "./api.js";
 import { mountConsoleAnnouncement } from "./announcement.js";
 import { startAgentGroupSync } from "../agent-group-sync.js";
-import { getSharedAgentGroupPreferenceStore } from "../agent-group-preference.js";
+import { getAgentGroupPreferenceStore } from "../agent-group-preference.js";
 import { createConsoleConnectionDiagnostics } from "./connection-diagnostics.js";
 import consoleCss from "./console.css";
 import consoleComponentsCss from "./components.css";
@@ -131,7 +131,7 @@ export function startConsoleApp(document: Document): void {
   const modelClient = createRendererModelClient([manager]);
   if (!modelClient) throw new Error("Console Host client is unavailable");
   const stopGroupSync = startAgentGroupSync(
-    getSharedAgentGroupPreferenceStore(),
+    getAgentGroupPreferenceStore("local"),
     () => modelClient,
     { migrateLegacy: false },
   );
@@ -156,7 +156,7 @@ export function startConsoleApp(document: Document): void {
     null,
     () => null,
     () => remoteConnections,
-    (method, params) => manager.sendRequest(method, params),
+    (method, params, _hostId, signal) => manager.sendRequest(method, params, signal),
   );
   const navigate = (pageId: string): void => {
     window.location.hash = pageId;

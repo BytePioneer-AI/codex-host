@@ -33,6 +33,7 @@ export class SidebarSessionView {
   ) {
     this.reference = sessions.retain(sessionId, { source: "sidebarView" });
     void this.reference.ready.catch((error: unknown) => {
+      if (this.disposed) return;
       console.error("Sidebar Session opening failed:", error);
     });
   }

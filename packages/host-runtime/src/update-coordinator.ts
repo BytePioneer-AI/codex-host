@@ -22,10 +22,10 @@ import {
   discoverActiveUpdateStatus,
   discoverRecentCompletedUpdateStatus,
   fetchLatestCnbRelease,
-  fetchLatestGitHubRelease,
-  fetchLatestGitHubReleaseWithGitHubCli,
+  fetchLatestGitHubManifestRelease,
   fetchLatestNpmRelease,
   fetchLatestRelease,
+  formatUpdateError,
   isUpdateOperationActive,
   readRuntimeMetadata,
   readStagedUpdate,
@@ -87,8 +87,10 @@ export interface CreateHostUpdateCoordinatorOptions {
 }
 
 function boundedError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.slice(0, ERROR_MAX_LENGTH) || "Update operation failed";
+  return formatUpdateError(error, {
+    maxLength: ERROR_MAX_LENGTH,
+    fallback: "Update operation failed",
+  });
 }
 
 function publicStatus(status: BackgroundUpdateStatus): UpdateStatus {
@@ -144,9 +146,6 @@ export function createHostUpdateCoordinator(
     return contextPromise;
   };
 
-  let lastEtag: string | null = null;
-  let lastEtagRelease: CodexhostLatestRelease | null = null;
-
   const fetchLatest = async (
     currentVersion?: string,
     signal?: AbortSignal,
@@ -156,25 +155,7 @@ export function createHostUpdateCoordinator(
       timeoutMs: 15_000,
       ...(signal ? { signal } : {}),
       ...(currentVersion ? { currentVersion } : {}),
-      fetchGitHub: async (githubSignal) => {
-        const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
-          ...(options.environment ? { environment: options.environment } : {}),
-          platform,
-          signal: githubSignal,
-        });
-        if (authenticated) return authenticated;
-        const fetched = await fetchLatestGitHubRelease({
-          signal: githubSignal,
-          ...(lastEtag && lastEtagRelease
-            ? { etag: lastEtag, cachedRelease: lastEtagRelease }
-            : {}),
-          onEtag: (etag) => {
-            lastEtag = etag;
-          },
-        });
-        lastEtagRelease = fetched;
-        return fetched;
-      },
+      fetchGitHub: (githubSignal) => fetchLatestGitHubManifestRelease({ signal: githubSignal }),
       fetchCnb: (cnbSignal) => fetchLatestCnbRelease({ signal: cnbSignal }),
     });
   };
@@ -217,6 +198,11 @@ export function createHostUpdateCoordinator(
   let retryState: { version: string; failures: number } | null = null;
   let activeStaging: { version: string; promise: Promise<void> } | null = null;
   let activeBackgroundCycle: Promise<void> | null = null;
+  let activeCheck: {
+    promise: Promise<UpdateCheckResult>;
+    controller: AbortController;
+    waiters: number;
+  } | null = null;
   const currentActiveStaging = (): { version: string; promise: Promise<void> } | null =>
     activeStaging;
 
@@ -575,8 +561,49 @@ export function createHostUpdateCoordinator(
     return {};
   }
 
-  return Object.freeze({
+  async function awaitCheckFlight(
+    flight: NonNullable<typeof activeCheck>,
+    signal?: AbortSignal,
+  ): Promise<UpdateCheckResult> {
+    flight.waiters += 1;
+    let released = false;
+    const release = (aborted: boolean): void => {
+      if (released) return;
+      released = true;
+      flight.waiters -= 1;
+      if (aborted && flight.waiters === 0) {
+        flight.controller.abort(signal?.reason);
+      }
+    };
+    const onAbort = (): void => release(true);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await flight.promise;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      release(false);
+    }
+  }
+
+  const coordinator: HostUpdateCoordinator = Object.freeze({
     async check(signal?: AbortSignal): Promise<UpdateCheckResult> {
+      if (!signal?.aborted && !(activeCheck !== null && activeCheck.controller.signal === signal)) {
+        let flight = activeCheck;
+        if (!flight) {
+          const controller = new AbortController();
+          const entry = {
+            controller,
+            waiters: 0,
+            promise: undefined as unknown as Promise<UpdateCheckResult>,
+          };
+          activeCheck = entry;
+          entry.promise = coordinator.check(controller.signal).finally(() => {
+            if (activeCheck === entry) activeCheck = null;
+          });
+          flight = entry;
+        }
+        return awaitCheckFlight(flight, signal);
+      }
       const taskCount = currentRunningTaskCount();
       const activeTasksField =
         taskCount !== undefined && taskCount > 0 ? { runningTaskCount: taskCount } : {};
@@ -831,4 +858,5 @@ export function createHostUpdateCoordinator(
       backgroundAbort.abort();
     },
   });
+  return coordinator;
 }

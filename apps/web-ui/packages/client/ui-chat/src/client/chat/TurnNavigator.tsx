@@ -144,8 +144,7 @@ function TurnNavigatorRail(
   const pointerInsideRef = useRef(false);
   const previewId = useId();
   const enabled = items.length >= 2;
-  // Match the native rail's spatial rule rather than a viewport breakpoint: a
-  // collapsed sidebar can leave enough room even in a relatively narrow window.
+  // A split pane can be narrow even on a wide display.
   useLayoutEffect(() => {
     const slot = slotRef.current;
     const nav = navRef.current;
@@ -160,10 +159,9 @@ function TurnNavigatorRail(
     const measure = () => {
       const bounds = scroller.getBoundingClientRect();
       const scale = scroller.offsetWidth > 0 ? bounds.width / scroller.offsetWidth : 1;
-      const fits = (column.getBoundingClientRect().left - bounds.left) / (scale || 1) >= 48;
-      if (nav.hasAttribute("hidden") === fits) {
-        nav.toggleAttribute("hidden", !fits);
-      }
+      const gutter = (column.getBoundingClientRect().left - bounds.left) / (scale || 1);
+      nav.toggleAttribute("data-compact", gutter < 48);
+      nav.style.setProperty("--turn-gutter", `${Math.floor(gutter)}px`);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(column);

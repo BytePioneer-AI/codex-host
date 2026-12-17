@@ -460,6 +460,54 @@
   font-variant-numeric: tabular-nums;
 }
 
+.settings-account-group__count-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  padding: 1px 6px 1px 7px;
+  cursor: pointer;
+  transition:
+    background-color 110ms ease,
+    color 110ms ease;
+}
+
+.settings-account-group__count-btn:hover {
+  background: light-dark(rgb(13 13 13 / 8%), rgb(255 255 255 / 12%));
+  color: var(--settings-text);
+}
+
+.settings-account-group__chevron {
+  flex: none;
+  color: var(--settings-subtle);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-account-group__count-btn[aria-expanded="false"] .settings-account-group__chevron {
+  transform: rotate(-90deg);
+}
+
+.settings-account-codex-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 4px 14px 6px 46px;
+  padding: 7px 10px;
+  border: 1px solid var(--settings-warning-border);
+  border-radius: 7px;
+  background: var(--settings-warning-bg);
+  color: var(--settings-text);
+  font-size: 11.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.settings-account-codex-notice > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--settings-warning);
+}
+
 .settings-account-group__slots {
   position: relative;
   display: flex;
@@ -890,6 +938,18 @@
   line-height: 15px;
 }
 
+.settings-account-usage__hint {
+  grid-column: 1 / -1;
+  color: var(--account-muted);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.settings-account-usage__hint[data-tone="warn"],
+.settings-account-usage__message[data-tone="warn"] {
+  color: var(--settings-warning);
+}
+
 /* --- Row Trailing Overflow & Inline Standby Controls --- */
 .settings-account-row__actions {
   display: flex;
@@ -1153,6 +1213,31 @@
   border: 0;
   border-radius: 5px;
   cursor: pointer;
+}
+
+.settings-account-credit-balance {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 19px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: light-dark(rgb(13 13 13 / 4.5%), rgb(255 255 255 / 7%));
+  color: var(--account-muted);
+  font-size: 10.5px;
+  line-height: 15px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-account-credit-balance strong {
+  color: var(--settings-text);
+  font-weight: 560;
+}
+
+.settings-account-credit-balance > svg {
+  flex: none;
+  color: var(--settings-subtle);
 }
 
 .settings-account-reset-summary:hover {
@@ -2248,6 +2333,10 @@
     padding: 10px 12px;
   }
 
+  .settings-account-codex-notice {
+    margin: 4px 12px 8px;
+  }
+
   .settings-pi-accounts__row {
     grid-template-columns: 22px minmax(0, 1fr);
   }
@@ -2307,7 +2396,7 @@
   }
 
   .settings-account-slot__controls {
-    gap: 6px;
+    gap: 8px;
   }
 
   .settings-account-switch-btn,
@@ -2324,6 +2413,24 @@
     width: 32px;
     height: 32px;
     opacity: 1;
+  }
+
+  .settings-account-group__count-btn,
+  .settings-account-refresh-slot-btn {
+    position: relative;
+  }
+
+  .settings-account-group__count-btn::after,
+  .settings-account-refresh-slot-btn::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    min-width: 44px;
+    min-height: 44px;
+    width: 100%;
+    height: 100%;
+    transform: translate(-50%, -50%);
   }
 }
 
@@ -2370,7 +2477,9 @@
   .settings-account-switcher,
   .settings-account-switch-btn,
   .settings-account-remove-btn,
-  .settings-account-add-btn {
+  .settings-account-add-btn,
+  .settings-account-group__count-btn,
+  .settings-account-group__chevron {
     transition: none;
   }
 }

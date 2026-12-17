@@ -636,7 +636,7 @@ function planLimitWindowFromCredits(
 export function planLimitFromAccountCredits(
   credits: AccountCreditsSnapshot | null | undefined,
 ): ClaudePlanLimitEvent | null {
-  if (!credits) return null;
+  if (!credits || credits.usedPercent === undefined) return null;
   const event: ClaudePlanLimitEvent = {};
   if (credits.periodType === "five_hour") {
     event.fiveHour = planLimitWindowFromCredits(credits.usedPercent, credits.resetsAt);
@@ -707,6 +707,7 @@ class ClaudeHarnessSession implements HarnessSession {
     // Turn's continuation waits on background work, on a CLI that confirms steers
     // (`msg_lifecycle_v1`). A Turn whose cancellation is in flight must not take more input;
     // every other case stops and restarts.
+    confirmedSteer: "textAndImages" as const,
     get steer(): boolean {
       return (
         session.#transport?.canSteerActiveTurn?.() === true &&
@@ -1222,7 +1223,16 @@ class ClaudeHarnessSession implements HarnessSession {
       };
     }
     // Attachments are read before the target checks, so the Turn cannot end in between.
-    const content = await claudeUserContent(text, { steer: true });
+    const content = await claudeUserContent(text, { steer: true, imagePaths: command.imagePaths });
+    if (
+      command.imagePaths?.length &&
+      (!Array.isArray(content) || content.length !== command.imagePaths.length + 1)
+    ) {
+      return {
+        ok: false,
+        error: invalidState("Claude Code cannot include every image in this steer"),
+      };
+    }
     const active = this.#active;
     if (!active || active.command.turnId !== command.turnId) {
       return { ok: false, error: invalidState("Claude Code steer target is not the active Turn") };
@@ -4164,11 +4174,15 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         };
       }
     }
+    const usesUnattendedPermissionModeDefault =
+      input.kind === "create" &&
+      !input.permissionModeId &&
+      input.executionPolicy === "unattended-full-access";
     let requestedPermissionModeId =
       input.kind === "create"
         ? (input.permissionModeId ??
-          (input.executionPolicy === "unattended-full-access"
-            ? encodeClaudePermissionModeId("auto")
+          (usesUnattendedPermissionModeDefault
+            ? encodeClaudePermissionModeId("bypassPermissions")
             : CLAUDE_DEFAULT_PERMISSION_MODE_ID))
         : input.kind === "rollbackLastTurn" || input.kind === "resume"
           ? (input.permissionModeId ?? CLAUDE_DEFAULT_PERMISSION_MODE_ID)
@@ -4203,9 +4217,10 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         : undefined;
     const bypassPermissionsAvailable = this.#dependencies.bypassPermissionsAvailable(environment);
     if (!bypassPermissionsAvailable && requestedPermissionModeId === "bypassPermissions") {
-      // Claude Code exits at startup for this request. An explicit create fails visibly, while a
-      // restored mode falls back to the native default so the existing Thread stays usable.
-      if (input.kind === "create") {
+      // Claude Code exits at startup for this request. An explicit create fails visibly. The
+      // unattended default falls back to auto mode and a restored mode to the native default, so
+      // those Sessions still open.
+      if (input.kind === "create" && !usesUnattendedPermissionModeDefault) {
         return {
           ok: false,
           error: {
@@ -4215,7 +4230,9 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           },
         };
       }
-      requestedPermissionModeId = CLAUDE_DEFAULT_PERMISSION_MODE_ID;
+      requestedPermissionModeId = usesUnattendedPermissionModeDefault
+        ? encodeClaudePermissionModeId("auto")
+        : CLAUDE_DEFAULT_PERMISSION_MODE_ID;
     }
     const cwd = path.resolve(input.cwd);
     if (input.kind === "rollbackLastTurn") {

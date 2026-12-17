@@ -21,6 +21,8 @@ export const zh = {
   "load.failed": "加载失败",
   "slot.viewErrorTitle": "视图加载异常",
   "slot.viewErrorDescription": "当前会话暂时无法显示，请刷新恢复。",
+  "slot.sidebarErrorDescription": "会话列表暂时无法显示，可重试或刷新恢复。",
+  "slot.copyError": "复制错误",
   submit: "提交",
   submitting: "正在提交…",
   next: "下一步",

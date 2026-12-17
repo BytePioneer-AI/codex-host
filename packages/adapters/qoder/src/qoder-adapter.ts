@@ -18,13 +18,14 @@ import {
   type HarnessId,
 } from "@codexhost/shared-contracts";
 import { qoderEnvironment, resolveQoderExecutable } from "./qoder-command.js";
-import { projectQoderAccount } from "./qoder-account.js";
+import { extractQoderNativeAuth, projectQoderAccount } from "./qoder-account.js";
 import { mapQoderException } from "./qoder-errors.js";
 import { checkQoderLogin, qoderLoginRequired } from "./qoder-login-check.js";
 import { mapQoderSnapshot } from "./qoder-history.js";
 import {
   normalizeStoredQoderModelRef,
   parseQoderModelCatalog,
+  parseQoderModelContextWindows,
   qoderModelValue,
 } from "./qoder-models.js";
 import {
@@ -58,6 +59,8 @@ import { QODER_RUNTIMES, qoderAuthForEnvironment, type QoderVariant } from "./qo
 import {
   createQoderAuth,
   type QoderAuthController,
+  type QoderNativeAuthInfo,
+  type QoderProbeNativeAuth,
   type QoderRunLogout,
   type QoderSpawnLogin,
 } from "./qoder-auth.js";
@@ -70,6 +73,7 @@ export interface QoderAdapterOptions {
   platform?: NodeJS.Platform;
   spawnLogin?: QoderSpawnLogin;
   runLogout?: QoderRunLogout;
+  probeNativeAuth?: QoderProbeNativeAuth;
   queryFactory?: QoderQueryFactory;
   forkSession?: (sessionId: string, options?: ForkSessionOptions) => Promise<ForkSessionResult>;
   getSessionMessages?: (
@@ -129,10 +133,14 @@ export class QoderAdapter implements HarnessAdapter {
 
   readonly #sessions = new Set<HarnessSession>();
   readonly #inspections = new Map<string, Extract<HarnessInspection, { status: "ready" }>>();
+  readonly #modelContextWindows = new Map<string, Readonly<Record<string, number>>>();
   readonly #inFlightInspections = new Map<string, Promise<QoderInspection>>();
   readonly #inspectionTasks = new Set<Promise<QoderInspection>>();
   readonly #daemons: QoderDaemonPool | undefined;
   readonly #inspectionController = new AbortController();
+  #inFlightNativeAccountProbe:
+    | { readonly generation: number; readonly promise: Promise<QoderNativeAuthInfo | null> }
+    | undefined;
   #closed = false;
 
   constructor(options: QoderAdapterOptions = {}) {
@@ -141,7 +149,7 @@ export class QoderAdapter implements HarnessAdapter {
     this.harnessId = harnessIdSchema.parse(runtime.harnessId);
     this.#commandOverride =
       options.commandOverride ?? options.environment?.[runtime.commandEnvironmentVariable];
-    this.#environment = qoderEnvironment(options.environment);
+    this.#environment = qoderEnvironment(options.environment, this.#variant);
     this.usageStatistics = createQoderUsageStatistics(
       { ...process.env, ...options.environment },
       this.#variant,
@@ -180,8 +188,11 @@ export class QoderAdapter implements HarnessAdapter {
         }),
       ...(options.spawnLogin ? { spawnLogin: options.spawnLogin } : {}),
       ...(options.runLogout ? { runLogout: options.runLogout } : {}),
+      probeNativeAuth:
+        options.probeNativeAuth ?? ((probeOptions) => this.#probeNativeAuth(probeOptions)),
       onAuthChanged: () => {
         this.#inspections.clear();
+        this.#modelContextWindows.clear();
         this.#inFlightInspections.clear();
       },
     });
@@ -217,12 +228,13 @@ export class QoderAdapter implements HarnessAdapter {
     };
   }
 
-  async inspectAccount() {
+  async #queryAccountAndUsage(
+    environment: Record<string, string | undefined>,
+  ): Promise<{ usage: unknown; identity: unknown; timedOut: boolean }> {
     let probe: QoderQuery | undefined;
     let lease: QoderDaemonLease | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const environment = qoderEnvironment(await this.#auth.resolveEnvironment(this.#environment));
       const executable = this.#resolveExecutable({
         ...(this.#commandOverride ? { command: this.#commandOverride } : {}),
         environment: environment as NodeJS.ProcessEnv,
@@ -239,16 +251,24 @@ export class QoderAdapter implements HarnessAdapter {
           ...this.#probeLaunchOptions(lease, executable, environment),
         },
       });
+      if (!probe.getUsageInfo && !probe.accountInfo) {
+        return { usage: undefined, identity: undefined, timedOut: false };
+      }
       return await Promise.race([
-        Promise.all([probe.getUsageInfo?.(), probe.accountInfo?.().catch(() => undefined)]).then(
-          ([usage, identity]) => projectQoderAccount(usage, identity),
-        ),
-        new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), 10_000);
+        Promise.all([
+          Promise.resolve(probe.getUsageInfo?.()).catch(() => undefined),
+          Promise.resolve(probe.accountInfo?.()).catch(() => undefined),
+        ]).then(([usage, identity]) => ({ usage, identity, timedOut: false })),
+        new Promise<{ usage: undefined; identity: undefined; timedOut: true }>((resolve) => {
+          timer = setTimeout(
+            () => resolve({ usage: undefined, identity: undefined, timedOut: true }),
+            10_000,
+          );
+          timer.unref?.();
         }),
       ]);
     } catch {
-      return null;
+      return { usage: undefined, identity: undefined, timedOut: false };
     } finally {
       clearTimeout(timer);
       try {
@@ -257,6 +277,66 @@ export class QoderAdapter implements HarnessAdapter {
         // The quota probe must not leak a query process.
       }
       await lease?.release();
+    }
+  }
+
+  async #probeNativeAuth(probeOptions?: {
+    refresh?: boolean;
+  }): Promise<QoderNativeAuthInfo | null> {
+    if (this.#closed) return null;
+    const inFlight = this.#inFlightNativeAccountProbe;
+    if (
+      !probeOptions?.refresh &&
+      inFlight &&
+      inFlight.generation === this.#auth.getNativeAuthGeneration()
+    ) {
+      return inFlight.promise;
+    }
+    const runtime = QODER_RUNTIMES[this.#variant];
+    const nativeEnvironment: Record<string, string | undefined> = { ...this.#environment };
+    delete nativeEnvironment[runtime.accessTokenEnvironmentVariable];
+    const environment = qoderEnvironment(nativeEnvironment, this.#variant);
+    const raw = await this.#queryAccountAndUsage(environment);
+    return raw.timedOut ? null : extractQoderNativeAuth(raw.usage, raw.identity);
+  }
+
+  async inspectAccount() {
+    if (this.#closed) return null;
+    try {
+      const resolved = await this.#auth.resolveAuthEnvironment(this.#environment);
+      const environment = qoderEnvironment(resolved.environment, this.#variant);
+      const isNative = resolved.mode === "native";
+      let resolveNativeProbe: ((info: QoderNativeAuthInfo | null) => void) | undefined;
+      let nativeProbeEntry:
+        | { readonly generation: number; readonly promise: Promise<QoderNativeAuthInfo | null> }
+        | undefined;
+      if (isNative) {
+        const promise = new Promise<QoderNativeAuthInfo | null>((resolve) => {
+          resolveNativeProbe = resolve;
+        });
+        nativeProbeEntry = { generation: resolved.generation, promise };
+        this.#inFlightNativeAccountProbe = nativeProbeEntry;
+      }
+      try {
+        const raw = await this.#queryAccountAndUsage(environment);
+        if (isNative) {
+          const nativeInfo = raw.timedOut ? null : extractQoderNativeAuth(raw.usage, raw.identity);
+          if (!raw.timedOut) {
+            this.#auth.seedNativeAuth(nativeInfo, resolved.generation);
+          }
+          resolveNativeProbe?.(nativeInfo);
+        }
+        return raw.timedOut ? null : projectQoderAccount(raw.usage, raw.identity);
+      } catch {
+        resolveNativeProbe?.(null);
+        return null;
+      } finally {
+        if (nativeProbeEntry && this.#inFlightNativeAccountProbe === nativeProbeEntry) {
+          this.#inFlightNativeAccountProbe = undefined;
+        }
+      }
+    } catch {
+      return null;
     }
   }
 
@@ -271,6 +351,7 @@ export class QoderAdapter implements HarnessAdapter {
 
     if (input?.refresh) {
       this.#inspections.clear();
+      this.#modelContextWindows.clear();
       this.#inFlightInspections.clear();
     } else {
       const cached = this.#inspections.get(cacheKey);
@@ -284,6 +365,7 @@ export class QoderAdapter implements HarnessAdapter {
       try {
         const environment = qoderEnvironment(
           await this.#auth.resolveEnvironment(this.#environment),
+          this.#variant,
         );
         const executable = this.#resolveExecutable({
           ...(this.#commandOverride ? { command: this.#commandOverride } : {}),
@@ -368,6 +450,7 @@ export class QoderAdapter implements HarnessAdapter {
         }
 
         const catalog = parseQoderModelCatalog(rawModels);
+        const catalogContextWindows = parseQoderModelContextWindows(rawModels);
         const result: Extract<HarnessInspection, { status: "ready" }> = {
           status: "ready",
           catalog,
@@ -389,6 +472,7 @@ export class QoderAdapter implements HarnessAdapter {
 
         if (!this.#closed && this.#inFlightInspections.get(cacheKey) === task) {
           this.#inspections.set(cacheKey, result);
+          this.#modelContextWindows.set(cacheKey, catalogContextWindows);
         }
         return result;
       } catch {
@@ -451,6 +535,7 @@ export class QoderAdapter implements HarnessAdapter {
     }
     const environment = qoderEnvironment(
       await this.#auth.resolveEnvironment(this.#environment, input.environment),
+      this.#variant,
     );
     let pathToQoderCLIExecutable: string | undefined;
     try {
@@ -648,6 +733,7 @@ export class QoderAdapter implements HarnessAdapter {
     const inspection = await this.inspect({ cwd: input.cwd });
     if (inspection.status !== "ready") return { ok: false, error: inspection.error };
     const catalog = inspection.catalog;
+    const catalogContextWindows = this.#modelContextWindows.get(input.cwd);
 
     let session: QoderSession;
     let lease: QoderDaemonLease | undefined;
@@ -670,6 +756,9 @@ export class QoderAdapter implements HarnessAdapter {
           ? { thinkingOptionId: input.thinkingOptionId }
           : {}),
         ...(catalog ? { catalog } : {}),
+        ...(catalogContextWindows && Object.keys(catalogContextWindows).length > 0
+          ? { catalogContextWindows }
+          : {}),
         ...(openResumeId ? { resume: openResumeId } : {}),
         queryFactory: this.#queryFactory,
         getSessionMessages: this.#getSessionMessages,
@@ -696,7 +785,9 @@ export class QoderAdapter implements HarnessAdapter {
     const sessions = [...this.#sessions];
     this.#sessions.clear();
     this.#inspections.clear();
+    this.#modelContextWindows.clear();
     this.#inFlightInspections.clear();
+    this.#inFlightNativeAccountProbe = undefined;
     await Promise.all([
       this.sessionImport.close(),
       Promise.resolve(this.#auth.dispose?.()),

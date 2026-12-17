@@ -490,11 +490,19 @@ export async function runHostRuntime(input: {
             arguments: remoteControlPlan?.officialArguments ?? input.arguments,
             environment: delegationEnvironment,
             diagnosticOutput: process.stderr,
+            authSlotsDir: path.join(codexhostDataDirectory(delegationEnvironment), "auth-slots"),
+            remoteControl: remoteControlPlan !== null,
+            directDesktop:
+              remoteControlPlan === null && input.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1",
           });
           const shared = {
             officialRuntimeScope: official.officialRuntimeScope,
             codexRuntimeControl: official.codexRuntimeControl,
             accountControl: official.accountControl,
+            officialRateLimits: official.accountRateLimits,
+            ...(official.codexAuth ? { codexAuth: official.codexAuth } : {}),
+            subscribeCodexAuthChanged: official.subscribeCodexAuthChanged,
+            broadcastCodexAuthChanged: official.broadcastCodexAuthChanged,
           };
           if (!remoteControlPlan) {
             const availabilityCache = new HarnessAvailabilityCache(

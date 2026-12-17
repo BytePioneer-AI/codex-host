@@ -1465,6 +1465,10 @@
   min-width: 0;
 }
 
+.settings-update-page {
+  max-width: 700px;
+}
+
 .settings-about-header,
 .settings-update-header,
 .settings-resources-header {
@@ -1654,8 +1658,7 @@
   line-height: 16px;
 }
 
-.settings-version-pill,
-.settings-install-pill {
+.settings-version-pill {
   display: inline-flex;
   align-items: center;
   height: 22px;
@@ -1665,26 +1668,49 @@
   font-weight: 500;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
   white-space: nowrap;
-}
-
-.settings-version-pill {
   color: var(--settings-text);
   background: var(--settings-surface);
   border: 1px solid var(--settings-border);
   font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 
+.settings-update-version {
+  color: var(--settings-text);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+  white-space: nowrap;
+}
+
+.settings-update-meta-sep {
+  color: var(--settings-subtle);
+  font-size: 12px;
+  line-height: 18px;
+  user-select: none;
+}
+
 .settings-install-pill {
+  display: inline-flex;
+  align-items: center;
   color: var(--settings-muted);
-  background: transparent;
-  border: 1px solid var(--settings-border);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .settings-version-pill--latest {
+  height: 20px;
+  padding: 0 7px;
   color: var(--settings-focus);
-  background: light-dark(rgb(11 117 209 / 8%), rgb(102 170 249 / 14%));
-  border-color: light-dark(rgb(11 117 209 / 24%), rgb(102 170 249 / 34%));
+  background: color-mix(in srgb, var(--settings-focus) 11%, transparent);
+  border: 0;
 }
 
 @keyframes settings-skeleton-pulse {
@@ -1745,7 +1771,7 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 16px;
-  padding: 16px 18px;
+  padding: 15px 18px;
 }
 
 .settings-update-card__identity {
@@ -1753,31 +1779,41 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
-  flex: 1 1 220px;
+  flex: 1 1 200px;
 }
 
 .settings-update-card__mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
+  padding: 4px;
   flex: none;
   color: var(--settings-text);
-  background: var(--settings-surface);
+  background: light-dark(var(--settings-surface), color-mix(in srgb, white 92%, transparent));
   border: 1px solid var(--settings-border);
-  border-radius: 10px;
+  border-radius: 11px;
+}
+
+.settings-update-card__mark .codexhost-colored-brand {
+  background: transparent;
+  border-radius: 0;
+}
+
+.settings-update-card__mark .codexhost-colored-brand__image {
+  transform: none;
 }
 
 .settings-update-card__copy {
   display: grid;
-  gap: 5px;
+  gap: 2px;
   min-width: 0;
 }
 
 .settings-update-card__product {
   color: var(--settings-text);
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
   line-height: 20px;
   letter-spacing: -0.01em;
@@ -1787,8 +1823,8 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  min-height: 22px;
+  gap: 4px 6px;
+  min-height: 20px;
 }
 
 .settings-update-panel {
@@ -1796,12 +1832,22 @@
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 10px;
-  padding: 14px 18px;
+  padding: 12px 18px;
   color: var(--settings-text);
-  background: transparent;
+  background: var(--settings-surface);
   border: 0;
   border-top: 1px solid var(--settings-divider);
   border-radius: 0;
+}
+
+.settings-update-panel[data-update-state="ready"],
+.settings-update-panel[data-update-state="succeeded"] {
+  background: color-mix(in srgb, var(--settings-success) 6%, var(--settings-surface));
+}
+
+.settings-update-panel[data-update-state="failed"],
+.settings-update-panel[data-update-state="error"] {
+  background: color-mix(in srgb, var(--settings-danger) 6%, var(--settings-surface));
 }
 
 /* Update available: status on the left, the one action on the right; wraps cleanly on narrow screens. */
@@ -1810,8 +1856,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 16px;
-  padding: 14px 18px;
+  gap: 10px 16px;
+  padding: 12px 18px;
 }
 
 .settings-update-panel[data-inline] > .settings-update-panel__head {
@@ -1836,11 +1882,20 @@
 }
 
 .settings-update-panel__head .codexhost-settings-icon {
-  margin-top: 3px;
+  margin-top: 2px;
   color: var(--settings-muted);
 }
 
 .settings-update-panel[data-update-state="available"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="pending"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="prepared"]
+  .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="waiting-for-exit"]
   .settings-update-panel__head
   .codexhost-settings-icon,
 .settings-update-panel[data-update-state="downloading"]
@@ -1860,6 +1915,9 @@
   .codexhost-settings-icon,
 .settings-update-panel[data-update-state="ready"]
   .settings-update-panel__head
+  .codexhost-settings-icon,
+.settings-update-panel[data-update-state="succeeded"]
+  .settings-update-panel__head
   .codexhost-settings-icon {
   color: var(--settings-success);
 }
@@ -1877,9 +1935,9 @@
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--settings-text);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 22px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
 }
 
 .settings-update-summary,
@@ -1887,8 +1945,8 @@
   min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: 12.5px;
+  line-height: 19px;
 }
 
 .settings-update-summary {
@@ -1900,10 +1958,15 @@
   min-width: 0;
   max-width: 100%;
   margin: 0;
+  padding: 8px 10px;
   color: var(--settings-muted);
+  background: var(--settings-inset);
+  border: 1px solid var(--settings-border);
+  border-radius: 8px;
   font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 11.5px;
+  font-variant-ligatures: none;
+  line-height: 17px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1912,28 +1975,84 @@
   color: var(--settings-danger);
 }
 
-.settings-update-progress {
-  width: 100%;
-  height: 8px;
-  accent-color: var(--settings-focus);
+.settings-update-progress-group {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
 }
 
-.settings-update-progress-detail {
+.settings-update-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--settings-text) 10%, transparent);
+  overflow: hidden;
+}
+
+.settings-update-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--settings-focus);
+  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-update-progress-detail,
+.settings-update-progress-percent {
   color: var(--settings-muted);
   font-size: 12px;
   line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-update-progress-percent {
+  flex: none;
+  color: var(--settings-text);
+  font-weight: 500;
 }
 
 /* Release notes scroll with the page; a scroller inside a scroller traps the wheel. */
 .settings-update-notes-section {
+  display: grid;
+  gap: 8px;
   min-width: 0;
-  margin-top: 24px;
-  padding-top: 24px;
-  border-top: 1px solid var(--settings-divider);
+  margin-top: 22px;
 }
 
 .settings-update-notes-section:empty {
   display: none;
+}
+
+.settings-update-notes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 2px;
+}
+
+.settings-update-notes-version {
+  color: var(--settings-subtle);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+}
+
+.settings-update-notes-card {
+  min-width: 0;
+  padding: 16px 18px;
+  background: var(--settings-panel);
+  border: 1px solid var(--settings-border);
+  border-radius: 12px;
 }
 
 .settings-update-notes {
@@ -1941,7 +2060,7 @@
   min-width: 0;
   gap: 12px;
   color: var(--settings-text);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 22px;
   overflow-wrap: anywhere;
 }
@@ -1966,12 +2085,12 @@
 }
 
 .settings-update-notes h1 {
-  font-size: 16px;
-  line-height: 24px;
+  font-size: 15.5px;
+  line-height: 23px;
 }
 
 .settings-update-notes h2 {
-  font-size: 15px;
+  font-size: 14.5px;
   line-height: 22px;
 }
 
@@ -1979,8 +2098,8 @@
 .settings-update-notes h4,
 .settings-update-notes h5,
 .settings-update-notes h6 {
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13.5px;
+  line-height: 21px;
 }
 
 .settings-update-notes p,
@@ -1993,7 +2112,7 @@
 
 .settings-update-notes ul,
 .settings-update-notes ol {
-  padding-left: 24px;
+  padding-left: 22px;
 }
 
 .settings-update-notes li {
@@ -2013,8 +2132,8 @@
   display: block;
   margin-top: 3px;
   color: var(--settings-muted);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: 12.5px;
+  line-height: 19px;
 }
 
 .settings-update-notes blockquote {
@@ -2022,6 +2141,7 @@
   color: var(--settings-muted);
   border-left: 3px solid var(--settings-focus);
   background: var(--settings-surface);
+  border-radius: 0 6px 6px 0;
 }
 
 .settings-update-notes hr {
@@ -2048,6 +2168,7 @@
 .settings-update-notes code {
   font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font-size: 12px;
+  font-variant-ligatures: none;
 }
 
 .settings-update-notes :not(pre) > code {
@@ -2074,28 +2195,57 @@
 .settings-update-notes details {
   min-width: 0;
   border: 1px solid var(--settings-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--settings-surface);
+  overflow: hidden;
 }
 
 .settings-update-notes summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding: 9px 12px;
   color: var(--settings-text);
   font-size: 13px;
   font-weight: 500;
   line-height: 20px;
+  list-style: none;
   cursor: pointer;
   user-select: none;
+  transition: background-color 120ms ease;
+}
+
+.settings-update-notes summary::-webkit-details-marker {
+  display: none;
 }
 
 .settings-update-notes summary:hover {
   background: var(--settings-hover);
-  border-radius: 7px;
+}
+
+.settings-update-notes summary:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: -2px;
+}
+
+.settings-update-notes-summary-label {
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-update-notes-chevron {
+  flex: none;
+  color: var(--settings-muted);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .settings-update-notes details[open] > summary {
   border-bottom: 1px solid var(--settings-divider);
-  border-radius: 7px 7px 0 0;
+}
+
+.settings-update-notes details[open] > summary .settings-update-notes-chevron {
+  transform: rotate(180deg);
 }
 
 .settings-update-notes-details-body {
@@ -2103,36 +2253,128 @@
   min-width: 0;
   gap: 10px;
   padding: 12px;
-}
-
-/* Manual update sits directly under the status panel, not behind a disclosure:
-   automatic updates can fail for machine-local reasons and this is the way out. */
-.settings-macos-signing {
-  display: grid;
-  gap: 8px;
-  margin-top: 14px;
-  padding: 16px 18px;
   background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
 }
 
-.settings-macos-signing[hidden] {
+/* Grouped settings sections on the Updates page (aligned with Appearance / About). */
+.settings-update-group,
+.settings-update-controls {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+.settings-update-group[hidden],
+.settings-update-controls[hidden] {
   display: none;
 }
 
-.settings-macos-signing__row {
+.settings-update-group__title {
+  margin: 0;
+  padding-inline: 2px;
+  color: var(--settings-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.settings-update-group__card {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--settings-panel);
+  border: 1px solid var(--settings-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.settings-macos-signing .settings-update-group__card {
+  overflow: visible;
+}
+
+.settings-update-group__card > :not([hidden]) ~ :not([hidden]) {
+  border-top: 1px solid var(--settings-divider);
+}
+
+.settings-update-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px 16px;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  min-height: 54px;
+  padding: 12px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--settings-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  transition: background-color 120ms ease;
+}
+
+.settings-update-row--interactive {
+  cursor: pointer;
+}
+
+.settings-update-row--interactive:hover {
+  background: var(--settings-hover);
+}
+
+.settings-update-row--interactive:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: -2px;
+}
+
+.settings-update-row__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-update-row__title {
+  color: var(--settings-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 19px;
+}
+
+.settings-update-row__desc {
+  color: var(--settings-muted);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.settings-update-row__trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  color: var(--settings-subtle);
+}
+
+.settings-update-row__meta {
+  color: var(--settings-muted);
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font-size: 11.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+}
+
+.settings-macos-signing__row {
+  flex-wrap: wrap;
+  gap: 10px 16px;
 }
 
 .settings-macos-signing__copy {
   display: grid;
-  gap: 4px;
-  flex: 1 1 260px;
+  gap: 2px;
+  flex: 1 1 240px;
   min-width: 0;
 }
 
@@ -2140,33 +2382,31 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .settings-macos-signing__title {
   color: var(--settings-text);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 20px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 19px;
+  cursor: pointer;
 }
 
 .settings-macos-signing__badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 8px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
-  line-height: 18px;
-  border: 1px solid currentColor;
-}
-
-.settings-macos-signing__badge[data-state="enabled"] {
-  color: var(--settings-success, #16a34a);
+  font-weight: 500;
+  line-height: 16px;
 }
 
 .settings-macos-signing__badge[data-state="warn"] {
-  color: var(--settings-warning, #d97706);
+  color: var(--settings-warning);
+  background: color-mix(in srgb, var(--settings-warning) 14%, transparent);
 }
 
 .settings-macos-signing__description {
@@ -2177,50 +2417,199 @@
 }
 
 .settings-macos-signing__actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
   flex-shrink: 0;
 }
 
-.settings-update-controls {
-  display: grid;
-  min-width: 0;
-  gap: 10px;
-  margin-top: 24px;
-}
-
-.settings-update-controls.is-quiet {
-  margin-top: 10px;
-}
-
-.settings-update-controls.is-quiet .settings-update-manual-title {
-  display: none;
-}
-
-.settings-update-controls.is-quiet .settings-update-link {
-  min-height: 0;
-  padding: 0;
+.settings-macos-signing__busy {
   color: var(--settings-muted);
-  background: transparent;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-macos-signing__error-row {
+  padding: 10px 16px 12px;
+  background: color-mix(in srgb, var(--settings-danger) 5%, var(--settings-panel));
+  border-radius: 0 0 11px 11px;
+}
+
+/* Inline help tooltip for settings rows (hover, keyboard focus, Escape to dismiss). */
+.settings-update-help {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.settings-update-help__trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
   border: 0;
-}
-
-.settings-update-controls.is-quiet .settings-update-link:hover {
-  color: var(--settings-text);
+  border-radius: 999px;
   background: transparent;
+  color: var(--settings-subtle);
+  cursor: help;
+  transition: color 120ms ease;
 }
 
-.settings-update-manual-title {
+.settings-update-help__trigger:hover,
+.settings-update-help__trigger:focus-visible {
   color: var(--settings-text);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 22px;
+}
+
+.settings-update-help__trigger:focus-visible {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 2px;
+}
+
+.settings-update-help__tooltip {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: min(300px, 72vw);
+  padding: 10px 12px;
+  color: var(--settings-text);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  background: var(--settings-panel);
+  border: 1px solid var(--settings-border);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--settings-text) 14%, transparent);
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+
+.settings-update-help:hover .settings-update-help__tooltip,
+.settings-update-help:focus-within .settings-update-help__tooltip {
+  visibility: visible;
+  opacity: 1;
+}
+
+.settings-update-help__list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 16px;
+}
+
+/* Tactile pill switch (referenced from affectui-switch), mapped to --settings-* tokens. */
+.settings-affect-switch {
+  --swc-w: 34px;
+  --swc-h: 20px;
+  --swc-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  height: max(var(--swc-h), 20px);
+}
+
+.settings-affect-switch[data-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.settings-affect-switch__input {
+  position: absolute;
+  inset: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.settings-affect-switch__input:disabled {
+  cursor: not-allowed;
+}
+
+.settings-affect-switch__track {
+  position: relative;
+  display: block;
+  width: var(--swc-w);
+  height: var(--swc-h);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--settings-text) 16%, transparent);
+  pointer-events: none;
+  transition: background-color 180ms ease;
+}
+
+.settings-affect-switch__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc(var(--swc-h) - 4px);
+  height: calc(var(--swc-h) - 4px);
+  border-radius: 999px;
+  background: white;
+  box-shadow: 0 1px 2px color-mix(in srgb, black 24%, transparent);
+  transition:
+    transform 240ms var(--swc-ease),
+    width 150ms var(--swc-ease);
+}
+
+.settings-affect-switch:hover
+  .settings-affect-switch__input:not(:disabled):not(:checked)
+  + .settings-affect-switch__track {
+  background: color-mix(in srgb, var(--settings-text) 24%, transparent);
+}
+
+.settings-affect-switch__input:checked + .settings-affect-switch__track {
+  background: var(--settings-focus);
+}
+
+.settings-affect-switch:hover
+  .settings-affect-switch__input:not(:disabled):checked
+  + .settings-affect-switch__track {
+  background: color-mix(in srgb, var(--settings-focus) 88%, var(--settings-text));
+}
+
+.settings-affect-switch__input:checked
+  + .settings-affect-switch__track
+  .settings-affect-switch__thumb {
+  transform: translateX(calc(var(--swc-w) - var(--swc-h)));
+}
+
+.settings-affect-switch__input:active:not(:disabled)
+  + .settings-affect-switch__track
+  .settings-affect-switch__thumb {
+  width: calc(var(--swc-h) + 1px);
+}
+
+.settings-affect-switch__input:active:not(:disabled):checked
+  + .settings-affect-switch__track
+  .settings-affect-switch__thumb {
+  transform: translateX(calc(var(--swc-w) - var(--swc-h) - 5px));
+}
+
+.settings-affect-switch__input:focus-visible + .settings-affect-switch__track {
+  outline: 2px solid var(--settings-focus);
+  outline-offset: 2px;
+}
+
+.settings-update-controls[data-fallback="true"] .settings-update-group__card {
+  border-color: color-mix(in srgb, var(--settings-danger) 28%, var(--settings-border));
 }
 
 .settings-update-manual {
   display: grid;
   min-width: 0;
   gap: 8px;
+  padding: 12px 16px;
+}
+
+.settings-update-controls[data-fallback="true"] .settings-update-manual {
+  background: color-mix(in srgb, var(--settings-danger) 6%, var(--settings-panel));
 }
 
 .settings-update-manual[hidden] {
@@ -2236,25 +2625,30 @@
 
 .settings-update-manual-description.is-fallback {
   color: var(--settings-danger);
+  font-weight: 500;
 }
 
 .settings-update-command {
   display: flex;
   align-items: stretch;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
+  background: var(--settings-surface);
   border: 1px solid var(--settings-border);
-  border-radius: 6px;
+  border-radius: 8px;
 }
 
 .settings-update-command code {
   min-width: 0;
   flex: 1;
-  padding: 9px 12px;
+  padding: 8px 12px;
   overflow-x: auto;
+  scrollbar-width: thin;
   color: var(--settings-text);
   font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   font-size: 12px;
+  font-variant-ligatures: none;
   line-height: 20px;
   white-space: nowrap;
 }
@@ -2267,15 +2661,27 @@
   padding: 0 12px;
   color: var(--settings-muted);
   font-size: 12px;
+  font-weight: 500;
   background: transparent;
   border: 0;
   border-left: 1px solid var(--settings-border);
   cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
 }
 
 .settings-update-command__copy:hover {
   color: var(--settings-text);
   background: var(--settings-hover);
+}
+
+.settings-update-command__copy[data-copy-state="copied"] {
+  color: var(--settings-success);
+}
+
+.settings-update-command__copy[data-copy-state="failed"] {
+  color: var(--settings-danger);
 }
 
 .settings-update-command__copy:focus-visible {
@@ -2287,7 +2693,7 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
@@ -2365,22 +2771,22 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 12px 16px;
-  margin-top: 16px;
-  padding: 12px 14px;
-  background: var(--settings-panel);
-  border: 1px solid var(--settings-border);
-  border-radius: 12px;
+  gap: 10px 14px;
+  margin-top: 20px;
+  padding: 10px 14px;
+  background: color-mix(in srgb, var(--settings-surface) 72%, transparent);
+  border: 0;
+  border-radius: 10px;
 }
 
 .settings-update-star__copy {
   margin: 0;
-  min-width: min(100%, 16rem);
+  min-width: min(100%, 14rem);
   flex: 1;
   color: var(--settings-muted);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 18px;
 }
 
 .settings-github-actions {
@@ -2426,9 +2832,9 @@
 
 .settings-github-pill.is-starred {
   cursor: default;
-  color: light-dark(#593100, #ffe5ae);
-  background: light-dark(#ffdf9a, #513317);
-  border-color: light-dark(#e0aa51, #875e2b);
+  color: var(--settings-warning);
+  background: color-mix(in srgb, var(--settings-warning) 10%, transparent);
+  border-color: color-mix(in srgb, var(--settings-warning) 22%, transparent);
 }
 
 .settings-github-star-mark {
@@ -2437,7 +2843,7 @@
   place-items: center;
   width: 14px;
   height: 14px;
-  color: light-dark(#d98200, #fbbf24);
+  color: var(--settings-warning);
 }
 
 .settings-github-star-svg {
@@ -2630,13 +3036,22 @@
     line-height: 26px;
   }
 
-  .settings-update-metadata {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
+  .settings-update-card__top {
+    padding: 14px 16px;
   }
 
-  .settings-update-panel {
-    padding: 16px;
+  .settings-update-panel,
+  .settings-update-panel[data-inline] {
+    padding: 12px 16px;
+  }
+
+  .settings-update-row,
+  .settings-update-manual {
+    padding: 12px 14px;
+  }
+
+  .settings-update-notes-card {
+    padding: 14px 16px;
   }
 
   .settings-status-row {
@@ -3265,6 +3680,36 @@
   display: block;
   width: 100%;
   min-width: 0;
+}
+
+@media (pointer: coarse) {
+  .settings-update-page .settings-command-button,
+  .settings-update-command__copy,
+  .settings-update-notes summary,
+  .settings-update-page .settings-github-pill {
+    min-height: 44px;
+  }
+
+  .settings-update-row {
+    min-height: 56px;
+  }
+
+  .settings-update-help__trigger {
+    width: 44px;
+    height: 44px;
+    margin: -13px;
+  }
+
+  .settings-affect-switch {
+    --swc-w: 40px;
+    --swc-h: 24px;
+  }
+
+  .settings-affect-switch__input {
+    inset: -10px;
+    width: calc(100% + 20px);
+    height: calc(100% + 20px);
+  }
 }
 
 @media (max-width: 640px) {

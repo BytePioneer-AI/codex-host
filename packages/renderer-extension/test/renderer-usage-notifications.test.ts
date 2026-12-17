@@ -5,7 +5,10 @@ import type {
 import { describe, expect, it, vi } from "vitest";
 import { createRendererHostClients } from "../src/renderer-host-clients.js";
 import type { RendererMessageTarget } from "../src/renderer-manual-compaction.js";
-import { THREAD_USAGE_UPDATED_METHOD } from "../src/renderer-model-client.js";
+import {
+  THREAD_TREE_CHANGED_METHOD,
+  THREAD_USAGE_UPDATED_METHOD,
+} from "../src/renderer-model-client.js";
 
 type Listener = Parameters<RendererMessageTarget["addEventListener"]>[1];
 function fixture(hostId = "local") {
@@ -192,5 +195,21 @@ describe("Host usage notifications before Desktop's method filter", () => {
     expect(f.listeners.size).toBe(0);
     f.post();
     expect(f.manager.sendRequest).not.toHaveBeenCalled();
+  });
+  it("delivers the Thread tree change frame Desktop drops from native callbacks", () => {
+    const f = fixture();
+    const changed = vi.fn();
+    const unsubscribe = f.client.subscribeThreadTreeChanged?.(changed) ?? (() => {});
+    try {
+      f.post({ ...f.notification, method: THREAD_TREE_CHANGED_METHOD, params: {} });
+      f.post({ ...f.notification, method: "codexhost/groups/unknown", params: {} });
+      expect(changed).toHaveBeenCalledTimes(1);
+      unsubscribe();
+      expect(f.listeners.size).toBe(0);
+      f.post({ ...f.notification, method: THREAD_TREE_CHANGED_METHOD, params: {} });
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      f.clients.dispose();
+    }
   });
 });

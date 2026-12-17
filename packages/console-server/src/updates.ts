@@ -19,10 +19,10 @@ import {
   discoverRecentCompletedUpdateStatus,
   createNpmReleaseAvailability,
   fetchLatestCnbRelease,
-  fetchLatestGitHubRelease,
-  fetchLatestGitHubReleaseWithGitHubCli,
+  fetchLatestGitHubManifestRelease,
   fetchLatestNpmRelease,
   fetchLatestRelease,
+  formatUpdateError,
   readStagedUpdate,
   recoverUpdateOperationLock,
   resolveNpmRuntimePaths,
@@ -85,8 +85,10 @@ export interface CreateConsoleUpdatesOptions {
 }
 
 function boundedError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.slice(0, ERROR_MAX_LENGTH) || "Update operation failed";
+  return formatUpdateError(error, {
+    maxLength: ERROR_MAX_LENGTH,
+    fallback: "Update operation failed",
+  });
 }
 
 function publicStatus(status: BackgroundUpdateStatus): UpdateStatus {
@@ -128,14 +130,7 @@ export function createConsoleUpdates(options: CreateConsoleUpdatesOptions): Cons
       timeoutMs: 15_000,
       ...(signal ? { signal } : {}),
       ...(currentVersion ? { currentVersion } : {}),
-      fetchGitHub: async (githubSignal) => {
-        const authenticated = await fetchLatestGitHubReleaseWithGitHubCli({
-          environment,
-          platform,
-          signal: githubSignal,
-        });
-        return authenticated ?? fetchLatestGitHubRelease({ signal: githubSignal });
-      },
+      fetchGitHub: (githubSignal) => fetchLatestGitHubManifestRelease({ signal: githubSignal }),
       fetchCnb: (cnbSignal) => fetchLatestCnbRelease({ signal: cnbSignal }),
     });
   };

@@ -246,6 +246,20 @@ describe("Grok native Session import discovery", () => {
         },
       ],
     });
+    // 2.0.x unified session quoting the subagent marker in normal user prompt (must stay importable)
+    await writeUnifiedGrokSession(f.home, {
+      cwd: f.cwd,
+      sessionId: "s-unified-quoted-marker",
+      title: "Quoted Marker",
+      updatedAtMs: 1_797_224_607_000,
+      turns: [
+        {
+          promptId: "p-q1",
+          userText: "Why does it say You are running as a subagent under a parent agent.?",
+          assistantText: "Explanation",
+        },
+      ],
+    });
     // 2.0.x unified empty session (0 turns -> not importable)
     await writeUnifiedGrokSession(f.home, {
       cwd: f.cwd,
@@ -268,6 +282,7 @@ describe("Grok native Session import discovery", () => {
     expect([...byId.keys()].sort()).toEqual([
       "s-legacy-only",
       "s-unified-live",
+      "s-unified-quoted-marker",
       "s-unified-stale",
       "s-upgraded",
     ]);

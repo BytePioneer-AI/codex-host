@@ -61,7 +61,7 @@ describe("macOS Aqua Harness broker", () => {
     await client.close();
   });
 
-  it("forwards availability inspection purpose and rejects unsupported fields", async () => {
+  it("forwards inspection options and rejects unsupported fields", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "cx-broker-inspect-"));
     roots.push(root);
     const descriptorPath = path.join(root, "broker.json");
@@ -77,8 +77,14 @@ describe("macOS Aqua Harness broker", () => {
       const input = { cwd: root, refresh: true, purpose: "availability" as const };
       await expect(client.inspect(input)).resolves.toMatchObject({ status: "ready" });
       expect(inspect).toHaveBeenLastCalledWith(input);
+      for (const credentialAccess of ["allow", "retry"] as const) {
+        const request = { cwd: root, refresh: credentialAccess === "retry", credentialAccess };
+        await expect(client.inspect(request)).resolves.toMatchObject({ status: "ready" });
+        expect(inspect).toHaveBeenLastCalledWith(request);
+      }
       await expect(client.inspect({ cwd: root })).resolves.toMatchObject({ status: "ready" });
       expect(inspect).toHaveBeenLastCalledWith({ cwd: root });
+      inspect.mockClear();
       await expect(
         // @ts-expect-error Invalid wire values must still be rejected at runtime.
         client.inspect({ purpose: "unsupported" }),
@@ -87,7 +93,11 @@ describe("macOS Aqua Harness broker", () => {
         // @ts-expect-error Unknown wire fields must not reach the native Adapter.
         client.inspect({ unknown: true }),
       ).resolves.toMatchObject({ status: "unavailable" });
-      expect(inspect).toHaveBeenCalledTimes(2);
+      await expect(
+        // @ts-expect-error Unsupported credential access must not reach the native Adapter.
+        client.inspect({ credentialAccess: "unsupported" }),
+      ).resolves.toMatchObject({ status: "unavailable" });
+      expect(inspect).not.toHaveBeenCalled();
     } finally {
       await client.close();
       await server.close();
@@ -1280,7 +1290,11 @@ describe("macOS Aqua Harness broker", () => {
       session.capabilities.steer = false;
       await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({ steer: false });
       session.capabilities.steer = true;
-      await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({ steer: true });
+      session.capabilities.confirmedSteer = "textAndImages";
+      await expect(opened.value.readCapabilities?.()).resolves.toMatchObject({
+        steer: true,
+        confirmedSteer: "textAndImages",
+      });
       const turnId = hostTurnIdSchema.parse("broker-steer-turn");
       await expect(
         opened.value.execute({
@@ -1294,6 +1308,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          imagePaths: ["/workspace/shot.png"],
         }),
       ).resolves.toEqual({ ok: true, value: { accepted: true } });
       expect(native.sessions[0]?.steers).toEqual([
@@ -1301,6 +1316,7 @@ describe("macOS Aqua Harness broker", () => {
           type: "turn.steer",
           turnId,
           input: [{ type: "text", text: "now" }],
+          imagePaths: ["/workspace/shot.png"],
         },
       ]);
       const execute = session.execute.bind(session);
@@ -1319,6 +1335,63 @@ describe("macOS Aqua Harness broker", () => {
       expect(session.steers).toHaveLength(2);
       await opened.value.close();
       await expect(opened.value.readCapabilities?.()).rejects.toThrow();
+    } finally {
+      await adapter.close();
+      await server.close();
+    }
+  });
+
+  it("delivers a Stop while a steer still waits for native consumption", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-harness-broker-"));
+    roots.push(root);
+    const descriptorPath = path.join(root, "broker-v1.json");
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\codexhost-harness-broker-${process.pid}-${randomUUID()}`
+        : path.join(root, "broker.sock");
+    const native = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    native.supportsSteer = true;
+    const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+    const adapter = new BrokeredHarnessAdapter({ descriptorPath });
+    try {
+      const opened = await adapter.open({ kind: "create", cwd: root });
+      if (!opened.ok) throw new Error(opened.error.message);
+      const session = native.sessions[0];
+      if (!session) throw new Error("Native Session was not opened");
+      const turnId = hostTurnIdSchema.parse("broker-steer-stop-turn");
+      await opened.value.execute({
+        type: "turn.start",
+        turnId,
+        input: [{ type: "text", text: "ping" }],
+      });
+
+      const gate = Promise.withResolvers<undefined>();
+      vi.spyOn(session, "execute").mockImplementationOnce(async (command: HostCommand) => {
+        if (command.type !== "turn.steer") throw new Error("expected steer");
+        await gate.promise;
+        return { ok: true as const, value: { accepted: true as const } };
+      });
+      let steerSettled = false;
+      const steer = opened.value.execute({
+        type: "turn.steer",
+        turnId,
+        input: [{ type: "text", text: "wait for the step boundary" }],
+      });
+      void steer.finally(() => {
+        steerSettled = true;
+      });
+      await vi.waitFor(() => expect(session.execute).toHaveBeenCalledTimes(1));
+
+      // The serial queue must not hold the Stop behind the waiting steer.
+      await expect(opened.value.execute({ type: "turn.cancel", turnId })).resolves.toEqual({
+        ok: true,
+        value: { cancellationRequested: true },
+      });
+      expect(steerSettled).toBe(false);
+
+      gate.resolve(undefined);
+      await expect(steer).resolves.toEqual({ ok: true, value: { accepted: true } });
+      await opened.value.close();
     } finally {
       await adapter.close();
       await server.close();

@@ -22,6 +22,11 @@ const emptyRolloutError = {
   code: -32603,
   message: `failed to read thread: thread-store internal error: failed to read session metadata ${rolloutPath}: rollout at ${rolloutPath} is empty`,
 };
+const windowsRolloutPath = String.raw`\\?\C:\synthetic\session with spaces\rollout-native-thread.jsonl`;
+const emptyHistoryError = {
+  code: -32603,
+  message: `failed to load thread history for thread native-thread: thread-store internal error: failed to read session metadata ${windowsRolloutPath}: rollout at ${windowsRolloutPath} is empty`,
+};
 const listTurnsUnsupportedError = {
   code: -32601,
   message: "list_turns is not supported yet",
@@ -346,6 +351,25 @@ it("waits for native session metadata instead of failing the first snapshot on a
   ]);
 });
 
+it("recovers the first turns page when loading history races an empty rollout", async () => {
+  const { channel, request } = snapshotChannel();
+  channel.observeStartedThread({ thread });
+  const turn = { id: "first-turn", status: "completed", items: [] };
+  let empty = true;
+  request.mockImplementation(async (method) => {
+    if (method === "thread/read") return { result: { thread } };
+    if (method !== "thread/turns/list") throw new Error(`Unexpected native method ${method}`);
+    if (empty) {
+      empty = false;
+      return { error: emptyHistoryError };
+    }
+    return { result: { data: [turn], nextCursor: null } };
+  });
+
+  const snapshot = await channel.snapshot("native-thread", {});
+  expect(snapshot.turnsPage.data).toEqual([turn]);
+});
+
 it("bounds empty-rollout retries and preserves a persistent native read error", async () => {
   const { channel, request } = snapshotChannel();
   request.mockResolvedValue({ error: emptyRolloutError });
@@ -357,6 +381,10 @@ it("bounds empty-rollout retries and preserves a persistent native read error", 
 
 it.each([
   { ...emptyRolloutError, code: -32600 },
+  {
+    ...emptyHistoryError,
+    message: emptyHistoryError.message.replace("thread native-thread:", "thread other-thread:"),
+  },
   { code: -32603, message: "failed to read thread: permission denied" },
   { code: -32093, message: "Timeout" },
   {
@@ -1377,4 +1405,193 @@ it.each(["snapshot", "answer"])("does not replay a late %s page after revert", a
   page.resolve({ result: { data: [{ id: "last", status: "completed", items: [item] }] } });
   await read;
   expect(channel.interactions(threadId)).toEqual([]);
+});
+
+it("preserves effectiveThinkingOptionId across partial same-model updates and readOnly unloaded snapshots", async () => {
+  const { channel } = snapshotChannel();
+  expect((await channel.snapshot("native-thread", {})).configuration).toMatchObject({
+    effectiveModel: { id: "gpt-5.4" },
+    effectiveThinkingOptionId: "high",
+  });
+
+  // Partial same-model thread/settings/updated omitting effort must keep the confirmed effort.
+  channel.observeMessage({
+    method: "thread/settings/updated",
+    params: {
+      threadId: "native-thread",
+      threadSettings: {
+        model: "gpt-5.4",
+        serviceTier: "priority",
+      },
+    },
+  });
+  expect((await channel.snapshot("native-thread", {})).configuration).toMatchObject({
+    effectiveModel: { id: "gpt-5.4", serviceTier: "priority" },
+    effectiveThinkingOptionId: "high",
+  });
+
+  // Unloading followed by a readOnly snapshot must keep the last confirmed thinking option instead of wiping it.
+  channel.observeMessage({
+    method: "thread/status/changed",
+    params: { threadId: "native-thread", status: { type: "notLoaded" } },
+  });
+  expect(
+    (await channel.snapshot("native-thread", {}, { readOnly: true })).configuration,
+  ).toMatchObject({
+    effectiveModel: { id: "gpt-5.4", serviceTier: "priority" },
+    effectiveThinkingOptionId: "high",
+  });
+});
+
+it("does not write reasoning_effort: null when switching collaborationMode on a persisted rollout with unconfirmed effort", async () => {
+  const issued: JsonObject[] = [];
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    respond: async () => {},
+    async request(method, params): Promise<NativeClientReply> {
+      if (method === "thread/resume") {
+        // Persisted rollout exists, but resume reply omits reasoningEffort.
+        return { result: { thread, model: "gpt-5.4" } };
+      }
+      if (method === "thread/read") return { result: { thread } };
+      if (method === "thread/queue/list") return { result: { data: [] } };
+      if (method === "thread/settings/update") {
+        issued.push(params);
+        queueMicrotask(() => {
+          channel.observeMessage({
+            method: "thread/settings/updated",
+            params: {
+              threadId: thread.id,
+              threadSettings: {
+                model: "gpt-5.4",
+                effort: "high",
+                collaborationMode: {
+                  mode: "plan",
+                  settings: { model: "gpt-5.4", reasoning_effort: "high" },
+                },
+              },
+            },
+          });
+        });
+        return { result: {} };
+      }
+      return { error: { code: -32601, message: `Unexpected ${method}` } };
+    },
+  });
+
+  expect(
+    await channel.request("codexhost/thread/collaboration-mode/select", {
+      threadId: thread.id,
+      mode: "plan",
+    }),
+  ).toEqual({ result: { mode: "plan" } });
+  expect(issued).toHaveLength(1);
+  const collabSettings = (
+    issued[0]?.collaborationMode as { settings: Record<string, unknown> } | undefined
+  )?.settings;
+  expect(collabSettings).toEqual({
+    model: "gpt-5.4",
+    developer_instructions: null,
+  });
+  expect(Object.hasOwn(collabSettings ?? {}, "reasoning_effort")).toBe(false);
+});
+
+function firstHistoryChannel(pages: Array<NativeClientReply | "hang">) {
+  const { channel, request } = snapshotChannel();
+  const implementation = request.getMockImplementation();
+  if (!implementation) throw new Error("Missing native fixture");
+  let listed = 0;
+  request.mockImplementation(async (method) => {
+    if (method !== "thread/turns/list") return implementation(method);
+    const page = pages[Math.min(listed++, pages.length - 1)];
+    return page === "hang" ? new Promise<NativeClientReply>(() => {}) : page;
+  });
+  const lists = () =>
+    request.mock.calls.filter(([method]) => method === "thread/turns/list").length;
+  const read = (nativeFirstHistory: "new" | "turnSeen") =>
+    channel.snapshot("native-thread", { acknowledgeHistory: true, nativeFirstHistory });
+  return { channel, lists, read };
+}
+
+const openedTurn = {
+  id: "first-turn",
+  status: "completed",
+  items: [{ id: "user-1", type: "userMessage", content: [] }],
+};
+const emptyPage: NativeClientReply = { result: { data: [], nextCursor: null } };
+const notMaterialized: NativeClientReply = {
+  error: {
+    code: -32600,
+    message: `thread ${thread.id} is not materialized yet; thread/turns/list is unavailable before first user message`,
+  },
+};
+
+it.each([
+  ["turnSeen", "a legal empty page", emptyPage],
+  ["turnSeen", "the not-materialized error", notMaterialized],
+  [
+    "new",
+    "a running Turn without items",
+    {
+      result: { data: [{ id: "first-turn", status: "inProgress", items: [] }], nextCursor: null },
+    },
+  ],
+  [
+    "new",
+    "pagination unsupported without a started-Thread record",
+    { error: listTurnsUnsupportedError },
+  ],
+] as const)("rereads the first page for %s while it is %s", async (mode, _case, pending) => {
+  const { lists, read } = firstHistoryChannel([
+    pending,
+    pending,
+    { result: { data: [openedTurn], nextCursor: null } },
+  ]);
+  expect((await read(mode)).turnsPage.data).toEqual([openedTurn]);
+  expect(lists()).toBe(3);
+});
+
+it("treats an empty page or the not-materialized error before the first send as final", async () => {
+  for (const page of [emptyPage, notMaterialized]) {
+    const { lists, read } = firstHistoryChannel([page]);
+    expect((await read("new")).turnsPage).toEqual({ data: [], nextCursor: null });
+    expect(lists()).toBe(1);
+  }
+});
+
+it("ends a persistent opening page with a read error after five reads, never an empty page", async () => {
+  const empty = firstHistoryChannel([emptyPage]);
+  await expect(empty.read("turnSeen")).rejects.toMatchObject({
+    message: "First-turn history is not ready yet",
+  });
+  expect(empty.lists()).toBe(5);
+  const unsupported = firstHistoryChannel([{ error: listTurnsUnsupportedError }]);
+  await expect(unsupported.read("new")).rejects.toMatchObject(listTurnsUnsupportedError);
+  expect(unsupported.lists()).toBe(5);
+});
+
+it("gives up at the shared deadline without waiting for a stuck retry or publishing it", async () => {
+  const { lists, read } = firstHistoryChannel([emptyPage, "hang"]);
+  const started = performance.now();
+  await expect(read("turnSeen")).rejects.toMatchObject({
+    message: "First-turn history is not ready yet",
+  });
+  expect(performance.now() - started).toBeLessThan(3000);
+  expect(lists()).toBe(2);
+});
+
+it.each([
+  [{ result: { nextCursor: null } }, "a missing data array"],
+  [{ result: { data: [], nextCursor: "older" } }, "an empty page with a next cursor"],
+] as const)("rejects %s instead of substituting an empty page", async (page) => {
+  const { read } = firstHistoryChannel([page]);
+  await expect(read("new")).rejects.toMatchObject({
+    message: "Native Codex returned an invalid Turn page",
+  });
+});
+
+it("ignores the hint without acknowledged history", async () => {
+  const { channel, lists } = firstHistoryChannel([emptyPage]);
+  await channel.snapshot("native-thread", { nativeFirstHistory: "turnSeen" });
+  expect(lists()).toBe(1);
 });

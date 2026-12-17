@@ -118,6 +118,7 @@ import {
   PiRpcFaultError,
   PiRpcBusyError,
   PiRpcSession,
+  PiRpcSteerNotTakenError,
   PiRpcSteerRejectedError,
   PiRpcSteerTargetEndedError,
   PiRpcUnsupportedCommandError,
@@ -502,6 +503,7 @@ class PiHarnessSession implements HarnessSession {
       autonomousTurns: { observe: true },
       subagents: { observe: true, readTranscript: true },
       // Root Tools provide an admission window; the transport also checks native receipt order.
+      confirmedSteer: "text" as const,
       get steer(): boolean {
         return session.#canSteerActiveTurn();
       },
@@ -857,7 +859,10 @@ class PiHarnessSession implements HarnessSession {
 
   close(): Promise<void> {
     if (!this.#closePromise) {
-      this.#closePromise = this.#close().finally(this.#onClosed);
+      this.#closePromise = this.#close().then(this.#onClosed, (error: unknown) => {
+        this.#closePromise = null;
+        throw error;
+      });
     }
     return this.#closePromise;
   }
@@ -1265,7 +1270,6 @@ class PiHarnessSession implements HarnessSession {
       active &&
       !active.cancellationRequested &&
       active.acceptingSteers &&
-      active.tools.size > 0 &&
       this.#transport,
     );
   }
@@ -1301,7 +1305,8 @@ class PiHarnessSession implements HarnessSession {
       await accepted;
       return { ok: true, value: { accepted: true } };
     } catch (error) {
-      if (error instanceof PiRpcSteerRejectedError) {
+      if (error instanceof PiRpcSteerRejectedError || error instanceof PiRpcSteerNotTakenError) {
+        // Nothing reached this Turn: the Host may deliver the input as the next one.
         return { ok: false, error: invalidState(error.message) };
       }
       if (error instanceof PiRpcSteerTargetEndedError) active.steerFailure = error;

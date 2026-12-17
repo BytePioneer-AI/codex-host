@@ -17,6 +17,7 @@ import {
   type RelatedThreadViewerInjected,
 } from "./RelatedThreadViewer.tsx";
 import { SubagentGroupRow, type SubagentGroupRowInjected } from "./SubagentGroupRow.tsx";
+import { registerSideChat } from "./register-side-chat.ts";
 import {
   parseRelatedThreadAddress,
   RELATED_THREAD_ADDRESS_PREFIX,
@@ -48,6 +49,7 @@ declare module "@deepseek-ai/dsh-client-ui-sidebar-right/client" {
 export interface RelatedThreadsController {
   readonly store: RelatedThreadsStore;
   readonly openList: (parentSessionId: SessionId) => void;
+  readonly openSideChat: (parentSessionId: SessionId) => void;
   readonly openAside: (target: RelatedThreadTarget) => void;
   readonly showUnavailableNotice: (offline?: boolean) => void;
   readonly openWhenParentReady: (target: RelatedThreadTarget, navigation: AbortSignal) => void;
@@ -69,6 +71,8 @@ export function registerRelatedThreads(
     );
     ctx.effect(() => () => store.dispose(), "ui-codexhost: related-threads store");
   }
+
+  const sideChatController = registerSideChat(ctx, store);
 
   const openPanel = (parentSessionId: SessionId, params: RelatedThreadPanelNavParams): void => {
     const sidebar = ctx.sidebarRight;
@@ -93,7 +97,15 @@ export function registerRelatedThreads(
     openPanel(parentSessionId, { mode: "list" });
   };
 
+  const openSideChat = (parentSessionId: SessionId): void => {
+    sideChatController.openSideChat(parentSessionId);
+  };
+
   const openAside = (target: RelatedThreadTarget): void => {
+    if (target.kind === "sidechat") {
+      sideChatController.openTarget(target);
+      return;
+    }
     openPanel(target.parentId as SessionId, { mode: "detail", target });
   };
 
@@ -122,9 +134,9 @@ export function registerRelatedThreads(
       ctx.sidebarRightTabs.register({
         id: RELATED_THREAD_TAB_ID,
         kind: RELATED_THREAD_TAB_KIND,
-        patterns: [`${RELATED_THREAD_ADDRESS_PREFIX}**`],
+        patterns: [`${RELATED_THREAD_ADDRESS_PREFIX}subagent/**`],
         priority: "builtin",
-        canOpen: (address) => parseRelatedThreadAddress(address) !== undefined,
+        canOpen: (address) => parseRelatedThreadAddress(address)?.kind === "subagent",
         title: () => t("panel.tab.title"),
         guide: [
           {
@@ -232,5 +244,5 @@ export function registerRelatedThreads(
     "ui-codexhost: related-threads unavailable notice toast",
   );
 
-  return { store, openList, openAside, showUnavailableNotice, openWhenParentReady };
+  return { store, openList, openSideChat, openAside, showUnavailableNotice, openWhenParentReady };
 }

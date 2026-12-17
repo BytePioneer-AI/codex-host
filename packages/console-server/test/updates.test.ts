@@ -39,6 +39,7 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     ...original,
     fetchLatestGitHubReleaseWithGitHubCli: discovery.cli,
     fetchLatestGitHubRelease: discovery.http,
+    fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
@@ -681,5 +682,27 @@ describe("console updates", () => {
       installation: null,
       installationAvailable: false,
     });
+  });
+
+  it("surfaces expanded fetch causes and redacts proxy credentials from console check() errors", async () => {
+    const { target, environment } = await npmLayout();
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      environment,
+      stateDirectory: path.join(root, "state"),
+      fetchLatest: async () => {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect ETIMEDOUT via http://alice:pw@proxy.corp:3128"), {
+            code: "ETIMEDOUT",
+          }),
+        });
+      },
+    });
+    const result = await updates.check(target);
+    expect(result.error).toContain("fetch failed");
+    expect(result.error).toContain("ETIMEDOUT");
+    expect(result.error).toContain("http://proxy.corp:3128");
+    expect(result.error).not.toContain("alice");
+    expect(result.error).not.toContain("pw@");
   });
 });

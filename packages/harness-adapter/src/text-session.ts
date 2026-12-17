@@ -182,6 +182,8 @@ export interface TurnSteerCommand {
   type: "turn.steer";
   turnId: HostTurnId;
   input: HostTextInput[];
+  /** Only for confirmedSteer=textAndImages. Refuse before submission if any image cannot be included. */
+  imagePaths?: readonly string[] | undefined;
 }
 
 export interface TurnCancelCommand {
@@ -738,6 +740,15 @@ export interface HarnessSession {
 export interface HarnessSubagentCapability {
   /** Opts into availableOnly reads. Older plugins must never be called with this restriction. */
   readonly supportsAvailableOnly?: true;
+  /**
+   * Lightweight local read-only lookup of a native Subagent's current status.
+   * Must never start or resume a Session, transport, or broker, or mutate native state.
+   */
+  readStatus?(input: {
+    parent: NativeSessionRef;
+    nativeSubagentId: string;
+    cwd: string;
+  }): Promise<HostSubagentStatus | null>;
   readSnapshot(input: {
     parent: NativeSessionRef;
     nativeSubagentId: string;

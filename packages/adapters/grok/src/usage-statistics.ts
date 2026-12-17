@@ -8,6 +8,7 @@ import type {
   HarnessUsageStatisticsCapability,
 } from "@codexhost/harness-adapter";
 import {
+  jsonlPrefixStringField,
   jsonlRecords,
   jsonlUsageSources,
   nativeTimeMs,
@@ -136,29 +137,14 @@ async function readUnifiedForkedAtMs(
   return nativeTimeMs(forkCreatedAt?.trim()) ?? nativeTimeMs(metaCreatedAtMs);
 }
 
-async function readUnifiedGrokUsage(
-  file: string,
+function unifiedUsageEntries(
+  turns: readonly unknown[],
+  forkedAt: number | null,
+  session: { sessionId: string; cwd: string | undefined; title?: string },
   signal: AbortSignal,
-): Promise<HarnessUsageEntry[]> {
-  const directory = path.dirname(file);
-  const sessionId = path.basename(directory);
-  const [usageFile, meta] = await Promise.all([
-    readUnifiedSessionUsage(directory, signal),
-    readUnifiedSessionMeta(directory, sessionId, signal).catch(() => null),
-  ]);
-  if (!usageFile || !Array.isArray(usageFile.turns)) return [];
-  const forkedAt = await readUnifiedForkedAtMs(directory, meta?.createdAtMs, signal);
-  const title = usageSessionTitle(meta?.title);
-  const session = {
-    sessionId:
-      typeof usageFile.sessionId === "string" && usageFile.sessionId.length > 0
-        ? usageFile.sessionId
-        : sessionId,
-    cwd: meta?.cwd,
-    ...(title ? { title } : {}),
-  };
+): HarnessUsageEntry[] {
   const entries: HarnessUsageEntry[] = [];
-  for (const turn of usageFile.turns) {
+  for (const turn of turns) {
     signal.throwIfAborted();
     if (!isRecord(turn) || typeof turn.turnId !== "string" || turn.turnId.length === 0) continue;
     const at = nativeTimeMs(turn.endedAt);
@@ -180,6 +166,46 @@ async function readUnifiedGrokUsage(
     );
   }
   return entries;
+}
+
+async function readUnifiedGrokUsage(
+  file: string,
+  signal: AbortSignal,
+): Promise<HarnessUsageEntry[]> {
+  const directory = path.dirname(file);
+  const sessionId = path.basename(directory);
+  const [usageFile, meta] = await Promise.all([
+    readUnifiedSessionUsage(directory, signal),
+    readUnifiedSessionMeta(directory, sessionId, signal).catch(() => null),
+  ]);
+  if (!usageFile || !Array.isArray(usageFile.turns)) return [];
+  const forkedAt = await readUnifiedForkedAtMs(directory, meta?.createdAtMs, signal);
+  const title = usageSessionTitle(meta?.title);
+  const session = {
+    sessionId:
+      typeof usageFile.sessionId === "string" && usageFile.sessionId.length > 0
+        ? usageFile.sessionId
+        : sessionId,
+    cwd: meta?.cwd,
+    ...(title ? { title } : {}),
+  };
+  return unifiedUsageEntries(usageFile.turns, forkedAt, session, signal);
+}
+
+async function unifiedSourceHasUsage(sourceId: string, signal: AbortSignal): Promise<boolean> {
+  const directory = path.dirname(sourceId);
+  const sessionId = path.basename(directory);
+  try {
+    const usageFile = await readUnifiedSessionUsage(directory, signal);
+    if (!usageFile || !Array.isArray(usageFile.turns)) return false;
+    return (
+      unifiedUsageEntries(usageFile.turns, null, { sessionId, cwd: undefined }, signal).length > 0
+    );
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    // Unreadable usage.json will be surfaced when readSource reads it; do not double-count legacy.
+    return true;
+  }
 }
 
 async function unifiedUsageSources(
@@ -216,6 +242,8 @@ async function unifiedUsageSources(
  * semantics, so its cache counts are left unknown. A fork starts with copies of its source's
  * turns: those up to its creation are left out, and the Host's dedup catches the rest.
  */
+const GROK_SESSION_UPDATE_PATH = ["params", "update", "sessionUpdate"] as const;
+
 export async function readGrokUsage(
   file: string,
   signal: AbortSignal,
@@ -228,7 +256,17 @@ export async function readGrokUsage(
   let title = summary.title;
   const session = grokSession(file);
   const entries: HarnessUsageEntry[] = [];
-  for await (const line of jsonlRecords(file, '"sessionUpdate"', signal)) {
+  const matchGrokPrefix = (prefix: Buffer): boolean | null => {
+    const updateType = jsonlPrefixStringField(prefix, GROK_SESSION_UPDATE_PATH);
+    if (updateType === "turn_completed") return true;
+    if (updateType === "user_message_chunk") return !title;
+    return updateType === null ? null : false;
+  };
+  const filter = {
+    matchPrefix: matchGrokPrefix,
+    match: (rawLine: Buffer): boolean => matchGrokPrefix(rawLine) !== false,
+  };
+  for await (const line of jsonlRecords(file, filter, signal)) {
     const params = isRecord(line.params) ? line.params : {};
     const update = isRecord(params.update) ? params.update : {};
     if (!title && update.sessionUpdate === "user_message_chunk") {
@@ -268,10 +306,21 @@ export function createGrokUsageStatistics(
         jsonlUsageSources(grokLegacySessionsRoot(home), 2, signal),
         unifiedUsageSources(home, signal),
       ]);
-      return [
-        ...legacy.filter((source) => path.basename(source.id) === "updates.jsonl"),
-        ...unified,
-      ];
+      const unifiedBySessionId = new Map<string, string>();
+      for (const source of unified) {
+        unifiedBySessionId.set(path.basename(path.dirname(source.id)), source.id);
+      }
+      const legacyUpdates = legacy.filter((source) => path.basename(source.id) === "updates.jsonl");
+      const deduplicatedLegacy: HarnessUsageSource[] = [];
+      for (const source of legacyUpdates) {
+        const sessionId = path.basename(path.dirname(source.id));
+        const unifiedSourceId = unifiedBySessionId.get(sessionId);
+        if (unifiedSourceId && (await unifiedSourceHasUsage(unifiedSourceId, signal))) {
+          continue;
+        }
+        deduplicatedLegacy.push(source);
+      }
+      return [...deduplicatedLegacy, ...unified];
     },
     readSource: (id: string, signal: AbortSignal) => readGrokUsage(id, signal),
   });

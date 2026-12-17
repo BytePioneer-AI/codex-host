@@ -130,6 +130,7 @@ interface PendingAntigravityLogin {
   error?: string;
   stdoutTail: string;
   stderrTail: string;
+  submitted: boolean;
   cancelled: boolean;
   timedOut: boolean;
   timeoutTimer: ReturnType<typeof setTimeout> | null;
@@ -354,6 +355,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
 
   #activeLogin: PendingAntigravityLogin | null = null;
   #disposed = false;
+  readonly #backgroundSlotWrites = new Set<Promise<void>>();
 
   constructor(options: AntigravityAuthControllerOptions) {
     this.#command = options.command;
@@ -399,6 +401,16 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     this.#submitSettleWaitMs = deps.submitSettleWaitMs ?? SUBMIT_SETTLE_WAIT_MS;
     this.#loginTimeoutMs = deps.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
     this.#killGraceMs = deps.killGraceMs ?? PROCESS_CLOSE_TIMEOUT_MS;
+  }
+
+  /** Email of the Keyring account a newly spawned `agy` would use; undefined when unknown. */
+  async liveAccountEmail(): Promise<string | undefined> {
+    if (this.#disposed || detectAntigravityEnvOverrides(this.#environment).length) return undefined;
+    try {
+      return extractAntigravityEmail(await this.#storage.readLiveCredential());
+    } catch {
+      return undefined;
+    }
   }
 
   /** Reads persisted identity & subscription tier for the currently active slot, if known. */
@@ -589,20 +601,65 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       await this.#cancelPendingLogin(active);
       this.#activeLogin = null;
     }
+    if (this.#backgroundSlotWrites.size > 0) {
+      await Promise.allSettled([...this.#backgroundSlotWrites]);
+    }
+  }
+
+  #canAcceptManualSubmit(login: PendingAntigravityLogin): boolean {
+    if (login.submitted || login.cancelled || login.timedOut) return false;
+    if (login.state !== "waiting" && login.state !== "starting") return false;
+    if (login.child.exitCode !== null || login.child.signalCode !== null || login.child.killed) {
+      return false;
+    }
+    const stdin = login.child.stdin;
+    return Boolean(stdin && !stdin.destroyed && !stdin.writableEnded && stdin.writable);
   }
 
   #buildActiveLoginStatus(login: PendingAntigravityLogin): HarnessAuthActiveLogin {
+    const canSubmit = this.#canAcceptManualSubmit(login);
     return {
       loginId: login.loginId,
       methodId: ANTIGRAVITY_OAUTH_METHOD_ID,
       primitive: "browser-oauth",
       state: login.state,
       ...(login.verificationUri ? { verificationUri: login.verificationUri } : {}),
-      canSubmitCode: true,
-      canSubmitCallback: true,
+      canSubmitCode: canSubmit,
+      canSubmitCallback: canSubmit,
       ...(login.instructions ? { instructions: login.instructions } : {}),
       ...(login.error ? { error: login.error } : {}),
     };
+  }
+
+  #scheduleStandbyQuotaInspection(slotId: string, payload: AntigravityOAuthTokenPayload): void {
+    if (this.#disposed) return;
+    void (async () => {
+      try {
+        const reading = await this.#inspectSlotQuota(payload);
+        if (!reading || this.#disposed) return;
+        const writeTask = this.#slotStore.withLock(async () => {
+          if (this.#disposed) return;
+          const latest = await this.#slotStore.readIndex();
+          const savedPos = latest.slots.findIndex((slot) => slot.id === slotId);
+          if (savedPos < 0) return;
+          latest.slots[savedPos] = {
+            ...latest.slots[savedPos]!,
+            cachedCredits: reading.credits,
+            cachedQuotaUpdatedAt: reading.observedAt,
+            ...(reading.plan ? { plan: reading.plan } : {}),
+          };
+          await this.#slotStore.writeIndex(latest);
+        });
+        this.#backgroundSlotWrites.add(writeTask);
+        try {
+          await writeTask;
+        } finally {
+          this.#backgroundSlotWrites.delete(writeTask);
+        }
+      } catch {
+        // Best-effort background quota capture for newly added standby slot.
+      }
+    })();
   }
 
   #assertNoEnvOverrides(): void {
@@ -769,14 +826,14 @@ export class AntigravityAuthController implements HarnessAuthCapability {
         }
       };
 
-      await this.#storage.writeLiveCredential(targetPayload);
       let readBack: AntigravityOAuthTokenPayload | null;
       try {
+        await this.#storage.writeLiveCredential(targetPayload);
         readBack = await this.#storage.readLiveCredential();
       } catch (error) {
         await rollback();
         throw new Error(
-          `Antigravity Keyring readback failed after switch; rolled back previous credentials (${error instanceof Error ? error.message : String(error)})`,
+          `Antigravity credential switch failed; attempted to restore previous credentials (${error instanceof Error ? error.message : String(error)})`,
         );
       }
 
@@ -957,6 +1014,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       state: "starting",
       stdoutTail: "",
       stderrTail: "",
+      submitted: false,
       cancelled: false,
       timedOut: false,
       timeoutTimer: null,
@@ -1168,24 +1226,10 @@ export class AntigravityAuthController implements HarnessAuthCapability {
       await this.#slotStore.writeIndex(index);
     });
 
-    // Capture an initial structured quota snapshot for newly added standby slots outside the slot lock.
+    // Capture an initial structured quota snapshot for newly added standby slots asynchronously
+    // so the OAuth login completes immediately after persisting credentials.
     if (addedStandbySlotId) {
-      const reading = await this.#inspectSlotQuota(fresh).catch(() => null);
-      if (reading && !this.#disposed) {
-        await this.#slotStore.withLock(async () => {
-          const latest = await this.#slotStore.readIndex();
-          const savedPos = latest.slots.findIndex((slot) => slot.id === addedStandbySlotId);
-          if (savedPos >= 0) {
-            latest.slots[savedPos] = {
-              ...latest.slots[savedPos]!,
-              cachedCredits: reading.credits,
-              cachedQuotaUpdatedAt: reading.observedAt,
-              ...(reading.plan ? { plan: reading.plan } : {}),
-            };
-            await this.#slotStore.writeIndex(latest);
-          }
-        });
-      }
+      this.#scheduleStandbyQuotaInspection(addedStandbySlotId, fresh);
     }
 
     if (activeChanged) {
@@ -1253,11 +1297,11 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     if (!active || active.loginId !== loginId) {
       throw new Error("No active Antigravity login matches the requested loginId");
     }
-    if (active.state !== "waiting" && active.state !== "starting") {
+    if (active.submitted || (active.state !== "waiting" && active.state !== "starting")) {
       throw new Error("The active Antigravity login is no longer accepting input");
     }
     const stdin = active.child.stdin;
-    if (!stdin || stdin.destroyed || !stdin.writable) {
+    if (!stdin || stdin.destroyed || stdin.writableEnded || !stdin.writable) {
       throw new Error("Antigravity login process stdin is no longer writable");
     }
     const line = input.replace(/[\r\n]+/gu, "").trim();
@@ -1268,6 +1312,7 @@ export class AntigravityAuthController implements HarnessAuthCapability {
     await new Promise<void>((resolve, reject) => {
       stdin.write(`${line}\n`, "utf8", (error) => (error ? reject(error) : resolve()));
     });
+    active.submitted = true;
 
     await Promise.race([
       active.completionPromise,

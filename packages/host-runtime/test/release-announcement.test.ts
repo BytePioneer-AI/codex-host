@@ -16,12 +16,13 @@ const noAnnouncement = { result: { announcement: null, unread: false } };
 const acknowledged = { result: { acknowledged: true } };
 const release = () =>
   Response.json({
-    tag_name: `v${version}`,
-    html_url: `https://github.com/BytePioneer-AI/codex-host/releases/tag/v${version}`,
-    published_at: "2026-11-22T00:00:00Z",
-    draft: false,
+    schemaVersion: 1,
+    tagName: `v${version}`,
+    version,
+    publishedAt: "2026-11-22T00:00:00Z",
     prerelease: false,
     body: "本次更新\n\n### 🧩 插件两端通用\nDesktop 和 Web 共用一套插件。\n— @BytePioneer-AI",
+    assets: [],
   });
 
 let directory: string;
@@ -77,15 +78,20 @@ test("persists a Desktop acknowledgement, skips automatic Web fetches, and allow
   expect(github).not.toHaveBeenCalled();
   const manual = await restarted.host.handleClientRequest(GET, { manual: true });
   expect(manual).toMatchObject({ result: { announcement: { version }, unread: false } });
-  expect(github).toHaveBeenCalledOnce();
+  const callsAfterManual = github.mock.calls.length;
+  expect(callsAfterManual).toBeGreaterThanOrEqual(1);
   await expect(restarted.host.handleClientRequest(GET, { manual: true })).resolves.toEqual(manual);
-  expect(github).toHaveBeenCalledOnce();
+  expect(github).toHaveBeenCalledTimes(callsAfterManual);
 });
 
-test("does not cache a GitHub failure and shares a successful result across concurrent queries", async () => {
-  github.mockRejectedValueOnce(new Error("network unavailable"));
+test("does not cache a mirror failure and shares a successful result across concurrent queries", async () => {
+  github
+    .mockRejectedValueOnce(new Error("github unavailable"))
+    .mockRejectedValueOnce(new Error("cnb unavailable"))
+    .mockRejectedValueOnce(new Error("r2 unavailable"));
   const { host } = startHost();
   await expect(host.handleClientRequest(GET, {})).resolves.toEqual(noAnnouncement);
+  const callsAfterFailure = github.mock.calls.length;
   const [first, second] = await Promise.all([
     host.handleClientRequest(GET, {}),
     host.handleClientRequest(GET, { manual: true }),
@@ -95,8 +101,10 @@ test("does not cache a GitHub failure and shares a successful result across conc
   expect(
     releaseAnnouncementGetResultSchema.safeParse("result" in first && first.result).success,
   ).toBe(true);
+  const callsAfterSuccess = github.mock.calls.length;
+  expect(callsAfterSuccess).toBe(callsAfterFailure * 2);
   await expect(host.handleClientRequest(GET, {})).resolves.toEqual(first);
-  expect(github).toHaveBeenCalledTimes(2);
+  expect(github).toHaveBeenCalledTimes(callsAfterSuccess);
 });
 
 test("rejects an acknowledgement for another version without recording it", async () => {

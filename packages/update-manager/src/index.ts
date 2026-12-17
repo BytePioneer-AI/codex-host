@@ -1,5 +1,11 @@
 export { readRuntimeMetadata } from "./runtime-metadata.js";
 export {
+  UPDATE_ERROR_MAX_LENGTH,
+  formatUpdateError,
+  sanitizeUpdateErrorText,
+  type FormatUpdateErrorOptions,
+} from "./error-format.js";
+export {
   artifactCandidateUrls,
   downloadArtifact,
   type ArtifactDownloadProgress,
@@ -21,18 +27,38 @@ export {
   type ReportReleaseDownloadOptions,
 } from "./download-telemetry.js";
 export {
+  OFFICIAL_R2_HOST,
   fetchWithAllowedRedirects,
   inferRedirectPolicy,
   isAllowedCnbHost,
   isAllowedGitHubHost,
+  isAllowedGitHubStaticHost,
+  isAllowedR2Host,
   validateAllowedHttpsUrl,
   type RedirectHostPolicy,
   type SafeRedirectFetchOptions,
   type SafeRedirectFetchResult,
 } from "./safe-fetch.js";
 export {
+  CODEXHOST_GITHUB_LATEST_MANIFEST_URL,
+  cnbTagManifestUrl,
+  fetchLatestGitHubManifestRelease,
+  fetchReleaseAnnouncementFromManifests,
+  githubLatestManifestUrl,
+  githubTagManifestUrl,
+  parseReleaseManifest,
+  parseReleaseManifestAnnouncement,
+  r2TagManifestUrl,
+  readBoundedResponseText,
+  resolveLatestGitHubTagViaHead,
+  type GitHubStaticManifestFetchOptions,
+  type ReleaseAnnouncementFetchOptions,
+  type ReleaseManifestParseOptions,
+} from "./release-manifest.js";
+export {
   attachMirrorDownloadCandidates,
   fetchLatestCnbRelease,
+  fetchLatestR2Release,
   fetchLatestRelease,
   parseCnbReleaseManifest,
   raceReleaseDiscovery,
@@ -41,8 +67,11 @@ export {
   type CnbReleaseFetchOptions,
   type CnbReleaseParseOptions,
   type LatestReleaseFetchOptions,
+  type R2MirrorOptions,
+  type R2ReleaseFetchOptions,
   type RaceReleaseDiscoveryOptions,
   type RaceReleaseDiscoveryResult,
+  type ReleaseDiscoverySource,
 } from "./cnb-release.js";
 export {
   UPDATE_RUNTIME_ENV,
@@ -58,8 +87,10 @@ export {
 export {
   CODEXHOST_CNB_LATEST_MANIFEST_URL,
   CODEXHOST_LATEST_RELEASE_URL,
+  CODEXHOST_R2_LATEST_MANIFEST_URL,
   OFFICIAL_CNB_REPO,
   OFFICIAL_GITHUB_REPO,
+  OFFICIAL_R2_MIRROR_ORIGIN,
   cnbAssetDownloadUrl,
   cnbLatestManifestUrl,
   compareSemanticVersions,
@@ -70,6 +101,8 @@ export {
   githubAssetDownloadUrl,
   githubReleaseNotesUrl,
   parseLatestGitHubRelease,
+  r2AssetDownloadUrl,
+  r2LatestManifestUrl,
   selectInstallerReleaseArtifact,
   type CodexhostLatestRelease,
   type CodexhostReleaseAsset,

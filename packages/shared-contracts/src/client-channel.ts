@@ -25,6 +25,7 @@ import {
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
@@ -163,6 +164,7 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_UPDATE_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -203,6 +205,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/revert",
   "thread/items/list",
   "thread/start",
+  "thread/inject_items",
   "thread/name/set",
   "codexhost/thread/title/generate",
   "thread/archive",
@@ -232,6 +235,7 @@ export const CLIENT_CHANNEL_METHODS = [
   CLIENT_THREAD_SECTION_MUTATIONS.update.method,
   CLIENT_THREAD_SECTION_MUTATIONS.delete.method,
   "codexhost/thread/pins/set",
+  "codexhost/thread/pins/reorder",
   "codexhost/harness/plugins/list",
   HARNESS_ENABLEMENT_GET_METHOD,
   HARNESS_ENABLEMENT_SET_METHOD,
@@ -305,6 +309,7 @@ export const CLIENT_CHANNEL_METHODS = [
 export const clientThreadSectionsSchema = z.object({
   [THREAD_SECTION_CAPABILITY]: z.literal(true).optional(),
   complete: z.literal(false).optional(),
+  officialUnavailable: z.boolean().optional(),
   sections: z.array(
     z.object({
       id: z.string().min(1),
@@ -329,6 +334,25 @@ export const clientThreadPinsSchema = z.object({ threadIds: z.array(z.string().m
 export const clientThreadPinParamsSchema = z
   .object({ threadId: z.string().min(1).max(1_024), pinned: z.boolean() })
   .strict();
+
+/** A single relative move. The visible snapshot is a precondition, never a replacement order. */
+export const clientThreadPinReorderSchema = z
+  .strictObject({
+    threadId: z.string().min(1).max(1024),
+    targetThreadId: z.string().min(1).max(1024),
+    position: z.enum(["before", "after"]),
+    expectedThreadIds: z.array(z.string().min(1).max(1024)).min(2).max(25_600),
+  })
+  .refine(({ threadId, targetThreadId, expectedThreadIds }) => {
+    const ids = new Set(expectedThreadIds);
+    return (
+      threadId !== targetThreadId &&
+      ids.size === expectedThreadIds.length &&
+      ids.has(threadId) &&
+      ids.has(targetThreadId)
+    );
+  });
+export type ClientThreadPinReorder = z.infer<typeof clientThreadPinReorderSchema>;
 
 /** Delegation parents for the sidebar tree; independent of native Subagent ownership. */
 export const clientThreadTreeReadParamsSchema = z.strictObject({
@@ -699,6 +723,11 @@ export const clientSnapshotRequestSchema = z.object({
    * unlocking Host-side unread steer protection for returned settled Turns. Background
    * observer snapshots (notifications, interaction/group sync) omit this flag. */
   acknowledgeHistory: z.boolean().optional(),
+  /** Local Web gateway to Host only: the Thread is a just-created official Codex Thread whose
+   * first-turn history may not be readable yet. `new` = nothing sent yet, `turnSeen` = a Turn
+   * is known to exist. Only shapes this foreground read; never forwarded to the native RPC
+   * and stripped by the public gateway. */
+  nativeFirstHistory: z.enum(["new", "turnSeen"]).optional(),
 });
 export type ClientSnapshotRequest = z.infer<typeof clientSnapshotRequestSchema>;
 export type ClientSnapshotOptions = Omit<ClientSnapshotRequest, "threadId">;

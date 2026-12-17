@@ -7,6 +7,8 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readlinkSync,
+  realpath,
   realpathSync,
   readSync,
   writeFileSync,
@@ -14,10 +16,12 @@ import {
 import {
   lstat as lstatAsync,
   open as openAsync,
+  readlink as readlinkAsync,
   realpath as realpathAsync,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { imageSize } from "image-size";
 import type { DataDir } from "./store.ts";
 import { RpcError } from "./transport.ts";
@@ -112,6 +116,8 @@ export function inspectImage(bytes: Buffer, mediaType?: string): PreparedImage {
 }
 
 export interface ReadImageFileOptions {
+  /** Only the server may supply this, for an observed local Codex imageView. */
+  readonly nativeViewCwd?: string | undefined;
   /** Optional tighter per-file byte cap applied before allocating a buffer. */
   readonly maxBytes?: number;
   /**
@@ -149,8 +155,38 @@ export function isSafeLocalImagePath(
   return !filePath.split("/").includes("..");
 }
 
+// A Windows temp/home alias may supply a different drive case from the tool's path.
+// Only the drive letter is case-insensitive here, even for case-sensitive directories.
+function sameImagePath(actual: string, expected: string, nativeViewCwd?: string): boolean {
+  return (
+    actual === expected ||
+    (process.platform === "win32" &&
+      !!nativeViewCwd &&
+      actual.slice(0, 2).toUpperCase() === expected.slice(0, 2).toUpperCase() &&
+      actual.slice(2) === expected.slice(2))
+  );
+}
+
+/** Only a project directory immediately below the native Thread cwd may redirect.
+ * Match one absolute link target plus the unchanged suffix, never an arbitrary realpath. */
+function viewProjectLink(path: string, cwd: string | undefined) {
+  if (process.platform !== "win32" || !cwd || !isSafeLocalImagePath(cwd)) return undefined;
+  const child = relative(cwd, path);
+  if (isAbsolute(child)) return undefined;
+  const [project, ...suffix] = child.split(sep);
+  if (!project || project === ".." || !suffix.length) return undefined;
+  return {
+    directory: join(cwd, project),
+    matches: (target: string, actual: string) =>
+      isSafeLocalImagePath(target) && join(target, ...suffix) === actual,
+  };
+}
+
 /** Bounded, read-only local raster access for authenticated media or authorized Thread attachments. */
-export function readImageFile(path: string): Buffer {
+export function readImageFile(
+  path: string,
+  nativeViewCwd?: string | (() => string | undefined),
+): Buffer {
   // Harness-written image links carry the POSIX-style drive prefix (`/D:/…`)
   // the workspace file service canonicalizes; Windows resolution would
   // otherwise read it as a `D:` directory under the current drive. A directory
@@ -160,8 +196,7 @@ export function readImageFile(path: string): Buffer {
   try {
     if (!isSafeLocalImagePath(path)) throw new Error("Invalid local image path");
     let expected = resolve(path);
-    // Permit system temp/home aliases, including macOS /tmp -> /private/tmp,
-    // not symlinks introduced within an attachment/workspace path.
+    // System temp/home aliases, including macOS /tmp -> /private/tmp, apply to all images.
     for (const root of [tmpdir(), homedir(), ...(process.platform === "darwin" ? ["/tmp"] : [])]) {
       const suffix = relative(resolve(root), expected);
       if (suffix && suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix)) {
@@ -169,8 +204,23 @@ export function readImageFile(path: string): Buffer {
         break;
       }
     }
-    if (realpathSync(path) !== expected || lstatSync(path).isSymbolicLink())
-      throw new Error("Image symlink refused");
+    if (lstatSync(path).isSymbolicLink()) throw new Error("Image symlink refused");
+    const actual = realpathSync(path);
+    // Only inspect reply text for a redirected Windows path, never for regular image reads.
+    if (
+      !sameImagePath(
+        actual,
+        expected,
+        typeof nativeViewCwd === "string" ? nativeViewCwd : undefined,
+      )
+    ) {
+      if (process.platform !== "win32") throw new Error("Image symlink refused");
+      const cwd = typeof nativeViewCwd === "function" ? nativeViewCwd() : nativeViewCwd;
+      const link = viewProjectLink(path, cwd);
+      if (!link || !link.matches(readlinkSync(link.directory), actual))
+        throw new Error("Image symlink refused");
+      path = actual;
+    }
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const before = fstatSync(fd);
     if (!before.isFile()) throw new Error("Invalid image file");
@@ -199,6 +249,10 @@ export function readImageFile(path: string): Buffer {
   }
 }
 
+// Match realpathSync for the exact target + suffix check. On Windows, fs/promises.realpath
+// uses the on-disk case and expands 8.3 names, while callback realpath preserves the spelling.
+const realpathForProjectView = promisify(realpath);
+
 /** Async counterpart to {@link readImageFile} that keeps large local image reads off the event loop. */
 export async function readImageFileAsync(
   path: string,
@@ -217,8 +271,15 @@ export async function readImageFileAsync(
       }
     }
     const [realPath, linkStat] = await Promise.all([realpathAsync(path), lstatAsync(path)]);
-    if (realPath !== expected || linkStat.isSymbolicLink())
-      throw new Error("Image symlink refused");
+    if (linkStat.isSymbolicLink()) throw new Error("Image symlink refused");
+    if (!sameImagePath(realPath, expected, options?.nativeViewCwd)) {
+      const link = viewProjectLink(path, options?.nativeViewCwd);
+      if (!link) throw new Error("Image symlink refused");
+      const target = await readlinkAsync(link.directory);
+      const actual = await realpathForProjectView(path);
+      if (!link.matches(target, actual)) throw new Error("Image symlink refused");
+      path = actual;
+    }
     handle = await openAsync(
       path,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,

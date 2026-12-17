@@ -1,3 +1,8 @@
+export {
+  isEscapedAt as isEscapedGroupMention,
+  maskGroupMentionLinks,
+} from "./group-mention-links.js";
+
 export const GROUP_CONTEXT_MAX_BYTES = 16_384;
 export const GROUP_SINGLE_MESSAGE_MAX_BYTES = 4_096;
 export const GROUP_MEMORY_BYTES_PER_KB = 1_024;
@@ -39,6 +44,7 @@ export const GROUPS_GET_METHOD = "codexhost/groups/get";
 export const GROUPS_CREATE_METHOD = "codexhost/groups/create";
 export const GROUPS_UPDATE_METHOD = "codexhost/groups/update";
 export const GROUPS_STOP_METHOD = "codexhost/groups/stop";
+export const GROUPS_STEER_WAKE_METHOD = "codexhost/groups/wake/steer";
 export const GROUPS_CANCEL_WAKE_METHOD = "codexhost/groups/wake/cancel";
 export const GROUPS_DELETE_METHOD = "codexhost/groups/delete";
 export const GROUPS_ADD_MEMBER_METHOD = "codexhost/groups/member/add";
@@ -67,11 +73,52 @@ export function groupMemberThreadKey(hostId: string | undefined, threadId: strin
   return hostId !== undefined && hostId.length > 0 ? `${hostId}\0${threadId}` : threadId;
 }
 
+/**
+ * Extra user inputs make a reply private unless the room delivered those exact inputs to
+ * this Turn. A group-looking prefix alone is not evidence of their origin.
+ */
+export function hasPrivateGroupInput(
+  items: readonly unknown[],
+  groupSteers: readonly string[] = [],
+  hasInitialInput = false,
+  identify: (text: string) => string = (text) => text,
+): boolean {
+  let index = 0;
+  for (const item of items) {
+    if (!item || typeof item !== "object" || !("type" in item) || item.type !== "userMessage")
+      continue;
+    if (!hasInitialInput) {
+      hasInitialInput = true;
+      continue;
+    }
+    const content = "content" in item ? item.content : "input" in item ? item.input : undefined;
+    if (
+      !Array.isArray(content) ||
+      index >= groupSteers.length ||
+      content[0]?.type !== "text" ||
+      typeof content[0].text !== "string" ||
+      identify(content[0].text) !== groupSteers[index++] ||
+      content.slice(1).some((part) => part?.type !== "localImage" && part?.type !== "image")
+    )
+      return true;
+  }
+  return false;
+}
+
 /** True when a group member's native Thread is hosted on a remote Peer rather than the room's Host. */
 export function isRemoteGroupMember(
   member: { readonly hostId?: string | undefined; readonly remote?: unknown } | undefined,
 ): boolean {
   return member !== undefined && (member.hostId !== undefined || member.remote !== undefined);
+}
+
+/** True when a room message is visible to the given member (public messages are visible to all). */
+export function isGroupMessageVisibleToMember(
+  message: { readonly visibleToMemberIds?: readonly string[] | undefined },
+  memberId: string | undefined,
+): boolean {
+  if (message.visibleToMemberIds === undefined) return true;
+  return memberId !== undefined && message.visibleToMemberIds.includes(memberId);
 }
 
 let cachedUtf8Encoder: TextEncoder | null | undefined;
@@ -330,6 +377,7 @@ export interface ParsedGroupContextEntry {
   readonly seq?: number;
   readonly from: string;
   readonly senderType?: "user" | "agent" | "system";
+  readonly private?: boolean;
   readonly content: string;
 }
 
@@ -401,10 +449,12 @@ export function parseGroupContextMessage(text: string): ParsedGroupContextMessag
         : from === "user"
           ? "user"
           : "agent";
+    const isPrivate = readXmlAttribute(attrs, "private") === "true";
     messages.push({
       ...(seq === undefined ? {} : { seq }),
       from,
       senderType,
+      ...(isPrivate ? { private: true } : {}),
       content: unescapeGroupXml(rawContent),
     });
   }

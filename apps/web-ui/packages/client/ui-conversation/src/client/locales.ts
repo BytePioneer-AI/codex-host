@@ -128,6 +128,7 @@ export const zh = {
   "image.annotator.toastFallbackCopy": "当前无法插入输入框，已保留标注，可点击复制或保存",
   "image.annotator.toastCorsError": "该外链图片受跨域保护，无法直接导出标注",
   "image.annotator.toastExportError": "导出标注图片失败",
+  "image.annotator.toastTextTooTall": "文字高度超出图片，请缩短文字或调小字号",
   "image.unsupportedType": "仅支持 PNG、JPG、WebP、GIF 格式的图片",
   "image.tooMany": "一条消息最多添加 {count} 张图片",
   "image.fileTooLarge": "单张图片不能超过 {size}",
@@ -624,6 +625,8 @@ export const en = {
     "Composer unavailable — annotations kept; click Copy or Save to export",
   "image.annotator.toastCorsError": "This cross-origin image cannot be exported due to CORS",
   "image.annotator.toastExportError": "Failed to export annotated image",
+  "image.annotator.toastTextTooTall":
+    "Text is taller than the image; shorten it or use a smaller size",
   "image.unsupportedType": "Only PNG, JPG, WebP, and GIF images are supported",
   "image.tooMany": "A message can include up to {count} images",
   "image.fileTooLarge": "Each image must be smaller than {size}",

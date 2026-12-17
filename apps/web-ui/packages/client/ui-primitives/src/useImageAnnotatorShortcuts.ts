@@ -65,6 +65,9 @@ export function useImageAnnotatorShortcuts({
       if (event.target instanceof Node && dockWrapRef.current?.contains(event.target)) {
         return;
       }
+      if (event.target instanceof Element && event.target.closest("button, [role='button']")) {
+        return;
+      }
       if (Date.now() - lastDrawEndAtRef.current < 260) {
         event.stopPropagation();
         event.preventDefault();

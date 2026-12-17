@@ -407,9 +407,9 @@ export default function ImageAnnotator({
   }, [dialogRef, imageRef, probePixelReadability, src, styleOpen, syncCanvasRect]);
 
   const commitTextDraft = useCallback(
-    (save: boolean, options?: { readonly allowKeepOpenOnOverflow?: boolean }) => {
+    (save: boolean): boolean => {
       const draft = textDraftRef.current;
-      if (draft === null) return;
+      if (draft === null) return true;
       const value = textValueRef.current.trim();
       if (save && value.length > 0) {
         const { width: natW, height: natH } = naturalSizeRef.current;
@@ -432,7 +432,7 @@ export default function ImageAnnotator({
                 "Text is taller than the image; shorten it or use a smaller size",
               { holdMs: 3600 },
             );
-            if (options?.allowKeepOpenOnOverflow === true) return;
+            return false;
           }
         }
       }
@@ -455,6 +455,7 @@ export default function ImageAnnotator({
         setItems(nextItems);
         setRedoStack([]);
       }
+      return true;
     },
     [announceStatus, labels.toastTextTooTall],
   );
@@ -471,7 +472,7 @@ export default function ImageAnnotator({
         announceStatus(labels.toastCorsError);
         return;
       }
-      commitTextDraft(true);
+      if (!commitTextDraft(true)) return;
       setTool(nextTool);
       setStyleOpen(false);
     },
@@ -480,7 +481,7 @@ export default function ImageAnnotator({
 
   const handleUndo = useCallback(() => {
     if (committingRef.current) return;
-    commitTextDraft(true);
+    if (!commitTextDraft(true)) return;
     const current = itemsRef.current;
     if (current.length === 0) return;
     const removed = current[current.length - 1]!;
@@ -490,7 +491,7 @@ export default function ImageAnnotator({
 
   const handleRedo = useCallback(() => {
     if (committingRef.current) return;
-    commitTextDraft(true);
+    if (!commitTextDraft(true)) return;
     const currentRedo = redoRef.current;
     if (currentRedo.length === 0) return;
     const restored = currentRedo[currentRedo.length - 1]!;
@@ -500,14 +501,16 @@ export default function ImageAnnotator({
 
   const handleClear = useCallback(() => {
     if (committingRef.current) return;
-    commitTextDraft(true);
+    if (!commitTextDraft(true)) return;
     if (itemsRef.current.length === 0) return;
     setItems([]);
     setRedoStack([]);
   }, [commitTextDraft]);
 
   const renderCompositeBlob = useCallback(async () => {
-    commitTextDraft(true);
+    if (!commitTextDraft(true)) {
+      throw new Error("TEXT_TOO_TALL");
+    }
     const snapshotItems: readonly AnnotationItem[] = [...itemsRef.current];
     const img = imageRef.current;
     if (img === null || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
@@ -529,6 +532,7 @@ export default function ImageAnnotator({
 
   const handleExportError = useCallback(
     (error: unknown) => {
+      if (error instanceof Error && error.message === "TEXT_TOO_TALL") return;
       const isSecurityError = error instanceof DOMException && error.name === "SecurityError";
       announceStatus(isSecurityError ? labels.toastCorsError : labels.toastExportError);
     },
@@ -670,7 +674,7 @@ export default function ImageAnnotator({
     } else if (event.key === "Enter" && !event.shiftKey && !composing) {
       event.preventDefault();
       event.stopPropagation();
-      commitTextDraft(true, { allowKeepOpenOnOverflow: true });
+      commitTextDraft(true);
     }
   };
 
@@ -682,6 +686,8 @@ export default function ImageAnnotator({
     textDraft === null
       ? 440
       : Math.max(108, Math.min(440, window.innerWidth - textDraft.screenX - 12));
+  const maxTextEditorHeight =
+    textDraft === null ? 240 : Math.max(40, window.innerHeight - textDraft.screenY - 16);
 
   return (
     <>
@@ -711,6 +717,8 @@ export default function ImageAnnotator({
             left: `${textDraft.screenX}px`,
             top: `${textDraft.screenY}px`,
             maxWidth: `${maxTextEditorWidth}px`,
+            maxHeight: `${maxTextEditorHeight}px`,
+            overflowY: "auto",
             fontSize: `${textDraft.fontSizeScreen}px`,
             color: "var(--dsw-alias-label-primary)",
           }}
@@ -721,14 +729,18 @@ export default function ImageAnnotator({
               108,
               Math.min(440, window.innerWidth - textDraft.screenX - 12),
             );
+            const availableHeight = Math.max(40, window.innerHeight - textDraft.screenY - 16);
             el.style.maxWidth = `${availableWidth}px`;
+            el.style.maxHeight = `${availableHeight}px`;
             el.style.width = "auto";
             el.style.width = `${Math.max(108, Math.min(availableWidth, el.scrollWidth + 14))}px`;
             el.style.height = "auto";
-            el.style.height = `${Math.max(30, el.scrollHeight + 2)}px`;
+            el.style.height = `${Math.max(30, Math.min(availableHeight, el.scrollHeight + 2))}px`;
           }}
           onKeyDown={handleTextEditorKeyDown}
-          onBlur={() => commitTextDraft(true)}
+          onBlur={() => {
+            commitTextDraft(true);
+          }}
           onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         />

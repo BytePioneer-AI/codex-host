@@ -49,6 +49,7 @@ export function imageAnnotatorLabels(t: TranslateNS<"conversation">): ImageAnnot
     toastFallbackCopy: t("image.annotator.toastFallbackCopy"),
     toastCorsError: t("image.annotator.toastCorsError"),
     toastExportError: t("image.annotator.toastExportError"),
+    toastTextTooTall: t("image.annotator.toastTextTooTall"),
   };
 }
 

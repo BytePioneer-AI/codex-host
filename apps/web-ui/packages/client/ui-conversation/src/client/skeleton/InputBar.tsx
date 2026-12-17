@@ -120,6 +120,12 @@ export const InputBar = memo(function InputBar({
   const inputAttachmentIds = useInput((s) => s.attachmentIds);
   const replacingAttachments =
     useInput((s) => (s.replacingAttachmentIds?.length ?? 0) > 0) ?? false;
+  const failedReplacementAttachments = useInput((s) => s.failedReplacementAttachments);
+  const attachmentReplaceError =
+    failedReplacementAttachments === undefined
+      ? undefined
+      : Object.values(failedReplacementAttachments)[0];
+  const attachmentReplaceBlocked = replacingAttachments || attachmentReplaceError !== undefined;
   const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
   const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
   const primaryAction = useInput((s) => s.primaryAction);
@@ -661,6 +667,8 @@ export const InputBar = memo(function InputBar({
     busyEnter,
     intakeFiles,
     uploadsFailed,
+    attachmentReplaceBlocked,
+    attachmentReplaceError,
     showToast,
     t,
     canAcceptDrop,
@@ -676,6 +684,8 @@ export const InputBar = memo(function InputBar({
     busyEnter,
     intakeFiles,
     uploadsFailed,
+    attachmentReplaceBlocked,
+    attachmentReplaceError,
     showToast,
     t,
     canAcceptDrop,
@@ -918,7 +928,7 @@ export const InputBar = memo(function InputBar({
     : (primaryAction === undefined ? empty && !primaryResumes : primaryAction.disabled) ||
       disabled ||
       machineBusy ||
-      replacingAttachments ||
+      attachmentReplaceBlocked ||
       (primaryResumes && resumePending);
   const interruptible = running && continuable;
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, "enter", steeringAvailable);
@@ -969,6 +979,10 @@ export const InputBar = memo(function InputBar({
       showToast(t("file.retryOrRemove"));
       return;
     }
+    if (attachmentReplaceBlocked) {
+      if (attachmentReplaceError !== undefined) showToast(attachmentReplaceError);
+      return;
+    }
     if (primaryAction !== undefined) {
       if (!primaryDisabled) {
         dismissTouchDraftFocus();
@@ -977,7 +991,7 @@ export const InputBar = memo(function InputBar({
       return;
     }
     if (keyboard === undefined) return; // absent machine: the button is disabled
-    if (!empty && !disabled && !machineBusy && !replacingAttachments) {
+    if (!empty && !disabled && !machineBusy && !attachmentReplaceBlocked) {
       dismissTouchDraftFocus();
       keyboard.submit(primarySubmitMode, "click");
     }
@@ -1024,6 +1038,11 @@ export const InputBar = memo(function InputBar({
       {notice?.level === "info" && (
         <div className={css.notice} role="status">
           {notice.text}
+        </div>
+      )}
+      {attachmentReplaceError !== undefined && (
+        <div className={css.notice} role="alert">
+          {attachmentReplaceError}
         </div>
       )}
       {/* Trigger clicks land on the card, not the editor: the toolbar row's
@@ -1256,7 +1275,7 @@ export const InputBar = memo(function InputBar({
                 {!hasInput || sessionId === undefined ? null : (
                   <div className={activity ? css.activityExpanded : css.activity}>
                     {renderSlot("conversation.input.activity", {
-                      locked,
+                      locked: locked || attachmentReplaceBlocked,
                       onActiveChange: setActivity,
                     })}
                   </div>

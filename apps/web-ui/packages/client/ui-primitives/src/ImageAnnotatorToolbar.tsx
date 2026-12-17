@@ -189,10 +189,10 @@ export function ImageAnnotatorToolbar({
             ref={styleTriggerRef}
             type="button"
             className={clsx(css.btn, css.styleTrigger)}
+            data-style-trigger=""
             data-tip={labels.style}
             title={labels.style}
             aria-label={labels.style}
-            aria-haspopup="true"
             aria-expanded={styleOpen}
             aria-controls={popoverId}
             onClick={onToggleStyle}

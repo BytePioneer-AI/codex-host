@@ -239,6 +239,7 @@ export class SessionInputShell implements SessionInput {
   private generation = 0;
   /** Draft attachment IDs currently locked by an in-flight out-of-draft image replacement. */
   private readonly replacingAttachments = new Set<DraftAttachmentId>();
+  private readonly failedReplacementAttachments = new Map<DraftAttachmentId, string>();
 
   /** The public provide-channel action face (one stable identity per session). */
   readonly actions: InputActions = {
@@ -648,6 +649,7 @@ export class SessionInputShell implements SessionInput {
     const next = this.attachmentIds.filter((candidate) => candidate !== id);
     if (next.length === this.attachmentIds.length) return false;
     this.replacingAttachments.delete(id);
+    this.failedReplacementAttachments.delete(id);
     this.attachmentIds = next;
     this.publish();
     return true;
@@ -668,6 +670,7 @@ export class SessionInputShell implements SessionInput {
     ) {
       return false;
     }
+    this.failedReplacementAttachments.delete(id);
     this.replacingAttachments.add(id);
     this.publish();
     return true;
@@ -676,8 +679,14 @@ export class SessionInputShell implements SessionInput {
   /**
    * Atomically commit or abort a reserved replacement. When `newId` is non-null, swaps `oldId`
    * in place only if the reservation is still held, admission is idle, and `oldId` is still present.
+   * When `newId` is null and `failureReason` is provided, records an attachment-level failure so
+   * sending stays blocked until the user retries replacement or removes the unredacted original.
    */
-  finishAttachmentReplacement(oldId: DraftAttachmentId, newId: DraftAttachmentId | null): boolean {
+  finishAttachmentReplacement(
+    oldId: DraftAttachmentId,
+    newId: DraftAttachmentId | null,
+    failureReason?: string,
+  ): boolean {
     const held = this.replacingAttachments.delete(oldId);
     if (!held || this.disposed) return false;
     if (
@@ -685,14 +694,19 @@ export class SessionInputShell implements SessionInput {
       this.snapshot.phase === "adjudicating" ||
       this.snapshot.phase === "submitting"
     ) {
+      if (failureReason !== undefined && this.attachmentIds.includes(oldId)) {
+        this.failedReplacementAttachments.set(oldId, failureReason);
+      }
       this.publish();
       return false;
     }
     const index = this.attachmentIds.indexOf(oldId);
     if (index === -1) {
+      this.failedReplacementAttachments.delete(oldId);
       this.publish();
       return false;
     }
+    this.failedReplacementAttachments.delete(oldId);
     this.attachmentIds = this.attachmentIds.map((item, idx) => (idx === index ? newId : item));
     this.publish();
     return true;
@@ -709,6 +723,12 @@ export class SessionInputShell implements SessionInput {
     for (const id of [...this.replacingAttachments]) {
       if (!keep.has(id)) {
         this.replacingAttachments.delete(id);
+        replacingChanged = true;
+      }
+    }
+    for (const id of [...this.failedReplacementAttachments.keys()]) {
+      if (!keep.has(id)) {
+        this.failedReplacementAttachments.delete(id);
         replacingChanged = true;
       }
     }
@@ -974,7 +994,13 @@ export class SessionInputShell implements SessionInput {
    * dismisses and the menu tracks frozen.
    */
   submit(mode: InputSubmitMode = "queue", source?: "click" | "enter"): void {
-    if (this.disposed || this.replacingAttachments.size > 0) return;
+    if (
+      this.disposed ||
+      this.replacingAttachments.size > 0 ||
+      this.failedReplacementAttachments.size > 0
+    ) {
+      return;
+    }
     const timestamp = Date.now();
     let state: MessageSubmissionState | undefined;
     if (
@@ -1868,6 +1894,13 @@ export class SessionInputShell implements SessionInput {
       ...(this.replacingAttachments.size === 0
         ? {}
         : { replacingAttachmentIds: [...this.replacingAttachments] }),
+      ...(this.failedReplacementAttachments.size === 0
+        ? {}
+        : {
+            failedReplacementAttachments: Object.fromEntries(
+              this.failedReplacementAttachments.entries(),
+            ),
+          }),
       responseAnnotations: this.responseAnnotations,
       ...(this.hoveredResponseAnnotationId === undefined
         ? {}

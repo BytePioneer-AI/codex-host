@@ -49,7 +49,7 @@ export interface UseImageAnnotatorPointerOptions {
   readonly setRedoStack: Dispatch<SetStateAction<readonly AnnotationItem[]>>;
   readonly setMosaicAvailable: (available: boolean) => void;
   readonly syncCanvasRect: () => void;
-  readonly commitTextDraft: (save: boolean) => void;
+  readonly commitTextDraft: (save: boolean) => boolean;
   readonly ensureSourceSnapshot: () => ImageData | null;
   readonly announceStatus: (message: string) => void;
   readonly redrawCanvas: () => void;
@@ -130,8 +130,8 @@ export function useImageAnnotatorPointer({
       setStyleOpen(false);
       syncCanvasRect();
 
-      if (textDraftRef.current !== null) {
-        commitTextDraft(true);
+      if (textDraftRef.current !== null && !commitTextDraft(true)) {
+        return;
       }
 
       const pt = toNaturalPoint(event.clientX, event.clientY);

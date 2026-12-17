@@ -69,9 +69,18 @@ describe("image-annotator core helpers", () => {
     });
     expect(boundedArrow.y).toBeCloseTo(200, 5);
     expect(boundedArrow.x).toBeCloseTo(120, 5);
+
+    const bottomEdgeSquare = constrainDragPoint(
+      "rect",
+      { x: 100, y: 200 },
+      { x: 200, y: 200 },
+      true,
+      { width: 400, height: 200 },
+    );
+    expect(bottomEdgeSquare).toEqual({ x: 200, y: 100 });
   });
 
-  it("shifts bottom-edge multi-line text upward and flags text taller than the image", () => {
+  it("shifts bottom-edge multi-line text upward, clamps right-edge text left, and flags text taller than the image", () => {
     const fakeCtx = {
       font: "",
       save: () => undefined,
@@ -89,6 +98,16 @@ describe("image-annotator core helpers", () => {
     expect(nearBottom.overflowsHeight).toBe(false);
     expect(nearBottom.startY + nearBottom.totalHeight).toBeLessThanOrEqual(200);
     expect(nearBottom.startY).toBeLessThan(185);
+    expect(nearBottom.startX).toBe(20);
+
+    const nearRight = layoutTextAnnotation(
+      fakeCtx,
+      { x: 399, y: 20, text: "注", fontSize: 20 },
+      400,
+      200,
+    );
+    expect(nearRight.startX).toBeLessThan(399);
+    expect(nearRight.startX).toBeLessThanOrEqual(352);
 
     const tooTall = layoutTextAnnotation(
       fakeCtx,
@@ -262,7 +281,7 @@ describe("ImageLightbox inline annotation integration", () => {
     expect(rectBtn?.getAttribute("aria-pressed")).toBe("false");
 
     // Opening the style popover and pressing Escape closes the popover without closing the lightbox.
-    const styleTrigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="true"]');
+    const styleTrigger = document.querySelector<HTMLButtonElement>("[data-style-trigger]");
     expect(styleTrigger?.getAttribute("aria-expanded")).toBe("false");
     await act(async () => {
       styleTrigger?.click();

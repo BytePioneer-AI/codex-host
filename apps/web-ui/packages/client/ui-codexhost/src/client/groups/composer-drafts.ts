@@ -199,6 +199,7 @@ export class GroupComposerDraftStore {
   private readonly entries = new Map<string, GroupComposerDraftSnapshot>();
   private readonly listenersByRoom = new Map<string, Set<() => void>>();
   private readonly ownedPreviewUrls = new Set<string>();
+  private readonly sendErrorSourceAttachmentId = new Map<string, string>();
   private readonly persistEnabled: boolean;
   private readonly uploadAttachment: (roomId: string, file: File) => Promise<GroupAttachment>;
   private attachmentSeq = 0;
@@ -399,6 +400,7 @@ export class GroupComposerDraftStore {
     if (this.disposed) return;
     const current = this.entries.get(roomId);
     if (current === undefined || current.sendError === null) return;
+    this.sendErrorSourceAttachmentId.delete(roomId);
     this.commitRoom(roomId, { ...current, sendError: null });
   }
 
@@ -499,15 +501,36 @@ export class GroupComposerDraftStore {
     if (target === undefined) return;
     if (target.previewUrl !== undefined) this.revokePreviewUrl(target.previewUrl);
     const nextAttachments = current.attachments.filter((item) => item.id !== attachmentId);
-    const clearSendError =
-      target.replaceError !== undefined &&
-      current.sendError === target.replaceError &&
-      !nextAttachments.some((item) => item.replaceError !== undefined);
+    const nextSendError = this.reconcileReplaceSendError(
+      roomId,
+      current.sendError,
+      nextAttachments,
+      attachmentId,
+    );
     this.commitRoom(roomId, {
       ...current,
       attachments: nextAttachments,
-      ...(clearSendError ? { sendError: null } : {}),
+      sendError: nextSendError,
     });
+  }
+
+  private reconcileReplaceSendError(
+    roomId: string,
+    currentSendError: string | null,
+    nextAttachments: readonly GroupPendingAttachment[],
+    clearedAttachmentId: string,
+  ): string | null {
+    const sourceId = this.sendErrorSourceAttachmentId.get(roomId);
+    if (sourceId !== clearedAttachmentId) return currentSendError;
+    const remainingFailed = [...nextAttachments]
+      .reverse()
+      .find((item) => item.replaceError !== undefined);
+    if (remainingFailed !== undefined && remainingFailed.replaceError !== undefined) {
+      this.sendErrorSourceAttachmentId.set(roomId, remainingFailed.id);
+      return remainingFailed.replaceError;
+    }
+    this.sendErrorSourceAttachmentId.delete(roomId);
+    return null;
   }
 
   /**
@@ -530,17 +553,21 @@ export class GroupComposerDraftStore {
     const initialTarget = current.attachments.find((item) => item.id === attachmentId);
     if (initialTarget === undefined || initialTarget.replacing === true) return false;
 
+    const startingAttachments = current.attachments.map((item) => {
+      if (item.id !== attachmentId) return item;
+      const { replaceError: _clearedError, ...rest } = item;
+      return { ...rest, replacing: true };
+    });
+    const startingSendError = this.reconcileReplaceSendError(
+      roomId,
+      current.sendError,
+      startingAttachments,
+      attachmentId,
+    );
     this.commitRoom(roomId, {
       ...current,
-      sendError:
-        initialTarget.replaceError !== undefined && current.sendError === initialTarget.replaceError
-          ? null
-          : current.sendError,
-      attachments: current.attachments.map((item) => {
-        if (item.id !== attachmentId) return item;
-        const { replaceError: _clearedError, ...rest } = item;
-        return { ...rest, replacing: true };
-      }),
+      sendError: startingSendError,
+      attachments: startingAttachments,
     });
 
     const failReplacing = (reason: string): void => {
@@ -550,6 +577,7 @@ export class GroupComposerDraftStore {
       if (!latest.attachments.some((item) => item.id === attachmentId && item.replacing === true)) {
         return;
       }
+      this.sendErrorSourceAttachmentId.set(roomId, attachmentId);
       this.commitRoom(roomId, {
         ...latest,
         sendError: reason,
@@ -621,12 +649,14 @@ export class GroupComposerDraftStore {
     ) {
       return false;
     }
+    this.sendErrorSourceAttachmentId.delete(roomId);
     this.commitRoom(roomId, { ...current, sending: true, sendError: null });
     return true;
   }
 
   finishSendSuccess(roomId: string): void {
     if (this.disposed) return;
+    this.sendErrorSourceAttachmentId.delete(roomId);
     const current = this.entries.get(roomId);
     if (current !== undefined) {
       this.revokeRoomPreviews(current.attachments);
@@ -640,6 +670,7 @@ export class GroupComposerDraftStore {
     if (this.disposed) return;
     const current = this.entries.get(roomId);
     if (current === undefined) return;
+    this.sendErrorSourceAttachmentId.delete(roomId);
     this.commitRoom(roomId, {
       ...current,
       sending: false,
@@ -650,6 +681,7 @@ export class GroupComposerDraftStore {
   /** Clear all draft state for one room (e.g. room deleted) and revoke its preview URLs. */
   clearRoom(roomId: string): void {
     if (this.disposed) return;
+    this.sendErrorSourceAttachmentId.delete(roomId);
     const current = this.entries.get(roomId);
     if (current !== undefined) {
       this.revokeRoomPreviews(current.attachments);
@@ -676,6 +708,7 @@ export class GroupComposerDraftStore {
       if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
     }
     this.ownedPreviewUrls.clear();
+    this.sendErrorSourceAttachmentId.clear();
     this.entries.clear();
     this.listenersByRoom.clear();
   }

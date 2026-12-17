@@ -1,12 +1,16 @@
 /** Canvas pixel probing, composite PNG export, clipboard write, and file download helpers. */
 import {
   renderAnnotationItem,
+  renderScaledMosaicStroke,
   scaleAnnotationItem,
   type AnnotationItem,
 } from "./image-annotator-core.ts";
 
 /** Cap exported longest edge to guard against browser canvas OOM on ultra-high-res photos. */
 export const MAX_ANNOTATOR_EXPORT_EDGE = 4096;
+
+/** Upper bound for anonymous CORS image reload during export so commit locks never hang forever. */
+const CORS_RELOAD_TIMEOUT_MS = 15_000;
 
 /**
  * Cheaply probe whether `sourceImg` allows canvas pixel reads using a 1x1 offscreen canvas
@@ -104,31 +108,35 @@ export async function exportCompositePng(options: {
   const scaledItems =
     scale < 1 ? items.map((item) => scaleAnnotationItem(item, outW / natW, outH / natH)) : items;
 
+  const hasMosaic = items.some((item) => item.type === "mosaic");
+
   const drawFrom = (
     sourceImg: HTMLImageElement,
   ): Promise<{ blob: Blob; width: number; height: number }> =>
     new Promise((resolve, reject) => {
-      const out = document.createElement("canvas");
-      out.width = outW;
-      out.height = outH;
-      const ctx = out.getContext("2d", { willReadFrequently: true });
-      if (ctx === null) {
-        reject(new Error("Canvas 2D context unavailable"));
-        return;
-      }
-      ctx.drawImage(sourceImg, 0, 0, outW, outH);
-      let sourceData: ImageData | null = null;
-      if (scaledItems.some((item) => item.type === "mosaic")) {
-        try {
-          sourceData = ctx.getImageData(0, 0, outW, outH);
-        } catch {
-          sourceData = null;
-        }
-      }
-      for (const item of scaledItems) {
-        renderAnnotationItem(ctx, item, sourceData, outW, outH);
-      }
       try {
+        const out = document.createElement("canvas");
+        out.width = outW;
+        out.height = outH;
+        const ctx = out.getContext("2d", { willReadFrequently: true });
+        if (ctx === null) {
+          reject(new Error("Canvas 2D context unavailable"));
+          return;
+        }
+        ctx.drawImage(sourceImg, 0, 0, outW, outH);
+        let sourceData: ImageData | null = null;
+        if (hasMosaic) {
+          // Propagate SecurityError / pixel-read failure rather than silently exporting unredacted pixels.
+          sourceData = ctx.getImageData(0, 0, outW, outH);
+        }
+        for (let i = 0; i < items.length; i += 1) {
+          const original = items[i]!;
+          if (scale < 1 && original.type === "mosaic" && sourceData !== null) {
+            renderScaledMosaicStroke(ctx, original, sourceData, natW, natH, outW, outH);
+          } else {
+            renderAnnotationItem(ctx, scaledItems[i]!, sourceData, outW, outH);
+          }
+        }
         out.toBlob((blob) => {
           if (blob === null) reject(new Error("PNG export returned empty blob"));
           else resolve({ blob, width: outW, height: outH });
@@ -147,8 +155,23 @@ export async function exportCompositePng(options: {
     const corsImage = await new Promise<HTMLImageElement>((resolve, reject) => {
       const reloaded = new Image();
       reloaded.crossOrigin = "anonymous";
-      reloaded.onload = () => resolve(reloaded);
-      reloaded.onerror = () => reject(firstError);
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        reloaded.onload = null;
+        reloaded.onerror = null;
+      };
+      const timer = window.setTimeout(() => {
+        cleanup();
+        reject(firstError);
+      }, CORS_RELOAD_TIMEOUT_MS);
+      reloaded.onload = () => {
+        cleanup();
+        resolve(reloaded);
+      };
+      reloaded.onerror = () => {
+        cleanup();
+        reject(firstError);
+      };
       reloaded.src = candidateSrc;
     });
     onCorsImageLoaded?.(corsImage);

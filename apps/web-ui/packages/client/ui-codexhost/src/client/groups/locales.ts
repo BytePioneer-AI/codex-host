@@ -612,6 +612,8 @@ export const en = {
     "Composer unavailable — annotations kept; click Copy or Save to export",
   "image.annotator.toastCorsError": "This cross-origin image cannot be exported due to CORS",
   "image.annotator.toastExportError": "Failed to export annotated image",
+  "image.annotator.toastTextTooTall":
+    "Text is taller than the image; shorten it or use a smaller size",
   "markdown.codeBlock.expand": "Expand {count} lines",
   "markdown.codeBlock.collapse": "Collapse",
   "markdown.linkMenu.previewImage": "Preview image",
@@ -1301,6 +1303,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "image.annotator.toastFallbackCopy": "当前无法插入输入框，已保留标注，可点击复制或保存",
   "image.annotator.toastCorsError": "该外链图片受跨域保护，无法直接导出标注",
   "image.annotator.toastExportError": "导出标注图片失败",
+  "image.annotator.toastTextTooTall": "文字高度超出图片，请缩短文字或调小字号",
   "markdown.codeBlock.expand": "展开全部 {count} 行",
   "markdown.codeBlock.collapse": "收起",
   "markdown.linkMenu.previewImage": "预览图片",
@@ -1507,5 +1510,6 @@ export function groupImageAnnotatorLabels(t: TranslateNS<"codexhostGroups">): Im
     toastFallbackCopy: t("image.annotator.toastFallbackCopy"),
     toastCorsError: t("image.annotator.toastCorsError"),
     toastExportError: t("image.annotator.toastExportError"),
+    toastTextTooTall: t("image.annotator.toastTextTooTall"),
   };
 }

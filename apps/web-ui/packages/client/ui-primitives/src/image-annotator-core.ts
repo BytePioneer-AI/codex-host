@@ -244,8 +244,8 @@ export function constrainDragPoint(
   const dy = end.y - start.y;
   const hasBounds = bounds !== undefined && bounds.width > 0 && bounds.height > 0;
   if (tool === "rect" || tool === "ellipse") {
-    const sx = Math.sign(dx || 1);
-    const sy = Math.sign(dy || 1);
+    const sx = dx !== 0 ? Math.sign(dx) : hasBounds && start.x > bounds.width - start.x ? -1 : 1;
+    const sy = dy !== 0 ? Math.sign(dy) : hasBounds && start.y > bounds.height - start.y ? -1 : 1;
     let side = Math.max(Math.abs(dx), Math.abs(dy));
     if (hasBounds) {
       const maxX = sx > 0 ? Math.max(0, bounds.width - start.x) : Math.max(0, start.x);
@@ -498,14 +498,15 @@ function wrapCanvasTextLine(
 export interface TextAnnotationLayout {
   readonly lines: readonly string[];
   readonly lineHeight: number;
+  readonly startX: number;
   readonly startY: number;
   readonly totalHeight: number;
   readonly overflowsHeight: boolean;
 }
 
 /**
- * Compute wrapped lines and vertical start offset for a text annotation so both live canvas
- * preview and PNG export share identical bottom-edge clamping and overflow detection.
+ * Compute wrapped lines and clamped horizontal/vertical start offsets for a text annotation
+ * so both live canvas preview and PNG export share identical edge clamping and overflow detection.
  */
 export function layoutTextAnnotation(
   ctx: CanvasRenderingContext2D,
@@ -515,12 +516,15 @@ export function layoutTextAnnotation(
 ): TextAnnotationLayout {
   const fontSize = item.fontSize;
   const lineHeight = fontSize * 1.25;
+  const rightPad = Math.max(8, fontSize * 0.4);
+  const minDrawableWidth = naturalWidth > 0 ? Math.min(naturalWidth, fontSize * 2) : 0;
+  const startX =
+    naturalWidth > 0
+      ? Math.max(0, Math.min(item.x, Math.max(0, naturalWidth - minDrawableWidth - rightPad)))
+      : item.x;
   ctx.save();
   ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
-  const maxWidth =
-    naturalWidth > 0
-      ? Math.max(fontSize * 2, naturalWidth - item.x - Math.max(8, fontSize * 0.4))
-      : 0;
+  const maxWidth = naturalWidth > 0 ? Math.max(fontSize, naturalWidth - startX - rightPad) : 0;
   const lines = item.text
     .split(/\r?\n/u)
     .flatMap((paragraph) => wrapCanvasTextLine(ctx, paragraph, maxWidth));
@@ -532,7 +536,7 @@ export function layoutTextAnnotation(
     naturalHeight > 0
       ? Math.max(0, Math.min(item.y, Math.max(0, naturalHeight - totalHeight - bottomPad)))
       : item.y;
-  return { lines, lineHeight, startY, totalHeight, overflowsHeight };
+  return { lines, lineHeight, startX, startY, totalHeight, overflowsHeight };
 }
 
 function drawTextAnnotation(
@@ -555,8 +559,8 @@ function drawTextAnnotation(
   for (let i = 0; i < layout.lines.length; i += 1) {
     const line = layout.lines[i]!;
     const y = layout.startY + i * layout.lineHeight;
-    ctx.strokeText(line, item.x, y);
-    ctx.fillText(line, item.x, y);
+    ctx.strokeText(line, layout.startX, y);
+    ctx.fillText(line, layout.startX, y);
   }
   ctx.restore();
 }
@@ -696,6 +700,89 @@ export function renderAnnotationItem(
       return;
     case "mosaic":
       drawMosaicStroke(ctx, item, sourceImageData, naturalWidth, naturalHeight);
+  }
+}
+
+/**
+ * Render a mosaic annotation onto a downscaled export canvas by projecting every block covered in
+ * the original natural-resolution preview onto the output canvas using conservative outward bounds
+ * (`floor`/`ceil`), guaranteeing zero unredacted edge leakage when downscaling oversized images.
+ */
+export function renderScaledMosaicStroke(
+  ctx: CanvasRenderingContext2D,
+  item: MosaicAnnotation,
+  outImageData: ImageData,
+  srcWidth: number,
+  srcHeight: number,
+  outWidth: number,
+  outHeight: number,
+): void {
+  if (
+    item.points.length === 0 ||
+    srcWidth <= 0 ||
+    srcHeight <= 0 ||
+    outWidth <= 0 ||
+    outHeight <= 0
+  ) {
+    return;
+  }
+  const block = item.blockSize;
+  const radius = item.radius;
+  const scaleX = outWidth / srcWidth;
+  const scaleY = outHeight / srcHeight;
+  const visited = new Set<string>();
+  const data = outImageData.data;
+
+  const sampledPoints = interpolateMosaicPoints(item.points, radius);
+  for (const pt of sampledPoints) {
+    const minBx = Math.max(0, Math.floor((pt.x - radius) / block));
+    const maxBx = Math.min(Math.floor((srcWidth - 1) / block), Math.floor((pt.x + radius) / block));
+    const minBy = Math.max(0, Math.floor((pt.y - radius) / block));
+    const maxBy = Math.min(
+      Math.floor((srcHeight - 1) / block),
+      Math.floor((pt.y + radius) / block),
+    );
+    for (let by = minBy; by <= maxBy; by += 1) {
+      for (let bx = minBx; bx <= maxBx; bx += 1) {
+        const cx = (bx + 0.5) * block;
+        const cy = (by + 0.5) * block;
+        if (Math.hypot(cx - pt.x, cy - pt.y) > radius + block * 0.5) continue;
+        const key = `${bx},${by}`;
+        if (visited.has(key)) continue;
+        visited.add(key);
+
+        const srcX0 = bx * block;
+        const srcY0 = by * block;
+        const srcX1 = Math.min(srcWidth, srcX0 + block);
+        const srcY1 = Math.min(srcHeight, srcY0 + block);
+
+        const x0 = Math.max(0, Math.floor(srcX0 * scaleX));
+        const y0 = Math.max(0, Math.floor(srcY0 * scaleY));
+        const x1 = Math.min(outWidth, Math.ceil(srcX1 * scaleX));
+        const y1 = Math.min(outHeight, Math.ceil(srcY1 * scaleY));
+        if (x1 <= x0 || y1 <= y0) continue;
+
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let a = 0;
+        let count = 0;
+        for (let py = y0; py < y1; py += 1) {
+          for (let px = x0; px < x1; px += 1) {
+            const idx = (py * outWidth + px) * 4;
+            r += data[idx] ?? 0;
+            g += data[idx + 1] ?? 0;
+            b += data[idx + 2] ?? 0;
+            a += data[idx + 3] ?? 255;
+            count += 1;
+          }
+        }
+        if (count > 0) {
+          ctx.fillStyle = `rgba(${Math.round(r / count)},${Math.round(g / count)},${Math.round(b / count)},${(a / count / 255).toFixed(3)})`;
+          ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+        }
+      }
+    }
   }
 }
 

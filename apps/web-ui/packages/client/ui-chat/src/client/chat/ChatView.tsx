@@ -366,6 +366,7 @@ export function ChatView({
           toastFallbackCopy: t("image.annotator.toastFallbackCopy"),
           toastCorsError: t("image.annotator.toastCorsError"),
           toastExportError: t("image.annotator.toastExportError"),
+          toastTextTooTall: t("image.annotator.toastTextTooTall"),
         },
       },
     }),

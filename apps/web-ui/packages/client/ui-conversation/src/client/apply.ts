@@ -870,8 +870,9 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               try {
                 const staged = await conversation.stageAndUploadReplacement(sessionId, file);
                 if (!staged.ok) {
-                  shell.finishAttachmentReplacement(oldId, null);
-                  return staged.message ?? t("attachment.dropBlocked");
+                  const message = staged.message ?? t("attachment.dropBlocked");
+                  shell.finishAttachmentReplacement(oldId, null, message);
+                  return message;
                 }
                 replacementDraft = staged.draft;
                 if (replacementDraft.kind === "image") {
@@ -888,34 +889,41 @@ export function apply(ctx: Context, config: Config = Config({})): void {
                     limits !== undefined &&
                     remainingImages.length + 1 > limits.maxImagesPerMessage
                   ) {
-                    shell.finishAttachmentReplacement(oldId, null);
+                    const message = t("image.tooMany", { count: limits.maxImagesPerMessage });
+                    shell.finishAttachmentReplacement(oldId, null, message);
                     conversation.releaseDraftAttachments([replacementDraft]);
-                    return t("image.tooMany", { count: limits.maxImagesPerMessage });
+                    return message;
                   }
                   const totalBytes =
                     remainingImages.reduce((sum, attachment) => sum + attachment.file.size, 0) +
                     replacementDraft.file.size;
                   if (totalBytes > maxMessageBytes) {
-                    shell.finishAttachmentReplacement(oldId, null);
+                    const message = t("image.totalTooLarge", {
+                      size: imageSizeText(maxMessageBytes),
+                    });
+                    shell.finishAttachmentReplacement(oldId, null, message);
                     conversation.releaseDraftAttachments([replacementDraft]);
-                    return t("image.totalTooLarge", { size: imageSizeText(maxMessageBytes) });
+                    return message;
                   }
                 }
                 if (
                   sessions.binding(sessionId) === undefined ||
                   !shell.finishAttachmentReplacement(oldId, replacementDraft.id)
                 ) {
+                  const message = t("attachment.dropBlocked");
+                  shell.finishAttachmentReplacement(oldId, null, message);
                   conversation.releaseDraftAttachments([replacementDraft]);
-                  return t("attachment.dropBlocked");
+                  return message;
                 }
                 conversation.releaseDraftAttachment(oldId);
                 return null;
               } catch (error: unknown) {
-                shell.finishAttachmentReplacement(oldId, null);
+                const message = error instanceof Error ? error.message : String(error);
+                shell.finishAttachmentReplacement(oldId, null, message);
                 if (replacementDraft !== undefined) {
                   conversation.releaseDraftAttachments([replacementDraft]);
                 }
-                return error instanceof Error ? error.message : String(error);
+                return message;
               }
             },
             resolveDraftAttachments: (ids) => conversation.resolveDraftAttachments(ids),

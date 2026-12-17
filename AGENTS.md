@@ -18,6 +18,7 @@
 ### TypeScript Workspace
 
 - `packages/`
+  - `attachments/`: shared immutable Host/Web attachment storage and managed IDs
   - `protocol-core/`: Host protocol routing and projection
   - `mapping-store/`: external Thread metadata persistence
   - `harness-adapter/`: public Harness session and plugin contracts

@@ -2860,6 +2860,13 @@
   object-fit: cover;
 }
 
+.msgImagePlaceholder {
+  display: block;
+  width: 132px;
+  height: 96px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
 .msgFileList {
   display: flex;
   flex-wrap: wrap;
@@ -3002,6 +3009,11 @@
   border-radius: 12px;
   object-fit: contain;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
+.imageLightboxStatus {
+  color: #ffffff;
+  font-size: 14px;
 }
 
 .replyMenuAnchor {

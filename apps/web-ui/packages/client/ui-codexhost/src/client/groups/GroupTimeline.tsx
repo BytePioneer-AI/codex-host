@@ -12,11 +12,12 @@ import {
 } from "react";
 import clsx from "clsx";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
-import type {
-  GroupAttachment,
-  GroupMember,
-  GroupMessage,
-  GroupRoom,
+import {
+  GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES,
+  type GroupAttachment,
+  type GroupMember,
+  type GroupMessage,
+  type GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -28,11 +29,17 @@ import {
   type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
+  formatAttachmentBytes,
   groupAttachmentDownloadUrl,
   groupAttachmentImageUrl,
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
+  isGroupHostAttachmentTransfersEnabled,
 } from "./api.ts";
+import {
+  downloadGroupAttachment,
+  GroupAttachmentDownloadError,
+} from "./group-attachment-download.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import type { GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
@@ -52,6 +59,7 @@ import {
   isInlinePreviewableImagePath,
   isSafeGroupFilePath,
   resolveGroupFileImageUrl,
+  type GroupAttachmentLink,
   type GroupLinkMenuState,
   type GroupOpenFileHandler,
   type GroupOpenFileOptions,
@@ -662,9 +670,56 @@ export const GroupTimeline = memo(function GroupTimeline({
       t,
     ],
   );
+  const downloadAttachment = useCallback(
+    (target: GroupAttachmentLink): void => {
+      void downloadGroupAttachment({
+        roomId: target.roomId,
+        messageId: target.messageId,
+        ...(target.seq === undefined ? {} : { seq: target.seq }),
+        attachment: target.attachment,
+      }).catch((error: unknown) => {
+        if (error instanceof DOMException && error.name === "AbortError") return;
+        if (error instanceof GroupAttachmentDownloadError && error.code === "too_large") {
+          showToast(
+            t("timeline.attachmentDownloadTooLarge", {
+              limit: formatAttachmentBytes(GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES),
+            }),
+          );
+          return;
+        }
+        const message = error instanceof Error && error.message ? error.message : String(error);
+        showToast(t("timeline.attachmentDownloadFailed", { message }));
+      });
+    },
+    [showToast, t],
+  );
+  const downloadMessageAttachment = useCallback(
+    (message: GroupMessage, item: GroupAttachment): void => {
+      downloadAttachment({
+        roomId: message.roomId,
+        messageId: message.messageId,
+        seq: message.seq,
+        attachment: item,
+      });
+    },
+    [downloadAttachment],
+  );
   const openAttachmentContextMenu = useCallback(
-    (event: ReactMouseEvent<HTMLElement>, item: GroupAttachment) => {
+    (
+      event: ReactMouseEvent<HTMLElement>,
+      item: GroupAttachment,
+      message: GroupMessage,
+      previewBlob?: Blob,
+    ) => {
+      const hostAttachmentTransfers = isGroupHostAttachmentTransfersEnabled();
+      const hostAttachment =
+        hostAttachmentTransfers &&
+        !isRemoteRoom &&
+        isGroupAttachmentsEnabled() &&
+        isDirectGroupAttachmentId(item.attachmentId);
+      const directAttachmentUrls = !hostAttachmentTransfers;
       const downloadUrl =
+        directAttachmentUrls &&
         isGroupAttachmentsEnabled() &&
         isDirectGroupAttachmentId(item.attachmentId) &&
         (!isRemoteRoom || remoteAttachments)
@@ -674,12 +729,21 @@ export const GroupTimeline = memo(function GroupTimeline({
             })
           : undefined;
       const previewImageUrl =
+        directAttachmentUrls &&
         item.kind === "image" &&
         isGroupAttachmentsEnabled() &&
         item.attachmentId.startsWith("web-image:") &&
         (!isRemoteRoom || remoteAttachments)
           ? groupAttachmentImageUrl(item.attachmentId, isRemoteRoom ? room.roomId : undefined)
           : undefined;
+      const attachment = hostAttachment
+        ? {
+            roomId: message.roomId,
+            messageId: message.messageId,
+            seq: message.seq,
+            attachment: item,
+          }
+        : undefined;
       const canOpenAttachment =
         canOpenFiles &&
         isSafeGroupFilePath(item.path) &&
@@ -688,7 +752,8 @@ export const GroupTimeline = memo(function GroupTimeline({
         isRemoteRoom &&
         !canOpenAttachment &&
         downloadUrl === undefined &&
-        previewImageUrl === undefined
+        previewImageUrl === undefined &&
+        attachment === undefined
       ) {
         return;
       }
@@ -705,6 +770,8 @@ export const GroupTimeline = memo(function GroupTimeline({
         cwd: room.defaultCwd,
         ...(previewImageUrl !== undefined ? { previewImageUrl } : {}),
         ...(downloadUrl !== undefined ? { downloadUrl, downloadName: item.name } : {}),
+        ...(attachment !== undefined ? { attachment } : {}),
+        ...(previewBlob !== undefined ? { previewImageBlob: previewBlob } : {}),
       });
     },
     [
@@ -2006,6 +2073,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                   onOpenExternalLink={openExternalLink}
                   onOpenFileLink={invokeOpenFile}
                   onOpenAttachmentContextMenu={openAttachmentContextMenu}
+                  onDownloadAttachment={downloadMessageAttachment}
                   onOpenContextMenu={setLinkMenu}
                   onPreviewImage={setPreviewImage}
                   onImageLoad={handleImageLoad}
@@ -2051,6 +2119,8 @@ export const GroupTimeline = memo(function GroupTimeline({
             <GroupImageLightbox
               image={previewImage}
               closeLabel={t("close")}
+              loadingLabel={t("markdown.image.loading")}
+              failedLabel={t("markdown.image.failed")}
               onClose={closePreviewImage}
             />
           )}
@@ -2085,6 +2155,7 @@ export const GroupTimeline = memo(function GroupTimeline({
           onOpenFile={onOpenFile}
           onClose={closeLinkMenu}
           onPreviewImage={setPreviewImage}
+          onDownloadAttachment={downloadAttachment}
           onOpenFileBypassLightbox={invokeOpenFileBypassLightbox}
           onOpenExternalLink={openExternalLink}
           onCopyText={copyText}

@@ -17,6 +17,7 @@
     "build:release": "node scripts/build-release.mjs"
   },
   "dependencies": {
+    "@codexhost/attachments": "0.0.0",
     "@codexhost/desktop-control": "0.0.0",
     "@codexhost/extension-backend": "0.0.0",
     "@codexhost/harness-adapter": "0.0.0",

@@ -8,6 +8,7 @@
     "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo"
   },
   "references": [
+    { "path": "../attachments/tsconfig.json" },
     { "path": "../session-runtime/tsconfig.json" },
     { "path": "../desktop-control/tsconfig.json" },
     { "path": "../extension-backend/tsconfig.json" },

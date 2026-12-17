@@ -23,6 +23,7 @@ const allowedRuntimePackages = new Set([
   "content-type",
   "cross-spawn",
   "diff",
+  "image-size",
   "isexe",
   "path-key",
   "shebang-command",

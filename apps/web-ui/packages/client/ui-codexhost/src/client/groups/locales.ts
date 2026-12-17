@@ -388,6 +388,9 @@ export const en = {
     "Remote host does not support Group Chat file uploads yet. Update the remote host.",
   "timeline.attachmentImage": "[Image]",
   "timeline.attachmentFile": "[File]",
+  "timeline.attachmentDownloadTooLarge":
+    "This file exceeds {limit}; use a browser or host that supports save pickers.",
+  "timeline.attachmentDownloadFailed": "Couldn’t download the file ({message}).",
   "timeline.nameSeparator": ", ",
   "timeline.steerUnconfirmed":
     "Delivery of #{seq} to {name} is unconfirmed. Check the member’s turn before resending.",
@@ -1040,6 +1043,9 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "composer.remoteAttachmentsUnsupported": "远程主机暂不支持群聊文件上传，请更新远程主机后再试。",
   "timeline.attachmentImage": "[图片]",
   "timeline.attachmentFile": "[文件]",
+  "timeline.attachmentDownloadTooLarge":
+    "该文件超过 {limit}，请在支持保存位置选择的浏览器或主机中下载。",
+  "timeline.attachmentDownloadFailed": "未能下载文件（{message}）。",
   "timeline.nameSeparator": "、",
   "timeline.steerUnconfirmed": "无法确认第 {seq} 条消息是否已送达 {name}，重发前请先查看成员会话。",
   "timeline.hopLimitReached": "自动接力已达 {hops} 跳上限，等待你发言后继续。",

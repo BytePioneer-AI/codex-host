@@ -6,6 +6,14 @@ import {
   subscribeHarnessIconSources,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
+import {
+  canUploadGroupAttachments,
+  hasCustomGroupRpcTransport,
+  isGroupAttachmentsEnabled,
+  isGroupHostAttachmentTransfersEnabled,
+  isGroupRemoteMediaEnabled,
+  isGroupWorkspaceMediaEnabled,
+} from "../src/client/groups/api.ts";
 import { resolveHarnessDefaultModelLabel } from "../src/client/groups/GroupEditorModal.tsx";
 import type {
   DesktopHarnessCatalogListener,
@@ -46,6 +54,29 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     };
     return { adapter, listeners, subscribeHarnessCatalog, onOpenGroupModal };
   }
+
+  it("enables Host attachment transfer while keeping Web-only workspace and remote media routes off", () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const { adapter } = makeAdapter();
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      expect(hasCustomGroupRpcTransport()).toBe(true);
+      expect(isGroupAttachmentsEnabled()).toBe(true);
+      expect(isGroupHostAttachmentTransfersEnabled()).toBe(true);
+      expect(canUploadGroupAttachments({})).toBe(true);
+      expect(canUploadGroupAttachments({ remote: { attachments: true } })).toBe(false);
+      expect(isGroupWorkspaceMediaEnabled()).toBe(false);
+      expect(isGroupRemoteMediaEnabled()).toBe(false);
+    } finally {
+      stores.dispose();
+    }
+    expect(hasCustomGroupRpcTransport()).toBe(false);
+    expect(isGroupHostAttachmentTransfersEnabled()).toBe(false);
+    expect(isGroupWorkspaceMediaEnabled()).toBe(true);
+    expect(isGroupRemoteMediaEnabled()).toBe(true);
+  });
 
   it("defers catalog subscription until retained, streams updates, resets on client loss, and retries on modal reopen", async () => {
     vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "data:image/svg+xml,<svg/>");

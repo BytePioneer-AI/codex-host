@@ -9,6 +9,7 @@ import {
   GROUPS_GET_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
+  groupAttachmentSchema,
   type GroupAttachment,
   type GroupMessage,
   type GroupRoom,
@@ -572,6 +573,33 @@ it("preserves local group upload, image preview, and direct download behavior", 
   );
   assert.equal(dlRes.status, 200);
   assert.deepEqual(Buffer.from(await dlRes.arrayBuffer()), payload);
+
+  const pdfName = "项目需求规格说明书最终修改版本设计文档评审稿.pdf";
+  const pdfPayload = Buffer.from("%PDF-1.4\nlong Chinese filename", "utf8");
+  const pdfUploadRes = await fetch(
+    `${hubServer.origin}${GROUP_ATTACHMENT_UPLOAD_PATH}?${new URLSearchParams({
+      roomId: LOCAL_ROOM_ID,
+      name: pdfName,
+    })}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: pdfPayload,
+    },
+  );
+  const pdfUploaded = (await pdfUploadRes.json()) as { ok: true; value: GroupAttachment };
+  assert.equal(pdfUploaded.ok, true);
+  assert.equal(pdfUploaded.value.name, pdfName);
+  assert.equal(pdfUploaded.value.attachmentId.length, 276);
+  assert.equal(groupAttachmentSchema.safeParse(pdfUploaded.value).success, true);
+  const pdfDownloadRes = await fetch(
+    `${hubServer.origin}${GROUP_ATTACHMENT_DOWNLOAD_PATH}?${new URLSearchParams({
+      id: pdfUploaded.value.attachmentId,
+      name: pdfName,
+    })}`,
+  );
+  assert.equal(pdfDownloadRes.status, 200);
+  assert.deepEqual(Buffer.from(await pdfDownloadRes.arrayBuffer()), pdfPayload);
 
   const imgUploadRes = await fetch(
     `${hubServer.origin}${GROUP_ATTACHMENT_UPLOAD_PATH}?${new URLSearchParams({

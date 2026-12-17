@@ -178,6 +178,33 @@ describe("resolveGroupFileImageUrl", () => {
     }
   });
 
+  it("keeps the remote Peer media proxy available when attachment uploads are disabled", () => {
+    const room = makeRoom({
+      remote: {
+        peerId: "peer-1",
+        peerName: "Remote",
+        roomId: "remote-room-1",
+        filePreview: true,
+      },
+    });
+    setGroupAttachmentsEnabled(false);
+    try {
+      expect(
+        resolveGroupFileImageUrl({
+          baseUri: "http://127.0.0.1:4321/",
+          room,
+          remoteProxySessionId: "web-remote:sess-1",
+          cwd: "/remote/cwd",
+          rawPath: "/remote/cwd/qr.png",
+        }),
+      ).toBe(
+        `http://127.0.0.1:4321${REMOTE_PEER_FILE_PROXY_PATH}?sessionId=web-remote%3Asess-1&path=%2Fremote%2Fcwd%2Fqr.png`,
+      );
+    } finally {
+      setGroupAttachmentsEnabled(true);
+    }
+  });
+
   it("returns undefined for missing baseUri, UNC/device paths, or control characters", () => {
     const room = makeRoom();
     expect(

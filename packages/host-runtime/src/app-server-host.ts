@@ -165,6 +165,7 @@ import { RoleStore } from "./role-store.js";
 import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
+import { GroupAttachmentsHost } from "./group-attachments.js";
 import {
   GROUP_WAKE_MESSAGE_PREFIX,
   RemoteGroupMemberCoordinator,
@@ -172,7 +173,16 @@ import {
   type RemoteGroupMemberBridge,
 } from "./group-remote-members.js";
 import type { NewGroupThread } from "./group-room-members.js";
-import { handleGroupRoomRequest, isGroupMethod } from "./group-room-requests.js";
+import {
+  DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE,
+  GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE,
+  desktopGroupPostAttachmentClaimMissing,
+  groupPostHasAttachments,
+  handleGroupRoomRequest,
+  isGroupAttachmentMethod,
+  isGroupMethod,
+  nonDesktopGroupPostAttachmentClaimsPresent,
+} from "./group-room-requests.js";
 import {
   createCachedMemberHarnessInspector,
   type CachedMemberHarnessInspector,
@@ -1406,6 +1416,7 @@ export class AppServerHost {
   readonly #roleCatalog: RoleCatalogService;
   #unwatchRoles: (() => void) | undefined;
   readonly #groups: GroupRoomHost;
+  #groupAttachments: GroupAttachmentsHost | undefined;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
@@ -2451,9 +2462,30 @@ export class AppServerHost {
       roles: this.#roles,
       roleCatalog: this.#roleCatalog,
       notifyRolesChanged: () => this.#notifyRolesChanged(),
-      handleGroupRequest: async (request) => {
+      handleGroupRequest: async (request, origin) => {
+        if (origin !== "desktop" && isGroupAttachmentMethod(request.method)) {
+          await this.#writer.json(rpcError(request, -32601, "Unknown Group Room method"));
+          return;
+        }
+        if (desktopGroupPostAttachmentClaimMissing(origin, request)) {
+          await this.#writer.json(
+            rpcError(request, -32602, DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE),
+          );
+          return;
+        }
+        if (nonDesktopGroupPostAttachmentClaimsPresent(origin, request)) {
+          await this.#writer.json(
+            rpcError(request, -32602, GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE),
+          );
+          return;
+        }
         if (!groupProxy) {
-          await this.#writer.json(await handleGroupRoomRequest(request, this.#groups));
+          const attachments =
+            origin === "desktop" &&
+            (isGroupAttachmentMethod(request.method) || groupPostHasAttachments(request))
+              ? this.#groupAttachmentsHost()
+              : this.#groupAttachments;
+          await this.#writer.json(await handleGroupRoomRequest(request, this.#groups, attachments));
           return;
         }
         const forwarded = await groupProxy.request(request.method, requestObject(request));
@@ -2636,9 +2668,22 @@ export class AppServerHost {
     this.#remoteGroupMembers.observeRemotePeerEvent(parsed.data);
   }
 
+  /** Desktop Host transfers alone own the shared Web attachment directory and sweep timer. */
+  #groupAttachmentsHost(): GroupAttachmentsHost {
+    this.#groupAttachments ??= new GroupAttachmentsHost({
+      store: this.#repository,
+      webDataDirectory: path.join(
+        codexhostDataDirectory(this.#options.environment ?? process.env),
+        "web",
+      ),
+    });
+    return this.#groupAttachments;
+  }
+
   async #closeOfficialRuntime(): Promise<void> {
     this.#remoteGroupMembers.close();
     this.#groups.close();
+    await this.#groupAttachments?.dispose();
     this.#unsubscribeGroupTurns();
     this.#unsubscribeRoleLookup?.();
     this.#nativeAccountObserver?.close();
@@ -4270,7 +4315,7 @@ export class AppServerHost {
       return;
     }
     if (await this.#treeWatch.handle(request)) return;
-    if (await this.#desktopControl.handle(request)) return;
+    if (await this.#desktopControl.handle(request, origin)) return;
     if (request.method === "codexhost/thread/tree/read") {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();

@@ -40,8 +40,10 @@ import {
   groupAttachmentImageUrl,
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
+  isGroupHostAttachmentTransfersEnabled,
 } from "./api.ts";
 import type { GroupComposerDraftStore } from "./composer-drafts.ts";
+import { GroupAttachmentImage } from "./GroupAttachmentImage.tsx";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import type { FormattedGroupSystemNotice } from "./group-system-notice.ts";
 import { formatMessageClock } from "./derive.ts";
@@ -180,7 +182,11 @@ export interface GroupTimelineRowProps {
   readonly onOpenAttachmentContextMenu: (
     event: ReactMouseEvent<HTMLElement>,
     item: GroupAttachment,
+    message: GroupMessage,
+    previewBlob?: Blob,
   ) => void;
+  readonly onDownloadAttachment?:
+    ((message: GroupMessage, item: GroupAttachment) => void) | undefined;
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
   readonly onPreviewImage: (image: GroupPreviewImageState) => void;
   readonly onImageLoad: () => void;
@@ -218,6 +224,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   onOpenExternalLink,
   onOpenFileLink,
   onOpenAttachmentContextMenu,
+  onDownloadAttachment,
   onOpenContextMenu,
   onPreviewImage,
   onImageLoad,
@@ -320,8 +327,12 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       (item): item is GroupAttachment => item.kind === "file",
     );
     const hasText = (userParsed?.body.trim().length ?? 0) > 0;
+    const hostAttachmentTransfers = isGroupHostAttachmentTransfersEnabled();
+    const hostAttachmentAccess =
+      hostAttachmentTransfers && !isRemoteRoom && isGroupAttachmentsEnabled();
     const attachmentDownloadUrl = (item: GroupAttachment): string | undefined =>
       isGroupAttachmentsEnabled() &&
+      !hostAttachmentTransfers &&
       isDirectGroupAttachmentId(item.attachmentId) &&
       (!isRemoteRoom || remoteAttachments)
         ? groupAttachmentDownloadUrl(item.attachmentId, {
@@ -346,6 +357,24 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         isSafeGroupFilePath(item.path) &&
         (!isRemoteRoom || remoteProxySessionId !== undefined);
       const downloadUrl = attachmentDownloadUrl(item);
+      const hostDownload =
+        hostAttachmentAccess &&
+        isDirectGroupAttachmentId(item.attachmentId) &&
+        onDownloadAttachment !== undefined;
+      if (hostDownload) {
+        return (
+          <button
+            key={item.attachmentId}
+            type="button"
+            className={clsx(css.msgFileCard, css.msgFileCardBtn)}
+            title={item.path}
+            onClick={() => onDownloadAttachment?.(msg, item)}
+            onContextMenu={(event) => onOpenAttachmentContextMenu(event, item, msg)}
+          >
+            {cardContent}
+          </button>
+        );
+      }
       if (canOpenAttachment) {
         return (
           <button
@@ -359,7 +388,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
                 cwd: defaultCwd,
               })
             }
-            onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
+            onContextMenu={(event) => onOpenAttachmentContextMenu(event, item, msg)}
           >
             {cardContent}
           </button>
@@ -379,14 +408,19 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               event.preventDefault();
               void downloadViaBlobFetch(downloadUrl, item.name).catch(() => undefined);
             }}
-            onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
+            onContextMenu={(event) => onOpenAttachmentContextMenu(event, item, msg)}
           >
             {cardContent}
           </a>
         );
       }
       return (
-        <div key={item.attachmentId} className={css.msgFileCard} title={item.path}>
+        <div
+          key={item.attachmentId}
+          className={css.msgFileCard}
+          title={item.path}
+          onContextMenu={(event) => onOpenAttachmentContextMenu(event, item, msg)}
+        >
           {cardContent}
         </div>
       );
@@ -422,19 +456,38 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         {imageAttachments.length > 0 && (
           <div className={css.msgImageGrid}>
             {imageAttachments.map((item) => {
-              const url = isRemoteRoom
-                ? remoteAttachments &&
-                  isGroupAttachmentsEnabled() &&
-                  item.attachmentId.startsWith("web-image:")
-                  ? groupAttachmentImageUrl(item.attachmentId, msg.roomId)
-                  : remoteFilePreview &&
-                      remoteProxySessionId !== undefined &&
-                      typeof document !== "undefined"
-                    ? remotePeerFileMediaUrl(document.baseURI, remoteProxySessionId, item.path)
-                    : undefined
-                : isGroupAttachmentsEnabled()
-                  ? groupAttachmentImageUrl(item.attachmentId)
-                  : undefined;
+              if (hostAttachmentAccess && item.attachmentId.startsWith("web-image:")) {
+                return (
+                  <GroupAttachmentImage
+                    key={item.attachmentId}
+                    roomId={msg.roomId}
+                    messageId={msg.messageId}
+                    seq={msg.seq}
+                    attachment={item}
+                    onPreview={onPreviewImage}
+                    onLoad={onImageLoad}
+                    onContextMenu={(event, blob) =>
+                      onOpenAttachmentContextMenu(event, item, msg, blob)
+                    }
+                    renderFallback={() => renderAttachmentCard(item)}
+                  />
+                );
+              }
+              const url = hostAttachmentTransfers
+                ? undefined
+                : isRemoteRoom
+                  ? remoteAttachments &&
+                    isGroupAttachmentsEnabled() &&
+                    item.attachmentId.startsWith("web-image:")
+                    ? groupAttachmentImageUrl(item.attachmentId, msg.roomId)
+                    : remoteFilePreview &&
+                        remoteProxySessionId !== undefined &&
+                        typeof document !== "undefined"
+                      ? remotePeerFileMediaUrl(document.baseURI, remoteProxySessionId, item.path)
+                      : undefined
+                  : isGroupAttachmentsEnabled()
+                    ? groupAttachmentImageUrl(item.attachmentId)
+                    : undefined;
               if (url === undefined) {
                 return renderAttachmentCard(item);
               }
@@ -445,7 +498,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
                   className={css.msgImageBtn}
                   title={item.name}
                   onClick={() => onPreviewImage({ url, name: item.name })}
-                  onContextMenu={(event) => onOpenAttachmentContextMenu(event, item)}
+                  onContextMenu={(event) => onOpenAttachmentContextMenu(event, item, msg)}
                 >
                   <img
                     src={url}

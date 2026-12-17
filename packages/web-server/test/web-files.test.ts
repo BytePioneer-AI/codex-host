@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
+import { WebFileStore, WebImageStore } from "@codexhost/attachments";
 import { DataDir } from "../src/store.ts";
 import {
   DEFAULT_MAX_WEB_FILE_RECEIPTS,
@@ -214,6 +215,40 @@ it("cleans failed streams and rejects tampered or symlink stored objects", async
     assert.equal(files.reference(saved.path), undefined);
     assert.equal(readFileSync(target, "utf8"), "original");
   }
+});
+
+it("shares the immutable Host/Web attachment layout while keeping Web receipts usable", async (t) => {
+  const hostData = mkdtempSync(join(tmpdir(), "web-files-host-layout-"));
+  t.after(() => rmSync(hostData, { recursive: true, force: true }));
+  const data = new DataDir(join(hostData, "web"));
+  const images = new WebImages(data);
+  const files = new WebFiles(data, images);
+  const hostFiles = new WebFileStore(data.root);
+  const hostImages = new WebImageStore(data.root);
+
+  const fileBytes = Buffer.from("host-shared-file");
+  const stored = await hostFiles.storeStream(chunks(fileBytes), "shared.txt");
+  const opened = await files.openByAttachmentId(stored.file.attachmentId);
+  assert.ok(opened);
+  try {
+    assert.deepEqual(await opened.handle.readFile(), fileBytes);
+  } finally {
+    await opened.handle.close();
+  }
+  const staged = await files.stage("draft", stored.path, "shared.txt");
+  assert.equal(staged.kind, "file");
+  const [resolved] = await files.resolve("draft", [staged.receiptId]);
+  assert.equal(resolved?.path, stored.path);
+
+  const imageUpload = await files.upload(
+    "draft",
+    chunks(Buffer.from(PNG, "base64")),
+    "shared.png",
+    "image/png",
+  );
+  const hostImage = hostImages.read(imageUpload.file.attachmentId);
+  assert.equal(hostImage.ref.attachmentId, imageUpload.file.attachmentId);
+  assert.equal(hostImage.bytes.toString("base64"), PNG);
 });
 
 it("combines files/images into native path context, checks receipts before image persistence, and restores file cards", async (t) => {

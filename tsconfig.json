@@ -1,6 +1,7 @@
 {
   "files": [],
   "references": [
+    { "path": "./packages/attachments/tsconfig.json" },
     { "path": "./packages/session-runtime/tsconfig.json" },
     { "path": "./packages/shared-contracts/tsconfig.json" },
     { "path": "./packages/skill-library/tsconfig.json" },

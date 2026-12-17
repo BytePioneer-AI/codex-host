@@ -12,6 +12,7 @@
     "disableSourceOfProjectReferenceRedirect": true
   },
   "references": [
+    { "path": "../attachments/tsconfig.json" },
     { "path": "../remote-relay/tsconfig.json" },
     { "path": "../harness-discovery/tsconfig.json" },
     {

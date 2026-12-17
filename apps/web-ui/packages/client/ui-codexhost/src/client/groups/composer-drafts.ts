@@ -7,10 +7,14 @@
  *   flush on switch/unmount, voice insertion, send/clear, page unload, and store disposal.
  * - Empty room entries are pruned from both memory and `localStorage`.
  */
-import type { GroupAttachment, GroupMessage } from "@codexhost/shared-contracts";
+import {
+  GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS,
+  type GroupAttachment,
+  type GroupMessage,
+} from "@codexhost/shared-contracts";
 import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
 import type { ResponseAnnotationAnchor } from "@deepseek-ai/dsh-client-ui-primitives";
-import { uploadGroupAttachment } from "./api.ts";
+import { abortGroupAttachmentUpload, uploadGroupAttachment } from "./group-attachment-transfer.ts";
 import type { ComposerMentionSpan, MentionDraft } from "./reply-target.ts";
 
 export const GROUP_COMPOSER_DRAFTS_STORAGE_KEY = "codexhost.groups.composerDrafts.v1";
@@ -58,7 +62,23 @@ export interface GroupComposerDraftSnapshot {
 
 export interface GroupComposerDraftStoreOptions {
   readonly persist?: boolean;
-  readonly uploadAttachment?: (roomId: string, file: File) => Promise<GroupAttachment>;
+  readonly uploadAttachment?: (
+    roomId: string,
+    file: File,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<GroupAttachment>;
+  /**
+   * Desktop Host uploads are room-bound claims: enable the bounded upload queue,
+   * cancellation, and claim release used only by surfaces with Host transfers.
+   */
+  readonly hostAttachmentTransfers?: boolean;
+}
+
+interface PendingUpload {
+  readonly roomId: string;
+  readonly file: File;
+  state: "queued" | "active";
+  controller?: AbortController | undefined;
 }
 
 const EMPTY_MENTION_DRAFT: MentionDraft = Object.freeze({
@@ -196,7 +216,15 @@ export class GroupComposerDraftStore {
   private readonly listenersByRoom = new Map<string, Set<() => void>>();
   private readonly ownedPreviewUrls = new Set<string>();
   private readonly persistEnabled: boolean;
-  private readonly uploadAttachment: (roomId: string, file: File) => Promise<GroupAttachment>;
+  private readonly uploadAttachment: (
+    roomId: string,
+    file: File,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<GroupAttachment>;
+  private readonly hostAttachmentTransfers: boolean;
+  private readonly pendingUploads = new Map<string, PendingUpload>();
+  private readonly uploadQueue: string[] = [];
+  private activeUploads = 0;
   private attachmentSeq = 0;
   private annotationSeq = 0;
   private revSeq = 0;
@@ -208,6 +236,7 @@ export class GroupComposerDraftStore {
   constructor(options: GroupComposerDraftStoreOptions = {}) {
     this.persistEnabled = options.persist ?? true;
     this.uploadAttachment = options.uploadAttachment ?? uploadGroupAttachment;
+    this.hostAttachmentTransfers = options.hostAttachmentTransfers === true;
     if (this.persistEnabled) {
       const persisted = readPersistedGroupDrafts();
       for (const [roomId, draft] of Object.entries(persisted)) {
@@ -443,45 +472,27 @@ export class GroupComposerDraftStore {
       attachments: [...current.attachments, ...staged.map((entry) => entry.item)],
     });
 
-    for (const entry of staged) {
-      void this.uploadAttachment(roomId, entry.file).then(
-        (uploaded) => {
-          if (this.disposed) return;
-          const latest = this.entries.get(roomId);
-          if (latest === undefined) return;
-          const existing = latest.attachments.find((item) => item.id === entry.id);
-          if (existing === undefined) return;
-          const keepPreview = uploaded.kind === "image" ? existing.previewUrl : undefined;
-          if (uploaded.kind !== "image" && existing.previewUrl !== undefined) {
-            this.revokePreviewUrl(existing.previewUrl);
-          }
-          const nextAttachments = latest.attachments.map((item) => {
-            if (item.id !== entry.id) return item;
-            const { previewUrl: _dropped, error: _clearedErr, ...rest } = item;
-            return {
-              ...rest,
-              name: uploaded.name,
-              bytes: uploaded.bytes,
-              isImage: uploaded.kind === "image",
-              ...(keepPreview !== undefined ? { previewUrl: keepPreview } : {}),
-              status: "ready" as const,
-              uploaded,
-            };
-          });
-          this.commitRoom(roomId, { ...latest, attachments: nextAttachments });
-        },
-        (err: unknown) => {
-          if (this.disposed) return;
-          const latest = this.entries.get(roomId);
-          if (latest === undefined) return;
-          if (!latest.attachments.some((item) => item.id === entry.id)) return;
-          const message = err instanceof Error ? err.message : String(err);
-          const nextAttachments = latest.attachments.map((item) =>
-            item.id === entry.id ? { ...item, status: "error" as const, error: message } : item,
-          );
-          this.commitRoom(roomId, { ...latest, attachments: nextAttachments });
-        },
-      );
+    if (this.hostAttachmentTransfers) {
+      for (const entry of staged) {
+        this.pendingUploads.set(entry.id, {
+          roomId,
+          file: entry.file,
+          state: "queued",
+        });
+        this.uploadQueue.push(entry.id);
+      }
+      this.pumpUploads();
+    } else {
+      for (const entry of staged) {
+        void this.uploadAttachment(roomId, entry.file).then(
+          (uploaded) => {
+            this.applyUploadedAttachment(roomId, entry.id, uploaded);
+          },
+          (err: unknown) => {
+            this.applyUploadError(roomId, entry.id, err);
+          },
+        );
+      }
     }
 
     return { added: staged.length, limitExceeded };
@@ -493,9 +504,14 @@ export class GroupComposerDraftStore {
     if (current === undefined || current.sending) return;
     const target = current.attachments.find((item) => item.id === attachmentId);
     if (target === undefined) return;
+    if (this.hostAttachmentTransfers) {
+      this.cancelPendingUpload(attachmentId);
+      this.releaseUploadedAttachment(target.uploaded);
+    }
     if (target.previewUrl !== undefined) this.revokePreviewUrl(target.previewUrl);
     const nextAttachments = current.attachments.filter((item) => item.id !== attachmentId);
     this.commitRoom(roomId, { ...current, attachments: nextAttachments });
+    if (this.hostAttachmentTransfers) this.pumpUploads();
   }
 
   beginSend(roomId: string): boolean {
@@ -533,6 +549,12 @@ export class GroupComposerDraftStore {
     if (this.disposed) return;
     const current = this.entries.get(roomId);
     if (current !== undefined) {
+      if (this.hostAttachmentTransfers) {
+        for (const item of current.attachments) {
+          this.cancelPendingUpload(item.id);
+          this.releaseUploadedAttachment(item.uploaded);
+        }
+      }
       this.revokeRoomPreviews(current.attachments);
       this.entries.delete(roomId);
       this.notify(roomId);
@@ -553,12 +575,117 @@ export class GroupComposerDraftStore {
     this.flushPersistence();
     this.disposed = true;
     this.clearPersistTimer();
+    if (this.hostAttachmentTransfers) {
+      for (const pending of this.pendingUploads.values()) pending.controller?.abort();
+      this.pendingUploads.clear();
+      this.uploadQueue.length = 0;
+      this.activeUploads = 0;
+      for (const entry of this.entries.values()) {
+        for (const item of entry.attachments) this.releaseUploadedAttachment(item.uploaded);
+      }
+    }
     for (const url of this.ownedPreviewUrls) {
       if (typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
     }
     this.ownedPreviewUrls.clear();
     this.entries.clear();
     this.listenersByRoom.clear();
+  }
+
+  private cancelPendingUpload(attachmentId: string): void {
+    const pending = this.pendingUploads.get(attachmentId);
+    if (pending === undefined) return;
+    this.pendingUploads.delete(attachmentId);
+    const index = this.uploadQueue.indexOf(attachmentId);
+    if (index >= 0) this.uploadQueue.splice(index, 1);
+    pending.controller?.abort();
+  }
+
+  private releaseUploadedAttachment(uploaded: GroupAttachment | undefined): void {
+    if (uploaded?.uploadId === undefined) return;
+    void abortGroupAttachmentUpload(uploaded.uploadId).catch(() => undefined);
+  }
+
+  private pumpUploads(): void {
+    if (this.disposed) return;
+    while (
+      this.activeUploads < GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS &&
+      this.uploadQueue.length > 0
+    ) {
+      const attachmentId = this.uploadQueue.shift()!;
+      const task = this.pendingUploads.get(attachmentId);
+      if (task === undefined || task.state !== "queued") continue;
+      task.state = "active";
+      const controller = new AbortController();
+      task.controller = controller;
+      this.activeUploads += 1;
+      let upload: Promise<GroupAttachment>;
+      try {
+        upload = this.uploadAttachment(task.roomId, task.file, { signal: controller.signal });
+      } catch (error) {
+        upload = Promise.reject(error);
+      }
+      void upload
+        .then(
+          (uploaded) => {
+            if (!this.applyUploadedAttachment(task.roomId, attachmentId, uploaded)) {
+              this.releaseUploadedAttachment(uploaded);
+            }
+          },
+          (err: unknown) => {
+            this.applyUploadError(task.roomId, attachmentId, err);
+          },
+        )
+        .finally(() => {
+          this.activeUploads = Math.max(0, this.activeUploads - 1);
+          if (this.pendingUploads.get(attachmentId) === task)
+            this.pendingUploads.delete(attachmentId);
+          this.pumpUploads();
+        });
+    }
+  }
+
+  private applyUploadedAttachment(
+    roomId: string,
+    attachmentId: string,
+    uploaded: GroupAttachment,
+  ): boolean {
+    if (this.disposed) return false;
+    const latest = this.entries.get(roomId);
+    if (latest === undefined) return false;
+    const existing = latest.attachments.find((item) => item.id === attachmentId);
+    if (existing === undefined) return false;
+    const keepPreview = uploaded.kind === "image" ? existing.previewUrl : undefined;
+    if (uploaded.kind !== "image" && existing.previewUrl !== undefined) {
+      this.revokePreviewUrl(existing.previewUrl);
+    }
+    const nextAttachments = latest.attachments.map((item) => {
+      if (item.id !== attachmentId) return item;
+      const { previewUrl: _dropped, error: _clearedErr, ...rest } = item;
+      return {
+        ...rest,
+        name: uploaded.name,
+        bytes: uploaded.bytes,
+        isImage: uploaded.kind === "image",
+        ...(keepPreview !== undefined ? { previewUrl: keepPreview } : {}),
+        status: "ready" as const,
+        uploaded,
+      };
+    });
+    this.commitRoom(roomId, { ...latest, attachments: nextAttachments });
+    return true;
+  }
+
+  private applyUploadError(roomId: string, attachmentId: string, err: unknown): void {
+    if (this.disposed) return;
+    const latest = this.entries.get(roomId);
+    if (latest === undefined) return;
+    if (!latest.attachments.some((item) => item.id === attachmentId)) return;
+    const message = err instanceof Error ? err.message : String(err);
+    const nextAttachments = latest.attachments.map((item) =>
+      item.id === attachmentId ? { ...item, status: "error" as const, error: message } : item,
+    );
+    this.commitRoom(roomId, { ...latest, attachments: nextAttachments });
   }
 
   private commitRoom(roomId: string, next: GroupComposerDraftSnapshot): void {

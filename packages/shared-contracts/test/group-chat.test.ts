@@ -700,6 +700,34 @@ describe("Group Chat contracts", () => {
     }
   });
 
+  it("sizes managed web-file attachment IDs for 160-byte percent-encoded filenames", () => {
+    expect(contracts.WEB_FILE_ATTACHMENT_NAME_MAX_BYTES).toBe(160);
+    expect(contracts.WEB_FILE_ATTACHMENT_HASH_LENGTH).toBe(64);
+    expect(contracts.WEB_FILE_ATTACHMENT_ID_MAX_LENGTH).toBe(554);
+    const attachmentId = "a".repeat(contracts.WEB_FILE_ATTACHMENT_ID_MAX_LENGTH);
+    const attachment = {
+      kind: "file",
+      attachmentId,
+      name: "requirements.pdf",
+      path: "/tmp/requirements.pdf",
+      bytes: 1,
+    };
+    expect(contracts.groupAttachmentSchema.safeParse(attachment).success).toBe(true);
+    expect(
+      contracts.groupsAttachmentOpenParamsSchema.safeParse({
+        roomId,
+        messageId: "message-1",
+        attachmentId,
+      }).success,
+    ).toBe(true);
+    expect(
+      contracts.groupAttachmentSchema.safeParse({
+        ...attachment,
+        attachmentId: `${attachmentId}a`,
+      }).success,
+    ).toBe(false);
+  });
+
   it("validates shared room memory byte limits, per-room memoryMaxBytes, and no-reply markers", () => {
     expect(contracts.resolveGroupMemoryMaxBytes()).toBe(contracts.GROUP_MEMORY_MAX_BYTES);
     expect(contracts.resolveGroupMemoryMaxBytes({})).toBe(contracts.GROUP_MEMORY_MAX_BYTES);

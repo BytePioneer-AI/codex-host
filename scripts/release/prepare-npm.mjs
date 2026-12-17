@@ -145,6 +145,12 @@ const runtimeLicenses = [
   },
   { packageName: "diff", license: "BSD-3-Clause", source: "LICENSE", output: "diff-LICENSE.txt" },
   {
+    packageName: "image-size",
+    license: "MIT",
+    source: "LICENSE",
+    output: "image-size-LICENSE.txt",
+  },
+  {
     packageName: "entities",
     license: "BSD-2-Clause",
     source: "LICENSE",

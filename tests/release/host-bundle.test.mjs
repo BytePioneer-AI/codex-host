@@ -217,6 +217,7 @@ describe("release Host and independent plugin Bundles", () => {
         "cross-spawn",
         "diff",
         "graceful-fs",
+        "image-size",
         "isexe",
         "path-key",
         "proper-lockfile",

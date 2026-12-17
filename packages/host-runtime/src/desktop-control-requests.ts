@@ -109,7 +109,7 @@ import type { RoleStore } from "./role-store.js";
 import { handleCredentialImports } from "./credential-imports.js";
 import type { HostExtensionManager } from "./host-extension-manager.js";
 import { handleHostExtensionRequest } from "./host-extension-requests.js";
-import { errorMessage, rpcEnvelope, rpcError } from "./desktop-rpc.js";
+import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { listedHarnessAccounts, listHarnessAccountSources } from "./harness-accounts.js";
 import type { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { handleHarnessInstallation, HarnessInstallationError } from "./harness-installation.js";
@@ -176,7 +176,7 @@ export interface DesktopControlRequestHost {
   roles: RoleStore;
   roleCatalog?: RoleCatalogService;
   notifyRolesChanged?: () => void;
-  handleGroupRequest(request: JsonRpcRequest): Promise<void>;
+  handleGroupRequest(request: JsonRpcRequest, origin: HostRequestOrigin): Promise<void>;
   handleUpdateRequest(request: JsonRpcRequest): Promise<void>;
   handleConsoleOpen(request: JsonRpcRequest): Promise<void>;
   handleWebOpen(request: JsonRpcRequest): Promise<void>;
@@ -302,9 +302,9 @@ export class DesktopControlRequests {
   }
 
   /** Returns false when `request` is not a control request, leaving it to Thread routing. */
-  async handle(request: JsonRpcRequest): Promise<boolean> {
+  async handle(request: JsonRpcRequest, origin: HostRequestOrigin): Promise<boolean> {
     if (isGroupMethod(request.method)) {
-      this.#host.dispatchReply(request, () => this.#host.handleGroupRequest(request));
+      this.#host.dispatchReply(request, () => this.#host.handleGroupRequest(request, origin));
       return true;
     }
     if (isRoleMethod(request.method)) {

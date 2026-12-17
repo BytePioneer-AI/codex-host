@@ -18,6 +18,12 @@ export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
 export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
 export const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
+export const GROUP_ATTACHMENT_CHUNK_BYTES = 256 * 1024;
+export const GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS = 2;
+export const GROUP_ATTACHMENT_UPLOAD_IDLE_TTL_MS = 10 * 60 * 1000;
+export const GROUP_ATTACHMENT_CLAIM_TTL_MS = 60 * 60 * 1000;
+export const GROUP_ATTACHMENT_HANDLE_IDLE_TTL_MS = 2 * 60 * 1000;
+export const GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES = 64 * 1024 * 1024;
 
 export function normalizeGroupFormerThreadIds<T extends string>(ids: readonly T[]): T[] {
   const recent = new Set<T>();
@@ -54,6 +60,13 @@ export const GROUPS_REBIND_MEMBER_METHOD = "codexhost/groups/member/rebind";
 export const GROUPS_RESET_MEMBER_METHOD = "codexhost/groups/member/reset";
 export const GROUPS_RESET_MEMBERS_METHOD = "codexhost/groups/members/reset";
 export const GROUPS_POST_MESSAGE_METHOD = "codexhost/groups/message/post";
+export const GROUPS_ATTACHMENT_BEGIN_METHOD = "codexhost/groups/attachments/begin";
+export const GROUPS_ATTACHMENT_WRITE_METHOD = "codexhost/groups/attachments/write";
+export const GROUPS_ATTACHMENT_FINISH_METHOD = "codexhost/groups/attachments/finish";
+export const GROUPS_ATTACHMENT_ABORT_METHOD = "codexhost/groups/attachments/abort";
+export const GROUPS_ATTACHMENT_OPEN_METHOD = "codexhost/groups/attachments/open";
+export const GROUPS_ATTACHMENT_READ_METHOD = "codexhost/groups/attachments/read";
+export const GROUPS_ATTACHMENT_CLOSE_METHOD = "codexhost/groups/attachments/close";
 export const GROUPS_READ_MESSAGES_METHOD = "codexhost/groups/messages/read";
 export const GROUPS_READ_MEMORY_METHOD = "codexhost/groups/memory/read";
 export const GROUPS_UPDATE_MEMORY_METHOD = "codexhost/groups/memory/update";

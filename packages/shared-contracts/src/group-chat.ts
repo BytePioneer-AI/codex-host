@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
+import { WEB_FILE_ATTACHMENT_ID_MAX_LENGTH } from "./attachments.js";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_CHUNK_BYTES,
   GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_MEMORY_MIN_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
@@ -33,6 +35,12 @@ import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES,
+  GROUP_ATTACHMENT_CHUNK_BYTES,
+  GROUP_ATTACHMENT_CLAIM_TTL_MS,
+  GROUP_ATTACHMENT_HANDLE_IDLE_TTL_MS,
+  GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS,
+  GROUP_ATTACHMENT_UPLOAD_IDLE_TTL_MS,
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   GROUP_MEMBER_MENTION_SCHEME,
@@ -58,6 +66,13 @@ export {
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
   GROUPS_INSPECT_USAGE_METHOD,
   GROUPS_COMPACT_MEMBER_METHOD,
+  GROUPS_ATTACHMENT_ABORT_METHOD,
+  GROUPS_ATTACHMENT_BEGIN_METHOD,
+  GROUPS_ATTACHMENT_CLOSE_METHOD,
+  GROUPS_ATTACHMENT_FINISH_METHOD,
+  GROUPS_ATTACHMENT_OPEN_METHOD,
+  GROUPS_ATTACHMENT_READ_METHOD,
+  GROUPS_ATTACHMENT_WRITE_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -260,14 +275,78 @@ export const groupRoomSummarySchema = groupRoomSchema;
 
 export const groupAttachmentSchema = z.object({
   kind: z.enum(["image", "file"]),
-  attachmentId: nonblankString.max(256),
+  attachmentId: nonblankString.max(WEB_FILE_ATTACHMENT_ID_MAX_LENGTH),
   name: nonblankString.max(256),
   path: nonblankString.max(4096),
   bytes: nonnegativeInteger,
   mediaType: nonblankString.max(128).optional(),
   width: positiveInteger.optional(),
   height: positiveInteger.optional(),
+  /** Host-issued, room-bound claim used when a Desktop upload is posted. */
+  uploadId: nonblankString.max(128).optional(),
 });
+
+const groupAttachmentChunkBase64Length = Math.ceil(GROUP_ATTACHMENT_CHUNK_BYTES / 3) * 4;
+export const groupAttachmentUploadSchema = groupAttachmentSchema.extend({
+  uploadId: nonblankString.max(128),
+});
+export const groupsAttachmentBeginParamsSchema = z.strictObject({
+  roomId: groupRoomIdSchema,
+  name: nonblankString.max(256),
+  bytes: nonnegativeInteger.optional(),
+  mediaType: nonblankString.max(128).optional(),
+});
+export const groupsAttachmentBeginResultSchema = z.object({
+  uploadId: nonblankString.max(128),
+  chunkBytes: positiveInteger.max(GROUP_ATTACHMENT_CHUNK_BYTES),
+});
+export const groupsAttachmentWriteParamsSchema = z.strictObject({
+  uploadId: nonblankString.max(128),
+  offset: nonnegativeInteger,
+  data: z.string().min(1).max(groupAttachmentChunkBase64Length),
+});
+export const groupsAttachmentWriteResultSchema = z.object({
+  offset: nonnegativeInteger,
+});
+export const groupsAttachmentFinishParamsSchema = z.strictObject({
+  uploadId: nonblankString.max(128),
+});
+export const groupsAttachmentFinishResultSchema = z.object({
+  attachment: groupAttachmentUploadSchema,
+});
+export const groupsAttachmentAbortParamsSchema = z.strictObject({
+  uploadId: nonblankString.max(128),
+});
+export const groupsAttachmentAbortResultSchema = z.object({});
+export const groupsAttachmentOpenParamsSchema = z.strictObject({
+  roomId: groupRoomIdSchema,
+  messageId: nonblankString.max(256),
+  attachmentId: nonblankString.max(WEB_FILE_ATTACHMENT_ID_MAX_LENGTH),
+  seq: positiveInteger.optional(),
+});
+export const groupsAttachmentOpenResultSchema = z.object({
+  handleId: nonblankString.max(128),
+  kind: z.enum(["image", "file"]),
+  name: nonblankString.max(256),
+  bytes: nonnegativeInteger,
+  mediaType: nonblankString.max(128).optional(),
+  width: positiveInteger.optional(),
+  height: positiveInteger.optional(),
+});
+export const groupsAttachmentReadParamsSchema = z.strictObject({
+  handleId: nonblankString.max(128),
+  offset: nonnegativeInteger,
+  length: positiveInteger.max(GROUP_ATTACHMENT_CHUNK_BYTES),
+});
+export const groupsAttachmentReadResultSchema = z.object({
+  offset: nonnegativeInteger,
+  data: z.string().max(groupAttachmentChunkBase64Length),
+  eof: z.boolean(),
+});
+export const groupsAttachmentCloseParamsSchema = z.strictObject({
+  handleId: nonblankString.max(128),
+});
+export const groupsAttachmentCloseResultSchema = z.object({});
 
 export const groupMessageSchema = z.object({
   roomId: groupRoomIdSchema,
@@ -770,6 +849,21 @@ export function normalizeGroupRoomMaxAgentHops(room: GroupRoom): GroupRoom {
   };
 }
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
+export type GroupAttachmentUpload = z.infer<typeof groupAttachmentUploadSchema>;
+export type GroupsAttachmentBeginParams = z.infer<typeof groupsAttachmentBeginParamsSchema>;
+export type GroupsAttachmentBeginResult = z.infer<typeof groupsAttachmentBeginResultSchema>;
+export type GroupsAttachmentWriteParams = z.infer<typeof groupsAttachmentWriteParamsSchema>;
+export type GroupsAttachmentWriteResult = z.infer<typeof groupsAttachmentWriteResultSchema>;
+export type GroupsAttachmentFinishParams = z.infer<typeof groupsAttachmentFinishParamsSchema>;
+export type GroupsAttachmentFinishResult = z.infer<typeof groupsAttachmentFinishResultSchema>;
+export type GroupsAttachmentAbortParams = z.infer<typeof groupsAttachmentAbortParamsSchema>;
+export type GroupsAttachmentAbortResult = z.infer<typeof groupsAttachmentAbortResultSchema>;
+export type GroupsAttachmentOpenParams = z.infer<typeof groupsAttachmentOpenParamsSchema>;
+export type GroupsAttachmentOpenResult = z.infer<typeof groupsAttachmentOpenResultSchema>;
+export type GroupsAttachmentReadParams = z.infer<typeof groupsAttachmentReadParamsSchema>;
+export type GroupsAttachmentReadResult = z.infer<typeof groupsAttachmentReadResultSchema>;
+export type GroupsAttachmentCloseParams = z.infer<typeof groupsAttachmentCloseParamsSchema>;
+export type GroupsAttachmentCloseResult = z.infer<typeof groupsAttachmentCloseResultSchema>;
 export type GroupMessage = z.infer<typeof groupMessageSchema>;
 export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;
 export type GroupsListParams = z.infer<typeof groupsListParamsSchema>;

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatGroupMemberMentionLink,
+  type GroupAttachment,
   type GroupMember,
   type GroupMessage,
   type GroupRoom,
@@ -461,6 +462,41 @@ describe("buildEditedQueuedMessage and GroupMessageQueueStore", () => {
     expect(store.getSnapshot(roomId).items).toHaveLength(0);
     expect(store.getSnapshot(roomId).paused).toBe(false);
     vi.useRealTimers();
+    store.dispose();
+  });
+
+  it("keeps an expired-claim attachment queued with a reselect error and still allows removal", async () => {
+    const store = new GroupMessageQueueStore();
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    const attachment: GroupAttachment = {
+      kind: "file",
+      attachmentId: "web-file:" + "d".repeat(64) + "/requirements.pdf",
+      name: "requirements.pdf",
+      path: "/host/requirements.pdf",
+      bytes: 1,
+      uploadId: "expired-claim",
+    };
+    const message =
+      "One or more uploaded Group Chat attachments expired or are no longer available. Remove them and select the files again to resend.";
+    const item = store.enqueue(roomId, {
+      draft: { text: "Send this PDF", spans: [] },
+      bodyContent: "Send this PDF",
+      content: "Send this PDF",
+      attachments: [attachment],
+    });
+
+    const dispatched = await store.dispatchItem(roomId, item.id, async () => {
+      throw new Error(message);
+    });
+
+    expect(dispatched).toBe(false);
+    expect(store.getSnapshot(roomId).items[0]).toMatchObject({
+      sending: false,
+      error: message,
+    });
+    expect(store.getSnapshot(roomId).items[0]?.attachments[0]?.uploadId).toBe("expired-claim");
+    expect(store.removeItem(roomId, item.id)).toBe(true);
+    expect(store.getSnapshot(roomId).items).toHaveLength(0);
     store.dispose();
   });
 

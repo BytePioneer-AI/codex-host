@@ -8,6 +8,7 @@ import type {
   GroupRoom,
   VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
+import { GROUPS_ATTACHMENT_ABORT_METHOD } from "@codexhost/shared-contracts";
 import { voiceApi } from "../src/client/api.ts";
 import { groupVoiceKey, VoiceInput } from "../src/client/voice-input.ts";
 import {
@@ -131,6 +132,7 @@ describe("GroupComposerDraftStore", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     setGroupRpcTransport(undefined);
     localStorage.clear();
     document.body.replaceChildren();
@@ -202,6 +204,176 @@ describe("GroupComposerDraftStore", () => {
     expect(store.hasRoomEntry("room-b")).toBe(true);
 
     store.dispose();
+  });
+
+  it("starts every Web HTTP upload immediately and removal leaves the request running", async () => {
+    const responses = [
+      deferred<{ ok: boolean; json(): Promise<unknown> }>(),
+      deferred<{ ok: boolean; json(): Promise<unknown> }>(),
+      deferred<{ ok: boolean; json(): Promise<unknown> }>(),
+    ];
+    const fetchMock = vi.fn((_input: string, init?: RequestInit) => {
+      expect(init?.signal).toBeUndefined();
+      return responses[fetchMock.mock.calls.length - 1]!.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const store = new GroupComposerDraftStore({ persist: false });
+    store.enqueueFiles("room-a", [
+      new File(["one"], "one.txt", { type: "text/plain" }),
+      new File(["two"], "two.txt", { type: "text/plain" }),
+      new File(["three"], "three.txt", { type: "text/plain" }),
+    ]);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    const removedId = store.getSnapshot("room-a").attachments[0]!.id;
+    store.removeAttachment("room-a", removedId);
+    expect(store.getSnapshot("room-a").attachments).toHaveLength(2);
+    for (const [index, name] of ["one.txt", "two.txt", "three.txt"].entries()) {
+      responses[index]!.resolve({
+        ok: true,
+        async json() {
+          return { ok: true, value: makeUploadedAttachment(name, "file", name) };
+        },
+      });
+    }
+    await vi.waitFor(() => {
+      expect(store.getSnapshot("room-a").attachments.map((item) => item.status)).toEqual([
+        "ready",
+        "ready",
+      ]);
+    });
+    expect(store.getSnapshot("room-a").attachments.map((item) => item.name)).toEqual([
+      "two.txt",
+      "three.txt",
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    store.dispose();
+  });
+
+  it("caps concurrent Desktop Host uploads at two, starts queued work after failure, and retains the failed attachment", async () => {
+    const uploads = [
+      deferred<GroupAttachment>(),
+      deferred<GroupAttachment>(),
+      deferred<GroupAttachment>(),
+    ];
+    const calls: Array<{ readonly file: File; readonly signal?: AbortSignal }> = [];
+    const uploadAttachment = vi.fn(
+      (_roomId: string, file: File, options?: { readonly signal?: AbortSignal }) => {
+        calls.push({ file, ...(options?.signal === undefined ? {} : { signal: options.signal }) });
+        return uploads[calls.length - 1]!.promise;
+      },
+    );
+    const store = new GroupComposerDraftStore({
+      persist: false,
+      uploadAttachment,
+      hostAttachmentTransfers: true,
+    });
+    store.enqueueFiles("room-a", [
+      new File(["one"], "one.txt", { type: "text/plain" }),
+      new File(["two"], "two.txt", { type: "text/plain" }),
+      new File(["three"], "three.txt", { type: "text/plain" }),
+    ]);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.file.name).toBe("one.txt");
+    expect(calls[1]?.file.name).toBe("two.txt");
+    expect(calls.every((call) => call.signal instanceof AbortSignal)).toBe(true);
+
+    uploads[0]!.reject(new Error("network down"));
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(3);
+    });
+    expect(calls[2]?.file.name).toBe("three.txt");
+    expect(store.getSnapshot("room-a").attachments[0]).toMatchObject({
+      name: "one.txt",
+      status: "error",
+      error: "network down",
+    });
+
+    uploads[1]!.resolve(makeUploadedAttachment("two", "file", "two.txt"));
+    uploads[2]!.resolve(makeUploadedAttachment("three", "file", "three.txt"));
+    await vi.waitFor(() => {
+      expect(store.getSnapshot("room-a").attachments.map((item) => item.status)).toEqual([
+        "error",
+        "ready",
+        "ready",
+      ]);
+    });
+    store.dispose();
+  });
+
+  it("shows an actionable failed-send error while keeping the draft attachment removable", async () => {
+    const store = new GroupComposerDraftStore({
+      persist: false,
+      uploadAttachment: async (_roomId, file) =>
+        makeUploadedAttachment("expired", "file", file.name),
+    });
+    store.updateDraft("room-a", { text: "keep this text", spans: [] });
+    store.enqueueFiles("room-a", [
+      new File(["pdf"], "requirements.pdf", { type: "application/pdf" }),
+    ]);
+    await vi.waitFor(() => {
+      expect(store.getSnapshot("room-a").attachments[0]?.status).toBe("ready");
+    });
+    const attachmentId = store.getSnapshot("room-a").attachments[0]!.id;
+    store.beginSend("room-a");
+    store.finishSendFailure(
+      "room-a",
+      "One or more uploaded Group Chat attachments expired or are no longer available. Remove them and select the files again to resend.",
+    );
+    expect(store.getSnapshot("room-a").sendError).toContain("select the files again");
+    expect(store.getSnapshot("room-a").attachments).toHaveLength(1);
+
+    store.removeAttachment("room-a", attachmentId);
+    expect(store.getSnapshot("room-a").attachments).toHaveLength(0);
+    expect(store.getSnapshot("room-a").draft.text).toBe("keep this text");
+    store.dispose();
+  });
+
+  it("aborts an active Desktop Host upload on removal and releases its finished claim", async () => {
+    const download = deferred<GroupAttachment>();
+    let signal: AbortSignal | undefined;
+    const store = new GroupComposerDraftStore({
+      persist: false,
+      hostAttachmentTransfers: true,
+      uploadAttachment: vi.fn(
+        (_roomId: string, _file: File, options?: { readonly signal?: AbortSignal }) => {
+          signal = options?.signal;
+          return download.promise;
+        },
+      ),
+    });
+    store.enqueueFiles("room-a", [new File(["large"], "large.bin")]);
+    const activeId = store.getSnapshot("room-a").attachments[0]!.id;
+    store.removeAttachment("room-a", activeId);
+    expect(signal?.aborted).toBe(true);
+    expect(store.getSnapshot("room-a").attachments).toHaveLength(0);
+    download.reject(new DOMException("Aborted", "AbortError"));
+    await Promise.resolve();
+    expect(store.getSnapshot("room-a").attachments).toHaveLength(0);
+    store.dispose();
+
+    const transport = vi.fn(async () => ({}));
+    setGroupRpcTransport(transport);
+    const ready = new GroupComposerDraftStore({
+      persist: false,
+      hostAttachmentTransfers: true,
+      uploadAttachment: vi.fn(async () => ({
+        ...makeUploadedAttachment("claim", "file", "claim.txt"),
+        uploadId: "claim-1",
+      })),
+    });
+    ready.enqueueFiles("room-a", [new File(["claim"], "claim.txt")]);
+    await vi.waitFor(() => {
+      expect(ready.getSnapshot("room-a").attachments[0]?.status).toBe("ready");
+    });
+    const readyId = ready.getSnapshot("room-a").attachments[0]!.id;
+    ready.removeAttachment("room-a", readyId);
+    expect(transport).toHaveBeenCalledWith(GROUPS_ATTACHMENT_ABORT_METHOD, {
+      uploadId: "claim-1",
+    });
+    ready.dispose();
   });
 
   it("persists non-empty text + mention spans with debounce, flushes on unload/send, and removes empty records", async () => {

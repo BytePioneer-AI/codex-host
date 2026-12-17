@@ -1591,6 +1591,27 @@ describe("Renderer fixed Model request client", () => {
     });
   });
 
+  it("allowlists every Host Group Chat attachment transfer method", async () => {
+    const sendRequest = vi.fn(async () => ({}));
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic Group Chat client was not created");
+    const methods = [
+      "codexhost/groups/attachments/begin",
+      "codexhost/groups/attachments/write",
+      "codexhost/groups/attachments/finish",
+      "codexhost/groups/attachments/abort",
+      "codexhost/groups/attachments/open",
+      "codexhost/groups/attachments/read",
+      "codexhost/groups/attachments/close",
+    ];
+    for (const method of methods)
+      await expect(client.sendDesktopSurfaceRequest?.(method, {})).resolves.toEqual({});
+    expect(sendRequest.mock.calls.map(([method]) => method)).toEqual(methods);
+    await expect(
+      client.sendDesktopSurfaceRequest?.("codexhost/groups/attachments/stat", {}),
+    ).rejects.toThrow(/Unsupported Desktop surface method/u);
+  });
+
   it("falls back once on -32602 when an older Host rejects includeRoleSnapshots in ownership/list", async () => {
     const sendRequest = vi
       .fn()

@@ -1,7 +1,7 @@
 /** Markdown rendering, path validation, and image URL resolution for Group Chat messages. */
 import { memo, useCallback, useMemo, type ReactNode } from "react";
 import { REMOTE_PEER_FILE_PROXY_PATH } from "@codexhost/shared-contracts/remote-peers";
-import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupAttachment, GroupRoom } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import {
   classifyLinkPath,
@@ -13,7 +13,7 @@ import {
   type MarkdownPathImages,
   type MarkdownResponseAnnotations,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { isGroupAttachmentsEnabled } from "./api.ts";
+import { isGroupRemoteMediaEnabled, isGroupWorkspaceMediaEnabled } from "./api.ts";
 
 export interface GroupOpenFileOptions {
   readonly line?: number | undefined;
@@ -28,13 +28,23 @@ export type GroupOpenFileHandler = (
   options?: GroupOpenFileOptions,
 ) => Promise<void> | void;
 
+export interface GroupAttachmentLink {
+  readonly roomId: string;
+  readonly messageId: string;
+  readonly seq?: number | undefined;
+  readonly attachment: GroupAttachment;
+}
+
 export interface GroupLinkMenuState {
   readonly target: MarkdownLinkMenuTarget;
   readonly threadId: string | undefined;
   readonly cwd: string | undefined;
   readonly previewImageUrl?: string | undefined;
+  readonly previewImageBlob?: Blob | undefined;
   readonly downloadUrl?: string | undefined;
   readonly downloadName?: string | undefined;
+  /** Managed group attachment whose bytes must be read through Host handles. */
+  readonly attachment?: GroupAttachmentLink | undefined;
 }
 
 const INLINE_PREVIEW_IMAGE_EXT = /\.(?:png|jpe?g|webp|gif)$/iu;
@@ -92,12 +102,16 @@ export function resolveGroupFileImageUrl(options: {
   if (!baseUri || !isSafeGroupFilePath(rawPath)) return undefined;
   if (room.remote !== undefined) {
     const proxySessionId = senderThreadId ?? remoteProxySessionId;
-    if (room.remote.filePreview !== true || proxySessionId === undefined) {
+    if (
+      room.remote.filePreview !== true ||
+      proxySessionId === undefined ||
+      !isGroupRemoteMediaEnabled()
+    ) {
       return undefined;
     }
     return remotePeerFileMediaUrl(baseUri, proxySessionId, rawPath);
   }
-  if (!(allowLocalFileMedia ?? isGroupAttachmentsEnabled())) {
+  if (!(allowLocalFileMedia ?? isGroupWorkspaceMediaEnabled())) {
     return undefined;
   }
   const effectiveCwd = cwd || room.defaultCwd;

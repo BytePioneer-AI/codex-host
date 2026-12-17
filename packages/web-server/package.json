@@ -14,6 +14,7 @@
     "pack": "node --import tsx scripts/pack.ts"
   },
   "dependencies": {
+    "@codexhost/attachments": "0.0.0",
     "@codexhost/desktop-control": "0.0.0",
     "@codexhost/dsh-web-backend": "0.0.0",
     "@codexhost/harness-discovery": "0.0.0",

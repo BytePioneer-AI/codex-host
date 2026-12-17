@@ -52,6 +52,8 @@ export {
   RemoteGroupMemberCoordinator,
   createRemoteGroupMemberBridge,
 } from "./group-remote-members.js";
+export { GroupAttachmentsHost } from "./group-attachments.js";
+export type { GroupAttachmentsHostOptions } from "./group-attachments.js";
 export { GroupRoomHost } from "./group-room-host.js";
 export type {
   RemoteGroupHostStatus,

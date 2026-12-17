@@ -10,10 +10,12 @@ import {
 } from "../src/client/office/cache.ts";
 import { createOfficeReader } from "../src/client/office/face.ts";
 import {
+  directoryPathFromFailure,
   emptyFailureRecourse,
   failureLine,
   remoteWorkspacePreviewBlockKey,
 } from "../src/client/failure-line.ts";
+import { createFileResourceProvider } from "../../../api/workspace-files/src/client/provider.ts";
 import { en, zh, type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
 import { markdownImageUrl } from "../src/client/markdown/path-images.ts";
 import {
@@ -441,5 +443,79 @@ describe("Remote workspace file preview failure messages, capability gating, men
       "local-1",
     );
     expect(localUrl).toContain("/api/file?");
+  });
+
+  it("extracts target directory paths only from directory not-regular-file failures", () => {
+    const dirErr = {
+      code: "workspace-file/not-regular-file",
+      message: "is a directory",
+      details: { path: "docs/guides", kind: "directory" },
+    } as unknown as RemoteFailure;
+    expect(directoryPathFromFailure(dirErr, "fallback")).toBe("docs/guides");
+
+    const emptyPathDirErr = {
+      code: "workspace-file/not-regular-file",
+      message: "is a directory",
+      details: { path: "", kind: "directory" },
+    } as unknown as RemoteFailure;
+    expect(directoryPathFromFailure(emptyPathDirErr, "docs/guides")).toBe("docs/guides");
+    expect(directoryPathFromFailure(emptyPathDirErr)).toBe(".");
+
+    const symlinkErr = {
+      code: "workspace-file/not-regular-file",
+      message: "is a symlink",
+      details: { path: "alias", kind: "symlink" },
+    } as unknown as RemoteFailure;
+    expect(directoryPathFromFailure(symlinkErr, "alias")).toBeUndefined();
+    expect(directoryPathFromFailure(undefined)).toBeUndefined();
+  });
+
+  it("skips doomed workspaceFiles/changes watches for remote sessions and stats directly", async () => {
+    const remoteSession = makeRemoteSessionId("remote-peer:peer-1", "t1");
+    const remoteControlSession = "remote-control:box-1" as SessionId;
+    const localSession = "local-thread-1" as SessionId;
+
+    const stat = vi.fn(async (_sid: SessionId, path: string) => ({
+      ok: true as const,
+      value: { absolutePath: `/workspace/${path}`, version: "v1", bytes: 42 },
+    }));
+    const follow = vi.fn(() => ({
+      ready: Promise.resolve(false),
+      bind: vi.fn(),
+      dispose: vi.fn(),
+      async *[Symbol.asyncIterator]() {},
+    }));
+    const provider = createFileResourceProvider(
+      {
+        $stream: vi.fn(),
+        workspaceFiles: { stat, changes: vi.fn() },
+      } as never,
+      { follow } as never,
+    );
+
+    const readFrames = async (sid: SessionId, path: string) => {
+      const frames = [];
+      for await (const frame of provider.open(`dsh-resource://file/session/${sid}/${path}`, {
+        signal: new AbortController().signal,
+      })) {
+        frames.push(frame);
+      }
+      return frames;
+    };
+
+    const remoteFrames = await readFrames(remoteSession, "before.png");
+    expect(remoteFrames).toEqual([
+      { ok: true, value: { absolutePath: "/workspace/before.png", version: "v1", bytes: 42 } },
+    ]);
+    expect(follow).not.toHaveBeenCalled();
+
+    const controlFrames = await readFrames(remoteControlSession, "before.png");
+    expect(controlFrames).toHaveLength(1);
+    expect(follow).not.toHaveBeenCalled();
+
+    const localFrames = await readFrames(localSession, "before.png");
+    expect(localFrames).toHaveLength(1);
+    expect(follow).toHaveBeenCalledTimes(1);
+    expect(stat).toHaveBeenCalledTimes(3);
   });
 });

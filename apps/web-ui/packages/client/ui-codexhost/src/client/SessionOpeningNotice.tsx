@@ -1,5 +1,7 @@
 /** ID resolution remains visible and retryable without hiding the conversation shell. */
 import { useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
+import { usePortalContainer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { UiWorkspace } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { isMainViewCoveredByPanel } from "./shell-badge.ts";
@@ -10,8 +12,8 @@ type NavigationOpening = Pick<UiWorkspace, "opening" | "retryOpening">;
 type OpeningState = ReturnType<UiWorkspace["opening"]["getSnapshot"]>;
 
 /**
- * Whether the frame-wide opening notice replaces the conversation header notice because a
- * main panel currently hides the Conversation that hosts `conversation.header.notice`.
+ * Whether the frame-wide opening notice is shown while a main panel hides the Conversation
+ * that hosts `conversation.header.notice`.
  */
 export function shouldShowOverlayOpeningNotice(
   activePanelId: string | null,
@@ -68,8 +70,9 @@ export function SessionOpeningNotice({
 }
 
 /**
- * Frame-wide counterpart rendered in `shell.overlay` while a main panel covers the Conversation,
- * so opening errors and retries stay visible and reachable under the panel instead of behind it.
+ * Frame-wide counterpart while a main panel covers the Conversation, so opening errors and
+ * retries stay visible over covering panels. It keeps its `shell.overlay` slot context but
+ * portals into the app portal container so fullscreen right panels cannot stack above it.
  */
 export function SessionOpeningOverlayNotice({
   navigation,
@@ -80,12 +83,13 @@ export function SessionOpeningOverlayNotice({
 } & Pick<PropsRuntime<"shell.overlay">, "usePanelInfo"> &
   PropsLocale<"codexhostImport">) {
   const activePanelId = usePanelInfo((info) => info.activePanelId);
+  const portalContainer = usePortalContainer();
   const opening = useSyncExternalStore(
     navigation.opening.subscribe,
     navigation.opening.getSnapshot,
   );
   if (!shouldShowOverlayOpeningNotice(activePanelId, opening.state)) return null;
-  return (
+  return createPortal(
     <div className={overlayCss.anchor} data-session-opening-overlay={opening.state}>
       <div
         className={overlayCss.card}
@@ -94,6 +98,7 @@ export function SessionOpeningOverlayNotice({
       >
         <OpeningNoticeContent opening={opening} retry={() => navigation.retryOpening()} t={t} />
       </div>
-    </div>
+    </div>,
+    portalContainer,
   );
 }

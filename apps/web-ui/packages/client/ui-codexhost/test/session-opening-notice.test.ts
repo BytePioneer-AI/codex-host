@@ -2,6 +2,7 @@
 import { act, createElement, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { PortalContainerProvider } from "@deepseek-ai/dsh-client-ui-primitives";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { MainPanelId, PanelInfo } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -86,7 +87,7 @@ describe("shouldShowOverlayOpeningNotice", () => {
 });
 
 describe("SessionOpeningOverlayNotice", () => {
-  it("shows the opening error and retry button over a covering panel", () => {
+  it("portals the opening error and retry button outside the slot host over a covering panel", () => {
     const { panelInfoStore, retryOpening, navigation } = fixture({
       state: "error",
       sessionId: "session-b" as SessionId,
@@ -102,8 +103,10 @@ describe("SessionOpeningOverlayNotice", () => {
       }),
     );
 
-    const alert = host.querySelector<HTMLElement>('[data-session-opening="error"]');
+    const alert = document.body.querySelector<HTMLElement>('[data-session-opening="error"]');
     expect(alert).not.toBeNull();
+    expect(host.contains(alert)).toBe(false);
+    expect(host.querySelector("[data-session-opening-overlay]")).toBeNull();
     expect(alert?.getAttribute("role")).toBe("alert");
     expect(alert?.textContent).toContain(importEn["opening.error"]);
     expect(alert?.textContent).toContain("session-b");
@@ -117,7 +120,7 @@ describe("SessionOpeningOverlayNotice", () => {
     expect(retryOpening).toHaveBeenCalledTimes(1);
   });
 
-  it("shows loading without a retry button", () => {
+  it("shows loading without a retry button in the body portal", () => {
     const { panelInfoStore, navigation } = fixture({
       state: "loading",
       sessionId: "session-b" as SessionId,
@@ -132,7 +135,9 @@ describe("SessionOpeningOverlayNotice", () => {
       }),
     );
 
-    const status = host.querySelector<HTMLElement>('[data-session-opening="loading"]');
+    const status = document.body.querySelector<HTMLElement>('[data-session-opening="loading"]');
+    expect(status).not.toBeNull();
+    expect(host.contains(status)).toBe(false);
     expect(status?.getAttribute("role")).toBe("status");
     expect(status?.textContent).toContain(importEn["opening.loading"]);
     expect(status?.querySelector("button")).toBeNull();
@@ -152,30 +157,58 @@ describe("SessionOpeningOverlayNotice", () => {
         t,
       }),
     );
-    expect(host.querySelector("[data-session-opening-overlay]")).toBeNull();
-
-    // The header notice owns the error while the Conversation is visible.
+    expect(document.body.querySelector("[data-session-opening-overlay]")).toBeNull();
     expect(host.textContent).not.toContain(importEn["opening.error"]);
 
     act(() => {
       panelInfoStore.set({ activePanelId: "codexhost-roles" as MainPanelId });
     });
-    expect(host.querySelector('[data-session-opening="error"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-session-opening="error"]')).not.toBeNull();
 
     act(() => {
       openingStore.set({ state: "idle" });
     });
-    expect(host.querySelector("[data-session-opening-overlay]")).toBeNull();
+    expect(document.body.querySelector("[data-session-opening-overlay]")).toBeNull();
 
     act(() => {
       openingStore.set({ state: "loading", sessionId: "session-b" as SessionId });
     });
-    expect(host.querySelector('[data-session-opening="loading"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-session-opening="loading"]')).not.toBeNull();
 
     act(() => {
       panelInfoStore.set({ activePanelId: null });
     });
-    expect(host.querySelector("[data-session-opening-overlay]")).toBeNull();
+    expect(document.body.querySelector("[data-session-opening-overlay]")).toBeNull();
+  });
+
+  it("portals into the provided portal container", () => {
+    const { panelInfoStore, navigation } = fixture({
+      state: "loading",
+      sessionId: "session-b" as SessionId,
+    });
+    panelInfoStore.set({ activePanelId: "codexhost-roles" as MainPanelId });
+    const container = document.createElement("div");
+    document.body.append(container);
+    try {
+      mount(
+        createElement(
+          PortalContainerProvider,
+          { container },
+          createElement(SessionOpeningOverlayNotice, {
+            navigation,
+            usePanelInfo: makeHook(panelInfoStore),
+            t,
+          }),
+        ),
+      );
+
+      expect(container.querySelector('[data-session-opening="loading"]')).not.toBeNull();
+      expect(document.body.querySelector("[data-session-opening-overlay]")?.parentElement).toBe(
+        container,
+      );
+    } finally {
+      container.remove();
+    }
   });
 });
 

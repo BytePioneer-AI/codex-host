@@ -494,6 +494,32 @@ export class ConversationController extends Service implements IConversation {
   }
 
   /**
+   * Stage and upload one replacement attachment outside the sendable draft until ready.
+   * Callers either atomically swap `draft.id` into the draft on success or release it.
+   */
+  async stageAndUploadReplacement(
+    sessionId: SessionId,
+    file: File,
+  ): Promise<
+    | { readonly ok: true; readonly draft: ComposerAttachment }
+    | { readonly ok: false; readonly message: string | undefined }
+  > {
+    const [draft] = this.createDrafts(sessionId, [file]);
+    if (draft === undefined) return { ok: false, message: undefined };
+    const operation = this.fileUploadOperations.get(draft.id);
+    if (operation !== undefined) {
+      await operation.done;
+    }
+    const upload = this.fileUploads.getSnapshot()[draft.id];
+    if (upload?.status === "ready") {
+      return { ok: true, draft };
+    }
+    const message = upload?.status === "error" ? upload.message : undefined;
+    this.releaseDraftAttachments([draft]);
+    return { ok: false, message };
+  }
+
+  /**
    * Register Host-staged attachments restored from a removed queued message directly as ready
    * drafts so the existing submission, echo, and failure-restore flow handles them unchanged.
    */

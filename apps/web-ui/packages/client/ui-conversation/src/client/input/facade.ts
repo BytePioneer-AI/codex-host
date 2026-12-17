@@ -237,6 +237,9 @@ export class SessionInputShell implements SessionInput {
     return this.generation;
   }
   private generation = 0;
+  /** Draft attachment IDs currently locked by an in-flight out-of-draft image replacement. */
+  private readonly replacingAttachments = new Set<DraftAttachmentId>();
+
   /** The public provide-channel action face (one stable identity per session). */
   readonly actions: InputActions = {
     captureInsertion: (placement) => {
@@ -644,7 +647,44 @@ export class SessionInputShell implements SessionInput {
       return false;
     const next = this.attachmentIds.filter((candidate) => candidate !== id);
     if (next.length === this.attachmentIds.length) return false;
+    this.replacingAttachments.delete(id);
     this.attachmentIds = next;
+    this.publish();
+    return true;
+  }
+
+  /**
+   * Reserve exclusive replacement ownership for one draft attachment while its annotated
+   * replacement uploads outside the sendable draft. Prevents duplicate concurrent replacements
+   * and blocks premature submission of the unredacted original until the replacement settles.
+   */
+  beginAttachmentReplacement(id: DraftAttachmentId): boolean {
+    if (
+      this.disposed ||
+      this.snapshot.phase === "adjudicating" ||
+      this.snapshot.phase === "submitting" ||
+      !this.attachmentIds.includes(id) ||
+      this.replacingAttachments.has(id)
+    ) {
+      return false;
+    }
+    this.replacingAttachments.add(id);
+    return true;
+  }
+
+  /**
+   * Atomically commit or abort a reserved replacement. When `newId` is non-null, swaps `oldId`
+   * in place only if the reservation is still held, admission is idle, and `oldId` is still present.
+   */
+  finishAttachmentReplacement(oldId: DraftAttachmentId, newId: DraftAttachmentId | null): boolean {
+    const held = this.replacingAttachments.delete(oldId);
+    if (!held || newId === null || this.disposed) return false;
+    if (this.snapshot.phase === "adjudicating" || this.snapshot.phase === "submitting") {
+      return false;
+    }
+    const index = this.attachmentIds.indexOf(oldId);
+    if (index === -1) return false;
+    this.attachmentIds = this.attachmentIds.map((item, idx) => (idx === index ? newId : item));
     this.publish();
     return true;
   }
@@ -918,7 +958,7 @@ export class SessionInputShell implements SessionInput {
    * dismisses and the menu tracks frozen.
    */
   submit(mode: InputSubmitMode = "queue", source?: "click" | "enter"): void {
-    if (this.disposed) return;
+    if (this.disposed || this.replacingAttachments.size > 0) return;
     const timestamp = Date.now();
     let state: MessageSubmissionState | undefined;
     if (

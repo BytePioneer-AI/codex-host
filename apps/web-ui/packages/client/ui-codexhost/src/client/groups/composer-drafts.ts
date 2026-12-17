@@ -41,6 +41,8 @@ export interface GroupPendingAttachment {
   readonly isImage: boolean;
   readonly previewUrl?: string;
   readonly status: "uploading" | "ready" | "error";
+  /** True while an annotated replacement is uploading in place; blocks sending the unredacted original. */
+  readonly replacing?: boolean;
   readonly uploaded?: GroupAttachment;
   readonly error?: string;
 }
@@ -498,10 +500,100 @@ export class GroupComposerDraftStore {
     this.commitRoom(roomId, { ...current, attachments: nextAttachments });
   }
 
+  /**
+   * Atomically upload and replace one staged attachment in place without revoking or
+   * removing the original attachment until the replacement upload is ready.
+   * Marks the original attachment `replacing: true` while uploading so sending cannot
+   * capture the unredacted original prematurely, rejects duplicate concurrent replacements
+   * for the same attachment, and restores the original untouched if upload fails.
+   */
+  async replaceAttachment(roomId: string, attachmentId: string, file: File): Promise<boolean> {
+    if (this.disposed) return false;
+    const current = this.entries.get(roomId);
+    if (current === undefined || current.sending) return false;
+    const initialTarget = current.attachments.find((item) => item.id === attachmentId);
+    if (initialTarget === undefined || initialTarget.replacing === true) return false;
+
+    this.commitRoom(roomId, {
+      ...current,
+      attachments: current.attachments.map((item) =>
+        item.id === attachmentId ? { ...item, replacing: true } : item,
+      ),
+    });
+
+    const clearReplacing = (): void => {
+      if (this.disposed) return;
+      const latest = this.entries.get(roomId);
+      if (latest === undefined) return;
+      if (!latest.attachments.some((item) => item.id === attachmentId && item.replacing === true)) {
+        return;
+      }
+      this.commitRoom(roomId, {
+        ...latest,
+        attachments: latest.attachments.map((item) => {
+          if (item.id !== attachmentId) return item;
+          const { replacing: _cleared, ...rest } = item;
+          return rest;
+        }),
+      });
+    };
+
+    let uploaded: GroupAttachment;
+    try {
+      uploaded = await this.uploadAttachment(roomId, file);
+    } catch {
+      clearReplacing();
+      return false;
+    }
+
+    if (this.disposed) return false;
+    const latest = this.entries.get(roomId);
+    if (latest === undefined || latest.sending) {
+      clearReplacing();
+      return false;
+    }
+    const targetIndex = latest.attachments.findIndex((item) => item.id === attachmentId);
+    if (targetIndex === -1) return false;
+    const existingTarget = latest.attachments[targetIndex]!;
+    if (existingTarget.replacing !== true) return false;
+
+    this.attachmentSeq += 1;
+    const id = `att-${String(this.attachmentSeq)}`;
+    const isImage = uploaded.kind === "image";
+    const previewUrl =
+      isImage && typeof URL.createObjectURL === "function" ? URL.createObjectURL(file) : undefined;
+    if (previewUrl !== undefined) this.ownedPreviewUrls.add(previewUrl);
+
+    const replacement: GroupPendingAttachment = {
+      id,
+      name: uploaded.name,
+      bytes: uploaded.bytes,
+      isImage,
+      ...(previewUrl !== undefined ? { previewUrl } : {}),
+      status: "ready",
+      uploaded,
+    };
+
+    if (existingTarget.previewUrl !== undefined) {
+      this.revokePreviewUrl(existingTarget.previewUrl);
+    }
+
+    const updated = latest.attachments.map((item, idx) =>
+      idx === targetIndex ? replacement : item,
+    );
+    this.commitRoom(roomId, {
+      ...latest,
+      attachments: updated,
+    });
+    return true;
+  }
+
   beginSend(roomId: string): boolean {
     if (this.disposed) return false;
     const current = this.getSnapshot(roomId);
-    if (current.sending) return false;
+    if (current.sending || current.attachments.some((item) => item.replacing === true)) {
+      return false;
+    }
     this.commitRoom(roomId, { ...current, sending: true, sendError: null });
     return true;
   }

@@ -23,6 +23,7 @@ import type {
 import { UiConversation } from "./conversation/assembly.ts";
 import type { ViewTab } from "./contract/views.ts";
 import type {
+  ComposerAttachment,
   ComposerBarInjected,
   ConversationInjected,
   ConversationSessionHeaderInjected,
@@ -745,6 +746,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               registerFileIntake,
               addFiles: undefined,
               removeAttachment: undefined,
+              replaceAttachment: undefined,
               resolveDraftAttachments: undefined,
               retryFileUpload: undefined,
               revealResponseAnnotation: undefined,
@@ -859,6 +861,34 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             },
             removeAttachment: (id) => {
               if (shell.removeAttachment(id)) conversation.releaseDraftAttachment(id);
+            },
+            replaceAttachment: async (oldId, file) => {
+              if (sessions.binding(sessionId) === undefined) return t("file.sessionUnavailable");
+              if (!shell.beginAttachmentReplacement(oldId)) return t("attachment.dropBlocked");
+              let replacementDraft: ComposerAttachment | undefined;
+              try {
+                const staged = await conversation.stageAndUploadReplacement(sessionId, file);
+                if (!staged.ok) {
+                  shell.finishAttachmentReplacement(oldId, null);
+                  return staged.message ?? t("attachment.dropBlocked");
+                }
+                replacementDraft = staged.draft;
+                if (
+                  sessions.binding(sessionId) === undefined ||
+                  !shell.finishAttachmentReplacement(oldId, replacementDraft.id)
+                ) {
+                  conversation.releaseDraftAttachments([replacementDraft]);
+                  return t("attachment.dropBlocked");
+                }
+                conversation.releaseDraftAttachment(oldId);
+                return null;
+              } catch (error: unknown) {
+                shell.finishAttachmentReplacement(oldId, null);
+                if (replacementDraft !== undefined) {
+                  conversation.releaseDraftAttachments([replacementDraft]);
+                }
+                return error instanceof Error ? error.message : String(error);
+              }
             },
             resolveDraftAttachments: (ids) => conversation.resolveDraftAttachments(ids),
             retryFileUpload: (id) => {

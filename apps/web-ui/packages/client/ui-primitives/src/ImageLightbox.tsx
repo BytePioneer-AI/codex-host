@@ -1,8 +1,11 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import clsx from "clsx";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import { focusWithoutRing } from "./focus.ts";
 import { IconCloseOutlineRegular } from "./icons/index.tsx";
+import { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
+import type { ImageAnnotatorLabels, ImageLightboxAnnotateProps } from "./image-annotator-core.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
 import css from "./ImageLightbox.module.css";
 
@@ -12,7 +15,12 @@ export interface ImageLightboxLabels {
   dialog: string;
   /** Accessible label of the close control. */
   close: string;
+  /** Optional localized strings for the inline image annotator toolbar. */
+  annotator?: Partial<ImageAnnotatorLabels> | undefined;
 }
+
+const TABBABLE_SELECTOR =
+  'button:not(:disabled):not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"]), textarea:not(:disabled):not([tabindex="-1"]), select:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), [tabindex="0"]';
 
 /** Keep the content under the previous touch midpoint under the new one. */
 function bindTouchZoom(view: HTMLElement, image: HTMLImageElement): () => void {
@@ -27,8 +35,15 @@ function bindTouchZoom(view: HTMLElement, image: HTMLImageElement): () => void {
     x = Math.max(-limitX, Math.min(limitX, x));
     y = Math.max(-limitY, Math.min(limitY, y));
     image.style.transform = scale === 1 ? "" : `translate(${x}px, ${y}px) scale(${scale})`;
+    image.dispatchEvent(new Event("lightboxtransform"));
   };
   const move = (event: TouchEvent): void => {
+    if (
+      event.target instanceof Element &&
+      event.target.closest("[data-image-annotator-ui], [data-image-annotator-canvas]") !== null
+    ) {
+      return;
+    }
     const [a, b] = event.touches;
     if (!a || event.touches.length > 2 || event.type === "touchcancel") {
       previous = undefined;
@@ -67,6 +82,7 @@ function bindTouchZoom(view: HTMLElement, image: HTMLImageElement): () => void {
     resize.disconnect();
     for (const type of events) view.removeEventListener(type, move);
     image.style.removeProperty("transform");
+    image.dispatchEvent(new Event("lightboxtransform"));
   };
 }
 
@@ -88,16 +104,19 @@ export function ImageLightbox({
   alt,
   labels,
   onClose,
+  annotate,
 }: {
   src: string;
   alt: string;
   labels: ImageLightboxLabels;
   onClose: () => void;
+  annotate?: ImageLightboxAnnotateProps | undefined;
 }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const viewRef = useRef<HTMLDivElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
+  const annotatable = annotate !== undefined;
   useBackDismiss(closeRef, true, onClose);
 
   useEffect(() => {
@@ -111,18 +130,45 @@ export function ImageLightbox({
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (closeRef.current !== null) focusWithoutRing(closeRef.current);
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing) return;
       if (event.key === "Escape") {
         event.stopPropagation();
         onClose();
+        return;
       }
       if (event.key === "Tab") {
-        event.preventDefault();
-        closeRef.current?.focus();
+        const root = viewRef.current;
+        if (root === null) {
+          event.preventDefault();
+          closeRef.current?.focus();
+          return;
+        }
+        const items = Array.from(root.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).filter(
+          (item) => !item.closest("[inert], [hidden]"),
+        );
+        if (items.length <= 1) {
+          event.preventDefault();
+          (items[0] ?? closeRef.current)?.focus();
+          return;
+        }
+        const active = document.activeElement;
+        const first = items[0]!;
+        const last = items[items.length - 1]!;
+        if (!(active instanceof HTMLElement) || !root.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keydown", onKeyDown);
       if (restoreRef.current?.isConnected) {
         focusWithoutRing(restoreRef.current, { preventScroll: true });
       }
@@ -133,13 +179,36 @@ export function ImageLightbox({
   return createPortal(
     <div
       ref={viewRef}
-      className={css.backdrop}
+      className={clsx(css.backdrop, annotatable && css.backdropAnnotatable)}
       role="dialog"
       aria-modal="true"
       aria-label={labels.dialog}
+      data-image-annotator-native={annotatable ? "" : undefined}
     >
-      <div className={css.mask} aria-hidden="true" onMouseDown={onClose} />
-      <img ref={imageRef} className={css.image} src={src} alt={alt} />
+      <div
+        className={css.mask}
+        aria-hidden="true"
+        onMouseDown={() => {
+          if (document.activeElement?.matches("[data-image-annotator-text-editor]")) {
+            (document.activeElement as HTMLElement).blur();
+            return;
+          }
+          onClose();
+        }}
+      />
+      <img ref={imageRef} className={css.image} src={src} alt={alt} draggable={false} />
+      {annotate !== undefined && (
+        <ImageAnnotatorOverlay
+          imageRef={imageRef}
+          dialogRef={viewRef}
+          src={src}
+          fileName={annotate.fileName ?? alt}
+          labels={labels.annotator}
+          onInsert={annotate.onInsert}
+          onReplace={annotate.onReplace}
+          onClose={onClose}
+        />
+      )}
       <button
         ref={closeRef}
         type="button"

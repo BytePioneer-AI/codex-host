@@ -28,13 +28,14 @@ import {
   type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
+  canUploadGroupAttachments,
   groupAttachmentDownloadUrl,
   groupAttachmentImageUrl,
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
-import type { GroupDraftAnnotation } from "./composer-drafts.ts";
+import { MAX_GROUP_COMPOSER_ATTACHMENTS, type GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
   GroupAvatarStack,
   PLAIN_HARNESS_ACCENT,
@@ -63,7 +64,12 @@ import {
 } from "./GroupTimelineRow.tsx";
 import { formatGroupSystemNotice } from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
-import { groupAnnotationLabels, groupMarkdownLabels, groupSelectionLabels } from "./locales.ts";
+import {
+  groupAnnotationLabels,
+  groupImageAnnotatorLabels,
+  groupMarkdownLabels,
+  groupSelectionLabels,
+} from "./locales.ts";
 import { GroupFileOpenTimeoutError, GroupSidebarUnavailableError } from "./open-file.ts";
 import {
   buildAgentReplyAnnotationsMap,
@@ -473,6 +479,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     },
     [groupStore, room.roomId],
   );
+  const annotatorLabels = useMemo(() => groupImageAnnotatorLabels(t), [t]);
   const imageLabels = useMemo(
     () => ({
       open: t("markdown.image.open"),
@@ -480,8 +487,25 @@ export const GroupTimeline = memo(function GroupTimeline({
       failed: t("markdown.image.failed"),
       dialog: t("markdown.image.dialog"),
       close: t("markdown.image.close"),
+      annotator: annotatorLabels,
     }),
-    [t],
+    [annotatorLabels, t],
+  );
+  const canInsertAnnotatedImage = canUploadGroupAttachments(room);
+  const insertAnnotatedImage = useCallback(
+    (file: File): boolean => {
+      if (!canInsertAnnotatedImage) return false;
+      const { added, limitExceeded } = groupStore.composerDrafts.enqueueFiles(room.roomId, [file]);
+      if (limitExceeded) {
+        showToast(t("composer.attachmentLimit", { max: String(MAX_GROUP_COMPOSER_ATTACHMENTS) }));
+      }
+      if (added > 0) {
+        showToast(t("image.annotator.toastInserted"));
+        return true;
+      }
+      return false;
+    },
+    [canInsertAnnotatedImage, groupStore, room.roomId, showToast, t],
   );
   const expandCodeLabel = useCallback(
     (count: number) => t("markdown.codeBlock.expand", { count }),
@@ -1999,6 +2023,9 @@ export const GroupTimeline = memo(function GroupTimeline({
                       : EMPTY_GROUP_ANNOTATIONS
                   }
                   imageLabels={imageLabels}
+                  onInsertAnnotatedImage={
+                    canInsertAnnotatedImage ? insertAnnotatedImage : undefined
+                  }
                   expandCodeLabel={expandCodeLabel}
                   collapseCodeLabel={collapseCodeLabel}
                   onJumpThread={onJumpThread}
@@ -2035,6 +2062,7 @@ export const GroupTimeline = memo(function GroupTimeline({
               onStopMember={onStopMember}
               mdLabels={mdLabels}
               imageLabels={imageLabels}
+              onInsertAnnotatedImage={canInsertAnnotatedImage ? insertAnnotatedImage : undefined}
               expandCodeLabel={expandCodeLabel}
               collapseCodeLabel={collapseCodeLabel}
               onOpenExternalLink={openExternalLink}
@@ -2052,6 +2080,11 @@ export const GroupTimeline = memo(function GroupTimeline({
               image={previewImage}
               closeLabel={t("close")}
               onClose={closePreviewImage}
+              annotatorLabels={annotatorLabels}
+              annotate={{
+                fileName: previewImage.name,
+                onInsert: canInsertAnnotatedImage ? insertAnnotatedImage : undefined,
+              }}
             />
           )}
         </div>

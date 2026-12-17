@@ -9,6 +9,16 @@
   touch-action: none;
 }
 
+.backdropAnnotatable {
+  padding-bottom: var(--dsh-annotator-clearance, 92px);
+}
+
+.backdropAnnotatable .image {
+  max-height: calc(100vh - var(--dsh-annotator-clearance, 92px) - 52px);
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
 /* Shared dimming mask below the preview and its controls. */
 .mask {
   position: absolute;
@@ -34,7 +44,7 @@
   position: fixed;
   top: 20px;
   right: 20px;
-  z-index: 1;
+  z-index: 6;
   display: grid;
   place-items: center;
   width: 36px;

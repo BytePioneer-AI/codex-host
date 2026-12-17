@@ -133,6 +133,10 @@ async function startMockRelayV2(
   const hostPacketTypes: number[] = [];
   let standbyPairCount = 0;
   let incomingCount = 0;
+  let connectPaused = false;
+  let failNextConnectCount = 0;
+  let failNextConnectCode = 1011;
+  const deferredConnects: Array<() => void> = [];
 
   const forwardPair = (clientWs: WebSocket, hostWs: WebSocket, notifyHostPaired: boolean) => {
     const pair = { clientWs, hostWs, blackhole: false };
@@ -321,27 +325,40 @@ async function startMockRelayV2(
     if (pathname.startsWith(connectPrefix)) {
       const hostId = decodeURIComponent(pathname.slice(connectPrefix.length));
       wss.handleUpgrade(req, socket, head, (clientWs) => {
-        const hostEntry = hosts.get(hostId);
-        if (!hostEntry || hostEntry.ws.readyState !== WebSocket.OPEN) {
-          clientWs.close(4404, "offline");
-          return;
+        const dispatch = () => {
+          if (clientWs.readyState !== WebSocket.OPEN) return;
+          if (failNextConnectCount > 0) {
+            failNextConnectCount -= 1;
+            clientWs.close(failNextConnectCode, "injected handshake failure");
+            return;
+          }
+          const hostEntry = hosts.get(hostId);
+          if (!hostEntry || hostEntry.ws.readyState !== WebSocket.OPEN) {
+            clientWs.close(4404, "offline");
+            return;
+          }
+          const pool = standbyPools.get(hostId);
+          while (pool && pool.length > 0) {
+            const standbyWs = pool.shift()!;
+            if (standbyWs.readyState !== WebSocket.OPEN) continue;
+            standbyPairCount += 1;
+            hostEntry.ws.send(
+              JSON.stringify({ type: "replenish_standby", available: pool.length, target: 2 }),
+            );
+            forwardPair(clientWs, standbyWs, true);
+            return;
+          }
+          incomingCount += 1;
+          const pairToken = randomBytes(24).toString("base64url");
+          pendingPairs.set(pairToken, { hostId, clientWs });
+          clientWs.once("close", () => pendingPairs.delete(pairToken));
+          hostEntry.ws.send(JSON.stringify({ type: "incoming", pairToken }));
+        };
+        if (connectPaused) {
+          deferredConnects.push(dispatch);
+        } else {
+          dispatch();
         }
-        const pool = standbyPools.get(hostId);
-        while (pool && pool.length > 0) {
-          const standbyWs = pool.shift()!;
-          if (standbyWs.readyState !== WebSocket.OPEN) continue;
-          standbyPairCount += 1;
-          hostEntry.ws.send(
-            JSON.stringify({ type: "replenish_standby", available: pool.length, target: 2 }),
-          );
-          forwardPair(clientWs, standbyWs, true);
-          return;
-        }
-        incomingCount += 1;
-        const pairToken = randomBytes(24).toString("base64url");
-        pendingPairs.set(pairToken, { hostId, clientWs });
-        clientWs.once("close", () => pendingPairs.delete(pairToken));
-        hostEntry.ws.send(JSON.stringify({ type: "incoming", pairToken }));
       });
       return;
     }
@@ -411,6 +428,19 @@ async function startMockRelayV2(
           entry.ws.send(JSON.stringify({ type: "drain", retryAfterMs }));
         }
       }
+    },
+    pauseConnect() {
+      connectPaused = true;
+    },
+    resumeConnect() {
+      connectPaused = false;
+      while (deferredConnects.length > 0) {
+        deferredConnects.shift()!();
+      }
+    },
+    failNextConnects(count: number, code = 1011) {
+      failNextConnectCount = count;
+      failNextConnectCode = code;
     },
   };
 }
@@ -2739,8 +2769,9 @@ it("resumes PeerRelayV2Tunnel sessions across outer WS drops without breaking in
   const httpReader = httpRes.body.getReader();
   const decoder = new TextDecoder();
   let httpBuffer = "";
-  const readHttpLines = async (count: number): Promise<string[]> => {
+  const readHttpLines = async (count: number, timeoutMs = 5_000): Promise<string[]> => {
     const lines: string[] = [];
+    const deadline = Date.now() + timeoutMs;
     while (lines.length < count) {
       let nl = httpBuffer.indexOf("\n");
       while (nl >= 0 && lines.length < count) {
@@ -2749,9 +2780,32 @@ it("resumes PeerRelayV2Tunnel sessions across outer WS drops without breaking in
         nl = httpBuffer.indexOf("\n");
       }
       if (lines.length >= count) break;
-      const { value, done } = await httpReader.read();
-      assert.equal(done, false, "HTTP stream must not end unexpectedly during resume");
-      httpBuffer += decoder.decode(value, { stream: true });
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        streamAbort.abort();
+        throw new Error(
+          `Timed out after ${timeoutMs}ms waiting for ${count} HTTP lines; received ${lines.length}: ${JSON.stringify(lines)} (buffered: ${JSON.stringify(httpBuffer)})`,
+        );
+      }
+      let timer: NodeJS.Timeout | undefined;
+      const result = await Promise.race([
+        httpReader.read(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            streamAbort.abort();
+            reject(
+              new Error(
+                `Timed out after ${timeoutMs}ms waiting for ${count} HTTP lines; received ${lines.length}: ${JSON.stringify(lines)} (buffered: ${JSON.stringify(httpBuffer)})`,
+              ),
+            );
+          }, remainingMs);
+          timer.unref();
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+      assert.equal(result.done, false, "HTTP stream must not end unexpectedly during resume");
+      httpBuffer += decoder.decode(result.value, { stream: true });
     }
     return lines;
   };
@@ -2803,7 +2857,11 @@ it("resumes PeerRelayV2Tunnel sessions across outer WS drops without breaking in
 
   // 5) Restarting the host clears server-side session state -> next resume gets 0x06 ResumeReject,
   // cleanly fails old streams, and transparently falls back to fresh ClientHello on the same socket.
+  // Hold new /v2/connect pairings until the replacement host is registered so the 50 ms resume dial
+  // pairs with the replacement host rather than racing into a 4404 offline close.
+  relayServer.pauseConnect();
   hostClient.close();
+  await until(() => !tunnel.connected);
   registered = false;
   hostClient = connectRelayV2({
     relayUrl: relayServer.baseUrl,
@@ -2819,7 +2877,7 @@ it("resumes PeerRelayV2Tunnel sessions across outer WS drops without breaking in
     stopped: () => {},
   });
   await until(() => registered);
-  relayServer.dropActivePairs();
+  relayServer.resumeConnect();
 
   await until(() => clientWsClosed && tunnel.connected);
   assert.ok(
@@ -2922,4 +2980,123 @@ it("sends application-level MUX_PING keepalive and recovers half-open outer sock
   clientWs.send("after-blackhole");
   await until(() => replies.includes("echo:after-blackhole"));
   assert.equal(backendWsCloseCount, 0);
+});
+
+it("keeps retrying session resume after a failed on-demand dial and fires keepalive probes despite inbound heartbeats", async (t) => {
+  const relayServer = await startMockRelayV2(t, { standbyPool: true });
+  const data = createTempData(t, "relay-v2-peer-resilience-");
+  const id = relayIdentity(data);
+  const psk = "ch_peer_resilience_psk_0123456789";
+
+  let heartbeatTimer: NodeJS.Timeout | undefined;
+  let streamRes: ServerResponse | undefined;
+  const backend = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/api/ch/v1/events") {
+      streamRes = res;
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      res.write('{"seq":1}\n');
+      heartbeatTimer = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) res.write("\n");
+      }, 25);
+      heartbeatTimer.unref();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/plain" }).end("ok");
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    if (heartbeatTimer !== undefined) clearInterval(heartbeatTimer);
+    streamRes?.destroy();
+    backend.close();
+  });
+
+  let registered = false;
+  const hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.8.0-resilience",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    resumeGraceMs: 60_000,
+    connecting: () => {},
+    registered: () => {
+      registered = true;
+    },
+    stopped: () => {},
+  });
+  t.after(() => hostClient.close());
+  await until(() => registered && relayServer.standbyCount(id.id) >= 1);
+
+  const tunnel = new PeerRelayV2Tunnel({
+    relayUrl: relayServer.baseUrl,
+    hostId: id.id,
+    token: psk,
+    allowLoopback: true,
+    resumeGraceMs: 10_000,
+    keepaliveIntervalMs: 60,
+    keepaliveTimeoutMs: 140,
+  });
+  t.after(() => tunnel.close());
+  const localPort = await tunnel.ensureConnected();
+
+  // Inbound stream heartbeats arriving every 25ms (< 60ms keepaliveIntervalMs) must not defer MUX_PING.
+  const streamAbort = new AbortController();
+  t.after(() => streamAbort.abort());
+  const eventsRes = await fetch(`http://127.0.0.1:${String(localPort)}/api/ch/v1/events`, {
+    signal: streamAbort.signal,
+  });
+  assert.equal(eventsRes.status, 200);
+  const reader = eventsRes.body!.getReader();
+  const initialRead = await reader.read();
+  assert.equal(initialRead.done, false);
+
+  const clientFramesBefore = relayServer.getClientPacketTypes().filter((b) => b === 0x03).length;
+  const hostFramesBefore = relayServer.getHostPacketTypes().filter((b) => b === 0x03).length;
+  await until(
+    () =>
+      relayServer.getClientPacketTypes().filter((b) => b === 0x03).length > clientFramesBefore &&
+      relayServer.getHostPacketTypes().filter((b) => b === 0x03).length > hostFramesBefore,
+  );
+
+  // Drop outer pair, inject a transient 1011 failure on the immediate on-demand dial, and verify
+  // the tunnel still schedules background retries and delivers buffered data on the preserved stream.
+  relayServer.failNextConnects(1, 1011);
+  relayServer.dropActivePairs();
+  await until(() => !tunnel.connected);
+
+  const onDemandRes = await fetch(`http://127.0.0.1:${String(localPort)}/api/ping`);
+  assert.equal(onDemandRes.status, 502);
+  assert.ok(streamRes);
+  streamRes.write('{"seq":2}\n');
+
+  await until(() => tunnel.connected);
+  const decoder = new TextDecoder();
+  let collected = "";
+  const deadline = Date.now() + 5_000;
+  while (!collected.includes('{"seq":2}') && Date.now() < deadline) {
+    let timer: NodeJS.Timeout | undefined;
+    const chunk = await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => {
+            streamAbort.abort();
+            reject(
+              new Error(`Timed out waiting for {"seq":2}; collected=${JSON.stringify(collected)}`),
+            );
+          },
+          Math.max(1, deadline - Date.now()),
+        );
+        timer.unref();
+      }),
+    ]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+    assert.equal(chunk.done, false);
+    collected += decoder.decode(chunk.value, { stream: true });
+  }
+  assert.ok(collected.includes('{"seq":2}'));
 });

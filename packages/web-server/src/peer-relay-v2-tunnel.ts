@@ -59,7 +59,12 @@ import {
   WsFragmentAssembler,
 } from "./remote-relay-v2/ws-fragments.ts";
 import { buildRelayV2WsUrl, createRelayV2WsOptions } from "./remote-relay-v2/links.ts";
-import { parsePeerUrl, resolveAndValidatePeerHost, type PeerDnsLookup } from "./peer-host-store.ts";
+import {
+  parsePeerUrl,
+  PeerHostPolicyError,
+  resolveAndValidatePeerHost,
+  type PeerDnsLookup,
+} from "./peer-host-store.ts";
 import { RpcError } from "./transport.ts";
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
@@ -455,17 +460,31 @@ export class PeerRelayV2Tunnel {
   private async connectSession(signal?: AbortSignal): Promise<void> {
     if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
     if (this.connected) return;
+    const hadPendingReconnect = this.reconnectTimer !== undefined;
     if (this.reconnectTimer !== undefined) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
     }
 
     if (!this.connectInFlight) {
-      const attempt = this.dialAndHandshake().finally(() => {
-        if (this.connectInFlight === attempt) {
-          this.connectInFlight = undefined;
-        }
-      });
+      const attempt = this.dialAndHandshake()
+        .catch((err) => {
+          if (
+            !this.closed &&
+            !this.authRejected &&
+            !this.connected &&
+            !(err instanceof PeerHostPolicyError) &&
+            (hadPendingReconnect || this.hasResumableSession())
+          ) {
+            this.scheduleReconnect();
+          }
+          throw err;
+        })
+        .finally(() => {
+          if (this.connectInFlight === attempt) {
+            this.connectInFlight = undefined;
+          }
+        });
       this.connectInFlight = attempt;
     }
 
@@ -629,6 +648,10 @@ export class PeerRelayV2Tunnel {
             return;
           }
 
+          if (this.disconnectedAt > 0 || this.tunnelSessionId !== undefined) {
+            this.clearResumeState();
+            this.failActiveStreams("Relay v2 session resume timed out");
+          }
           startFreshHandshake();
           return;
         }
@@ -765,20 +788,14 @@ export class PeerRelayV2Tunnel {
           });
           settled = true;
           cleanupListeners();
-          this.clearGraceTimer();
-          this.clearAckTimer();
-          this.clearKeepaliveTimers();
+          this.clearResumeState();
+          this.failActiveStreams("Relay v2 session replaced");
           this.authRejected = false;
           this.backoffMs = INITIAL_RECONNECT_DELAY_MS;
-          this.disconnectedAt = 0;
           this.ws = ws;
           this.cipher = result.cipher;
           this.resumeKey = result.resumeKey;
           this.tunnelSessionId = result.meta.tunnelSessionId;
-          this.outboundRing.clear();
-          this.lastSentAckSeq = 0n;
-          this.unackedRecvFrames = 0;
-          this.unackedRecvBytes = 0;
           this.transportReady = true;
           this.attachActiveSession(ws, result.cipher);
           resolve();
@@ -901,9 +918,6 @@ export class PeerRelayV2Tunnel {
         frame.type !== MUX_PONG
       ) {
         this.scheduleAck(rawBuf.length);
-      }
-      if (this.ws === ws && this.transportReady && this.pendingPingTokenHex === undefined) {
-        this.scheduleKeepalive(ws);
       }
     });
 

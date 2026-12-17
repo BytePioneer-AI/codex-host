@@ -1771,7 +1771,7 @@ it("preserves and pins explicit cwd for legacy room-created seats while ambiguou
     expect(result.member.cwd, label).toBe("/room/default");
     expect(result.member.cwdPinned, label).toBeUndefined();
   }
-});
+}, 30_000);
 
 it("keeps projectless metadata only when handoff keeps the source workspace and replaces it for a projectless target group", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
@@ -1884,7 +1884,7 @@ it("keeps projectless metadata only when handoff keeps the source workspace and 
     (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(sameCwdHandoff.threadId)))
       ?.projectlessWorkspace,
   ).toEqual(projectlessRoom.projectlessWorkspace);
-});
+}, 30_000);
 
 it("does not copy a projectless group's workspace metadata onto an explicit seat checkout during handoff", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));

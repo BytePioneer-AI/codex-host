@@ -586,7 +586,10 @@ export async function stageArtifact(options: StageArtifactOptions): Promise<Stag
   const assetName = requireSafeAssetName(options.assetName);
   const source = validateArtifact(options.source);
   const now = options.now ?? Date.now;
-  const download = options.download ?? downloadArtifact;
+  const download: ArtifactDownloader =
+    options.download ??
+    ((artifactSource, destination, onProgress) =>
+      downloadArtifact(artifactSource, destination, onProgress, { version }));
   const reportDownload = options.reportDownload ?? reportReleaseDownload;
 
   const lock = await acquireStagingLock(root, now);
@@ -595,7 +598,9 @@ export async function stageArtifact(options: StageArtifactOptions): Promise<Stag
   }
   const versionDirectory = path.join(stagedDirectoryPath(root), `update-${version}`);
   const artifactPath = path.join(versionDirectory, assetName);
-  const temporaryPath = path.join(versionDirectory, `.${assetName}.${randomUUID()}.download`);
+  // Deterministic path under the staging-locked version directory allows subsequent attempts
+  // to resume from `<temporaryPath>.part` + `.part.meta`.
+  const temporaryPath = path.join(versionDirectory, `.${assetName}.download`);
   try {
     const existing = await readStagedUpdate(root);
     if (

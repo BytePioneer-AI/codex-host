@@ -1,0 +1,232 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  selectR2PrefixesToPrune,
+  shouldUpdateLatestManifest,
+  syncR2Release,
+} from "../../scripts/release/sync-r2.mjs";
+
+const roots = [];
+
+async function tempDir() {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "codexhost-sync-r2-"));
+  roots.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+function sha256(buf) {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+describe("scripts/release/sync-r2.mjs", () => {
+  it("selects only old releases/v*/ prefixes beyond keep=5, preserving currentTag and non-version prefixes", () => {
+    const prefixes = [
+      "releases/latest/",
+      "releases/v0.40.0/",
+      "releases/v0.41.0/",
+      "releases/v0.42.0/",
+      "releases/v0.43.0/",
+      "releases/v0.44.0/",
+      "releases/v0.45.0-rc.1/",
+      "releases/v0.45.0/",
+      "relay-v2/",
+      "install.sh",
+    ];
+    expect(selectR2PrefixesToPrune(prefixes, { keep: 5, currentTag: "v0.45.0" })).toEqual([
+      "releases/v0.41.0/",
+      "releases/v0.40.0/",
+    ]);
+
+    // Always preserves currentTag even when backporting an older version.
+    expect(selectR2PrefixesToPrune(prefixes, { keep: 5, currentTag: "v0.40.0" })).toEqual([
+      "releases/v0.41.0/",
+    ]);
+  });
+
+  it("updates latest manifest only for stable non-prerelease latest releases", () => {
+    expect(
+      shouldUpdateLatestManifest({ npmTag: "latest", version: "0.45.0", prerelease: false }),
+    ).toBe(true);
+    expect(
+      shouldUpdateLatestManifest({ npmTag: "latest", version: "0.45.0", prerelease: true }),
+    ).toBe(false);
+    expect(
+      shouldUpdateLatestManifest({ npmTag: "latest", version: "0.45.0-rc.1", prerelease: false }),
+    ).toBe(false);
+    expect(
+      shouldUpdateLatestManifest({ npmTag: "next", version: "0.45.0", prerelease: false }),
+    ).toBe(false);
+  });
+
+  it("verifies asset SHA-256 against release-manifest.json, uploads manifest last, updates latest, and prunes old prefixes", async () => {
+    const root = await tempDir();
+    const assetsDir = path.join(root, "release-assets");
+    await mkdir(path.join(assetsDir, "nested"), { recursive: true });
+
+    const dmgBytes = Buffer.from("macos-dmg-content");
+    const exeBytes = Buffer.from("windows-exe-content");
+    const apkBytes = Buffer.from("android-apk-content");
+    await writeFile(path.join(assetsDir, "codexhost-0.45.0-macos-arm64.dmg"), dmgBytes);
+    await writeFile(path.join(assetsDir, "nested", "codexhost-0.45.0-windows-x64.exe"), exeBytes);
+    await writeFile(path.join(assetsDir, "codexhost-0.45.0-android.apk"), apkBytes);
+    // Extra npm tarball must never be uploaded to R2.
+    await writeFile(path.join(assetsDir, "codexhost-cli-0.45.0.tgz"), Buffer.from("npm-tgz"));
+
+    const manifestPath = path.join(root, "release-manifest.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        tagName: "v0.45.0",
+        version: "0.45.0",
+        name: "codexhost 0.45.0",
+        body: "## Release 0.45.0",
+        publishedAt: "2026-12-17T00:00:00.000Z",
+        prerelease: false,
+        assets: [
+          {
+            name: "codexhost-0.45.0-android.apk",
+            size: apkBytes.length,
+            sha256: sha256(apkBytes),
+          },
+          {
+            name: "codexhost-0.45.0-macos-arm64.dmg",
+            size: dmgBytes.length,
+            sha256: sha256(dmgBytes),
+          },
+          {
+            name: "codexhost-0.45.0-windows-x64.exe",
+            size: exeBytes.length,
+            sha256: sha256(exeBytes),
+          },
+        ],
+      }),
+    );
+
+    const awsCalls = [];
+    const runAws = vi.fn(async (args) => {
+      awsCalls.push(args);
+      if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+        if (!args.includes("--continuation-token")) {
+          return JSON.stringify({
+            CommonPrefixes: [
+              { Prefix: "releases/latest/" },
+              { Prefix: "releases/v0.40.0/" },
+              { Prefix: "releases/v0.41.0/" },
+              { Prefix: "releases/v0.42.0/" },
+            ],
+            IsTruncated: true,
+            NextContinuationToken: "page-2",
+          });
+        }
+        return JSON.stringify({
+          CommonPrefixes: [
+            { Prefix: "releases/v0.43.0/" },
+            { Prefix: "releases/v0.44.0/" },
+            { Prefix: "releases/v0.45.0/" },
+          ],
+          IsTruncated: false,
+        });
+      }
+      return "";
+    });
+
+    const result = await syncR2Release({
+      dir: assetsDir,
+      manifestPath,
+      npmTag: "latest",
+      bucket: "test-bucket",
+      endpoint: "https://r2.example.test",
+      keep: 5,
+      runAws,
+      log: () => undefined,
+    });
+
+    expect(result).toEqual({
+      skipped: false,
+      tag: "v0.45.0",
+      version: "0.45.0",
+      updatedLatest: true,
+      uploadedKeys: [
+        "releases/v0.45.0/codexhost-0.45.0-android.apk",
+        "releases/v0.45.0/codexhost-0.45.0-macos-arm64.dmg",
+        "releases/v0.45.0/codexhost-0.45.0-windows-x64.exe",
+        "releases/v0.45.0/release-manifest.json",
+        "releases/latest/release-manifest.json",
+      ],
+      prunedPrefixes: ["releases/v0.40.0/"],
+    });
+
+    // Verify immutable cache-control on versioned objects and 60s on latest manifest.
+    const cpCalls = awsCalls.filter((args) => args[0] === "s3" && args[1] === "cp");
+    expect(cpCalls).toHaveLength(5);
+    expect(cpCalls[3]).toContain("s3://test-bucket/releases/v0.45.0/release-manifest.json");
+    expect(cpCalls[3]).toContain("public, max-age=31536000, immutable");
+    expect(cpCalls[4]).toContain("s3://test-bucket/releases/latest/release-manifest.json");
+    expect(cpCalls[4]).toContain("public, max-age=60");
+
+    // Verify only v0.40.0 was pruned (never releases/latest/).
+    const rmCalls = awsCalls.filter((args) => args[0] === "s3" && args[1] === "rm");
+    expect(rmCalls).toEqual([
+      [
+        "s3",
+        "rm",
+        "s3://test-bucket/releases/v0.40.0/",
+        "--recursive",
+        "--endpoint-url",
+        "https://r2.example.test",
+      ],
+    ]);
+  });
+
+  it("refuses to upload if an asset SHA-256 does not match release-manifest.json", async () => {
+    const root = await tempDir();
+    const assetsDir = path.join(root, "assets");
+    await mkdir(assetsDir, { recursive: true });
+    await writeFile(
+      path.join(assetsDir, "codexhost-0.45.0-macos-arm64.dmg"),
+      Buffer.from("tampered"),
+    );
+
+    const manifestPath = path.join(root, "release-manifest.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        tagName: "v0.45.0",
+        version: "0.45.0",
+        prerelease: false,
+        assets: [
+          {
+            name: "codexhost-0.45.0-macos-arm64.dmg",
+            size: 8,
+            sha256: "a".repeat(64),
+          },
+        ],
+      }),
+    );
+
+    const runAws = vi.fn();
+    await expect(
+      syncR2Release({
+        dir: assetsDir,
+        manifestPath,
+        npmTag: "latest",
+        bucket: "test-bucket",
+        endpoint: "https://r2.example.test",
+        runAws,
+        log: () => undefined,
+      }),
+    ).rejects.toThrow("sha256 mismatch");
+    expect(runAws).not.toHaveBeenCalled();
+  });
+});

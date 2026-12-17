@@ -7,9 +7,11 @@ import {
 import {
   OFFICIAL_CNB_REPO,
   OFFICIAL_GITHUB_REPO,
+  OFFICIAL_R2_MIRROR_ORIGIN,
   cnbAssetDownloadUrl,
   githubAssetDownloadUrl,
   githubReleaseNotesUrl,
+  r2AssetDownloadUrl,
   validateRepoSlug,
   type CodexhostLatestRelease,
   type CodexhostReleaseAsset,
@@ -33,9 +35,10 @@ const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const ANNOUNCEMENT_TIMEOUT_MS = 15_000;
 
 export interface ReleaseManifestParseOptions {
-  primarySource: "github" | "cnb";
+  primarySource: "github" | "cnb" | "r2";
   githubRepo?: string;
   cnbRepo?: string | null;
+  r2Mirror?: boolean;
   expectedTagName?: string;
 }
 
@@ -44,6 +47,7 @@ export interface GitHubStaticManifestFetchOptions {
   signal?: AbortSignal;
   githubRepo?: string;
   cnbRepo?: string | null;
+  r2Mirror?: boolean;
   manifestUrl?: string;
 }
 
@@ -52,6 +56,7 @@ export interface ReleaseAnnouncementFetchOptions {
   signal?: AbortSignal;
   githubRepo?: string;
   cnbRepo?: string | null;
+  r2Mirror?: boolean;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -94,6 +99,11 @@ export function cnbTagManifestUrl(cnbRepo: string, tagName: string): string {
   const repo = validateRepoSlug(cnbRepo, "CNB repository");
   const normalizedTag = requireReleaseTag(tagName);
   return `https://cnb.cool/${repo}/-/releases/download/${normalizedTag}/${RELEASE_MANIFEST_FILENAME}`;
+}
+
+export function r2TagManifestUrl(tagName: string): string {
+  const normalizedTag = requireReleaseTag(tagName);
+  return `${OFFICIAL_R2_MIRROR_ORIGIN}/releases/${normalizedTag}/${RELEASE_MANIFEST_FILENAME}`;
 }
 
 export async function readBoundedResponseText(
@@ -182,6 +192,7 @@ export function parseReleaseManifest(
       : options.cnbRepo;
   const cnbRepo =
     resolvedCnbRepo === null ? null : validateRepoSlug(resolvedCnbRepo, "CNB repository");
+  const r2Enabled = githubRepo === OFFICIAL_GITHUB_REPO && options.r2Mirror !== false;
   const tagName = value.tagName;
 
   const assets: CodexhostReleaseAsset[] = value.assets.map((entry) => {
@@ -202,16 +213,22 @@ export function parseReleaseManifest(
     }
     const ghUrl = githubAssetDownloadUrl(githubRepo, tagName, entry.name);
     const cnbUrl = cnbRepo ? cnbAssetDownloadUrl(cnbRepo, tagName, entry.name) : null;
-    const downloadUrl = options.primarySource === "cnb" && cnbUrl ? cnbUrl : ghUrl;
-    const alternate = options.primarySource === "cnb" ? ghUrl : cnbUrl;
+    const r2Url = r2Enabled ? r2AssetDownloadUrl(tagName, entry.name) : null;
+    const downloadUrl =
+      options.primarySource === "r2" && r2Url
+        ? r2Url
+        : options.primarySource === "cnb" && cnbUrl
+          ? cnbUrl
+          : ghUrl;
+    const alternates = [r2Url, cnbUrl, ghUrl].filter(
+      (candidate): candidate is string => candidate !== null && candidate !== downloadUrl,
+    );
     return Object.freeze({
       name: entry.name,
       size: entry.size,
       digest: `sha256:${entry.sha256}`,
       downloadUrl,
-      ...(alternate && alternate !== downloadUrl
-        ? { alternateDownloadUrls: Object.freeze([alternate]) }
-        : {}),
+      ...(alternates.length > 0 ? { alternateDownloadUrls: Object.freeze(alternates) } : {}),
     });
   });
 
@@ -359,6 +376,7 @@ export async function fetchLatestGitHubManifestRelease(
       primarySource: "github",
       githubRepo,
       cnbRepo,
+      ...(options.r2Mirror !== undefined ? { r2Mirror: options.r2Mirror } : {}),
     });
   }
   if (initial.status === 404 && !options.manifestUrl) {
@@ -379,6 +397,7 @@ export async function fetchLatestGitHubManifestRelease(
           primarySource: "github",
           githubRepo,
           cnbRepo,
+          ...(options.r2Mirror !== undefined ? { r2Mirror: options.r2Mirror } : {}),
           expectedTagName: resolvedTag,
         });
       }
@@ -403,15 +422,18 @@ export async function fetchReleaseAnnouncementFromManifests(
         ? OFFICIAL_CNB_REPO
         : null
       : options.cnbRepo;
+  const r2Enabled = githubRepo === OFFICIAL_GITHUB_REPO && options.r2Mirror !== false;
   const tag = `v${version}`;
   const timeout = AbortSignal.timeout(ANNOUNCEMENT_TIMEOUT_MS);
   const baseSignal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
 
   const ghController = new AbortController();
   const cnbController = cnbRepo ? new AbortController() : null;
+  const r2Controller = r2Enabled ? new AbortController() : null;
   const onBaseAbort = () => {
     ghController.abort(baseSignal.reason);
     cnbController?.abort(baseSignal.reason);
+    r2Controller?.abort(baseSignal.reason);
   };
   if (baseSignal.aborted) {
     return null;
@@ -440,7 +462,9 @@ export async function fetchReleaseAnnouncementFromManifests(
   };
 
   try {
-    const tasks: Array<Promise<{ source: "github" | "cnb"; announcement: ReleaseAnnouncement }>> = [
+    const tasks: Array<
+      Promise<{ source: "github" | "cnb" | "r2"; announcement: ReleaseAnnouncement }>
+    > = [
       trySource(githubTagManifestUrl(githubRepo, tag), "github-static", ghController.signal).then(
         (announcement) => ({ source: "github" as const, announcement }),
       ),
@@ -452,12 +476,18 @@ export async function fetchReleaseAnnouncementFromManifests(
         ),
       );
     }
-    const winner = await Promise.any(tasks);
-    if (winner.source === "github") {
-      cnbController?.abort();
-    } else {
-      ghController.abort();
+    if (r2Enabled && r2Controller) {
+      tasks.push(
+        trySource(r2TagManifestUrl(tag), "r2", r2Controller.signal).then((announcement) => ({
+          source: "r2" as const,
+          announcement,
+        })),
+      );
     }
+    const winner = await Promise.any(tasks);
+    if (winner.source !== "github") ghController.abort();
+    if (winner.source !== "cnb") cnbController?.abort();
+    if (winner.source !== "r2") r2Controller?.abort();
     return winner.announcement;
   } catch {
     return null;

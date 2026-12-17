@@ -831,3 +831,76 @@ jobs:
           --dir release-assets
           --manifest release-metadata/release-manifest.json
           --keep 15
+
+  sync-release-r2:
+    name: Sync full-platform release to Cloudflare R2
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.publish-release.result == 'success' &&
+      needs.prepare.outputs.npm_tag != 'test'
+    needs: [prepare, publish-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check R2 secrets
+        id: check
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -n "$R2_ENDPOINT" && -n "$R2_BUCKET" && -n "$R2_ACCESS_KEY_ID" && -n "$R2_SECRET_ACCESS_KEY" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Cloudflare R2 secrets are not configured; skipping R2 full-platform release sync."
+          fi
+
+      - name: Checkout pinned release sync scripts
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.automation_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Setup Node.js
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Download packaged artifacts
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: codexhost-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Download release manifest
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-manifest
+          path: release-metadata
+
+      - name: Sync release assets and manifest to Cloudflare R2
+        if: steps.check.outputs.configured == 'true'
+        env:
+          NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: >-
+          node scripts/release/sync-r2.mjs
+          --dir release-assets
+          --manifest release-metadata/release-manifest.json
+          --npm-tag "$NPM_TAG"
+          --keep 5

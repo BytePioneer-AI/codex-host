@@ -252,6 +252,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     expect(selected.source).toEqual({
       url: "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       alternateUrls: [
+        "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
         "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       ],
       sha256: manifest.assets[0]!.sha256,
@@ -310,6 +311,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });
@@ -342,6 +344,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });
@@ -376,6 +379,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     );
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://github.com/BytePioneer-AI/codex-host/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });
@@ -440,6 +444,7 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     expect(release.version).toBe("1.3.0");
     expect(release.assets[0]?.downloadUrl).toContain("https://github.com/");
     expect(release.assets[0]?.alternateDownloadUrls).toEqual([
+      "https://dl.chost.dev/releases/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
       "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v1.3.0/codexhost-1.3.0-macos-arm64.dmg",
     ]);
   });

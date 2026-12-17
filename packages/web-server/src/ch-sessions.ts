@@ -3707,10 +3707,6 @@ export class ChSessions {
         const configuration = harnessModelSelectionStateSchema.parse(value);
         if (!configuration.effectiveModel)
           throw new RpcError("session/model-unavailable", "Host did not confirm the Model.");
-        if (this.closed || this.hostEpoch !== hostEpoch) return configuration;
-        const state = this.threads.ensure(id);
-        // Reads started before this acknowledgement cannot replace its confirmed state.
-        state.configurationRevision = (state.configurationRevision ?? 0) + 1;
         const selection = {
           provider: owner.harnessId,
           model: harnessModelRefKey(configuration.effectiveModel),
@@ -3718,6 +3714,10 @@ export class ChSessions {
             ? { reasoningEffort: configuration.effectiveThinkingOptionId }
             : {}),
         };
+        if (this.closed || this.hostEpoch !== hostEpoch) return { configuration, selection };
+        const state = this.threads.ensure(id);
+        // Reads started before this acknowledgement cannot replace its confirmed state.
+        state.configurationRevision = (state.configurationRevision ?? 0) + 1;
         const previousConfig = this.ownerConfigurations.get(id);
         this.ownerConfigurations.set(id, {
           effectiveModel: configuration.effectiveModel,
@@ -3725,11 +3725,11 @@ export class ChSessions {
           effectivePermissionModeId: previousConfig?.effectivePermissionModeId,
         });
         state.view?.log.setProjection("modelSelection", { lastUsed: selection, next: selection });
-        return configuration;
+        return { configuration, selection };
       };
       const switchedModel = !sameHarnessModelRef(owner.effectiveModel, model);
       // Unchanged native settings may not emit a confirmation notification.
-      const configuration = publish(
+      let confirmed = publish(
         owner.owner === "codex" && !switchedModel
           ? {
               effectiveModel: owner.effectiveModel,
@@ -3740,6 +3740,7 @@ export class ChSessions {
               model,
             }),
       );
+      const { configuration } = confirmed;
       const modelRejectsThinking =
         switchedModel &&
         configuration.availableThinkingOptions !== undefined &&
@@ -3751,7 +3752,7 @@ export class ChSessions {
         !modelRejectsThinking &&
         request.reasoningEffort !== configuration.effectiveThinkingOptionId
       )
-        publish({
+        confirmed = publish({
           ...configuration,
           ...harnessModelSelectionStateSchema.parse(
             await this.host.request("codexhost/thread/thinking/select", {
@@ -3760,7 +3761,7 @@ export class ChSessions {
             }),
           ),
         });
-      return {};
+      return this.closed || this.hostEpoch !== hostEpoch ? {} : { selected: confirmed.selection };
     });
     rpc.register("session/prompt", async (args) => {
       const request = requestOf<{

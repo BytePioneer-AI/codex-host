@@ -126,7 +126,10 @@ export {
   type VerifiedStagedArtifact,
   type VerifyStagedNpmOptions,
 } from "./staging.js";
-export { parseReleaseAnnouncementMarkdown } from "./release-announcement.js";
+export {
+  parseReleaseAnnouncementMarkdown,
+  stripGitHubReleaseSections,
+} from "./release-announcement.js";
 export {
   createNpmReleaseAvailability,
   fetchLatestNpmRelease,

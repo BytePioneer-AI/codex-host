@@ -16,7 +16,10 @@ import {
   type CodexhostLatestRelease,
   type CodexhostReleaseAsset,
 } from "./github-release.js";
-import { parseReleaseAnnouncementMarkdown } from "./release-announcement.js";
+import {
+  parseReleaseAnnouncementMarkdown,
+  stripGitHubReleaseSections,
+} from "./release-announcement.js";
 import {
   fetchWithAllowedRedirects,
   validateAllowedHttpsUrl,
@@ -232,10 +235,8 @@ export function parseReleaseManifest(
     });
   });
 
-  const releaseNotes =
-    typeof value.body === "string" && value.body.trim().length > 0
-      ? value.body.slice(0, 20_000)
-      : null;
+  const rawNotes = typeof value.body === "string" ? stripGitHubReleaseSections(value.body) : "";
+  const releaseNotes = rawNotes.trim().length > 0 ? rawNotes.slice(0, 20_000) : null;
 
   return Object.freeze({
     version,

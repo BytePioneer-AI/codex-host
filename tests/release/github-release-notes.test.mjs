@@ -3,13 +3,20 @@ import os from "node:os";
 import path from "node:path";
 
 import { releaseAnnouncementSchema } from "@codexhost/shared-contracts";
-import { parseReleaseAnnouncementMarkdown } from "@codexhost/update-manager";
+import {
+  parseReleaseAnnouncementMarkdown,
+  stripGitHubReleaseSections,
+} from "@codexhost/update-manager";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
 import { buildReleaseManifest } from "../../scripts/release/release-manifest.mjs";
 import {
   GITHUB_RELEASE_DOWNLOAD_ANCHOR,
+  GITHUB_RELEASE_DOWNLOAD_END_MARKER,
+  GITHUB_RELEASE_DOWNLOAD_START_MARKER,
+  GITHUB_RELEASE_NAV_END_MARKER,
+  GITHUB_RELEASE_NAV_START_MARKER,
   GITHUB_RELEASE_TOP_LINK,
   normalizeReleaseVersion,
   parseRenderGitHubReleaseNotesArguments,
@@ -86,12 +93,15 @@ describe("github release notes template rendering", () => {
       });
 
       const lines = rendered.split("\n");
-      expect(lines[0]).toBe(GITHUB_RELEASE_TOP_LINK);
-      expect(lines[0]).toBe(`[⬇️ 前往下载 / Download](#${GITHUB_RELEASE_DOWNLOAD_ANCHOR})`);
+      expect(lines[0]).toBe(GITHUB_RELEASE_NAV_START_MARKER);
+      expect(lines[1]).toBe(GITHUB_RELEASE_TOP_LINK);
+      expect(lines[2]).toBe(GITHUB_RELEASE_NAV_END_MARKER);
+      expect(lines[1]).toBe(`[⬇️ 前往下载 / Download](#${GITHUB_RELEASE_DOWNLOAD_ANCHOR})`);
       expect(rendered.match(/前往下载 \/ Download/gu)).toHaveLength(1);
 
       expect(rendered).toContain(
         [
+          GITHUB_RELEASE_DOWNLOAD_START_MARKER,
           "---",
           "",
           `## <a id="${GITHUB_RELEASE_DOWNLOAD_ANCHOR}"></a>⬇️ 下载 / Download`,
@@ -100,8 +110,11 @@ describe("github release notes template rendering", () => {
           `  - Windows 64位：\`codexhost-${expectedVersion}-windows-x64.exe\``,
           `  - macOS M芯片：\`codexhost-${expectedVersion}-macos-arm64.dmg\``,
           `- **国内高速下载**：[前往官网下载 →](https://chost.dev/download?src=gh_release&v=${expectedVersion})`,
+          GITHUB_RELEASE_DOWNLOAD_END_MARKER,
         ].join("\n"),
       );
+
+      expect(stripGitHubReleaseSections(rendered)).toBe(sampleReleaseNotes.trim());
 
       for (const forbidden of [
         "Install & Upgrade",
@@ -159,7 +172,11 @@ describe("github release notes template rendering", () => {
       const rawNotes = await readFile(notesPath, "utf8");
       const githubNotes = await readFile(outputPath, "utf8");
       expect(rawNotes).toBe(sampleReleaseNotes);
-      expect(githubNotes.startsWith(`${GITHUB_RELEASE_TOP_LINK}\n\n`)).toBe(true);
+      expect(
+        githubNotes.startsWith(
+          `${GITHUB_RELEASE_NAV_START_MARKER}\n${GITHUB_RELEASE_TOP_LINK}\n${GITHUB_RELEASE_NAV_END_MARKER}\n\n`,
+        ),
+      ).toBe(true);
       expect(githubNotes).toContain("`codexhost-0.49.0-windows-x64.exe`");
 
       const manifest = await buildReleaseManifest({

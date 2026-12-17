@@ -1,6 +1,7 @@
 import type { ReleaseAnnouncement } from "@codexhost/shared-contracts";
 
 import type { ArtifactSource } from "./artifact.js";
+import { stripGitHubReleaseSections } from "./release-announcement.js";
 import { fetchReleaseAnnouncementFromManifests } from "./release-manifest.js";
 import { requireSemanticVersion } from "./status.js";
 
@@ -165,10 +166,8 @@ export function parseLatestGitHubRelease(
   if (release.html_url !== expectedNotesUrl) {
     throw new Error("GitHub Release notes URL does not match its tag");
   }
-  const releaseNotes =
-    typeof release.body === "string" && release.body.trim().length > 0
-      ? release.body.slice(0, 20_000)
-      : null;
+  const rawNotes = typeof release.body === "string" ? stripGitHubReleaseSections(release.body) : "";
+  const releaseNotes = rawNotes.trim().length > 0 ? rawNotes.slice(0, 20_000) : null;
   return Object.freeze({
     version,
     tagName: release.tag_name,

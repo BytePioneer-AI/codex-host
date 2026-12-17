@@ -4,6 +4,11 @@ import { pathToFileURL } from "node:url";
 
 export const GITHUB_RELEASE_DOWNLOAD_ANCHOR = "download";
 export const GITHUB_RELEASE_TOP_LINK = `[⬇️ 前往下载 / Download](#${GITHUB_RELEASE_DOWNLOAD_ANCHOR})`;
+export const GITHUB_RELEASE_NAV_START_MARKER = "<!-- codexhost:github-release-nav:start -->";
+export const GITHUB_RELEASE_NAV_END_MARKER = "<!-- codexhost:github-release-nav:end -->";
+export const GITHUB_RELEASE_DOWNLOAD_START_MARKER =
+  "<!-- codexhost:github-release-download:start -->";
+export const GITHUB_RELEASE_DOWNLOAD_END_MARKER = "<!-- codexhost:github-release-download:end -->";
 export const OFFICIAL_DOWNLOAD_PAGE_URL = "https://chost.dev/download";
 
 const semverPattern =
@@ -27,6 +32,7 @@ export function renderDownloadSection(rawVersion) {
   const officialUrl = `${OFFICIAL_DOWNLOAD_PAGE_URL}?src=gh_release&v=${encodeURIComponent(version)}`;
 
   return [
+    GITHUB_RELEASE_DOWNLOAD_START_MARKER,
     "---",
     "",
     `## <a id="${GITHUB_RELEASE_DOWNLOAD_ANCHOR}"></a>⬇️ 下载 / Download`,
@@ -35,6 +41,7 @@ export function renderDownloadSection(rawVersion) {
     `  - Windows 64位：\`${windowsInstaller}\``,
     `  - macOS M芯片：\`${macosArmInstaller}\``,
     `- **国内高速下载**：[前往官网下载 →](${officialUrl})`,
+    GITHUB_RELEASE_DOWNLOAD_END_MARKER,
   ].join("\n");
 }
 
@@ -48,7 +55,16 @@ export function renderGitHubReleaseNotes({ version, body }) {
     throw new Error("release notes body must not be empty");
   }
 
-  return `${GITHUB_RELEASE_TOP_LINK}\n\n${trimmedBody}\n\n${renderDownloadSection(normalizedVersion)}\n`;
+  return [
+    GITHUB_RELEASE_NAV_START_MARKER,
+    GITHUB_RELEASE_TOP_LINK,
+    GITHUB_RELEASE_NAV_END_MARKER,
+    "",
+    trimmedBody,
+    "",
+    renderDownloadSection(normalizedVersion),
+    "",
+  ].join("\n");
 }
 
 export function parseRenderGitHubReleaseNotesArguments(arguments_) {

@@ -36,7 +36,7 @@ interface SteeringThread {
   admittingTurnId?: HostTurnId | null;
   persistenceError: Error | null;
   session: {
-    readonly capabilities: Pick<HarnessSessionCapabilities, "steer">;
+    readonly capabilities: Pick<HarnessSessionCapabilities, "steer" | "confirmedSteer">;
     readonly commands?: HarnessSession["commands"];
     readCapabilities?: HarnessSession["readCapabilities"];
     execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>;
@@ -75,6 +75,21 @@ export function externalSteeringDelivery(
       .then((capabilities) => (capabilities.steer === true ? "activeTurn" : "newTurn"));
   }
   return thread.session.capabilities.steer === true ? "activeTurn" : "newTurn";
+}
+
+/** Group delivery must not consume a wake on a submission-only receipt. */
+export async function canConfirmGroupSteer(
+  thread: SteeringThread,
+  hasImages: boolean,
+): Promise<boolean> {
+  const capabilities = thread.session.readCapabilities
+    ? await thread.session.readCapabilities()
+    : thread.session.capabilities;
+  return (
+    capabilities.steer === true &&
+    (capabilities.confirmedSteer === "textAndImages" ||
+      (!hasImages && capabilities.confirmedSteer === "text"))
+  );
 }
 
 export class ExternalSteerError extends Error {
@@ -146,6 +161,14 @@ function parseInput(params: JsonObject): SteeringInput {
   };
 }
 
+export interface NativeSteerInput {
+  turnId: HostTurnId;
+  text: string;
+  clientUserMessageId?: string;
+  /** Room context is already packed. Do not rewrite it as a direct delegation request. */
+  group?: { imagePaths?: readonly string[] };
+}
+
 /**
  * Hands steered input to the Harness's native insertion primitive. Once the Harness takes it,
  * the Host shows it in that Turn: the Harness receives rewritten Delegation mentions, Desktop
@@ -154,7 +177,7 @@ function parseInput(params: JsonObject): SteeringInput {
  */
 export async function insertNativeSteer(
   thread: NativeSteeringThread,
-  input: { turnId: HostTurnId; text: string; clientUserMessageId?: string },
+  input: NativeSteerInput,
   host: {
     rewriteMentions?: (text: string) => Promise<string>;
     beforeExecute?(): void;
@@ -166,7 +189,7 @@ export async function insertNativeSteer(
     diagnose(error: unknown): void;
   },
 ): Promise<void> {
-  const restored = restoreHarnessCommandMentions(input.text);
+  const restored = input.group ? input.text : restoreHarnessCommandMentions(input.text);
   const steered: HostTextInput[] = [
     {
       type: "text",
@@ -186,6 +209,7 @@ export async function insertNativeSteer(
         type: "turn.steer",
         turnId: input.turnId,
         input: steered,
+        ...(input.group?.imagePaths?.length ? { imagePaths: input.group.imagePaths } : {}),
       });
     } catch (error) {
       throw new ExternalSteerOutcomeUnknownError(error);
@@ -254,6 +278,8 @@ interface PendingSteer {
  */
 export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread> {
   readonly #pending = new Map<string, PendingSteer>();
+  /** Turns the user stopped while a presented steer was waiting for its natural end. */
+  readonly #interruptedTurns = new Set<string>();
   readonly #receipts = new Map<
     string,
     { fingerprint: string; settled: boolean; result: Promise<ExternalSteerStarted> }
@@ -375,7 +401,17 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
         text: input.text,
         ...(input.clientUserMessageId ? { clientUserMessageId: input.clientUserMessageId } : {}),
       }).then((admitted) => ({ ...admitted, delivery: "activeTurn" as const }));
-      if (input.delivery === "activeTurn") return native;
+      if (input.delivery === "activeTurn") {
+        // The Renderer already presented this input as a steer. If the native side refused it,
+        // stopping the Turn would be the very interruption the user avoided; wait for that Turn
+        // to end on its own and start the input as the next one. A canonical queue entry owns its
+        // own replay, so a queued submission keeps refusing and lets that queue advance instead.
+        return native.catch(async (error: unknown) => {
+          if (!(error instanceof ExternalSteerNotTakenError)) throw error;
+          if (beforeQueueAdvance) throw error;
+          return this.#startAfterNaturalEnd(thread, input, start, beforeQueueAdvance);
+        });
+      }
       return native.catch(async (error: unknown) => {
         if (!(error instanceof ExternalSteerNotTakenError)) throw error;
         if (thread.running || thread.activeTurnId) return admit("newTurn");
@@ -436,6 +472,94 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
     return admit(delivery);
   }
 
+  /**
+   * A steer the Renderer presented as same-Turn input was not taken. Do not stop the Turn: wait for
+   * its terminal, then start the input as the next Turn. Nothing is replayed while the Turn runs.
+   */
+  async #startAfterNaturalEnd(
+    thread: SteeringThread,
+    input: SteeringInput,
+    start: StartSteeredTurn,
+    beforeQueueAdvance: (() => void) | undefined,
+  ): Promise<ExternalSteerStarted> {
+    if (input.strictTarget)
+      throw new ExternalSteerError(-32074, "External steering target is no longer active", true);
+    if (this.#interruptedTurns.delete(`${thread.id}\u0000${input.expectedTurnId}`))
+      throw new ExternalSteerError(
+        -32074,
+        "External steering target was stopped before the presented input could start",
+        true,
+      );
+    let failureReason: Error | null = null;
+    const assertActive = (): void => {
+      if (failureReason) throw failureReason;
+      if (this.#closed)
+        throw new ExternalSteerError(-32074, "External steering connection is closed");
+      if (thread.persistenceError)
+        throw new ExternalSteerError(
+          -32074,
+          "Previous External Turn identity could not be persisted",
+        );
+    };
+    if (!thread.running && !thread.activeTurnId) {
+      // The Turn ended while the refusal travelled: nothing is left to stop.
+      return { ...(await start(input.text, assertActive)), delivery: "newTurn" };
+    }
+    const turnId = thread.activeTurnId;
+    if (!turnId)
+      throw new ExternalSteerError(-32074, "External steering target is no longer active", true);
+    const terminal = Promise.withResolvers<TurnOutcome>();
+    const failure = Promise.withResolvers<never>();
+    const pending: PendingSteer = {
+      turnId: input.expectedTurnId,
+      strictTarget: false,
+      replacing: true,
+      failed: false,
+      beforeQueueAdvance,
+      resolve: terminal.resolve,
+      reject(error) {
+        pending.failed = true;
+        failureReason ??= error;
+        failure.reject(error);
+      },
+    };
+    if (this.hasPending(thread.id))
+      throw new ExternalSteerError(-32072, "External Thread is already changing direction", true);
+    this.#pending.set(thread.id, pending);
+    const timeout = setTimeout(
+      () =>
+        pending.reject(
+          new ExternalSteerError(
+            -32074,
+            "Timed out waiting for the active External Turn to end; the steered input was not started",
+            true,
+          ),
+        ),
+      this.timeoutMs,
+    );
+    try {
+      const outcome = await Promise.race([terminal.promise, failure.promise]);
+      clearTimeout(timeout);
+      assertActive();
+      if (outcome.status === "cancelled")
+        throw new ExternalSteerError(
+          -32074,
+          "External Turn was stopped before the presented input could start",
+          true,
+        );
+      if (outcome.status === "failed") throw new ExternalSteerError(-32074, outcome.error.message);
+      if (thread.running || thread.activeTurnId || thread.admittingTurnId)
+        throw new ExternalSteerError(
+          -32072,
+          "Another External Turn started before the steered input",
+        );
+      return { ...(await start(input.text, assertActive)), delivery: "newTurn" };
+    } finally {
+      clearTimeout(timeout);
+      if (this.#pending.get(thread.id) === pending) this.#pending.delete(thread.id);
+    }
+  }
+
   /** Release the queue reservation when the target succeeds before steering can deliver. */
   finishPendingAdmission(threadId: string, turnId: string, outcome: TurnOutcome): void {
     const pending = this.#pending.get(threadId);
@@ -461,7 +585,13 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
     return true;
   }
 
+  /** Whether a user Stop targeted this Turn before its terminal event arrived. */
+  wasInterrupted(threadId: string, turnId: string): boolean {
+    return this.#interruptedTurns.has(`${threadId}\u0000${turnId}`);
+  }
+
   interrupt(threadId: string, turnId: string): void {
+    this.#interruptedTurns.add(`${threadId}\u0000${turnId}`);
     if (this.#pending.get(threadId)?.turnId === turnId) {
       this.fault(
         threadId,
@@ -476,6 +606,7 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
 
   close(): void {
     this.#closed = true;
+    this.#interruptedTurns.clear();
     for (const pending of this.#pending.values()) {
       pending.reject(
         new ExternalSteerError(-32074, "External steering connection closed before replacement"),
@@ -510,6 +641,8 @@ export class ExternalTurnSteering<Thread extends SteeringThread = SteeringThread
       },
     };
     // Register before cancel: an Adapter may publish its terminal event synchronously.
+    if (this.hasPending(thread.id))
+      throw new ExternalSteerError(-32072, "External Thread is already changing direction", true);
     this.#pending.set(thread.id, pending);
     const timeout = setTimeout(
       () =>

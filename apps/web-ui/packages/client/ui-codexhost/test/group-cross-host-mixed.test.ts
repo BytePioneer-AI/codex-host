@@ -383,6 +383,14 @@ describe("cross-host mixed group chat pure logic", () => {
     const tEn = makeT(groupsEn as unknown as Record<string, string>) as never;
 
     const rawOffline = `Ops Bot failed to reply: Remote peer '${PEER_B_HOST_ID}' is offline; reconnect it to resume replies.`;
+    const unknownSteer =
+      "Could not confirm delivery of #12 to Reviewer. Check the member's Turn before resending.";
+    expect(formatGroupSystemNotice(unknownSteer, room, tZh)).toMatchObject({
+      text: "无法确认第 12 条消息是否已送达 Reviewer，重发前请先查看成员会话。",
+      isError: true,
+    });
+    expect(formatGroupSystemNotice(unknownSteer, room, tEn).text).toContain("#12");
+
     const zhOffline = formatGroupSystemNotice(rawOffline, room, tZh, workspaces, peersByHostId);
     const enOffline = formatGroupSystemNotice(rawOffline, room, tEn, workspaces, peersByHostId);
     expect(zhOffline.isError).toBe(true);

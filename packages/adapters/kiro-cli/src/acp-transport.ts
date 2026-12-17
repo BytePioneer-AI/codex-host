@@ -248,6 +248,19 @@ function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS
   }
 }
 
+function resolveTransportEnvironment(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
+  if (!overrides) return { ...process.env };
+  const merged: NodeJS.ProcessEnv = { ...process.env };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) {
+      delete merged[key];
+    } else {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
 export class KiroAcpTransport {
   readonly #options: KiroAcpTransportOptions;
   readonly #commandTimeoutMs: number;
@@ -322,7 +335,7 @@ export class KiroAcpTransport {
         }
         throw new KiroTransportError("unavailable", "Kiro returned no native model catalog");
       }
-      const environment = { ...process.env, ...this.#options.environment };
+      const environment = resolveTransportEnvironment(this.#options.environment);
       const executable = resolveKiroExecutable({
         ...(this.#options.command ? { command: this.#options.command } : {}),
         environment,
@@ -708,15 +721,16 @@ export class KiroAcpTransport {
     if (this.#initialize) return this.#initialize;
     if (this.#child || this.#closed) throw new Error("Kiro ACP Transport cannot be started twice");
 
+    const environment = resolveTransportEnvironment(this.#options.environment);
     const executable = resolveKiroExecutable({
       ...(this.#options.command ? { command: this.#options.command } : {}),
-      environment: this.#options.environment ?? process.env,
+      environment,
     });
     const invocation = kiroInvocation(executable);
 
     const child = spawn(invocation.command, invocation.arguments, {
       cwd: this.#options.cwd,
-      env: { ...process.env, ...this.#options.environment },
+      env: environment,
       detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,

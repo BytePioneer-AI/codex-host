@@ -124,13 +124,21 @@ export function RowActionToast({
       />
     );
   }
-  if (toast.kind === "createFailed" || toast.kind === "forkFailed") {
+  if (
+    toast.kind === "folderOpenFailed" ||
+    toast.kind === "createFailed" ||
+    toast.kind === "forkFailed"
+  ) {
+    const text =
+      toast.kind === "folderOpenFailed"
+        ? t("toast.folderOpenFailed", { folder: toast.folder, message: toast.message })
+        : t(toast.kind === "forkFailed" ? "toast.forkFailed" : "toast.createFailed", {
+            message: toast.message,
+          });
     return (
       <Toast
         key={`toast-${String(toast.seq)}`}
-        text={t(toast.kind === "forkFailed" ? "toast.forkFailed" : "toast.createFailed", {
-          message: toast.message,
-        })}
+        text={text}
         icon={<IconWarningOutlineRegular />}
         holdMs={LONG_TOAST_HOLD_MS}
         onDone={dismissToast}
@@ -159,6 +167,7 @@ function plainNoticeText(
         | "stoppedAndArchived"
         | "deleted"
         | "createFailed"
+        | "folderOpenFailed"
         | "forkFailed"
         | "sectionCreatedHidden";
     }
@@ -172,6 +181,8 @@ function plainNoticeText(
       return t("toast.unarchiveFailed", { message: toast.message });
     case "deleteFailed":
       return t("toast.deleteFailed", { message: toast.message });
+    case "pinReorderFailed":
+      return t("toast.pinReorderFailed");
     case "pinFailed":
       return t("toast.pinFailed", { message: toast.message });
     case "unpinFailed":

@@ -48,6 +48,7 @@ export {
   GROUP_SINGLE_MESSAGE_MAX_BYTES,
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_CHANGED_EVENT,
   GROUPS_CREATE_MEMBER_THREAD_METHOD,
   GROUPS_CREATE_METHOD,
@@ -71,6 +72,8 @@ export {
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
   groupMemberThreadKey,
+  hasPrivateGroupInput,
+  isGroupMessageVisibleToMember,
   isRemoteGroupMember,
   LEGACY_MAX_GROUP_AGENT_HOPS,
   MAX_FORMER_THREAD_IDS_PER_SEAT,
@@ -132,6 +135,9 @@ export const groupMemberSchema = z.object({
     .optional(),
   hostId: remotePeerHostIdSchema.optional(),
   cwd: nonblankString.optional(),
+  /** The seat was created with an explicit per-member cwd or worktree; reset and handoff keep it
+   * instead of switching to the room's current defaultCwd. */
+  cwdPinned: z.boolean().optional(),
   remote: groupMemberRemoteHostSchema.optional(),
   handle: groupMemberHandleSchema,
   displayName: nonblankString,
@@ -142,8 +148,14 @@ export const groupMemberSchema = z.object({
   status: groupMemberStatusSchema,
   projectless: z.boolean().optional(),
   showInSidebar: z.boolean().optional(),
+  /** The room's creation flow made this member's Thread; absent for members added from
+   * existing Threads and for rooms written by older releases (treated as not room-created). */
+  threadCreatedByRoom: z.boolean().optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
+  /** Out-of-order group inputs reserved against replay until a known refusal or the next normal wake. */
+  steeredSeqs: z.array(positiveInteger).optional(),
+  lastDeliveredPrivate: z.boolean().optional(),
   lastRosterVersion: nonnegativeInteger,
   lastMemoryVersion: nonnegativeInteger.default(0),
   createdAt: timestamp,
@@ -152,6 +164,11 @@ export const groupMemberSchema = z.object({
 export const groupProjectlessWorkspaceSchema = z.object({
   workspaceRoot: nonblankString,
   outputDirectory: nonblankString,
+});
+
+const groupSteerTargetSchema = z.strictObject({
+  memberId: groupMemberIdSchema,
+  expectedTurnId: nonblankString,
 });
 
 export const groupPendingWakeSchema = z.object({
@@ -204,6 +221,10 @@ const groupRoomObjectSchema = z
     updatedAt: timestamp,
     members: z.array(groupMemberSchema),
     pendingWakes: z.array(groupPendingWakeSchema).optional(),
+    /** Live group-owned Turns only. Never persisted. */
+    steerTargets: z
+      .array(groupSteerTargetSchema.extend({ private: z.boolean().optional() }))
+      .optional(),
     remote: groupRoomRemoteHostSchema.optional(),
   })
   .superRefine(({ members, unmentionedPolicy, unmentionedMemberId }, context) => {
@@ -268,6 +289,7 @@ export const groupMessageSchema = z.object({
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
+  visibleToMemberIds: z.array(groupMemberIdSchema).optional(),
   hopCount: nonnegativeInteger,
   durationMs: nonnegativeInteger.optional(),
   createdAt: timestamp,
@@ -366,6 +388,16 @@ export const groupsStopResultSchema = z.object({
   room: groupRoomSchema,
   clearedPendingMemberIds: z.array(groupMemberIdSchema),
 });
+export const groupsSteerWakeParamsSchema = groupSteerTargetSchema.extend({
+  ...roomIdentity,
+  triggerSeq: positiveInteger,
+});
+const groupSteerStatusSchema = z.enum(["inserted", "queued", "unconfirmed"]);
+export const groupsSteerWakeResultSchema = z.object({
+  room: groupRoomSchema,
+  steered: z.boolean(),
+  status: groupSteerStatusSchema.optional(),
+});
 export const groupsCancelWakeParamsSchema = z.strictObject({
   ...roomIdentity,
   memberId: groupMemberIdSchema.optional(),
@@ -427,9 +459,25 @@ export const groupsRebindMemberResultSchema = z.object({
   awakened: z.boolean(),
 });
 export const groupsResetMemberParamsSchema = z.strictObject(memberIdentity);
+// `group member reset --member @Name` may target a seat by the display name shown in <roster>,
+// because the handle is not part of the roster the Leader sees.
+const groupCliResetMemberTarget = {
+  ...memberTarget,
+  memberName: nonblankString.optional(),
+};
+const exactlyOneGroupCliResetMemberTarget = (value: {
+  memberId?: string | undefined;
+  memberHandle?: string | undefined;
+  memberName?: string | undefined;
+}) =>
+  [value.memberId, value.memberHandle, value.memberName].filter((target) => target !== undefined)
+    .length === 1;
 export const groupCliResetMemberParamsSchema = z
-  .strictObject({ ...roomIdentity, ...memberTarget })
-  .refine(exactlyOneMemberTarget, "Provide exactly one of memberId or memberHandle");
+  .strictObject({ ...roomIdentity, ...groupCliResetMemberTarget })
+  .refine(
+    exactlyOneGroupCliResetMemberTarget,
+    "Provide exactly one of memberId, memberHandle or memberName",
+  );
 export const groupsResetMemberResultSchema = z.object({
   room: groupRoomSchema,
   member: groupMemberSchema,
@@ -476,7 +524,9 @@ export const groupsPostMessageParamsSchema = z
     attachments: z.array(groupAttachmentSchema).max(12).optional(),
     replyToSeq: positiveInteger.optional(),
     targetMemberIds: z.array(groupMemberIdSchema).optional(),
+    steer: groupSteerTargetSchema.optional(),
     mentionAll: z.boolean().optional(),
+    private: z.boolean().optional(),
     notice: z.boolean().optional(),
   })
   .superRefine((value, context) => {
@@ -497,16 +547,25 @@ export const groupsPostMessageParamsSchema = z
       }
       if (
         (value.targetMemberIds?.length ?? 0) > 0 ||
+        value.steer !== undefined ||
         value.mentionAll === true ||
+        value.private === true ||
         (value.attachments?.length ?? 0) > 0
       ) {
         context.addIssue({
           code: "custom",
           path: ["notice"],
-          message: "System notices cannot target members or include attachments",
+          message: "System notices cannot be private, target members, or include attachments",
         });
       }
       return;
+    }
+    if (value.private === true && value.mentionAll === true) {
+      context.addIssue({
+        code: "custom",
+        path: ["private"],
+        message: "Private messages cannot mention @all",
+      });
     }
     if (value.content.trim().length === 0 && (value.attachments?.length ?? 0) === 0) {
       context.addIssue({
@@ -520,6 +579,9 @@ export const groupsPostMessageResultSchema = z.object({
   room: groupRoomSchema,
   message: groupMessageSchema,
   awakenedMemberIds: z.array(groupMemberIdSchema),
+  steerResults: z
+    .array(z.object({ memberId: groupMemberIdSchema, status: groupSteerStatusSchema }))
+    .optional(),
 });
 export const groupsReadMessagesParamsSchema = z.strictObject({
   ...roomIdentity,
@@ -723,6 +785,10 @@ export type GroupsUpdateParams = z.infer<typeof groupsUpdateParamsSchema>;
 export type GroupsUpdateResult = z.infer<typeof groupsUpdateResultSchema>;
 export type GroupsStopParams = z.infer<typeof groupsStopParamsSchema>;
 export type GroupsStopResult = z.infer<typeof groupsStopResultSchema>;
+export type GroupSteerStatus = z.infer<typeof groupSteerStatusSchema>;
+export type GroupSteerTarget = z.infer<typeof groupSteerTargetSchema>;
+export type GroupsSteerWakeParams = z.infer<typeof groupsSteerWakeParamsSchema>;
+export type GroupsSteerWakeResult = z.infer<typeof groupsSteerWakeResultSchema>;
 export type GroupsCancelWakeParams = z.infer<typeof groupsCancelWakeParamsSchema>;
 export type GroupsCancelWakeResult = z.infer<typeof groupsCancelWakeResultSchema>;
 export type GroupsDeleteParams = z.infer<typeof groupsDeleteParamsSchema>;

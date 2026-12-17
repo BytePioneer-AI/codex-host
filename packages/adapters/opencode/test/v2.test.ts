@@ -1061,6 +1061,110 @@ describe("OpenCode v2 Session lifecycle", () => {
       "succeeded",
     ]);
   });
+
+  it("completes contextCompaction live once completed or failed while keeping running compactions open", async () => {
+    const f = fixture();
+    await f.start();
+    expect((await f.turn()).ok).toBe(true);
+
+    const runningCompaction: SessionMessageInfo = {
+      id: "compact-auto",
+      type: "compaction",
+      reason: "auto",
+      status: "running",
+      summary: "",
+      recent: "",
+      time: { created: 2 },
+    };
+    f.messages.push(runningCompaction);
+    f.emit("session.compaction.started");
+
+    const compactionEvents = (itemId: string) =>
+      f.events.filter(
+        (output) =>
+          output.kind === "event" &&
+          ((output.event.type === "item.started" && output.event.item.itemId === itemId) ||
+            (output.event.type === "item.completed" &&
+              output.event.snapshot.item.itemId === itemId)),
+      );
+
+    await vi.waitFor(() => expect(compactionEvents("compact-auto")).toHaveLength(1));
+    expect(compactionEvents("compact-auto")[0]).toMatchObject({
+      event: {
+        type: "item.started",
+        item: { type: "contextCompaction", itemId: "compact-auto" },
+      },
+    });
+    // Cold history projection still classifies an unfinished running compaction as cancelled.
+    expect(projectHistory(info, [user(), runningCompaction], 100).turns[0]?.items[0]).toMatchObject(
+      {
+        item: { type: "contextCompaction", itemId: "compact-auto" },
+        outcome: { status: "cancelled", reason: "Compaction is incomplete" },
+      },
+    );
+
+    // Compaction finishes and the turn proceeds to editing a file before idle.
+    f.messages[f.messages.length - 1] = {
+      ...runningCompaction,
+      status: "completed",
+    };
+    f.messages.push({
+      ...assistant("Editing now"),
+      id: "assistant-after-compact",
+      content: [
+        {
+          type: "tool",
+          id: "call-edit",
+          name: "edit",
+          time: { created: 3 },
+          state: { status: "running", input: { path: "a.ts" } },
+        },
+        { type: "text", text: "Editing now" },
+      ],
+    });
+    f.emit("session.compaction.ended");
+
+    await vi.waitFor(() => expect(compactionEvents("compact-auto")).toHaveLength(2));
+    expect(f.completed()).toHaveLength(0);
+    expect(compactionEvents("compact-auto")[1]).toMatchObject({
+      event: {
+        type: "item.completed",
+        snapshot: {
+          item: { type: "contextCompaction", itemId: "compact-auto" },
+          outcome: { status: "succeeded" },
+        },
+      },
+    });
+
+    // A compaction that is already failed when observed completes immediately with its error.
+    f.messages.push({
+      id: "compact-fail",
+      type: "compaction",
+      reason: "auto",
+      status: "failed",
+      error: { type: "provider", message: "compaction failed" },
+      time: { created: 4 },
+    });
+    f.emit("session.compaction.failed");
+    await vi.waitFor(() => expect(compactionEvents("compact-fail")).toHaveLength(2));
+    expect(f.completed()).toHaveLength(0);
+    expect(compactionEvents("compact-fail")[1]).toMatchObject({
+      event: {
+        type: "item.completed",
+        snapshot: {
+          item: { type: "contextCompaction", itemId: "compact-fail" },
+          outcome: { status: "failed", error: { message: "compaction failed" } },
+        },
+      },
+    });
+
+    // Turn completion must not duplicate item.completed for already-settled compactions.
+    f.messages.push(idle());
+    f.emit("session.execution.succeeded");
+    await vi.waitFor(() => expect(f.completed()).toHaveLength(1));
+    expect(compactionEvents("compact-auto")).toHaveLength(2);
+    expect(compactionEvents("compact-fail")).toHaveLength(2);
+  });
 });
 
 describe("OpenCode v2 Adapter open", () => {

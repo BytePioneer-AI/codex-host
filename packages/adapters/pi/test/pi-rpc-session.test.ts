@@ -248,6 +248,11 @@ class FakePiRpcProcess extends EventEmitter {
     this.#output(value);
   }
 
+  crash(signal: NodeJS.Signals = "SIGKILL"): void {
+    this.signalCode = signal;
+    this.emit("exit", null, signal);
+  }
+
   emitAutonomousStart(responseId = "autonomous-pending"): void {
     this.#isStreaming = true;
     const message = {
@@ -2095,31 +2100,27 @@ describe("Pi RPC Turn aggregation", () => {
     await rpc.close();
   });
 
-  it("shares pending close confirmation between concurrent callers", async () => {
+  it("shares a failed pending close and rechecks child exit on retry", async () => {
     const child = new FakePiRpcProcess("final-only");
     const rpc = new PiRpcSession(
-      { cwd: process.cwd(), closeTimeoutMs: 500 },
+      { cwd: process.cwd(), closeTimeoutMs: 2 },
       {
         spawn: () => child as unknown as ChildProcessWithoutNullStreams,
       },
     );
     await rpc.start();
     child.stdin.removeAllListeners("finish");
-    const first = rpc.close();
-    let confirmed = false;
-    const second = rpc.close().then(() => {
-      confirmed = true;
-    });
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(confirmed).toBe(false);
-    } finally {
-      child.exitCode = 0;
-      child.stdout.end();
-      child.stderr.end();
-      child.emit("exit", 0, null);
-      await Promise.all([first, second]);
-    }
+    Object.defineProperty(child, "pid", { value: undefined });
+
+    const results = await Promise.allSettled([rpc.close(), rpc.close()]);
+    expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+    const rejections = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    expect(rejections[0]).toBe(rejections[1]);
+
+    child.exitCode = 0;
+    await expect(rpc.close()).resolves.toBeUndefined();
   });
 
   it("reports each finished assistant message with its request timing for usage metering", async () => {
@@ -3682,6 +3683,54 @@ describe("Pi RPC Turn aggregation", () => {
       expect(native.exitCode).toBe(0);
       expect(onFault).toHaveBeenCalledTimes(1);
       await expect(rpc.runTurn("follow-up", () => undefined)).rejects.toThrow("unavailable");
+    } finally {
+      await rpc.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects a queued Steer when Pi exits unexpectedly", async () => {
+    const native = new FakePiRpcProcess("cancel-no-settle");
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), cancelTimeoutMs: 10 },
+      { spawn: () => native as unknown as ChildProcessWithoutNullStreams },
+    );
+    try {
+      await rpc.start();
+      const turn = rpc.runTurn("crash me", () => undefined);
+      void turn.catch(() => undefined);
+      const steering = rpc.steer("queued steer");
+      void steering.catch(() => undefined);
+      await vi.waitFor(() => expect(native.commands).toContain("steer"));
+      native.crash();
+
+      await expect(steering).rejects.toThrow("Pi RPC exited");
+      await expect(turn).rejects.toThrow("Pi RPC exited");
+    } finally {
+      await rpc.close();
+    }
+  });
+
+  it("rejects a queued Steer when cancellation recovery times out", async () => {
+    vi.useFakeTimers();
+    const native = new FakePiRpcProcess("cancel-no-settle");
+    const rpc = new PiRpcSession(
+      { cwd: process.cwd(), cancelTimeoutMs: 10 },
+      { spawn: () => native as unknown as ChildProcessWithoutNullStreams },
+    );
+    try {
+      await rpc.start();
+      const turn = rpc.runTurn("cancel me", () => undefined);
+      void turn.catch(() => undefined);
+      native.holdAborts = true;
+      const steering = rpc.steer("queued steer");
+      void steering.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      void rpc.abort().catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(10);
+
+      await expect(turn).resolves.toEqual({ text: "", cancelled: true });
+      await expect(steering).rejects.toThrow("cancellation did not settle");
     } finally {
       await rpc.close();
       vi.useRealTimers();

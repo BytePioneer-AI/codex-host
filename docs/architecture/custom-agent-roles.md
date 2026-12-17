@@ -57,7 +57,7 @@
 - **首轮指令送达**：
   - **外部 Harness Thread**：通过 `MappingStore` 的 `pendingInjectedText` 在首轮以 `<codexhost_role>` 隐藏前缀送达底层 Session，不在可见用户消息气泡中重复展开长指令。
   - **官方 Codex Thread**：在 `thread/start` 阶段通过官方原生 `developerInstructions` 注入角色指令。
-- **不可变 `roleSnapshot`**：创建 Thread 时将 `{ slug, name, avatar, accentColor }` 持久化到外部 Thread 记录（`StoredThreadRecordV1.roleSnapshot`）或官方快照文件（`official-role-snapshots/<threadId>.json`），并在 `thread/list`、`thread/start`、`codexhost/thread/inspect` 与 `clientSnapshot` 中透传。后续编辑或删除该角色不会破坏已有历史会话的名称与头像显示。
+- **不可变 `roleSnapshot`**：创建 Thread 时将 `{ slug, name, avatar, accentColor }` 持久化到外部 Thread 记录（`StoredThreadRecordV1.roleSnapshot`）或官方快照文件（`official-role-snapshots/<threadId>.json`），并在 `thread/list`、`thread/start`、`codexhost/thread/inspect` 与 `clientSnapshot` 中透传；委派 `/v1/thread/read` 与 `/v1/thread/list` 在有角色时同样以 `roleSlug` / `roleName` 透出（与 `/v1/group/list` 成员项同名，无角色省略）。后续编辑或删除该角色不会破坏已有历史会话的名称与头像显示。
 
 ## 跨 Harness 委派与 `@role` 改写
 

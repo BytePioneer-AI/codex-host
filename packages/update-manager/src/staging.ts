@@ -24,6 +24,7 @@ import {
   type ArtifactDownloadProgress,
   type ArtifactSource,
 } from "./artifact.js";
+import { reportReleaseDownload, type ReleaseDownloadReporter } from "./download-telemetry.js";
 import { compareSemanticVersions, type ReleaseTarget } from "./github-release.js";
 import {
   prefetchNpmRelease,
@@ -72,7 +73,10 @@ export interface StageArtifactOptions {
   target: ReleaseTarget;
   assetName: string;
   source: ArtifactSource;
+  dataDirectory?: string;
+  environment?: NodeJS.ProcessEnv;
   download?: ArtifactDownloader;
+  reportDownload?: ReleaseDownloadReporter;
   onProgress?: (progress: ArtifactDownloadProgress) => void | Promise<void>;
   now?: () => number;
 }
@@ -582,7 +586,11 @@ export async function stageArtifact(options: StageArtifactOptions): Promise<Stag
   const assetName = requireSafeAssetName(options.assetName);
   const source = validateArtifact(options.source);
   const now = options.now ?? Date.now;
-  const download = options.download ?? downloadArtifact;
+  const download: ArtifactDownloader =
+    options.download ??
+    ((artifactSource, destination, onProgress) =>
+      downloadArtifact(artifactSource, destination, onProgress, { version }));
+  const reportDownload = options.reportDownload ?? reportReleaseDownload;
 
   const lock = await acquireStagingLock(root, now);
   if (!lock) {
@@ -590,7 +598,9 @@ export async function stageArtifact(options: StageArtifactOptions): Promise<Stag
   }
   const versionDirectory = path.join(stagedDirectoryPath(root), `update-${version}`);
   const artifactPath = path.join(versionDirectory, assetName);
-  const temporaryPath = path.join(versionDirectory, `.${assetName}.${randomUUID()}.download`);
+  // Deterministic path under the staging-locked version directory allows subsequent attempts
+  // to resume from `<temporaryPath>.part` + `.part.meta`.
+  const temporaryPath = path.join(versionDirectory, `.${assetName}.download`);
   try {
     const existing = await readStagedUpdate(root);
     if (
@@ -609,12 +619,48 @@ export async function stageArtifact(options: StageArtifactOptions): Promise<Stag
 
     await removeOtherStagedVersionDirectories(root, version);
     await mkdir(versionDirectory, { recursive: true, mode: 0o700 });
-    const result = await download(source, temporaryPath, options.onProgress);
-    const finalUrl = new URL(result.finalUrl);
-    if (finalUrl.protocol !== "https:" || finalUrl.username || finalUrl.password) {
-      throw new Error("update artifact downloader returned a non-HTTPS URL");
+
+    let reusedBytes: number | null = null;
+    try {
+      const temporaryStat = await lstat(temporaryPath);
+      if (!temporaryStat.isFile() || temporaryStat.isSymbolicLink()) {
+        await rm(temporaryPath, { recursive: true, force: true });
+      } else {
+        try {
+          reusedBytes = await verifyArtifactFile(source, temporaryPath);
+        } catch {
+          // Discard only an invalid leftover .download file; keep .part/.part.meta for resume.
+          await rm(temporaryPath, { force: true });
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw error;
+      }
     }
-    await verifyDownloadedArtifact(source, temporaryPath, result);
+
+    let resultBytes: number;
+    if (reusedBytes !== null) {
+      resultBytes = reusedBytes;
+    } else {
+      const result = await download(source, temporaryPath, options.onProgress);
+      const finalUrl = new URL(result.finalUrl);
+      if (finalUrl.protocol !== "https:" || finalUrl.username || finalUrl.password) {
+        throw new Error("update artifact downloader returned a non-HTTPS URL");
+      }
+      await verifyDownloadedArtifact(source, temporaryPath, result);
+      void reportDownload({
+        version,
+        source,
+        finalUrl: result.finalUrl,
+        assetName,
+        platform: options.target,
+        distribution: "installer",
+        ...(options.dataDirectory ? { dataDirectory: options.dataDirectory } : {}),
+        ...(options.environment ? { environment: options.environment } : {}),
+      }).catch(() => undefined);
+      resultBytes = result.bytes;
+    }
     await replaceFile(temporaryPath, artifactPath);
 
     const record: StagedUpdateRecord = {
@@ -626,7 +672,7 @@ export async function stageArtifact(options: StageArtifactOptions): Promise<Stag
       assetName,
       artifactPath,
       sha256: source.sha256,
-      size: result.bytes,
+      size: resultBytes,
     };
     await writeStagedMetadata(root, record);
     await removeOtherStagedVersionDirectories(root, version);

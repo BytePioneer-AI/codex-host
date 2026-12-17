@@ -62,10 +62,9 @@ CI 失败时查看失败 step 和原始诊断。不自动重试测试或放宽�
 
 从上一个实际 Release Tag 到目标提交梳理变化，核实已合入 PR 和真实贡献者。按参考指南编写 `.git/release-notes-v<version>.md`：
 
-- 中文在前：一句话总结 → 主题（每个主题带作者）→ 新功能 → 修复，再是同结构英文，最后 Install & Upgrade 和致谢。模板和写作规范见参考指南。
-- 每条一句话，关键词开头，写用户可见结果；零碎修复合并为"另有 N 项"。不列内部 CI、测试、chore 或 docs 改动。
-- Install & Upgrade 只用英文；PR 编号、主题作者和致谢里的用户名必须有证据。
-- 预览发行的 Install & Upgrade 增加实际安装渠道说明；静默预览版使用普通 npm 安装命令，`rc` 等使用 `@next`。
+- 中文在前（一句摘要 → 精炼要点，每条带作者）→ `---` → 同结构英文 → 底部单一 `<details>` 收纳完整更新清单与致谢。模板和写作规范见参考指南。
+- 每条要点保持精简一句，写用户可见结果，不写大段散文；完整清单零碎修复合并为"另有 N 项"，不列内部 CI、测试、chore 或 docs 改动。
+- 不要在 Tag 正文手写 `## Install & Upgrade`、安装/升级或 CLI 命令；GitHub Release 顶部跳转和底部极简下载区由 CI 发布流水线自动拼装，PR 编号、要点作者和致谢用户名必须有证据。
 
 **向用户展示全文，并取得明确确认后才能创建或推送 Tag。**文案确认后有实质修改，需要再次确认。模糊回复、仅要求查看文案或准备 Skill，不是发布授权。
 
@@ -114,11 +113,6 @@ skip_npm=false
 
 - 检查实际 workflow run ID、事件、目标 tag / SHA 和输入，不只看工作流名字。
 - 没有 `gh` 时可用 GitHub REST API；凭据只在进程内读取，不打印 Token，不写入日志或文档，不把凭据放到命令行参数中。
-- **Windows SignPath 签名审批（当仓库变量 `SIGNPATH_RELEASE_SIGNING_POLICY` 已启用时）**：
-  - `release-packages.yml` 的 Windows `package` jobs（`windows-x64`、`windows-arm64`）会对每个架构依次提交 2 轮 SignPath 签名请求（第 1 轮：7 个自研 `.exe`；第 2 轮：Inno Setup 安装包 `.exe`），在 SignPath `CodexHost [OSS]` 组织（`https://app.signpath.io/Web/dbf57498-fa81-4e2e-b059-cc7e8cf83a55/SigningRequests`）等待审批（单步超时 3600 秒）。
-  - 仅在用户已明确确认本次发布的版本、Tag / Commit SHA 与文案并授权本次发布流程后，若用户处于远程/不方便手动操作，Agent 可使用本地 `ego-browser`（复用用户已登录会话）打开 SignPath `SigningRequests` 页面协助审批。
-  - 每次点击 `Approve` 前，**必须核对待审批请求的 GitHub Workflow Run ID、Commit SHA / Tag 与本次用户授权的发布完全一致**；发现不一致或来源不明的请求必须停止并报告，不得批准。
-  - 若 `ego-browser` 未登录 SignPath 或触发密码 / 2FA 验证，按 `ego-browser` 规范调用 `handOff()` 交回用户完成登录，不猜测凭据；严禁编写绕过审批或脱离本次发布授权的无人值守后台自动审批脚本。
 - 用户说“暂停”：取消本次发布 run，不默认禁用整个工作流。取消后核实各 job 与已发布包 / Release；GitHub Actions 不支持暂停后原地续跑。
 - 恢复静默预览发行时，继续从 `main` 手动 dispatch 并显式传 `github_prerelease=true`。**不要直接重跑原来的 tag push run**，否则仍会按默认正式发行执行。
 - 默认只重跑失败 jobs；npm 若已接受某个版本，先核实产物与重跑脚本的幂等性，不修改内容再发布同一版本。

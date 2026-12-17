@@ -165,7 +165,7 @@ pub use proxy_environment::proxy_environment;
 #[cfg(target_os = "macos")]
 pub use system_proxy::{SystemProxySettings, system_proxy_settings};
 #[cfg(target_os = "windows")]
-pub use windows_desktop::resume_packaged_application;
+pub use windows_desktop::{resume_packaged_application, taskbar_shortcut::WindowsTaskbarShortcut};
 #[cfg(target_os = "windows")]
 pub use windows_installer::shutdown_processes_for_executables;
 #[cfg(all(target_os = "windows", feature = "windows-task-dialog"))]
@@ -253,10 +253,9 @@ pub struct DesktopInstallation {
 }
 
 impl DesktopInstallation {
-    /// Returns whether this Windows Store installation ships the Chromium `owl`
-    /// runtime shell and should bypass AppX `IPackageDebugSettings` activation.
+    /// Both Owl layouts need a shorter AppX debugging lifetime than Electron.
     #[must_use]
-    pub fn prefers_windows_direct(&self) -> bool {
+    pub fn is_windows_store_owl(&self) -> bool {
         matches!(
             self.identity,
             DesktopIdentity::WindowsPackage {
@@ -279,6 +278,8 @@ pub enum PlatformError {
     Unsupported(&'static str),
     NotFound(String),
     UnmanagedDesktopConflict,
+    /// Windows rejected packaged activation before returning a Desktop PID.
+    AppxActivation(String),
     Invalid(String),
     ProcessInspection {
         process_id: u32,
@@ -296,7 +297,7 @@ impl Display for PlatformError {
             Self::UnmanagedDesktopConflict => formatter.write_str(
                 "Codex Desktop is already running outside codexhost; completely quit it before starting codexhost",
             ),
-            Self::Invalid(message) => write!(formatter, "{message}"),
+            Self::AppxActivation(message) | Self::Invalid(message) => write!(formatter, "{message}"),
             Self::ProcessInspection {
                 process_id,
                 operation,

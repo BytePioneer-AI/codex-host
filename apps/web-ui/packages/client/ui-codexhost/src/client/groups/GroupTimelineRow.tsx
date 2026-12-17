@@ -101,8 +101,49 @@ function ReplyActionIcon(): ReactNode {
   );
 }
 
+function PrivateLockIcon({ size = 11 }: { readonly size?: number }): ReactNode {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect
+        x="3.25"
+        y="7.25"
+        width="9.5"
+        height="6.5"
+        rx="1.75"
+        stroke="currentColor"
+        strokeWidth="1.45"
+      />
+      <path
+        d="M5.5 7.25V5.25a2.5 2.5 0 0 1 5 0v2"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** Format compact visibility label for a private group message; gracefully falls back when any recipient is missing from the roster. */
+export function formatGroupPrivateVisibilityLabel(
+  visibleToMemberIds: readonly string[] | undefined,
+  resolveMemberName: (memberId: string) => string | undefined,
+  t: TranslateNS<"codexhostGroups">,
+): string | null {
+  if (visibleToMemberIds === undefined || visibleToMemberIds.length === 0) return null;
+  const names: string[] = [];
+  for (const memberId of visibleToMemberIds) {
+    const name = resolveMemberName(memberId)?.trim();
+    if (!name) return t("timeline.privateBadge");
+    names.push(`@${name}`);
+  }
+  return t("timeline.privateVisibleTo", {
+    names: names.join(t("timeline.nameSeparator")),
+  });
+}
+
 export interface GroupTimelineRowProps {
   readonly msg: GroupMessage;
+  readonly privateVisibilityLabel?: string | undefined;
   readonly systemNotice?: FormattedGroupSystemNotice | undefined;
   readonly memberVisual: GroupTimelineMemberVisual | undefined;
   readonly fallbackAccent: string;
@@ -148,6 +189,7 @@ export interface GroupTimelineRowProps {
 
 export const GroupTimelineRow = memo(function GroupTimelineRow({
   msg,
+  privateVisibilityLabel,
   systemNotice,
   memberVisual,
   fallbackAccent,
@@ -214,6 +256,8 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
     [memberVisual, msg.senderName],
   );
 
+  const isPrivate = privateVisibilityLabel !== undefined;
+
   if (msg.senderType === "system") {
     const hopLimitMatch =
       systemNotice === undefined
@@ -232,7 +276,21 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         msg.content.trim(),
       );
     return (
-      <div className={css.systemRow} data-group-msg-seq={msg.seq}>
+      <div
+        className={css.systemRow}
+        data-group-msg-seq={msg.seq}
+        data-group-msg-private={isPrivate ? "true" : undefined}
+      >
+        {isPrivate && (
+          <span
+            className={css.privateBadge}
+            title={privateVisibilityLabel}
+            data-group-msg-private-badge=""
+          >
+            <PrivateLockIcon size={11} />
+            <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
+          </span>
+        )}
         <span className={clsx(css.systemPill, isErrorSystem && css.systemPillError)}>
           {systemText}
         </span>
@@ -334,7 +392,21 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       );
     };
     return (
-      <div className={css.userRow} data-group-msg-seq={msg.seq}>
+      <div
+        className={css.userRow}
+        data-group-msg-seq={msg.seq}
+        data-group-msg-private={isPrivate ? "true" : undefined}
+      >
+        {isPrivate && (
+          <div
+            className={clsx(css.privateBadge, css.privateBadgeUser)}
+            title={privateVisibilityLabel}
+            data-group-msg-private-badge=""
+          >
+            <PrivateLockIcon size={11} />
+            <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
+          </div>
+        )}
         {userAnnotations.length > 0 && (
           <div className={css.annotationRow} data-message-annotations="">
             {userAnnotations.map((annotation, index) => (
@@ -391,7 +463,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           <div className={css.msgFileList}>{fileAttachments.map(renderAttachmentCard)}</div>
         )}
         {(hasText || msg.replyToSeq !== undefined) && (
-          <div className={css.userBubble}>
+          <div className={clsx(css.userBubble, isPrivate && css.userBubblePrivate)}>
             {replyQuoteNode}
             {hasText && (
               <div>
@@ -432,9 +504,10 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
 
   return (
     <article
-      className={css.agentRow}
+      className={clsx(css.agentRow, isPrivate && css.agentRowPrivate)}
       style={{ ["--member-accent" as string]: accent } as CSSProperties}
       data-group-msg-seq={msg.seq}
+      data-group-msg-private={isPrivate ? "true" : undefined}
     >
       <div className={css.agentAvatarCol}>
         <MemberAvatar member={avatarMember} hostId={senderHostId} size={28} />
@@ -455,6 +528,16 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             >
               <span className={css.remoteHostPillDot} aria-hidden="true" />
               <span className={css.remoteHostPillName}>{memberVisual?.hostDisplayName}</span>
+            </span>
+          )}
+          {isPrivate && (
+            <span
+              className={css.privateBadge}
+              title={privateVisibilityLabel}
+              data-group-msg-private-badge=""
+            >
+              <PrivateLockIcon size={11} />
+              <span className={css.privateBadgeText}>{privateVisibilityLabel}</span>
             </span>
           )}
           {clock && <span className={css.msgTime}>· {clock}</span>}

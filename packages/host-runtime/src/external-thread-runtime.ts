@@ -42,6 +42,7 @@ import {
   type ExternalThreadRepository,
   type PendingTurnIdentityHint,
 } from "./external-thread-repository.js";
+import { openWithMissingCwdRecovery, type ProjectRootsResolver } from "./external-thread-cwd.js";
 import { threadDelegationEnvironment } from "./bearer-token.js";
 import { normalizeStoredModelRef, storedModelCatalog } from "./stored-model-ref.js";
 import { SessionStateObserver } from "./session-state-observer.js";
@@ -510,6 +511,11 @@ export class ExternalThreadRuntime {
   readonly #liveFailures = new Map<string, Map<string, LiveFailedTurn>>();
   // Keep only the display hint while a Thread has no Session, never the Session itself.
   readonly #detachedPreviews = new Map<string, string>();
+  // Retain unpersisted Turn identities across failed and partial reads after Session release.
+  readonly #detachedPendingIdentityTurns = new Map<
+    string,
+    { nativeSessionRef: StoredThreadRecordV1["nativeSessionRef"]; turns: PendingIdentityTurn[] }
+  >();
   // Only completed snapshots mutate this ledger; never hold this gate while
   // closing a Session (close drains its outputs).
   readonly #historyWrites = new DesktopRequestQueue();
@@ -523,6 +529,7 @@ export class ExternalThreadRuntime {
   #closed = false;
   readonly #onWorkspace: ((cwd: string) => void) | undefined;
   readonly #onHistoryHydrated: ((threadId: string) => void) | undefined;
+  readonly #resolveProjectRoots: ProjectRootsResolver | undefined;
   readonly #coldHistoryCache = new Map<
     string,
     {
@@ -539,6 +546,7 @@ export class ExternalThreadRuntime {
     consumeOutputs(thread: ExternalThread): Promise<void>;
     onWorkspace?(cwd: string): void;
     onHistoryHydrated?(threadId: string): void;
+    resolveProjectRoots?: ProjectRootsResolver;
     diagnose(error: unknown): void;
     subagentRunning?(threadId: string): boolean;
     hasRunningDescendants?(threadId: string): boolean;
@@ -558,6 +566,7 @@ export class ExternalThreadRuntime {
     this.#consumeOutputs = input.consumeOutputs;
     this.#onWorkspace = input.onWorkspace;
     this.#onHistoryHydrated = input.onHistoryHydrated;
+    this.#resolveProjectRoots = input.resolveProjectRoots;
     this.#diagnose = input.diagnose;
     this.#subagentRunning = input.subagentRunning ?? (() => false);
     this.#hasRunningDescendants = input.hasRunningDescendants ?? (() => false);
@@ -623,6 +632,14 @@ export class ExternalThreadRuntime {
         if (oldest !== undefined) this.#detachedPreviews.delete(oldest);
       }
     }
+    if (!this.#closed && thread?.pendingIdentityTurns.length) {
+      const pending = new Map(
+        [...this.#detachedIdentities(thread.record), ...thread.pendingIdentityTurns].map(
+          (entry) => [entry.hostTurnId, entry],
+        ),
+      );
+      this.#keepDetachedIdentities(thread.record, [...pending.values()]);
+    }
     this.#threads.delete(threadId);
     if (!thread || thread.steeredTurnIds.size === 0) this.#steeredTurnIds.delete(threadId);
   }
@@ -673,6 +690,7 @@ export class ExternalThreadRuntime {
     this.#pendingUsageSnapshotClears.delete(threadId);
     this.#liveFailures.delete(threadId);
     this.#detachedPreviews.delete(threadId);
+    this.#detachedPendingIdentityTurns.delete(threadId);
     this.#threads.delete(threadId);
     this.#steeredTurnIds.delete(threadId);
     this.#coldHistoryCache.delete(threadId);
@@ -686,14 +704,75 @@ export class ExternalThreadRuntime {
         thread.sessionUnavailable = true;
         thread.stateObserver.fault(new Error("External Thread is being deleted"));
         await this.#lifecycle.release(hostThreadId, thread.session, thread.outputTask);
+        this.#detach(hostThreadId);
       }
-      this.remove(hostThreadId);
       await this.#repository.removeThread(hostThreadId);
+      this.remove(hostThreadId);
     });
+  }
+
+  /**
+   * Interrupt any running Turns and detach all loaded Sessions for one external Harness so an
+   * account switch or active sign-out takes effect immediately without leaving old CLI processes
+   * pinned to prior credentials. Persisted Thread records remain intact for transparent resume.
+   */
+  async interruptAndReleaseHarnessSessions(
+    harnessId: ExternalHarnessId,
+    onInterruptTurn?: (threadId: StoredThreadRecordV1["hostThreadId"], turnId: HostTurnId) => void,
+  ): Promise<{ readonly interruptedTurnCount: number; readonly releasedSessionCount: number }> {
+    const targets = [...this.#threads.values()].filter((thread) => thread.harnessId === harnessId);
+    if (targets.length === 0) {
+      return { interruptedTurnCount: 0, releasedSessionCount: 0 };
+    }
+    let interruptedTurnCount = 0;
+    let releasedSessionCount = 0;
+    const cancelGraceMs = 1_500;
+    const results = await Promise.allSettled(
+      targets.map(async (thread) => {
+        const activeTurnId = thread.activeTurnId ?? thread.admittingTurnId;
+        if (activeTurnId !== null) {
+          interruptedTurnCount += 1;
+          onInterruptTurn?.(thread.id, activeTurnId);
+          let cancelTimer: NodeJS.Timeout | undefined;
+          await Promise.race([
+            thread.session
+              .execute({ type: "turn.cancel", turnId: activeTurnId })
+              .catch(() => undefined),
+            new Promise<void>((resolve) => {
+              cancelTimer = setTimeout(resolve, cancelGraceMs);
+              cancelTimer.unref?.();
+            }),
+          ]);
+          if (cancelTimer) clearTimeout(cancelTimer);
+        } else if (thread.running) {
+          interruptedTurnCount += 1;
+        }
+        await this.#withLifecycle(thread.id, async () => {
+          if (this.#threads.get(thread.id) !== thread) return;
+          thread.sessionUnavailable = true;
+          await this.#lifecycle.release(thread.id, thread.session, thread.outputTask);
+          if (this.#threads.get(thread.id) !== thread) return;
+          await this.#retireSubagents(thread).catch(() => undefined);
+          this.#detach(thread.id);
+          releasedSessionCount += 1;
+        });
+      }),
+    );
+    const rejected = results.filter(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (rejected.length > 0) {
+      const releaseFailure = rejected.find(
+        (result) => result.reason instanceof ExternalSessionReleaseError,
+      );
+      throw releaseFailure?.reason ?? rejected[0]!.reason;
+    }
+    return { interruptedTurnCount, releasedSessionCount };
   }
 
   close(): void {
     this.#closed = true;
+    this.#detachedPendingIdentityTurns.clear();
     this.#cancelAllUsageSnapshotFlushes();
     this.#ephemeralRestoreGate.close();
   }
@@ -703,6 +782,7 @@ export class ExternalThreadRuntime {
     this.#pendingUsageSnapshotClears.clear();
     this.#liveFailures.clear();
     this.#detachedPreviews.clear();
+    this.#detachedPendingIdentityTurns.clear();
     this.#threads.clear();
     this.#steeredTurnIds.clear();
   }
@@ -732,6 +812,16 @@ export class ExternalThreadRuntime {
       async () => {
         // Idle release may already own the Session. New idle releases are excluded by busy().
         await this.idleRelease.waitForClose(threadId);
+        const thread = this.#threads.get(threadId);
+        const failure = thread && this.idleRelease.failure(thread);
+        if (
+          options?.retryRelease !== false &&
+          thread &&
+          failure &&
+          !(await this.idleRelease.retryFailedRelease(thread))
+        ) {
+          throw new ExternalSessionReleaseError(undefined, failure);
+        }
         return operation();
       },
       options,
@@ -767,11 +857,13 @@ export class ExternalThreadRuntime {
     try {
       await this.#withLifecycle(thread.id, async () => {
         // A queued discard must not close a Session revived in place by an earlier operation.
+        // A Turn identity known only to this loaded Thread must survive until history names it.
         if (
           this.#threads.get(thread.id) !== thread ||
           thread.session !== session ||
           !thread.sessionUnavailable ||
-          !this.#idleForRestore(thread)
+          !this.#idleForRestore(thread) ||
+          thread.pendingIdentityTurns.length > 0
         )
           return;
         await this.#dropIdleSession(thread);
@@ -897,6 +989,7 @@ export class ExternalThreadRuntime {
     const preview = this.#detachedPreviews.get(externalThread.id);
     if (preview && input.record.preview === undefined) externalThread.retainedPreview = preview;
     this.#detachedPreviews.delete(externalThread.id);
+    this.#adoptPendingIdentityTurns(externalThread);
     this.#threads.set(externalThread.id, externalThread);
     if (preservePendingClear) {
       this.scheduleUsageSnapshotFlush(externalThread);
@@ -1063,11 +1156,7 @@ export class ExternalThreadRuntime {
 
   async #locate(threadId: string): Promise<ExternalThreadLocation> {
     const loaded = this.#threads.get(threadId);
-    if (loaded && !this.idleRelease.retireConfirmedRelease(loaded)) {
-      const failure = this.idleRelease.failure(loaded);
-      if (failure) return { kind: "error", error: { code: -32075, message: failure } };
-      return { kind: "external", record: loaded.record, thread: loaded };
-    }
+    if (loaded) return { kind: "external", record: loaded.record, thread: loaded };
     let record: StoredThreadRecordV1 | null;
     try {
       record = await this.#repository.find(threadId);
@@ -1092,7 +1181,12 @@ export class ExternalThreadRuntime {
 
   async resolve(
     threadId: string,
-    options?: { touch?: boolean; preserveUpdatedAt?: boolean; skipInitialSnapshot?: boolean },
+    options?: {
+      touch?: boolean;
+      preserveUpdatedAt?: boolean;
+      skipInitialSnapshot?: boolean;
+      cwd?: string;
+    },
   ): Promise<ExternalThreadResolution> {
     try {
       return await this.#withLifecycle(threadId, async () => {
@@ -1115,6 +1209,7 @@ export class ExternalThreadRuntime {
         const thread = await this.#restore(location.record, undefined, {
           ...(options?.preserveUpdatedAt ? { preserveUpdatedAt: true } : {}),
           ...(skipInitialSnapshot ? { skipInitialSnapshot: true } : {}),
+          ...(options?.cwd ? { cwd: options.cwd } : {}),
         });
         return {
           kind: "external",
@@ -1144,7 +1239,7 @@ export class ExternalThreadRuntime {
       ) =>
         options?.readOnlyProjection
           ? this.#repository.projectStoredSnapshot(record, snapshot)
-          : this.#repository.alignSnapshot(record, snapshot, failures, { preserveUpdatedAt: true });
+          : this.#alignDetachedSnapshot(record, snapshot, failures, { preserveUpdatedAt: true });
       // Read-only projection must never trigger a release retry on a pending close.
       if (options?.readOnlyProjection && this.#lifecycle.isReleasing(threadId)) {
         return { kind: "unsupported" };
@@ -1272,7 +1367,10 @@ export class ExternalThreadRuntime {
             if (snapshot.ok) {
               const aligned = await project(record, snapshot.value, this.#failedTurns(record));
               if (!aligned) return { kind: "unsupported" };
-              return this.#buildColdRead(aligned, harnessId, snapshot.value, { cacheHistory });
+              return this.#buildColdRead(aligned, harnessId, snapshot.value, {
+                cacheHistory,
+                readOnlyProjection: options?.readOnlyProjection === true,
+              });
             }
             if (snapshot.error.code !== "unsupported") {
               return {
@@ -1311,10 +1409,12 @@ export class ExternalThreadRuntime {
       transportModelId = aligned.record.transportModelId,
       persistentPlanCapability = false,
       cacheHistory = true,
+      readOnlyProjection = false,
     }: {
       transportModelId?: string;
       persistentPlanCapability?: boolean;
       cacheHistory?: boolean;
+      readOnlyProjection?: boolean;
     } = {},
   ): Promise<Extract<ExternalThreadColdRead, { kind: "cold" }>> {
     const storedSelection = decodeExternalTransportSelection(
@@ -1328,7 +1428,10 @@ export class ExternalThreadRuntime {
     const effectivePermissionModeId =
       snapshotState?.effectivePermissionModeId ?? storedSelection?.permissionModeId;
     const sessionId = await this.#repository.sessionTreeId(aligned.record);
-    const turns = this.#mergeFailedTurns(aligned.record, aligned.turns);
+    const historical = this.#mergeFailedTurns(aligned.record, aligned.turns);
+    const turns = readOnlyProjection
+      ? historical
+      : this.#overlayPendingIdentityTurns(historical, this.#detachedIdentities(aligned.record));
     const thread = externalThreadValue({
       record: aligned.record,
       turns,
@@ -1342,7 +1445,7 @@ export class ExternalThreadRuntime {
       }
       this.#coldHistoryCache.set(aligned.record.hostThreadId, {
         revision: aligned.record.revision,
-        turns,
+        turns: historical,
         historicalPlans: new Map(aligned.historicalPlans),
       });
     }
@@ -1419,18 +1522,32 @@ export class ExternalThreadRuntime {
           if (this.#ephemeralRestoreGate.closed) {
             throw this.#ephemeralRestoreGate.closedError();
           }
-          const openPromise = adapter.open({
-            kind: "resume",
-            cwd: record.cwd,
-            environment: threadDelegationEnvironment(this.#environment, record.hostThreadId),
-            nativeRef: record.nativeSessionRef as NativeSessionRef,
-            knownTurnRefs: record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
-            ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-            ...(restoredSelection?.thinkingOptionId
-              ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-              : {}),
-            ...(restoredSelection?.permissionModeId
-              ? { permissionModeId: restoredSelection.permissionModeId }
+          const openPromise = openWithMissingCwdRecovery({
+            record,
+            operation: "resume",
+            open: (target) =>
+              adapter.open({
+                kind: "resume",
+                cwd: target.cwd,
+                environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
+                nativeRef: target.nativeSessionRef as NativeSessionRef,
+                knownTurnRefs: target.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
+                ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+                ...(restoredSelection?.thinkingOptionId
+                  ? { thinkingOptionId: restoredSelection.thinkingOptionId }
+                  : {}),
+                ...(restoredSelection?.permissionModeId
+                  ? { permissionModeId: restoredSelection.permissionModeId }
+                  : {}),
+              }),
+            persistCwd: (hostThreadId, cwd, conditions) =>
+              this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
+            releaseSession: async (openedSession) => {
+              // Hand off to the enclosing finally block so release uses #lifecycle with lease ownership.
+              session = openedSession;
+            },
+            ...(this.#resolveProjectRoots
+              ? { resolveProjectRoots: this.#resolveProjectRoots }
               : {}),
           });
 
@@ -1449,7 +1566,7 @@ export class ExternalThreadRuntime {
               settleCaller(shutdownResult);
               try {
                 const late = await openPromise;
-                if (late.ok) session = late.value;
+                if (late.ok) session = late.session;
               } catch {
                 // Late open rejected; nothing to close.
               }
@@ -1461,10 +1578,11 @@ export class ExternalThreadRuntime {
           if (!opened.ok) {
             return {
               kind: "error",
-              error: mapExternalThreadHarnessError(opened.error, "resume"),
+              error: opened.error,
             };
           }
-          session = opened.value;
+          const activeRecord = opened.record;
+          session = opened.session;
 
           let snapshot: Awaited<ReturnType<HarnessSession["readSnapshot"]>>;
           try {
@@ -1487,10 +1605,10 @@ export class ExternalThreadRuntime {
               error: mapExternalThreadHarnessError(snapshot.error, "read"),
             };
           }
-          let aligned = await this.#repository.alignSnapshot(
-            record,
+          let aligned = await this.#alignDetachedSnapshot(
+            activeRecord,
             snapshot.value,
-            this.#failedTurns(record),
+            this.#failedTurns(activeRecord),
             { preserveUpdatedAt: true },
           );
           const restoredState = snapshot.value.state;
@@ -1565,8 +1683,6 @@ export class ExternalThreadRuntime {
         message: "External Session changed during recovery; retry the request",
       };
     }
-    const failure = this.idleRelease.failure(thread);
-    if (failure) return { code: -32075, message: failure };
     if (thread.sessionUnavailable && this.#idleForRestore(thread)) {
       const revived = await this.#reviveIdleSession(thread, options);
       if (revived) return revived;
@@ -1610,6 +1726,10 @@ export class ExternalThreadRuntime {
                 : {}),
             },
           );
+          thread.pendingIdentityTurns = this.#unmappedPendingIdentities(
+            aligned.record,
+            thread.pendingIdentityTurns,
+          );
           // Before native identity exists, an empty Snapshot cannot reconcile the
           // failed or cancelled Turns retained only in this loaded Host Thread.
           const turns =
@@ -1618,12 +1738,11 @@ export class ExternalThreadRuntime {
             read.turns.length === 0
               ? thread.turns
               : this.#overlayPendingIdentityTurns(
-                  thread,
-                  aligned.record,
                   this.#reconcileHistoryTurns(
                     thread,
                     this.#mergeFailedTurns(aligned.record, aligned.turns),
                   ),
+                  thread.pendingIdentityTurns,
                 );
           thread.record = aligned.record;
           if (turns !== thread.turns) {
@@ -1692,19 +1811,70 @@ export class ExternalThreadRuntime {
     return { record, turns: turns.map((turn) => (turn.status === "failed" ? turn : undefined)) };
   }
 
-  #overlayPendingIdentityTurns(
-    thread: ExternalThread,
+  #unmappedPendingIdentities(
     record: StoredThreadRecordV1,
+    pending: PendingIdentityTurn[],
+  ): PendingIdentityTurn[] {
+    if (!pending.length) return pending;
+    const mappedIds = new Set(record.turnMappings.map(({ hostTurnId }) => hostTurnId));
+    return pending.filter(({ hostTurnId }) => !mappedIds.has(hostTurnId));
+  }
+
+  #detachedIdentities(record: StoredThreadRecordV1): PendingIdentityTurn[] {
+    const detached = this.#detachedPendingIdentityTurns.get(record.hostThreadId);
+    const ref = record.nativeSessionRef;
+    if (
+      detached &&
+      detached.nativeSessionRef?.harnessId === ref?.harnessId &&
+      detached.nativeSessionRef?.nativeSessionId === ref?.nativeSessionId
+    ) {
+      return detached.turns;
+    }
+    return [];
+  }
+
+  #keepDetachedIdentities(record: StoredThreadRecordV1, pending: PendingIdentityTurn[]): void {
+    const turns = this.#unmappedPendingIdentities(record, pending);
+    if (turns.length) {
+      this.#detachedPendingIdentityTurns.set(record.hostThreadId, {
+        nativeSessionRef: record.nativeSessionRef,
+        turns,
+      });
+    } else {
+      this.#detachedPendingIdentityTurns.delete(record.hostThreadId);
+    }
+  }
+
+  #alignDetachedSnapshot(
+    record: StoredThreadRecordV1,
+    snapshot: HostThreadSnapshot,
+    failures: StoredThreadRecordV1["failedTurns"],
+    options?: { preserveUpdatedAt?: boolean },
+  ) {
+    return this.#historyWrites.run(record.hostThreadId, async () => {
+      const pending = this.#detachedIdentities(record);
+      const aligned = await this.#repository.alignSnapshot(
+        record,
+        snapshot,
+        failures,
+        pending.length ? { ...options, pendingIdentityTurns: pending } : options,
+      );
+      // A concurrent registration or shutdown may have taken ownership while alignment wrote.
+      if (pending.length && this.#detachedIdentities(aligned.record) === pending) {
+        this.#keepDetachedIdentities(aligned.record, pending);
+      }
+      return aligned;
+    });
+  }
+
+  #overlayPendingIdentityTurns(
     turns: JsonObject[],
+    pendingTurns: readonly PendingIdentityTurn[],
   ): JsonObject[] {
-    if (thread.pendingIdentityTurns.length === 0) return turns;
-    const mappedIds = new Set<string>(record.turnMappings.map(({ hostTurnId }) => hostTurnId));
-    const remaining: PendingIdentityTurn[] = [];
+    if (!pendingTurns.length) return turns;
     const insertedAfter = new Map<string | undefined, string>();
     let overlaid = turns;
-    for (const pending of thread.pendingIdentityTurns) {
-      if (mappedIds.has(pending.hostTurnId)) continue;
-      remaining.push(pending);
+    for (const pending of pendingTurns) {
       if (!pending.turn || overlaid.some(({ id }) => id === pending.hostTurnId)) continue;
       if (overlaid === turns) overlaid = [...turns];
       const anchor = insertedAfter.get(pending.afterHostTurnId) ?? pending.afterHostTurnId;
@@ -1716,8 +1886,23 @@ export class ExternalThreadRuntime {
       }
       insertedAfter.set(pending.afterHostTurnId, pending.hostTurnId);
     }
-    thread.pendingIdentityTurns = remaining;
     return overlaid;
+  }
+
+  /** Keep still-unmapped live Turn identities on a restored Thread until history names them. */
+  #adoptPendingIdentityTurns(thread: ExternalThread): void {
+    const pending = this.#detachedIdentities(thread.record);
+    this.#detachedPendingIdentityTurns.delete(thread.id);
+    thread.pendingIdentityTurns = this.#unmappedPendingIdentities(thread.record, pending);
+    if (!thread.pendingIdentityTurns.length) return;
+    thread.turns = this.#overlayPendingIdentityTurns(thread.turns, thread.pendingIdentityTurns);
+    thread.historyHydrated = false;
+    thread.thread = externalThreadValue({
+      record: thread.record,
+      turns: thread.turns,
+      sessionId: thread.sessionId,
+      running: thread.running,
+    });
   }
 
   #reconcileHistoryTurns(thread: ExternalThread, turns: JsonObject[]): JsonObject[] {
@@ -1903,44 +2088,53 @@ export class ExternalThreadRuntime {
       unmatchedStoredModel,
       catalogUnavailable,
     } = await this.#storedSelection(adapter, thread.record);
-    const opened = isDeferredCreate
-      ? await adapter.open({
-          kind: "create",
-          cwd: thread.record.cwd,
-          environment: threadDelegationEnvironment(this.#environment, thread.record.hostThreadId),
-          ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-          ...(restoredSelection?.thinkingOptionId
-            ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-            : {}),
-          ...(restoredSelection?.permissionModeId
-            ? { permissionModeId: restoredSelection.permissionModeId }
-            : {}),
-        })
-      : await adapter.open({
-          kind: "resume",
-          cwd: thread.record.cwd,
-          environment: threadDelegationEnvironment(this.#environment, thread.record.hostThreadId),
-          nativeRef: thread.record.nativeSessionRef as NativeSessionRef,
-          knownTurnRefs: thread.record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
-          ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-          ...(restoredSelection?.thinkingOptionId
-            ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-            : {}),
-          ...(restoredSelection?.permissionModeId
-            ? { permissionModeId: restoredSelection.permissionModeId }
-            : {}),
-        });
+    const opened = await openWithMissingCwdRecovery({
+      record: thread.record,
+      operation: isDeferredCreate ? "create" : "resume",
+      open: (target) =>
+        isDeferredCreate
+          ? adapter.open({
+              kind: "create",
+              cwd: target.cwd,
+              environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
+              ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+              ...(restoredSelection?.thinkingOptionId
+                ? { thinkingOptionId: restoredSelection.thinkingOptionId }
+                : {}),
+              ...(restoredSelection?.permissionModeId
+                ? { permissionModeId: restoredSelection.permissionModeId }
+                : {}),
+            })
+          : adapter.open({
+              kind: "resume",
+              cwd: target.cwd,
+              environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
+              nativeRef: target.nativeSessionRef as NativeSessionRef,
+              knownTurnRefs: target.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
+              ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+              ...(restoredSelection?.thinkingOptionId
+                ? { thinkingOptionId: restoredSelection.thinkingOptionId }
+                : {}),
+              ...(restoredSelection?.permissionModeId
+                ? { permissionModeId: restoredSelection.permissionModeId }
+                : {}),
+            }),
+      persistCwd: (hostThreadId, cwd, conditions) =>
+        this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
+      releaseSession: (session) => this.#lifecycle.release(thread.id, session, Promise.resolve()),
+      ...(this.#resolveProjectRoots ? { resolveProjectRoots: this.#resolveProjectRoots } : {}),
+    });
     if (!opened.ok) {
       await this.#dropIdleSession(thread);
-      return mapExternalThreadHarnessError(opened.error, isDeferredCreate ? "create" : "resume");
+      return opened.error;
     }
-    const session = opened.value;
+    const session = opened.session;
     if (this.#threads.get(thread.id) !== thread) {
       await this.#lifecycle.release(thread.id, session, Promise.resolve());
       return { code: -32076, message: "External Thread recovery failed" };
     }
     try {
-      let currentRecord = thread.record;
+      let currentRecord = opened.record;
       if (isDeferredCreate && session.initialState.nativeRef) {
         currentRecord = await this.#repository.commitNative(
           currentRecord.hostThreadId,
@@ -2003,14 +2197,18 @@ export class ExternalThreadRuntime {
         ...(effectiveThinkingOptionId ? { effectiveThinkingOptionId } : {}),
         ...(effectivePermissionModeId ? { effectivePermissionModeId } : {}),
       };
-      const turns = this.#overlayPendingIdentityTurns(
-        thread,
+      thread.pendingIdentityTurns = this.#unmappedPendingIdentities(
         aligned.record,
+        thread.pendingIdentityTurns,
+      );
+      const turns = this.#overlayPendingIdentityTurns(
         this.#reconcileHistoryTurns(thread, this.#mergeFailedTurns(aligned.record, aligned.turns)),
+        thread.pendingIdentityTurns,
       );
       const previousNativeSessionRef = thread.record.nativeSessionRef;
       thread.session = session;
       thread.record = aligned.record;
+      thread.cwd = aligned.record.cwd;
       thread.turns = turns;
       thread.historicalPlans = aligned.historicalPlans;
       thread.livePlan = null;
@@ -2572,16 +2770,39 @@ export class ExternalThreadRuntime {
           thread.record,
           snapshot.value,
           this.#failedTurns(thread.record),
-          { preserveUpdatedAt: true },
+          {
+            preserveUpdatedAt: true,
+            ...(thread.pendingIdentityTurns.length
+              ? { pendingIdentityTurns: thread.pendingIdentityTurns }
+              : {}),
+          },
         );
+        if (this.#threads.get(thread.id) !== thread) {
+          const detached = this.#detachedIdentities(aligned.record);
+          if (detached.length) this.#keepDetachedIdentities(aligned.record, detached);
+          return;
+        }
         const historical = this.#mergeFailedTurns(aligned.record, aligned.turns);
-        const existingIds = new Set(
-          thread.turns.flatMap((turn) => (typeof turn.id === "string" ? [turn.id] : [])),
+        const liveById = new Map(thread.turns.map((turn) => [turn.id, turn]));
+        thread.pendingIdentityTurns = this.#unmappedPendingIdentities(
+          aligned.record,
+          thread.pendingIdentityTurns,
         );
-        const mergedTurns = [
-          ...historical.filter((turn) => typeof turn.id !== "string" || !existingIds.has(turn.id)),
-          ...thread.turns,
-        ];
+        const historicalOrPendingIds = new Set([
+          ...historical.map(({ id }) => id),
+          ...thread.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId),
+        ]);
+        // Include live anchors that are newer than the snapshot before inserting pending Turns.
+        const mergedTurns = this.#overlayPendingIdentityTurns(
+          [
+            ...historical.map((turn) => liveById.get(turn.id) ?? turn),
+            ...thread.turns.filter(({ id }) => !historicalOrPendingIds.has(id)),
+          ],
+          thread.pendingIdentityTurns.map((pending) => {
+            const live = liveById.get(pending.hostTurnId);
+            return live ? { ...pending, turn: live } : pending;
+          }),
+        );
         thread.record = aligned.record;
         thread.turns = mergedTurns;
         thread.historicalPlans = aligned.historicalPlans;
@@ -2604,7 +2825,11 @@ export class ExternalThreadRuntime {
   async #restore(
     record: StoredThreadRecordV1,
     preparedSession?: HarnessSession,
-    options?: { preserveUpdatedAt?: boolean; skipInitialSnapshot?: boolean },
+    options?: {
+      preserveUpdatedAt?: boolean;
+      skipInitialSnapshot?: boolean;
+      cwd?: string;
+    },
   ): Promise<ExternalThread> {
     const harnessId = record.harnessId as ExternalHarnessId;
     const adapter = this.#adapters.get(harnessId);
@@ -2652,12 +2877,7 @@ export class ExternalThreadRuntime {
             cwd: record.cwd,
           }),
       );
-      const aligned = await this.#repository.alignSnapshot(
-        record,
-        snapshot.value,
-        undefined,
-        options,
-      );
+      const aligned = await this.#alignDetachedSnapshot(record, snapshot.value, undefined, options);
       const sessionId = await this.#repository.sessionTreeId(aligned.record);
       return this.register({
         record: aligned.record,
@@ -2676,42 +2896,51 @@ export class ExternalThreadRuntime {
       catalogUnavailable,
     } = await this.#storedSelection(adapter, record);
     const opened = preparedSession
-      ? { ok: true as const, value: preparedSession }
-      : isDeferredCreate
-        ? await adapter.open({
-            kind: "create",
-            cwd: record.cwd,
-            environment: threadDelegationEnvironment(this.#environment, record.hostThreadId),
-            ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-            ...(restoredSelection?.thinkingOptionId
-              ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-              : {}),
-            ...(restoredSelection?.permissionModeId
-              ? { permissionModeId: restoredSelection.permissionModeId }
-              : {}),
-          })
-        : await adapter.open({
-            kind: "resume",
-            cwd: record.cwd,
-            environment: threadDelegationEnvironment(this.#environment, record.hostThreadId),
-            nativeRef: record.nativeSessionRef as NativeSessionRef,
-            knownTurnRefs: record.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
-            ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
-            ...(restoredSelection?.thinkingOptionId
-              ? { thinkingOptionId: restoredSelection.thinkingOptionId }
-              : {}),
-            ...(restoredSelection?.permissionModeId
-              ? { permissionModeId: restoredSelection.permissionModeId }
-              : {}),
-          });
+      ? { ok: true as const, session: preparedSession, record }
+      : await openWithMissingCwdRecovery({
+          record,
+          operation: isDeferredCreate ? "create" : "resume",
+          open: (target) =>
+            isDeferredCreate
+              ? adapter.open({
+                  kind: "create",
+                  cwd: target.cwd,
+                  environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
+                  ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+                  ...(restoredSelection?.thinkingOptionId
+                    ? { thinkingOptionId: restoredSelection.thinkingOptionId }
+                    : {}),
+                  ...(restoredSelection?.permissionModeId
+                    ? { permissionModeId: restoredSelection.permissionModeId }
+                    : {}),
+                })
+              : adapter.open({
+                  kind: "resume",
+                  cwd: target.cwd,
+                  environment: threadDelegationEnvironment(this.#environment, target.hostThreadId),
+                  nativeRef: target.nativeSessionRef as NativeSessionRef,
+                  knownTurnRefs: target.turnMappings.map(({ nativeTurnRef }) => nativeTurnRef),
+                  ...(restoredSelection?.model ? { model: restoredSelection.model } : {}),
+                  ...(restoredSelection?.thinkingOptionId
+                    ? { thinkingOptionId: restoredSelection.thinkingOptionId }
+                    : {}),
+                  ...(restoredSelection?.permissionModeId
+                    ? { permissionModeId: restoredSelection.permissionModeId }
+                    : {}),
+                }),
+          persistCwd: (hostThreadId, cwd, conditions) =>
+            this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
+          releaseSession: (session) =>
+            this.#lifecycle.release(record.hostThreadId, session, Promise.resolve()),
+          ...(options?.cwd ? { requestedCwd: options.cwd } : {}),
+          ...(this.#resolveProjectRoots ? { resolveProjectRoots: this.#resolveProjectRoots } : {}),
+        });
     if (!opened.ok) {
-      throw new ExternalThreadOpenError(
-        mapExternalThreadHarnessError(opened.error, isDeferredCreate ? "create" : "resume"),
-      );
+      throw new ExternalThreadOpenError(opened.error);
     }
-    const session = opened.value;
+    const session = opened.session;
     try {
-      let currentRecord = record;
+      let currentRecord = opened.record;
       if (isDeferredCreate && session.initialState.nativeRef) {
         currentRecord = await this.#repository.commitNative(
           currentRecord.hostThreadId,
@@ -2763,7 +2992,7 @@ export class ExternalThreadRuntime {
           transportModelId,
           preserveStoredModelOnFallback,
         });
-        if (!historyHydrated && adapter.readSnapshot && finalRecord.nativeSessionRef) {
+        if (!thread.historyHydrated && adapter.readSnapshot && finalRecord.nativeSessionRef) {
           void this.#hydrateColdHistoryInBackground(thread, adapter, finalRecord.nativeSessionRef);
         }
         return thread;
@@ -2772,7 +3001,7 @@ export class ExternalThreadRuntime {
       if (!snapshot.ok) {
         throw new ExternalThreadOpenError(mapExternalThreadHarnessError(snapshot.error, "read"));
       }
-      let aligned = await this.#repository.alignSnapshot(
+      let aligned = await this.#alignDetachedSnapshot(
         currentRecord,
         snapshot.value,
         this.#failedTurns(currentRecord),

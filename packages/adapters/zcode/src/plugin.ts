@@ -6,6 +6,7 @@ export function createHarnessAdapter(context: HarnessPluginContext) {
   return Object.assign(
     new ZcodeAdapter({
       environment,
+      managedRemoteHost: context.managedRemoteHost,
       ...(context.launchCommand ? { app: context.launchCommand } : {}),
       ...(context.openLocalPage ? { openLocalPage: context.openLocalPage } : {}),
     }),

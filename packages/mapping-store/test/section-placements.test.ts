@@ -104,6 +104,10 @@ describe("Mapping Store section placements", () => {
       placement(c, "official-o"),
       placement(d, c),
     ]);
+    // A reorder redirects the chain to a new official Thread before the deletions finish.
+    const reordered = (await store.listSectionPlacements()).map((entry) =>
+      entry.hostThreadId === c ? placement(c, "official-next") : entry,
+    );
     await store.removeThread(b);
     await store.removeThread(c);
     // a follows b -> c -> official-o; d follows c -> official-o.
@@ -111,7 +115,16 @@ describe("Mapping Store section placements", () => {
       placement(a, "official-o"),
       placement(d, "official-o"),
     ]);
+    // Committing the older snapshot must follow its new anchors before dropping b and c.
+    await store.replaceSectionPlacements(reordered);
     await store.close();
+
+    const reopened = await openStore(directory, "reopened");
+    await expect(reopened.listSectionPlacements()).resolves.toEqual([
+      placement(a, "official-next"),
+      placement(d, "official-next"),
+    ]);
+    await reopened.close();
   });
 
   it("stops at a cycle of removed anchors", async () => {

@@ -1,4 +1,5 @@
 import type { HarnessUsageStatisticsCapability } from "./usage-statistics.js";
+import type { HarnessAuthCapability } from "./auth.js";
 import type {
   HarnessAccountSnapshot,
   AccountBalanceSnapshot,
@@ -30,6 +31,8 @@ import type { HarnessSessionUsageCapability } from "./session-usage.js";
 import type { HarnessCredentialExport, HarnessCredentialImports } from "./credential-imports.js";
 
 export type {
+  HarnessAuthParams,
+  HarnessAuthStatus,
   HarnessInspection,
   HarnessModel,
   HarnessModelCatalog,
@@ -179,6 +182,8 @@ export interface TurnSteerCommand {
   type: "turn.steer";
   turnId: HostTurnId;
   input: HostTextInput[];
+  /** Only for confirmedSteer=textAndImages. Refuse before submission if any image cannot be included. */
+  imagePaths?: readonly string[] | undefined;
 }
 
 export interface TurnCancelCommand {
@@ -735,6 +740,15 @@ export interface HarnessSession {
 export interface HarnessSubagentCapability {
   /** Opts into availableOnly reads. Older plugins must never be called with this restriction. */
   readonly supportsAvailableOnly?: true;
+  /**
+   * Lightweight local read-only lookup of a native Subagent's current status.
+   * Must never start or resume a Session, transport, or broker, or mutate native state.
+   */
+  readStatus?(input: {
+    parent: NativeSessionRef;
+    nativeSubagentId: string;
+    cwd: string;
+  }): Promise<HostSubagentStatus | null>;
   readSnapshot(input: {
     parent: NativeSessionRef;
     nativeSubagentId: string;
@@ -783,6 +797,8 @@ export interface ReadThreadSnapshotInput {
   environment?: Record<string, string | undefined>;
 }
 
+export type { HarnessAuthCapability } from "./auth.js";
+
 export interface HarnessAdapter {
   /** Native CLI version checks and explicit updates. Never updates the Host plugin,
    * starts a model Turn, or restarts existing Sessions. Commands are Adapter-owned.
@@ -795,6 +811,7 @@ export interface HarnessAdapter {
   install?(): Promise<void>;
   readonly credentialExport?: HarnessCredentialExport;
   readonly credentialImports?: HarnessCredentialImports;
+  readonly auth?: HarnessAuthCapability;
   readonly harnessId: HarnessId;
   /**
    * Budget the Host grants one `purpose: "availability"` probe of this Harness.

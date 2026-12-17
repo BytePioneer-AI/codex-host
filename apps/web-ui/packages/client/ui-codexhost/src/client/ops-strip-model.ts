@@ -1,6 +1,7 @@
 import { groupAccountCreditsWindows } from "@codexhost/shared-contracts/constants";
 import type {
   AccountBalanceSnapshot,
+  AccountCreditBalance,
   AccountCreditsSnapshot,
   CodexAccountSummary,
   CodexAccountUsageResult,
@@ -14,6 +15,8 @@ export interface OpsQuotaWindow {
   readonly label: string;
   readonly compactLabel?: string;
   readonly scopeLabel?: string;
+  /** Native period of the quota window; drives the orb ring pairing. */
+  readonly period?: AccountCreditsSnapshot["periodType"];
   readonly usedPercent: number;
   readonly remainingPercent: number;
   readonly tone: QuotaTone;
@@ -25,6 +28,11 @@ export interface OpsQuotaWindow {
 
 export interface OpsAccountQuota {
   readonly id: string;
+  /**
+   * Stable cross-reload identity without dedupe suffixes or indexes: Codex accounts key on the
+   * account id, Harness accounts on their reported identity, so preferences can reference one.
+   */
+  readonly accountKey: string;
   readonly harnessId: string;
   readonly harnessName: string;
   readonly shortName: string;
@@ -34,6 +42,8 @@ export interface OpsAccountQuota {
   readonly tightest?: OpsQuotaWindow;
   /** All windows in display order for the detail popover. */
   readonly windows: readonly OpsQuotaWindow[];
+  /** Coexisting credit/point balance (e.g. Codex Credits) shown alongside or without windows. */
+  readonly creditBalance?: AccountCreditBalance;
   /** Prepaid balance fallback when no percentage windows are reported. */
   readonly balance?: AccountBalanceSnapshot;
 }
@@ -50,6 +60,30 @@ export {
   summarizeCliUpdates,
   type HarnessCliCheckInput,
   type OpsCliUpdate,
+};
+
+import {
+  buildQuotaProbeFilter,
+  codexAccountKey,
+  computeMaxVisibleOrbs,
+  harnessAccountIdentity,
+  harnessAccountKey,
+  harnessReportedAccountKeys,
+  railHeightPx,
+  shouldBlockLiveQuotaMerge,
+  shouldSkipHarnessProbe,
+  type QuotaProbeFilter,
+} from "./quota-orb-visibility.ts";
+
+export {
+  buildQuotaProbeFilter,
+  codexAccountKey,
+  computeMaxVisibleOrbs,
+  harnessAccountKey,
+  railHeightPx,
+  shouldBlockLiveQuotaMerge,
+  shouldSkipHarnessProbe,
+  type QuotaProbeFilter,
 };
 
 export interface OpsStripSnapshot {
@@ -168,7 +202,10 @@ function compactCustomPeriodLabel(label: string, fallback?: string): string {
     const stripped = trimmed.slice(0, -2).trim();
     if (stripped) return stripped;
   }
-  const withoutLimit = trimmed.replace(/\s+limit$/iu, "").trim();
+  const withoutLimit = trimmed
+    .replace(/\s+limit$/iu, "")
+    .replace(/\s+window$/iu, "")
+    .trim();
   if (/^5[\s-]*hour$/iu.test(withoutLimit)) return "5h";
   if (/^7[\s-]*day$/iu.test(withoutLimit)) return "7d";
   return withoutLimit || trimmed;
@@ -232,6 +269,7 @@ function extractCreditsWindows(
         label: item.label,
         ...(compactLabel !== item.label ? { compactLabel } : {}),
         ...(scopeLabel ? { scopeLabel } : {}),
+        ...(item.periodType === undefined ? {} : { period: item.periodType }),
         usedPercent: emptyCap ? 100 : item.usedPercent,
         remainingPercent: emptyCap ? 0 : remainingPercent(item.usedPercent),
         tone: emptyCap ? "normal" : quotaTone(item.usedPercent),
@@ -256,6 +294,7 @@ function extractCodexFallbackWindows(
     windows.push({
       label: labels.fiveHour,
       ...(compactLabel !== labels.fiveHour ? { compactLabel } : {}),
+      period: "five_hour",
       usedPercent: usage.planFiveHourUsedPercent,
       remainingPercent: remainingPercent(usage.planFiveHourUsedPercent),
       tone: quotaTone(usage.planFiveHourUsedPercent),
@@ -269,6 +308,7 @@ function extractCodexFallbackWindows(
     windows.push({
       label: labels.sevenDay,
       ...(compactLabel !== labels.sevenDay ? { compactLabel } : {}),
+      period: "seven_day",
       usedPercent: usage.planSevenDayUsedPercent,
       remainingPercent: remainingPercent(usage.planSevenDayUsedPercent),
       tone: quotaTone(usage.planSevenDayUsedPercent),
@@ -299,11 +339,57 @@ function pickTightestWindow(windows: readonly OpsQuotaWindow[]): OpsQuotaWindow 
   return tightest;
 }
 
-/** Use detail order so each ring stays with its window as the percentages change. */
+/**
+ * Ring pairing by period, not detail order: the outer ring is the shortest
+ * period (the 5-hour window when present) and the inner ring prefers a
+ * distinct 7-day window, falling back to the longest known period. Windows
+ * scoped to a specific model are not filtered out — every adapter projects
+ * account-level windows ahead of model-scoped ones, so "first seven_day
+ * window" lands on the account-level entry. Same-band candidates pair only
+ * when exactly two remain: single-period accounts (e.g. Cursor Auto/API)
+ * keep detail order, while three or more pools stay on the single tightest
+ * ring.
+ */
 export function selectOrbWindowPair(account: OpsAccountQuota) {
   const windows = account.windows.filter((window) => !window.emptyCap);
-  const [outer, inner] = windows;
-  return windows.length === 2 && outer && inner ? { outer, inner } : undefined;
+  const candidates = windows.some((window) => window.primaryScope === true)
+    ? windows.filter((window) => window.primaryScope === true)
+    : windows;
+  if (candidates.length < 2) return undefined;
+  // Shortest to longest known period; a literal "unknown" period (what real
+  // adapters emit) and a missing period both rank last so they never take the
+  // outer ring.
+  const unknownRank = 4;
+  const rankOf = (window: OpsQuotaWindow): number => {
+    if (window.period === "five_hour") return 0;
+    if (window.period === "daily") return 1;
+    if (window.period === "seven_day" || window.period === "weekly") return 2;
+    if (window.period === "monthly") return 3;
+    return unknownRank;
+  };
+  const firstOfBand = new Map<number, OpsQuotaWindow>();
+  for (const window of candidates) {
+    const rank = rankOf(window);
+    if (!firstOfBand.has(rank)) firstOfBand.set(rank, window);
+  }
+  const ranks = [...firstOfBand.keys()].sort((left, right) => left - right);
+  if (ranks.length === 1) {
+    // One shared period band: exactly two windows pair in detail order, three
+    // or more keep the single tightest ring.
+    return candidates.length === 2 ? { outer: candidates[0]!, inner: candidates[1]! } : undefined;
+  }
+  const outer = firstOfBand.get(ranks[0]!)!;
+  // The two rings never repeat one window: when the outer ring already
+  // occupies the 7-day band, the inner ring falls to the longest known band,
+  // and an unknown-period window only fills in when no known band remains
+  // beyond the outer one.
+  const knownRanks = ranks.filter((rank) => rank !== unknownRank);
+  const inner =
+    (rankOf(outer) === 2
+      ? undefined
+      : candidates.find((window) => window.period === "seven_day")) ??
+    firstOfBand.get(knownRanks.length > 1 ? knownRanks[knownRanks.length - 1]! : unknownRank)!;
+  return inner === outer ? undefined : { outer, inner };
 }
 
 function normalizeLabelKey(value: string | undefined): string {
@@ -385,43 +471,57 @@ export function summarizeAccountQuotas(input: {
       ? extractCreditsWindows(usage.accountCredits, input.locale, input.labels)
       : extractCodexFallbackWindows(usage.usage, input.locale, input.labels);
     const tightest = pickTightestWindow(windows);
-    if (!tightest) continue;
+    const creditBalance = usage.accountCredits?.creditBalance;
+    if (!tightest && !creditBalance) continue;
     const plan = codexPlanLabel(account.planType);
     const accountLabel = account.email ?? account.label;
     results.push({
       id: uniqueId(`codex:${account.accountId}`),
+      accountKey: codexAccountKey(account.accountId),
       harnessId: "codex",
       harnessName: "Codex",
       shortName: "Codex",
       ...(accountLabel ? { accountLabel } : {}),
       ...(plan ? { plan } : {}),
-      tightest,
-      windows,
+      ...(tightest ? { tightest } : {}),
+      windows: tightest ? windows : [],
+      ...(creditBalance ? { creditBalance } : {}),
     });
   }
 
   for (const inspection of input.harnessInspections) {
     const reported = inspection.accounts ?? (inspection.account ? [inspection.account] : []);
+    // One deduped key set per Harness report keeps a single switch from ever governing
+    // two accounts (e.g. one mailbox on two Providers of the same Harness).
+    const accountKeys = harnessReportedAccountKeys(
+      inspection.harnessId,
+      reported.map((account) => harnessAccountIdentity(account)),
+    );
     reported.forEach((account, index) => {
       const windows = account.credits
         ? extractCreditsWindows(account.credits, input.locale, input.labels)
         : [];
       const tightest = pickTightestWindow(windows);
-      if (!tightest && !account.balance) return;
+      const creditBalance = account.credits?.creditBalance;
+      if (!tightest && !account.balance && !creditBalance) return;
       const accountLabel = account.email ?? account.label ?? account.balance?.label;
       const baseId = accountLabel
         ? `${inspection.harnessId}:${String(index)}:${accountLabel}`
         : `${inspection.harnessId}:${String(index)}`;
       results.push({
         id: uniqueId(baseId),
+        accountKey:
+          accountKeys[index] ??
+          harnessAccountKey(inspection.harnessId, harnessAccountIdentity(account)),
         harnessId: inspection.harnessId,
         harnessName: inspection.harnessName,
         shortName: shortHarnessName(inspection.harnessId, inspection.harnessName),
         ...(accountLabel && accountLabel !== inspection.harnessName ? { accountLabel } : {}),
         ...(account.plan ? { plan: account.plan } : {}),
         ...(tightest ? { tightest } : {}),
-        // Omit empty-cap-only placeholder windows when falling back to a prepaid balance.
+        // Omit empty-cap-only placeholder windows when falling back to a balance.
         windows: tightest ? windows : [],
+        ...(creditBalance ? { creditBalance } : {}),
         ...(account.balance ? { balance: account.balance } : {}),
       });
     });
@@ -454,11 +554,16 @@ export interface AccountQuotaFetchOutcome {
   readonly codexOk: boolean;
   readonly harnessOk: boolean;
   readonly accounts: readonly OpsAccountQuota[];
+  /** Account keys this fetch deliberately skipped (hidden from the orb); their data is kept. */
+  readonly skippedAccountKeys?: ReadonlySet<string>;
+  /** Harness ids this fetch deliberately skipped because every known account is hidden. */
+  readonly skippedHarnessIds?: ReadonlySet<string>;
 }
 
 /**
  * Reconciles a quota fetch against previously loaded accounts so transient RPC failures
- * never wipe existing quotas or advance the refresh timestamp.
+ * never wipe existing quotas or advance the refresh timestamp. Accounts skipped as hidden
+ * keep their previous data so re-enabling them renders instantly without a blank flash.
  */
 export function reconcileFetchedAccountQuotas(
   previous: readonly OpsAccountQuota[],
@@ -467,19 +572,45 @@ export function reconcileFetchedAccountQuotas(
   if (!outcome.codexOk && !outcome.harnessOk) {
     return { accounts: previous, shouldAdvanceTimestamp: false };
   }
+  const skippedKeys = outcome.skippedAccountKeys;
+  const skippedHarnessIds = outcome.skippedHarnessIds;
+  const probed =
+    skippedKeys === undefined && skippedHarnessIds === undefined
+      ? outcome.accounts
+      : mergeSkipped(previous, outcome.accounts, skippedKeys, skippedHarnessIds);
   if (outcome.codexOk && outcome.harnessOk) {
-    return { accounts: outcome.accounts, shouldAdvanceTimestamp: true };
+    return { accounts: probed, shouldAdvanceTimestamp: true };
   }
   const codexPart = outcome.codexOk
-    ? outcome.accounts.filter((account) => account.harnessId === "codex")
+    ? probed.filter((account) => account.harnessId === "codex")
     : previous.filter((account) => account.harnessId === "codex");
   const harnessPart = outcome.harnessOk
-    ? outcome.accounts.filter((account) => account.harnessId !== "codex")
+    ? probed.filter((account) => account.harnessId !== "codex")
     : previous.filter((account) => account.harnessId !== "codex");
   return {
     accounts: sortAccountQuotas([...codexPart, ...harnessPart]),
     shouldAdvanceTimestamp: false,
   };
+}
+
+function mergeSkipped(
+  previous: readonly OpsAccountQuota[],
+  probed: readonly OpsAccountQuota[],
+  skippedKeys: ReadonlySet<string> | undefined,
+  skippedHarnessIds: ReadonlySet<string> | undefined,
+): readonly OpsAccountQuota[] {
+  const probedKeys = new Set(probed.map((account) => account.accountKey));
+  const merged = [...probed];
+  for (const account of previous) {
+    const skipped =
+      (skippedKeys !== undefined && skippedKeys.has(account.accountKey)) ||
+      (skippedHarnessIds !== undefined && skippedHarnessIds.has(account.harnessId));
+    if (skipped && !probedKeys.has(account.accountKey)) {
+      merged.push(account);
+      probedKeys.add(account.accountKey);
+    }
+  }
+  return sortAccountQuotas(merged);
 }
 
 /**
@@ -508,7 +639,8 @@ export function mergeLiveQuotaCredits(
       ? extractCodexFallbackWindows(update.fallbackUsage, locale, labels)
       : [];
   const tightest = pickTightestWindow(windows);
-  if (!tightest) return previous;
+  const creditBalance = update.accountCredits?.creditBalance;
+  if (!tightest && !creditBalance) return previous;
 
   const matchingIndexes: number[] = [];
   previous.forEach((account, index) => {
@@ -520,11 +652,13 @@ export function mergeLiveQuotaCredits(
     const matchIndex = matchingIndexes[0];
     const current = matchIndex === undefined ? undefined : previous[matchIndex];
     if (current === undefined) return previous;
+    const { tightest: _prevTightest, creditBalance: _prevCreditBalance, ...rest } = current;
     const next = [...previous];
     next[matchIndex] = {
-      ...current,
-      tightest,
-      windows,
+      ...rest,
+      ...(tightest ? { tightest } : {}),
+      windows: tightest ? windows : [],
+      ...(creditBalance ? { creditBalance } : {}),
     };
     return sortAccountQuotas(next);
   }
@@ -533,12 +667,18 @@ export function mergeLiveQuotaCredits(
     update.harnessName?.trim() || (update.harnessId === "codex" ? "Codex" : update.harnessId);
   const created: OpsAccountQuota = {
     id: `${update.harnessId}:live`,
+    // Placeholder until a real fetch replaces it; never persisted as a hidden key.
+    accountKey:
+      update.harnessId === "codex"
+        ? codexAccountKey(update.harnessId)
+        : harnessAccountKey(update.harnessId, ""),
     harnessId: update.harnessId,
     harnessName,
     shortName:
       update.harnessId === "codex" ? "Codex" : shortHarnessName(update.harnessId, harnessName),
-    tightest,
-    windows,
+    ...(tightest ? { tightest } : {}),
+    windows: tightest ? windows : [],
+    ...(creditBalance ? { creditBalance } : {}),
   };
   return sortAccountQuotas([...previous, created]);
 }

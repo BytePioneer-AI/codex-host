@@ -35,6 +35,7 @@ import {
 import type { JsonObject, TodoPlan } from "@codexhost/protocol-core";
 import {
   THREAD_STEER_STRICT_TARGET_FIELD,
+  THREAD_STEER_CONFIRM_FIELD,
   hostThreadIdSchema,
   hostTurnIdSchema,
   nativeCheckpointRefSchema,
@@ -148,7 +149,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   updateMetadata(
     hostThreadId: HostThreadId,
     patch: ThreadMetadataPatch,
-    options?: { ifProjectId?: string },
+    options?: { ifProjectId?: string; ifCwd?: string },
   ): Promise<StoredThreadRecordV1>;
   removeProvisional(hostThreadId: HostThreadId): Promise<void>;
   removeThread(hostThreadId: HostThreadId): Promise<void>;
@@ -332,8 +333,12 @@ export class ExternalThreadRepository {
   }
 
   listGroupRooms: GroupRoomStore["listGroupRooms"] = () => this.store.listGroupRooms();
+  listGroupRoomsStrict: GroupRoomStore["listGroupRoomsStrict"] = () =>
+    this.store.listGroupRoomsStrict();
   listGroupRoomIds: GroupRoomStore["listGroupRoomIds"] = () => this.store.listGroupRoomIds();
   getGroupRoom: GroupRoomStore["getGroupRoom"] = (id) => this.store.getGroupRoom(id);
+  getGroupRoomStrict: GroupRoomStore["getGroupRoomStrict"] = (id) =>
+    this.store.getGroupRoomStrict(id);
   readFormerGroupSeatThreads: GroupRoomStore["readFormerGroupSeatThreads"] = (room, signal) =>
     this.store.readFormerGroupSeatThreads(room, signal);
   saveGroupRoom: GroupRoomStore["saveGroupRoom"] = (room) => this.store.saveGroupRoom(room);
@@ -604,7 +609,7 @@ export class ExternalThreadRepository {
   updateMetadata(
     hostThreadId: HostThreadId,
     patch: ThreadMetadataPatch,
-    options?: { ifProjectId?: string },
+    options?: { ifProjectId?: string; ifCwd?: string },
   ): Promise<StoredThreadRecordV1> {
     return this.store.updateMetadata(hostThreadId, patch, options);
   }
@@ -1240,6 +1245,7 @@ export function externalThreadValue(input: {
     modelProvider: "codexhost",
     cliVersion: "codexhost",
     [THREAD_STEER_STRICT_TARGET_FIELD]: true,
+    [THREAD_STEER_CONFIRM_FIELD]: true,
     createdAt,
     updatedAt,
     recencyAt: updatedAt,

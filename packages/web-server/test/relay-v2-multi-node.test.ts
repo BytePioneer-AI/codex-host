@@ -19,7 +19,12 @@ import { DataDir } from "../src/store.ts";
 import { RequestTrust } from "../src/request-trust.ts";
 import type { ConnectRelayV2Options, RelayV2ClientHandle } from "../src/remote-relay-v2/client.ts";
 import { PeerRelayV2Tunnel } from "../src/peer-relay-v2-tunnel.ts";
-import { completeServerHandshake } from "../src/remote-relay-v2/crypto.ts";
+import {
+  completeServerHandshake,
+  createResumeOk,
+  PACKET_RESUME_HELLO,
+  parseResumeHello,
+} from "../src/remote-relay-v2/crypto.ts";
 import { WebSocketServer } from "ws";
 
 function makeTempDataDir(): { data: DataDir; cleanup: () => void } {
@@ -560,6 +565,107 @@ describe("PeerRelayV2Tunnel automatic sibling node fallback", () => {
       assert.ok(port > 0);
       assert.equal(tunnel.currentRelayUrl, siblingUrl);
       assert.deepEqual(migratedTo, [siblingUrl]);
+    } finally {
+      tunnel.close();
+      await Promise.all([
+        new Promise<void>((r) => primaryWss.close(() => r())),
+        new Promise<void>((r) => siblingWss.close(() => r())),
+      ]);
+    }
+  });
+
+  it("preserves resumable E2EE session when a transient primary failure probes an offline sibling", async () => {
+    const hostId = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const token = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+
+    let primaryAttempt = 0;
+    let savedResumeKey: Buffer | undefined;
+    let savedSessionId: string | undefined;
+    let sawResumeHello = false;
+    let firstPrimaryWs: import("ws").WebSocket | undefined;
+
+    const primaryWss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    primaryWss.on("connection", (ws) => {
+      primaryAttempt += 1;
+      if (primaryAttempt === 2) {
+        // Transient primary failure while reconnecting.
+        ws.close(1011, "transient");
+        return;
+      }
+      ws.send(JSON.stringify({ type: "paired" }));
+      ws.once("message", (data, isBinary) => {
+        if (!isBinary) return;
+        const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+        if (primaryAttempt === 1) {
+          firstPrimaryWs = ws;
+          const hs = completeServerHandshake({
+            clientHelloFrame: buf,
+            hostId,
+            pskCandidates: [token],
+            appVersion: "0.48.1",
+          });
+          savedResumeKey = hs.resumeKey;
+          savedSessionId = hs.tunnelSessionId;
+          ws.send(hs.serverHelloFrame, { binary: true });
+          return;
+        }
+        assert.equal(buf[0], PACKET_RESUME_HELLO);
+        const parsed = parseResumeHello(buf);
+        assert.equal(parsed.tunnelSessionId, savedSessionId);
+        sawResumeHello = true;
+        ws.send(
+          createResumeOk({
+            resumeKey: savedResumeKey!,
+            tunnelSessionId: savedSessionId!,
+            clientLastRecvSeq: parsed.lastRecvSeq,
+            hostLastRecvSeq: 0n,
+            clientNonce: parsed.clientNonce,
+          }),
+          { binary: true },
+        );
+      });
+    });
+
+    let siblingProbed = 0;
+    const siblingWss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    siblingWss.on("connection", (ws) => {
+      siblingProbed += 1;
+      ws.close(4404, "host_offline");
+    });
+
+    await Promise.all([
+      new Promise<void>((r) => primaryWss.once("listening", () => r())),
+      new Promise<void>((r) => siblingWss.once("listening", () => r())),
+    ]);
+    const primaryUrl = `http://127.0.0.1:${(primaryWss.address() as { port: number }).port}`;
+    const siblingUrl = `http://127.0.0.1:${(siblingWss.address() as { port: number }).port}`;
+
+    const tunnel = new PeerRelayV2Tunnel({
+      relayUrl: primaryUrl,
+      hostId,
+      token,
+      allowLoopback: true,
+      handshakeTimeoutMs: 3_000,
+      resumeGraceMs: 10_000,
+      keepaliveIntervalMs: 0,
+      resolveFallbackRelayUrls: async (failed) => (failed === primaryUrl ? [siblingUrl] : []),
+    });
+
+    try {
+      await tunnel.ensureConnected();
+      assert.equal(tunnel.connected, true);
+
+      // Drop outer primary socket -> triggers automatic resume reconnect (attempt 2 fails transiently,
+      // probes sibling which returns 4404, then attempt 3 resumes cleanly on primary with ResumeHello).
+      firstPrimaryWs?.terminate();
+      const deadline = Date.now() + 5_000;
+      while ((!sawResumeHello || !tunnel.connected) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok(siblingProbed >= 1, "expected sibling relay to be probed during transient failure");
+      assert.equal(sawResumeHello, true, "expected resumable session to survive sibling 4404");
+      assert.equal(tunnel.connected, true);
+      assert.equal(tunnel.currentRelayUrl, primaryUrl);
     } finally {
       tunnel.close();
       await Promise.all([

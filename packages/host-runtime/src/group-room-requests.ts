@@ -2,6 +2,7 @@ import type { JsonRpcRequest } from "@codexhost/protocol-core";
 import {
   GROUPS_ADD_MEMBER_METHOD,
   GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
@@ -25,6 +26,7 @@ import {
   GROUPS_UPDATE_METHOD,
   groupsAddMemberParamsSchema,
   groupsCancelWakeParamsSchema,
+  groupsSteerWakeParamsSchema,
   groupsCreateParamsSchema,
   groupsDeleteParamsSchema,
   groupsGetParamsSchema,
@@ -60,6 +62,7 @@ export type GroupRoomRpc = Pick<
   | "update"
   | "stop"
   | "cancelWake"
+  | "steerWake"
   | "delete"
   | "addMember"
   | "removeMember"
@@ -101,6 +104,9 @@ const handlers = {
     groups.update(params),
   ),
   [GROUPS_STOP_METHOD]: endpoint(groupsStopParamsSchema, (groups, params) => groups.stop(params)),
+  [GROUPS_STEER_WAKE_METHOD]: endpoint(groupsSteerWakeParamsSchema, (groups, params) =>
+    groups.steerWake(params),
+  ),
   [GROUPS_CANCEL_WAKE_METHOD]: endpoint(groupsCancelWakeParamsSchema, (groups, params) =>
     groups.cancelWake(params),
   ),

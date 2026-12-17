@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { installedPluginIdSchema, pluginRelativeResourceSchema } from "./harness-plugins.js";
+import type { ThreadGroupsSnapshot } from "./thread-groups-watch.js";
 import type { ThreadTreeSnapshot } from "./thread-tree-watch.js";
 import type { ExtensionBackendServices } from "./extension-services.js";
 
@@ -390,6 +391,9 @@ export interface DesktopExtensionApiV1 {
       threadIds: readonly string[],
       cb: (snapshot: DesktopThreadUnreadSnapshot) => void,
     ): () => void;
+    /** Read-only subscription to surviving local Group Chats and Thread memberships.
+     * Older hosts may omit this method. */
+    watchGroups?(cb: (snapshot: ThreadGroupsSnapshot) => void): () => void;
   };
   navigate: { openThread(threadId: string): Promise<void> };
   harnesses: { describe(harnessId: string): { name: string; icon?: string } | undefined };

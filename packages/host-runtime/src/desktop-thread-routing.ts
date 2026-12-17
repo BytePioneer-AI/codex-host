@@ -70,6 +70,7 @@ const EXPLICIT_EXTERNAL_THREAD_METHODS = new Set([
   "thread/resume",
   "thread/revert",
   "thread/rollback",
+  "thread/searchOccurrences",
   "thread/section/move",
   "thread/turns/list",
   "thread/unarchive",
@@ -98,7 +99,7 @@ export interface DesktopThreadRoutingHost {
   locateExternalThread(threadId: string): Promise<ExternalThreadLocation>;
   resolveExternalThread(
     threadId: string,
-    options?: { skipInitialSnapshot?: boolean },
+    options?: { skipInitialSnapshot?: boolean; cwd?: string },
   ): Promise<ExternalThreadResolution>;
   replayExternalSteer(request: JsonRpcRequest, threadId: string): Promise<boolean>;
   readColdExternalThread(threadId: string): Promise<ExternalThreadColdRead>;
@@ -191,6 +192,15 @@ export interface DesktopThreadRoutingHost {
     request: JsonRpcRequest,
     cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
     params: JsonObject,
+  ): Promise<void>;
+  searchExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    thread: ExternalThread,
+    historyFresh: boolean,
+  ): Promise<void>;
+  searchColdExternalThreadOccurrences(
+    request: JsonRpcRequest,
+    cold: Extract<ExternalThreadColdRead, { kind: "cold" }>,
   ): Promise<void>;
   startExternalTurn(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
   steerExternalTurn(request: JsonRpcRequest, thread: ExternalThread): Promise<void>;
@@ -636,6 +646,54 @@ export class DesktopThreadRouting {
         return true;
       }
     }
+    if (request.method === "thread/searchOccurrences") {
+      const params = routingParams(request);
+      if (typeof params.threadId === "string") {
+        const cold = await this.#host.readColdExternalThread(params.threadId);
+        if (await this.#host.writeResolutionError(request, cold)) {
+          return true;
+        }
+        if (cold.kind === "cold") {
+          this.#host.dispatchReply(
+            request,
+            () => this.#host.searchColdExternalThreadOccurrences(request, cold),
+            params.threadId,
+          );
+          return true;
+        }
+        if (cold.kind === "loaded") {
+          this.#host.dispatchReply(
+            request,
+            () => this.#host.searchExternalThreadOccurrences(request, cold.thread, false),
+            params.threadId,
+          );
+          return true;
+        }
+        if (cold.kind === "official") {
+          return false;
+        }
+      }
+      const resolution =
+        typeof params.threadId === "string"
+          ? await this.#host.resolveExternalThread(params.threadId)
+          : ({ kind: "official" } as const);
+      if (await this.#host.writeResolutionError(request, resolution)) {
+        return true;
+      }
+      if (resolution.kind === "external") {
+        this.#host.dispatchReply(
+          request,
+          () =>
+            this.#host.searchExternalThreadOccurrences(
+              request,
+              resolution.thread,
+              resolution.historyFresh,
+            ),
+          resolution.thread.id,
+        );
+        return true;
+      }
+    }
     if (request.method === "turn/start") {
       const params = routingParams(request);
       const threadId = params.threadId;
@@ -750,9 +808,18 @@ export class DesktopThreadRouting {
     }
     if (request.method === "thread/read" || request.method === "thread/resume") {
       const params = routingParams(request);
+      const requestedCwd =
+        request.method === "thread/resume" &&
+        typeof params.cwd === "string" &&
+        params.cwd.length > 0
+          ? params.cwd
+          : undefined;
       const resolution =
         typeof params.threadId === "string"
-          ? await this.#host.resolveExternalThread(params.threadId)
+          ? await this.#host.resolveExternalThread(
+              params.threadId,
+              requestedCwd ? { cwd: requestedCwd } : undefined,
+            )
           : ({ kind: "official" } as const);
       if (await this.#host.writeResolutionError(request, resolution)) return true;
       if (resolution.kind === "external") {

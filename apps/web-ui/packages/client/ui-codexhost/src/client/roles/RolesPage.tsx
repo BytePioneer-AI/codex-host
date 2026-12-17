@@ -30,6 +30,7 @@ import {
   StateDot,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
+import { PanelCloseButton } from "../PanelCloseButton.tsx";
 import { RoleCatalogCard } from "./RoleCatalogCard.tsx";
 import { RoleCatalogPreviewModal } from "./RoleCatalogPreviewModal.tsx";
 import { RoleEditorDrawer, type RoleEditorTarget } from "./RoleEditorDrawer.tsx";
@@ -37,6 +38,11 @@ import { RolePromptPopover } from "./RolePromptPopover.tsx";
 import { RoleSubmitModal } from "./RoleSubmitModal.tsx";
 import { compareCatalogRole } from "./role-diff.ts";
 import { roleModelDisplayLabel } from "./role-model-speed.ts";
+import {
+  formatRoleThinkingEffortLabel,
+  resolveDefaultRoleModelLabel,
+  resolveRoleThinkingEfforts,
+} from "./role-thinking.ts";
 import css from "./RolesPage.module.css";
 
 export interface RolesPageStoreState {
@@ -67,6 +73,7 @@ export interface RolesPageFace {
   readonly harnessCatalog: HostObservable<RolesPageCatalogState>;
   readonly locale: RolesPageLocaleSource;
   readonly startChatWithRole: (role: AgentRole) => Promise<void>;
+  readonly onClose?: (() => void) | undefined;
 }
 
 export type RolesPageProps = RolesPageFace & PropsLocale<"codexhostRoles">;
@@ -101,6 +108,7 @@ export function RolesPage({
   harnessCatalog,
   locale,
   startChatWithRole,
+  onClose,
   t,
 }: RolesPageProps): ReactNode {
   const roleState = useSyncExternalStore(
@@ -269,19 +277,7 @@ export function RolesPage({
 
   const defaultModelLabelOf = (harnessId: string): string | undefined => {
     const group = harnesses.find((item) => item.id === harnessId);
-    if (group === undefined || group.models.length === 0) return undefined;
-    const rememberedId = catalogState.value?.rememberedSelections?.[harnessId]?.model;
-    if (rememberedId !== undefined) {
-      const remembered = group.models.find((item) => item.id === rememberedId);
-      if (remembered !== undefined) return remembered.name;
-    }
-    if (catalogState.value?.default?.provider === harnessId) {
-      const catalogDefault = group.models.find(
-        (item) => item.id === catalogState.value?.default?.model,
-      );
-      if (catalogDefault !== undefined) return catalogDefault.name;
-    }
-    return group.models[0]?.name;
+    return resolveDefaultRoleModelLabel(group, catalogState.value);
   };
 
   const modelLabelOf = (harnessId: string, modelId: string | undefined): string | undefined => {
@@ -294,6 +290,27 @@ export function RolesPage({
       /* display raw modelId when unparseable */
     }
     return roleModelDisplayLabel(group?.models ?? [], key) ?? modelId;
+  };
+
+  const thinkingLabelOf = (
+    harnessId: string,
+    modelId: string | undefined,
+    thinkingOptionId: string | undefined,
+  ): string | undefined => {
+    const trimmed = thinkingOptionId?.trim();
+    if (!trimmed) return undefined;
+    const group = harnesses.find((item) => item.id === harnessId);
+    let key = "";
+    if (modelId !== undefined && modelId.length > 0) {
+      try {
+        key = roleModelToSelectionKey(modelId);
+      } catch {
+        key = modelId;
+      }
+    }
+    const efforts = resolveRoleThinkingEfforts(group?.models ?? [], key, group?.defaultModelId);
+    const matched = efforts.find((effort) => effort.id === trimmed);
+    return formatRoleThinkingEffortLabel(trimmed, matched?.name, t);
   };
 
   const handleStartChat = async (role: AgentRole) => {
@@ -539,19 +556,17 @@ export function RolesPage({
     <div className={css.page} data-roles-page="">
       <div className={css.inner}>
         <header className={css.header} data-window-drag>
-          <div className={css.heading}>
-            <div className={css.titleRow}>
-              <h1 className={css.title}>{t("title")}</h1>
-              {roleState.status === "ready" && (
-                <span className={css.count}>
-                  {t("count", { count: String(roleState.roles.length) })}
-                </span>
-              )}
-            </div>
-            <p className={css.subtitle}>
-              {activeTab === "discover" ? t("catalog.subtitle") : t("subtitle")}
-            </p>
+          <div className={css.titleRow}>
+            <h1 className={css.title}>{t("title")}</h1>
+            {roleState.status === "ready" && (
+              <span className={css.count}>
+                {t("count", { count: String(roleState.roles.length) })}
+              </span>
+            )}
           </div>
+          <p className={css.subtitle}>
+            {activeTab === "discover" ? t("catalog.subtitle") : t("subtitle")}
+          </p>
           <div className={css.headerActions}>
             <RolePromptPopover
               kind="create"
@@ -584,6 +599,11 @@ export function RolesPage({
               {t("new")}
             </Button>
           </div>
+          {onClose !== undefined && (
+            <div className={css.closeSlot}>
+              <PanelCloseButton label={t("close")} onClose={onClose} />
+            </div>
+          )}
         </header>
 
         <div className={css.toolbar}>
@@ -743,6 +763,11 @@ export function RolesPage({
                       harnessId: role.harnessId,
                       harnessLabel: harnessLabelOf(role.harnessId),
                       modelLabel: modelLabelOf(role.harnessId, role.model),
+                      thinkingLabel: thinkingLabelOf(
+                        role.harnessId,
+                        role.model,
+                        role.thinkingOptionId,
+                      ),
                       instructions: role.instructions,
                     }}
                     onEdit={() => {

@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { it } from "node:test";
 import type * as c from "@codexhost/shared-contracts";
 import { ChThreadView } from "../src/ch-thread-view.ts";
+import { ChThreadHistory } from "../src/ch-thread-history.ts";
+import { FakeChHost } from "./support/ch-host.ts";
 import {
   RemotePeerAttachments,
   type PeerAttachmentEndpoint,
@@ -110,6 +112,38 @@ function makeView(
   });
   return view;
 }
+
+it("reads a generated reply from peer history only while attachments are supported", async () => {
+  const host = new FakeChHost();
+  const row = host.add("peer-output", "/workspace");
+  row.turns[0]!.items.splice(1, 1, {
+    id: "img",
+    type: "imageGeneration",
+    status: "completed",
+    result: PNG,
+  });
+  const hub = new RemotePeerAttachments();
+  const peer = makePeer("http://127.0.0.1:1");
+  const projector = hub.projector(row.id);
+  const view = new ChThreadHistory(
+    host,
+    row,
+    "codex",
+    () => {},
+    undefined,
+    projector.projectInput,
+    projector.projectImage,
+  );
+  await view.refresh();
+  const event = view.log.events.find((e) => e.type === "assistant/message");
+  assert.ok(event);
+  const id = (event.data as { message: { content: { attachment: { attachmentId: string } }[] } })
+    .message.content[0]!.attachment.attachmentId;
+  assert.equal((await hub.readAttachment(peer, view, row.id, id)).data, PNG);
+  await assert.rejects(hub.readAttachment({ ...peer, state: "offline" }, view, row.id, id));
+  view.log.events.splice(view.log.events.indexOf(event), 1);
+  await assert.rejects(hub.readAttachment(peer, view, row.id, id), /unavailable/u);
+});
 
 it("gates capability strictly on connected state and attachments=1", async () => {
   const hub = new RemotePeerAttachments();

@@ -15,7 +15,7 @@ const ACTIVE_PAGE_SELECTOR = '[data-app-shell-active-page="true"]';
 const INACTIVE_PAGE_SELECTOR =
   '[data-app-shell-active-page="false"], [hidden], [inert], [aria-hidden="true"]';
 const CODEXHOST_TRIGGER_SELECTOR =
-  "[data-codexhost-settings-trigger], [data-codexhost-roles-trigger], [data-codexhost-groups-trigger]";
+  "[data-codexhost-settings-trigger], [data-codexhost-roles-trigger], [data-codexhost-groups-trigger], [data-codexhost-return-group-banner]";
 
 export type SidebarActionMountMode =
   "rail" | "titlebar-end" | "sidebar-nav-list" | "sidebar-footer" | "sidebar-header";

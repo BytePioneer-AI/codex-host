@@ -783,3 +783,79 @@ it("rejects history as rewritten when native split inserts a Turn before the new
   single.row.updatedAt++;
   await assert.rejects(single.view.refresh(), { code: "host/history-changed" });
 });
+
+function firstHistoryFixture(start: "new" | "turnSeen") {
+  const host = new FakeChChannel();
+  const row = host.add("first-history", "/project");
+  row.turns = [];
+  const hint = { value: start as "new" | "turnSeen" | undefined };
+  const view = new ChThreadHistory(host, row, "codex", () => {}, undefined, undefined, undefined, {
+    firstHistory: () => hint.value,
+  });
+  return { host, row, view, hint };
+}
+
+it("sends the first-history hint and treats an empty page before any send as a loaded, empty Thread", async () => {
+  const { host, view } = firstHistoryFixture("new");
+  await view.refresh();
+  assert.equal(view.isLoaded, true);
+  assert.deepEqual(view.thread.turns, []);
+  assert.equal(host.snapshotOptions[0]?.nativeFirstHistory, "new");
+});
+
+it("does not publish an empty or shell-only first page once a Turn is known", async () => {
+  for (const turnSeen of [true, false]) {
+    const { row, view, hint } = firstHistoryFixture(turnSeen ? "turnSeen" : "new");
+    if (!turnSeen) row.turns = [{ id: "shell", status: "inProgress", items: [] }];
+    await assert.rejects(view.refresh(), { code: "host/initial-history-unavailable" });
+    assert.equal(view.isLoaded, false);
+    assert.equal(view.ownerSnapshot, undefined);
+    assert.equal(view.log.events.length, 0);
+    assert.equal(hint.value, turnSeen ? "turnSeen" : "new");
+  }
+});
+
+it("rereads once as turnSeen when a Turn appears during an empty first read", async () => {
+  const { host, row, view, hint } = firstHistoryFixture("new");
+  host.delaySnapshot = async () => {
+    host.delaySnapshot = undefined;
+    hint.value = "turnSeen";
+    row.turns = turns(1);
+  };
+  await view.refresh();
+  assert.deepEqual(
+    host.snapshotOptions.map((options) => options.nativeFirstHistory),
+    ["new", "turnSeen"],
+  );
+  assert.deepEqual(
+    view.thread.turns.map((turn) => turn.id),
+    ["turn-0"],
+  );
+});
+
+it("maps a Host rejection of the hinted read to a final error but keeps connectivity errors retryable", async () => {
+  const { host, view } = firstHistoryFixture("turnSeen");
+  const reject = (hostCode: number) =>
+    Object.assign(host.realtime, {
+      snapshot: async () => {
+        throw new RpcError("host/rejected", "failed to read C:\secret\rollout.jsonl", { hostCode });
+      },
+    });
+  reject(-32603);
+  await assert.rejects(view.refresh(), (error: RpcError) => {
+    assert.equal(error.code, "host/initial-history-unavailable");
+    assert.deepEqual(error.details, { hostCode: -32603 });
+    assert.doesNotMatch(error.message, /secret/);
+    return true;
+  });
+  reject(-32093);
+  await assert.rejects(view.refresh(), { code: "host/rejected" });
+});
+
+it("sends no hint after the first-turn scope ended", async () => {
+  const { host, view, hint } = firstHistoryFixture("new");
+  hint.value = undefined;
+  host.add("other", "/project");
+  await view.refresh();
+  assert.equal("nativeFirstHistory" in (host.snapshotOptions[0] ?? {}), false);
+});

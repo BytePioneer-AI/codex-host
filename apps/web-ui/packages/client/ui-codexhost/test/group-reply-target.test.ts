@@ -4,11 +4,15 @@ import {
   formatGroupMemberMentionLink,
   type GroupMember,
 } from "@codexhost/shared-contracts";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import { en, zh } from "../src/client/groups/locales.ts";
+import { formatGroupPrivateVisibilityLabel } from "../src/client/groups/GroupTimelineRow.tsx";
 import {
   applyPendingReplyPolicy,
   createLatestLeaderQueue,
   createLatestPolicyQueue,
   deriveGroupComposerReplyTarget,
+  isValidPrivateReplyTarget,
   resolveReplyPolicySelectionId,
   serializeMentionDraft,
   type PendingReplyPolicy,
@@ -60,6 +64,31 @@ function withPinnedMember(unmentionedMemberId?: string): ReplyTargetRoom {
 }
 
 describe("deriveGroupComposerReplyTarget", () => {
+  it("leaves ordinary Markdown links intact, including picked names and image labels", () => {
+    const link = "[@!Alice](https://example.org/x(y))";
+    const text = link + " ![@Alice](https://example.org/image) @!Alice";
+    const expected = text.slice(0, -7) + formatGroupMemberMentionLink("!Alice", alice.memberId);
+    for (const spans of [
+      [],
+      [{ start: 1, end: 8, token: "@!Alice", label: "!Alice", target: alice.memberId }],
+    ]) {
+      expect(serializeMentionDraft({ text, spans }, room.members)).toBe(expected);
+    }
+  });
+
+  it("keeps the steer marker on typed mentions and autocomplete spans without creating a broadcast", () => {
+    const text = "@!架构师 Bob";
+    for (const spans of [
+      [],
+      [{ start: 0, end: text.length, token: text, label: "!架构师 Bob", target: bob.memberId }],
+    ]) {
+      const content = serializeMentionDraft({ text, spans }, room.members);
+      expect(content).toEqual(formatGroupMemberMentionLink("!架构师 Bob", bob.memberId));
+      expect(deriveGroupComposerReplyTarget({ room, content }).members).toEqual([bob]);
+    }
+    expect(serializeMentionDraft(plainDraft("@!all"), room.members)).toBe("@!all");
+  });
+
   it.each([
     ["none", room, { kind: "none", members: [] }],
     ["all", withPolicy("all"), { kind: "all", members: [alice, bob, allHands] }],
@@ -494,5 +523,85 @@ describe("createLatestLeaderQueue", () => {
     await Promise.resolve();
 
     expect(stateByRoom.get("room-1")).toEqual({ pendingLeaderId: undefined, error: null });
+  });
+});
+
+function makeTranslator(dict: typeof zh): TranslateNS<"codexhostGroups"> {
+  return ((key: keyof typeof zh, params?: Record<string, string>) => {
+    let value = dict[key];
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        value = value.replaceAll(`{${k}}`, v);
+      }
+    }
+    return value;
+  }) as unknown as TranslateNS<"codexhostGroups">;
+}
+
+describe("isValidPrivateReplyTarget", () => {
+  it("allows only explicit active member mentions and rejects default targets, @all, and inactive targets", () => {
+    const explicitOne = deriveGroupComposerReplyTarget({
+      room: withPinnedMember(bob.memberId),
+      content: `${formatGroupMemberMentionLink("Alice", alice.memberId)} check this`,
+    });
+    const explicitTwo = deriveGroupComposerReplyTarget({
+      room,
+      content: `${formatGroupMemberMentionLink("Alice", alice.memberId)} ${formatGroupMemberMentionLink("架构师 Bob", bob.memberId)} sync`,
+    });
+    const defaultPinned = deriveGroupComposerReplyTarget({
+      room: withPinnedMember(bob.memberId),
+      content: "no mention here",
+    });
+    const defaultLastSpeaker = deriveGroupComposerReplyTarget({
+      room: withPolicy("last_speaker", bob.memberId),
+      content: "no mention here",
+    });
+    const explicitAll = deriveGroupComposerReplyTarget({
+      room,
+      content: `${formatGroupMemberMentionLink("Alice", alice.memberId)} ${formatGroupMemberMentionLink("all", GROUP_MEMBER_MENTION_ALL_TARGET)} hi`,
+    });
+    const mutedOnly = deriveGroupComposerReplyTarget({
+      room,
+      content: `${formatGroupMemberMentionLink("Muted Bot", muted.memberId)} hi`,
+    });
+
+    expect(isValidPrivateReplyTarget(explicitOne)).toBe(true);
+    expect(isValidPrivateReplyTarget(explicitTwo)).toBe(true);
+    expect(isValidPrivateReplyTarget(defaultPinned)).toBe(false);
+    expect(isValidPrivateReplyTarget(defaultLastSpeaker)).toBe(false);
+    expect(isValidPrivateReplyTarget(explicitAll)).toBe(false);
+    expect(isValidPrivateReplyTarget(mutedOnly)).toBe(false);
+  });
+});
+
+describe("formatGroupPrivateVisibilityLabel", () => {
+  const zhT = makeTranslator(zh);
+  const enT = makeTranslator(en);
+  const nameById = new Map([
+    [alice.memberId, alice.displayName],
+    [bob.memberId, bob.displayName],
+  ]);
+  const resolveName = (id: string) => nameById.get(id);
+
+  it("returns null for public messages and formats single, multiple, and fallback visibility labels", () => {
+    expect(formatGroupPrivateVisibilityLabel(undefined, resolveName, zhT)).toBeNull();
+    expect(formatGroupPrivateVisibilityLabel([], resolveName, zhT)).toBeNull();
+
+    expect(formatGroupPrivateVisibilityLabel([alice.memberId], resolveName, zhT)).toBe(
+      "私聊 · 仅 @Alice 可见",
+    );
+    expect(
+      formatGroupPrivateVisibilityLabel([alice.memberId, bob.memberId], resolveName, zhT),
+    ).toBe("私聊 · 仅 @Alice、@架构师 Bob 可见");
+    expect(formatGroupPrivateVisibilityLabel([alice.memberId], resolveName, enT)).toBe(
+      "Private · Only @Alice",
+    );
+    expect(
+      formatGroupPrivateVisibilityLabel([alice.memberId, bob.memberId], resolveName, enT),
+    ).toBe("Private · Only @Alice, @架构师 Bob");
+    expect(formatGroupPrivateVisibilityLabel(["missing-id"], resolveName, zhT)).toBe("私聊");
+    expect(
+      formatGroupPrivateVisibilityLabel([alice.memberId, "missing-id"], resolveName, enT),
+    ).toBe("Private");
   });
 });

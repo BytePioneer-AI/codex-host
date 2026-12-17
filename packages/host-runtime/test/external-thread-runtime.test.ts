@@ -1,10 +1,15 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
 import type {
   HarnessAdapter,
   HarnessInspection,
+  HostThreadSnapshot,
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
 import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
-import type { StoredThreadRecordV1 } from "@codexhost/mapping-store";
+import { MappingStore, type StoredThreadRecordV1 } from "@codexhost/mapping-store";
 import {
   harnessIdSchema,
   harnessModelRefSchema,
@@ -25,8 +30,12 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { boundDelegationToken } from "../src/bearer-token.js";
-import type { ExternalThreadRepository } from "../src/external-thread-repository.js";
-import { ConcurrencyGate, ExternalThreadRuntime } from "../src/external-thread-runtime.js";
+import { ExternalThreadRepository } from "../src/external-thread-repository.js";
+import {
+  ConcurrencyGate,
+  ExternalThreadRuntime,
+  type ExternalThread,
+} from "../src/external-thread-runtime.js";
 
 const harnessId = harnessIdSchema.parse("pi");
 const hostThreadId = hostThreadIdSchema.parse("thread-1");
@@ -2426,4 +2435,361 @@ describe("ExternalThreadRuntime cold ephemeral read", () => {
 
     await adapter.close();
   });
+});
+
+describe("ExternalThreadRuntime pending Turn identity", () => {
+  const priorTurnId = hostTurnIdSchema.parse("turn-prior");
+  const liveTurnId = hostTurnIdSchema.parse("turn-live");
+  const nativeSessionId = "native-pending";
+  const sessionFailure = {
+    ok: false,
+    error: { code: "processExited", message: "gone", retryable: false },
+  } as const;
+
+  function nativeTurn(nativeSessionId: string, index: number): HostThreadSnapshot["turns"][number] {
+    return {
+      nativeTurnRef: nativeTurnRefSchema.parse({
+        harnessId,
+        nativeSessionId,
+        nativeTurnKey: `fake-turn-${index}`,
+        formatVersion: 1,
+      }),
+      input: [{ type: "text", text: `prompt ${index}` }],
+      items: [],
+      outcome: { status: "succeeded" },
+    };
+  }
+
+  /** Mirror the projection after a live Turn succeeds before its native identity exists. */
+  function completeAsIdentityPending(thread: ExternalThread, afterHostTurnId = priorTurnId) {
+    const turn = { id: liveTurnId, status: "completed", items: [] };
+    thread.pendingIdentityTurns.push({
+      hostTurnId: liveTurnId,
+      afterHostTurnId,
+      turn,
+    });
+    thread.turns.push(turn);
+    thread.historyHydrated = false;
+    return turn;
+  }
+
+  function loaded(
+    resolution: Awaited<ReturnType<ExternalThreadRuntime["resolve"]>>,
+  ): ExternalThread {
+    if (resolution.kind !== "external") {
+      throw new Error(`Fixture Thread did not resolve: ${JSON.stringify(resolution)}`);
+    }
+    return resolution.thread;
+  }
+
+  async function pendingFixture() {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "codexhost-pending-identity-"));
+    const store = new MappingStore({ directory });
+    const repository = new ExternalThreadRepository(store);
+    const adapter = new FakeHarnessAdapter(harnessId);
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository,
+      consumeOutputs: async () => undefined,
+      diagnose: () => undefined,
+    });
+    const nativeRef = nativeSessionRefSchema.parse({
+      harnessId,
+      nativeSessionId,
+      formatVersion: 1,
+    });
+    const prior = nativeTurn(nativeSessionId, 1);
+    const lagging: HostThreadSnapshot = { turns: [prior] };
+    const caughtUp: HostThreadSnapshot = { turns: [prior, nativeTurn(nativeSessionId, 2)] };
+    const live = new FakeHarnessSession(harnessId, adapter.catalog, undefined, nativeRef, lagging);
+    const resumed = (snapshot = caughtUp) =>
+      new FakeHarnessSession(harnessId, adapter.catalog, undefined, nativeRef, snapshot);
+    const storedTurnIds = async () =>
+      (await repository.find(hostThreadId))?.turnMappings.map(({ hostTurnId }) => hostTurnId);
+    const close = async () => {
+      await Promise.all(runtime.values().map((thread) => thread.session.close()));
+      runtime.clear();
+      await adapter.close();
+      await repository.close();
+      await rm(directory, { recursive: true, force: true });
+    };
+    await repository.initialize();
+    await store.createProvisional({
+      hostThreadId,
+      createRequestId: "create-pending",
+      harnessId,
+      cwd: "/synthetic",
+      transportModelId: "codexhost/pi-native",
+      ephemeral: false,
+      historyMode: "paginated",
+    });
+    await store.commitReady({
+      hostThreadId,
+      nativeSessionRef: nativeRef,
+      turnMappings: [{ hostTurnId: priorTurnId, nativeTurnRef: prior.nativeTurnRef }],
+    });
+    return { repository, adapter, runtime, live, lagging, caughtUp, resumed, storedTurnIds, close };
+  }
+
+  it.each(["resident", "restored", "live tail anchor"] as const)(
+    "preserves Turn order and live objects during background hydration (%s)",
+    async (mode) => {
+      const f = await pendingFixture();
+      const background = Promise.withResolvers<{ ok: true; value: HostThreadSnapshot }>();
+      f.adapter.readSnapshot = vi.fn(() => background.promise);
+      vi.spyOn(f.adapter, "open")
+        .mockResolvedValueOnce({ ok: true, value: f.live })
+        .mockImplementation(async () => ({ ok: true, value: f.resumed() }));
+      try {
+        const first = loaded(
+          await f.runtime.resolve(hostThreadId, { skipInitialSnapshot: mode !== "restored" }),
+        );
+        const anchor =
+          mode === "live tail anchor"
+            ? { id: hostTurnIdSchema.parse("turn-live-anchor"), status: "completed", items: [] }
+            : undefined;
+        if (anchor) {
+          await expect(
+            f.runtime.persistTerminalIdentity(first, {
+              type: "turn.completed",
+              turnId: anchor.id,
+              nativeTurnRef: nativeTurn(nativeSessionId, 2).nativeTurnRef,
+              outcome: { status: "succeeded" },
+            }),
+          ).resolves.toBeNull();
+          first.turns.push(anchor);
+          expect(await f.storedTurnIds()).toEqual([priorTurnId, anchor.id]);
+        }
+        const liveTurn = completeAsIdentityPending(first, anchor?.id);
+        let thread = first;
+        if (mode === "restored") {
+          f.live.fault(sessionFailure.error);
+          f.runtime.markSessionUnavailable(first);
+          thread = loaded(await f.runtime.resolve(hostThreadId, { skipInitialSnapshot: true }));
+          expect(thread).not.toBe(first);
+        }
+        expect(thread.historyHydrated).toBe(false);
+        expect(thread.hasLoadedHistory).toBe(false);
+        expect(thread.turns.at(-1)).toBe(liveTurn);
+
+        const autonomous = { ...nativeTurn(nativeSessionId, 3), input: [] };
+        background.resolve({
+          ok: true,
+          value: anchor ? f.lagging : { turns: [...f.caughtUp.turns, autonomous] },
+        });
+        await vi.waitFor(() => expect(thread.hasLoadedHistory).toBe(true));
+        if (anchor) {
+          expect(thread.turns.map(({ id }) => id)).toEqual([priorTurnId, anchor.id, liveTurnId]);
+          expect(thread.turns[1]).toBe(anchor);
+          expect(thread.turns[2]).toBe(liveTurn);
+          expect(thread.pendingIdentityTurns).toEqual([
+            { hostTurnId: liveTurnId, afterHostTurnId: anchor.id, turn: liveTurn },
+          ]);
+          expect(thread.historyHydrated).toBe(false);
+          return;
+        }
+        const mappings = (await f.repository.find(hostThreadId))?.turnMappings;
+        const autonomousId = mappings?.find(
+          ({ nativeTurnRef }) =>
+            nativeTurnRef.nativeTurnKey === autonomous.nativeTurnRef.nativeTurnKey,
+        )?.hostTurnId;
+        expect(autonomousId).toBeDefined();
+        expect(thread.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId, autonomousId]);
+        expect(thread.turns[1]).toBe(liveTurn);
+        expect(thread.pendingIdentityTurns).toEqual([]);
+        expect(thread.historyHydrated).toBe(true);
+        expect(mappings?.map(({ hostTurnId }) => hostTurnId)).toEqual([
+          priorTurnId,
+          liveTurnId,
+          autonomousId,
+        ]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.each([
+    ["stateless", "lagging"],
+    ["stateless", "unsupported"],
+    ["stateless", "read error"],
+    ["ephemeral", "lagging"],
+    ["ephemeral", "open error"],
+    ["ephemeral", "read error"],
+  ] as const)(
+    "retains the live Turn id across a %s cold read with a %s first result",
+    async (mode, firstRead) => {
+      const f = await pendingFixture();
+      const unsupported = {
+        ok: false,
+        error: { code: "unsupported", message: "stateless read unsupported", retryable: false },
+      } as const;
+      const stateless = vi
+        .fn<NonNullable<HarnessAdapter["readSnapshot"]>>()
+        .mockResolvedValue(mode === "stateless" ? { ok: true, value: f.caughtUp } : unsupported);
+      f.adapter.readSnapshot = stateless;
+      const open = vi
+        .spyOn(f.adapter, "open")
+        .mockResolvedValueOnce({ ok: true, value: f.live })
+        .mockImplementation(async () => ({ ok: true, value: f.resumed() }));
+      if (mode === "stateless") {
+        stateless.mockResolvedValueOnce(
+          firstRead === "lagging"
+            ? { ok: true, value: f.lagging }
+            : firstRead === "unsupported"
+              ? unsupported
+              : sessionFailure,
+        );
+      } else if (firstRead === "open error") {
+        open.mockResolvedValueOnce(sessionFailure);
+      } else {
+        const ephemeral = f.resumed(f.lagging);
+        if (firstRead === "read error") {
+          vi.spyOn(ephemeral, "readSnapshot").mockResolvedValueOnce(sessionFailure);
+        }
+        open.mockResolvedValueOnce({ ok: true, value: ephemeral });
+      }
+      try {
+        const thread = loaded(await f.runtime.resolve(hostThreadId));
+        completeAsIdentityPending(thread);
+        f.live.fault(sessionFailure.error);
+        f.runtime.markSessionUnavailable(thread);
+        await f.runtime.discardUnavailableIdle(thread);
+        expect(f.runtime.get(hostThreadId)).toBe(thread);
+
+        const readOnly = { readOnlyProjection: true, allowEphemeralRestore: true };
+        if (mode === "stateless") {
+          expect(await f.runtime.readCold(hostThreadId, readOnly)).toEqual({ kind: "unsupported" });
+          expect(f.runtime.get(hostThreadId)).toBe(thread);
+        }
+        const options = { allowEphemeralRestore: mode === "ephemeral" };
+        const initial = await f.runtime.readCold(hostThreadId, options);
+        if (firstRead === "lagging") {
+          expect(initial).toMatchObject({
+            kind: "cold",
+            turns: [{ id: priorTurnId }, { id: liveTurnId }],
+          });
+        } else {
+          expect(initial.kind).toBe(firstRead === "unsupported" ? "unsupported" : "error");
+        }
+        expect(await f.storedTurnIds()).toEqual([priorTurnId]);
+        expect(f.runtime.get(hostThreadId)).toBeUndefined();
+
+        if (mode === "stateless") {
+          const revision = (await f.repository.find(hostThreadId))?.revision;
+          expect(await f.runtime.readCold(hostThreadId, readOnly)).toEqual({ kind: "unsupported" });
+          stateless.mockResolvedValueOnce({ ok: true, value: f.lagging });
+          expect(await f.runtime.readCold(hostThreadId, readOnly)).toMatchObject({
+            kind: "cold",
+            turns: [{ id: priorTurnId }],
+          });
+          expect((await f.repository.find(hostThreadId))?.revision).toBe(revision);
+          expect(open).toHaveBeenCalledTimes(1);
+        }
+
+        const cold = await f.runtime.readCold(hostThreadId, options);
+        expect(cold).toMatchObject({
+          kind: "cold",
+          turns: [{ id: priorTurnId }, { id: liveTurnId }],
+        });
+        expect(await f.storedTurnIds()).toEqual([priorTurnId, liveTurnId]);
+        expect(f.runtime.get(hostThreadId)).toBeUndefined();
+
+        const restored = loaded(await f.runtime.resolve(hostThreadId));
+        expect(restored.pendingIdentityTurns).toEqual([]);
+        expect(restored.historyHydrated).toBe(true);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.each(["marked unavailable", "readSnapshot invalidState"] as const)(
+    "keeps a faulted Thread's pending Turn identity and revives it in place via %s",
+    async (mode) => {
+      const f = await pendingFixture();
+      vi.spyOn(f.adapter, "open")
+        .mockResolvedValueOnce({ ok: true, value: f.live })
+        .mockResolvedValue({ ok: true, value: f.resumed() });
+      try {
+        const thread = loaded(await f.runtime.resolve(hostThreadId));
+        completeAsIdentityPending(thread);
+        f.live.fault({ code: "processExited", message: "gone", retryable: false });
+        if (mode === "marked unavailable") f.runtime.markSessionUnavailable(thread);
+
+        await f.runtime.discardUnavailableIdle(thread);
+        expect(f.runtime.get(hostThreadId)).toBe(thread);
+        expect(thread.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId)).toEqual([
+          liveTurnId,
+        ]);
+
+        await expect(f.runtime.refresh(thread)).resolves.toBeNull();
+        expect(thread.sessionUnavailable).toBe(false);
+        expect(thread.session).not.toBe(f.live);
+        expect(thread.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId]);
+        expect(thread.pendingIdentityTurns).toEqual([]);
+        expect(thread.historyHydrated).toBe(true);
+        expect(await f.storedTurnIds()).toEqual([priorTurnId, liveTurnId]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+
+  it.each(["lagging restore", "open error", "read error", "delete error"] as const)(
+    "carries a pending Turn identity through %s and subsequent refresh",
+    async (firstAttempt) => {
+      const f = await pendingFixture();
+      const resumed = f.resumed(f.lagging);
+      const open = vi
+        .spyOn(f.adapter, "open")
+        .mockResolvedValueOnce({ ok: true, value: f.live })
+        .mockResolvedValue({ ok: true, value: resumed });
+      if (firstAttempt === "open error") {
+        open.mockResolvedValueOnce(sessionFailure);
+      } else if (firstAttempt === "read error") {
+        const failed = f.resumed();
+        vi.spyOn(failed, "readSnapshot").mockResolvedValueOnce(sessionFailure);
+        open.mockResolvedValueOnce({ ok: true, value: failed });
+      }
+      try {
+        const first = loaded(await f.runtime.resolve(hostThreadId));
+        completeAsIdentityPending(first);
+        if (firstAttempt === "delete error") {
+          vi.spyOn(f.repository, "removeThread").mockRejectedValueOnce(new Error("delete failed"));
+          await expect(f.runtime.deleteThread(hostThreadId)).rejects.toThrow("delete failed");
+        } else {
+          f.live.fault(sessionFailure.error);
+          f.runtime.markSessionUnavailable(first);
+          if (firstAttempt !== "lagging restore") {
+            expect(await f.runtime.resolve(hostThreadId)).toMatchObject({ kind: "error" });
+          }
+        }
+
+        if (firstAttempt !== "lagging restore") {
+          expect(f.runtime.get(hostThreadId)).toBeUndefined();
+          expect(await f.storedTurnIds()).toEqual([priorTurnId]);
+        }
+
+        const second = loaded(await f.runtime.resolve(hostThreadId));
+        expect(second).not.toBe(first);
+        expect(second.sessionUnavailable).toBe(false);
+        expect(second.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId]);
+        expect(second.pendingIdentityTurns.map(({ hostTurnId }) => hostTurnId)).toEqual([
+          liveTurnId,
+        ]);
+        expect(second.historyHydrated).toBe(false);
+        expect(await f.storedTurnIds()).toEqual([priorTurnId]);
+
+        vi.spyOn(resumed, "readSnapshot").mockResolvedValue({ ok: true, value: f.caughtUp });
+        await expect(f.runtime.refresh(second)).resolves.toBeNull();
+        expect(second.turns.map(({ id }) => id)).toEqual([priorTurnId, liveTurnId]);
+        expect(second.pendingIdentityTurns).toEqual([]);
+        expect(second.historyHydrated).toBe(true);
+        expect(await f.storedTurnIds()).toEqual([priorTurnId, liveTurnId]);
+      } finally {
+        await f.close();
+      }
+    },
+  );
 });

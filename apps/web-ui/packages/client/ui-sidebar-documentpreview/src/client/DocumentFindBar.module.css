@@ -1,0 +1,227 @@
+/* Floating in-document find bar anchored top-right inside `.stage`. */
+.bar {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  padding: 5px 6px 5px 8px;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  box-shadow: var(--dsw-elevation-prominent);
+  animation: findBarEnter 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.inputWrap {
+  display: flex;
+  flex: 1 1 168px;
+  align-items: center;
+  gap: 6px;
+  min-width: 110px;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 7px;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+  transition: border-color 120ms ease;
+}
+
+.inputWrap:focus-within {
+  border-color: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+}
+
+.searchIcon {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
+  line-height: 1.4;
+  background: transparent;
+  border: none;
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.count {
+  flex: none;
+  min-width: 34px;
+  padding: 0 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.countEmpty {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.caseButton,
+.iconButton {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  border: 0.5px solid transparent;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+
+.iconButton {
+  width: 24px;
+}
+
+.caseButton {
+  width: 26px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--dsw-font-family, var(--dsw-font, inherit));
+  letter-spacing: -0.02em;
+}
+
+.caseButton:hover:not(:disabled),
+.iconButton:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.caseButton[aria-pressed="true"] {
+  color: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary-new-colorprimary-new-color) 12%,
+    transparent
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-brand-primary-new-colorprimary-new-color) 36%,
+    transparent
+  );
+}
+
+.iconButton:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.caseButton:focus-visible,
+.iconButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.partialNote {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 1px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
+.loadMoreAction {
+  padding: 0 4px;
+  color: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
+  font-size: 11px;
+  font-weight: 500;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.loadMoreAction:hover {
+  text-decoration: underline;
+}
+
+@media (pointer: coarse) {
+  .input {
+    font-size: 16px;
+  }
+
+  .caseButton,
+  .iconButton {
+    height: 32px;
+    width: 32px;
+  }
+}
+
+@keyframes findBarEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+  }
+}
+
+/* CSS Custom Highlight styles for in-document search matches (Light & Dark). */
+:global(::highlight(codexhost-doc-find)) {
+  background-color: rgb(245 196 54 / 0.34);
+  color: inherit;
+}
+
+:global(::highlight(codexhost-doc-find-active)) {
+  background-color: rgb(245 158 11 / 0.72);
+  color: #111318;
+}
+
+:global(body[data-ds-dark-theme]) :global(::highlight(codexhost-doc-find)) {
+  background-color: rgb(250 204 21 / 0.28);
+  color: inherit;
+}
+
+:global(body[data-ds-dark-theme]) :global(::highlight(codexhost-doc-find-active)) {
+  background-color: rgb(251 146 60 / 0.8);
+  color: #111318;
+}

@@ -256,12 +256,71 @@ describe("Related deep-link parsing & error classification", () => {
       kind: "explicit-related",
       target: { hostId: "local", parentId: "p1", childId: "sc1", kind: "sidechat" },
     });
+    expect(parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?session=p1#sidechat=sc1"))).toEqual(
+      {
+        kind: "explicit-related",
+        target: { hostId: "local", parentId: "p1", childId: "sc1", kind: "sidechat" },
+      },
+    );
+    expect(parseRelatedDeepLink(new URL("http://127.0.0.1:4400/#sidechat=sc1"))).toEqual({
+      kind: "invalid-related",
+    });
+    expect(parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?session=p1#sidechat="))).toEqual({
+      kind: "invalid-related",
+    });
+    expect(parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?session=p1#sidechat=p1"))).toEqual({
+      kind: "invalid-related",
+    });
+    expect(
+      parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?session=web-remote:p1#sidechat=sc1")),
+    ).toEqual({ kind: "invalid-related" });
     expect(
       parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?room=r1&session=p1&relatedKind=bogus")),
     ).toEqual({ kind: "room", roomId: "r1" });
     expect(parseRelatedDeepLink(new URL("http://127.0.0.1:4400/?session=ordinary-1"))).toEqual({
       kind: "session",
       sessionId: "ordinary-1",
+    });
+  });
+
+  it("parses new-session folder links only for the shell", () => {
+    const shellLink = (query: string) =>
+      parseRelatedDeepLink(new URL(`http://127.0.0.1:4400/?${query}`), true);
+    expect(shellLink("newSessionPath=%2FUsers%2Fme%2Fa+folder")).toEqual({
+      kind: "new-session",
+      path: "/Users/me/a folder",
+    });
+    expect(shellLink("newSessionPath=C%3A%5Cwork%5Crepo")).toEqual({
+      kind: "new-session",
+      path: "C:\\work\\repo",
+    });
+    for (const query of [
+      "newSessionPath=",
+      "newSessionPath=relative",
+      "newSessionPath=%2Ftmp%00",
+      "newSessionPath=%2Ftmp&newSessionPath=%2F",
+    ]) {
+      expect(shellLink(query)).toEqual({ kind: "invalid-new-session" });
+    }
+    expect(
+      shellLink(
+        "newSessionPath=%2Ftmp&newSessionHarness=claude-code&newSessionModel=sonnet&newSessionPrompt=Line+1%0ALine+2%2B",
+      ),
+    ).toEqual({
+      kind: "new-session",
+      path: "/tmp",
+      harnessId: "claude-code",
+      model: "sonnet",
+      prompt: "Line 1\nLine 2+",
+    });
+    expect(shellLink("newSessionPath=%2Ftmp&newSessionModel=a&newSessionModel=b")).toEqual({
+      kind: "invalid-new-session",
+    });
+    const query = "newSessionPath=%2Ftmp&session=p1";
+    expect(shellLink(query)).toEqual({ kind: "new-session", path: "/tmp" });
+    expect(parseRelatedDeepLink(new URL(`http://127.0.0.1:4400/?${query}`))).toEqual({
+      kind: "session",
+      sessionId: "p1",
     });
   });
 

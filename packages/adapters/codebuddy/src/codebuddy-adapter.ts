@@ -2,6 +2,7 @@ import { createCodeBuddyUsageStatistics } from "./usage-statistics.js";
 import { stat } from "node:fs/promises";
 import type {
   HarnessAdapter,
+  HarnessAuthCapability,
   HarnessInspection,
   HarnessResult,
   HarnessSession,
@@ -28,7 +29,7 @@ import {
 } from "./common.js";
 import {
   capabilitiesForProfile,
-  configuration,
+  openedConfiguration,
   normalizeStoredCodeBuddyModelRef,
 } from "./configuration.js";
 import { deriveCodeBuddySession } from "./derivation.js";
@@ -38,9 +39,11 @@ import { CodeBuddySession, type CodeBuddyHistoryReader } from "./session.js";
 import { readCodeBuddyChild } from "./subagent-history.js";
 import type { HarnessSubagentCapability } from "@codexhost/harness-adapter";
 import { CODEBUDDY_COMMAND_CATALOG, nativeCommandsEnabled } from "./slash-commands.js";
+import { createCodeBuddyAuth, type CodeBuddyAuthController } from "./auth.js";
 
 export interface CodeBuddyAdapterOptions {
   environment?: NodeJS.ProcessEnv;
+  authSlotsDir?: string;
   clientFactory?: CodeBuddyClientFactory;
   readHistory?: CodeBuddyHistoryReader;
   profile?: CodeBuddyRuntimeProfile;
@@ -50,6 +53,8 @@ export interface CodeBuddyAdapterOptions {
 export class CodeBuddyAdapter implements HarnessAdapter {
   readonly normalizeStoredModelRef = normalizeStoredCodeBuddyModelRef;
   readonly harnessId;
+  readonly auth?: HarnessAuthCapability;
+  readonly #auth?: CodeBuddyAuthController;
   /**
    * A probe starts the native CLI, so the Host must not cut it off before the ACP client gives
    * up on the same cold start.
@@ -106,6 +111,16 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       if (commandCatalog) this.commandCatalog = commandCatalog;
     }
     this.#environment = { ...(options.environment ?? process.env) };
+    if (this.#profile.harnessId === CODEBUDDY_RUNTIME_PROFILE.harnessId) {
+      this.#auth = createCodeBuddyAuth({
+        ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
+        environment: this.#environment,
+        onAuthChanged: () => {
+          this.#cache.clear();
+        },
+      });
+      this.auth = this.#auth;
+    }
     this.sessionImport = new CodeBuddySessionImport(this.#environment, this.#profile);
     this.usageStatistics = createCodeBuddyUsageStatistics(this.#environment, this.#profile);
     this.#invocation = options.invocationFactory ?? codeBuddyInvocation;
@@ -119,10 +134,17 @@ export class CodeBuddyAdapter implements HarnessAdapter {
     if (input.refresh) this.#cache.clear();
     const cached = this.#cache.get(cwd);
     if (input.purpose === "availability") {
-      if (cached) return cached.availability;
-      const availability = this.#inspect(cwd);
-      this.#cache.set(cwd, { availability });
-      return availability;
+      const availability = cached?.availability ?? this.#inspect(cwd);
+      if (!cached) this.#cache.set(cwd, { availability });
+      const supplemental = this.#profile.supplementalModels;
+      if (!supplemental) return availability;
+      return availability.then(async (inspection) => {
+        if (inspection.status !== "ready") return inspection;
+        return harnessInspectionSchema.parse({
+          ...inspection,
+          catalog: await supplemental.extend(inspection.catalog, []),
+        });
+      });
     }
     if (cached?.full) return cached.full;
     // Share the handshake with availability callers while the full inspection loads Models.
@@ -142,10 +164,13 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       if (this.#closed) throw new CodeBuddyError("invalidState", "Adapter is closed");
       if (!(await stat(cwd)).isDirectory())
         throw new CodeBuddyError("invalidRequest", "Working directory is not a directory");
+      const environment = this.#auth
+        ? await this.#auth.resolveEnvironment(this.#environment)
+        : this.#environment;
       // Protocol-only disposable Session: no prompt, transcript or user Session is persisted.
       client = this.#factory({
         cwd,
-        environment: this.#environment,
+        environment,
         ephemeral: true,
         handlers: {
           update: () => {},
@@ -169,17 +194,21 @@ export class CodeBuddyAdapter implements HarnessAdapter {
           history: capabilitiesForProfile(this.#profile).history,
         },
       });
+      const supplemental = this.#profile.supplementalModels;
       if (!reportAvailability) return availability;
       reportAvailability(availability);
       const opened = await client.open(cwd);
-      const config = configuration(
+      const config = await openedConfiguration(
         opened.configOptions,
         this.#profile,
+        environment,
         record(opened.models).availableModels,
       );
       return harnessInspectionSchema.parse({
         status: "ready",
-        catalog: config.catalog,
+        catalog: supplemental
+          ? await supplemental.extend(config.catalog, config.listedIds)
+          : config.catalog,
         permissionModes: config.permissionModes,
         capabilities: capabilitiesForProfile(this.#profile),
       });
@@ -219,6 +248,9 @@ export class CodeBuddyAdapter implements HarnessAdapter {
       if (this.#closed)
         throw new CodeBuddyError("invalidState", "Adapter closed while opening Session");
       if (input.kind === "resume") validateNativeRef(input.nativeRef, this.#profile);
+      const sessionEnvironment = this.#auth
+        ? await this.#auth.resolveEnvironment(this.#environment, input.environment)
+        : { ...this.#environment, ...input.environment };
       if (input.kind === "fork" || input.kind === "rollbackLastTurn") {
         const capabilities = capabilitiesForProfile(this.#profile).history;
         if (
@@ -253,7 +285,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
         const derivation = deriveCodeBuddySession({
           input,
           sourceCwd,
-          environment: { ...this.#environment, ...input.environment },
+          environment: sessionEnvironment,
           factory: this.#factory,
           invocationFactory: this.#invocation,
           profile: this.#profile,
@@ -271,7 +303,7 @@ export class CodeBuddyAdapter implements HarnessAdapter {
         throw new CodeBuddyError("invalidState", "Adapter closed while opening Session");
       session = new CodeBuddySession(
         input,
-        { ...this.#environment, ...input.environment },
+        sessionEnvironment,
         this.#factory,
         this.options.readHistory,
         () => {

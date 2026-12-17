@@ -2,6 +2,7 @@ import {
   sanitizeDiagnosticTail,
   type HarnessError,
   type HarnessErrorCode,
+  type HarnessModelCatalog,
   type HarnessResult,
   type HarnessSessionCapabilities,
 } from "@codexhost/harness-adapter";
@@ -29,8 +30,19 @@ export interface CodeBuddyRuntimeProfile {
   readonly nativeCommands?: boolean;
   /** Native history operations independently verified for this product profile. */
   readonly historyCapabilities?: HarnessSessionCapabilities["history"];
-  /** The product file is authoritative even when ACP omits its Models from the option rows. */
-  readonly allowUnlistedModelSelection?: boolean;
+  /** Some native catalogs omit selectable IDs. Validate new selections against the product. */
+  readonly supplementalModels?: {
+    extend: (
+      catalog: HarnessModelCatalog,
+      listed: readonly string[],
+    ) => Promise<HarnessModelCatalog>;
+    acceptsUnlistedCurrent: (listed: readonly string[], matchesKnownModel: boolean) => boolean;
+    includes: (
+      id: string,
+      listed: readonly string[],
+      environment: NodeJS.ProcessEnv,
+    ) => Promise<boolean>;
+  };
   /** Annotate native Model labels with ACP credit multipliers. */
   readonly modelRates?: boolean;
   /** Native automatic Thinking option, independent of the currently selected effort. */

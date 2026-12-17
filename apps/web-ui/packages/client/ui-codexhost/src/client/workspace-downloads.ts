@@ -171,6 +171,7 @@ export interface WorkspaceDownloadState {
 }
 
 export interface StartDownloadParams {
+  readonly saveAs?: boolean;
   readonly sessionId: string;
   readonly filePath: string;
   readonly fileName?: string;
@@ -530,7 +531,8 @@ export class WorkspaceDownloadManager {
         ? params.sizeBytes
         : null;
 
-    if (this.desktopBridge) {
+    const savePicker = params.saveAs ? this.resolveSaveFilePicker() : undefined;
+    if (this.desktopBridge && !savePicker) {
       this.insertItem({
         id,
         key,
@@ -576,9 +578,9 @@ export class WorkspaceDownloadManager {
 
     const memoryLimit = this.memoryLimitBytes();
     const noSw = this.isRelayV2NoSwImpl();
-    if (knownSize !== null && knownSize > memoryLimit) {
-      if (noSw) {
-        const picker = this.resolveSaveFilePicker();
+    if (savePicker || (knownSize !== null && knownSize > memoryLimit)) {
+      if (savePicker || noSw) {
+        const picker = savePicker ?? this.resolveSaveFilePicker();
         if (picker !== undefined) {
           this.insertItem({
             id,
@@ -605,7 +607,7 @@ export class WorkspaceDownloadManager {
             params.filePath,
             fileName,
             knownSize,
-            memoryLimit,
+            savePicker ? undefined : memoryLimit,
             pickerPromise,
           );
           return id;
@@ -1243,7 +1245,7 @@ export class WorkspaceDownloadManager {
     filePath: string,
     initialFileName: string,
     knownSize: number | null,
-    memoryLimit: number,
+    memoryLimit: number | undefined,
     pickerPromise: Promise<FileSystemFileHandleLike>,
   ): Promise<void> {
     const controller = new AbortController();
@@ -1260,7 +1262,8 @@ export class WorkspaceDownloadManager {
           this.markCancelled(id, initialFileName);
           return;
         }
-        this.markFailed(id, "too_large", undefined, formatBytes(memoryLimit));
+        if (memoryLimit === undefined) this.markFailed(id, "native");
+        else this.markFailed(id, "too_large", undefined, formatBytes(memoryLimit));
         return;
       }
       if (controller.signal.aborted) return;

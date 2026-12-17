@@ -12,6 +12,11 @@ import {
   type ArtifactDownloader,
   type ArtifactSource,
 } from "./artifact.js";
+import {
+  reportReleaseDownload,
+  type DownloadPingPlatform,
+  type ReleaseDownloadReporter,
+} from "./download-telemetry.js";
 import type { ReleaseTarget } from "./github-release.js";
 import {
   prefetchNpmRelease,
@@ -38,6 +43,7 @@ import {
   type BackgroundUpdateStatus,
 } from "./status.js";
 
+import { formatUpdateError } from "./error-format.js";
 import { waitForUpdaterReady } from "./updater-ready.js";
 
 const REQUEST_SCHEMA_VERSION = 1;
@@ -104,8 +110,10 @@ export interface StartedBackgroundUpdate extends PreparedBackgroundUpdate {
 
 export interface BackgroundUpdateManagerDependencies {
   platform?: NodeJS.Platform;
+  environment?: NodeJS.ProcessEnv;
   randomId?(): string;
   download?: ArtifactDownloader;
+  reportDownload?: ReleaseDownloadReporter;
   spawnUpdater?(executable: string, requestPath: string): ChildProcess;
   /** Downloads an npm release into the npm cache before any service stops. */
   prefetchNpm?(
@@ -198,7 +206,7 @@ interface PreparedCommonUpdate {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  return formatUpdateError(error, { fallback: "Update operation failed" });
 }
 
 function systemErrorCode(error: unknown): string | null {
@@ -274,12 +282,22 @@ function defaultSpawnUpdater(executable: string, requestPath: string): ChildProc
   return child;
 }
 
+function fallbackPlatformForInstallation(
+  installation: BackgroundUpdateInstallation,
+): DownloadPingPlatform | undefined {
+  if (installation === "macos-dmg") return "macos";
+  if (installation === "windows-installer") return "windows";
+  if (installation === "linux-archive") return "linux";
+  return undefined;
+}
+
 export function createBackgroundUpdateManager(
   dependencies: BackgroundUpdateManagerDependencies = {},
 ): BackgroundUpdateManager {
   const platform = dependencies.platform ?? process.platform;
   const randomId = dependencies.randomId ?? randomUUID;
   const download = dependencies.download ?? downloadArtifact;
+  const reportDownload = dependencies.reportDownload ?? reportReleaseDownload;
   const spawnUpdater = dependencies.spawnUpdater ?? defaultSpawnUpdater;
   const prefetchNpm: NonNullable<BackgroundUpdateManagerDependencies["prefetchNpm"]> =
     dependencies.prefetchNpm ??
@@ -328,7 +346,7 @@ export function createBackgroundUpdateManager(
         ? {}
         : { downloadedBytes: progress.downloadedBytes }),
       ...(progress?.totalBytes === undefined ? {} : { totalBytes: progress.totalBytes }),
-      ...(error === undefined ? {} : { error: errorMessage(error).slice(0, 500) }),
+      ...(error === undefined ? {} : { error: errorMessage(error) }),
     };
   }
 
@@ -486,10 +504,24 @@ export function createBackgroundUpdateManager(
         throw new Error("update artifact downloader returned a non-HTTPS URL");
       }
       await verifyDownloadedArtifact(source, temporaryPath, result);
+      const fallbackPlatform = fallbackPlatformForInstallation(installation);
+      void reportDownload({
+        version: common.version,
+        source,
+        finalUrl: result.finalUrl,
+        ...(fallbackPlatform ? { platform: fallbackPlatform } : {}),
+        distribution: "installer",
+        ...(common.dataDirectory ? { dataDirectory: common.dataDirectory } : {}),
+        ...(dependencies.environment ? { environment: dependencies.environment } : {}),
+      }).catch(() => undefined);
       await rename(temporaryPath, artifactPath);
       return { source, artifactPath };
     } catch (error) {
-      await rm(temporaryPath, { force: true });
+      await Promise.all([
+        rm(temporaryPath, { force: true }),
+        rm(`${temporaryPath}.part`, { force: true }),
+        rm(`${temporaryPath}.part.meta`, { force: true }),
+      ]);
       await progress?.flush();
       await writeFailedStatus(common.statusPath, common.version, installation, error);
       throw error;
@@ -664,7 +696,11 @@ export function createBackgroundUpdateManager(
     ): Promise<StagedUpdateRecord> {
       return stageArtifactToDisk({
         ...options,
+        ...(dependencies.environment && !options.environment
+          ? { environment: dependencies.environment }
+          : {}),
         download,
+        reportDownload: options.reportDownload ?? reportDownload,
         now,
       });
     },

@@ -3,6 +3,7 @@ import {
   latestCompletedParagraphFirstLine,
   ReasoningSummaryTracker,
 } from "../src/client/chat/ReasoningRow.tsx";
+import { ChatViewport } from "../src/client/chat/use-chat-viewport.ts";
 
 /** Reference full-scan regex implementation for equivalence verification. */
 function referenceLatestCompletedParagraphFirstLine(text: string): string {
@@ -88,5 +89,89 @@ describe("ReasoningSummaryTracker O(1)-per-chunk collapsed reasoning preview", (
     }
     expect(singleLineTracker.update(singleLine)).toBe("a".repeat(100_000));
     expect(singleLineTracker.scannedChars).toBeLessThanOrEqual(singleLine.length + 64);
+  });
+});
+
+function createStyleMock() {
+  const properties = new Map<string, string>();
+  return {
+    getPropertyValue: (name: string) => properties.get(name) ?? "",
+    setProperty: (name: string, value: string) => {
+      properties.set(name, value);
+    },
+    removeProperty: (name: string) => {
+      properties.delete(name);
+    },
+  };
+}
+
+function createElementMock(initialWidth: number) {
+  let width = initialWidth;
+  return {
+    get clientWidth() {
+      return width;
+    },
+    setWidth(next: number) {
+      width = next;
+    },
+    style: createStyleMock(),
+    closest: () => null,
+    querySelector: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+}
+
+describe("ChatViewport scoped wide-table viewport width publishing", () => {
+  it("publishes --dsh-chat-viewport-width only to registered wide tables across mount, resize, unregister, and detach", () => {
+    const originalResizeObserver = globalThis.ResizeObserver;
+    let resizeCallback: ResizeObserverCallback | null = null;
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const list = createElementMock(1309);
+      const column = createElementMock(920);
+      const preMountedTable = createElementMock(0);
+      const lateMountedTable = createElementMock(0);
+
+      const viewport = new ChatViewport();
+      const unregisterPre = viewport.registerWideTable(preMountedTable as unknown as HTMLElement);
+      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
+
+      viewport.attach(list as unknown as HTMLElement, column as unknown as HTMLElement);
+      expect(list.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
+      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1309px");
+
+      const unregisterLate = viewport.registerWideTable(lateMountedTable as unknown as HTMLElement);
+      expect(lateMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1309px");
+
+      list.setWidth(1269);
+      resizeCallback?.([], {} as ResizeObserver);
+      expect(list.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
+      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1269px");
+      expect(lateMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1269px");
+
+      unregisterPre();
+      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
+
+      list.setWidth(1229);
+      resizeCallback?.([], {} as ResizeObserver);
+      expect(preMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
+      expect(lateMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("1229px");
+
+      viewport.detach();
+      expect(lateMountedTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("");
+      unregisterLate();
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver;
+    }
   });
 });

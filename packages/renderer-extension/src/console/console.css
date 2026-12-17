@@ -420,15 +420,18 @@
 }
 
 .console-harness__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 28px;
   height: 28px;
   flex: none;
-  object-fit: contain;
-  border-radius: 8px;
+  color: var(--settings-text);
 }
 
 .console-harness__icon.is-placeholder {
   background: var(--settings-surface);
+  border-radius: 8px;
 }
 
 .console-harness__name {

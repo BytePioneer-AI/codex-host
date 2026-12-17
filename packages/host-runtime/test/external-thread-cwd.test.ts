@@ -76,6 +76,8 @@ async function setupFixture(options: {
   resolveProjectRoots?: (projectId: string) => Promise<readonly string[]>;
   failWhenDirExists?: boolean;
   lazyOpen?: boolean;
+  rejectReplacementCwd?: boolean;
+  onBeforeOpen?: (input: OpenSessionInput, repository: ExternalThreadRepository) => Promise<void>;
 }) {
   const storeDir = await makeTempDir("codexhost-ext-cwd-store-");
   const store = new MappingStore({ directory: storeDir });
@@ -107,6 +109,7 @@ async function setupFixture(options: {
   });
 
   const openedCwds: string[] = [];
+  const closedSessions: string[] = [];
   const adapter = {
     harnessId,
     async inspect() {
@@ -114,8 +117,28 @@ async function setupFixture(options: {
     },
     async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
       openedCwds.push(input.cwd);
+      await options.onBeforeOpen?.(input, repository);
+      if (options.rejectReplacementCwd && input.cwd !== options.initialCwd) {
+        return {
+          ok: false,
+          error: {
+            code: "sessionNotFound",
+            message: "Pending session cwd does not match",
+            retryable: false,
+          },
+        };
+      }
+      const makeTrackedSession = () => {
+        const session = createSession("native-session-1");
+        const originalClose = session.close.bind(session);
+        session.close = async () => {
+          closedSessions.push(input.cwd);
+          await originalClose();
+        };
+        return session;
+      };
       if (options.lazyOpen) {
-        return { ok: true, value: createSession("native-session-1") };
+        return { ok: true, value: makeTrackedSession() };
       }
       const exists = await stat(input.cwd)
         .then((s) => s.isDirectory())
@@ -132,7 +155,7 @@ async function setupFixture(options: {
           error: { code: "invalidRequest", message: "Unknown Permission Mode", retryable: false },
         };
       }
-      return { ok: true, value: createSession("native-session-1") };
+      return { ok: true, value: makeTrackedSession() };
     },
   } as unknown as HarnessAdapter;
 
@@ -149,7 +172,7 @@ async function setupFixture(options: {
     await repository.close();
   };
 
-  return { hostThreadId, repository, runtime, openedCwds, cleanup };
+  return { hostThreadId, repository, runtime, openedCwds, closedSessions, cleanup };
 }
 
 describe("external thread missing cwd recovery and diagnostics", () => {
@@ -254,6 +277,68 @@ describe("external thread missing cwd recovery and diagnostics", () => {
           message: "External Thread resume request is invalid",
         },
       });
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("keeps the original stored cwd untouched when the adapter rejects opening the replacement cwd", async () => {
+    const base = await makeTempDir("codexhost-reject-replacement-");
+    const oldCwd = path.join(base, "zabx");
+    const newCwd = path.join(base, "pulsehub");
+    await mkdir(newCwd, { recursive: true });
+
+    const fixture = await setupFixture({
+      initialCwd: oldCwd,
+      rejectReplacementCwd: true,
+    });
+    try {
+      const resolution = await fixture.runtime.resolve(fixture.hostThreadId, { cwd: newCwd });
+      expect(resolution).toEqual({
+        kind: "error",
+        error: {
+          code: -32079,
+          message: "External Native Session is unavailable",
+        },
+      });
+      const stored = (await fixture.repository.find(fixture.hostThreadId)) as StoredThreadRecordV1;
+      expect(stored.cwd).toBe(oldCwd);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("rejects persisting a project root when projectId was concurrently cleared before commit", async () => {
+    const base = await makeTempDir("codexhost-stale-project-");
+    const oldCwd = path.join(base, "zabx");
+    const newCwd = path.join(base, "pulsehub");
+    await mkdir(newCwd, { recursive: true });
+
+    const fixture = await setupFixture({
+      initialCwd: oldCwd,
+      projectId: "project-pulsehub",
+      resolveProjectRoots: async () => [newCwd],
+      onBeforeOpen: async (_input, repo) => {
+        await repo.updateMetadata(
+          hostThreadIdSchema.parse("582edee1-b728-4ebe-9d55-f4f5d888a852"),
+          { projectId: null },
+          { ifProjectId: "project-pulsehub" },
+        );
+      },
+    });
+    try {
+      const resolution = await fixture.runtime.resolve(fixture.hostThreadId);
+      expect(resolution).toEqual({
+        kind: "error",
+        error: {
+          code: -32076,
+          message: "External Thread recovery failed; retry the request",
+        },
+      });
+      expect(fixture.closedSessions).toEqual([newCwd]);
+      const stored = (await fixture.repository.find(fixture.hostThreadId)) as StoredThreadRecordV1;
+      expect(stored.cwd).toBe(oldCwd);
+      expect(stored.projectId).toBeUndefined();
     } finally {
       await fixture.cleanup();
     }

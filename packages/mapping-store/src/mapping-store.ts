@@ -1667,12 +1667,15 @@ export class MappingStore {
   async updateMetadata(
     hostThreadId: HostThreadId,
     patch: ThreadMetadataPatch,
-    options: { ifProjectId?: string } = {},
+    options: { ifProjectId?: string; ifCwd?: string } = {},
   ): Promise<StoredThreadRecordV1> {
     return this.#update(
       hostThreadId,
       (current) => {
         if (options.ifProjectId !== undefined && current.projectId !== options.ifProjectId) {
+          return null;
+        }
+        if (options.ifCwd !== undefined && current.cwd !== options.ifCwd) {
           return null;
         }
         const next = applyThreadMetadataPatch(current, patch);

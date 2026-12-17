@@ -1540,8 +1540,8 @@ export class ExternalThreadRuntime {
                   ? { permissionModeId: restoredSelection.permissionModeId }
                   : {}),
               }),
-            persistCwd: (hostThreadId, cwd) =>
-              this.#repository.updateMetadata(hostThreadId, { cwd }),
+            persistCwd: (hostThreadId, cwd, conditions) =>
+              this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
             ...(this.#resolveProjectRoots
               ? { resolveProjectRoots: this.#resolveProjectRoots }
               : {}),
@@ -2115,7 +2115,8 @@ export class ExternalThreadRuntime {
                 ? { permissionModeId: restoredSelection.permissionModeId }
                 : {}),
             }),
-      persistCwd: (hostThreadId, cwd) => this.#repository.updateMetadata(hostThreadId, { cwd }),
+      persistCwd: (hostThreadId, cwd, conditions) =>
+        this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
       ...(this.#resolveProjectRoots ? { resolveProjectRoots: this.#resolveProjectRoots } : {}),
     });
     if (!opened.ok) {
@@ -2922,7 +2923,8 @@ export class ExternalThreadRuntime {
                     ? { permissionModeId: restoredSelection.permissionModeId }
                     : {}),
                 }),
-          persistCwd: (hostThreadId, cwd) => this.#repository.updateMetadata(hostThreadId, { cwd }),
+          persistCwd: (hostThreadId, cwd, conditions) =>
+            this.#repository.updateMetadata(hostThreadId, { cwd }, conditions),
           ...(options?.cwd ? { requestedCwd: options.cwd } : {}),
           ...(this.#resolveProjectRoots ? { resolveProjectRoots: this.#resolveProjectRoots } : {}),
         });

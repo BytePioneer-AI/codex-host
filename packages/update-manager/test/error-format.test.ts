@@ -106,6 +106,14 @@ describe("formatUpdateError", () => {
     expect(formatted).toContain("http://proxy.corp.local:8080");
     expect(formatted).toContain("https://backup.corp:8443/path");
 
+    expect(sanitizeUpdateErrorText("http://alice:pa(s)s'word@proxy.corp:8080/connect")).toBe(
+      "http://proxy.corp:8080/connect",
+    );
+    expect(
+      sanitizeUpdateErrorText(
+        "Request to https://example.com/path?contact=ops@example.com#section@1 failed",
+      ),
+    ).toBe("Request to https://example.com/path?contact=ops@example.com#section@1 failed");
     expect(
       sanitizeUpdateErrorText("npm error code E404 @codexhost/cli (contact ops@example.com)"),
     ).toBe("npm error code E404 @codexhost/cli (contact ops@example.com)");

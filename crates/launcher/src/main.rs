@@ -3604,9 +3604,14 @@ mod tests {
         };
         let command = desktop_controller_command(&options, &runtime_control(), &[]);
 
+        let args: Vec<_> = command.get_args().collect();
         assert_eq!(
-            command.get_args().nth(1),
-            Some(OsStr::new(r"C:\Program Files\codexhost\controller.mjs")),
+            &args[..3],
+            [
+                OsStr::new("--disable-warning=UNDICI-EHPA"),
+                OsStr::new("--use-system-ca"),
+                OsStr::new(r"C:\Program Files\codexhost\controller.mjs"),
+            ],
         );
     }
 

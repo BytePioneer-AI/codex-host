@@ -4,7 +4,7 @@ const MAX_CAUSE_DEPTH = 4;
 const MAX_AGGREGATE_ERRORS = 4;
 const DIAGNOSTIC_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/u;
 // Strips userinfo (`user:pass@` or `token@`) from URLs such as HTTP/SOCKS proxy endpoints.
-const URL_USERINFO_PATTERN = /\b([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s/"'<>()[\]]+@/gu;
+const URL_USERINFO_PATTERN = /\b([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^\s/?#"<>[\]\\]+@/gu;
 
 export interface FormatUpdateErrorOptions {
   maxLength?: number;

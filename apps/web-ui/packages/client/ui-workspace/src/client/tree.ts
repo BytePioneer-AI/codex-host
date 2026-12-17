@@ -119,6 +119,12 @@ export interface GroupNode {
   containsCurrent: boolean;
   /** Activity of every unarchived Thread in the group, at any depth, also while it is folded. */
   activity: ThreadTreeInfo<SessionNode>["activity"];
+  /**
+   * Latest conversation activity (epoch ms) among the group's loaded ordinary Threads that match
+   * the archived filter, independent of fold state, pinning and subagent descendants; absent
+   * when no such Thread is loaded.
+   */
+  lastActivityAt?: number;
   /** Visible session rows (empty while the group is folded). */
   sessions: readonly SessionNode[];
 }
@@ -887,6 +893,12 @@ export function deriveGroups(
         (node.tree?.activity.pendingInteraction ?? 0);
       activity.completed += Number(node.completed) + (node.tree?.activity.completed ?? 0);
     }
+    let lastActivityAt: number | undefined;
+    for (const session of g.sessions) {
+      if (!roots.has(session.id)) continue;
+      if (lastActivityAt === undefined || session.updatedAt > lastActivityAt)
+        lastActivityAt = session.updatedAt;
+    }
     groups.push({
       key: g.key,
       workspaceId: g.workspaceId,
@@ -897,6 +909,7 @@ export function deriveGroups(
       sessionCount: members.length,
       expanded,
       activity,
+      lastActivityAt,
       containsCurrent: members.some(
         (node) =>
           node.id === current ||

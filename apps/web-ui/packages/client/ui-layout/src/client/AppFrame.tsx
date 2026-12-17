@@ -19,6 +19,7 @@ import type { CSSProperties, ReactNode } from "react";
 import {
   dismissBackLayer,
   focusWithoutRing,
+  observeComposition,
   PhoneSidebarProvider,
   Toast,
   useModalLayer,
@@ -46,6 +47,7 @@ import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
 import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
 import { useMobileWebBack } from "./use-mobile-web-back.ts";
+import { isMainPanelDismissibleByEscape, shouldDismissMainPanelOnEscape } from "./panel-escape.ts";
 import type { MainPanelId } from "./service.ts";
 import type { createLayoutStore } from "./stores.ts";
 import css from "./AppFrame.module.css";
@@ -263,6 +265,30 @@ export function AppFrame({
   );
   const leftDrawerOpen = phone && !sidebarCollapsed;
   const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
+  useEffect(() => {
+    if (!isMainPanelDismissibleByEscape(activeMainPanelId)) return;
+    const composition = observeComposition(document);
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const composing = composition.guards(event);
+      if (
+        !shouldDismissMainPanelOnEscape(event, {
+          activePanelId: activeMainPanelId,
+          doc: document,
+          leftDrawerOpen,
+          composing,
+        })
+      ) {
+        return;
+      }
+      event.preventDefault();
+      dismissMainPanel();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      composition.dispose();
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [activeMainPanelId, dismissMainPanel, leftDrawerOpen]);
   const exitPrompt = useMobileWebBack(
     mobileWebBack,
     () => {

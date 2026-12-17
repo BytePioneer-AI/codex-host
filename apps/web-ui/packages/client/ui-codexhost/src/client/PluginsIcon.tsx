@@ -20,6 +20,7 @@ export function PluginsIcon({
 
 export interface PluginsActionFace {
   openPlugins: () => void;
+  closePlugins?: (() => void) | undefined;
   navigation: PluginsNavigation;
 }
 
@@ -29,6 +30,7 @@ export function PluginsAction({
   renderAction,
   usePanelInfo,
   openPlugins,
+  closePlugins,
   navigation,
   t,
 }: PropsRuntime<"sidebar.primary.action"> & PropsLocale<"codexhostImport"> & PluginsActionFace) {
@@ -40,7 +42,7 @@ export function PluginsAction({
   return renderAction({
     label: t("settings.extensions"),
     active,
-    onClick: openPlugins,
+    onClick: active && closePlugins !== undefined ? closePlugins : openPlugins,
     icon: <PluginsIcon size={size} updateAvailable={hasUpdates} />,
   });
 }

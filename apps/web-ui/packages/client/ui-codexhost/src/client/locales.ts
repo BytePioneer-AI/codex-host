@@ -188,6 +188,7 @@ export const en = {
   "connection.retryHistory": "Retry history",
   "connection.retryingHistory": "Retrying…",
   title: "Import sessions",
+  close: "Close",
   subtitle:
     "Continue a session you started in a Harness on this computer. Its history is loaded when you open it.",
   search: "Search by title or folder",
@@ -1805,6 +1806,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connection.retryHistory": "重新读取历史",
   "connection.retryingHistory": "正在重试…",
   title: "导入会话",
+  close: "关闭",
   subtitle: "继续你在这台电脑上用 Harness 开过的会话，打开时会加载完整历史。",
   search: "按标题或文件夹搜索",
   import: "导入",

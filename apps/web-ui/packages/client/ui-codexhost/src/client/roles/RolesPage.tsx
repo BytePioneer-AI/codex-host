@@ -30,6 +30,7 @@ import {
   StateDot,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleBadgeCard } from "./RoleBadgeCard.tsx";
+import { PanelCloseButton } from "../PanelCloseButton.tsx";
 import { RoleCatalogCard } from "./RoleCatalogCard.tsx";
 import { RoleCatalogPreviewModal } from "./RoleCatalogPreviewModal.tsx";
 import { RoleEditorDrawer, type RoleEditorTarget } from "./RoleEditorDrawer.tsx";
@@ -72,6 +73,7 @@ export interface RolesPageFace {
   readonly harnessCatalog: HostObservable<RolesPageCatalogState>;
   readonly locale: RolesPageLocaleSource;
   readonly startChatWithRole: (role: AgentRole) => Promise<void>;
+  readonly onClose?: (() => void) | undefined;
 }
 
 export type RolesPageProps = RolesPageFace & PropsLocale<"codexhostRoles">;
@@ -106,6 +108,7 @@ export function RolesPage({
   harnessCatalog,
   locale,
   startChatWithRole,
+  onClose,
   t,
 }: RolesPageProps): ReactNode {
   const roleState = useSyncExternalStore(
@@ -553,19 +556,17 @@ export function RolesPage({
     <div className={css.page} data-roles-page="">
       <div className={css.inner}>
         <header className={css.header} data-window-drag>
-          <div className={css.heading}>
-            <div className={css.titleRow}>
-              <h1 className={css.title}>{t("title")}</h1>
-              {roleState.status === "ready" && (
-                <span className={css.count}>
-                  {t("count", { count: String(roleState.roles.length) })}
-                </span>
-              )}
-            </div>
-            <p className={css.subtitle}>
-              {activeTab === "discover" ? t("catalog.subtitle") : t("subtitle")}
-            </p>
+          <div className={css.titleRow}>
+            <h1 className={css.title}>{t("title")}</h1>
+            {roleState.status === "ready" && (
+              <span className={css.count}>
+                {t("count", { count: String(roleState.roles.length) })}
+              </span>
+            )}
           </div>
+          <p className={css.subtitle}>
+            {activeTab === "discover" ? t("catalog.subtitle") : t("subtitle")}
+          </p>
           <div className={css.headerActions}>
             <RolePromptPopover
               kind="create"
@@ -598,6 +599,11 @@ export function RolesPage({
               {t("new")}
             </Button>
           </div>
+          {onClose !== undefined && (
+            <div className={css.closeSlot}>
+              <PanelCloseButton label={t("close")} onClose={onClose} />
+            </div>
+          )}
         </header>
 
         <div className={css.toolbar}>

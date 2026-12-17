@@ -725,6 +725,9 @@ export class HarnessDelegationCoordinator {
       throw new DelegationControlError("INVALID_ARGUMENT", "Title must not be empty");
     }
     const title = input.title.trim();
+    if (title.length > 4_096) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Title must be at most 4096 characters");
+    }
     return this.#externalRuntime.idleRelease.runOperation(
       input.threadId,
       () => this.#rename({ threadId: input.threadId, title }),
@@ -733,36 +736,27 @@ export class HarnessDelegationCoordinator {
   }
 
   async #rename(input: ThreadRenameInput): Promise<ThreadRenameResult> {
-    const location = await this.#externalRuntime.locate(input.threadId);
-    if (location.kind === "official") {
+    const result = await this.#externalRuntime.renameTitle(input.threadId, input.title);
+    if (result.kind === "official") {
       if (!this.#renameOfficial) {
         throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
       }
       return this.#renameOfficial(input);
     }
-    if (location.kind === "error") throw externalThreadError(location.error);
-    if (location.record.subagent) {
+    if (result.kind === "error") throw externalThreadError(result.error);
+    if (result.kind === "readOnly") {
       throw new DelegationControlError("DELEGATION_FAILED", "Thread is read-only");
     }
-    let record: StoredThreadRecordV1;
-    try {
-      record = await this.#repository.setTitle(location.record.hostThreadId, input.title, {
-        ifUnnamed: false,
-      });
-    } catch {
+    if (result.kind === "persistFailed") {
       throw new DelegationControlError(
         "INTERNAL_ERROR",
         "External Thread title could not be persisted",
       );
     }
-    if (location.thread) {
-      location.thread.record = record;
-      location.thread.thread.name = record.title;
-      location.thread.thread.updatedAt = Math.floor(Date.now() / 1000);
-    }
-    await this.#notifyThreadRenamed?.(location.record.hostThreadId, record.title);
+    const { record } = result;
+    await this.#notifyThreadRenamed?.(record.hostThreadId, record.title);
     return {
-      threadId: location.record.hostThreadId,
+      threadId: record.hostThreadId,
       harnessId: record.harnessId as RoutedHarnessId,
       title: record.title,
     };

@@ -30,6 +30,12 @@ import {
 import { ExternalThreadRuntime } from "../src/external-thread-runtime.js";
 import { HarnessDelegationCoordinator } from "../src/harness-delegation-coordinator.js";
 import { dispatchSharedDelegation } from "../src/shared-delegation.js";
+import {
+  createFixture,
+  JsonLineCollector,
+  stopFixture,
+  writeRequest,
+} from "./app-server-host-fixture.js";
 
 function mockRegistration(
   overrides: Partial<DelegationControlRegistration> = {},
@@ -374,5 +380,129 @@ describe("codexhost thread rename", () => {
     await expect(coordinator.rename({ threadId: coldId, title: "   " })).rejects.toBeInstanceOf(
       DelegationControlError,
     );
+    await expect(
+      coordinator.rename({ threadId: coldId, title: "a".repeat(4_097) }),
+    ).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+    });
+  });
+
+  it("wires real AppServerHost rename for external and official threads, broadcasts updates, and maps missing native rollouts", async () => {
+    let delegationApi: DelegationControlRegistration | null = null;
+    const fixture = createFixture({
+      externalOnly: true,
+      onDelegationApi: (api) => {
+        delegationApi = api;
+      },
+    });
+    const clientEvents: Array<{ threadId?: string; method?: string }> = [];
+    const unsubscribe = fixture.host.clientEvents.subscribe((event) => {
+      if ("threadId" in event && "method" in event) {
+        clientEvents.push({ threadId: event.threadId, method: event.method });
+      }
+    });
+    const officialRequests: Array<JsonObject> = [];
+    const officialCollector = new JsonLineCollector(fixture.official.stdin);
+    fixture.official.stdin.on("data", () => {
+      for (const request of officialCollector.messages.splice(0)) {
+        officialRequests.push(request);
+        if (request.method === "thread/name/set") {
+          const params = request.params as { threadId?: string; name?: string } | undefined;
+          if (params?.threadId === "official-missing-1") {
+            fixture.official.stdout.write(
+              JSON.stringify({
+                id: request.id,
+                error: {
+                  code: -32600,
+                  message: "no rollout found for thread id official-missing-1",
+                },
+              }) + "\n",
+            );
+          } else {
+            fixture.official.stdout.write(JSON.stringify({ id: request.id, result: {} }) + "\n");
+          }
+        } else {
+          fixture.official.stdout.write(JSON.stringify({ id: request.id, result: {} }) + "\n");
+        }
+      }
+    });
+    try {
+      await vi.waitFor(() => expect(delegationApi).not.toBeNull());
+      const api = delegationApi!;
+
+      writeRequest(fixture.desktopInput, {
+        id: 1,
+        method: "thread/start",
+        params: { model: "codexhost/pi-native", cwd: directory },
+      });
+      const started = await fixture.collector.waitFor((msg) => msg.id === 1);
+      expect(started.error).toBeUndefined();
+      const extId = hostThreadIdSchema.parse(
+        (started.result as { thread: { id: string } }).thread.id,
+      );
+      const repository = new ExternalThreadRepository(fixture.mappingStore);
+
+      const extResult = await api.rename!({ threadId: extId, title: "After Host Rename" });
+      expect(extResult).toEqual({
+        threadId: extId,
+        harnessId: "pi",
+        title: "After Host Rename",
+      });
+      expect((await repository.find(extId))?.title).toBe("After Host Rename");
+      expect(
+        clientEvents.some((e) => e.threadId === extId && e.method === "thread/name/updated"),
+      ).toBe(true);
+      const extNotification = await fixture.collector.waitFor(
+        (msg) =>
+          msg.method === "thread/name/updated" &&
+          (msg.params as { threadId?: string } | undefined)?.threadId === extId,
+      );
+      expect(extNotification.params).toEqual({
+        threadId: extId,
+        threadName: "After Host Rename",
+      });
+
+      const officialId = "official-thread-1";
+      const officialResult = await api.rename!({
+        threadId: officialId,
+        title: "Official Host Title",
+      });
+      expect(officialResult).toEqual({
+        threadId: officialId,
+        harnessId: "codex",
+        title: "Official Host Title",
+      });
+      expect(
+        officialRequests.some(
+          (req) =>
+            req.method === "thread/name/set" &&
+            (req.params as { threadId?: string; name?: string } | undefined)?.threadId ===
+              officialId &&
+            (req.params as { threadId?: string; name?: string } | undefined)?.name ===
+              "Official Host Title",
+        ),
+      ).toBe(true);
+      expect(
+        clientEvents.some((e) => e.threadId === officialId && e.method === "thread/name/updated"),
+      ).toBe(true);
+      const officialNotification = await fixture.collector.waitFor(
+        (msg) =>
+          msg.method === "thread/name/updated" &&
+          (msg.params as { threadId?: string } | undefined)?.threadId === officialId,
+      );
+      expect(officialNotification.params).toEqual({
+        threadId: officialId,
+        threadName: "Official Host Title",
+      });
+
+      await expect(
+        api.rename!({ threadId: "official-missing-1", title: "Missing Thread" }),
+      ).rejects.toMatchObject({
+        code: "THREAD_NOT_FOUND",
+      });
+    } finally {
+      unsubscribe();
+      await stopFixture(fixture);
+    }
   });
 });

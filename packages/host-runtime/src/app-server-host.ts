@@ -6811,7 +6811,9 @@ export class AppServerHost {
         typeof response.error.message === "string" && response.error.message.trim()
           ? response.error.message
           : "Official Thread could not be renamed";
-      const notFound = /not found|unknown thread|does not exist/iu.test(message);
+      const notFound =
+        isOfficialThreadMissing(message) ||
+        /not found|unknown thread|does not exist/iu.test(message);
       throw new DelegationControlError(
         notFound ? "THREAD_NOT_FOUND" : "DELEGATION_FAILED",
         message,

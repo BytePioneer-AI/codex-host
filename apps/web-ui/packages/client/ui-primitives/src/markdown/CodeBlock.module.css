@@ -24,20 +24,12 @@
 }
 
 .bannerWrap {
-  position: sticky;
-  top: 0;
-  z-index: 6;
-  background-color: var(--dsw-alias-bg-base);
   border-top-left-radius: var(--dsl-code-block-border-radius);
   border-top-right-radius: var(--dsl-code-block-border-radius);
 }
 
 :global(body[data-codexhost-wallpaper]) .block {
   background: transparent;
-}
-
-:global(body[data-codexhost-wallpaper]) .bannerWrap {
-  background-color: transparent;
 }
 
 :global(body[data-codexhost-wallpaper]) .banner {

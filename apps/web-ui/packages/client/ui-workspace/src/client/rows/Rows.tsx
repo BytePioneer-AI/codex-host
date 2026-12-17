@@ -472,10 +472,12 @@ export function ProjectRowItem({
             open={menuOpen}
             onClose={() => {
               setMenuOpen(false);
+              setContextPoint(null);
             }}
             items={workspaceMenuItems}
             onSelect={(id) => {
               setMenuOpen(false);
+              setContextPoint(null);
               if (id === "pin") pin?.toggle();
               if (id === "copy-working-directory" && row.cwd !== undefined)
                 copyWorkingDirectory(row.cwd);
@@ -1159,6 +1161,7 @@ export const SessionNodeItem = memo(
                     open={menuOpen}
                     onClose={() => {
                       setMenuOpen(false);
+                      setContextPoint(null);
                     }}
                     portal
                     autoFocus

@@ -927,7 +927,25 @@ uninstall_relay() {
   local has_systemd=0
   if is_systemd_active; then
     has_systemd=1
-    systemctl stop "${SERVICE_NAME}" 2>/dev/null || true
+    local stop_err=""
+    if ! stop_err="$(systemctl stop "${SERVICE_NAME}" 2>&1)"; then
+      local active_state=""
+      local stop_err_lc=""
+      active_state="$(systemctl is-active "${SERVICE_NAME}" 2>/dev/null || true)"
+      stop_err_lc="$(printf '%s' "${stop_err}" | tr '[:upper:]' '[:lower:]')"
+      case "${active_state}" in
+        inactive|unknown|failed)
+          ;;
+        "")
+          if [[ "${stop_err_lc}" != *"not loaded"* && "${stop_err_lc}" != *"not found"* && "${stop_err_lc}" != *"does not exist"* ]]; then
+            die "Failed to stop ${SERVICE_NAME}: ${stop_err:-unable to confirm service state}"
+          fi
+          ;;
+        *)
+          die "Failed to stop ${SERVICE_NAME} (state: ${active_state}): ${stop_err}"
+          ;;
+      esac
+    fi
     systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
   fi
 
@@ -999,7 +1017,10 @@ print_summary() {
   else
     printf '  %sStart:     %s%s\n' "${C_DIM}" "$(format_exec_start)" "${C_RESET}"
   fi
-  printf '  %sUninstall: curl -fsSL https://dl.chost.dev/install.sh | sudo bash -s -- --uninstall%s\n' "${C_DIM}" "${C_RESET}"
+  local escaped_data_dir
+  escaped_data_dir="$(printf '%q' "${DATA_DIR}")"
+  printf '  %sUninstall: curl -fsSL https://dl.chost.dev/install.sh | sudo bash -s -- --uninstall --data-dir %s%s\n' \
+    "${C_DIM}" "${escaped_data_dir}" "${C_RESET}"
   return 0
 }
 

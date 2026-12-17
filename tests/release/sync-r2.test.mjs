@@ -401,4 +401,49 @@ describe("scripts/release/sync-r2.mjs", () => {
       ],
     ]);
   });
+
+  it("protects relay-v2 latestTag across 10 consecutive prereleases when --latest-tag is passed", async () => {
+    const runAws = vi.fn(async (args) => {
+      if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+        return JSON.stringify({
+          CommonPrefixes: [
+            { Prefix: "relay-v2/v0.9.0/" },
+            { Prefix: "relay-v2/v1.0.0/" },
+            ...Array.from({ length: 10 }, (_, idx) => ({
+              Prefix: `relay-v2/v1.1.0-rc.${idx + 1}/`,
+            })),
+          ],
+          IsTruncated: false,
+        });
+      }
+      return "";
+    });
+
+    const parsed = parseSyncR2Arguments(
+      [
+        "--prune-only",
+        "--prefix",
+        "relay-v2/",
+        "--keep",
+        "10",
+        "--current-tag",
+        "v1.1.0-rc.10",
+        "--latest-tag",
+        "v1.0.0",
+        "--bucket",
+        "test-bucket",
+        "--endpoint",
+        "https://r2.example.test",
+      ],
+      {},
+    );
+    expect(parsed.latestTag).toBe("v1.0.0");
+
+    const result = await pruneR2Prefixes({
+      ...parsed,
+      runAws,
+      log: () => undefined,
+    });
+    expect(result.prunedPrefixes).toEqual(["relay-v2/v0.9.0/"]);
+  });
 });

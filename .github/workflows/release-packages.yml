@@ -620,11 +620,33 @@ jobs:
             fi
           fi
 
-          node scripts/release/sync-r2.mjs \
-            --prune-only \
-            --prefix relay-v2/ \
-            --keep 10 \
+          LATEST_TAG=""
+          LATEST_ERR="${RUNNER_TEMP}/relay-v2-latest.err"
+          if LATEST_JSON="$(aws s3 cp "s3://${R2_BUCKET}/relay-v2/latest.json" - --endpoint-url "$R2_ENDPOINT" 2>"$LATEST_ERR")"; then
+            LATEST_TAG="$(printf '%s' "$LATEST_JSON" | node -e '
+              const fs = require("node:fs");
+              const parsed = JSON.parse(fs.readFileSync(0, "utf8"));
+              if (typeof parsed?.tagName === "string" && parsed.tagName.startsWith("v") && !parsed.tagName.includes("/")) {
+                process.stdout.write(parsed.tagName.trim());
+              }
+            ')"
+          elif ! grep -qiE 'NoSuchKey|NotFound|404|does not exist' "$LATEST_ERR"; then
+            cat "$LATEST_ERR" >&2
+            rm -f "$LATEST_ERR"
+            exit 1
+          fi
+          rm -f "$LATEST_ERR"
+
+          PRUNE_ARGS=(
+            --prune-only
+            --prefix relay-v2/
+            --keep 10
             --current-tag "$TAG"
+          )
+          if [[ -n "$LATEST_TAG" ]]; then
+            PRUNE_ARGS+=(--latest-tag "$LATEST_TAG")
+          fi
+          node scripts/release/sync-r2.mjs "${PRUNE_ARGS[@]}"
 
           echo "Synced Relay v2 ${TAG} binaries and manifest to R2 bucket ${R2_BUCKET}"
 

@@ -22,11 +22,15 @@ export const WORKSPACES_SECTION_KEY = "workspaces";
 export type SessionGroupBy = "workspace" | "workspace-tree" | "flat";
 /** Session order: saved manual positions or current recency. */
 export type SessionOrderBy = "manual" | "updated";
+/** Project order: each section's own order, or latest Thread activity first. */
+export type ProjectOrderBy = "default" | "activity";
 
 /** Workspace browser viewing state persisted across surface remounts and reloads. */
 type WorkspaceViewState = {
   groupBy: SessionGroupBy;
   orderBy: SessionOrderBy;
+  /** Project order inside every sidebar section; absent in views persisted before this option. */
+  projectOrderBy?: ProjectOrderBy;
   /** Explicit group expansion keyed by Workspace identity, including descendants in tree mode. */
   groupExpansion: Record<string, boolean>;
   /** Thread IDs in this browser only; absent entries are collapsed. */
@@ -75,6 +79,7 @@ type WorkspaceViewActions = {
     initialOrders: Readonly<Record<string, readonly string[]>>,
     source: SessionOrderSource,
   ) => void;
+  setProjectOrderBy: (draft: WorkspaceViewState, mode: ProjectOrderBy) => void;
   setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void;
   setSectionOrder: (draft: WorkspaceViewState, order: readonly string[]) => void;
   setThreadsExpanded: (
@@ -150,6 +155,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
     init: (): WorkspaceViewState => ({
       groupBy: "workspace",
       orderBy: "updated",
+      projectOrderBy: "default",
       groupExpansion: {},
       threadExpansion: {},
       sectionExpansion: {},
@@ -169,6 +175,9 @@ export function createWorkspaceViewStore(): EngineStoreHandle<
             ? copySessionOrders(initialOrders, d.sessionOrderByAccount, source)
             : {};
         d.orderBy = mode;
+      },
+      setProjectOrderBy: (d, mode: ProjectOrderBy) => {
+        d.projectOrderBy = mode;
       },
       setGroupExpanded: (d, key: string, expanded: boolean) => {
         d.groupExpansion[key] = expanded;

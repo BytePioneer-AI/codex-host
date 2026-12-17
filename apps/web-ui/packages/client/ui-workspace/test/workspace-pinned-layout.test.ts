@@ -6,6 +6,8 @@ import {
   computeWorkspaceParents,
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
+  sortGroupsByActivity,
+  subtreeActivity,
 } from "../src/client/rows/workspace-sections.ts";
 import { UNGROUPED_KEY } from "../src/client/tree.ts";
 
@@ -131,4 +133,37 @@ it("keeps unpinned nested child workspaces attached to a pinned parent and resto
 
   const parentsAfterUnpin = computeWorkspaceParents(workspaces, true, nativeSectionOf, new Set());
   assert.equal(parentsAfterUnpin.get("child"), wid("parent"));
+});
+
+it("orders projects by latest activity, rolls nested projects into parents, and keeps unknown projects last", () => {
+  const day = 86_400_000;
+  const a = { key: "a", lastActivityAt: day };
+  const b = { key: "b", lastActivityAt: 2 * day };
+  const c = { key: "c" };
+  const d = { key: "d", lastActivityAt: day };
+  const nested = { key: "nested", lastActivityAt: 3 * day };
+  const children = new Map<string | undefined, (typeof a)[]>([
+    [undefined, [a, b, c, d]],
+    ["a", [nested]],
+  ]);
+  const activity = subtreeActivity(children);
+
+  assert.equal(activity.get("a"), 3 * day);
+  assert.equal(activity.has("c"), false);
+  // a inherits its nested project's time; d ties with nothing newer and stays after b.
+  assert.deepEqual(
+    sortGroupsByActivity([a, b, c, d], activity).map((group) => group.key),
+    ["a", "b", "d", "c"],
+  );
+  // Equal times keep the incoming default order.
+  assert.deepEqual(
+    sortGroupsByActivity(
+      [d, a],
+      new Map([
+        ["a", day],
+        ["d", day],
+      ]),
+    ).map((group) => group.key),
+    ["d", "a"],
+  );
 });

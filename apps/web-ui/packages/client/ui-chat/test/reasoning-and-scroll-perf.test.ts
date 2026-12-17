@@ -4,7 +4,11 @@ import {
   ReasoningSummaryTracker,
 } from "../src/client/chat/ReasoningRow.tsx";
 import { ChatReading } from "../src/client/chat/use-chat-reading.ts";
-import { ChatViewport } from "../src/client/chat/use-chat-viewport.ts";
+import {
+  ChatViewport,
+  retainWideTableFlowExemption,
+  syncFirstVisibleColumnChild,
+} from "../src/client/chat/use-chat-viewport.ts";
 import { ScrollFollow } from "../src/client/chat/use-scroll-follow.ts";
 
 /** Reference full-scan regex implementation for equivalence verification. */
@@ -192,6 +196,9 @@ interface MockScrollElement {
   querySelector: (selector: string) => unknown;
   querySelectorAll: (selector: string) => unknown[];
   contains: (node: unknown) => boolean;
+  hasAttribute: (name: string) => boolean;
+  setAttribute: (name: string, value: string) => void;
+  removeAttribute: (name: string) => void;
   getBoundingClientRect: () => DOMRect;
   addEventListener: (type: string, listener: EventListener) => void;
   removeEventListener: (type: string, listener: EventListener) => void;
@@ -205,6 +212,7 @@ function createMockScrollElement(initial: {
   clientWidth?: number;
 }): MockScrollElement {
   const listeners = new Map<string, Set<EventListener>>();
+  const attrs = new Map<string, string>();
   const scrollToCalls: Array<{ top: number; behavior: ScrollBehavior | undefined }> = [];
   const el: MockScrollElement = {
     scrollTop: initial.scrollTop ?? 0,
@@ -225,6 +233,13 @@ function createMockScrollElement(initial: {
     querySelector: () => null,
     querySelectorAll: () => [],
     contains: () => false,
+    hasAttribute: (name) => attrs.has(name),
+    setAttribute: (name, value) => {
+      attrs.set(name, value);
+    },
+    removeAttribute: (name) => {
+      attrs.delete(name);
+    },
     getBoundingClientRect: () =>
       ({
         top: 0,
@@ -545,6 +560,7 @@ describe("ChatViewport bottom-settle & edge cases (#2444)", () => {
 
         if (entry === "beforematch") {
           h.list.dispatch("beforematch");
+          expect(h.list.hasAttribute("data-chat-find-expanded")).toBe(true);
         } else if (entry === "restore") {
           h.viewport.restore({ anchorKey: "missing", anchorTop: 0, scrollTop: 1200 }, false);
         } else if (entry === "scrollToTurn") {
@@ -612,5 +628,368 @@ describe("ChatViewport bottom-settle & edge cases (#2444)", () => {
     } finally {
       h.cleanup();
     }
+  });
+});
+
+describe("ChatView Layer 2 CSS & content-visibility boundaries (#2443)", () => {
+  interface MockFlowElement {
+    attrs: Map<string, string>;
+    firstChild: unknown;
+    nextElementSibling: MockFlowElement | null;
+    hasAttribute: (name: string) => boolean;
+    setAttribute: (name: string, value: string) => void;
+    removeAttribute: (name: string) => void;
+  }
+
+  function makeFlowChild(opts: {
+    hidden?: boolean;
+    empty?: boolean;
+    flowKey?: string;
+    hasContent?: boolean;
+  }): MockFlowElement {
+    const attrs = new Map<string, string>();
+    if (opts.hidden) attrs.set("hidden", "until-found");
+    if (opts.empty) attrs.set("data-chat-empty", "");
+    if (opts.flowKey !== undefined) attrs.set("data-chat-flow-key", opts.flowKey);
+    return {
+      attrs,
+      firstChild: opts.hasContent === false ? null : {},
+      nextElementSibling: null,
+      hasAttribute: (name) => attrs.has(name),
+      setAttribute: (name, value) => {
+        attrs.set(name, value);
+      },
+      removeAttribute: (name) => {
+        attrs.delete(name);
+      },
+    };
+  }
+
+  function linkColumn(children: MockFlowElement[]): Element {
+    for (let i = 0; i < children.length; i += 1) {
+      children[i]!.nextElementSibling = children[i + 1] ?? null;
+    }
+    return { firstElementChild: children[0] ?? null } as unknown as Element;
+  }
+
+  it("marks the first visible column child when leading siblings are hidden or empty and clears when child 0 becomes visible", () => {
+    const c0 = makeFlowChild({ hidden: true, flowKey: "n0" });
+    const c1 = makeFlowChild({ empty: true, flowKey: "n1" });
+    const c2 = makeFlowChild({ flowKey: "n2", hasContent: false });
+    const c3 = makeFlowChild({ flowKey: "n3", hasContent: true });
+    const c4 = makeFlowChild({ flowKey: "n4", hasContent: true });
+    const column = linkColumn([c0, c1, c2, c3, c4]);
+
+    syncFirstVisibleColumnChild(column);
+    expect(c0.hasAttribute("data-chat-first-visible")).toBe(false);
+    expect(c1.hasAttribute("data-chat-first-visible")).toBe(false);
+    expect(c2.hasAttribute("data-chat-first-visible")).toBe(false);
+    expect(c3.hasAttribute("data-chat-first-visible")).toBe(true);
+    expect(c4.hasAttribute("data-chat-first-visible")).toBe(false);
+
+    // Leading hidden item becomes visible -> :first-child handles spacing; attribute clears.
+    c0.removeAttribute("hidden");
+    syncFirstVisibleColumnChild(column);
+    expect(c0.hasAttribute("data-chat-first-visible")).toBe(false);
+    expect(c3.hasAttribute("data-chat-first-visible")).toBe(false);
+  });
+
+  it("re-aligns restored semantic anchors after content-visibility: auto neighbors settle, keeps readVisibleTurn exact, and expands on Cmd/Ctrl+F", () => {
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCaf = globalThis.cancelAnimationFrame;
+    const originalRo = globalThis.ResizeObserver;
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    globalThis.requestAnimationFrame = (cb) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      rafCallbacks.delete(id);
+    };
+    globalThis.ResizeObserver = undefined as unknown as typeof ResizeObserver;
+    (globalThis as Record<string, unknown>).document = {};
+    const winListeners = new Map<string, Set<EventListener>>();
+    (globalThis as Record<string, unknown>).window = {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: (type: string, fn: EventListener) => {
+        let set = winListeners.get(type);
+        if (set === undefined) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        winListeners.get(type)?.delete(fn);
+      },
+    };
+
+    try {
+      const listAttrs = new Map<string, string>();
+      // Simulate 20 rows: off-screen rows above viewport start at 96px placeholder height,
+      // while row 10 is the restored semantic target.
+      let expandedDrift = 0;
+      const rowRectTop = (index: number, scrollTop: number): number => {
+        const baseDocTop = index * 96 + (index >= 10 ? expandedDrift : 0);
+        return baseDocTop - scrollTop;
+      };
+      const rows = Array.from({ length: 20 }, (_, i) => ({
+        isConnected: true,
+        firstElementChild: null,
+        dataset: { chatAnchorKey: `row-${i}`, chatNodeKey: `node-${i}`, chatTurn: String(i + 1) },
+        getAttribute: (name: string) =>
+          name === "data-chat-turn"
+            ? String(i + 1)
+            : name === "data-chat-anchor-key"
+              ? `row-${i}`
+              : null,
+        hasAttribute: () => false,
+        getBoundingClientRect: () => ({
+          top: rowRectTop(i, scroller.scrollTop),
+          bottom: rowRectTop(i, scroller.scrollTop) + 96,
+        }),
+      }));
+      const rowList = Object.assign(rows, { item: (idx: number) => rows[idx]! });
+      const scroller = {
+        scrollTop: 0,
+        scrollHeight: 4000,
+        clientHeight: 600,
+        clientWidth: 800,
+        isConnected: true,
+        style: createStyleMock(),
+        hasAttribute: (name: string) => listAttrs.has(name),
+        setAttribute: (name: string, value: string) => listAttrs.set(name, value),
+        removeAttribute: (name: string) => listAttrs.delete(name),
+        closest: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => rowList,
+        contains: () => true,
+        getBoundingClientRect: () => ({
+          top: 0,
+          bottom: 600,
+          left: 0,
+          right: 800,
+          width: 800,
+          height: 600,
+        }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const column = {
+        ...scroller,
+        firstElementChild: null,
+        children: rows,
+      };
+
+      const viewport = new ChatViewport();
+      viewport.attach(scroller as unknown as HTMLElement, column as unknown as HTMLElement);
+      viewport.updateTurns(rows.map((_, i) => ({ turn: i + 1, anchorKey: `node-${i}` })) as never);
+
+      // 1. restore() aligns row-10 to anchorTop = 120.
+      const landing = viewport.restore({ anchorKey: "row-10", anchorTop: 120, scrollTop: 0 });
+      expect(landing).not.toBeNull();
+      expect(scroller.scrollTop).toBe(10 * 96 - 120);
+
+      // Simulate off-screen content-visibility: auto siblings above row-10 expanding by +260px
+      // when brought near the viewport, then flush one animation frame.
+      expandedDrift = 260;
+      const batch = [...rafCallbacks.values()];
+      rafCallbacks.clear();
+      for (const cb of batch) cb(performance.now());
+      expect(scroller.scrollTop).toBe(10 * 96 + 260 - 120);
+      expect(rows[10]!.getBoundingClientRect().top).toBe(120);
+
+      // 2. readVisibleTurn() binary search resolves the exact turn near the reading line (top + 96).
+      expect(viewport.readVisibleTurn({ top: scroller.scrollTop, floor: 3400, height: 600 })).toBe(
+        10,
+      );
+
+      // 3. Cmd/Ctrl+F synchronously lifts content-visibility: auto via data-chat-find-expanded.
+      expect(listAttrs.has("data-chat-find-expanded")).toBe(false);
+      for (const fn of [...(winListeners.get("keydown") ?? [])]) {
+        fn({ ctrlKey: true, metaKey: false, altKey: false, key: "f" } as unknown as Event);
+      }
+      expect(listAttrs.has("data-chat-find-expanded")).toBe(true);
+
+      viewport.detach();
+      expect(listAttrs.has("data-chat-find-expanded")).toBe(false);
+      expect(winListeners.get("keydown")?.size ?? 0).toBe(0);
+    } finally {
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCaf;
+      globalThis.ResizeObserver = originalRo;
+      globalThis.window = originalWindow;
+      globalThis.document = originalDocument;
+    }
+  });
+
+  it("keeps ResizeObserver layout widths in clientWidth box model so upward scroll after RO is not snapped back to bottom", () => {
+    const raf = createFakeRaf();
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCaf = globalThis.cancelAnimationFrame;
+    const originalRo = globalThis.ResizeObserver;
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+
+    let roCallback: ResizeObserverCallback | null = null;
+    class CapturingResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roCallback = cb;
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+
+    globalThis.requestAnimationFrame = raf.request;
+    globalThis.cancelAnimationFrame = raf.cancel;
+    globalThis.ResizeObserver = CapturingResizeObserver as unknown as typeof ResizeObserver;
+    (globalThis as Record<string, unknown>).document = {};
+    (globalThis as Record<string, unknown>).window = {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    try {
+      // Simulate a padded `.scroll` container: clientWidth = 800 (includes 2*16px padding),
+      // while ResizeObserver contentBoxSize/contentRect reports 768 (content box only).
+      const list = createMockScrollElement({
+        scrollTop: 0,
+        scrollHeight: 4600,
+        clientHeight: 600,
+        clientWidth: 800,
+      });
+      const column = createMockScrollElement({
+        scrollTop: 0,
+        scrollHeight: 4600,
+        clientHeight: 600,
+        clientWidth: 748,
+      });
+      const wideTable = { style: createStyleMock() };
+
+      const viewport = new ChatViewport();
+      viewport.attach(list as unknown as HTMLElement, column as unknown as HTMLElement);
+      const unregisterTable = viewport.registerWideTable(wideTable as unknown as HTMLElement);
+      const follow = new ScrollFollow(true, 25);
+      let state = { initialized: true, followingTail: true, activeTurn: 10 as number | null };
+      const reading = new ChatReading(
+        viewport,
+        { read: () => null, save: () => {} },
+        state,
+        (next) => {
+          state = next;
+        },
+        follow,
+      );
+      let resizeTrueCount = 0;
+      viewport.connect({
+        scroll: (event) => reading.onScroll(event),
+        scrollEnd: () => reading.onScrollEnd(),
+        resize: (widthChanged) => {
+          if (widthChanged) resizeTrueCount += 1;
+          reading.onResize(widthChanged);
+        },
+        interact: () => {},
+        olderIntent: () => {},
+        tailSettled: (metrics) => reading.adoptTailFloor(metrics.floor),
+      });
+
+      reading.followTail();
+      expect(list.scrollTop).toBe(4000);
+      expect(wideTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("800px");
+
+      // Fire ResizeObserver reporting content-box width (768) while clientWidth remains 800.
+      roCallback?.(
+        [
+          {
+            target: list as unknown as Element,
+            contentRect: { width: 768, height: 600 } as DOMRectReadOnly,
+            contentBoxSize: [
+              { inlineSize: 768, blockSize: 600 },
+            ] as unknown as ResizeObserverSize[],
+          } as ResizeObserverEntry,
+          {
+            target: column as unknown as Element,
+            contentRect: { width: 748, height: 4600 } as DOMRectReadOnly,
+            contentBoxSize: [
+              { inlineSize: 748, blockSize: 4600 },
+            ] as unknown as ResizeObserverSize[],
+          } as ResizeObserverEntry,
+        ],
+        {} as ResizeObserver,
+      );
+
+      // Wide-table CSS variable must remain padding-box width (800px), not content-box (768px).
+      expect(wideTable.style.getPropertyValue("--dsh-chat-viewport-width")).toBe("800px");
+      expect(resizeTrueCount).toBe(0);
+
+      // User scrolls upward without changing layout width -> must NOT enter width-resize recovery
+      // or snap back to bottom, and must release followingTail cleanly.
+      list.scrollTop = 3200;
+      list.dispatch("scroll");
+      list.dispatch("scrollend");
+      expect(resizeTrueCount).toBe(0);
+      expect(state.followingTail).toBe(false);
+      expect(list.scrollTop).toBe(3200);
+
+      unregisterTable();
+      reading.dispose();
+      viewport.detach();
+    } finally {
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCaf;
+      globalThis.ResizeObserver = originalRo;
+      globalThis.window = originalWindow;
+      globalThis.document = originalDocument;
+    }
+  });
+
+  it("exempts enclosing flow seats with reference-counted data-chat-wide-table while wide tables are mounted", () => {
+    const outerSeat = makeFlowChild({ flowKey: "group-1" }) as MockFlowElement & {
+      parentElement: Element | null;
+      closest: (selector: string) => Element | null;
+    };
+    const innerSeat = makeFlowChild({ flowKey: "node-1" }) as MockFlowElement & {
+      parentElement: Element | null;
+      closest: (selector: string) => Element | null;
+    };
+    outerSeat.parentElement = null;
+    outerSeat.closest = (selector: string) =>
+      selector === "[data-chat-flow-key]" ? (outerSeat as unknown as Element) : null;
+    innerSeat.parentElement = outerSeat as unknown as Element;
+    innerSeat.closest = (selector: string) =>
+      selector === "[data-chat-flow-key]" ? (innerSeat as unknown as Element) : null;
+
+    const makeTableIn = (seat: Element) => ({
+      style: createStyleMock(),
+      closest: (selector: string) => (selector === "[data-chat-flow-key]" ? seat : null),
+    });
+
+    const viewport = new ChatViewport();
+    const tableA = makeTableIn(innerSeat as unknown as Element);
+    const tableB = makeTableIn(innerSeat as unknown as Element);
+
+    const releaseA = viewport.registerWideTable(tableA as unknown as HTMLElement);
+    expect(innerSeat.hasAttribute("data-chat-wide-table")).toBe(true);
+    expect(outerSeat.hasAttribute("data-chat-wide-table")).toBe(true);
+
+    // Second wide table in the same seat keeps the exemption active after the first unmounts.
+    const releaseB = retainWideTableFlowExemption(tableB as unknown as HTMLElement);
+    releaseA();
+    releaseA(); // Idempotent double-release must not underflow.
+    expect(innerSeat.hasAttribute("data-chat-wide-table")).toBe(true);
+    expect(outerSeat.hasAttribute("data-chat-wide-table")).toBe(true);
+
+    releaseB();
+    expect(innerSeat.hasAttribute("data-chat-wide-table")).toBe(false);
+    expect(outerSeat.hasAttribute("data-chat-wide-table")).toBe(false);
   });
 });

@@ -33,7 +33,7 @@
 }
 
 :global(body[data-codexhost-wallpaper]) .block {
-  background: color-mix(in srgb, var(--dsl-code-block-background) 84%, transparent);
+  background: transparent;
 }
 
 :global(body[data-codexhost-wallpaper]) .bannerWrap {
@@ -44,6 +44,15 @@
   background: color-mix(in srgb, var(--dsl-code-block-banner-background-color) 88%, transparent);
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
+}
+
+:global(body[data-codexhost-wallpaper]) .card > .bannerWrap > :global([data-code-block-banner]) {
+  background: color-mix(in srgb, var(--dsl-code-block-background) 84%, transparent);
+}
+
+:global(body[data-codexhost-wallpaper]) .block :where(pre),
+:global(body[data-codexhost-wallpaper]) .block :where(pre:global(.shiki)) {
+  background: color-mix(in srgb, var(--dsl-code-block-background) 84%, transparent) !important;
 }
 
 /* Top-level rows away from the viewport drop the blur; see near-viewport.ts. */
@@ -128,7 +137,7 @@
 }
 
 /* Shiki inlines its theme background var; route it to the repo token. */
-.block :where(pre.shiki) {
+.block :where(pre:global(.shiki)) {
   background: var(--dsl-code-block-background) !important;
 }
 

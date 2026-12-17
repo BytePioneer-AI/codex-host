@@ -884,6 +884,9 @@ export function createWebExtensionApi(
       },
     },
     panels: {
+      openMain(panelId) {
+        return contributions.openMain(panelId);
+      },
       register(panel) {
         guard();
         return contributions.registerPanel(panel);

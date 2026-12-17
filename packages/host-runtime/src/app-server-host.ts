@@ -9536,6 +9536,9 @@ export class AppServerHost {
           mode: "readHistory",
           owner: "external",
           bodyAvailable: true,
+          ...(params.kind === "subagent" && cold.kind === "cold" && cold.observedSubagentModel
+            ? { observedSubagentModel: cold.observedSubagentModel }
+            : {}),
           data: page.data,
           nextCursor: page.nextCursor ?? null,
         });

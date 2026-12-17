@@ -104,6 +104,7 @@ export interface SafeHistoryPageResult {
   readonly turns: RelatedThreadTurn[];
   readonly nextRawCursor: string | null;
   readonly cursorMode: "native" | "legacy";
+  readonly observedSubagentModel?: string;
   readonly bodyUnavailableReason?: RelatedThreadBodyUnavailableReason;
 }
 
@@ -883,6 +884,7 @@ export async function readSafeRelatedHistoryPage(input: {
   }
 
   let page: TurnsListPageResponse;
+  let observedSubagentModel: string | undefined;
   if (owner === "external") {
     let raw: unknown;
     try {
@@ -934,6 +936,7 @@ export async function readSafeRelatedHistoryPage(input: {
       throw new RpcError("related-thread/invalid-cursor", "Invalid scoped Host history cursor.");
     }
     page = { data, nextCursor };
+    observedSubagentModel = scoped.observedSubagentModel;
   } else {
     page = await host.request<TurnsListPageResponse>("thread/turns/list", {
       threadId: thread.id,
@@ -962,5 +965,6 @@ export async function readSafeRelatedHistoryPage(input: {
     nextRawCursor:
       typeof page.nextCursor === "string" && page.nextCursor.length > 0 ? page.nextCursor : null,
     cursorMode: "native",
+    ...(observedSubagentModel ? { observedSubagentModel } : {}),
   };
 }

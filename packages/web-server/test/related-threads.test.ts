@@ -101,6 +101,7 @@ interface MockHostThread extends ChThread {
   listedUnderParent?: boolean;
   /** Simulate Host read-only refusal (cold Kimi without snapshot or unknown Side Chat boundary). */
   hostReadUnavailableReason?: RelatedThreadBodyUnavailableReason;
+  observedSubagentModel?: string;
 }
 
 function createMockHost(options?: {
@@ -229,6 +230,9 @@ function createMockHost(options?: {
             mode: "readHistory",
             owner: "external",
             bodyAvailable: true,
+            ...(row.observedSubagentModel
+              ? { observedSubagentModel: row.observedSubagentModel }
+              : {}),
             data: slice,
             nextCursor,
           } as T;
@@ -911,13 +915,16 @@ it("rejects stale-epoch cursors and verifies official reads omitting parentThrea
     parentThreadId: "parent-1",
     source: { subAgent: { thread_spawn: { parent_thread_id: "parent-1" } } },
   });
-  // Legacy non-paginated external child (e.g. Kiro summary-style body)
-  mock.add("kiro-sub", root, {
+  // A legacy external child with a Model observed in its own scoped history.
+  mock.add("legacy-external-sub", root, {
     owner: "external",
     harnessId: "claude-code",
     historyMode: "legacy",
     parentThreadId: "parent-1",
     source: { subAgent: { thread_spawn: { parent_thread_id: "parent-1" } } },
+    model: "inherited-model",
+    reasoningEffort: "high",
+    observedSubagentModel: "child-model",
     listedUnderParent: true,
     turns: [makeTurn("k1", "Audit files", "Summary: 3 files checked")],
   });
@@ -1027,13 +1034,20 @@ it("rejects stale-epoch cursors and verifies official reads omitting parentThrea
   assert.equal(mock.requests.length, noHostReads);
 
   // Legacy non-paginated external subagent reads cleanly without thread/resume
-  const kiroRead = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
-    args: { hostId: "local", parentId: "parent-1", childId: "kiro-sub", kind: "subagent" },
+  const legacyRead = await rpc.dispatch(RELATED_THREADS_READ_METHOD, {
+    args: {
+      hostId: "local",
+      parentId: "parent-1",
+      childId: "legacy-external-sub",
+      kind: "subagent",
+    },
   });
-  assert.equal(kiroRead.ok, true);
-  const kiroVal = kiroRead.value as RelatedThreadReadResponse;
-  assert.equal(kiroVal.turns.length, 1);
-  assert.equal(kiroVal.hasOlder, false);
+  assert.ok(legacyRead.ok);
+  const legacyValue = legacyRead.value as RelatedThreadReadResponse;
+  assert.equal(legacyValue.summary.model, "child-model");
+  assert.equal(legacyValue.summary.reasoningEffort, null);
+  assert.equal(legacyValue.turns.length, 1);
+  assert.equal(legacyValue.hasOlder, false);
   assert.equal(mock.snapshotCalls, 0);
 });
 

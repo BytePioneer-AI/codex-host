@@ -513,6 +513,8 @@ export interface HostTurnSnapshot {
 
 export interface HostThreadSnapshot {
   turns: HostTurnSnapshot[];
+  /** Last concrete Model observed in this Subagent's own stored transcript, not its routing defaults. */
+  observedSubagentModel?: string;
   /** Current Native Session configuration observed with this history read. */
   state?: HarnessSessionState;
   /** True when this Harness's plan outlives a single Turn and should replay on read. */

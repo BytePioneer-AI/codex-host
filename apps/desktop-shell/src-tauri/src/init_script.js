@@ -196,6 +196,8 @@ function __codexhostDesktopShellInit(config) {
         ? value
         : "unsupported";
 
+    const normalizeMode = (value) => (value === "badge" || value === "both" ? value : "banner");
+
     const dispatchNotificationClick = (payload) => {
       const normalized = {};
       if (payload && typeof payload === "object") {
@@ -229,12 +231,24 @@ function __codexhostDesktopShellInit(config) {
         return {
           enabled: Boolean(raw?.enabled),
           permission: normalizePermission(raw?.permission),
+          mode: normalizeMode(raw?.mode),
+          badgeSupported: raw?.badgeSupported === true,
         };
       },
       requestPermission: async () =>
         normalizePermission(await invoke("notification_request_permission")),
       setEnabled: async (enabled) =>
         Boolean(await invoke("notification_set_enabled", { enabled: Boolean(enabled) })),
+      setMode: async (mode) =>
+        normalizeMode(await invoke("notification_set_mode", { mode: normalizeMode(mode) })),
+      setBadgeCount: async (count) => {
+        const value = Math.floor(Number(count));
+        return Boolean(
+          await invoke("notification_set_badge_count", {
+            count: Number.isFinite(value) && value > 0 ? value : 0,
+          }),
+        );
+      },
       send: async (payload) =>
         Boolean(
           await invoke("notification_send", {

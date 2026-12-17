@@ -10,6 +10,8 @@
     "allow-notification-get-state",
     "allow-notification-request-permission",
     "allow-notification-set-enabled",
+    "allow-notification-set-mode",
+    "allow-notification-set-badge-count",
     "allow-notification-send",
     "allow-notification-open-settings"
   ]

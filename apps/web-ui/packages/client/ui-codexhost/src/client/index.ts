@@ -155,7 +155,7 @@ import {
   parseRelayMigrationProgressPayload,
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
-import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
+import { SessionOpeningNotice, SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
   ComposerAttachment,
@@ -207,11 +207,20 @@ import { watchAuthentication } from "./auth-watch.ts";
 import { watchReleaseAnnouncement } from "./release-announcement.ts";
 import {
   ensureServiceWorker,
+  isViewingNotificationTarget,
   resubmitNotifications,
-  shouldDeliverShellNotification,
 } from "./notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-web";
 import type { PwaInstallFace } from "./PwaInstallRow.tsx";
+import {
+  acknowledgeShellBadge,
+  isMainViewCoveredByPanel,
+  isViewingMainSession,
+  recordShellBadgeNotification,
+  startShellBadge,
+  stopShellBadge,
+  type ShellBadgeSource,
+} from "./shell-badge.ts";
 import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
 import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
@@ -827,7 +836,6 @@ export function apply(ctx: ClientContext): void {
       openRelatedList,
       openSideChat,
       openSession: (targetSessionId) => {
-        scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(targetSessionId);
       },
     };
@@ -967,7 +975,6 @@ export function apply(ctx: ClientContext): void {
         workspaceId === undefined ? undefined : { workspaceId },
       );
       await scope.modelDirectories.startWithRole(sessionId, role);
-      scope.layout.selectPanel(null);
       scope.uiWorkspace.openSession(sessionId);
     };
     scope.slots.inject("main", () =>
@@ -1023,7 +1030,6 @@ export function apply(ctx: ClientContext): void {
         scope.layout.selectPanel(null);
       },
       openNativeThread: (threadId) => {
-        scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(threadId as SessionId);
       },
       isGroupPanelActive: () =>
@@ -1335,7 +1341,6 @@ export function apply(ctx: ClientContext): void {
             groupStore.jumpToMemberThread(roomId, threadId);
           },
           openNativeThread: (threadId) => {
-            scope.layout.selectPanel(null);
             scope.uiWorkspace.openSession(threadId as SessionId);
           },
           workspaceFiles: scope.remote.workspaceFiles,
@@ -1628,7 +1633,6 @@ export function apply(ctx: ClientContext): void {
   registerDroppedFolders(ctx);
   const face = {
     openSession: (sessionId: string) => {
-      ctx.layout.selectPanel(null);
       ctx.uiWorkspace.openSession(sessionId as SessionId);
     },
   };
@@ -2090,6 +2094,17 @@ export function apply(ctx: ClientContext): void {
       SessionOpeningNotice,
     ),
   );
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "codexhost.session-opening-overlay",
+        locale: NS,
+        inject: () => ({ navigation: ctx.uiWorkspace }),
+      },
+      SessionOpeningOverlayNotice,
+    ),
+  );
   ctx.slots.inject("conversation.input.dock", () =>
     ctx.slots.register(
       {
@@ -2164,27 +2179,94 @@ export function apply(ctx: ClientContext): void {
   // Deep links (`?session=<id>` or `?room=<id>`, used by notification clicks) and service-worker messages.
   ensureServiceWorker();
   resubmitNotifications();
+  ctx.inject(["uiSession", "layout"], (scope) => {
+    scope.effect(
+      () =>
+        scope.uiSession.registerMainViewCoverage(
+          () => isMainViewCoveredByPanel(scope.layout.panelInfo.getSnapshot().activePanelId),
+          (listener) => scope.layout.panelInfo.subscribe(listener),
+        ),
+      "ui-codexhost: suppress main auto-read while covered by a panel",
+    );
+  });
   const shellNotifications = getShellNotificationBridge();
   if (shellNotifications !== undefined) {
+    const mainViewSource = {
+      session: (sessionId: string) => ctx.sessions.list.getSnapshot().byId[sessionId as SessionId],
+      isFocused: () => document.visibilityState === "visible" && document.hasFocus(),
+      isMainViewCovered: () =>
+        isMainViewCoveredByPanel(ctx.layout.panelInfo.getSnapshot().activePanelId),
+    };
+    ctx.inject(["uiSession", "conversation"], (scope) => {
+      const splitWorkspace = scope.conversation.splitWorkspace;
+      const badgeSource: ShellBadgeSource = {
+        ...mainViewSource,
+        statuses: () => scope.uiSession.sessionStatus.getSnapshot(),
+        isArchived: (sessionId) =>
+          ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId),
+        visibleSplitPaneSessions: () =>
+          new Set<string>(
+            (splitWorkspace?.getSnapshot().panes ?? []).flatMap((pane) =>
+              pane.sessionId === undefined ? [] : [pane.sessionId],
+            ),
+          ),
+      };
+      const sync = startShellBadge(shellNotifications, badgeSource);
+      scope.effect(
+        () => splitWorkspace?.subscribe(sync) ?? (() => {}),
+        "ui-codexhost: application badge visible split panes",
+      );
+      scope.effect(
+        () => ctx.layout.panelInfo.subscribe(sync),
+        "ui-codexhost: application badge main view coverage",
+      );
+      scope.effect(
+        () => scope.uiSession.sessionStatus.subscribe(sync),
+        "ui-codexhost: application badge session status",
+      );
+      scope.effect(
+        () => ctx.sessions.list.subscribe(sync),
+        "ui-codexhost: application badge session list",
+      );
+      scope.effect(
+        () => ctx.workspaces.list.subscribe(sync),
+        "ui-codexhost: application badge archive state",
+      );
+      scope.effect(
+        () => scope.uiSession.onCompletionsRead(acknowledgeShellBadge),
+        "ui-codexhost: clear badge notifications when marked read",
+      );
+      scope.effect(() => {
+        window.addEventListener("focus", sync);
+        window.addEventListener("blur", sync);
+        document.addEventListener("visibilitychange", sync);
+        return () => {
+          window.removeEventListener("focus", sync);
+          window.removeEventListener("blur", sync);
+          document.removeEventListener("visibilitychange", sync);
+          stopShellBadge();
+        };
+      }, "ui-codexhost: application badge window focus");
+    });
     ctx.effect(
       () =>
         ctx.remote.$on("codexhost/notification", (message) => {
           void (async () => {
             const state = await shellNotifications.getState().catch(() => undefined);
-            if (state === undefined) return;
-            const deliver = shouldDeliverShellNotification({
-              enabled: state.enabled,
-              permission: state.permission,
+            if (state === undefined || !state.enabled) return;
+            const viewingTarget = isViewingNotificationTarget({
               visibilityState: document.visibilityState,
               hasFocus: document.hasFocus(),
               ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
               ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              isSessionInMainView: (sessionId) =>
-                (ctx.sessions.list.getSnapshot().byId[sessionId as SessionId]?.retainedBy
-                  .mainView ?? 0) > 0,
+              // The badge tracker relies on the same predicate: a covered main view is not seen.
+              isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
               isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
             });
-            if (!deliver) return;
+            if (viewingTarget) return;
+            // Dock badge counting does not require banner permission; record before gating banners.
+            recordShellBadgeNotification(message.sessionId);
+            if (state.permission !== "granted") return;
             await shellNotifications
               .send({
                 kind: message.kind,

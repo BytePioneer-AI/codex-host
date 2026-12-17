@@ -327,7 +327,7 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
     // Transient curl timeout errors must never leak to stderr!
     expect(res.stderr).toBe("");
     expect(res.stdout).toContain("[1/3] Downloading codexhost-relay-v2 v0.56.0 (source: CNB)...");
-    expect(res.stdout).toContain("CNB unavailable, falling back to GitHub...");
+    expect(res.stdout).toContain("falling back to GitHub...");
     expect(res.stdout).toContain("RESULT=v0.56.0|CNB|GitHub");
 
     const downloaded = await readFile(destBin, "utf8");
@@ -336,6 +336,72 @@ describe.skipIf(process.platform === "win32")("services/relay-v2/install.sh", ()
     // Must never hit CNB /releases/latest/download/<binary> directly
     const requests = await readFile(logFile, "utf8");
     expect(requests).not.toContain(`/releases/latest/download/${assetName}`);
+  });
+
+  it("picks R2 (dl.chost.dev) when CNB returns 429 and GitHub is slow/failing", async () => {
+    const root = await makeTempWorkspace();
+    const assetName = "codexhost-relay-v2-linux-amd64";
+    const binaryBody = "fake-relay-v2-r2-payload-v0.57.0";
+    const binarySha = sha256Hex(binaryBody);
+
+    const r2Manifest = JSON.stringify({
+      schemaVersion: 1,
+      tagName: "v0.57.0",
+      version: "0.57.0",
+      assets: [{ name: assetName, size: binaryBody.length, sha256: binarySha }],
+    });
+
+    const r2LatestUrl = "https://dl.chost.dev/relay-v2/latest.json";
+    const cnbLatestUrl =
+      "https://cnb.cool/BytePioneer-AI/codex-host/-/releases/latest/download/release-manifest.json";
+    const ghLatestUrl =
+      "https://github.com/BytePioneer-AI/codex-host/releases/latest/download/release-manifest.json";
+    const r2BinUrl = `https://dl.chost.dev/relay-v2/v0.57.0/${assetName}`;
+    const cnbBinUrl = `https://cnb.cool/BytePioneer-AI/codex-host/-/releases/download/v0.57.0/${assetName}`;
+    const ghBinUrl = `https://github.com/BytePioneer-AI/codex-host/releases/download/v0.57.0/${assetName}`;
+
+    const { binDir } = await createCurlStub(root, {
+      [`GET ${r2LatestUrl}`]: { ok: true, body: r2Manifest, delay: "0" },
+      [`GET ${cnbLatestUrl}`]: {
+        ok: false,
+        exitCode: 22,
+        stderr: "curl: (22) The requested URL returned error: 429\n",
+      },
+      [`GET ${ghLatestUrl}`]: {
+        ok: false,
+        exitCode: 28,
+        delay: "0.2",
+        stderr: "curl: (28) SSL connection timeout\n",
+      },
+      [`RANGE:0-0 ${r2BinUrl}`]: { ok: true, body: "x", delay: "0" },
+      [`RANGE:0-0 ${cnbBinUrl}`]: {
+        ok: false,
+        exitCode: 22,
+        stderr: "curl: (22) The requested URL returned error: 429\n",
+      },
+      [`RANGE:0-0 ${ghBinUrl}`]: { ok: true, body: "x", delay: "0.4" },
+      [`GET ${r2BinUrl}`]: { ok: true, body: binaryBody },
+    });
+
+    const destBin = path.join(root, "out-r2-bin");
+    const res = runSnippet(
+      `source "${INSTALL_SCRIPT}"
+      WORK_DIR="${root}/work"
+      mkdir -p "$WORK_DIR"
+      ASSET_NAME="${assetName}"
+      resolve_release_metadata
+      expected_sha="$(extract_manifest_asset_sha256 "$WORK_DIR/release-manifest.json" "$ASSET_NAME")"
+      race_binary_mirrors "$RELEASE_TAG" "$ASSET_NAME"
+      download_binary_with_fallback "${destBin}" "$expected_sha"
+      printf 'RESULT=%s|%s|%s\n' "$RELEASE_TAG" "$PRIMARY_SOURCE" "$DOWNLOAD_SOURCE"`,
+      { binDir },
+    );
+
+    expect(res.status).toBe(0);
+    expect(res.stderr).toBe("");
+    expect(res.stdout).toContain("[1/3] Downloading codexhost-relay-v2 v0.57.0 (source: R2)...");
+    expect(res.stdout).toContain("RESULT=v0.57.0|R2|R2");
+    expect(await readFile(destBin, "utf8")).toBe(binaryBody);
   });
 
   it("verifies local health across bare-ip, proxy, and fresh domain ACME modes", async () => {

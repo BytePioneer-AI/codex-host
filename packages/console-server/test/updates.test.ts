@@ -19,6 +19,13 @@ const discovery = vi.hoisted(() => ({
   cnb: vi.fn(async (): Promise<UpdateManager.CodexhostLatestRelease> => {
     throw new Error("CNB unavailable in default mock");
   }),
+  r2: vi.fn(
+    async (
+      _options?: UpdateManager.R2ReleaseFetchOptions,
+    ): Promise<UpdateManager.CodexhostLatestRelease> => {
+      throw new Error("R2 unavailable in default mock");
+    },
+  ),
 }));
 // The user's npm and its registry are external: every npm release is installable by default.
 const npmRegistry = vi.hoisted(() => ({
@@ -41,6 +48,12 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     fetchLatestGitHubRelease: discovery.http,
     fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
+    fetchLatestR2Release: discovery.r2,
+    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) =>
+      original.fetchLatestRelease({
+        fetchR2: (signal) => discovery.r2({ signal }),
+        ...fetchOptions,
+      }),
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (

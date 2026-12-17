@@ -79,7 +79,7 @@ import {
   isLinkedGitWorktreeOf,
   startWithDelegationWorktree,
 } from "./delegation-worktree.js";
-import { normalizePathKey } from "./delegation-worktree-paths.js";
+import { resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
 import {
   backfillFormerSeatThreads,
@@ -122,8 +122,10 @@ import { roleSnapshot } from "./role-threads.js";
 export type GroupRoomStore = Pick<
   MappingStore,
   | "listGroupRooms"
+  | "listGroupRoomsStrict"
   | "listGroupRoomIds"
   | "getGroupRoom"
+  | "getGroupRoomStrict"
   | "saveGroupRoom"
   | "deleteGroupRoom"
   | "appendGroupMessage"
@@ -2113,7 +2115,19 @@ export class GroupRoomHost {
       if (input.expectedGroupMember !== undefined) {
         const expected = input.expectedGroupMember;
         await this.#lock(expected.roomId, async () => {
-          const room = await this.options.store.getGroupRoom(expected.roomId);
+          let room: GroupRoom | null;
+          if (input.rebindGroupMembers) {
+            try {
+              room = await this.options.store.getGroupRoomStrict(expected.roomId);
+            } catch (error) {
+              throw new DelegationControlError(
+                "DELEGATION_FAILED",
+                `Group handoff could not read group room "${expected.roomId}": ${nonBlankErrorMessage(error, "Group room is unavailable")}`,
+              );
+            }
+          } else {
+            room = await this.options.store.getGroupRoom(expected.roomId);
+          }
           const member = room?.members.find((m) => m.memberId === expected.memberId);
           if (!room || !member || member.status === "removed") {
             throw invalid("This group member is no longer active in the group.");
@@ -2146,7 +2160,15 @@ export class GroupRoomHost {
           "Cannot hand off this group member while a group Turn is still running. Wait for it to finish or turn off group seat sync.",
         );
       }
-      const rooms = await this.options.store.listGroupRooms();
+      let rooms: GroupRoom[];
+      try {
+        rooms = await this.options.store.listGroupRoomsStrict();
+      } catch (error) {
+        throw new DelegationControlError(
+          "DELEGATION_FAILED",
+          `Group handoff could not read group rooms: ${nonBlankErrorMessage(error, "Group rooms are unavailable")}`,
+        );
+      }
       const isGroupMember = rooms.some((room) =>
         room.members.some(
           (member) =>
@@ -2302,6 +2324,7 @@ export class GroupRoomHost {
     const roomIds = [...new Set(candidates.map((candidate) => candidate.roomId))].sort();
     if (roomIds.length === 0) return { reboundGroups: [], failures: [] };
     const sourceCwd = input.targetThread.sourceCwd ?? targetCwd;
+    const targetPathKey = await resolvePathComparisonKey(targetCwd);
     const expected = input.expectedGroupMember;
     try {
       return await this.#withRoomLocks(roomIds, async () => {
@@ -2315,58 +2338,70 @@ export class GroupRoomHost {
         const prepared: Prepared[] = [];
         const validationFailures: ThreadHandoffGroupRebindFailure[] = [];
         for (const candidate of candidates) {
-          const room = await this.options.store.getGroupRoom(candidate.roomId);
-          if (!room) {
+          try {
+            const room = await this.options.store.getGroupRoomStrict(candidate.roomId);
+            if (!room) {
+              validationFailures.push({
+                roomId: candidate.roomId,
+                roomTitle: candidate.roomTitle,
+                memberId: candidate.memberId,
+                displayName: candidate.displayName,
+                message: "Group room no longer exists.",
+              });
+              continue;
+            }
+            const member = this.#handoffMatchingMember(room, input.sourceThreadId, expected);
+            if (!member || member.memberId !== candidate.memberId) {
+              validationFailures.push({
+                roomId: room.roomId,
+                roomTitle: room.title,
+                memberId: candidate.memberId,
+                displayName: candidate.displayName,
+                message: "Group member seat changed during handoff; no group seats were updated.",
+              });
+              continue;
+            }
+            if (
+              room.members.some(
+                (m) =>
+                  m.status !== "removed" &&
+                  m.hostId === undefined &&
+                  m.threadId === input.targetThread.threadId,
+              )
+            ) {
+              validationFailures.push({
+                roomId: room.roomId,
+                roomTitle: room.title,
+                memberId: member.memberId,
+                displayName: member.displayName,
+                message: "Target Thread is already a member of this room.",
+              });
+              continue;
+            }
+            const cwd =
+              (await this.#memberWorkspaceCwd(room, member, sourceCwd)) ?? room.defaultCwd;
+            if ((await resolvePathComparisonKey(cwd)) !== targetPathKey) {
+              validationFailures.push({
+                roomId: room.roomId,
+                roomTitle: room.title,
+                memberId: member.memberId,
+                displayName: member.displayName,
+                message: `Group handoff workspace conflict: this seat now resolves to '${cwd}', but the handoff target uses '${targetCwd}'. No group seats were updated.`,
+              });
+              continue;
+            }
+            const delivered = await this.#handoffDeliveredInfo(room, member);
+            prepared.push({ room, member, ...delivered });
+          } catch (error) {
+            this.options.diagnose(error);
             validationFailures.push({
               roomId: candidate.roomId,
               roomTitle: candidate.roomTitle,
               memberId: candidate.memberId,
               displayName: candidate.displayName,
-              message: "Group room no longer exists.",
+              message: `${nonBlankErrorMessage(error, "Failed to prepare group seat handoff update.")} No group seats were updated.`,
             });
-            continue;
           }
-          const member = this.#handoffMatchingMember(room, input.sourceThreadId, expected);
-          if (!member || member.memberId !== candidate.memberId) {
-            validationFailures.push({
-              roomId: room.roomId,
-              roomTitle: room.title,
-              memberId: candidate.memberId,
-              displayName: candidate.displayName,
-              message: "Group member seat changed during handoff; no group seats were updated.",
-            });
-            continue;
-          }
-          if (
-            room.members.some(
-              (m) =>
-                m.status !== "removed" &&
-                m.hostId === undefined &&
-                m.threadId === input.targetThread.threadId,
-            )
-          ) {
-            validationFailures.push({
-              roomId: room.roomId,
-              roomTitle: room.title,
-              memberId: member.memberId,
-              displayName: member.displayName,
-              message: "Target Thread is already a member of this room.",
-            });
-            continue;
-          }
-          const cwd = (await this.#memberWorkspaceCwd(room, member, sourceCwd)) ?? room.defaultCwd;
-          if (normalizePathKey(cwd) !== normalizePathKey(targetCwd)) {
-            validationFailures.push({
-              roomId: room.roomId,
-              roomTitle: room.title,
-              memberId: member.memberId,
-              displayName: member.displayName,
-              message: `Group handoff workspace conflict: this seat now resolves to '${cwd}', but the handoff target uses '${targetCwd}'. No group seats were updated.`,
-            });
-            continue;
-          }
-          const delivered = await this.#handoffDeliveredInfo(room, member);
-          prepared.push({ room, member, ...delivered });
         }
         if (validationFailures.length > 0) {
           return { reboundGroups: [], failures: validationFailures };
@@ -2376,7 +2411,9 @@ export class GroupRoomHost {
         for (const entry of prepared) {
           const { room, member, nextDeliveredSeq } = entry;
           try {
+            const legacyPinned = this.#isLegacyPinnedMember(member);
             replaceSeatThread(member, input.targetThread, { createdByRoom: false });
+            if (legacyPinned) member.cwdPinned = true;
             member.cwd = targetCwd;
             member.lastDeliveredSeq = nextDeliveredSeq;
             room.rosterVersion++;
@@ -2446,7 +2483,10 @@ export class GroupRoomHost {
     }
     let rooms: GroupRoom[];
     try {
-      rooms = await this.options.store.listGroupRooms();
+      rooms =
+        input.targetThread.cwd !== undefined
+          ? await this.options.store.listGroupRoomsStrict()
+          : await this.options.store.listGroupRooms();
     } catch (error) {
       this.options.diagnose(error);
       return {
@@ -2625,11 +2665,14 @@ export class GroupRoomHost {
     sourceThreadId: HostThreadId;
     sourceCwd: string;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember | undefined;
-  }): Promise<{ cwd?: string; title: string } | undefined> {
+  }): Promise<
+    | { cwd?: string; title: string; projectlessWorkspace?: GroupRoom["projectlessWorkspace"] }
+    | undefined
+  > {
     if (this.#closed) return undefined;
     let rooms: GroupRoom[];
     try {
-      rooms = await this.options.store.listGroupRooms();
+      rooms = await this.options.store.listGroupRoomsStrict();
     } catch (error) {
       this.options.diagnose(error);
       throw new DelegationControlError(
@@ -2653,7 +2696,7 @@ export class GroupRoomHost {
           if (!lockedIds.has(roomSnapshot.roomId)) continue;
           let room: GroupRoom | null;
           try {
-            room = await this.options.store.getGroupRoom(roomSnapshot.roomId);
+            room = await this.options.store.getGroupRoomStrict(roomSnapshot.roomId);
           } catch (error) {
             throw new DelegationControlError(
               "DELEGATION_FAILED",
@@ -2680,7 +2723,10 @@ export class GroupRoomHost {
           );
         }
         if (seats.length === 0) return undefined;
-        if (new Set(seats.map((seat) => normalizePathKey(seat.cwd))).size > 1) {
+        const seatPathKeys = await Promise.all(
+          seats.map((seat) => resolvePathComparisonKey(seat.cwd)),
+        );
+        if (new Set(seatPathKeys).size > 1) {
           const details = seats
             .map(
               (seat) =>
@@ -2698,9 +2744,17 @@ export class GroupRoomHost {
                 seat.room.roomId === expected.roomId && seat.member.memberId === expected.memberId,
             )
           : undefined;
+        const targetSeat = titleSeat ?? seats[0]!;
+        const projectlessWorkspace =
+          targetSeat.room.projectlessWorkspace !== undefined &&
+          (await resolvePathComparisonKey(targetSeat.cwd)) ===
+            (await resolvePathComparisonKey(targetSeat.room.defaultCwd))
+            ? targetSeat.room.projectlessWorkspace
+            : undefined;
         return {
           cwd: seats[0]!.cwd,
-          title: (titleSeat ?? seats[0]!).member.displayName,
+          title: targetSeat.member.displayName,
+          ...(projectlessWorkspace ? { projectlessWorkspace } : {}),
         };
       });
     } catch (error) {
@@ -2949,6 +3003,7 @@ export class GroupRoomHost {
     // Pause the seat's Thread across every room for the whole inspect/create/swap window: the
     // room lock above covers this room only, while another room holding the same Thread could
     // otherwise start a Turn on it before the seat moves off.
+    const legacyPinned = this.#isLegacyPinnedMember(member);
     const release = this.#pauseSeatThread(previousKey);
     try {
       const config = await this.#inspectIdleSeat(member);
@@ -3015,6 +3070,7 @@ export class GroupRoomHost {
         ({ threadId } = await this.options.createThread(resetInput));
       }
       try {
+        if (legacyPinned) member.cwdPinned = true;
         const { room: saved, member: seat } = await this.#swapSeat(
           room,
           member,
@@ -3202,9 +3258,24 @@ export class GroupRoomHost {
   }
 
   /**
+   * Pre-`cwdPinned` room-created local seats stored their initial explicit cwd on the member.
+   * Only a seat whose current Thread is still the room-created one (no previous Threads) proves
+   * that cwd was chosen explicitly rather than inherited from an attached, rebound or reset Thread.
+   */
+  #isLegacyPinnedMember(member: GroupMember): boolean {
+    return (
+      member.hostId === undefined &&
+      member.cwdPinned === undefined &&
+      member.threadCreatedByRoom === true &&
+      (member.formerThreadIds?.length ?? 0) === 0 &&
+      member.cwd !== undefined
+    );
+  }
+
+  /**
    * Workspace for a local seat. Remote seats keep their remote checkout; explicit cwd/worktree
-   * seats and legacy linked worktrees keep their current checkout; other local seats follow the
-   * room's current defaultCwd.
+   * seats, qualifying legacy explicit-cwd seats and legacy linked worktrees keep their current
+   * checkout; other local seats follow the room's current defaultCwd.
    */
   async #memberWorkspaceCwd(
     room: GroupRoom,
@@ -3219,6 +3290,7 @@ export class GroupRoomHost {
     ) {
       return currentCwd;
     }
+    if (this.#isLegacyPinnedMember(member)) return member.cwd ?? currentCwd ?? room.defaultCwd;
     return room.defaultCwd;
   }
 

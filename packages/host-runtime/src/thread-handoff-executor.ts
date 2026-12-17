@@ -29,6 +29,7 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { threadDelegationEnvironment } from "./bearer-token.js";
+import { resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { errorMessage } from "./desktop-rpc.js";
 import {
   createExternalThreadRecordInput,
@@ -229,7 +230,14 @@ export interface ExecuteThreadHandoffInput {
     sourceThreadId: HostThreadId;
     sourceCwd: string;
     sourceTitle?: string | undefined;
-  }): Promise<{ cwd?: string | undefined; title?: string | undefined } | undefined>;
+  }): Promise<
+    | {
+        cwd?: string | undefined;
+        title?: string | undefined;
+        projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
+      }
+    | undefined
+  >;
   diagnose?(error: unknown): void;
 }
 
@@ -369,8 +377,15 @@ export async function executeThreadHandoff(
   }
 
   const sourceCwd = cwd;
+  let targetProjectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"];
   if (input.resolveHandoffTargetContext) {
-    let target: { cwd?: string | undefined; title?: string | undefined } | undefined;
+    let target:
+      | {
+          cwd?: string | undefined;
+          title?: string | undefined;
+          projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"];
+        }
+      | undefined;
     try {
       target = await input.resolveHandoffTargetContext({
         sourceThreadId: params.sourceThreadId,
@@ -382,7 +397,13 @@ export async function executeThreadHandoff(
     }
     if (target?.cwd !== undefined) cwd = target.cwd;
     if (target?.title !== undefined) title = target.title;
+    targetProjectlessWorkspace = target?.projectlessWorkspace;
   }
+  const targetWorkspaceChanged =
+    (await resolvePathComparisonKey(cwd)) !== (await resolvePathComparisonKey(sourceCwd));
+  const projectlessWorkspace = targetWorkspaceChanged
+    ? targetProjectlessWorkspace
+    : sourceProjectlessWorkspace;
 
   let sourceRole: AgentRole | undefined;
   if (!targetRole && sourceRoleSnapshot && input.getRole) {
@@ -464,7 +485,7 @@ export async function executeThreadHandoff(
     ...(targetThinkingOptionId ? { targetThinkingOptionId } : {}),
     ...(role ? { role } : {}),
     ...(roleSnapshot ? { roleSnapshot } : {}),
-    ...(sourceProjectlessWorkspace ? { projectlessWorkspace: sourceProjectlessWorkspace } : {}),
+    ...(projectlessWorkspace ? { projectlessWorkspace } : {}),
     contextText: built.value.contextText,
     metadata: built.value.metadata,
     repository,

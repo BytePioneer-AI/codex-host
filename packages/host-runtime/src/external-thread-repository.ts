@@ -333,8 +333,12 @@ export class ExternalThreadRepository {
   }
 
   listGroupRooms: GroupRoomStore["listGroupRooms"] = () => this.store.listGroupRooms();
+  listGroupRoomsStrict: GroupRoomStore["listGroupRoomsStrict"] = () =>
+    this.store.listGroupRoomsStrict();
   listGroupRoomIds: GroupRoomStore["listGroupRoomIds"] = () => this.store.listGroupRoomIds();
   getGroupRoom: GroupRoomStore["getGroupRoom"] = (id) => this.store.getGroupRoom(id);
+  getGroupRoomStrict: GroupRoomStore["getGroupRoomStrict"] = (id) =>
+    this.store.getGroupRoomStrict(id);
   readFormerGroupSeatThreads: GroupRoomStore["readFormerGroupSeatThreads"] = (room, signal) =>
     this.store.readFormerGroupSeatThreads(room, signal);
   saveGroupRoom: GroupRoomStore["saveGroupRoom"] = (room) => this.store.saveGroupRoom(room);

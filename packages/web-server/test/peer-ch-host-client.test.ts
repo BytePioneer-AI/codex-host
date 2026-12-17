@@ -198,7 +198,7 @@ it("dispatches connection+hello, drops malformed NDJSON lines, replays to late s
       updatedAt: "now",
     },
     () => {},
-    { allowLoopback: true },
+    { allowLoopback: true, reconnectGraceMs: 40, fastReconnectDelayMs: 20 },
   );
   const host = new PeerChHostClient(peer.chTransport());
   t.after(() => {
@@ -318,4 +318,142 @@ it("strips new extension tracking RPC params for legacy peers without extensionU
     },
   ]);
   host.close();
+});
+
+it("keeps peer state connected during reconnectGraceMs on transient drops and marks offline once grace expires or auth fails", async (t) => {
+  const token = "grace-secret";
+  const epoch = randomUUID();
+  let streamRes: ServerResponse | undefined;
+  let mode: "ok" | "fail-503" | "fail-401" = "ok";
+  let streamConnections = 0;
+
+  const server = createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      res.writeHead(401).end();
+      return;
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (url.pathname === "/api/peer/v1/manifest") {
+      res.setHeader("content-type", "application/json");
+      res.end(
+        JSON.stringify({
+          version: "1.0.0",
+          platform: "darwin",
+          hostname: "grace-peer",
+          epoch,
+          projects: [],
+        }),
+      );
+      return;
+    }
+    if (url.pathname === "/api/ch/v1/events") {
+      if (mode === "fail-503") {
+        res.writeHead(503).end();
+        return;
+      }
+      if (mode === "fail-401") {
+        res.writeHead(401).end();
+        return;
+      }
+      streamConnections += 1;
+      streamRes = res;
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      res.write(
+        JSON.stringify({
+          type: "hello",
+          version: 1,
+          cursor: { epoch, sequence: streamConnections },
+          reset: streamConnections === 1,
+        }) + "\n",
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+  const observedStates: string[] = [];
+  const peer = new PeerHostClient(
+    {
+      peerId: "grace-peer",
+      name: "Grace Peer",
+      origin,
+      token,
+      enabled: true,
+      createdAt: "now",
+      updatedAt: "now",
+    },
+    () => {
+      observedStates.push(peer.state);
+    },
+    { allowLoopback: true, reconnectGraceMs: 220, fastReconnectDelayMs: 25 },
+  );
+  const events: HostClientUpdate[] = [];
+  peer.subscribe((event) => events.push(event));
+  t.after(() => {
+    peer.close();
+    server.closeAllConnections();
+    server.close();
+  });
+
+  void peer.start();
+  for (let i = 0; i < 50 && peer.state !== "connected"; i++) await sleep(15);
+  assert.equal(peer.state, "connected");
+  assert.equal(peer.isStreamOnline, true);
+
+  // 1) Transient drop recovered within grace window must NEVER emit offline or connection: false.
+  observedStates.length = 0;
+  events.length = 0;
+  streamRes!.end();
+  for (let i = 0; i < 50 && streamConnections < 2; i++) await sleep(15);
+  await sleep(30);
+  assert.equal(streamConnections, 2);
+  assert.equal(peer.state, "connected");
+  assert.equal(peer.isStreamOnline, true);
+  assert.equal(
+    observedStates.includes("offline"),
+    false,
+    `transient reconnect should stay calm, saw states: ${observedStates.join(",")}`,
+  );
+  assert.equal(
+    events.some((e) => e.type === "connection" && e.online === false),
+    false,
+    "transient reconnect must not emit connection: false",
+  );
+  assert.ok(events.some((e) => e.type === "hello" && e.cursor.sequence === 2));
+
+  // 2) Prolonged disconnect beyond reconnectGraceMs stays connected initially, then emits offline.
+  mode = "fail-503";
+  observedStates.length = 0;
+  events.length = 0;
+  streamRes!.end();
+  await sleep(50);
+  assert.equal(peer.state, "connected", "should remain connected during grace window");
+  assert.equal(peer.isStreamOnline, true);
+
+  for (let i = 0; i < 40 && peer.state !== "offline"; i++) await sleep(20);
+  assert.equal(peer.state, "offline");
+  assert.equal(peer.isStreamOnline, false);
+  assert.ok(observedStates.includes("offline"));
+  assert.ok(events.some((e) => e.type === "connection" && e.online === false));
+
+  // Recover back to connected, then verify permanent auth error bypasses grace immediately.
+  mode = "ok";
+  for (let i = 0; i < 60 && peer.state !== "connected"; i++) await sleep(25);
+  assert.equal(peer.state, "connected");
+
+  mode = "fail-401";
+  events.length = 0;
+  const authDropStart = Date.now();
+  streamRes!.end();
+  for (let i = 0; i < 30 && peer.state !== "auth-error"; i++) await sleep(10);
+  assert.equal(peer.state, "auth-error");
+  assert.equal(peer.isStreamOnline, false);
+  assert.ok(
+    Date.now() - authDropStart < 200,
+    "permanent auth error must transition immediately without waiting for reconnectGraceMs",
+  );
+  assert.ok(events.some((e) => e.type === "connection" && e.online === false));
 });

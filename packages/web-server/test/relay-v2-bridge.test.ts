@@ -128,11 +128,19 @@ async function startMockRelayV2(
   const standbyPools = new Map<string, WebSocket[]>();
   const pendingPairs = new Map<string, { hostId: string; clientWs: WebSocket }>();
   const registrations: Array<{ hostId: string; appVersion: string; accessKey?: string }> = [];
+  const activePairs = new Set<{ clientWs: WebSocket; hostWs: WebSocket; blackhole: boolean }>();
+  const clientPacketTypes: number[] = [];
+  const hostPacketTypes: number[] = [];
   let standbyPairCount = 0;
   let incomingCount = 0;
 
   const forwardPair = (clientWs: WebSocket, hostWs: WebSocket, notifyHostPaired: boolean) => {
-    const forward = (src: WebSocket, dst: WebSocket) => {
+    const pair = { clientWs, hostWs, blackhole: false };
+    activePairs.add(pair);
+    const cleanupPair = () => {
+      activePairs.delete(pair);
+    };
+    const forward = (src: WebSocket, dst: WebSocket, fromClient: boolean) => {
       src.on("message", (data, isBinary) => {
         if (dst.readyState !== WebSocket.OPEN) return;
         if (!isBinary) {
@@ -141,6 +149,10 @@ async function startMockRelayV2(
           return;
         }
         const buf = rawToBuffer(data);
+        if (buf.length > 0) {
+          (fromClient ? clientPacketTypes : hostPacketTypes).push(buf[0]!);
+        }
+        if (pair.blackhole) return;
         if (options.enforceMaxFrameBytes && buf.length > RELAY_V2_MAX_FRAME_BYTES) {
           src.close(1009, "frame too large");
           dst.close(1009, "frame too large");
@@ -149,14 +161,15 @@ async function startMockRelayV2(
         dst.send(buf, { binary: true });
       });
       src.once("close", (code, reason) => {
+        cleanupPair();
         if (dst.readyState === WebSocket.OPEN || dst.readyState === WebSocket.CONNECTING) {
           const safeCode = code >= 1000 && code !== 1005 && code !== 1006 ? code : 1000;
           dst.close(safeCode, reason.toString("utf8"));
         }
       });
     };
-    forward(clientWs, hostWs);
-    forward(hostWs, clientWs);
+    forward(clientWs, hostWs, true);
+    forward(hostWs, clientWs, false);
     if (notifyHostPaired) {
       hostWs.send(JSON.stringify({ type: "paired" }));
     }
@@ -377,6 +390,21 @@ async function startMockRelayV2(
     getStandbyPairCount: () => standbyPairCount,
     getIncomingCount: () => incomingCount,
     standbyCount: (hostId: string) => (standbyPools.get(hostId) ?? []).length,
+    getActivePairCount: () => activePairs.size,
+    getClientPacketTypes: () => [...clientPacketTypes],
+    getHostPacketTypes: () => [...hostPacketTypes],
+    dropActivePairs() {
+      for (const pair of [...activePairs]) {
+        activePairs.delete(pair);
+        pair.clientWs.terminate();
+        pair.hostWs.terminate();
+      }
+    },
+    blackholeActivePairs() {
+      for (const pair of activePairs) {
+        pair.blackhole = true;
+      }
+    },
     drainAll(retryAfterMs = 150) {
       for (const entry of hosts.values()) {
         if (entry.ws.readyState === WebSocket.OPEN) {
@@ -2617,4 +2645,281 @@ it("keeps the Relay v2 client alive when a handshake times out against a silent 
   // this test process instead of passing silently.
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
+});
+
+it("resumes PeerRelayV2Tunnel sessions across outer WS drops without breaking in-flight HTTP/WS streams and falls back on ResumeReject", async (t) => {
+  const relayServer = await startMockRelayV2(t, { standbyPool: true });
+  const data = createTempData(t, "relay-v2-peer-resume-");
+  const id = relayIdentity(data);
+  const psk = "ch_peer_resume_psk_0123456789abcdef";
+
+  let backendStreamRes: ServerResponse | undefined;
+  let backendStreamClosedCount = 0;
+  let backendWs: WebSocket | undefined;
+  let backendWsCloseCount = 0;
+  const backendWsReceived: string[] = [];
+
+  const backend = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/api/ch/v1/events") {
+      backendStreamRes = res;
+      res.on("close", () => {
+        backendStreamClosedCount += 1;
+      });
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      res.write('{"seq":1}\n');
+      return;
+    }
+    if (url.pathname === "/api/ping") {
+      res.writeHead(200, { "content-type": "text/plain" }).end("pong");
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const backendWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  backend.on("upgrade", (req, socket, head) => {
+    backendWss.handleUpgrade(req, socket, head, (ws) => {
+      backendWs = ws;
+      ws.on("message", (payload) => {
+        const text = rawToBuffer(payload).toString("utf8");
+        backendWsReceived.push(text);
+        ws.send(`echo:${text}`, { binary: false });
+      });
+      ws.once("close", () => {
+        backendWsCloseCount += 1;
+      });
+    });
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    backendStreamRes?.destroy();
+    for (const c of backendWss.clients) c.terminate();
+    backendWss.close();
+    backend.close();
+  });
+
+  let registered = false;
+  let hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.8.0-peer-resume",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    resumeGraceMs: 60_000,
+    connecting: () => {},
+    registered: () => {
+      registered = true;
+    },
+    stopped: () => {},
+  });
+  t.after(() => hostClient.close());
+  await until(() => registered && relayServer.standbyCount(id.id) >= 1);
+
+  const tunnel = new PeerRelayV2Tunnel({
+    relayUrl: relayServer.baseUrl,
+    hostId: id.id,
+    token: psk,
+    allowLoopback: true,
+    resumeGraceMs: 10_000,
+    keepaliveIntervalMs: 0,
+  });
+  t.after(() => tunnel.close());
+  const localPort = await tunnel.ensureConnected();
+
+  // 1) Open an active streaming HTTP response AND an active WS stream over loopback.
+  const streamAbort = new AbortController();
+  t.after(() => streamAbort.abort());
+  const httpRes = await fetch(`http://127.0.0.1:${String(localPort)}/api/ch/v1/events`, {
+    signal: streamAbort.signal,
+  });
+  assert.equal(httpRes.status, 200);
+  assert.ok(httpRes.body);
+  const httpReader = httpRes.body.getReader();
+  const decoder = new TextDecoder();
+  let httpBuffer = "";
+  const readHttpLines = async (count: number): Promise<string[]> => {
+    const lines: string[] = [];
+    while (lines.length < count) {
+      let nl = httpBuffer.indexOf("\n");
+      while (nl >= 0 && lines.length < count) {
+        lines.push(httpBuffer.slice(0, nl));
+        httpBuffer = httpBuffer.slice(nl + 1);
+        nl = httpBuffer.indexOf("\n");
+      }
+      if (lines.length >= count) break;
+      const { value, done } = await httpReader.read();
+      assert.equal(done, false, "HTTP stream must not end unexpectedly during resume");
+      httpBuffer += decoder.decode(value, { stream: true });
+    }
+    return lines;
+  };
+  assert.deepEqual(await readHttpLines(1), ['{"seq":1}']);
+
+  const clientWs = new WebSocket(`ws://127.0.0.1:${String(localPort)}/api/remote.mux`, {
+    perMessageDeflate: false,
+  });
+  t.after(() => clientWs.terminate());
+  const wsMessages: string[] = [];
+  let clientWsClosed = false;
+  clientWs.on("message", (payload) => wsMessages.push(rawToBuffer(payload).toString("utf8")));
+  clientWs.once("close", () => {
+    clientWsClosed = true;
+  });
+  await once(clientWs, "open");
+  clientWs.send("before-drop");
+  await until(() => wsMessages.includes("echo:before-drop"));
+  assert.ok(backendStreamRes);
+  assert.ok(backendWs);
+
+  // 2) Force-drop the outer Relay WebSocket pair while both streams are active.
+  relayServer.dropActivePairs();
+  await until(() => !tunnel.connected);
+
+  // 3) Push data in both directions while the outer WebSocket is disconnected.
+  backendStreamRes.write('{"seq":2}\n');
+  backendWs.send("pushed-during-drop");
+  clientWs.send("sent-during-drop");
+
+  // 4) PeerRelayV2Tunnel auto-reconnects with 0x04 ResumeHello -> 0x05 ResumeOk and replays unacked frames.
+  await until(() => tunnel.connected);
+  assert.ok(
+    relayServer.getClientPacketTypes().includes(0x04),
+    "expected PeerRelayV2Tunnel to send 0x04 ResumeHello on reconnect",
+  );
+  assert.ok(
+    relayServer.getHostPacketTypes().includes(0x05),
+    "expected host to answer 0x05 ResumeOk",
+  );
+
+  assert.deepEqual(await readHttpLines(1), ['{"seq":2}']);
+  await until(
+    () => wsMessages.includes("pushed-during-drop") && wsMessages.includes("echo:sent-during-drop"),
+  );
+  assert.equal(clientWsClosed, false, "local WS stream must survive outer WS drop");
+  assert.equal(backendWsCloseCount, 0, "backend WS stream must survive outer WS drop");
+  assert.equal(backendStreamClosedCount, 0, "backend HTTP stream must survive outer WS drop");
+
+  // 5) Restarting the host clears server-side session state -> next resume gets 0x06 ResumeReject,
+  // cleanly fails old streams, and transparently falls back to fresh ClientHello on the same socket.
+  hostClient.close();
+  registered = false;
+  hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.8.0-peer-resume",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    resumeGraceMs: 60_000,
+    connecting: () => {},
+    registered: () => {
+      registered = true;
+    },
+    stopped: () => {},
+  });
+  await until(() => registered);
+  relayServer.dropActivePairs();
+
+  await until(() => clientWsClosed && tunnel.connected);
+  assert.ok(
+    relayServer.getHostPacketTypes().includes(0x06),
+    "expected 0x06 ResumeReject after host restart",
+  );
+  const pingRes = await fetch(`http://127.0.0.1:${String(localPort)}/api/ping`);
+  assert.equal(pingRes.status, 200);
+  assert.equal(await pingRes.text(), "pong");
+});
+
+it("sends application-level MUX_PING keepalive and recovers half-open outer sockets via session resume", async (t) => {
+  const relayServer = await startMockRelayV2(t, { standbyPool: true });
+  const data = createTempData(t, "relay-v2-peer-keepalive-");
+  const id = relayIdentity(data);
+  const psk = "ch_peer_keepalive_psk_0123456789abcd";
+
+  let backendWsCloseCount = 0;
+  const backend = createServer((_req, res) => {
+    res.writeHead(200).end("ok");
+  });
+  const backendWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  backend.on("upgrade", (req, socket, head) => {
+    backendWss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on("message", (payload) => {
+        ws.send(`echo:${rawToBuffer(payload).toString("utf8")}`, { binary: false });
+      });
+      ws.once("close", () => {
+        backendWsCloseCount += 1;
+      });
+    });
+  });
+  backend.listen(0, "127.0.0.1");
+  await once(backend, "listening");
+  const backendPort = (backend.address() as { port: number }).port;
+  t.after(() => {
+    for (const c of backendWss.clients) c.terminate();
+    backendWss.close();
+    backend.close();
+  });
+
+  let registered = false;
+  const hostClient = connectRelayV2({
+    relayUrl: relayServer.baseUrl,
+    identity: id,
+    appVersion: "1.8.0-keepalive",
+    localPort: () => backendPort,
+    getPskCandidates: () => [psk],
+    resumeGraceMs: 60_000,
+    connecting: () => {},
+    registered: () => {
+      registered = true;
+    },
+    stopped: () => {},
+  });
+  t.after(() => hostClient.close());
+  await until(() => registered && relayServer.standbyCount(id.id) >= 1);
+
+  const tunnel = new PeerRelayV2Tunnel({
+    relayUrl: relayServer.baseUrl,
+    hostId: id.id,
+    token: psk,
+    allowLoopback: true,
+    resumeGraceMs: 10_000,
+    keepaliveIntervalMs: 50,
+    keepaliveTimeoutMs: 120,
+  });
+  t.after(() => tunnel.close());
+  const localPort = await tunnel.ensureConnected();
+
+  const clientWs = new WebSocket(`ws://127.0.0.1:${String(localPort)}/api/remote.mux`, {
+    perMessageDeflate: false,
+  });
+  t.after(() => clientWs.terminate());
+  const replies: string[] = [];
+  clientWs.on("message", (payload) => replies.push(rawToBuffer(payload).toString("utf8")));
+  await once(clientWs, "open");
+  clientWs.send("hello");
+  await until(() => replies.includes("echo:hello"));
+
+  // 1) While idle on a healthy link, periodic MUX_PING / MUX_PONG encrypted frames flow without dropping.
+  const clientFramesBeforeIdle = relayServer
+    .getClientPacketTypes()
+    .filter((b) => b === 0x03).length;
+  const hostFramesBeforeIdle = relayServer.getHostPacketTypes().filter((b) => b === 0x03).length;
+  await until(
+    () =>
+      relayServer.getClientPacketTypes().filter((b) => b === 0x03).length >
+        clientFramesBeforeIdle &&
+      relayServer.getHostPacketTypes().filter((b) => b === 0x03).length > hostFramesBeforeIdle,
+  );
+  assert.equal(tunnel.connected, true);
+
+  // 2) Blackhole the active outer socket: keepalive timeout must terminate the dead socket,
+  // reconnect via 0x04 ResumeHello, and keep the inner WS stream alive.
+  relayServer.blackholeActivePairs();
+  await until(() => relayServer.getClientPacketTypes().includes(0x04));
+  await until(() => tunnel.connected);
+
+  clientWs.send("after-blackhole");
+  await until(() => replies.includes("echo:after-blackhole"));
+  assert.equal(backendWsCloseCount, 0);
 });

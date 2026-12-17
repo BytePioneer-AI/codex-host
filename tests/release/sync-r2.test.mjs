@@ -6,6 +6,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  parseSyncR2Arguments,
+  pruneR2Prefixes,
   selectR2PrefixesToPrune,
   shouldUpdateLatestManifest,
   syncR2Release,
@@ -321,5 +323,127 @@ describe("scripts/release/sync-r2.mjs", () => {
     expect(result.uploadedKeys).not.toContain("releases/latest/release-manifest.json");
     // Only v1.4.0 is outside keep=5 and unprotected; both currentTag (v1.5.0) and latestTag (v1.6.0) survive.
     expect(result.prunedPrefixes).toEqual(["releases/v1.4.0/"]);
+  });
+
+  it("prunes old relay-v2/v*/ prefixes beyond keep=10 without touching latest.json, install.sh, or releases/", async () => {
+    const awsCalls = [];
+    const runAws = vi.fn(async (args) => {
+      awsCalls.push(args);
+      if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+        expect(args).toContain("relay-v2/");
+        return JSON.stringify({
+          CommonPrefixes: [
+            { Prefix: "relay-v2/v0.40.0/" },
+            { Prefix: "relay-v2/v0.41.0/" },
+            { Prefix: "relay-v2/v0.42.0/" },
+            { Prefix: "relay-v2/v0.43.0/" },
+            { Prefix: "relay-v2/v0.44.0/" },
+            { Prefix: "relay-v2/v0.45.0/" },
+            { Prefix: "relay-v2/v0.46.0/" },
+            { Prefix: "relay-v2/v0.47.0/" },
+            { Prefix: "relay-v2/v0.48.0/" },
+            { Prefix: "relay-v2/v0.49.0/" },
+            { Prefix: "relay-v2/v0.50.0/" },
+            { Prefix: "relay-v2/v0.51.0/" },
+            { Prefix: "relay-v2/latest.json" },
+            { Prefix: "relay-v2/latest/" },
+            { Prefix: "releases/v0.40.0/" },
+            { Prefix: "install.sh" },
+          ],
+          IsTruncated: false,
+        });
+      }
+      return "";
+    });
+
+    const parsed = parseSyncR2Arguments(
+      [
+        "--prune-only",
+        "--prefix",
+        "relay-v2/",
+        "--keep",
+        "10",
+        "--current-tag",
+        "v0.40.0",
+        "--bucket",
+        "test-bucket",
+        "--endpoint",
+        "https://r2.example.test",
+      ],
+      {},
+    );
+    expect(parsed.pruneOnly).toBe(true);
+    expect(parsed.prefix).toBe("relay-v2/");
+    expect(parsed.keep).toBe(10);
+    expect(parsed.currentTag).toBe("v0.40.0");
+
+    const result = await pruneR2Prefixes({
+      ...parsed,
+      runAws,
+      log: () => undefined,
+    });
+
+    // v0.42.0..v0.51.0 are newest 10; v0.40.0 is protected by currentTag; only v0.41.0 is pruned.
+    expect(result).toEqual({
+      skipped: false,
+      prefix: "relay-v2/",
+      prunedPrefixes: ["relay-v2/v0.41.0/"],
+    });
+    const rmCalls = awsCalls.filter((args) => args[0] === "s3" && args[1] === "rm");
+    expect(rmCalls).toEqual([
+      [
+        "s3",
+        "rm",
+        "s3://test-bucket/relay-v2/v0.41.0/",
+        "--recursive",
+        "--endpoint-url",
+        "https://r2.example.test",
+      ],
+    ]);
+  });
+
+  it("protects relay-v2 latestTag across 10 consecutive prereleases when --latest-tag is passed", async () => {
+    const runAws = vi.fn(async (args) => {
+      if (args[0] === "s3api" && args[1] === "list-objects-v2") {
+        return JSON.stringify({
+          CommonPrefixes: [
+            { Prefix: "relay-v2/v0.9.0/" },
+            { Prefix: "relay-v2/v1.0.0/" },
+            ...Array.from({ length: 10 }, (_, idx) => ({
+              Prefix: `relay-v2/v1.1.0-rc.${idx + 1}/`,
+            })),
+          ],
+          IsTruncated: false,
+        });
+      }
+      return "";
+    });
+
+    const parsed = parseSyncR2Arguments(
+      [
+        "--prune-only",
+        "--prefix",
+        "relay-v2/",
+        "--keep",
+        "10",
+        "--current-tag",
+        "v1.1.0-rc.10",
+        "--latest-tag",
+        "v1.0.0",
+        "--bucket",
+        "test-bucket",
+        "--endpoint",
+        "https://r2.example.test",
+      ],
+      {},
+    );
+    expect(parsed.latestTag).toBe("v1.0.0");
+
+    const result = await pruneR2Prefixes({
+      ...parsed,
+      runAws,
+      log: () => undefined,
+    });
+    expect(result.prunedPrefixes).toEqual(["relay-v2/v0.9.0/"]);
   });
 });

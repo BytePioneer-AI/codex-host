@@ -11,6 +11,7 @@ BIN_PATH="${BIN_DIR}/${BIN_NAME}"
 SERVICE_NAME="codexhost-relay-v2"
 SERVICE_USER="codexhost-relay-v2"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+SYSTEMD_DIR="/run/systemd/system"
 
 DOMAIN=""
 PROXY_TARGET=""
@@ -19,8 +20,17 @@ PUBLIC_URL=""
 VERSION="latest"
 DATA_DIR="/var/lib/codexhost-relay-v2"
 ACME_EMAIL=""
+UNINSTALL=0
 TMP_BIN=""
 WORK_DIR=""
+
+C_RESET=""
+C_BOLD=""
+C_DIM=""
+C_GREEN=""
+C_YELLOW=""
+C_RED=""
+C_CYAN=""
 
 MODE=""
 LISTEN_ADDR=""
@@ -63,8 +73,33 @@ Options:
   --acme-email <email>    Optional ACME contact email (used with --domain)
   --version <tag>         Release version tag to install (default: latest)
   --data-dir <dir>        Persistent data directory (default: /var/lib/codexhost-relay-v2)
+  --uninstall             Stop service and remove binary, unit file, data directory, and user
   -h, --help              Show this help message
 EOF
+}
+
+init_colors() {
+  if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    C_RESET=$'\033[0m'
+    C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
+    C_GREEN=$'\033[32m'
+    C_YELLOW=$'\033[33m'
+    C_RED=$'\033[31m'
+    C_CYAN=$'\033[36m'
+  else
+    C_RESET=""
+    C_BOLD=""
+    C_DIM=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_RED=""
+    C_CYAN=""
+  fi
+}
+
+is_systemd_active() {
+  command -v systemctl >/dev/null 2>&1 && [[ -d "${SYSTEMD_DIR}" ]]
 }
 
 warn() {
@@ -558,9 +593,9 @@ download_binary_with_fallback() {
     local src="${DOWNLOAD_SOURCES[$idx]}"
     local url="${DOWNLOAD_URLS[$idx]}"
     if (( idx == 0 )); then
-      printf '[1/3] Downloading %s %s (source: %s)...\n' "${BIN_NAME}" "${RELEASE_TAG}" "${src}"
+      printf '[1/3] Downloading %s %s (%s)...' "${BIN_NAME}" "${RELEASE_TAG}" "${src}"
     else
-      printf '      %s unavailable, falling back to %s...\n' "${DOWNLOAD_SOURCES[$(( idx - 1 ))]}" "${src}"
+      printf '\n      %s unavailable, falling back to %s...' "${DOWNLOAD_SOURCES[$(( idx - 1 ))]}" "${src}"
     fi
     rm -f "${dest}"
     if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
@@ -568,11 +603,13 @@ download_binary_with_fallback() {
       "${url}" -o "${dest}" 2>/dev/null; then
       if verify_downloaded_file "${dest}" "${expected_sha}"; then
         DOWNLOAD_SOURCE="${src}"
+        printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
         return 0
       fi
     fi
   done
 
+  printf ' %s✗%s\n' "${C_RED}" "${C_RESET}"
   rm -f "${dest}"
   die "Failed to download ${ASSET_NAME} (${RELEASE_TAG}) from all configured mirrors (${DOWNLOAD_SOURCES[*]})."
 }
@@ -734,6 +771,10 @@ parse_args() {
         DATA_DIR="${1#*=}"
         shift
         ;;
+      --uninstall)
+        UNINSTALL=1
+        shift
+        ;;
       -h|--help)
         usage
         exit 0
@@ -878,8 +919,114 @@ verify_local_health() {
   return 1
 }
 
+uninstall_relay() {
+  if [[ -z "${DATA_DIR}" || "${DATA_DIR}" == "/" ]]; then
+    die "Refusing to remove unsafe --data-dir: ${DATA_DIR:-<empty>}"
+  fi
+
+  local has_systemd=0
+  if is_systemd_active; then
+    has_systemd=1
+    local stop_err=""
+    if ! stop_err="$(systemctl stop "${SERVICE_NAME}" 2>&1)"; then
+      local active_state=""
+      local stop_err_lc=""
+      active_state="$(systemctl is-active "${SERVICE_NAME}" 2>/dev/null || true)"
+      stop_err_lc="$(printf '%s' "${stop_err}" | tr '[:upper:]' '[:lower:]')"
+      case "${active_state}" in
+        inactive|unknown|failed)
+          ;;
+        "")
+          if [[ "${stop_err_lc}" != *"not loaded"* && "${stop_err_lc}" != *"not found"* && "${stop_err_lc}" != *"does not exist"* ]]; then
+            die "Failed to stop ${SERVICE_NAME}: ${stop_err:-unable to confirm service state}"
+          fi
+          ;;
+        *)
+          die "Failed to stop ${SERVICE_NAME} (state: ${active_state}): ${stop_err}"
+          ;;
+      esac
+    fi
+    systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
+  fi
+
+  rm -f "${SERVICE_FILE}" "${BIN_PATH}"
+  rm -rf "${DATA_DIR}"
+
+  if (( has_systemd == 1 )); then
+    systemctl daemon-reload 2>/dev/null || true
+  fi
+
+  if id -u "${SERVICE_USER}" >/dev/null 2>&1; then
+    if command -v userdel >/dev/null 2>&1; then
+      userdel "${SERVICE_USER}" 2>/dev/null || true
+    elif command -v deluser >/dev/null 2>&1; then
+      deluser "${SERVICE_USER}" 2>/dev/null || true
+    fi
+  fi
+
+  printf '%s✓%s Uninstalled %s\n' "${C_GREEN}" "${C_RESET}" "${SERVICE_NAME}"
+}
+
+print_summary() {
+  local has_systemd="$1"
+  local pairing_link="$2"
+  local display_ver="${LIVE_VERSION:-${RESOLVED_VERSION}}"
+  display_ver="v${display_ver#v}"
+
+  printf '\n'
+  if (( has_systemd == 1 && HEALTH_OK == 0 )); then
+    printf '%s✗%s %sRelay v2 failed health check on %s%s\n\n' "${C_RED}" "${C_RESET}" "${C_BOLD}" "${LISTEN_ADDR}" "${C_RESET}"
+    printf '  Status: systemctl status %s --no-pager\n' "${SERVICE_NAME}"
+    printf '  Logs:   journalctl -u %s -n 30 --no-pager\n' "${SERVICE_NAME}"
+    return 1
+  fi
+
+  if (( has_systemd == 1 )); then
+    if [[ -n "${HEALTH_DETAIL}" ]]; then
+      printf '%s✓%s %sRelay v2 %s is running on %s%s %s(%s)%s\n' \
+        "${C_GREEN}" "${C_RESET}" "${C_BOLD}" "${display_ver}" "${LISTEN_ADDR}" "${C_RESET}" \
+        "${C_DIM}" "${HEALTH_DETAIL}" "${C_RESET}"
+    else
+      printf '%s✓%s %sRelay v2 %s is running on %s%s\n' \
+        "${C_GREEN}" "${C_RESET}" "${C_BOLD}" "${display_ver}" "${LISTEN_ADDR}" "${C_RESET}"
+    fi
+  else
+    printf '%s✓%s %sRelay v2 %s installed%s\n' "${C_GREEN}" "${C_RESET}" "${C_BOLD}" "${display_ver}" "${C_RESET}"
+  fi
+
+  printf '\n'
+  if [[ "${MODE}" == "bare-ip" ]]; then
+    printf '  %s1.%s Open inbound TCP port %s%s%s in your cloud firewall / security group\n' \
+      "${C_YELLOW}" "${C_RESET}" "${C_BOLD}" "${PORT}" "${C_RESET}"
+    if (( PUBLIC_IP_DETECTED == 0 )); then
+      printf '     %s(replace <your-server-ip> below with your server IP)%s\n' "${C_DIM}" "${C_RESET}"
+    fi
+  elif [[ "${MODE}" == "domain" ]]; then
+    printf '  %s1.%s Point DNS for %s%s%s here and open inbound TCP ports %s80 & %s%s\n' \
+      "${C_YELLOW}" "${C_RESET}" "${C_BOLD}" "${DOMAIN}" "${C_RESET}" "${C_BOLD}" "${PORT}" "${C_RESET}"
+  else
+    printf '  %s1.%s Forward %s%s%s (with WebSocket upgrades) to http://127.0.0.1:%s\n' \
+      "${C_YELLOW}" "${C_RESET}" "${C_BOLD}" "${PUBLIC_URL}" "${C_RESET}" "${PORT}"
+  fi
+
+  printf '  %s2.%s Paste into CodexHost -> Settings -> Remote Access:\n\n' "${C_CYAN}" "${C_RESET}"
+  printf '     %s%s%s\n\n' "${C_BOLD}" "${pairing_link}" "${C_RESET}"
+
+  if (( has_systemd == 1 )); then
+    printf '  %sLogs:      journalctl -u %s -f%s\n' "${C_DIM}" "${SERVICE_NAME}" "${C_RESET}"
+  else
+    printf '  %sStart:     %s%s\n' "${C_DIM}" "$(format_exec_start)" "${C_RESET}"
+  fi
+  local escaped_data_dir
+  escaped_data_dir="$(printf '%q' "${DATA_DIR}")"
+  printf '  %sUninstall: curl -fsSL https://dl.chost.dev/install.sh | sudo bash -s -- --uninstall --data-dir %s%s\n' \
+    "${C_DIM}" "${escaped_data_dir}" "${C_RESET}"
+  return 0
+}
+
 main() {
   trap cleanup EXIT
+  init_colors
   if [[ $# -gt 0 ]]; then
     parse_args "$@"
   else
@@ -890,6 +1037,15 @@ main() {
   os_name="$(uname -s)"
   if [[ "${os_name}" != "Linux" ]]; then
     die "Unsupported OS: ${os_name}. This installer only supports Linux."
+  fi
+
+  if [[ "$(id -u)" -ne 0 ]]; then
+    die "Please run as root (e.g. pipe into 'sudo bash')."
+  fi
+
+  if (( UNINSTALL == 1 )); then
+    uninstall_relay
+    return 0
   fi
 
   raw_arch="$(uname -m)"
@@ -907,10 +1063,6 @@ main() {
 
   if ! command -v curl >/dev/null 2>&1; then
     die "curl is required. Install curl and retry."
-  fi
-
-  if [[ "$(id -u)" -ne 0 ]]; then
-    die "Please run as root (e.g. pipe into 'sudo bash')."
   fi
 
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codexhost-relay-v2.XXXXXX")"
@@ -973,7 +1125,7 @@ main() {
   fi
 
   local has_systemd=0
-  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+  if is_systemd_active; then
     has_systemd=1
   fi
 
@@ -984,7 +1136,7 @@ main() {
   pairing_link="$("${BIN_PATH}" link "${LINK_ARGS[@]}")"
 
   if (( has_systemd == 1 )); then
-    printf '[2/3] Configuring systemd service...\n'
+    printf '[2/3] Configuring service...'
     ensure_service_user
     chown -R "${SERVICE_USER}:${SERVICE_USER}" "${DATA_DIR}"
     chmod 0700 "${DATA_DIR}"
@@ -1022,59 +1174,22 @@ EOF
     else
       systemctl enable --now "${SERVICE_NAME}" >/dev/null 2>&1 || systemctl enable --now "${SERVICE_NAME}"
     fi
+    printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
 
-    printf '[3/3] Verifying local health...\n'
-    verify_local_health || true
-  else
-    printf '[2/3] Skipping systemd setup (systemd is not active on this host)...\n'
-    printf '[3/3] Skipping local health check (service not started automatically)...\n'
-  fi
-
-  local display_ver="${LIVE_VERSION:-${RESOLVED_VERSION}}"
-  display_ver="v${display_ver#v}"
-
-  printf '\n'
-  printf '────────────────────────────────────────────────────────────\n'
-  if (( has_systemd == 1 )); then
-    if (( HEALTH_OK == 1 )); then
-      if [[ -n "${HEALTH_DETAIL}" ]]; then
-        printf '✓ %s %s is running on %s (%s)\n' "${BIN_NAME}" "${display_ver}" "${LISTEN_ADDR}" "${HEALTH_DETAIL}"
-      else
-        printf '✓ %s %s is running on %s\n' "${BIN_NAME}" "${display_ver}" "${LISTEN_ADDR}"
-      fi
+    printf '[3/3] Verifying health...'
+    if verify_local_health; then
+      printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
     else
-      printf '✗ %s failed local health check on %s\n\n' "${BIN_NAME}" "${LISTEN_ADDR}"
-      printf 'Check status: systemctl status %s --no-pager\n' "${SERVICE_NAME}"
-      printf 'Check logs:   journalctl -u %s -n 30 --no-pager\n' "${SERVICE_NAME}"
-      printf '────────────────────────────────────────────────────────────\n'
-      exit 1
+      printf ' %s✗%s\n' "${C_RED}" "${C_RESET}"
     fi
   else
-    printf '✓ %s %s installed to %s\n' "${BIN_NAME}" "${display_ver}" "${BIN_PATH}"
+    printf '[2/3] Configuring service... %sskipped (no systemd)%s\n' "${C_DIM}" "${C_RESET}"
+    printf '[3/3] Verifying health... %sskipped%s\n' "${C_DIM}" "${C_RESET}"
   fi
 
-  printf '\n'
-  if [[ "${MODE}" == "bare-ip" ]]; then
-    printf '! Action required: open inbound TCP port %s in your cloud firewall / security group\n' "${PORT}"
-    if (( PUBLIC_IP_DETECTED == 0 )); then
-      printf '! Note: could not auto-detect public IPv4 — replace <your-server-ip> below with your server IP\n'
-    fi
-  elif [[ "${MODE}" == "domain" ]]; then
-    printf '! Action required: point DNS for %s to this server and open inbound TCP ports 80 & %s in your cloud firewall / security group\n' "${DOMAIN}" "${PORT}"
-  else
-    printf '! Action required: configure your reverse proxy to forward %s (including WebSocket upgrades) -> http://127.0.0.1:%s\n' "${PUBLIC_URL}" "${PORT}"
+  if ! print_summary "${has_systemd}" "${pairing_link}"; then
+    exit 1
   fi
-
-  printf '\n'
-  printf 'Paste into CodexHost -> Settings -> Remote Access:\n'
-  printf '  %s\n\n' "${pairing_link}"
-
-  if (( has_systemd == 1 )); then
-    printf 'Manage: systemctl status %s | journalctl -u %s -f\n' "${SERVICE_NAME}" "${SERVICE_NAME}"
-  else
-    printf 'Start:  %s\n' "$(format_exec_start)"
-  fi
-  printf '────────────────────────────────────────────────────────────\n'
 }
 
 if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then

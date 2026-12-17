@@ -69,7 +69,7 @@ import { projectRootTitles } from "./workspaces.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
-import { ChThreadHistory } from "./ch-thread-history.ts";
+import { ChThreadHistory, isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
 import { ChHarnessCommands, codexPlanCommand, permissionCommand } from "./ch-harness-commands.ts";
 import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
@@ -357,6 +357,7 @@ export class ChSessions {
     this.realtime = host.realtime
       ? new ChRealtime(host.realtime, {
           thread: (id, trigger) => this.view(id, false, { trigger }),
+          turnSeen: (id) => this.noteTurnSeen(id),
           delta: (event) => this.applyRealtimeDelta(event),
           interaction: (id) => this.reconcileBackgroundInteractions(id),
           status: (id) => this.reconcileBackgroundStatus(id),
@@ -438,6 +439,20 @@ export class ChSessions {
           },
         })
       : undefined;
+  }
+
+  /** A Turn is known to exist: later empty or shell-only first pages are no longer a valid opening. */
+  private noteTurnSeen(id: string): void {
+    const state = this.threads.get(id);
+    if (state?.nativeFirstHistory) state.nativeFirstHistory = "turnSeen";
+  }
+
+  /** The hinted read ended unreadable: followers of an already published page must re-open it by hand. */
+  private endInitialHistoryFollow(id: string, error: RpcError): void {
+    const state = this.threads.get(id);
+    if (!state) return;
+    delete state.followedOnce;
+    state.view?.log.invalidate(String(error.code), error.message);
   }
 
   private applyRealtimeDelta(event: ChItemDeltaEvent): boolean {
@@ -1451,9 +1466,12 @@ export class ChSessions {
           (error.code === "host/resync" || error.code === -32094)
         ) {
           this.finishReading(id, reading);
+          const resynced = this.threads.get(id);
+          if (resynced) delete resynced.nativeFirstHistory;
           if (swr && expectedView && !expectedView.log.hasFollowers) return expectedView;
           return this.view(id, reuseIdle, options);
         }
+        if (isInitialHistoryUnavailable(error)) this.endInitialHistoryFollow(id, error);
         throw error;
       })
       .finally(() => this.finishReading(id, reading));
@@ -1559,6 +1577,7 @@ export class ChSessions {
           ? (path, projectionKey) => this.attachments?.projectImageView(id, path, projectionKey)
           : undefined,
         {
+          firstHistory: () => this.threads.get(id)?.nativeFirstHistory,
           canEditQueueItem: (input, projected, allowsAttachments) =>
             canEditQueuedInput(input, projected, allowsAttachments, {
               ...(this.images ? { images: this.images } : {}),
@@ -1613,7 +1632,12 @@ export class ChSessions {
       }
       if (this.threads.view(id) !== view)
         throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
-      if (view.isLoaded) break;
+      if (view.isLoaded) {
+        // The hinted read validated this page; a non-empty one ends the first-turn scope.
+        const state = this.threads.get(id);
+        if (state && view.thread.turns.length > 0) delete state.nativeFirstHistory;
+        break;
+      }
       if (this.closed || attempt >= MAX_UNLOADED_REFRESH_RETRIES) {
         throw new RpcError(
           "host/disconnected",
@@ -2322,6 +2346,8 @@ export class ChSessions {
     this.files?.bind(draft.id, thread.id);
     this.rows.set(thread.id, thread);
     this.threads.setHarness(thread.id, harnessId);
+    if (harnessId === "codex" && this.realtime)
+      this.threads.ensure(thread.id).nativeFirstHistory = "new";
     this.workspaces.detachSession(draft.id);
     if (this.workspaces.usesNativeProjects) {
       this.workspaces.updateNativeProjectMember(thread.id, draft.projectId);
@@ -2718,6 +2744,7 @@ export class ChSessions {
 
   private updateArchive(id: string, archived: boolean): void {
     this.archiveRevision++;
+    if (archived) delete this.threads.get(id)?.nativeFirstHistory;
     this.refreshingArchiveChanges?.set(id, archived);
     const ids = new Set(this.workspaces.localArchivedSessionIds());
     if (archived) {
@@ -3891,6 +3918,7 @@ export class ChSessions {
           }
         }
       }
+      if (startedTurnId) this.noteTurnSeen(threadId);
       // Record only accepted user submissions, including continuations of existing Threads.
       const row = this.rows.get(threadId);
       const confirmedProjectId = row?.projectId;

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -107,6 +108,12 @@ type cachedEmbeddedAsset struct {
 // NewServer creates a Relay v2 Server from cfg.
 // If cfg.Open is false and cfg.AccessKey is empty, the key is loaded from or created in cfg.DataDir.
 func NewServer(cfg Config) (*Server, error) {
+	if cfg.SoftMaxConns < 0 {
+		return nil, fmt.Errorf("soft max conns must be non-negative")
+	}
+	if cfg.SoftBandwidthBps < 0 {
+		return nil, fmt.Errorf("soft bandwidth must be non-negative")
+	}
 	cfg.normalize()
 	if err := ValidateBillingDay(cfg.BillingDay); err != nil {
 		return nil, err
@@ -605,6 +612,88 @@ func setCORSHeaders(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Headers", "*")
 }
 
+func wantsJSONHealthz(r *http.Request) bool {
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "json") {
+		return true
+	}
+	accept := r.Header.Get("Accept")
+	if accept == "" {
+		return false
+	}
+	for _, part := range strings.Split(accept, ",") {
+		fields := strings.Split(part, ";")
+		mediaType := strings.ToLower(strings.TrimSpace(fields[0]))
+		if mediaType != "application/json" && !strings.HasSuffix(mediaType, "+json") {
+			continue
+		}
+		rejected := false
+		for _, param := range fields[1:] {
+			kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+			if len(kv) == 2 && strings.ToLower(strings.TrimSpace(kv[0])) == "q" {
+				if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
+					rejected = true
+				}
+			}
+		}
+		if !rejected {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) healthStatus() HealthzResponse {
+	activeConns := s.activeConns.Load()
+	draining := s.isDraining()
+	quotaDraining := s.isMonthlyQuotaDraining()
+	quotaExceeded := s.isMonthlyQuotaExceeded()
+
+	var connsRatio float64
+	connsCap := s.cfg.SoftMaxConns
+	if connsCap <= 0 {
+		connsCap = s.cfg.MaxConns
+	}
+	if connsCap > 0 {
+		connsRatio = float64(activeConns) / float64(connsCap)
+	}
+
+	var bwRatio float64
+	var curBps int64
+	if s.cfg.SoftBandwidthBps > 0 {
+		curBps = s.stats.CurrentTotalBps()
+		bwRatio = float64(curBps) / float64(s.cfg.SoftBandwidthBps)
+	}
+
+	load := connsRatio
+	if bwRatio > load {
+		load = bwRatio
+	}
+	if load < 0 {
+		load = 0
+	} else if load > 1 {
+		load = 1
+	}
+	load = math.Round(load*1000) / 1000
+
+	accepting := !draining && !quotaDraining && !quotaExceeded
+	if accepting && s.cfg.MaxConns > 0 && activeConns >= int64(s.cfg.MaxConns) {
+		accepting = false
+	}
+	if accepting && s.cfg.SoftMaxConns > 0 && activeConns >= int64(s.cfg.SoftMaxConns) {
+		accepting = false
+	}
+	if accepting && s.cfg.SoftBandwidthBps > 0 && curBps >= s.cfg.SoftBandwidthBps {
+		accepting = false
+	}
+
+	return HealthzResponse{
+		OK:          true,
+		Accepting:   accepting,
+		Load:        load,
+		ActiveConns: activeConns,
+	}
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	setCORSHeaders(w)
 	if r.Method == http.MethodOptions {
@@ -615,7 +704,19 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if wantsJSONHealthz(r) {
+		resp := s.healthStatus()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("Vary", "Accept")
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(resp)
+		}
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Add("Vary", "Accept")
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write([]byte("ok"))

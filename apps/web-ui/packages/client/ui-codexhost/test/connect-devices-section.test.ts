@@ -31,6 +31,17 @@ describe("relay-v2-link encoding, decoding, and display formatting", () => {
     ).toBe("https://app.chost.dev/#v=2&host=aaaaaaaaaa…");
     expect(
       formatRelayV2LinkDisplay(
+        `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fhk-1.n.chost.dev&host=${hostId}&key=secret`,
+      ),
+    ).toBe("https://app.chost.dev/#v=2&host=aaaaaaaaaa…");
+    expect(
+      formatRelayV2LinkDisplay(
+        `https://app.chost.dev/#v=2&relay=https%3A%2F%2F203.0.113.20%3A8443&host=${hostId}&key=secret`,
+        { officialNodeUrls: ["https://ws.chost.dev", "https://203.0.113.20:8443"] },
+      ),
+    ).toBe("https://app.chost.dev/#v=2&host=aaaaaaaaaa…");
+    expect(
+      formatRelayV2LinkDisplay(
         `https://relay.example.com/#v=2&relay=https%3A%2F%2Frelay.example.com&host=${hostId}&key=secret`,
       ),
     ).toBe("https://relay.example.com/#v=2&relay=relay.example.com&host=aaaaaaaaaa…");

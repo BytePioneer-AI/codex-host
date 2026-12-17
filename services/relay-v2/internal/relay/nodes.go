@@ -5,9 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -263,8 +265,26 @@ func normalizeCatalogNodeURL(raw string) (string, error) {
 	if scheme != "https" && scheme != "http" {
 		return "", fmt.Errorf("unsupported url scheme %q", parsed.Scheme)
 	}
-	if parsed.Host == "" {
+	if parsed.Host == "" || parsed.Hostname() == "" {
 		return "", fmt.Errorf("url %q missing host", raw)
+	}
+	if portStr := parsed.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return "", fmt.Errorf("url %q has invalid port %q", raw, portStr)
+		}
+	}
+	// Normalize host case while preserving IPv4/IPv6 bare literals and explicit ports.
+	hostname := parsed.Hostname()
+	if net.ParseIP(hostname) == nil {
+		hostname = strings.ToLower(hostname)
+	}
+	if portStr := parsed.Port(); portStr != "" {
+		parsed.Host = net.JoinHostPort(hostname, portStr)
+	} else if strings.Contains(hostname, ":") {
+		parsed.Host = "[" + hostname + "]"
+	} else {
+		parsed.Host = hostname
 	}
 	if parsed.User != nil {
 		return "", fmt.Errorf("url %q must not contain credentials", raw)

@@ -121,6 +121,7 @@ export class RemoteRelay {
   private v2CatalogFetchedAt = 0;
   private v2CatalogInFlight: Promise<readonly RelayV2DirectoryNode[]> | undefined;
   private readonly v2NodeRttMs = new Map<string, number>();
+  private v2StickyRelayUrl: string | undefined;
   private pendingV2Migration: PendingRelayV2Migration | undefined;
   private drainingV1: { disconnect: () => void; timer: NodeJS.Timeout } | undefined;
   private readonly v2RevocationTimers = new Set<NodeJS.Timeout>();
@@ -441,7 +442,9 @@ export class RemoteRelay {
     }
 
     const probeFn = this.v2Options?.probeNode ?? probeRelayV2Node;
-    const ranked = await rankRelayV2Nodes(candidates, probeFn);
+    const ranked = await rankRelayV2Nodes(candidates, probeFn, {
+      currentNodeUrl: this.v2StickyRelayUrl,
+    });
     if (session !== this.v2Session) return;
 
     for (const item of ranked) {
@@ -546,6 +549,7 @@ export class RemoteRelay {
       },
       registered: ({ hostId }) => {
         if (!isCurrent()) return;
+        this.v2StickyRelayUrl = relayUrl;
         this.state = {
           status: "connected",
           protocol: "v2",
@@ -1151,6 +1155,9 @@ export class RemoteRelay {
       };
     }
     this.data.writeJson("service.json", next, { mode: 0o600 });
+    if (!enabled || nextProtocol !== "v2" || nextKind !== "official") {
+      this.v2StickyRelayUrl = undefined;
+    }
     this.close();
     if (enabled) {
       if (nextProtocol === "v1") this.certificates.enable();

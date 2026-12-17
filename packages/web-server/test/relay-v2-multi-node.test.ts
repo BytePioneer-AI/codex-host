@@ -5,10 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+  computeRelayV2NodeScore,
   DEFAULT_OFFICIAL_NODE,
   filterRelayV2CandidateNodes,
   findSiblingRelayV2Nodes,
   parseRelayV2NodesPayload,
+  probeRelayV2Node,
   rankRelayV2Nodes,
   type RelayV2DirectoryNode,
 } from "../src/remote-relay-v2/nodes.ts";
@@ -148,6 +150,265 @@ describe("Relay v2 multi-node catalog & ranking", () => {
 
     // Private self-hosted relay never probes public directory nodes.
     assert.deepEqual(findSiblingRelayV2Nodes("https://relay.private.example", catalog), []);
+  });
+
+  it("skips accepting:false nodes in favor of a higher-RTT available node", async () => {
+    const candidates: RelayV2DirectoryNode[] = [
+      {
+        id: "hk-full",
+        url: "https://hk-1.n.chost.dev",
+        tier: "official",
+        weight: 100,
+        healthy: true,
+      },
+      { id: "us-ok", url: "https://ws.chost.dev", tier: "official", weight: 100, healthy: true },
+      {
+        id: "sg-ok",
+        url: "https://sg-1.n.chost.dev",
+        tier: "official",
+        weight: 100,
+        healthy: true,
+      },
+    ];
+
+    const ranked = await rankRelayV2Nodes(candidates, async (url) => {
+      if (url.includes("hk-1")) {
+        return {
+          reachable: true,
+          rttMs: 25,
+          accepting: false,
+          load: 1,
+          successCount: 2,
+          totalCount: 2,
+        };
+      }
+      if (url.includes("sg-1")) {
+        return {
+          reachable: true,
+          rttMs: 85,
+          accepting: true,
+          load: 0.2,
+          successCount: 2,
+          totalCount: 2,
+        };
+      }
+      return {
+        reachable: true,
+        rttMs: 160,
+        accepting: true,
+        load: 0.05,
+        successCount: 2,
+        totalCount: 2,
+      };
+    });
+
+    assert.deepEqual(
+      ranked.map((n) => n.id),
+      ["sg-ok", "us-ok"],
+    );
+  });
+
+  it("falls back to lowest load+RTT when all reachable nodes report accepting:false", async () => {
+    const candidates: RelayV2DirectoryNode[] = [
+      {
+        id: "hk-pegged",
+        url: "https://hk-1.n.chost.dev",
+        tier: "official",
+        weight: 100,
+        healthy: true,
+      },
+      {
+        id: "sg-lighter",
+        url: "https://sg-1.n.chost.dev",
+        tier: "official",
+        weight: 100,
+        healthy: true,
+      },
+      {
+        id: "eu-dead",
+        url: "https://eu-1.n.chost.dev",
+        tier: "official",
+        weight: 100,
+        healthy: true,
+      },
+    ];
+
+    const ranked = await rankRelayV2Nodes(candidates, async (url) => {
+      if (url.includes("hk-1")) {
+        // 30 + round(1.0 * 200) = 230
+        return {
+          reachable: true,
+          rttMs: 30,
+          accepting: false,
+          load: 1,
+          successCount: 2,
+          totalCount: 2,
+        };
+      }
+      if (url.includes("sg-1")) {
+        // 75 + round(0.4 * 200) = 155
+        return {
+          reachable: true,
+          rttMs: 75,
+          accepting: false,
+          load: 0.4,
+          successCount: 2,
+          totalCount: 2,
+        };
+      }
+      return { reachable: false, successCount: 0, totalCount: 2 };
+    });
+
+    assert.deepEqual(
+      ranked.map((n) => n.id),
+      ["sg-lighter", "hk-pegged", "eu-dead"],
+    );
+    assert.equal(ranked[0]?.probe?.score, computeRelayV2NodeScore({ rttMs: 75, load: 0.4 }));
+    assert.equal(ranked[1]?.probe?.score, computeRelayV2NodeScore({ rttMs: 30, load: 1 }));
+  });
+
+  it("applies load penalty (round(load * 200)) and preserves stickiness for a healthy current node", async () => {
+    const candidates: RelayV2DirectoryNode[] = [
+      {
+        id: "hk-busy",
+        url: "https://hk-1.n.chost.dev",
+        tier: "official",
+        weight: 100,
+        healthy: true,
+      },
+      {
+        id: "jp-idle",
+        url: "https://jp-1.n.chost.dev",
+        tier: "official",
+        weight: 100,
+        healthy: true,
+      },
+    ];
+
+    // Without stickiness: hk-busy (40 + 180 = 220) loses to jp-idle (95 + 10 = 105).
+    const loadRanked = await rankRelayV2Nodes(candidates, async (url) =>
+      url.includes("hk-1")
+        ? { reachable: true, rttMs: 40, accepting: true, load: 0.9, successCount: 2, totalCount: 2 }
+        : {
+            reachable: true,
+            rttMs: 95,
+            accepting: true,
+            load: 0.05,
+            successCount: 2,
+            totalCount: 2,
+          },
+    );
+    assert.deepEqual(
+      loadRanked.map((n) => n.id),
+      ["jp-idle", "hk-busy"],
+    );
+    assert.equal(loadRanked[0]?.probe?.score, 105);
+    assert.equal(loadRanked[1]?.probe?.score, 220);
+
+    // With stickiness on hk-busy under slight load fluctuation (hk=120 vs jp=100, delta 20ms < 50ms):
+    // stays on hk-busy to avoid thrashing.
+    const stickyRanked = await rankRelayV2Nodes(
+      candidates,
+      async (url) =>
+        url.includes("hk-1")
+          ? {
+              reachable: true,
+              rttMs: 60,
+              accepting: true,
+              load: 0.3,
+              successCount: 2,
+              totalCount: 2,
+            }
+          : {
+              reachable: true,
+              rttMs: 80,
+              accepting: true,
+              load: 0.1,
+              successCount: 2,
+              totalCount: 2,
+            },
+      { currentNodeUrl: "https://hk-1.n.chost.dev" },
+    );
+    assert.deepEqual(
+      stickyRanked.map((n) => n.id),
+      ["hk-busy", "jp-idle"],
+    );
+
+    // If the sticky current node flips to accepting:false, it must NOT remain sticky.
+    const overflowRanked = await rankRelayV2Nodes(
+      candidates,
+      async (url) =>
+        url.includes("hk-1")
+          ? {
+              reachable: true,
+              rttMs: 60,
+              accepting: false,
+              load: 1,
+              successCount: 2,
+              totalCount: 2,
+            }
+          : {
+              reachable: true,
+              rttMs: 80,
+              accepting: true,
+              load: 0.1,
+              successCount: 2,
+              totalCount: 2,
+            },
+      { currentNodeUrl: "https://hk-1.n.chost.dev" },
+    );
+    assert.deepEqual(
+      overflowRanked.map((n) => n.id),
+      ["jp-idle"],
+    );
+  });
+
+  it("parses JSON /healthz load telemetry and stays compatible with legacy plain 'ok' responses", async () => {
+    let seenAccept = "";
+    const jsonSrv = createServer((req, res) => {
+      seenAccept = String(req.headers.accept ?? "");
+      if (req.url === "/healthz") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, accepting: false, load: 0.75, activeConns: 30 }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    const legacySrv = createServer((req, res) => {
+      if (req.url === "/healthz") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("ok");
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    await Promise.all([
+      new Promise<void>((r) => jsonSrv.listen(0, "127.0.0.1", () => r())),
+      new Promise<void>((r) => legacySrv.listen(0, "127.0.0.1", () => r())),
+    ]);
+    const jsonPort = (jsonSrv.address() as { port: number }).port;
+    const legacyPort = (legacySrv.address() as { port: number }).port;
+
+    try {
+      const jsonProbe = await probeRelayV2Node(`http://127.0.0.1:${jsonPort}`, { probes: 1 });
+      assert.ok(seenAccept.includes("application/json"));
+      assert.equal(jsonProbe.reachable, true);
+      assert.equal(jsonProbe.accepting, false);
+      assert.equal(jsonProbe.load, 0.75);
+      assert.equal(jsonProbe.score, (jsonProbe.rttMs ?? 0) + Math.round(0.75 * 200));
+
+      const legacyProbe = await probeRelayV2Node(`http://127.0.0.1:${legacyPort}`, { probes: 1 });
+      assert.equal(legacyProbe.reachable, true);
+      assert.equal(legacyProbe.accepting, true);
+      assert.equal(legacyProbe.load, 0);
+      assert.equal(legacyProbe.score, legacyProbe.rttMs);
+    } finally {
+      await Promise.all([
+        new Promise<void>((r) => jsonSrv.close(() => r())),
+        new Promise<void>((r) => legacySrv.close(() => r())),
+      ]);
+    }
   });
 });
 

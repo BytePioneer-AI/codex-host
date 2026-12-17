@@ -165,6 +165,7 @@ codexhost-relay-v2 link \
 - **多节点目录与自动选路**：可通过 `--nodes-file <path>` 为入口节点挂载 JSON 节点目录（支持热加载、ETag 缓存与 CORS），由 `GET /v2/nodes.json` 下发并在 `/v2/info` 的 `regions` 中反映当前健康区域；未配置时返回空列表并保持单机行为。电脑端可按测速自动选择最优节点并在故障或 90% 软排空时切换，浏览器与跨机互联在原节点离线时按同级别安全边界自动寻回主机，无需重扫二维码。
 - **连接限额与流量/速率保护**：
   - `--max-conns`、`--max-clients-per-host`：限制总 WebSocket 连接数与单台电脑并发客户端数。
+  - `--soft-max-conns <N>`（默认 `0` 不限）与 `--soft-bandwidth <rate>`（如 `3Mbps`、`500KB/s`，默认 `0` 不限）：多节点负载均衡软水位阈值。到达软阈值或月配额进入软排空时，`GET /healthz` 在请求 JSON（`Accept: application/json` 或 `?format=json`）时返回 `accepting: false` 与实时 `load`（`0..1`），引导新连接自动溢出到其他可用节点，**绝不断开已有会话**；普通纯文本健康检查仍返回 `200 ok`。
   - `--monthly-quota <size>`（如 `850GB`，默认 `0` 不限）与 `--billing-day <1..28>`（默认 `1`，按 UTC 计费周期起算日统计）：节点级计费周期转发流量保护，适合自建或社区捐赠节点匹配 VPS 账单日并防止超额计费。用量达到 **90%** 时进入软排空（`/v2/info` 返回 `"quotaDraining": true`，向在线主机控制通道发送 `quota_warning` 软排空通知并拒绝新 `/v2/connect/*` 隧道，存量隧道不受影响可平稳完成），达到 **100%** 硬上限后 `/v2/info` 返回 `"quotaExceeded": true` 并以 `4429`（`monthly_quota_exceeded`）关闭全部活动数据隧道；已用流量持久化在 `<data-dir>/stats.json`，重启不丢账，进入下个计费周期或调高配额后自动恢复。
   - `--daily-quota <size>`（如 `10GB`，默认 `0` 不限）：单台电脑 UTC 日转发流量上限；超限仅关闭该电脑数据隧道（`4429` `daily_quota_exceeded`），保持控制连接在线避免重连风暴。
   - `--rate <size>`（如 `10MB`，默认 `0` 不限）：单台电脑双向令牌桶限速（字节/秒），支持 `KB`/`MB`/`GB`/`TB` 与 `KiB`/`MiB`/`GiB`/`TiB`。

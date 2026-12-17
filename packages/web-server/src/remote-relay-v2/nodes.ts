@@ -12,6 +12,9 @@ const DEFAULT_PROBE_TIMEOUT_MS = 2_500;
 const DEFAULT_PROBE_COUNT = 2;
 const DEFAULT_PROBE_CONCURRENCY = 6;
 const PARTIAL_LOSS_PENALTY_MS = 600;
+const LOAD_PENALTY_MAX_MS = 200;
+const DEFAULT_STICKINESS_BONUS_MS = 50;
+const MAX_HEALTHZ_BODY_BYTES = 4 * 1024;
 const NODE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 export interface RelayV2DirectoryNode {
@@ -27,17 +30,23 @@ export interface RelayV2DirectoryNode {
 export interface RelayV2NodeProbeResult {
   readonly reachable: boolean;
   readonly rttMs?: number | undefined;
+  readonly accepting?: boolean | undefined;
+  readonly load?: number | undefined;
   readonly successCount: number;
   readonly totalCount: number;
   readonly score: number;
 }
+
+export type RelayV2NodeProbeInput = Omit<RelayV2NodeProbeResult, "score"> & {
+  readonly score?: number | undefined;
+};
 
 export interface RelayV2RankedNode extends RelayV2DirectoryNode {
   readonly probe?: RelayV2NodeProbeResult | undefined;
 }
 
 export type RelayV2NodeFetcher = (webEntryUrl: string) => Promise<readonly RelayV2DirectoryNode[]>;
-export type RelayV2NodeProber = (url: string) => Promise<RelayV2NodeProbeResult>;
+export type RelayV2NodeProber = (url: string) => Promise<RelayV2NodeProbeInput>;
 
 export const DEFAULT_OFFICIAL_NODE: RelayV2DirectoryNode = Object.freeze({
   id: "default",
@@ -208,7 +217,52 @@ export function filterRelayV2CandidateNodes(
   return [DEFAULT_OFFICIAL_NODE];
 }
 
-function singleHealthzProbe(url: string, timeoutMs: number): Promise<number | undefined> {
+interface SingleHealthzSample {
+  readonly rttMs: number;
+  readonly accepting: boolean;
+  readonly load: number;
+}
+
+function clampLoad(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+function parseHealthzMeta(rawBody: string): { accepting: boolean; load: number } {
+  const trimmed = rawBody.trim();
+  if (!trimmed.startsWith("{")) {
+    return { accepting: true, load: 0 };
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") {
+      return { accepting: true, load: 0 };
+    }
+    return {
+      accepting: typeof parsed.accepting === "boolean" ? parsed.accepting : true,
+      load: clampLoad(parsed.load),
+    };
+  } catch {
+    return { accepting: true, load: 0 };
+  }
+}
+
+export function computeRelayV2NodeScore(params: {
+  rttMs: number;
+  lostCount?: number | undefined;
+  load?: number | undefined;
+}): number {
+  const lostCount = Math.max(0, params.lostCount ?? 0);
+  const load = clampLoad(params.load);
+  return (
+    params.rttMs + lostCount * PARTIAL_LOSS_PENALTY_MS + Math.round(load * LOAD_PENALTY_MAX_MS)
+  );
+}
+
+function singleHealthzProbe(
+  url: string,
+  timeoutMs: number,
+): Promise<SingleHealthzSample | undefined> {
   const base = toHttpOriginBase(url);
   if (!base) return Promise.resolve(undefined);
   let targetUrl: URL;
@@ -221,24 +275,25 @@ function singleHealthzProbe(url: string, timeoutMs: number): Promise<number | un
 
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (rttMs: number | undefined): void => {
+    const finish = (sample: SingleHealthzSample | undefined): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(rttMs);
+      resolve(sample);
     };
 
+    const headers = { connection: "close", accept: "application/json" };
     const req =
       targetUrl.protocol === "https:"
         ? httpsRequest(targetUrl, {
             method: "GET",
             agent: false,
-            headers: { connection: "close" },
+            headers,
           })
         : httpRequest(targetUrl, {
             method: "GET",
             agent: false,
-            headers: { connection: "close" },
+            headers,
           });
 
     const timer = setTimeout(() => {
@@ -250,13 +305,35 @@ function singleHealthzProbe(url: string, timeoutMs: number): Promise<number | un
     req.on("error", () => finish(undefined));
     req.on("response", (res) => {
       const ok = (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300;
-      res.resume();
-      res.on("end", () => {
-        if (!ok) {
-          finish(undefined);
+      if (!ok) {
+        res.resume();
+        res.on("end", () => finish(undefined));
+        res.on("error", () => finish(undefined));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let truncated = false;
+      res.on("data", (chunk: Buffer) => {
+        if (truncated) return;
+        total += chunk.length;
+        if (total > MAX_HEALTHZ_BODY_BYTES) {
+          truncated = true;
+          chunks.length = 0;
           return;
         }
-        finish(Math.max(1, Math.round(performance.now() - startedAt)));
+        chunks.push(chunk);
+      });
+      res.on("end", () => {
+        const rttMs = Math.max(1, Math.round(performance.now() - startedAt));
+        const meta = truncated
+          ? { accepting: true, load: 0 }
+          : parseHealthzMeta(Buffer.concat(chunks).toString("utf8"));
+        finish({
+          rttMs,
+          accepting: meta.accepting,
+          load: meta.load,
+        });
       });
       res.on("error", () => finish(undefined));
     });
@@ -265,8 +342,8 @@ function singleHealthzProbe(url: string, timeoutMs: number): Promise<number | un
 }
 
 /**
- * Probes a candidate relay node's `/healthz` endpoint multiple times to measure both RTT and
- * short-term packet loss / connect instability.
+ * Probes a candidate relay node's `/healthz` endpoint multiple times to measure RTT,
+ * short-term packet loss / connect instability, and optional JSON load/accepting metadata.
  */
 export async function probeRelayV2Node(
   url: string,
@@ -274,14 +351,20 @@ export async function probeRelayV2Node(
 ): Promise<RelayV2NodeProbeResult> {
   const totalCount = Math.max(1, options.probes ?? DEFAULT_PROBE_COUNT);
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const samples: number[] = [];
+  const rttSamples: number[] = [];
+  let accepting = true;
+  let load = 0;
 
   for (let i = 0; i < totalCount; i += 1) {
-    const rtt = await singleHealthzProbe(url, timeoutMs);
-    if (rtt !== undefined) samples.push(rtt);
+    const sample = await singleHealthzProbe(url, timeoutMs);
+    if (sample !== undefined) {
+      rttSamples.push(sample.rttMs);
+      accepting = sample.accepting;
+      load = sample.load;
+    }
   }
 
-  if (samples.length === 0) {
+  if (rttSamples.length === 0) {
     return {
       reachable: false,
       successCount: 0,
@@ -290,27 +373,66 @@ export async function probeRelayV2Node(
     };
   }
 
-  samples.sort((a, b) => a - b);
-  const medianRtt = samples[Math.floor(samples.length / 2)]!;
-  const lostCount = totalCount - samples.length;
-  const score = medianRtt + lostCount * PARTIAL_LOSS_PENALTY_MS;
+  rttSamples.sort((a, b) => a - b);
+  const medianRtt = rttSamples[Math.floor(rttSamples.length / 2)]!;
+  const lostCount = totalCount - rttSamples.length;
+  const score = computeRelayV2NodeScore({ rttMs: medianRtt, lostCount, load });
   return {
     reachable: true,
     rttMs: medianRtt,
-    successCount: samples.length,
+    accepting,
+    load,
+    successCount: rttSamples.length,
     totalCount,
     score,
   };
 }
 
+function normalizeProbeResult(raw: RelayV2NodeProbeInput): RelayV2NodeProbeResult {
+  if (!raw.reachable) {
+    return {
+      reachable: false,
+      successCount: raw.successCount,
+      totalCount: raw.totalCount,
+      score: Number.POSITIVE_INFINITY,
+    };
+  }
+  const accepting = raw.accepting !== false;
+  const load = clampLoad(raw.load);
+  const lostCount = Math.max(0, raw.totalCount - raw.successCount);
+  const score =
+    raw.score !== undefined && Number.isFinite(raw.score)
+      ? raw.score
+      : computeRelayV2NodeScore({ rttMs: raw.rttMs ?? 0, lostCount, load });
+  return {
+    reachable: true,
+    ...(raw.rttMs !== undefined ? { rttMs: raw.rttMs } : {}),
+    accepting,
+    load,
+    successCount: raw.successCount,
+    totalCount: raw.totalCount,
+    score,
+  };
+}
+
 /**
- * Concurrently probes candidate nodes and orders them by reachability, latency+loss score,
- * tier preference (official ahead of community on equal score), and weight.
+ * Concurrently probes candidate nodes and orders them by reachability, soft-capacity acceptance,
+ * load-aware latency+loss score (`rttMs + lossPenalty + round(load * 200)`), optional stickiness
+ * for an already-connected healthy node, tier preference (official ahead of community on equal
+ * score), and weight.
+ *
+ * Nodes reporting `accepting: false` are excluded whenever at least one reachable node is
+ * accepting; if all reachable nodes report `accepting: false`, they are kept and ranked by
+ * lowest load+RTT score so users are never stranded.
  */
 export async function rankRelayV2Nodes(
   candidates: readonly RelayV2DirectoryNode[],
   probeFn: RelayV2NodeProber = probeRelayV2Node,
-  options: { concurrency?: number | undefined } = {},
+  options: {
+    concurrency?: number | undefined;
+    currentNodeUrl?: string | undefined;
+    stickinessBonusMs?: number | undefined;
+  } = {},
 ): Promise<RelayV2RankedNode[]> {
   if (candidates.length <= 1) {
     return candidates.map((node) => ({ ...node }));
@@ -330,7 +452,7 @@ export async function rankRelayV2Nodes(
       const node = candidates[idx]!;
       let probe: RelayV2NodeProbeResult;
       try {
-        probe = await probeFn(node.url);
+        probe = normalizeProbeResult(await probeFn(node.url));
       } catch {
         probe = {
           reachable: false,
@@ -345,14 +467,43 @@ export async function rankRelayV2Nodes(
 
   await Promise.all(workers);
 
-  return results.sort((a, b) => {
+  const hasAcceptingReachable = results.some(
+    (item) => item.probe?.reachable && item.probe.accepting !== false,
+  );
+  const pool = hasAcceptingReachable
+    ? results.filter((item) => !(item.probe?.reachable && item.probe.accepting === false))
+    : results;
+
+  const currentUrlLower = options.currentNodeUrl
+    ? toHttpOriginBase(options.currentNodeUrl)?.toLowerCase()
+    : undefined;
+  const stickinessBonusMs = Math.max(0, options.stickinessBonusMs ?? DEFAULT_STICKINESS_BONUS_MS);
+  const effectiveScore = (item: RelayV2RankedNode): number => {
+    const base = item.probe?.score ?? Number.POSITIVE_INFINITY;
+    if (!Number.isFinite(base)) return base;
+    if (
+      currentUrlLower !== undefined &&
+      item.url.toLowerCase() === currentUrlLower &&
+      item.probe?.reachable &&
+      item.probe.accepting !== false
+    ) {
+      return base - stickinessBonusMs;
+    }
+    return base;
+  };
+
+  return pool.sort((a, b) => {
     const aReachable = a.probe?.reachable ? 1 : 0;
     const bReachable = b.probe?.reachable ? 1 : 0;
     if (aReachable !== bReachable) return bReachable - aReachable;
 
-    const aScore = a.probe?.score ?? Number.POSITIVE_INFINITY;
-    const bScore = b.probe?.score ?? Number.POSITIVE_INFINITY;
+    const aScore = effectiveScore(a);
+    const bScore = effectiveScore(b);
     if (aScore !== bScore) return aScore - bScore;
+
+    const aLoad = a.probe?.load ?? 0;
+    const bLoad = b.probe?.load ?? 0;
+    if (aLoad !== bLoad) return aLoad - bLoad;
 
     if (a.tier !== b.tier) return a.tier === "official" ? -1 : 1;
     if (a.weight !== b.weight) return b.weight - a.weight;

@@ -360,6 +360,13 @@ const HOST_SETTINGS_PAGES = [
     group: "system",
     icon: "about",
   },
+  {
+    pageId: "sponsor",
+    label: "settings.sponsor",
+    order: 32,
+    group: "system",
+    icon: "sponsor",
+  },
 ] as const;
 
 /**
@@ -1690,7 +1697,12 @@ export function apply(ctx: ClientContext): void {
       PluginsAction,
     ),
   );
+  let openHostSettingsSection: ((id: string) => void) | undefined;
   ctx.inject(["settingsNavigation"], (scope) => {
+    openHostSettingsSection = (id) => scope.settingsNavigation.openSection(id);
+    scope.effect(() => () => {
+      openHostSettingsSection = undefined;
+    });
     scope.slots.inject("settings.launcher", () =>
       scope.slots.register(
         {
@@ -2023,6 +2035,11 @@ export function apply(ctx: ClientContext): void {
             pageId: entry.pageId,
             locale,
             colorScheme,
+            navigateToPage: (targetPageId) => {
+              if (!openHostSettingsSection) return false;
+              openHostSettingsSection(`codexhost-${targetPageId}`);
+              return true;
+            },
           }),
         },
         LazyHostSettingsSection,

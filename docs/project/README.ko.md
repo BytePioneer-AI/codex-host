@@ -43,7 +43,7 @@
 <a id="스폰서"></a>
 
 <details open>
-<summary><b>스폰서</b></summary>
+<summary><b>스폰서</b> &nbsp;·&nbsp; <a href="mailto:hello@chost.dev?subject=CodexHost%20Sponsorship">스폰서 참여하기 →</a></summary>
 
 <br />
 

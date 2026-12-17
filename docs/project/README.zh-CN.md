@@ -43,7 +43,7 @@
 <a id="赞助"></a>
 
 <details open>
-<summary><b>赞助</b></summary>
+<summary><b>赞助</b> &nbsp;·&nbsp; <a href="mailto:hello@chost.dev?subject=CodexHost%20%E8%B5%9E%E5%8A%A9%E5%90%88%E4%BD%9C">成为赞助商 →</a></summary>
 
 <br />
 

@@ -43,7 +43,7 @@
 <a id="sponsors"></a>
 
 <details open>
-<summary><b>Sponsors</b></summary>
+<summary><b>Sponsors</b> &nbsp;·&nbsp; <a href="mailto:hello@chost.dev?subject=CodexHost%20Sponsorship">Become a sponsor →</a></summary>
 
 <br />
 

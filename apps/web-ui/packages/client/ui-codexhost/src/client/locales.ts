@@ -154,6 +154,7 @@ export const en = {
   "settings.usage": "Usage",
   "settings.updates": "Updates",
   "settings.about": "About",
+  "settings.sponsor": "Sponsor",
   "projectlessWorkspace.title": "Default session folder",
   "projectlessWorkspace.description":
     "Used for new sessions that do not select a project. Existing sessions and files stay where they are.",
@@ -1783,6 +1784,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "settings.usage": "用量统计",
   "settings.updates": "更新",
   "settings.about": "关于",
+  "settings.sponsor": "赞助",
   "projectlessWorkspace.title": "无项目会话默认目录",
   "projectlessWorkspace.description": "用于之后新建的、未选择项目的会话。已有会话和文件不会移动。",
   "projectlessWorkspace.defaultLabel": "默认",

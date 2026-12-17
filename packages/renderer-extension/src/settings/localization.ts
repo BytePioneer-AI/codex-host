@@ -17,6 +17,11 @@ import {
   delegationChinese,
   type DelegationMessages,
 } from "./delegation-messages.js";
+import {
+  sponsorChinese,
+  sponsorEnglish,
+  type SponsorSettingsMessages,
+} from "./sponsor-messages.js";
 import type { DefaultRendererSettingsPageId } from "./pages.js";
 import {
   harnessVersionEnglish,
@@ -242,6 +247,7 @@ export interface RendererSettingsMessages {
   readonly harnessAuth: HarnessAuthMessages;
   readonly delegation: DelegationMessages;
   readonly desktopExtensions: DesktopExtensionsMessages;
+  readonly sponsor: SponsorSettingsMessages;
   readonly locale: RendererSettingsLocale;
   readonly title: string;
   readonly close: string;
@@ -570,6 +576,7 @@ export interface RendererSettingsMessages {
   readonly aboutTagline: string;
   readonly aboutParagraphs: readonly string[];
   readonly aboutOpenSource: string;
+  readonly aboutSponsorButton: string;
   readonly aboutStarCallout: string;
   readonly aboutLinksTitle: string;
   readonly aboutRepository: string;
@@ -592,6 +599,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   harnessAuth: harnessAuthEnglish,
   delegation: delegationEnglish,
   desktopExtensions: desktopExtensionsEnglish,
+  sponsor: sponsorEnglish,
   locale: "en",
   title: "Settings",
   close: "Close settings",
@@ -971,14 +979,14 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   macosSigningRemoveButton: "Turn off",
   macosSigningRemoving: "Turning off...",
   aboutDescription: "Product overview, open-source links, and local support tools.",
-  aboutTagline: "Run Pi and other Harnesses in Codex Desktop",
+  aboutTagline: "Multi-Agent workbench synced across desktop, web, and mobile",
   aboutParagraphs: Object.freeze([
-    "We believe Codex Desktop offers the best desktop development experience available today.",
-    "But Codex is not the only excellent Agent Harness. Some developers prefer Claude Code or Pi Agent.",
-    "codexhost lets you choose the Agent that actually executes tasks inside Codex Desktop, while preserving the native Codex experience and enabling them to collaborate.",
+    "CodexHost brings Codex, Claude Code, Antigravity, Grok, Pi, and other coding Agents together in one workspace with parallel delegation, group chats, and real-time multi-device sync.",
+    "Use it out of the box as a lightweight standalone desktop, web, and mobile app, or run it alongside official Codex Desktop.",
   ]),
-  aboutOpenSource: "codexhost is an open-source project. The source code is available at:",
-  aboutStarCallout: "⭐ If this project helps you, please give us a Star! ⭐",
+  aboutOpenSource: "CodexHost is an open-source project. The source code is available at:",
+  aboutSponsorButton: "Sponsor",
+  aboutStarCallout: "If CodexHost helps your workflow, a GitHub Star is always appreciated.",
   aboutLinksTitle: "Links & tools",
   aboutRepository: "GitHub repository",
   aboutRepositoryDescription: "Browse source code, documentation, and community discussions.",
@@ -1004,6 +1012,7 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
     "usage-statistics": "Usage statistics",
     updates: "Updates",
     about: "About",
+    sponsor: "Sponsor",
   }),
 });
 
@@ -1013,6 +1022,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   harnessAuth: harnessAuthChinese,
   delegation: delegationChinese,
   desktopExtensions: desktopExtensionsChinese,
+  sponsor: sponsorChinese,
   locale: "zh-CN",
   title: "设置",
   close: "关闭设置",
@@ -1368,14 +1378,14 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   macosSigningRemoveButton: "关闭",
   macosSigningRemoving: "关闭中…",
   aboutDescription: "了解 CodexHost 的产品定位、开源仓库与本机工具入口。",
-  aboutTagline: "在 Codex Desktop 中运行 Pi 和其他 Harness",
+  aboutTagline: "多 Agent 协作工作台，桌面、Web 与手机实时同步",
   aboutParagraphs: Object.freeze([
-    "我们认为 Codex Desktop 提供了目前最好的桌面开发交互体验。",
-    "但 Codex 并不是唯一优秀的 Agent Harness，也有人偏好 Claude Code 和 Pi Agent。",
-    "codexhost 让你在 Codex Desktop 中选择真正执行任务的 Agent，同时保留 Codex 的原生体验，并让它们协作完成任务。",
+    "CodexHost 将 Codex、Claude Code、Antigravity、Grok、Pi 等多个编码 Agent 汇聚到统一工作台，支持跨 Agent 并行委派、群聊协作与多端实时同步。",
+    "既可作为轻量独立桌面端与 Web/移动端开箱即用，也支持在官方 Codex Desktop 中原生增强使用。",
   ]),
-  aboutOpenSource: "codexhost 是一个开源项目，开源地址：",
-  aboutStarCallout: "⭐ 如果这个项目对你有帮助，请给我们一个 Star！⭐",
+  aboutOpenSource: "CodexHost 是一个免费开源项目，开源地址：",
+  aboutSponsorButton: "赞助",
+  aboutStarCallout: "如果这个项目对你有帮助，欢迎去 GitHub 点一个 Star。",
   aboutLinksTitle: "开源与支持",
   aboutRepository: "GitHub 开源仓库",
   aboutRepositoryDescription: "查看源码、架构文档与开源社区动态。",
@@ -1400,6 +1410,7 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
     "usage-statistics": "用量统计",
     updates: "更新",
     about: "关于",
+    sponsor: "赞助",
   }),
 });
 

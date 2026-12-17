@@ -17,11 +17,14 @@ description: 下载 8 MB 预编译 Go 静态单二进制（零 Docker、零 Go�
 
 ## 一键脚本安装（最快，推荐）
 
-SSH 登录你的 Linux 服务器，运行一条命令即可自动竞速选择最快镜像（CNB / GitHub）下载约 8 MB 的静态二进制、创建非 root `systemd` 常驻服务、执行健康自检并直接打印配对链接（再次运行可平滑升级，保留已有密钥与证书）：
+SSH 登录你的 Linux 服务器（仅需系统自带 `curl` 与 `bash`，零其他依赖），运行一条命令即可自动竞速选择最快镜像（CNB / GitHub）下载约 8 MB 的静态二进制、创建非 root `systemd` 常驻服务、执行健康自检并直接打印配对链接（再次运行可平滑升级，保留已有密钥与证书）：
 
 ```bash
 # 1. 纯 IP 无域名（默认自签 TLS，监听 TCP 18443；运行后放行防火墙与云安全组 TCP 18443）
 curl -fsSL https://app.chost.dev/install.sh | sudo bash
+
+#    如需自定义端口（如已放行的 8443），追加 --port 即可：
+curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --port 8443
 
 # 2. 有域名直连（内置 Let's Encrypt 自动 HTTPS，监听 TCP 443 + HTTP-01 TCP 80）
 curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --domain relay.example.com

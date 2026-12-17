@@ -12,11 +12,14 @@ codexhost 当前支持两代自建中转：
 
 ### 最快开始：一键脚本安装（Linux）
 
-SSH 登录 Linux 服务器，运行一条命令即可自动竞速选择最快镜像（CNB / GitHub）下载并校验二进制、配置非 root `systemd` 后台常驻、执行本地健康自检并打印配对链接（重复运行可平滑升级，保留已有密钥与证书）：
+SSH 登录 Linux 服务器（仅需系统自带 `curl` 与 `bash`，零其他依赖），运行一条命令即可自动竞速选择最快镜像（CNB / GitHub）下载并校验二进制、配置非 root `systemd` 后台常驻、执行本地健康自检并打印配对链接（重复运行可平滑升级，保留已有密钥与证书）：
 
 ```bash
 # 1. 纯 IP 无域名（默认自签 TLS，监听 TCP 18443；放行云安全组 TCP 18443）
 curl -fsSL https://app.chost.dev/install.sh | sudo bash
+
+#    如需自定义端口（如已放行的 8443），追加 --port 即可：
+curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --port 8443
 
 # 2. 有域名直连（内置 Let's Encrypt 自动签发与续期 HTTPS，监听 TCP 443 + HTTP-01 TCP 80）
 curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --domain relay.example.com

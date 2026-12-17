@@ -17,11 +17,14 @@ When you want to run the relay on your own server, use **Relay v2 (prebuilt sing
 
 ## Quick Start: One-Line Installer (Recommended)
 
-SSH into your Linux server and run one command to race CNB & GitHub mirrors for the ~8 MB static binary, set up a non-root `systemd` service, verify local health, and print your copy-pasteable pairing link (re-running upgrades cleanly while preserving your existing access key and certificate):
+SSH into your Linux server (only standard `curl` and `bash` required — zero extra dependencies) and run one command to race CNB & GitHub mirrors for the ~8 MB static binary, set up a non-root `systemd` service, verify local health, and print your copy-pasteable pairing link (re-running upgrades cleanly while preserving your existing access key and certificate):
 
 ```bash
 # 1. Bare IP (no domain required; self-signed TLS on TCP 18443 — open TCP 18443 in your firewall/security group)
 curl -fsSL https://app.chost.dev/install.sh | sudo bash
+
+#    To use a custom port (e.g. an already-open 8443), pass --port:
+curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --port 8443
 
 # 2. Direct domain with built-in Let's Encrypt HTTPS (listens on TCP 443 + HTTP-01 on TCP 80)
 curl -fsSL https://app.chost.dev/install.sh | sudo bash -s -- --domain relay.example.com

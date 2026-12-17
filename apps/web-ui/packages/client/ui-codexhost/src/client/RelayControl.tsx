@@ -22,8 +22,7 @@ import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import { isIpLiteralUrl, parseRelayV2Input, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import css from "./ConnectDevicesSection.module.css";
 
-const SELF_HOSTED_V2_INSTALL_CMD =
-  "curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash";
+const SELF_HOSTED_V2_INSTALL_CMD = "curl -fsSL https://app.chost.dev/install.sh | sudo bash";
 const SELF_HOSTED_DOCS_URL =
   "https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/self-hosted-relay.md";
 

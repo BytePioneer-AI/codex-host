@@ -449,6 +449,8 @@ import type {
   HarnessInspectResult,
   ThreadCancelInput,
   ThreadCancelResult,
+  ThreadRenameInput,
+  ThreadRenameResult,
   ThreadListInput,
   ThreadReadInput,
   ThreadSendInput,
@@ -1983,6 +1985,15 @@ export class AppServerHost {
       steerExternalTurn: (thread, text, sourceHostId, automaticDelivery) =>
         this.#steerDelegatedExternalTurn(thread, text, sourceHostId, automaticDelivery),
       notifyThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
+      notifyThreadRenamed: async (threadId, title) => {
+        this.clientEvents.changed(threadId, "thread/name/updated");
+        await this.#writer
+          .json({
+            method: "thread/name/updated",
+            params: { threadId, threadName: title },
+          })
+          .catch((error: unknown) => this.#diagnose(error));
+      },
       notifyTreeChanged: (threadId) =>
         this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
       roles: this.#roles,
@@ -1998,6 +2009,7 @@ export class AppServerHost {
         ),
       sendOfficial: (input) => this.#sendOfficialDelegationThread(input),
       cancelOfficial: (input) => this.#cancelOfficialDelegationThread(input),
+      renameOfficial: (input) => this.#renameOfficialDelegationThread(input),
       startOfficial: (input, resolveConfiguration, readParent, role) =>
         this.#startOfficialDelegation(input, resolveConfiguration, readParent, role),
       listOfficial: (input) => this.#listDelegationThreads(input),
@@ -2261,6 +2273,8 @@ export class AppServerHost {
           ),
         cancel: (input) =>
           this.#waitForPlugins().then(() => this.#delegationCoordinator.cancel(input)),
+        rename: (input) =>
+          this.#waitForPlugins().then(() => this.#delegationCoordinator.rename(input)),
         read: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.read(input)),
         exportThread: (input: ThreadExportInput) =>
           this.#waitForPlugins().then(() => this.#delegationCoordinator.exportThread(input)),
@@ -6785,6 +6799,34 @@ export class AppServerHost {
       this.#activeOfficialTurns.set(input.threadId, turnId);
     }
     return officialSendResult(input.threadId, turnId);
+  }
+
+  async #renameOfficialDelegationThread(input: ThreadRenameInput): Promise<ThreadRenameResult> {
+    const response = await this.#requestOfficial("thread/name/set", {
+      threadId: input.threadId,
+      name: input.title,
+    });
+    if (isRecord(response.error)) {
+      const message =
+        typeof response.error.message === "string" && response.error.message.trim()
+          ? response.error.message
+          : "Official Thread could not be renamed";
+      const notFound = /not found|unknown thread|does not exist/iu.test(message);
+      throw new DelegationControlError(
+        notFound ? "THREAD_NOT_FOUND" : "DELEGATION_FAILED",
+        message,
+      );
+    }
+    this.clientEvents.changed(input.threadId, "thread/name/updated");
+    if (this.#options.externalOnly) {
+      await this.#writer
+        .json({
+          method: "thread/name/updated",
+          params: { threadId: input.threadId, threadName: input.title },
+        })
+        .catch((error: unknown) => this.#diagnose(error));
+    }
+    return { threadId: input.threadId, harnessId: "codex", title: input.title };
   }
 
   async #cancelOfficialDelegationThread(input: ThreadCancelInput): Promise<ThreadCancelResult> {

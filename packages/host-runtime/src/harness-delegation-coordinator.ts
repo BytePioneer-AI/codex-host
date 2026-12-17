@@ -42,6 +42,8 @@ import {
   type HarnessListResult,
   type ThreadCancelInput,
   type ThreadCancelResult,
+  type ThreadRenameInput,
+  type ThreadRenameResult,
   type ThreadListInput,
   type ThreadReadInput,
   type ThreadSendInput,
@@ -207,6 +209,7 @@ export class HarnessDelegationCoordinator {
     automaticDelivery?: boolean,
   ) => Promise<string>;
   readonly #notifyThreadStarted: (thread: JsonObject) => Promise<void>;
+  readonly #notifyThreadRenamed: ((threadId: string, title: string) => Promise<void>) | undefined;
   readonly #notifyTreeChanged: (threadId: string) => void;
   readonly #readDelegationDefault: ReadDelegationDefault | undefined;
   readonly #roles: Pick<RoleStore, "get"> | undefined;
@@ -215,6 +218,7 @@ export class HarnessDelegationCoordinator {
   readonly #exportOfficial: ((input: ThreadExportInput) => Promise<ThreadExportResult>) | undefined;
   readonly #sendOfficial: (input: ThreadSendInput) => Promise<ThreadSendResult>;
   readonly #cancelOfficial: (input: ThreadCancelInput) => Promise<ThreadCancelResult>;
+  readonly #renameOfficial: ((input: ThreadRenameInput) => Promise<ThreadRenameResult>) | undefined;
   readonly #startOfficial: (
     input: ResolvedStart & { parentThreadId: string; cwd: string; title: string },
     resolveConfiguration: ResolveOfficialConfiguration,
@@ -261,6 +265,7 @@ export class HarnessDelegationCoordinator {
       automaticDelivery?: boolean,
     ): Promise<string>;
     notifyThreadStarted(thread: JsonObject): Promise<void>;
+    notifyThreadRenamed?(threadId: string, title: string): Promise<void>;
     notifyTreeChanged(threadId: string): void;
     readDelegationDefault?: ReadDelegationDefault;
     roles?: Pick<RoleStore, "get">;
@@ -269,6 +274,7 @@ export class HarnessDelegationCoordinator {
     exportOfficial?(input: ThreadExportInput): Promise<ThreadExportResult>;
     sendOfficial(input: ThreadSendInput): Promise<ThreadSendResult>;
     cancelOfficial(input: ThreadCancelInput): Promise<ThreadCancelResult>;
+    renameOfficial?(input: ThreadRenameInput): Promise<ThreadRenameResult>;
     startOfficial(
       input: ResolvedStart & { parentThreadId: string; cwd: string; title: string },
       resolveConfiguration: ResolveOfficialConfiguration,
@@ -295,6 +301,7 @@ export class HarnessDelegationCoordinator {
     this.#startExternalTurn = input.startExternalTurn;
     this.#steerExternalTurn = input.steerExternalTurn;
     this.#notifyThreadStarted = input.notifyThreadStarted;
+    this.#notifyThreadRenamed = input.notifyThreadRenamed;
     this.#notifyTreeChanged = input.notifyTreeChanged;
     this.#readDelegationDefault = input.readDelegationDefault;
     this.#roles = input.roles;
@@ -303,6 +310,7 @@ export class HarnessDelegationCoordinator {
     this.#exportOfficial = input.exportOfficial;
     this.#sendOfficial = input.sendOfficial;
     this.#cancelOfficial = input.cancelOfficial;
+    this.#renameOfficial = input.renameOfficial;
     this.#startOfficial = input.startOfficial;
     this.#listOfficial = input.listOfficial;
     this.#sharedParentMetadata = input.sharedParentMetadata;
@@ -707,6 +715,57 @@ export class HarnessDelegationCoordinator {
       throw new DelegationControlError("DELEGATION_FAILED", result.error.message);
     }
     return { threadId: thread.id, turnId, harnessId: thread.harnessId, cancelled: true };
+  }
+
+  async rename(input: ThreadRenameInput): Promise<ThreadRenameResult> {
+    if (typeof input.threadId !== "string" || !input.threadId.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");
+    }
+    if (typeof input.title !== "string" || !input.title.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Title must not be empty");
+    }
+    const title = input.title.trim();
+    return this.#externalRuntime.idleRelease.runOperation(
+      input.threadId,
+      () => this.#rename({ threadId: input.threadId, title }),
+      { touch: false },
+    );
+  }
+
+  async #rename(input: ThreadRenameInput): Promise<ThreadRenameResult> {
+    const location = await this.#externalRuntime.locate(input.threadId);
+    if (location.kind === "official") {
+      if (!this.#renameOfficial) {
+        throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
+      }
+      return this.#renameOfficial(input);
+    }
+    if (location.kind === "error") throw externalThreadError(location.error);
+    if (location.record.subagent) {
+      throw new DelegationControlError("DELEGATION_FAILED", "Thread is read-only");
+    }
+    let record: StoredThreadRecordV1;
+    try {
+      record = await this.#repository.setTitle(location.record.hostThreadId, input.title, {
+        ifUnnamed: false,
+      });
+    } catch {
+      throw new DelegationControlError(
+        "INTERNAL_ERROR",
+        "External Thread title could not be persisted",
+      );
+    }
+    if (location.thread) {
+      location.thread.record = record;
+      location.thread.thread.name = record.title;
+      location.thread.thread.updatedAt = Math.floor(Date.now() / 1000);
+    }
+    await this.#notifyThreadRenamed?.(location.record.hostThreadId, record.title);
+    return {
+      threadId: location.record.hostThreadId,
+      harnessId: record.harnessId as RoutedHarnessId,
+      title: record.title,
+    };
   }
 
   async read(input: ThreadReadInput): Promise<DelegationThreadSnapshot> {

@@ -118,6 +118,11 @@ const NPM_UPDATE_RUNTIME_ENV: [&str; 4] = [
     NPM_PACKAGE_ROOT_ENV,
 ];
 const START_MENU_ARGUMENT: &str = "--start-menu";
+/// Node.js runtime flags for long-lived and networked services started by the Launcher.
+/// Every Node version supported by codexhost (`>=22.19.0 <23.0.0 || >=24.0.0`, including
+/// the bundled Node 24 runtime) supports `--use-system-ca` (added in Node 22.15.0 / 23.9.0 / 24.0.0).
+pub(crate) const NODE_RUNTIME_ARGS: [&str; 2] =
+    ["--disable-warning=UNDICI-EHPA", "--use-system-ca"];
 const READY_LINE: &str = "ready";
 const STARTUP_TRACE_ENV: &str = "CODEXHOST_STARTUP_TRACE";
 const CONTROLLER_STOP_GRACE: Duration = Duration::from_secs(1);
@@ -756,8 +761,8 @@ fn desktop_controller_command(
     let mut command = Command::new(&options.node);
     command
         .env_remove("CODEXHOST_CONTROLLER_LIFECYCLE")
-        // Keep proxy support without surfacing its experimental API notice.
-        .arg("--disable-warning=UNDICI-EHPA")
+        // Keep proxy support without surfacing its experimental API notice, and trust system CAs.
+        .args(NODE_RUNTIME_ARGS)
         .arg(node_entrypoint_path(&options.desktop_controller))
         .arg("--renderer-cdp-endpoint")
         .arg(&control.renderer_cdp_endpoint)
@@ -2994,6 +2999,7 @@ mod tests {
             command.get_args().collect::<Vec<_>>(),
             [
                 "--disable-warning=UNDICI-EHPA",
+                "--use-system-ca",
                 "/opt/desktop-controller.mjs",
                 "--renderer-cdp-endpoint",
                 "http://127.0.0.1:43123",
@@ -3598,9 +3604,14 @@ mod tests {
         };
         let command = desktop_controller_command(&options, &runtime_control(), &[]);
 
+        let args: Vec<_> = command.get_args().collect();
         assert_eq!(
-            command.get_args().nth(1),
-            Some(OsStr::new(r"C:\Program Files\codexhost\controller.mjs")),
+            &args[..3],
+            [
+                OsStr::new("--disable-warning=UNDICI-EHPA"),
+                OsStr::new("--use-system-ca"),
+                OsStr::new(r"C:\Program Files\codexhost\controller.mjs"),
+            ],
         );
     }
 

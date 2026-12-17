@@ -384,6 +384,43 @@ describe("CNB manifest parsing and dual-source version discovery", () => {
     ]);
   });
 
+  it("preserves both GitHub and CNB underlying causes (redacted) when all discovery sources fail", async () => {
+    const githubError = new TypeError("fetch failed", {
+      cause: Object.assign(
+        new Error("unable to verify the first certificate via http://user:pass@proxy.corp:8080"),
+        { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" },
+      ),
+    });
+    const cnbError = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:7890"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+
+    await expect(
+      fetchLatestRelease({
+        r2Mirror: false,
+        fetchGitHub: async () => {
+          throw githubError;
+        },
+        fetchCnb: async () => {
+          throw cnbError;
+        },
+      }),
+    ).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(Error);
+      const message = (error as Error).message;
+      expect(message).toContain("GitHub:");
+      expect(message).toContain("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+      expect(message).toContain("CNB:");
+      expect(message).toContain("ECONNREFUSED");
+      expect(message).toContain("http://proxy.corp:8080");
+      expect(message).not.toContain("user:pass");
+      expect(message.length).toBeLessThanOrEqual(500);
+      return true;
+    });
+  });
+
   it("preserves an already-received CNB candidate when overall timeoutMs fires, while still honoring user cancellation", async () => {
     const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);

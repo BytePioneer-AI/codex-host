@@ -25,6 +25,7 @@ import {
   fetchLatestGitHubManifestRelease,
   fetchLatestNpmRelease,
   fetchLatestRelease,
+  formatUpdateError,
   isUpdateOperationActive,
   readRuntimeMetadata,
   readStagedUpdate,
@@ -86,8 +87,10 @@ export interface CreateHostUpdateCoordinatorOptions {
 }
 
 function boundedError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.slice(0, ERROR_MAX_LENGTH) || "Update operation failed";
+  return formatUpdateError(error, {
+    maxLength: ERROR_MAX_LENGTH,
+    fallback: "Update operation failed",
+  });
 }
 
 function publicStatus(status: BackgroundUpdateStatus): UpdateStatus {

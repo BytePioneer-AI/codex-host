@@ -19,6 +19,8 @@ export interface ShellBadgeSource {
   readonly isFocused: () => boolean;
   /** `true` while a panel covers the main view and hides its retained sessions. */
   readonly isMainViewCovered?: () => boolean;
+  /** Sessions shown by the split panes the main area currently displays. */
+  readonly visibleSplitPaneSessions?: () => ReadonlySet<string>;
 }
 
 /** Whether the user can currently see the sessions retained by the main view. */
@@ -48,10 +50,6 @@ function isMainView(session: ReturnType<ShellBadgeSource["session"]>): boolean {
   return (session?.retainedBy.mainView ?? 0) > 0;
 }
 
-function isSplitPane(session: ReturnType<ShellBadgeSource["session"]>): boolean {
-  return (session?.retainedBy.splitPane ?? 0) > 0;
-}
-
 /**
  * Counts sessions with an unread completion, a pending interaction, or a notification that
  * arrived while they were out of view. Archived, blank, and currently viewed sessions do not count.
@@ -62,6 +60,7 @@ export function countBadgeSessions(
 ): number {
   const ids = new Set(notified);
   const viewing = isViewingMainView(source);
+  const visibleSplitPaneSessions = viewing ? source.visibleSplitPaneSessions?.() : undefined;
   for (const [sessionId, status] of source.statuses()) {
     if (status.completionUnread || status.pendingInteraction !== undefined) {
       ids.add(sessionId);
@@ -71,7 +70,7 @@ export function countBadgeSessions(
   for (const sessionId of ids) {
     const session = source.session(sessionId);
     if (!session || session.blank === true || source.isArchived(sessionId)) continue;
-    if (viewing && (isMainView(session) || isSplitPane(session))) continue;
+    if (viewing && (isMainView(session) || visibleSplitPaneSessions?.has(sessionId))) continue;
     count += 1;
   }
   return count;

@@ -25,12 +25,14 @@ function fixture() {
   const archived = new Set<string>();
   const window = { focused: false };
   const coverage = { covered: false };
+  const visibleSplitPanes = new Set<string>();
   const source: ShellBadgeSource = {
     statuses: () => statuses,
     session: (id) => sessions.get(id),
     isArchived: (id) => archived.has(id),
     isFocused: () => window.focused,
     isMainViewCovered: () => coverage.covered,
+    visibleSplitPaneSessions: () => visibleSplitPanes,
   };
   const shell = {
     settings: {
@@ -51,7 +53,17 @@ function fixture() {
     },
     source,
   );
-  return { source, sessions, statuses, archived, window, coverage, shell, tracker };
+  return {
+    source,
+    sessions,
+    statuses,
+    archived,
+    window,
+    coverage,
+    visibleSplitPanes,
+    shell,
+    tracker,
+  };
 }
 
 describe("countBadgeSessions", () => {
@@ -67,7 +79,7 @@ describe("countBadgeSessions", () => {
   });
 
   it("excludes archived, blank, missing and foreground sessions", () => {
-    const { source, sessions, statuses, archived, window, coverage } = fixture();
+    const { source, sessions, statuses, archived, window, coverage, visibleSplitPanes } = fixture();
     const ids = ["included", "archived", "blank", "missing", "viewing", "split"];
     for (const id of ids) statuses.set(id, pending);
     sessions.set("included", background);
@@ -77,6 +89,7 @@ describe("countBadgeSessions", () => {
     sessions.set("split", splitPane);
     archived.add("archived");
     window.focused = true;
+    visibleSplitPanes.add("split");
 
     expect(countBadgeSessions(source, new Set(ids))).toBe(1);
     coverage.covered = true;
@@ -84,6 +97,49 @@ describe("countBadgeSessions", () => {
     coverage.covered = false;
     window.focused = false;
     expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+  });
+
+  it("counts split sessions whose panes are not displayed", () => {
+    const { source, sessions, statuses, window, coverage, visibleSplitPanes } = fixture();
+    const ids = ["main", "pane-a", "pane-b"];
+    for (const id of ids) statuses.set(id, pending);
+    sessions.set("main", mainView);
+    sessions.set("pane-a", splitPane);
+    sessions.set("pane-b", splitPane);
+    window.focused = true;
+
+    // A wide window displays every split pane next to the main session.
+    visibleSplitPanes.add("pane-a");
+    visibleSplitPanes.add("pane-b");
+    expect(countBadgeSessions(source, new Set(ids))).toBe(0);
+
+    // A narrow window displays only the focused pane; pane-b keeps its splitPane reference.
+    visibleSplitPanes.delete("pane-b");
+    expect(countBadgeSessions(source, new Set(ids))).toBe(1);
+
+    // A covering panel or an unfocused window puts the whole main area out of view.
+    coverage.covered = true;
+    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+    coverage.covered = false;
+    window.focused = false;
+    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+  });
+
+  it("excludes only the main view when the displayed split panes are unknown", () => {
+    const { source, sessions, statuses, window } = fixture();
+    const withoutSplitPanes: ShellBadgeSource = {
+      statuses: source.statuses,
+      session: source.session,
+      isArchived: source.isArchived,
+      isFocused: source.isFocused,
+    };
+    for (const id of ["main", "pane-a"]) statuses.set(id, pending);
+    sessions.set("main", mainView);
+    sessions.set("pane-a", splitPane);
+    window.focused = true;
+
+    // A splitPane reference alone does not tell whether the user sees the session.
+    expect(countBadgeSessions(withoutSplitPanes, new Set())).toBe(1);
   });
 });
 
@@ -172,6 +228,24 @@ describe("ShellBadgeTracker", () => {
     for (const id of ids) statuses.delete(id);
     tracker.sync();
     expect(shell.counts.at(-1)).toBe(0);
+  });
+
+  it("counts a split session once its pane is narrowed out of view", async () => {
+    const { tracker, shell, sessions, statuses, window, visibleSplitPanes } = fixture();
+    sessions.set("pane-a", splitPane);
+    sessions.set("pane-b", splitPane);
+    statuses.set("pane-a", pending);
+    statuses.set("pane-b", pending);
+    visibleSplitPanes.add("pane-a");
+    visibleSplitPanes.add("pane-b");
+    window.focused = true;
+    await tracker.refreshSettings();
+    expect(shell.counts).toEqual([0]);
+
+    // The displayed panes change while every session keeps its splitPane reference.
+    visibleSplitPanes.delete("pane-b");
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
   });
 
   it("clears a notification-only count immediately when its session disappears", async () => {

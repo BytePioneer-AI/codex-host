@@ -835,7 +835,6 @@ export function apply(ctx: ClientContext): void {
       openRelatedList,
       openSideChat,
       openSession: (targetSessionId) => {
-        scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(targetSessionId);
       },
     };
@@ -975,7 +974,6 @@ export function apply(ctx: ClientContext): void {
         workspaceId === undefined ? undefined : { workspaceId },
       );
       await scope.modelDirectories.startWithRole(sessionId, role);
-      scope.layout.selectPanel(null);
       scope.uiWorkspace.openSession(sessionId);
     };
     scope.slots.inject("main", () =>
@@ -1029,7 +1027,6 @@ export function apply(ctx: ClientContext): void {
         scope.layout.selectPanel(null);
       },
       openNativeThread: (threadId) => {
-        scope.layout.selectPanel(null);
         scope.uiWorkspace.openSession(threadId as SessionId);
       },
       isGroupPanelActive: () =>
@@ -1341,7 +1338,6 @@ export function apply(ctx: ClientContext): void {
             groupStore.jumpToMemberThread(roomId, threadId);
           },
           openNativeThread: (threadId) => {
-            scope.layout.selectPanel(null);
             scope.uiWorkspace.openSession(threadId as SessionId);
           },
           workspaceFiles: scope.remote.workspaceFiles,
@@ -1634,7 +1630,6 @@ export function apply(ctx: ClientContext): void {
   registerDroppedFolders(ctx);
   const face = {
     openSession: (sessionId: string) => {
-      ctx.layout.selectPanel(null);
       ctx.uiWorkspace.openSession(sessionId as SessionId);
     },
   };
@@ -2181,14 +2176,25 @@ export function apply(ctx: ClientContext): void {
       isMainViewCovered: () =>
         isMainViewCoveredByPanel(ctx.layout.panelInfo.getSnapshot().activePanelId),
     };
-    ctx.inject(["uiSession"], (scope) => {
+    ctx.inject(["uiSession", "conversation"], (scope) => {
+      const splitWorkspace = scope.conversation.splitWorkspace;
       const badgeSource: ShellBadgeSource = {
         ...mainViewSource,
         statuses: () => scope.uiSession.sessionStatus.getSnapshot(),
         isArchived: (sessionId) =>
           ctx.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId as SessionId),
+        visibleSplitPaneSessions: () =>
+          new Set<string>(
+            (splitWorkspace?.getSnapshot().panes ?? []).flatMap((pane) =>
+              pane.sessionId === undefined ? [] : [pane.sessionId],
+            ),
+          ),
       };
       const sync = startShellBadge(shellNotifications, badgeSource);
+      scope.effect(
+        () => splitWorkspace?.subscribe(sync),
+        "ui-codexhost: application badge visible split panes",
+      );
       scope.effect(
         () => ctx.layout.panelInfo.subscribe(sync),
         "ui-codexhost: application badge main view coverage",

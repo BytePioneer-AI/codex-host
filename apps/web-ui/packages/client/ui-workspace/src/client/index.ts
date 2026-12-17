@@ -295,7 +295,6 @@ export function apply(ctx: Context): void {
         !session.blank &&
         !alreadyVisible
       ) {
-        ctx.layout.selectPanel(null);
         conversation.openSessionInSplit(sessionId, "split-right");
         return;
       }

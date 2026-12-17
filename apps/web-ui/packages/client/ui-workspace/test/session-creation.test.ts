@@ -81,6 +81,7 @@ function createHarness(options?: {
   const panelSelections: Array<string | null> = [];
   const retainedMain: SessionId[] = [];
   const releasedMain: SessionId[] = [];
+  const events: string[] = [];
   const adopted: Array<{ sessionId: SessionId; options?: unknown }> = [];
   const toasts: unknown[] = [];
   const createQueue: Array<ReturnType<typeof deferred<SessionId>>> = [];
@@ -179,7 +180,10 @@ function createHarness(options?: {
         sessionId: id,
         binding: ensureBinding(id),
         release: () => {
-          if (isMain) releasedMain.push(id);
+          if (isMain) {
+            releasedMain.push(id);
+            events.push(`released main ${id}`);
+          }
         },
       } as unknown as SessionReference;
     },
@@ -236,6 +240,7 @@ function createHarness(options?: {
       selectPanel: (panel: string | null) => {
         navController.abort();
         panelSelections.push(panel);
+        events.push(`select panel ${panel}`);
       },
     } as never,
   );
@@ -273,6 +278,7 @@ function createHarness(options?: {
     panelSelections,
     retainedMain,
     releasedMain,
+    events,
     adopted,
     toasts,
     emitRemoved: (id: SessionId) => {
@@ -297,6 +303,12 @@ it("switches immediately to creating state, hands off pending draft on success, 
   h.service.startSession();
 
   assert.equal(h.releasedMain.includes(h.sessionA), true);
+  // A panel covering the main area is dismissed only after the covered session left the main view.
+  assert.deepEqual(h.events, [
+    "select panel null",
+    `released main ${h.sessionA}`,
+    "select panel null",
+  ]);
   const creatingState = h.service.creating.getSnapshot();
   assert.equal(creatingState.state, "creating");
   assert.equal(creatingState.workspaceId, null);

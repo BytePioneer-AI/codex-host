@@ -915,10 +915,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.clearMain();
       return;
     }
+    // Release the previous main session before the panel stops covering it, so the session
+    // leaving the main view is not treated as seen.
+    this.releaseMainSelection();
     // Reveal the Conversation Hero immediately before creating the navigation signal;
     // selectPanel aborts any earlier pending navigation.
     this.ctx.layout.selectPanel(null);
-    this.releaseMainSelection();
     const token = ++this.creationToken;
     void this.runCreation({
       workspaceId: target,

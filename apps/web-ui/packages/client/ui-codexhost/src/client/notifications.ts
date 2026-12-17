@@ -97,6 +97,30 @@ export async function setNotificationMode(
   return normalizeShellNotificationMode(await bridge.setMode(mode));
 }
 
+/** `true` when the user is currently looking at the notification's target in the foreground. */
+export function isViewingNotificationTarget(options: {
+  visibilityState: DocumentVisibilityState;
+  hasFocus: boolean;
+  sessionId?: string;
+  roomId?: string;
+  /** `true` when the user is currently viewing the session in the main view. */
+  isSessionInMainView: (sessionId: string) => boolean;
+  isRoomInMainView?: (roomId: string) => boolean;
+}): boolean {
+  if (options.visibilityState !== "visible" || !options.hasFocus) return false;
+  if (typeof options.roomId === "string" && options.roomId.length > 0) {
+    return options.isRoomInMainView?.(options.roomId) === true;
+  }
+  if (
+    typeof options.sessionId === "string" &&
+    options.sessionId.length > 0 &&
+    options.isSessionInMainView(options.sessionId)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function shouldDeliverShellNotification(options: {
   enabled: boolean;
   permission: ShellNotificationPermission;
@@ -109,19 +133,7 @@ export function shouldDeliverShellNotification(options: {
   isRoomInMainView?: (roomId: string) => boolean;
 }): boolean {
   if (!options.enabled || options.permission !== "granted") return false;
-  if (options.visibilityState === "visible" && options.hasFocus) {
-    if (typeof options.roomId === "string" && options.roomId.length > 0) {
-      return options.isRoomInMainView?.(options.roomId) !== true;
-    }
-    if (
-      typeof options.sessionId === "string" &&
-      options.sessionId.length > 0 &&
-      options.isSessionInMainView(options.sessionId)
-    ) {
-      return false;
-    }
-  }
-  return true;
+  return !isViewingNotificationTarget(options);
 }
 
 async function registration(win: Window): Promise<ServiceWorkerRegistration> {

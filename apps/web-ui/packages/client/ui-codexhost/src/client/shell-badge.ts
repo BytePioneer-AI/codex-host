@@ -9,10 +9,12 @@ export interface BadgeSessionStatus {
 export interface ShellBadgeSource {
   /** Current Session UI status keyed by Session identity. */
   readonly statuses: () => Iterable<readonly [string, BadgeSessionStatus]>;
-  readonly session: (
-    sessionId: string,
-  ) =>
-    { readonly blank?: boolean; readonly retainedBy: { readonly mainView?: number } } | undefined;
+  readonly session: (sessionId: string) =>
+    | {
+        readonly blank?: boolean;
+        readonly retainedBy: { readonly mainView?: number; readonly splitPane?: number };
+      }
+    | undefined;
   readonly isArchived: (sessionId: string) => boolean;
   readonly isFocused: () => boolean;
   /** `true` while a panel covers the main view and hides its retained sessions. */
@@ -46,6 +48,10 @@ function isMainView(session: ReturnType<ShellBadgeSource["session"]>): boolean {
   return (session?.retainedBy.mainView ?? 0) > 0;
 }
 
+function isSplitPane(session: ReturnType<ShellBadgeSource["session"]>): boolean {
+  return (session?.retainedBy.splitPane ?? 0) > 0;
+}
+
 /**
  * Counts sessions with an unread completion, a pending interaction, or a notification that
  * arrived while they were out of view. Archived, blank, and currently viewed sessions do not count.
@@ -65,7 +71,7 @@ export function countBadgeSessions(
   for (const sessionId of ids) {
     const session = source.session(sessionId);
     if (!session || session.blank === true || source.isArchived(sessionId)) continue;
-    if (viewing && isMainView(session)) continue;
+    if (viewing && (isMainView(session) || isSplitPane(session))) continue;
     count += 1;
   }
   return count;
@@ -118,15 +124,24 @@ export class ShellBadgeTracker {
     this.sync();
   }
 
+  /** Drops explicitly acknowledged sessions even if they were never viewed in the main area. */
+  markRead(sessionIds: Iterable<string>): void {
+    let changed = false;
+    for (const sessionId of sessionIds) {
+      if (this.#notified.delete(sessionId)) changed = true;
+    }
+    if (changed) this.sync();
+  }
+
   /** Drops sessions the user has viewed and pushes the recount when it changed. */
   readonly sync = (): void => {
     const viewing = isViewingMainView(this.#source);
     for (const sessionId of this.#notified) {
       const session = this.#source.session(sessionId);
       if (
-        viewing ||
-        !isMainView(session) ||
-        session?.blank === true ||
+        !session ||
+        (viewing && isMainView(session)) ||
+        session.blank === true ||
         this.#source.isArchived(sessionId)
       ) {
         this.#notified.delete(sessionId);
@@ -160,9 +175,14 @@ export function refreshShellBadgeSettings(): void {
   void tracker?.refreshSettings();
 }
 
-/** Reports a `codexhost/notification` that passed the delivery gate, so its session counts. */
+/** Reports a `codexhost/notification` that was not already seen by the user. */
 export function recordShellBadgeNotification(sessionId: string | undefined): void {
   tracker?.record(sessionId);
+}
+
+/** Clears explicitly marked-read sessions from the notification fallback tracker. */
+export function acknowledgeShellBadge(sessionIds: Iterable<string>): void {
+  tracker?.markRead(sessionIds);
 }
 
 /** Re-pushes the real count to the shell after a transient preview replaced it. */

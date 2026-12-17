@@ -206,12 +206,13 @@ import { watchAuthentication } from "./auth-watch.ts";
 import { watchReleaseAnnouncement } from "./release-announcement.ts";
 import {
   ensureServiceWorker,
+  isViewingNotificationTarget,
   resubmitNotifications,
-  shouldDeliverShellNotification,
 } from "./notifications.ts";
 import type {} from "@deepseek-ai/dsh-client-web";
 import type { PwaInstallFace } from "./PwaInstallRow.tsx";
 import {
+  acknowledgeShellBadge,
   isMainViewCoveredByPanel,
   isViewingMainSession,
   recordShellBadgeNotification,
@@ -2162,6 +2163,16 @@ export function apply(ctx: ClientContext): void {
   // Deep links (`?session=<id>` or `?room=<id>`, used by notification clicks) and service-worker messages.
   ensureServiceWorker();
   resubmitNotifications();
+  ctx.inject(["uiSession", "layout"], (scope) => {
+    scope.effect(
+      () =>
+        scope.uiSession.registerMainViewCoverage(
+          () => isMainViewCoveredByPanel(scope.layout.panelInfo.getSnapshot().activePanelId),
+          (listener) => scope.layout.panelInfo.subscribe(listener),
+        ),
+      "ui-codexhost: suppress main auto-read while covered by a panel",
+    );
+  });
   const shellNotifications = getShellNotificationBridge();
   if (shellNotifications !== undefined) {
     const mainViewSource = {
@@ -2194,6 +2205,10 @@ export function apply(ctx: ClientContext): void {
         () => ctx.workspaces.list.subscribe(sync),
         "ui-codexhost: application badge archive state",
       );
+      scope.effect(
+        () => scope.uiSession.onCompletionsRead(acknowledgeShellBadge),
+        "ui-codexhost: clear badge notifications when marked read",
+      );
       scope.effect(() => {
         window.addEventListener("focus", sync);
         window.addEventListener("blur", sync);
@@ -2211,10 +2226,8 @@ export function apply(ctx: ClientContext): void {
         ctx.remote.$on("codexhost/notification", (message) => {
           void (async () => {
             const state = await shellNotifications.getState().catch(() => undefined);
-            if (state === undefined) return;
-            const deliver = shouldDeliverShellNotification({
-              enabled: state.enabled,
-              permission: state.permission,
+            if (state === undefined || !state.enabled) return;
+            const viewingTarget = isViewingNotificationTarget({
               visibilityState: document.visibilityState,
               hasFocus: document.hasFocus(),
               ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
@@ -2223,8 +2236,10 @@ export function apply(ctx: ClientContext): void {
               isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
               isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
             });
-            if (!deliver) return;
+            if (viewingTarget) return;
+            // Dock badge counting does not require banner permission; record before gating banners.
             recordShellBadgeNotification(message.sessionId);
+            if (state.permission !== "granted") return;
             await shellNotifications
               .send({
                 kind: message.kind,

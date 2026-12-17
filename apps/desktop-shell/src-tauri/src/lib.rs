@@ -554,15 +554,22 @@ fn dock_policy_follows_notification_mode(main_hidden: bool, preview_open: bool) 
 
 /// Re-applies the Dock policy after the notification mode changes while the
 /// main window is hidden. A shown window always keeps the Dock icon.
+///
+/// Reads window visibility, preview windows, and badge state inside
+/// `run_on_main_thread` so a concurrent `show_main` on the main thread cannot
+/// be overwritten by a stale `Accessory` policy queued from an async command.
 #[cfg(target_os = "macos")]
 fn sync_dock_policy_with_notification_mode(app: &AppHandle) {
-    let main_hidden = app
-        .get_window(MAIN)
-        .is_some_and(|main| !main.is_visible().unwrap_or(true));
-    let preview_open = preview_window::has_open_preview_windows(app);
-    if dock_policy_follows_notification_mode(main_hidden, preview_open) {
-        apply_dock_policy_while_hidden(app);
-    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let main_hidden = handle
+            .get_window(MAIN)
+            .is_some_and(|main| !main.is_visible().unwrap_or(true));
+        let preview_open = preview_window::has_open_preview_windows(&handle);
+        if dock_policy_follows_notification_mode(main_hidden, preview_open) {
+            apply_dock_policy_while_hidden(&handle);
+        }
+    });
 }
 
 pub(crate) fn set_visible(app: &AppHandle, visible: bool) {

@@ -7,13 +7,17 @@ import {
   type BadgeSessionStatus,
   type ShellBadgeSource,
 } from "../src/client/shell-badge.ts";
-import { shouldDeliverShellNotification } from "../src/client/notifications.ts";
+import {
+  isViewingNotificationTarget,
+  shouldDeliverShellNotification,
+} from "../src/client/notifications.ts";
 import type { ShellNotificationState } from "../src/client/shell-notifications.ts";
 
 const unread = { completionUnread: true, pendingInteraction: undefined };
 const pending = { completionUnread: false, pendingInteraction: { kind: "approval" } };
 const background = { blank: false, retainedBy: {} };
 const mainView = { blank: false, retainedBy: { mainView: 1 } };
+const splitPane = { blank: false, retainedBy: { splitPane: 1 } };
 
 function fixture() {
   const sessions = new Map<string, NonNullable<ReturnType<ShellBadgeSource["session"]>>>();
@@ -63,19 +67,23 @@ describe("countBadgeSessions", () => {
   });
 
   it("excludes archived, blank, missing and foreground sessions", () => {
-    const { source, sessions, statuses, archived, window } = fixture();
-    const ids = ["included", "archived", "blank", "missing", "viewing"];
+    const { source, sessions, statuses, archived, window, coverage } = fixture();
+    const ids = ["included", "archived", "blank", "missing", "viewing", "split"];
     for (const id of ids) statuses.set(id, pending);
     sessions.set("included", background);
     sessions.set("archived", background);
     sessions.set("blank", { ...background, blank: true });
     sessions.set("viewing", mainView);
+    sessions.set("split", splitPane);
     archived.add("archived");
     window.focused = true;
 
     expect(countBadgeSessions(source, new Set(ids))).toBe(1);
+    coverage.covered = true;
+    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+    coverage.covered = false;
     window.focused = false;
-    expect(countBadgeSessions(source, new Set(ids))).toBe(2);
+    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
   });
 });
 
@@ -114,6 +122,36 @@ describe("notification delivery with the badge tracker", () => {
     expect(deliver("selected")).toBe(false);
     tracker.sync();
     expect(shell.counts.at(-1)).toBe(0);
+  });
+
+  it("records badge notifications independently of banner permission when the target is unseen", async () => {
+    const { tracker, shell, source, sessions, window, coverage } = fixture();
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    window.focused = true;
+    coverage.covered = true;
+
+    // Permission denied suppresses the system banner, while the view check still allows badge tracking.
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "denied",
+        visibilityState: "visible",
+        hasFocus: window.focused,
+        sessionId: "selected",
+        isSessionInMainView: (id) => isViewingMainSession(source, id),
+      }),
+    ).toBe(false);
+    expect(
+      isViewingNotificationTarget({
+        visibilityState: "visible",
+        hasFocus: window.focused,
+        sessionId: "selected",
+        isSessionInMainView: (id) => isViewingMainSession(source, id),
+      }),
+    ).toBe(false);
+    tracker.record("selected");
+    expect(shell.counts.at(-1)).toBe(1);
   });
 });
 
@@ -168,6 +206,48 @@ describe("ShellBadgeTracker", () => {
     window.focused = false;
     tracker.sync();
     expect(shell.counts).toEqual([0, 1, 0]);
+  });
+
+  it("keeps an unread main-view session counted when switching to a different session or marking read only explicitly", async () => {
+    const { tracker, shell, sessions, window, coverage } = fixture();
+    sessions.set("session-a", mainView);
+    sessions.set("session-b", background);
+    await tracker.refreshSettings();
+
+    // A completes while covered by a panel.
+    window.focused = true;
+    coverage.covered = true;
+    tracker.record("session-a");
+    expect(shell.counts).toEqual([0, 1]);
+
+    // Switching to B closes the panel and demotes A to background without viewing A.
+    coverage.covered = false;
+    sessions.set("session-a", background);
+    sessions.set("session-b", mainView);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
+
+    // Explicitly marking A read clears it even while B stays in the main view.
+    tracker.markRead(["session-a"]);
+    expect(shell.counts).toEqual([0, 1, 0]);
+
+    // Repeating the flow and then actually reopening A also clears it on view.
+    coverage.covered = true;
+    sessions.set("session-a", mainView);
+    sessions.set("session-b", background);
+    tracker.record("session-a");
+    expect(shell.counts).toEqual([0, 1, 0, 1]);
+
+    coverage.covered = false;
+    sessions.set("session-a", background);
+    sessions.set("session-b", mainView);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0, 1]);
+
+    sessions.set("session-a", mainView);
+    sessions.set("session-b", background);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0, 1, 0]);
   });
 
   it("keeps a retained main-view session counted while a panel covers it", async () => {

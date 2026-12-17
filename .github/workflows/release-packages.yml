@@ -777,6 +777,11 @@ jobs:
             "${files[@]}"
           files+=("release-metadata/release-manifest.json")
 
+          node .release-automation/scripts/release/render-github-release-notes.mjs \
+            --version "$VERSION" \
+            --notes-file release-metadata/release-notes.md \
+            --output release-metadata/github-release-notes.md
+
           if [[ "$RELEASE_EXISTS" == "true" ]]; then
             gh release upload "$TAG" "${files[@]}" --clobber --repo "${{ github.repository }}"
           else
@@ -784,7 +789,7 @@ jobs:
               --repo "${{ github.repository }}"
               --verify-tag
               --title "codexhost ${VERSION}"
-              --notes-file release-metadata/release-notes.md
+              --notes-file release-metadata/github-release-notes.md
             )
             if [[ "$PRERELEASE" == "true" ]]; then
               flags+=(--prerelease --latest=false)
@@ -857,6 +862,23 @@ jobs:
           name: release-manifest
           path: release-metadata
 
+      - name: Download release notes
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-notes
+          path: release-metadata
+
+      - name: Render release notes for CNB
+        if: steps.check.outputs.configured == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: >-
+          node scripts/release/render-github-release-notes.mjs
+          --version "$VERSION"
+          --notes-file release-metadata/release-notes.md
+          --output release-metadata/github-release-notes.md
+
       - name: Sync release assets to CNB
         if: steps.check.outputs.configured == 'true'
         env:
@@ -866,6 +888,7 @@ jobs:
           node scripts/release/sync-cnb.mjs
           --dir release-assets
           --manifest release-metadata/release-manifest.json
+          --notes-file release-metadata/github-release-notes.md
           --keep 15
 
   sync-release-r2:

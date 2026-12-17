@@ -419,7 +419,10 @@ import {
   type HarnessAccountCliListResult,
 } from "./delegation-types.js";
 import type { resolveDelegationConfiguration } from "./delegation-configuration.js";
-import { HarnessDelegationCoordinator } from "./harness-delegation-coordinator.js";
+import {
+  HarnessDelegationCoordinator,
+  externalThreadError,
+} from "./harness-delegation-coordinator.js";
 import {
   listHarnessAccounts,
   recycleSessions,
@@ -2091,6 +2094,7 @@ export class AppServerHost {
       allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id) => this.#getGroupThread(id),
+      verifyThreadSession: (id) => this.#verifyGroupThreadSession(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       discardUnstartedThread: (id) =>
         maintenanceOperation(() => this.#discardUnstartedExternalDraft(id)),
@@ -5544,6 +5548,13 @@ export class AppServerHost {
       ...(thread.workspaceKind === "projectless" ? { projectless: true } : {}),
       ...(typeof title === "string" && title.trim() ? { title } : {}),
     };
+  }
+
+  /** Rejects a group rebind target whose stored record is `ready` but can no longer open its
+   * native Session, reporting what `thread/read` reports for that Thread. */
+  async #verifyGroupThreadSession(threadId: HostThreadId): Promise<void> {
+    const resolution = await this.#resolveExternalThread(threadId);
+    if (resolution.kind === "error") throw externalThreadError(resolution.error);
   }
 
   async #getGroupThread(threadId: HostThreadId) {

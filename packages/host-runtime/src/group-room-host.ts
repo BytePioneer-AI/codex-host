@@ -172,6 +172,9 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   /** Releases a local member's never-started draft Thread (no Native Session identity, no
    * Turns) when it leaves the roster; resolves false when the Thread must be kept. */
   discardUnstartedThread?(threadId: HostThreadId): Promise<boolean>;
+  /** Opens a local Thread's underlying Session to confirm a seat can run Turns on it before the
+   * seat is rebound to that Thread, and rejects when it cannot. */
+  verifyThreadSession?(threadId: HostThreadId): Promise<void>;
   changed(roomId: string): void;
   onTurnNotification?(event: {
     readonly threadId: string;
@@ -2476,7 +2479,7 @@ export class GroupRoomHost {
     return matches[0];
   }
 
-  #rebind(input: {
+  async #rebind(input: {
     roomId: string;
     memberId?: string | undefined;
     memberHandle?: string | undefined;
@@ -2485,6 +2488,10 @@ export class GroupRoomHost {
     redeliverFrom?: number | undefined;
     note?: string | undefined;
   }): Promise<GroupsRebindMemberResult> {
+    // A remote target is answered by its owning Peer, which holds the Session. Opening a local
+    // target's Session can take a Harness resume, so it stays outside the room lock; the
+    // validations below then run against current room state.
+    if (input.hostId === undefined) await this.options.verifyThreadSession?.(input.threadId);
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
       const member = this.#seatMember(room, input);

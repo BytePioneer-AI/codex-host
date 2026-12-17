@@ -155,7 +155,7 @@ import {
   parseRelayMigrationProgressPayload,
   parseRelayV2ReadyPayload,
 } from "./relay-migration-events.ts";
-import { SessionOpeningNotice } from "./SessionOpeningNotice.tsx";
+import { SessionOpeningNotice, SessionOpeningOverlayNotice } from "./SessionOpeningNotice.tsx";
 import { HostUsageDock } from "./HostUsageDock.tsx";
 import type {
   ComposerAttachment,
@@ -2092,6 +2092,17 @@ export function apply(ctx: ClientContext): void {
         inject: () => ({ navigation: ctx.uiWorkspace }),
       },
       SessionOpeningNotice,
+    ),
+  );
+  ctx.slots.inject("shell.overlay", () =>
+    ctx.slots.register(
+      {
+        name: "shell.overlay",
+        id: "codexhost.session-opening-overlay",
+        locale: NS,
+        inject: () => ({ navigation: ctx.uiWorkspace }),
+      },
+      SessionOpeningOverlayNotice,
     ),
   );
   ctx.slots.inject("conversation.input.dock", () =>

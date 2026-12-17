@@ -172,6 +172,9 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   /** Releases a local member's never-started draft Thread (no Native Session identity, no
    * Turns) when it leaves the roster; resolves false when the Thread must be kept. */
   discardUnstartedThread?(threadId: HostThreadId): Promise<boolean>;
+  /** Opens a local Thread's underlying Session to confirm a seat can run Turns on it before the
+   * seat is rebound to that Thread, and rejects when it cannot. */
+  verifyThreadSession?(threadId: HostThreadId): Promise<void>;
   changed(roomId: string): void;
   onTurnNotification?(event: {
     readonly threadId: string;
@@ -2476,7 +2479,30 @@ export class GroupRoomHost {
     return matches[0];
   }
 
-  #rebind(input: {
+  /** Reads the room and the seat a rebind names, rejecting a request the room cannot accept. */
+  async #rebindSeat(input: {
+    roomId: string;
+    memberId?: string | undefined;
+    memberHandle?: string | undefined;
+    threadId: HostThreadId;
+    hostId?: RemotePeerHostId | undefined;
+    redeliverFrom?: number | undefined;
+  }): Promise<{ room: GroupRoom; member: GroupMember }> {
+    const room = await this.#room(input.roomId);
+    const member = this.#seatMember(room, input);
+    if (input.redeliverFrom !== undefined && input.redeliverFrom > room.lastSeq) {
+      throw invalid(
+        `redeliverFrom (${input.redeliverFrom}) must not exceed room lastSeq (${room.lastSeq})`,
+      );
+    }
+    const targetKey = groupMemberThreadKey(input.hostId, input.threadId);
+    if (room.members.some((m) => m.status !== "removed" && memberThreadKey(m) === targetKey)) {
+      throw invalid("This Thread is already a member of the room");
+    }
+    return { room, member };
+  }
+
+  async #rebind(input: {
     roomId: string;
     memberId?: string | undefined;
     memberHandle?: string | undefined;
@@ -2485,18 +2511,21 @@ export class GroupRoomHost {
     redeliverFrom?: number | undefined;
     note?: string | undefined;
   }): Promise<GroupsRebindMemberResult> {
+    // A remote target is answered by its owning Peer, which holds the Session. For a local
+    // target, decline first what the room and the stored record already reject so an invalid
+    // request never opens its Session. Opening it can take a Harness resume and stays outside
+    // the room lock; the seat moves only after a full re-check under the lock.
+    if (input.hostId === undefined) {
+      await this.#lock(input.roomId, async () => {
+        await this.#rebindSeat(input);
+        if (!(await this.options.getThread(input.threadId, { metadataOnly: true }))) {
+          throw new DelegationControlError("THREAD_NOT_FOUND", "Member Thread is unavailable");
+        }
+      });
+      await this.options.verifyThreadSession?.(input.threadId);
+    }
     return this.#lock(input.roomId, async () => {
-      const room = await this.#room(input.roomId);
-      const member = this.#seatMember(room, input);
-      if (input.redeliverFrom !== undefined && input.redeliverFrom > room.lastSeq) {
-        throw invalid(
-          `redeliverFrom (${input.redeliverFrom}) must not exceed room lastSeq (${room.lastSeq})`,
-        );
-      }
-      const targetKey = groupMemberThreadKey(input.hostId, input.threadId);
-      if (room.members.some((m) => m.status !== "removed" && memberThreadKey(m) === targetKey)) {
-        throw invalid("This Thread is already a member of the room");
-      }
+      const { room, member } = await this.#rebindSeat(input);
       let existing: {
         threadId: HostThreadId;
         harnessId: HarnessId;

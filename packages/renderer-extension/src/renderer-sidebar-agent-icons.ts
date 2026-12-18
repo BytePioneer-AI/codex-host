@@ -42,6 +42,7 @@ export interface RendererSidebarContractInspection {
 }
 
 const OWNERSHIP_RETRY_DELAYS_MS = [100, 300, 800, 1_500, 3_000] as const;
+const SIDEBAR_ROW_FIBER_WALK_DEPTH = 64;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -84,7 +85,7 @@ export function threadIdFromSidebarRowElement(element: HTMLElement): string | nu
 
   const candidates = new Set<string>();
   let fiber: Record<string, unknown> | null = firstFiber;
-  for (let depth = 0; fiber && depth < 12; depth += 1) {
+  for (let depth = 0; fiber && depth < SIDEBAR_ROW_FIBER_WALK_DEPTH; depth += 1) {
     const props = fiber.memoizedProps;
     if (isRecord(props) && isRecord(props.dataAttributes)) {
       const dataAttributes = props.dataAttributes;

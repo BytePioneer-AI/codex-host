@@ -31,6 +31,7 @@ import {
 import type { RendererSettingsLocale } from "./settings/localization.js";
 import { RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE } from "./settings/release-announcement-dialog.js";
 import {
+  findDockedLeftPanel,
   findSidebarNavListInsertionPoint,
   findTitlebarEndInsertionPoint,
   type SidebarActionMountMode,
@@ -44,8 +45,6 @@ export const RETURN_TO_GROUP_BANNER_ATTRIBUTE = "data-codexhost-return-group-ban
 const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
 const LEFT_PANEL_SELECTOR =
   "aside[data-app-shell-left-panel-appearance], #app-shell-sidebar, [data-sidebar-navigation-root]";
-const DOCKED_LEFT_PANEL_SELECTOR =
-  "aside[data-app-shell-left-panel-appearance]:not([data-app-shell-floating-left-panel])";
 const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
 const MAIN_SURFACE_SELECTOR = "main[data-app-shell-main-surface]";
 const SURFACE_BACKING_SELECTOR = "[data-app-shell-surface-backing]";
@@ -369,10 +368,6 @@ function findMainSurface(doc: Document): HTMLElement | null {
     pickVisibleElement(doc, MAIN_SURFACE_SELECTOR, { preferActivePage: true }) ??
     pickVisibleElement(doc, "main", { preferActivePage: true })
   );
-}
-
-function findDockedLeftPanel(doc: Document): HTMLElement | null {
-  return pickVisibleElement(doc, DOCKED_LEFT_PANEL_SELECTOR);
 }
 
 function findSurfaceBacking(doc: Document): HTMLElement | null {

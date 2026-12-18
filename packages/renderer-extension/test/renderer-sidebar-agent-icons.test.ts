@@ -143,7 +143,11 @@ async function settle(): Promise<void> {
 
 function fiberRow(
   conversationIds: string[],
-  options: { matchingAttributes?: boolean; fiberCount?: number } = {},
+  options: {
+    matchingAttributes?: boolean;
+    fiberCount?: number;
+    wrapperDepth?: number;
+  } = {},
 ): HTMLElement {
   const attributes = {
     "data-app-action-sidebar-thread-row": "",
@@ -167,6 +171,15 @@ function fiberRow(
       },
       return: fiber,
     };
+  }
+  for (let index = 0; index < (options.wrapperDepth ?? 0); index += 1) {
+    const memoizedProps =
+      index % 3 === 0
+        ? { dataAttributes: attributes }
+        : index % 3 === 1
+          ? { conversationId: "unrelated-wrapper" }
+          : { role: "presentation" };
+    fiber = { memoizedProps, return: fiber };
   }
   for (let index = 0; index < (options.fiberCount ?? 1); index += 1) {
     Object.defineProperty(element, `__reactFiber$test${index}`, { value: fiber });
@@ -362,6 +375,22 @@ describe("Renderer sidebar Agent ownership", () => {
     ).toBeNull();
     expect(threadIdFromSidebarRowElement(fiberRow(["thread-1", "thread-2"]))).toBeNull();
     expect(threadIdFromSidebarRowElement(fiberRow(["thread-1"], { fiberCount: 2 }))).toBeNull();
+  });
+
+  it("resolves sidebar thread identity across deeply nested popover wrapper fibers and stays fail-closed on conflicts", () => {
+    expect(
+      threadIdFromSidebarRowElement(fiberRow(["thread-deep", "thread-deep"], { wrapperDepth: 28 })),
+    ).toBe("thread-deep");
+    expect(
+      threadIdFromSidebarRowElement(
+        fiberRow(["thread-deep-a", "thread-deep-b"], { wrapperDepth: 25 }),
+      ),
+    ).toBeNull();
+    expect(
+      threadIdFromSidebarRowElement(
+        fiberRow(["thread-deep"], { wrapperDepth: 25, matchingAttributes: false }),
+      ),
+    ).toBeNull();
   });
 
   it("uses a mounted draft Agent before querying ownership", async () => {

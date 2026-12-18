@@ -460,7 +460,14 @@ export function ConnectionCard({
                     title={t("connectDevices.relay.openLink")}
                   >
                     <span className={css.relayAccessLinkText}>
-                      {formatRelayV2LinkDisplay(link)}
+                      {formatRelayV2LinkDisplay(link, {
+                        officialNodeUrls:
+                          relay?.kind === "official"
+                            ? relay.v2Nodes
+                                ?.filter((node) => node.tier === "official")
+                                .map((node) => node.url)
+                            : undefined,
+                      })}
                     </span>
                     <IconRightUpOutlineRegular size={14} />
                   </a>

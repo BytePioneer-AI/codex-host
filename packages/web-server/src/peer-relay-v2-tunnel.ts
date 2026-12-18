@@ -152,6 +152,9 @@ export interface PeerRelayV2TunnelOptions {
   readonly allowLoopback?: boolean | undefined;
   readonly dnsLookup?: PeerDnsLookup | undefined;
   readonly handshakeTimeoutMs?: number | undefined;
+  readonly resolveFallbackRelayUrls?:
+    ((failedRelayUrl: string) => Promise<readonly string[]>) | undefined;
+  readonly onRelayUrlChanged?: ((nextRelayUrl: string) => void) | undefined;
   readonly resumeGraceMs?: number | undefined;
   readonly replayRingMaxBytes?: number | undefined;
   readonly keepaliveIntervalMs?: number | undefined;
@@ -163,6 +166,7 @@ export class PeerRelayV2Tunnel {
   private localWss: WebSocketServer | undefined;
   private listeningPromise: Promise<number> | undefined;
   private boundPort: number | undefined;
+  private activeRelayUrl: string;
   private ws: WebSocket | undefined;
   private pendingWs: WebSocket | undefined;
   private cipher: RelayV2Cipher | undefined;
@@ -193,6 +197,7 @@ export class PeerRelayV2Tunnel {
   private readonly keepaliveTimeoutMs: number;
 
   constructor(private readonly options: PeerRelayV2TunnelOptions) {
+    this.activeRelayUrl = options.relayUrl;
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
     this.resumeGraceMs = Math.max(0, options.resumeGraceMs ?? DEFAULT_RESUME_GRACE_MS);
     this.keepaliveIntervalMs = Math.max(
@@ -206,6 +211,10 @@ export class PeerRelayV2Tunnel {
     this.outboundRing = new RelayV2ReplayRing(
       options.replayRingMaxBytes ?? RELAY_V2_REPLAY_RING_BYTES,
     );
+  }
+
+  get currentRelayUrl(): string {
+    return this.activeRelayUrl;
   }
 
   livePort(): number | undefined {
@@ -447,8 +456,8 @@ export class PeerRelayV2Tunnel {
     return port;
   }
 
-  private async validateRelayHostPolicy(): Promise<void> {
-    const httpUrl = parsePeerUrl(toHttpPolicyUrl(this.options.relayUrl).href, {
+  private async validateRelayHostPolicy(relayUrl = this.activeRelayUrl): Promise<void> {
+    const httpUrl = parsePeerUrl(toHttpPolicyUrl(relayUrl).href, {
       allowLoopback: this.options.allowLoopback === true,
     });
     await resolveAndValidatePeerHost(httpUrl, {
@@ -520,11 +529,73 @@ export class PeerRelayV2Tunnel {
   }
 
   private async dialAndHandshake(): Promise<void> {
-    await this.validateRelayHostPolicy();
+    const hasFallbackResolver = Boolean(this.options.resolveFallbackRelayUrls);
+    let primaryReportedOffline = false;
+    try {
+      await this.dialSingleRelay(this.activeRelayUrl, {
+        deferDropOnOffline: hasFallbackResolver,
+        onOfflineClose: () => {
+          primaryReportedOffline = true;
+        },
+      });
+      return;
+    } catch (primaryErr) {
+      if (
+        this.closed ||
+        this.authRejected ||
+        primaryErr instanceof PeerHostPolicyError ||
+        !this.options.resolveFallbackRelayUrls
+      ) {
+        throw primaryErr;
+      }
+      let candidates: readonly string[];
+      try {
+        candidates = await this.options.resolveFallbackRelayUrls(this.activeRelayUrl);
+      } catch {
+        if (primaryReportedOffline) {
+          this.clearResumeState();
+          this.failActiveStreams(
+            primaryErr instanceof Error ? primaryErr.message : "Remote peer is offline on Relay v2",
+          );
+        }
+        throw primaryErr;
+      }
+      for (const candidateUrl of candidates) {
+        if (this.closed || this.authRejected) break;
+        if (!candidateUrl || candidateUrl === this.activeRelayUrl) continue;
+        try {
+          await this.dialSingleRelay(candidateUrl, { isFallback: true });
+          this.activeRelayUrl = candidateUrl;
+          this.options.onRelayUrlChanged?.(candidateUrl);
+          return;
+        } catch (fallbackErr) {
+          if (this.authRejected) throw fallbackErr;
+        }
+      }
+      if (primaryReportedOffline) {
+        this.clearResumeState();
+        this.failActiveStreams(
+          primaryErr instanceof Error ? primaryErr.message : "Remote peer is offline on Relay v2",
+        );
+      }
+      throw primaryErr;
+    }
+  }
+
+  private async dialSingleRelay(
+    relayUrl: string,
+    dialOptions?: {
+      isFallback?: boolean;
+      deferDropOnOffline?: boolean;
+      onOfflineClose?: () => void;
+    },
+  ): Promise<void> {
+    const isFallback = dialOptions?.isFallback === true;
+    await this.validateRelayHostPolicy(relayUrl);
     if (this.closed) throw new RpcError("remote/offline", "Relay v2 tunnel is closed");
 
     const connectUrl = buildRelayV2WsUrl(
-      this.options.relayUrl,
+      relayUrl,
       `/v2/connect/${encodeURIComponent(this.options.hostId)}`,
     );
     const ws = new WebSocket(
@@ -570,7 +641,10 @@ export class PeerRelayV2Tunnel {
         if (settled) return;
         settled = true;
         cleanupListeners();
-        if (dropResumable || !this.hasResumableSession()) {
+        if (
+          (!isFallback && (dropResumable || !this.hasResumableSession())) ||
+          (isFallback && this.authRejected)
+        ) {
           this.clearResumeState();
           this.failActiveStreams(err.message);
         }
@@ -597,7 +671,11 @@ export class PeerRelayV2Tunnel {
           return;
         }
         if (code === CLOSE_OFFLINE) {
-          fail(new RpcError("remote/offline", "Remote peer is offline on Relay v2"), true);
+          dialOptions?.onOfflineClose?.();
+          fail(
+            new RpcError("remote/offline", "Remote peer is offline on Relay v2"),
+            !dialOptions?.deferDropOnOffline,
+          );
           return;
         }
         if (code === CLOSE_TOO_MANY) {
@@ -626,7 +704,7 @@ export class PeerRelayV2Tunnel {
             return;
           }
 
-          if (this.hasResumableSession() && this.disconnectedAt > 0) {
+          if (!isFallback && this.hasResumableSession() && this.disconnectedAt > 0) {
             stage = "resuming";
             const tunnelSessionId = this.tunnelSessionId!;
             const resumeKey = this.resumeKey!;
@@ -648,7 +726,7 @@ export class PeerRelayV2Tunnel {
             return;
           }
 
-          if (this.disconnectedAt > 0 || this.tunnelSessionId !== undefined) {
+          if (!isFallback && (this.disconnectedAt > 0 || this.tunnelSessionId !== undefined)) {
             this.clearResumeState();
             this.failActiveStreams("Relay v2 session resume timed out");
           }

@@ -5261,4 +5261,103 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       },
     );
   });
+
+  it("discovers migrated hosts across tier-safe sibling nodes and migrates saved profiles in place", async () => {
+    const {
+      parseNodesCatalog,
+      resolveFailoverCandidateUrls,
+      probeHostOnCandidateNodes,
+      migrateSavedHostRelayUrl,
+    } = await import("./boot.js");
+
+    const catalog = parseNodesCatalog({
+      version: 1,
+      nodes: [
+        { id: "us-1", url: "https://ws.chost.dev/", region: "us-west", tier: "official" },
+        { id: "hk-1", url: "https://hk-1.n.chost.dev", region: "hk", tier: "official" },
+        { id: "comm-1", url: "https://c1.n.chost.dev", region: "jp", tier: "community" },
+        { id: "down-1", url: "https://down.n.chost.dev", region: "eu", healthy: false },
+      ],
+    });
+    assert.equal(catalog.length, 4);
+
+    // Official node only probes healthy official siblings.
+    assert.deepEqual(resolveFailoverCandidateUrls("https://ws.chost.dev", catalog), [
+      "https://hk-1.n.chost.dev",
+    ]);
+    // Community node may probe healthy official + community siblings.
+    assert.deepEqual(resolveFailoverCandidateUrls("https://c1.n.chost.dev", catalog), [
+      "https://ws.chost.dev",
+      "https://hk-1.n.chost.dev",
+    ]);
+    // Pinned or unknown private relay never probes public nodes.
+    assert.deepEqual(
+      resolveFailoverCandidateUrls("https://ws.chost.dev", catalog, { pin: "abc" }),
+      [],
+    );
+    assert.deepEqual(resolveFailoverCandidateUrls("https://private.example.com", catalog), []);
+
+    // Probe finds the one candidate replying `paired` while others close with 4404.
+    class FakeProbeWs {
+      constructor(url) {
+        this.url = url;
+        queueMicrotask(() => {
+          if (url.includes("hk-1.n.chost.dev")) {
+            this.onmessage?.({ data: JSON.stringify({ type: "paired" }) });
+          } else {
+            this.onclose?.({ code: 4404 });
+          }
+        });
+      }
+      close() {}
+    }
+    const winner = await probeHostOnCandidateNodes({
+      candidateUrls: ["https://ws.chost.dev", "https://hk-1.n.chost.dev"],
+      hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      WebSocketImpl: FakeProbeWs,
+      timeoutMs: 500,
+    });
+    assert.equal(winner, "https://hk-1.n.chost.dev");
+
+    // In-place migration preserves label & avoids duplicate saved cards.
+    const store = new Map();
+    const prevStorage = globalThis.localStorage;
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    try {
+      store.set(
+        "codexhost.relayV2.hosts.v1",
+        JSON.stringify([
+          {
+            hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            relayUrl: "https://ws.chost.dev",
+            key: "k1",
+            label: "Office Mac",
+            customLabel: true,
+          },
+        ]),
+      );
+      store.set(
+        "codexhost.relayV2.activeHost.v1",
+        JSON.stringify({ hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", relayUrl: "https://ws.chost.dev" }),
+      );
+      const migrated = migrateSavedHostRelayUrl(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "https://ws.chost.dev",
+        "https://hk-1.n.chost.dev",
+      );
+      assert.equal(migrated?.relayUrl, "https://hk-1.n.chost.dev");
+      assert.equal(migrated?.label, "Office Mac");
+      const saved = JSON.parse(store.get("codexhost.relayV2.hosts.v1"));
+      assert.equal(saved.length, 1);
+      assert.equal(saved[0].relayUrl, "https://hk-1.n.chost.dev");
+      const active = JSON.parse(store.get("codexhost.relayV2.activeHost.v1"));
+      assert.equal(active.relayUrl, "https://hk-1.n.chost.dev");
+    } finally {
+      globalThis.localStorage = prevStorage;
+    }
+  });
 });

@@ -104,6 +104,103 @@ func ParseByteSize(raw string) (int64, error) {
 	return int64(scaled), nil
 }
 
+// ParseBandwidthRate parses a non-negative throughput rate into bytes per second.
+// Supports bit rates (bps, Kbps, Mbps, Gbps, b/s, Kb/s, Mb/s, Gb/s), byte rates
+// (B/s, KB/s, MB/s, GB/s, KiB/s, MiB/s, GiB/s, Bps, KBps, MBps, GBps), and plain
+// ParseByteSize byte-per-second values (e.g. "500KB", "0").
+func ParseBandwidthRate(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "0" {
+		return 0, nil
+	}
+	if strings.HasPrefix(s, "-") {
+		return 0, fmt.Errorf("bandwidth rate %q must be non-negative", raw)
+	}
+
+	numEnd := 0
+	dotSeen := false
+	for numEnd < len(s) {
+		ch := s[numEnd]
+		if ch >= '0' && ch <= '9' {
+			numEnd++
+			continue
+		}
+		if ch == '.' && !dotSeen {
+			dotSeen = true
+			numEnd++
+			continue
+		}
+		break
+	}
+	if numEnd == 0 || (numEnd == 1 && s[0] == '.') {
+		return 0, fmt.Errorf("invalid bandwidth rate %q", raw)
+	}
+
+	numPart := s[:numEnd]
+	unitRaw := strings.TrimSpace(s[numEnd:])
+	if unitRaw == "" {
+		return ParseByteSize(s)
+	}
+
+	// Distinguish byte-per-second suffixes (e.g. KB/s, MB/s, MiB/s, MBps) from
+	// bit-per-second suffixes (e.g. Mbps, Kbps, Mb/s).
+	isBits := false
+	var mult float64
+	switch unitRaw {
+	case "bps", "b/s", "bit/s", "bits/s":
+		isBits, mult = true, 1
+	case "kbps", "Kbps", "kb/s", "Kb/s", "kbit/s", "Kbit/s":
+		isBits, mult = true, 1_000
+	case "mbps", "Mbps", "mb/s", "Mb/s", "mbit/s", "Mbit/s":
+		isBits, mult = true, 1_000_000
+	case "gbps", "Gbps", "gb/s", "Gb/s", "gbit/s", "Gbit/s":
+		isBits, mult = true, 1_000_000_000
+	case "Bps", "B/s":
+		mult = 1
+	case "KBps", "KB/s":
+		mult = 1_000
+	case "MBps", "MB/s":
+		mult = 1_000_000
+	case "GBps", "GB/s":
+		mult = 1_000_000_000
+	case "KiBps", "KiB/s":
+		mult = 1024
+	case "MiBps", "MiB/s":
+		mult = 1024 * 1024
+	case "GiBps", "GiB/s":
+		mult = 1024 * 1024 * 1024
+	default:
+		// Also accept case-insensitive byte/s forms like "kb/s" if not matched above,
+		// and fallback to ParseByteSize for plain byte sizes like "500KB" or "2MB".
+		lower := strings.ToLower(unitRaw)
+		if strings.HasSuffix(lower, "/s") {
+			trimmedUnit := strings.TrimSuffix(unitRaw, unitRaw[len(unitRaw)-2:])
+			return ParseByteSize(numPart + trimmedUnit)
+		}
+		return ParseByteSize(s)
+	}
+
+	f, err := strconv.ParseFloat(numPart, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 {
+		return 0, fmt.Errorf("invalid bandwidth rate %q", raw)
+	}
+	if f == 0 {
+		return 0, nil
+	}
+	bytesPerSec := f * mult
+	if isBits {
+		bytesPerSec /= 8
+	}
+	scaled := math.Round(bytesPerSec)
+	if scaled < 1 {
+		scaled = 1
+	}
+	if scaled > float64(math.MaxInt64) {
+		return 0, fmt.Errorf("bandwidth rate %q overflows int64", raw)
+	}
+	return int64(scaled), nil
+}
+
 // DisabledHostEntry records when and why a hostId was disabled via the admin API.
 type DisabledHostEntry struct {
 	Reason     string `json:"reason,omitempty"`

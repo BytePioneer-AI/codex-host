@@ -87,6 +87,31 @@
   font-weight: 600;
   letter-spacing: -0.02em;
 }
+.v2NodeRow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.v2NodeField {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+.v2NodeLabel {
+  flex: none;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+.v2NodeSelect {
+  flex: 1 1 200px;
+  max-width: 280px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
 .tabBar {
   display: flex;
   align-items: center;

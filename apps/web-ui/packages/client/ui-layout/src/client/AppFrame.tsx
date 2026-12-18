@@ -241,9 +241,13 @@ export function AppFrame({
   }, []);
   const setPhoneOpen = useCallback(
     (open: boolean) => {
-      if (open === sidebarCollapsed) actions.toggleSidebar();
+      if (narrow) {
+        actions.setNarrowExpanded(open);
+      } else if (open === sidebarCollapsed) {
+        actions.toggleSidebar();
+      }
     },
-    [actions, sidebarCollapsed],
+    [actions, narrow, sidebarCollapsed],
   );
   const closePhoneSidebar = useCallback(() => setPhoneOpen(false), [setPhoneOpen]);
   const drawerPresent = usePhoneDrawerMotion(
@@ -445,17 +449,19 @@ export function AppFrame({
       }),
     [renderSlot, effectiveSidebarCollapsed, effectiveSidebarWidth],
   );
-  // Close the phone drawer once the user opens a session from it.
+  // Close the phone drawer idempotently before first paint so the compositor
+  // slide-out starts on Frame 0 and never double-toggles if a child effect
+  // (e.g. openRightbar) already collapsed narrowExpanded in the same commit.
   const currentSessionId = useSessions(
     (state) =>
       Object.values(state.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id,
   );
   const lastSessionId = useRef(currentSessionId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (lastSessionId.current === currentSessionId) return;
     lastSessionId.current = currentSessionId;
-    if (phone && !sidebarCollapsed) actions.toggleSidebar();
-  }, [actions, currentSessionId, phone, sidebarCollapsed]);
+    if (phone) actions.setNarrowExpanded(false);
+  }, [actions, currentSessionId, phone]);
   const main = useMemo(
     () => <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />,
     [usePanelInfo, renderSlot],
@@ -488,7 +494,7 @@ export function AppFrame({
       }}
       data-phone={phone || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
-      data-sidebar-hidden={sidebarHidden || undefined}
+      data-sidebar-hidden={(!phone && sidebarHidden) || undefined}
       data-sidebar-zero={(!phone && cols.sidebar === 0) || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
       data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}

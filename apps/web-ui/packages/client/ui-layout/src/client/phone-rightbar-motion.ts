@@ -17,7 +17,10 @@ export function bindPhoneRightbarMotion(
   let target = x;
   let velocity = 0;
   let raf: number | null = null;
-  let last = 0;
+  let dragRaf: number | null = null;
+  let animStart = 0;
+  let animFrom = x;
+  let animDuration = 220;
   let suppressClick = false;
   let gesture: {
     id: number;
@@ -34,32 +37,48 @@ export function bindPhoneRightbarMotion(
   const stop = () => {
     if (raf !== null) cancelAnimationFrame(raf);
     raf = null;
-    last = 0;
+    if (dragRaf !== null) cancelAnimationFrame(dragRaf);
+    dragRaf = null;
+    animStart = 0;
   };
+  const easeOutCubicQuint = (t: number): number => 1 - Math.pow(1 - t, 3.4);
   const tick = (time: number) => {
     raf = null;
-    let dt = last === 0 ? 1 / 60 : Math.min((time - last) / 1000, 0.032);
-    last = time;
-    while (dt > 0) {
-      const step = Math.min(dt, 1 / 120);
-      velocity += ((target - x) * 400 - 40 * velocity) * step;
-      x = Math.max(0, Math.min(width, x + velocity * step));
-      dt -= step;
-    }
-    if (Math.abs(target - x) < 0.1 && Math.abs(velocity) < 1) {
+    if (animStart === 0) animStart = time;
+    const elapsed = Math.max(0, time - animStart);
+    const progress = animDuration <= 0 ? 1 : Math.min(1, elapsed / animDuration);
+    if (progress >= 1) {
       x = target;
       velocity = 0;
-      last = 0;
-    } else raf = requestAnimationFrame(tick);
+      animStart = 0;
+    } else {
+      x = Math.max(
+        0,
+        Math.min(width, animFrom + (target - animFrom) * easeOutCubicQuint(progress)),
+      );
+      raf = requestAnimationFrame(tick);
+    }
     render();
   };
   const settle = () => {
+    stop();
     target = expanded ? 0 : width;
-    if (reduced.matches) {
-      stop();
+    const dist = Math.abs(target - x);
+    if (reduced.matches || dist < 0.5 || width <= 0) {
       x = target;
       velocity = 0;
-    } else raf ??= requestAnimationFrame(tick);
+    } else {
+      animFrom = x;
+      const ratio = Math.min(1, dist / width);
+      const boost =
+        Math.sign(target - x) === Math.sign(velocity) ? Math.min(1, Math.abs(velocity) / 1400) : 0;
+      animDuration = Math.round(
+        Math.max(115, Math.min(240, 220 * (0.55 + 0.45 * Math.sqrt(ratio)) * (1 - 0.35 * boost))),
+      );
+      velocity = 0;
+      animStart = 0;
+      raf = requestAnimationFrame(tick);
+    }
     render();
   };
   const LAYER_SELECTOR = '[aria-modal="true"], [role="menu"], dialog[open]';
@@ -165,12 +184,23 @@ export function bindPhoneRightbarMotion(
       attributeFilter: ["aria-modal", "role", "open", "hidden", "data-sidebar-collapsed"],
     });
   };
-  const dragTo = (clientX: number, time: number) => {
+  const dragTo = (clientX: number, time: number, immediate = false) => {
     if (gesture === null) return;
     x = Math.max(0, Math.min(width, gesture.base + clientX - gesture.x));
     gesture.samples.push({ x, time });
     gesture.samples = gesture.samples.filter((sample) => time - sample.time <= 90);
-    render();
+    if (immediate || typeof requestAnimationFrame !== "function") {
+      if (dragRaf !== null) {
+        cancelAnimationFrame(dragRaf);
+        dragRaf = null;
+      }
+      render();
+    } else if (dragRaf === null) {
+      dragRaf = requestAnimationFrame(() => {
+        dragRaf = null;
+        render();
+      });
+    }
   };
   const move = (event: TouchEvent) => {
     const active = gesture;
@@ -211,7 +241,7 @@ export function bindPhoneRightbarMotion(
     )
       return cancel();
     if (event.cancelable) event.preventDefault();
-    dragTo(touch.clientX, event.timeStamp);
+    dragTo(touch.clientX, event.timeStamp, true);
     const first = active.samples[0];
     velocity =
       first && event.timeStamp > first.time

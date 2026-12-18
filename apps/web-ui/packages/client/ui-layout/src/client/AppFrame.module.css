@@ -603,10 +603,11 @@
   z-index: 40;
   border: 0;
   padding: 0;
-  background: rgb(0 0 0 / 0.12);
+  background: rgb(0 0 0 / 0.16);
   -webkit-tap-highlight-color: transparent;
   visibility: hidden;
   opacity: 0;
+  will-change: opacity;
 }
 
 .phoneDrawer {
@@ -616,15 +617,16 @@
   left: 0;
   z-index: 41;
   overflow: hidden;
+  contain: layout style;
   background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
   border-radius: 0 28px 28px 0;
-  /* Round corners keep WebKit's backdrop blur aligned with the drawer despite its outer shadow. */
+  /* Round corners keep WebKit's clip aligned with the drawer despite its outer shadow. */
   corner-shape: round;
   --phone-drawer-highlight: color-mix(in srgb, var(--dsw-alias-bg-base) 80%, transparent);
   box-shadow:
     8px 12px 36px -12px rgb(0 0 0 / 0.24),
     inset -1px 1px 0 var(--phone-drawer-highlight);
-  transform: translateX(-110%);
+  transform: translate3d(-110%, 0, 0);
   visibility: hidden;
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
@@ -651,12 +653,10 @@
   --phone-drawer-highlight: color-mix(in srgb, var(--dsw-alias-label-primary) 18%, transparent);
 }
 
-@supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
-  .phoneDrawer {
-    background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 54%, transparent);
-    -webkit-backdrop-filter: blur(20px) saturate(150%);
-    backdrop-filter: blur(20px) saturate(150%);
-  }
+/* Solid high-contrast surface avoids per-frame full-viewport backdrop-filter readback
+   on mobile GPUs while keeping crisp drawer separation. */
+.phoneDrawer {
+  border-right: 0.5px solid color-mix(in srgb, var(--dsw-alias-border-l2) 70%, transparent);
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
@@ -728,7 +728,9 @@
   top: calc(var(--dsh-windows-titlebar-height) + 4px);
 }
 
-/* Phone: only the circular sidebar control sits on the leading edge; New Session moves to the right capsule. */
-.frame[data-phone][data-sidebar-hidden] {
+/* Phone: only the circular sidebar control sits on the leading edge; New Session moves to the right capsule.
+   Keep --dsh-frame-leading-clearance constant on phone (the drawer overlays leadingSeat at z-index 41 vs 15)
+   so opening/closing the drawer never triggers a full-subtree inherited custom-property style recalc. */
+.frame[data-phone] {
   --dsh-frame-leading-clearance: calc(var(--dsh-mac-lights-end, 0px) + 58px);
 }

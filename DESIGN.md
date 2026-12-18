@@ -52,7 +52,8 @@ Check every item below before opening a UI PR:
 
 Read the live source rather than duplicating token or prop tables here:
 
-- **Shared primitives**: [`apps/web-ui/packages/client/ui-primitives/src/index.ts`](apps/web-ui/packages/client/ui-primitives/src/index.ts) — `Button`, `Input`, `Textarea`, `SelectField`, `SearchField`, `InlineEditor`, `Switch`, `Checkbox`, `SegmentedControl`, `SegmentedTabs`, `Menu`, `Modal`, `RiskConfirmation`, `Tooltip`, `HoverCard`, `Toast`, `Tag`, `Pill`, `StateDot`, `DisclosureRow`, `ApprovalCard`, `DiffBlock`, `CodeBlock`, `TerminalBlock`, `SettingsForm`, `RoleAvatar`.
+- **Refactored UI kit & Tailwind v4 tokens**: [`apps/web-ui/components.json`](apps/web-ui/components.json), [`apps/web-ui/packages/client/ui/src/index.ts`](apps/web-ui/packages/client/ui/src/index.ts), and [`tailwind.css`](apps/web-ui/packages/client/ui-theme/src/styles/tailwind.css).
+- **Legacy shared primitives**: [`apps/web-ui/packages/client/ui-primitives/src/index.ts`](apps/web-ui/packages/client/ui-primitives/src/index.ts) — `Button`, `Input`, `Textarea`, `SelectField`, `SearchField`, `InlineEditor`, `Switch`, `Checkbox`, `SegmentedControl`, `SegmentedTabs`, `Menu`, `Modal`, `RiskConfirmation`, `Tooltip`, `HoverCard`, `Toast`, `Tag`, `Pill`, `StateDot`, `DisclosureRow`, `ApprovalCard`, `DiffBlock`, `CodeBlock`, `TerminalBlock`, `SettingsForm`, `RoleAvatar`.
 - **Theme tokens & base CSS**: [`design-platform.css`](apps/web-ui/packages/client/ui-theme/src/styles/design-platform.css), [`base.css`](apps/web-ui/packages/client/ui-theme/src/styles/base.css), [`gradient-shadow-text.css`](apps/web-ui/packages/client/ui-theme/src/styles/gradient-shadow-text.css) (`--dsw-elevation-*`), and [`focus.css`](apps/web-ui/packages/client/ui-theme/src/styles/focus.css) (`--dsw-focus-ring-*`).
 - **Repository references**:
   - Modal & form: [`GroupEditorModal.module.css`](apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupEditorModal.module.css)

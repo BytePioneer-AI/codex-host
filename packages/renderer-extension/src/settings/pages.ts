@@ -86,7 +86,12 @@ import {
 
 import { createRendererUpdateStatusPoll } from "./update-status-poll.js";
 import { confirmUpdateWithRunningTasks } from "./update-confirmation.js";
-import { describeUpdateFailure } from "./update-failure-messages.js";
+import {
+  describeUpdateFailure,
+  describeUpdateWarning,
+  rollbackFailed,
+  updateRollbackUsable,
+} from "./update-failure-messages.js";
 import { RendererRequestTransportError } from "../renderer-request-sender.js";
 
 import {
@@ -162,7 +167,7 @@ export interface RendererUpdateClient extends MacOsSigningClient, GitHubStarClie
 }
 
 function panelIconName(view: string): RendererSettingsIconName {
-  if (view === "failed" || view === "error") return "alert";
+  if (view === "failed" || view === "error" || view === "warning") return "alert";
   if (view === "unavailable") return "unavailable";
   if (view === "current" || view === "ready" || view === "succeeded") return "check";
   return "updates";
@@ -251,7 +256,7 @@ function statusMessage(
 ): string | null {
   if (!status) return null;
   if (status.phase === "succeeded") return messages.updateSucceeded;
-  if (status.phase === "failed") return describeUpdateFailure(status.error, messages);
+  if (status.phase === "failed") return describeUpdateFailure(status, messages);
   if (status.phase === "waiting-for-exit") return messages.updateWaitingForExit;
   if (status.phase === "installing") {
     return status.installation === "npm" ? messages.updateInstallingNpm : messages.updateInstalling;
@@ -810,6 +815,9 @@ function updatesPage(
         status(status) {
           const message = statusMessage(status, messages);
           if (message) renderPendingStatus(status, message);
+          // The check path decides whether a failed record is a completed update with a
+          // warning, which needs the version the Host reports after recovery.
+          if (status?.phase === "failed") void load({ recheck: status });
           if (status?.phase === "succeeded") {
             setMetadataLoading(false);
             currentVersionValue.textContent = `v${status.version}`;
@@ -881,6 +889,45 @@ function updatesPage(
         panel.append(output);
       };
 
+      const appendUpdateText = (text: string | null | undefined, className: string): void => {
+        if (!text) return;
+        const copy = document.createElement("p");
+        copy.className = className;
+        copy.textContent = text;
+        panel.append(copy);
+      };
+
+      const appendUpdateDiagnostics = (status: UpdateStatus | null): void => {
+        if (status?.phase !== "failed") return;
+        appendUpdateText(
+          status.error,
+          updateRollbackUsable(status) ? "settings-update-summary" : "settings-update-error",
+        );
+      };
+
+      const rollbackDownload = (status: UpdateStatus | null): HTMLAnchorElement | null => {
+        if (
+          status?.phase !== "failed" ||
+          status.installation === "npm" ||
+          !rollbackFailed(status)
+        ) {
+          return null;
+        }
+        const windowsInstaller = !manualWindowsInstallerLink.hidden;
+        const download = document.createElement("a");
+        download.className = "settings-command-button";
+        download.href = windowsInstaller ? manualWindowsInstallerLink.href : releaseLink.href;
+        download.target = "_blank";
+        download.rel = "noopener noreferrer";
+        download.append(
+          windowsInstaller
+            ? messages.updateDownloadWindowsInstaller
+            : messages.updateDownloadFromReleases,
+          createRendererSettingsIcon("external-link", 14),
+        );
+        return download;
+      };
+
       const renderPendingStatus = (
         status: UpdateStatus | null,
         message: string,
@@ -891,12 +938,9 @@ function updatesPage(
         panel.replaceChildren();
         panel.append(createPanelHead(document, viewPhase, message));
         appendServiceStopOutput(status);
-        if (status?.phase === "failed" && status.error) {
-          const error = document.createElement("p");
-          error.className = "settings-update-error";
-          error.textContent = status.error;
-          panel.append(error);
-        }
+        appendUpdateDiagnostics(status);
+        const download = rollbackDownload(status);
+        if (download) panel.append(createPanelActions(document, download));
         setManualFallback(viewPhase === "failed");
         if (
           status?.phase === "downloading" &&
@@ -1059,10 +1103,18 @@ function updatesPage(
           statusPoll.start(() => client.readUpdateStatus());
           return;
         }
-        const actionableStatus =
-          result.status?.phase === "failed" && result.status.version === result.latestVersion
-            ? result.status
+        const failedStatus = result.status?.phase === "failed" ? result.status : null;
+        // A failed record whose target is already the current version is a completed update
+        // with a warning, even after a newer release appears. A failed background download of
+        // that newer release takes precedence, since it needs the manual install path.
+        const warningStatus =
+          !result.error &&
+          !(result.updateAvailable && result.backgroundPhase === "failed") &&
+          failedStatus?.version === result.currentVersion
+            ? failedStatus
             : null;
+        const actionableStatus =
+          !warningStatus && failedStatus?.version === result.latestVersion ? failedStatus : null;
         const stagedReady =
           !result.error &&
           !actionableStatus &&
@@ -1086,21 +1138,24 @@ function updatesPage(
 
         const view = result.error
           ? "error"
-          : backgroundFailed
-            ? "failed"
-            : stagedReady
-              ? "ready"
-              : backgroundDownloading
-                ? "downloading"
-                : result.updateAvailable
-                  ? "available"
-                  : "current";
+          : warningStatus
+            ? "warning"
+            : actionableStatus || backgroundFailed
+              ? "failed"
+              : stagedReady
+                ? "ready"
+                : backgroundDownloading
+                  ? "downloading"
+                  : result.updateAvailable
+                    ? "available"
+                    : "current";
         panel.dataset.updateState = view;
         panel.replaceChildren();
-        setManualFallback(Boolean(result.error) || actionableStatus !== null || backgroundFailed);
+        setManualFallback(view === "error" || view === "failed");
         // Every state gets a status line; a bare button in an empty card reads as unfinished.
         const inlineUpdate =
           !result.error &&
+          !warningStatus &&
           !actionableStatus &&
           !backgroundFailed &&
           !stagedReady &&
@@ -1114,29 +1169,34 @@ function updatesPage(
           createPanelHead(
             document,
             view,
-            actionableStatus
-              ? (statusMessage(actionableStatus, messages) ?? messages.updateFailed)
-              : result.error
-                ? messages.updateFailed
-                : backgroundFailed
-                  ? messages.updateBackgroundFailedTitle.replace(
-                      "{version}",
-                      result.latestVersion ?? "",
-                    )
-                  : backgroundDownloading
-                    ? messages.updateBackgroundDownloading.replace(
+            warningStatus
+              ? messages.updateCompletedWithWarning.replace(
+                  "{version}",
+                  `v${warningStatus.version}`,
+                )
+              : actionableStatus
+                ? (statusMessage(actionableStatus, messages) ?? messages.updateFailed)
+                : result.error
+                  ? messages.updateFailed
+                  : backgroundFailed
+                    ? messages.updateBackgroundFailedTitle.replace(
                         "{version}",
                         result.latestVersion ?? "",
                       )
-                    : result.updateAvailable
-                      ? // Not installable without an error: the npm registry has not synced it yet.
-                        result.installationAvailable
-                        ? messages.updateAvailable
-                        : messages.updateWaitingForRegistry
-                      : messages.updateUpToDate,
+                    : backgroundDownloading
+                      ? messages.updateBackgroundDownloading.replace(
+                          "{version}",
+                          result.latestVersion ?? "",
+                        )
+                      : result.updateAvailable
+                        ? // Not installable without an error: the npm registry has not synced it yet.
+                          result.installationAvailable
+                          ? messages.updateAvailable
+                          : messages.updateWaitingForRegistry
+                        : messages.updateUpToDate,
           ),
         );
-        appendServiceStopOutput(result.status);
+        if (!warningStatus) appendServiceStopOutput(result.status);
         if (stagedReady && result.latestVersion) {
           const summary = document.createElement("p");
           summary.className = "settings-update-summary";
@@ -1167,11 +1227,12 @@ function updatesPage(
             }),
           );
         }
-        if (actionableStatus?.error) {
-          const error = document.createElement("p");
-          error.className = "settings-update-error";
-          error.textContent = actionableStatus.error;
-          panel.append(error);
+        if (warningStatus) {
+          const warning = describeUpdateWarning(warningStatus, messages);
+          appendUpdateText(warning.detail, "settings-update-summary");
+          appendUpdateText(warning.diagnostic, "settings-update-summary");
+        } else {
+          appendUpdateDiagnostics(actionableStatus);
         }
         if (backgroundFailed) {
           if (result.backgroundError) {
@@ -1191,7 +1252,8 @@ function updatesPage(
           error.textContent = result.error;
           panel.append(error);
         }
-        const buttons: HTMLElement[] = [];
+        const manualDownload = warningStatus ? null : rollbackDownload(actionableStatus);
+        const buttons: HTMLElement[] = manualDownload ? [manualDownload] : [];
         if (backgroundFailed) {
           const retry = document.createElement("button");
           retry.type = "button";
@@ -1205,10 +1267,16 @@ function updatesPage(
         } else if (result.updateAvailable && result.installationAvailable) {
           const update = document.createElement("button");
           update.type = "button";
-          update.className = "settings-command-button";
+          update.className = manualDownload
+            ? "settings-command-button settings-command-button--secondary"
+            : "settings-command-button";
           update.append(
             createRendererSettingsIcon("updates", 16),
-            stagedReady ? messages.updateRestartToUpdate : messages.updateAndRestart,
+            actionableStatus
+              ? messages.updateRetryAutomatic
+              : stagedReady
+                ? messages.updateRestartToUpdate
+                : messages.updateAndRestart,
           );
           update.addEventListener("click", () => requestStart(client, runningTaskCount));
           buttons.push(update);
@@ -1250,7 +1318,11 @@ function updatesPage(
       };
 
       let loadToken = 0;
-      const load = (): Promise<void> => {
+      /**
+       * `recheck` reclassifies a failed status the poll just read. Its card is replaced only when
+       * the check returns that same record without an error; any other result keeps it.
+       */
+      const load = ({ recheck }: { recheck?: UpdateStatus } = {}): Promise<void> => {
         const client = getClient();
         if (!client) {
           renderUnavailable(messages.runtimeCapabilityNotInstalled);
@@ -1261,7 +1333,7 @@ function updatesPage(
         let settled = false;
         pending = true;
         setMetadataLoading(true);
-        renderPendingStatus(null, messages.updateChecking);
+        if (!recheck) renderPendingStatus(null, messages.updateChecking);
         return context
           .runLatest(
             (signal) => runBoundedRendererUpdateRequest(() => client.checkUpdate(), signal),
@@ -1269,6 +1341,18 @@ function updatesPage(
               success(result) {
                 settled = true;
                 pending = false;
+                if (
+                  recheck &&
+                  (!result ||
+                    result.error ||
+                    result.status?.phase !== "failed" ||
+                    result.status.version !== recheck.version ||
+                    result.status.updatedAt !== recheck.updatedAt)
+                ) {
+                  setMetadataLoading(false);
+                  restoreMetadata();
+                  return;
+                }
                 renderCheck(result, client);
               },
               failure(error) {
@@ -1276,7 +1360,7 @@ function updatesPage(
                 pending = false;
                 setMetadataLoading(false);
                 restoreMetadata();
-                renderRequestFailure(error);
+                if (!recheck) renderRequestFailure(error);
               },
             },
           )

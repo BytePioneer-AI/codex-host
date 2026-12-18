@@ -25,7 +25,9 @@ use codexhost_platform::{process_executable_path, process_exists};
 
 use install::install;
 use request::UpdateRequest;
-use status::write_status;
+#[cfg(windows)]
+use status::Rollback;
+use status::{RecoveryOutcomes, ServiceRecovery, write_status};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(180);
 const UPDATER_LOG_FILE: &str = "updater.log";
@@ -56,7 +58,13 @@ fn wait_for_launcher_exit(request: &UpdateRequest) -> Result<(), Box<dyn Error>>
     }
     // This is the handoff acknowledgement: the owner must remain alive until
     // its identity has been checked, not merely until this process was spawned.
-    write_status(request, "waiting-for-exit", None, None)?;
+    write_status(
+        request,
+        "waiting-for-exit",
+        None,
+        None,
+        &RecoveryOutcomes::default(),
+    )?;
     if request.service_managed {
         return handoff::wait_for_ownership(&request.status_path, Duration::from_secs(10));
     }
@@ -126,7 +134,13 @@ fn apply_with_stop_timeout(
         stopping_started = true;
         service_stop_output = services::stop_with_timeout(&request, stop_timeout)?;
         eprintln!("codexhost updater: services stopped; starting installation");
-        write_status(&request, "installing", None, service_stop_output.as_deref())?;
+        write_status(
+            &request,
+            "installing",
+            None,
+            service_stop_output.as_deref(),
+            &RecoveryOutcomes::default(),
+        )?;
         #[cfg(windows)]
         if let Some(transaction) = &windows {
             transaction.backup()?;
@@ -139,14 +153,26 @@ fn apply_with_stop_timeout(
             installation_verified = true;
         }
         eprintln!("codexhost updater: installation completed; restarting services");
-        write_status(&request, "restarting", None, service_stop_output.as_deref())?;
+        write_status(
+            &request,
+            "restarting",
+            None,
+            service_stop_output.as_deref(),
+            &RecoveryOutcomes::default(),
+        )?;
         restart::restore(&request, Some(&request.version))?;
         services_restored = true;
         if request.restart_desktop_shell {
             eprintln!("codexhost updater: relaunching desktop shell");
             restart::relaunch_desktop_shell(&request, Some(&request.version), old_shell, false)?;
         }
-        write_status(&request, "succeeded", None, service_stop_output.as_deref())?;
+        write_status(
+            &request,
+            "succeeded",
+            None,
+            service_stop_output.as_deref(),
+            &RecoveryOutcomes::default(),
+        )?;
         eprintln!("codexhost updater: update succeeded");
         #[cfg(windows)]
         if let Some(transaction) = &windows {
@@ -155,6 +181,12 @@ fn apply_with_stop_timeout(
         Ok(())
     })();
     if let Err(error) = result {
+        let mut recovery_outcomes = RecoveryOutcomes {
+            rollback: error
+                .downcast_ref::<install::InstallationRollbackError>()
+                .map(|failure| failure.outcome),
+            service_recovery: None,
+        };
         let mut message = error.to_string();
         eprintln!("codexhost updater: update failed: {message}");
         let recover = stopping_started && !services_restored;
@@ -169,6 +201,7 @@ fn apply_with_stop_timeout(
             }
             Some(transaction) if installer_started => match transaction.rollback() {
                 Ok(()) => {
+                    recovery_outcomes.rollback = Some(Rollback::Restored);
                     message.push_str(&format!(
                         "; rolled back to {}",
                         transaction.previous_version
@@ -176,6 +209,7 @@ fn apply_with_stop_timeout(
                     recover
                 }
                 Err(rollback) => {
+                    recovery_outcomes.rollback = Some(Rollback::Failed);
                     message.push_str(&format!(
                         "; rollback failed: {rollback}; backup path: {}",
                         transaction.backup_path().display(),
@@ -189,6 +223,7 @@ fn apply_with_stop_timeout(
             eprintln!("codexhost updater: attempting service recovery");
             match restart::restore(&request, recovery_version.as_deref()) {
                 Ok(()) => {
+                    recovery_outcomes.service_recovery = Some(ServiceRecovery::Succeeded);
                     eprintln!("codexhost updater: service recovery succeeded");
                     message.push_str("; service recovery succeeded");
                     if request.restart_desktop_shell {
@@ -197,6 +232,7 @@ fn apply_with_stop_timeout(
                             "restarting",
                             None,
                             service_stop_output.as_deref(),
+                            &RecoveryOutcomes::default(),
                         );
                         if let Err(error) = restart::relaunch_desktop_shell(
                             &request,
@@ -212,6 +248,7 @@ fn apply_with_stop_timeout(
                     }
                 }
                 Err(recovery) => {
+                    recovery_outcomes.service_recovery = Some(ServiceRecovery::Failed);
                     eprintln!("codexhost updater: service recovery failed: {recovery}");
                     message.push_str(&format!("; service recovery failed: {recovery}"));
                 }
@@ -224,6 +261,7 @@ fn apply_with_stop_timeout(
             "failed",
             Some(&message),
             service_stop_output.as_deref(),
+            &recovery_outcomes,
         ) {
             eprintln!("codexhost updater: failed to write failed status: {status_error}");
         }
@@ -559,6 +597,8 @@ esac
         let status: serde_json::Value =
             serde_json::from_slice(&fs::read(&status_path).unwrap()).unwrap();
         assert_eq!(status["phase"], "failed");
+        assert_eq!(status["serviceRecovery"], "succeeded");
+        assert!(status.get("rollback").is_none());
         assert_eq!(status["error"].as_str(), Some(error.as_str()));
         assert_eq!(order, "stop\nweb\napp\n");
 

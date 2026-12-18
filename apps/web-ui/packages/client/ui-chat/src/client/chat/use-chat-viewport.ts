@@ -51,6 +51,7 @@ interface ViewportElements {
 interface PagingPosition {
   readonly row: HTMLElement;
   readonly position: ChatScrollPosition;
+  readonly originScrollTop: number;
   readonly group: {
     readonly body: HTMLElement;
     readonly content: HTMLElement;
@@ -62,8 +63,12 @@ interface PrependGuard {
   readonly preTop: number;
   expectedTop: number;
   readonly delta: number;
-  readonly expiresAt: number;
-  recovered: boolean;
+  readonly anchorKey: string | null;
+  anchorRow: HTMLElement | null;
+  anchorTop: number | null;
+  minExpiresAt: number;
+  readonly maxExpiresAt: number;
+  recoveredTop: number | null;
   frameId: number | null;
   remainingFrames: number;
 }
@@ -82,6 +87,13 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
 const WIDTH_RESIZE_LOCK_MS = 450;
 const LIVE_ANCHOR_DEBOUNCE_MS = 60;
 const READER_INTENT_LEASE_MS = 800;
+const PREPEND_GUARD_MIN_MS = 300;
+const PREPEND_GUARD_MAX_MS = 1000;
+const PREPEND_GUARD_MIN_FRAMES = 6;
+const PREPEND_GUARD_DOWNWARD_RELEASE_PX = 24;
+const TOUCH_REVERSE_JITTER_PX = 20;
+const TOP_REBOUND_MAX_TOP_PX = 240;
+const TOP_REBOUND_MAX_DELTA_PX = 64;
 const CHAT_FIRST_VISIBLE_ATTR = "data-chat-first-visible";
 const CHAT_FIND_EXPANDED_ATTR = "data-chat-find-expanded";
 const CHAT_WIDE_TABLE_ATTR = "data-chat-wide-table";
@@ -183,6 +195,7 @@ export class ChatViewport {
   private paging: PagingPosition | null = null;
   private prependGuard: PrependGuard | null = null;
   private touchY: number | null = null;
+  private touchDownwardAccum = 0;
   private viewportWidth: number | null = null;
   private wideTables = new Set<HTMLElement>();
   private lastLayoutWidth: {
@@ -268,6 +281,7 @@ export class ChatViewport {
       this.events?.beforeDetach?.();
     }
     this.stopPreserving();
+    this.clearPrependGuard();
     this.clearLiveAnchorTimer();
     this.cancelTailSettle();
     this.endScrollbarDrag(false);
@@ -299,6 +313,7 @@ export class ChatViewport {
     this.events = null;
     this.turns = [];
     this.touchY = null;
+    this.touchDownwardAccum = 0;
     this.viewportWidth = null;
     this.lastLayoutWidth = null;
     this.clearScrollableAncestorCache();
@@ -1013,7 +1028,14 @@ export class ChatViewport {
     const row = this.elements?.list.querySelector<HTMLElement>(
       "[data-chat-paging-anchor]:not(:empty):not([hidden]):not([hidden] *)",
     );
-    if (row != null) this.retain(row);
+    if (row != null) {
+      this.retain(row);
+      return;
+    }
+    const position = this.capturePosition();
+    if (position === null) return;
+    const fallbackRow = this.anchor(position.anchorKey);
+    if (fallbackRow !== null) this.retain(fallbackRow, position);
   }
 
   /**
@@ -1046,22 +1068,23 @@ export class ChatViewport {
       body === null || content == null
         ? null
         : { body, content, top: groupTop ?? top - body.getBoundingClientRect().top };
+    const retainedPosition = position ?? {
+      anchorKey: key,
+      anchorTop: top - elements.scroller.getBoundingClientRect().top,
+      scrollTop: elements.scroller.scrollTop,
+    };
     this.paging = {
       row,
       group,
-      position: position ?? {
-        anchorKey: key,
-        anchorTop: top - elements.scroller.getBoundingClientRect().top,
-        scrollTop: elements.scroller.scrollTop,
-      },
+      originScrollTop: Math.max(0, retainedPosition.scrollTop),
+      position: retainedPosition,
     };
     if (group !== null) this.observer?.observe(group.content);
     return this.paging;
   }
 
-  /** Release paging ownership and its content-size observation. */
+  /** Release paging ownership and its content-size observation without clearing an active prepend guard. */
   stopPreserving(): void {
-    this.clearPrependGuard();
     const group = this.paging?.group;
     if (group != null) this.observer?.unobserve(group.content);
     this.paging = null;
@@ -1069,6 +1092,12 @@ export class ChatViewport {
 
   private now(): number {
     return typeof performance !== "undefined" ? performance.now() : Date.now();
+  }
+
+  private isPrependGuardExpired(guard: PrependGuard): boolean {
+    const now = this.now();
+    if (now >= guard.maxExpiresAt) return true;
+    return now >= guard.minExpiresAt && guard.remainingFrames <= 0;
   }
 
   private clearPrependGuard(): void {
@@ -1080,36 +1109,106 @@ export class ChatViewport {
     this.prependGuard = null;
   }
 
-  private armPrependGuard(preTop: number, expectedTop: number): void {
+  private resolvePrependGuardAnchor(guard: PrependGuard): {
+    readonly row: HTMLElement;
+    readonly key: string | null;
+    readonly anchorTop: number;
+  } | null {
+    const elements = this.elements;
+    if (elements === null) return null;
+    if (this.paging !== null && elements.list.contains(this.paging.row)) {
+      return {
+        row: this.paging.row,
+        key: this.paging.position.anchorKey,
+        anchorTop: this.paging.position.anchorTop,
+      };
+    }
+    if (guard.anchorTop === null) return null;
+    let row =
+      guard.anchorRow !== null && elements.list.contains(guard.anchorRow) ? guard.anchorRow : null;
+    if (row === null && guard.anchorKey !== null) {
+      row = this.anchor(guard.anchorKey);
+      guard.anchorRow = row;
+    }
+    if (row === null) return null;
+    return { row, key: guard.anchorKey, anchorTop: guard.anchorTop };
+  }
+
+  private syncPrependGuardAfterUpwardScroll(guard: PrependGuard, metrics: ViewportMetrics): void {
+    const elements = this.elements;
+    guard.expectedTop = metrics.top;
+    if (guard.recoveredTop !== null && Math.abs(metrics.top - guard.recoveredTop) > 16) {
+      guard.recoveredTop = null;
+    }
+    if (elements === null) return;
+    const anchor = this.resolvePrependGuardAnchor(guard);
+    if (anchor !== null) {
+      guard.anchorRow = anchor.row;
+      guard.anchorTop =
+        anchor.row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
+    }
+  }
+
+  private armPrependGuard(
+    preTop: number,
+    expectedTop: number,
+    anchor?: { readonly row: HTMLElement; readonly key: string; readonly anchorTop: number },
+  ): void {
     this.clearPrependGuard();
+    const now = this.now();
     const guard: PrependGuard = {
       preTop,
       expectedTop,
       delta: expectedTop - preTop,
-      expiresAt: this.now() + 200,
-      recovered: false,
+      anchorKey: anchor?.key ?? null,
+      anchorRow: anchor?.row ?? null,
+      anchorTop: anchor?.anchorTop ?? null,
+      minExpiresAt: now + PREPEND_GUARD_MIN_MS,
+      maxExpiresAt: now + PREPEND_GUARD_MAX_MS,
+      recoveredTop: null,
       frameId: null,
       remainingFrames: 0,
     };
     this.prependGuard = guard;
-    this.schedulePrependGuardFrames(guard, 3);
+    this.schedulePrependGuardFrames(guard, PREPEND_GUARD_MIN_FRAMES);
   }
 
-  private schedulePrependGuardFrames(guard: PrependGuard, frames = 3): void {
+  private schedulePrependGuardFrames(
+    guard: PrependGuard,
+    minFrames = PREPEND_GUARD_MIN_FRAMES,
+  ): void {
     if (guard.frameId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(guard.frameId);
       guard.frameId = null;
     }
-    guard.remainingFrames = frames;
-    if (typeof requestAnimationFrame !== "function") return;
+    if (typeof requestAnimationFrame !== "function") {
+      guard.remainingFrames = 0;
+      return;
+    }
+    guard.remainingFrames = Math.max(guard.remainingFrames, minFrames);
     const step = (): void => {
       if (this.prependGuard !== guard) return;
       guard.frameId = null;
-      if (this.now() > guard.expiresAt || guard.remainingFrames <= 1) {
+      if (guard.remainingFrames > 0) {
+        guard.remainingFrames -= 1;
+      }
+      const metrics = this.metrics();
+      if (metrics !== null) {
+        if (metrics.top > guard.expectedTop + PREPEND_GUARD_DOWNWARD_RELEASE_PX) {
+          this.clearPrependGuard();
+          return;
+        }
+        if (this.recoverStalePrependOverwrite(metrics) !== null) {
+          return;
+        }
+        if (metrics.top < guard.expectedTop - 0.5) {
+          this.syncPrependGuardAfterUpwardScroll(guard, metrics);
+        }
+      }
+      if (this.isPrependGuardExpired(guard)) {
         this.clearPrependGuard();
         return;
       }
-      guard.remainingFrames -= 1;
       guard.frameId = requestAnimationFrame(step);
     };
     guard.frameId = requestAnimationFrame(step);
@@ -1123,7 +1222,14 @@ export class ChatViewport {
     return this.paging !== null;
   }
 
-  private refreshPagingPosition(metrics: ViewportMetrics): void {
+  private isTopRebound(metrics: ViewportMetrics, paging: PagingPosition): boolean {
+    return (
+      metrics.top <= TOP_REBOUND_MAX_TOP_PX &&
+      metrics.top - paging.originScrollTop <= TOP_REBOUND_MAX_DELTA_PX
+    );
+  }
+
+  private refreshPagingPosition(metrics: ViewportMetrics, updateOrigin = true): void {
     const paging = this.paging;
     const elements = this.elements;
     if (paging === null || elements === null || !elements.list.contains(paging.row)) return;
@@ -1131,6 +1237,7 @@ export class ChatViewport {
       paging.row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
     this.paging = {
       ...paging,
+      originScrollTop: updateOrigin ? Math.max(0, metrics.top) : paging.originScrollTop,
       position: {
         ...paging.position,
         anchorTop: top,
@@ -1190,8 +1297,16 @@ export class ChatViewport {
         row.getBoundingClientRect().top - elements.scroller.getBoundingClientRect().top;
       const scrollDelta = preMetrics.top - position.scrollTop;
       const docDelta = preMetrics.top + currentTop - (position.scrollTop + position.anchorTop);
-      if (!allowDisplacedPrepend || docDelta <= 0.5) {
+      if (!allowDisplacedPrepend) {
+        if (docDelta <= 0.5) {
+          this.refreshPagingPosition(preMetrics, scrollDelta <= 0.5 || preMetrics.top <= 0.5);
+          return null;
+        }
         this.stopPreserving();
+        return null;
+      }
+      if (docDelta <= 0.5) {
+        this.refreshPagingPosition(preMetrics, scrollDelta <= 0.5 || preMetrics.top <= 0.5);
         return null;
       }
       // When native overflow-anchor already shifted scrollTop forward, avoid applying the
@@ -1228,6 +1343,7 @@ export class ChatViewport {
     if (landing !== null && this.paging === paging) {
       this.paging = {
         ...paging,
+        originScrollTop: Math.max(0, landing.metrics.top),
         position: {
           ...position,
           anchorTop: landing.position?.anchorTop ?? position.anchorTop,
@@ -1236,10 +1352,17 @@ export class ChatViewport {
       };
     }
     if (landing !== null) {
+      const guardAnchorTop = landing.position?.anchorTop ?? position.anchorTop;
       if (allowDisplacedPrepend && landing.metrics.top - preMetrics.top > 50) {
-        this.armPrependGuard(preMetrics.top, landing.metrics.top);
+        this.armPrependGuard(preMetrics.top, landing.metrics.top, {
+          row,
+          key: position.anchorKey,
+          anchorTop: guardAnchorTop,
+        });
       } else if (this.prependGuard !== null) {
         this.prependGuard.expectedTop = landing.metrics.top;
+        this.prependGuard.anchorRow = row;
+        this.prependGuard.anchorTop = guardAnchorTop;
       }
     }
     return landing;
@@ -1331,38 +1454,46 @@ export class ChatViewport {
 
   private recoverStalePrependOverwrite(metrics: ViewportMetrics): ViewportLanding | null {
     if (this.elements === null) return null;
-    if (this.prependGuard !== null && this.now() > this.prependGuard.expiresAt) {
+    if (this.prependGuard !== null && this.isPrependGuardExpired(this.prependGuard)) {
       this.clearPrependGuard();
     }
     const guard = this.prependGuard;
     if (guard === null) return null;
-    if (guard.expectedTop - metrics.top <= Math.max(200, guard.delta * 0.5)) return null;
+    const drop = guard.expectedTop - metrics.top;
+    const staleLargeDrop = drop > Math.max(200, guard.delta * 0.5);
+    const snappedBackToPreTop =
+      drop > Math.max(40, guard.delta * 0.75) && metrics.top <= guard.preTop + 16;
+    if (!staleLargeDrop && !snappedBackToPreTop) return null;
     // WebKit's scrolling thread can briefly commit a pre-prepend offset after a main-thread jump.
-    const paging =
-      this.paging !== null && this.elements.list.contains(this.paging.row) ? this.paging : null;
+    const anchor = this.resolvePrependGuardAnchor(guard);
     const rowTop =
-      paging === null
+      anchor === null
         ? null
-        : paging.row.getBoundingClientRect().top -
+        : anchor.row.getBoundingClientRect().top -
           this.elements.scroller.getBoundingClientRect().top;
     const restoredTop =
-      paging !== null && rowTop !== null
-        ? metrics.top + rowTop - paging.position.anchorTop
+      anchor !== null && rowTop !== null
+        ? metrics.top + rowTop - anchor.anchorTop
         : guard.expectedTop;
     const landing = this.write(
       restoredTop,
       metrics,
       this.observation.landing?.turn ?? null,
-      paging !== null && rowTop !== null
-        ? { key: paging.position.anchorKey, top: rowTop }
+      anchor !== null && anchor.key !== null && rowTop !== null
+        ? { key: anchor.key, top: rowTop }
         : undefined,
     );
-    guard.recovered = true;
     if (landing !== null) {
       guard.expectedTop = landing.metrics.top;
-      if (paging !== null && this.paging === paging) {
+      guard.recoveredTop = landing.metrics.top;
+      if (landing.position !== null) {
+        guard.anchorTop = landing.position.anchorTop;
+      }
+      const paging = this.paging;
+      if (paging !== null && anchor !== null && paging.row === anchor.row) {
         this.paging = {
           ...paging,
+          originScrollTop: Math.max(0, landing.metrics.top),
           position: {
             ...paging.position,
             anchorTop: landing.position?.anchorTop ?? paging.position.anchorTop,
@@ -1370,21 +1501,27 @@ export class ChatViewport {
           },
         };
       }
+    } else {
+      guard.recoveredTop = guard.expectedTop;
     }
-    this.schedulePrependGuardFrames(guard, 3);
+    guard.minExpiresAt = Math.min(
+      guard.maxExpiresAt,
+      Math.max(guard.minExpiresAt, this.now() + PREPEND_GUARD_MIN_MS),
+    );
+    this.schedulePrependGuardFrames(guard, PREPEND_GUARD_MIN_FRAMES);
     return landing;
   }
 
   private readonly onScroll = (event: Event): void => {
     if (this.elements === null || event.target !== this.elements.scroller) return;
-    if (this.prependGuard !== null && this.now() > this.prependGuard.expiresAt) {
+    if (this.prependGuard !== null && this.isPrependGuardExpired(this.prependGuard)) {
       this.clearPrependGuard();
     }
     const guard = this.prependGuard;
     if (guard !== null) {
       const metrics = this.metrics();
       if (metrics !== null) {
-        if (metrics.top > guard.expectedTop + 4) {
+        if (metrics.top > guard.expectedTop + PREPEND_GUARD_DOWNWARD_RELEASE_PX) {
           this.clearPrependGuard();
         } else if (this.recoverStalePrependOverwrite(metrics) !== null) {
           return;
@@ -1450,8 +1587,8 @@ export class ChatViewport {
       if (
         this.prependGuard !== null &&
         (!scroll.towardStart ||
-          (this.prependGuard.recovered &&
-            Math.abs(scroll.metrics.top - this.prependGuard.expectedTop) <= 16))
+          (this.prependGuard.recoveredTop !== null &&
+            Math.abs(scroll.metrics.top - this.prependGuard.recoveredTop) <= 16))
       ) {
         this.refreshPagingPosition(scroll.metrics);
         this.observation = {
@@ -1461,9 +1598,18 @@ export class ChatViewport {
         };
         return;
       }
+      if (
+        this.prependGuard !== null &&
+        scroll.towardStart &&
+        scroll.metrics.top < this.prependGuard.expectedTop - 0.5
+      ) {
+        this.syncPrependGuardAfterUpwardScroll(this.prependGuard, scroll.metrics);
+      }
       if (this.paging !== null && this.isPagingDisplaced(scroll.metrics)) {
         if (scroll.towardStart || scroll.metrics.top <= 0.5) {
-          this.refreshPagingPosition(scroll.metrics);
+          this.refreshPagingPosition(scroll.metrics, true);
+        } else if (this.isTopRebound(scroll.metrics, this.paging)) {
+          this.refreshPagingPosition(scroll.metrics, false);
         } else {
           this.stopPreserving();
         }
@@ -1488,6 +1634,7 @@ export class ChatViewport {
   private readonly onIntent = (event: Event): void => {
     if (event.type === "touchend" || event.type === "touchcancel") {
       this.touchY = null;
+      this.touchDownwardAccum = 0;
       this.scrollableAncestorsCache = null;
       return;
     }
@@ -1540,12 +1687,17 @@ export class ChatViewport {
         event instanceof KeyboardEvent &&
         (["ArrowUp", "PageUp", "Home"].includes(event.key) ||
           (event.key === " " && event.shiftKey));
-    if (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) {
-      const y = event.touches[0]?.clientY;
+    const isTouch =
+      (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) ||
+      event.type === "touchstart" ||
+      event.type === "touchmove";
+    if (isTouch) {
+      const y = "touches" in event ? (event as TouchEvent).touches?.[0]?.clientY : undefined;
       // Direction is unknown at touchstart. Wait for touchmove before releasing
       // an in-flight paging anchor (touch pointerdown arrives even earlier).
       if (event.type === "touchstart" || y === undefined || this.touchY === null) {
         this.touchY = y ?? null;
+        this.touchDownwardAccum = 0;
         if (event.type === "touchstart") {
           this.cancelTailSettle();
           this.cancelAnchorSettle();
@@ -1557,7 +1709,16 @@ export class ChatViewport {
       // Ignore horizontal movement or sub-2px finger tremor during upward drags.
       if (Math.abs(deltaY) < 2) return;
       this.touchY = y;
-      older = deltaY > 0;
+      if (deltaY > 0) {
+        this.touchDownwardAccum = 0;
+        older = true;
+      } else {
+        older = false;
+        if (this.paging !== null || this.prependGuard !== null) {
+          this.touchDownwardAccum += -deltaY;
+          if (this.touchDownwardAccum < TOUCH_REVERSE_JITTER_PX) return;
+        }
+      }
     }
     if (
       typeof PointerEvent !== "undefined" &&
@@ -1610,7 +1771,7 @@ export class ChatViewport {
       this.events?.interact();
     }
     if (older) {
-      if (isWheel && this.prependGuard !== null) {
+      if ((isWheel || isTouch) && this.prependGuard !== null) {
         const metrics = this.metrics();
         if (metrics !== null && this.recoverStalePrependOverwrite(metrics) !== null) return;
       }

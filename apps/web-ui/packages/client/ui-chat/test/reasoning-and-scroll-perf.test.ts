@@ -3,6 +3,7 @@ import {
   latestCompletedParagraphFirstLine,
   ReasoningSummaryTracker,
 } from "../src/client/chat/ReasoningRow.tsx";
+import { ChatNavigation } from "../src/client/chat/use-chat-navigation.ts";
 import { ChatReading } from "../src/client/chat/use-chat-reading.ts";
 import {
   ChatViewport,
@@ -991,5 +992,317 @@ describe("ChatView Layer 2 CSS & content-visibility boundaries (#2443)", () => {
     releaseB();
     expect(innerSeat.hasAttribute("data-chat-wide-table")).toBe(false);
     expect(outerSeat.hasAttribute("data-chat-wide-table")).toBe(false);
+  });
+});
+
+describe("ChatViewport & ChatNavigation mobile upward-scroll prepend stability", () => {
+  function setupPrependHarness() {
+    let now = 10_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const raf = createFakeRaf();
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCaf = globalThis.cancelAnimationFrame;
+    const originalRo = globalThis.ResizeObserver;
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+
+    globalThis.requestAnimationFrame = raf.request;
+    globalThis.cancelAnimationFrame = raf.cancel;
+    globalThis.ResizeObserver = undefined as unknown as typeof ResizeObserver;
+    (globalThis as Record<string, unknown>).document = {};
+    (globalThis as Record<string, unknown>).window = {
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    let anchorDocTop = 200;
+    const list = createMockScrollElement({
+      scrollTop: 100,
+      scrollHeight: 2000,
+      clientHeight: 600,
+      clientWidth: 390,
+    });
+    const column = createMockScrollElement({
+      scrollTop: 0,
+      scrollHeight: 2000,
+      clientHeight: 600,
+      clientWidth: 390,
+    });
+    const anchorRow = {
+      isConnected: true,
+      dataset: { chatAnchorKey: "row-anchor", chatNodeKey: "node-anchor" },
+      closest: () => null,
+      matches: () => false,
+      getBoundingClientRect: () =>
+        ({
+          top: anchorDocTop - list.scrollTop,
+          bottom: anchorDocTop - list.scrollTop + 120,
+          left: 0,
+          right: 390,
+          width: 390,
+          height: 120,
+        }) as DOMRect,
+    };
+    const rowList = Object.assign([anchorRow], { item: (idx: number) => [anchorRow][idx]! });
+    list.contains = (node) => node === anchorRow || node === list;
+    list.querySelector = (selector) =>
+      selector.includes("data-chat-paging-anchor") ? anchorRow : null;
+    list.querySelectorAll = () => rowList;
+
+    const viewport = new ChatViewport();
+    viewport.attach(list as unknown as HTMLElement, column as unknown as HTMLElement);
+    const follow = new ScrollFollow(false, 25);
+    let readingState = { initialized: true, followingTail: false, activeTurn: 5 as number | null };
+    const reading = new ChatReading(
+      viewport,
+      { read: () => null, save: () => {} },
+      readingState,
+      (next) => {
+        readingState = next;
+      },
+      follow,
+    );
+
+    const events = { interactCount: 0, olderIntentCount: 0 };
+    viewport.connect({
+      scroll: (scroll) => reading.onScroll(scroll),
+      scrollEnd: () => reading.onScrollEnd(),
+      resize: () => {},
+      interact: () => {
+        events.interactCount += 1;
+      },
+      olderIntent: () => {
+        events.olderIntentCount += 1;
+      },
+    });
+
+    const prependPixels = (px: number): void => {
+      anchorDocTop += px;
+      list.scrollHeight += px;
+    };
+
+    const cleanup = (): void => {
+      reading.dispose();
+      viewport.detach();
+      nowSpy.mockRestore();
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCaf;
+      globalThis.ResizeObserver = originalRo;
+      globalThis.window = originalWindow;
+      globalThis.document = originalDocument;
+    };
+
+    return {
+      list,
+      anchorRow,
+      viewport,
+      reading,
+      raf,
+      events,
+      prependPixels,
+      advanceMs: (ms: number) => {
+        now += ms;
+      },
+      getAnchorTop: () => anchorRow.getBoundingClientRect().top,
+      cleanup,
+    };
+  }
+
+  it("keeps PrependGuard alive after stopPreserving() across 120Hz dual time+frame window, recovers WebKit overwrites, and allows smooth upward momentum", () => {
+    const h = setupPrependHarness();
+    try {
+      // Simulate tail-hydration prepend followed immediately by stopPreserving().
+      h.viewport.beginPreserving();
+      expect(h.getAnchorTop()).toBe(100);
+      h.prependPixels(2000);
+      const landing = h.viewport.preserve(true);
+      expect(landing?.metrics.top).toBe(2100);
+      expect(h.list.scrollTop).toBe(2100);
+
+      // Releasing paging ownership (tailBatchPrepended / readerSampled) must not kill PrependGuard.
+      h.viewport.stopPreserving();
+      expect(h.viewport.preserving).toBe(false);
+
+      // Simulate 5 frames on a 120Hz screen (40ms total; older 3-frame guard would already be dead).
+      for (let i = 0; i < 5; i += 1) {
+        h.advanceMs(8);
+        h.raf.flushFrame();
+      }
+      // WebKit silently overwrites scrollTop back to preTop (100) without firing a scroll event.
+      h.list.scrollTop = 100;
+      h.advanceMs(8);
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(2100);
+      expect(h.getAnchorTop()).toBe(100);
+
+      // Even after 6+ frames, guard remains active until 300ms has elapsed.
+      for (let i = 0; i < 6; i += 1) {
+        h.advanceMs(10);
+        h.raf.flushFrame();
+      }
+      h.list.scrollTop = 100;
+      h.list.dispatch("scroll");
+      expect(h.list.scrollTop).toBe(2100);
+
+      // Legitimate continuous upward momentum (150px/frame) must not trigger false snap-back.
+      for (const nextTop of [1950, 1800, 1650, 1500, 1350, 1200, 1050]) {
+        h.advanceMs(16);
+        h.list.scrollTop = nextTop;
+        h.list.dispatch("scroll");
+        expect(h.list.scrollTop).toBe(nextTop);
+      }
+
+      // After both >= 300ms and >= 6 frames have elapsed, guard expires cleanly.
+      for (let i = 0; i < 6; i += 1) {
+        h.advanceMs(60);
+        h.raf.flushFrame();
+      }
+      h.list.scrollTop = 100;
+      h.list.dispatch("scroll");
+      expect(h.list.scrollTop).toBe(100);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("recovers stale prepend overwrites on upward touchmove, ignores downward touch micro-jitter < 20px, and releases on >= 20px downward drag", () => {
+    const h = setupPrependHarness();
+    try {
+      h.list.scrollTop = 0;
+      h.viewport.beginPaging();
+      expect(h.viewport.preserving).toBe(true);
+
+      // Upward finger drag followed by 16px cumulative downward thumb jitter must keep paging alive.
+      h.list.dispatch("touchstart", { touches: [{ clientY: 400 }] });
+      h.list.dispatch("touchmove", { touches: [{ clientY: 420 }] });
+      h.list.dispatch("touchmove", { touches: [{ clientY: 412 }] }); // -8px
+      h.list.dispatch("touchmove", { touches: [{ clientY: 404 }] }); // -8px (total 16px < 20px)
+      expect(h.viewport.preserving).toBe(true);
+      expect(h.events.interactCount).toBe(0);
+
+      // Commit prepend (+1800px) and arm PrependGuard.
+      h.prependPixels(1800);
+      h.viewport.preserve(true);
+      expect(h.list.scrollTop).toBe(1800);
+      h.viewport.stopPreserving();
+
+      // WebKit overwrites scrollTop back to 0; upward touchmove recovers instead of firing olderIntent.
+      h.events.olderIntentCount = 0;
+      h.list.scrollTop = 0;
+      h.list.dispatch("touchmove", { touches: [{ clientY: 430 }] });
+      expect(h.list.scrollTop).toBe(1800);
+      expect(h.events.olderIntentCount).toBe(0);
+
+      // Small downward touch tremor (15px < 20px) does not clear PrependGuard.
+      h.list.dispatch("touchmove", { touches: [{ clientY: 415 }] });
+      h.list.scrollTop = 0;
+      h.advanceMs(16);
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(1800);
+
+      // Deliberate downward drag (>= 20px) clears PrependGuard cleanly.
+      h.list.dispatch("touchmove", { touches: [{ clientY: 385 }] }); // -30px
+      h.list.scrollTop = 0;
+      h.advanceMs(16);
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("preserves in-flight paging anchor across iOS top rubber-band rebound and ResizeObserver inertia coast, and enforces 300ms cooldown + pending sample cleanup", () => {
+    const h = setupPrependHarness();
+    const loadOlder = vi.fn();
+    const sampledSpy = vi.fn();
+    const navigation = new ChatNavigation(
+      h.viewport,
+      h.reading,
+      {
+        historyReady: true,
+        firstSeq: 50,
+        hasMore: true,
+        loadingOlder: false,
+        olderFailed: false,
+        loadOlder,
+        loadThrough: async () => {},
+      },
+      () => {},
+    );
+    const disconnectReading = h.reading.connect((sample) => {
+      sampledSpy(sample);
+      navigation.readerSampled(sample);
+    });
+
+    try {
+      h.list.scrollTop = 0;
+      navigation.loadEarlier();
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+      expect(h.viewport.preserving).toBe(true);
+      navigation.setInput({
+        historyReady: true,
+        firstSeq: 50,
+        hasMore: true,
+        loadingOlder: true,
+        olderFailed: false,
+        loadOlder,
+        loadThrough: async () => {},
+      });
+
+      // Simulate iOS top rubber-band overscroll (-40 -> 0 -> +24) while loadOlder is in flight.
+      for (const top of [-40, 0, 24]) {
+        h.list.scrollTop = top;
+        h.list.dispatch("scroll");
+      }
+      expect(h.viewport.preserving).toBe(true);
+      expect(h.reading.pending).toBe(true);
+
+      // Inertia coasts upward (24 -> 4) with unchanged document height before ResizeObserver fires.
+      h.list.scrollTop = 4;
+      expect(h.viewport.preserve(false)).toBeNull();
+      expect(h.viewport.preserving).toBe(true);
+
+      // Older history commits (+1600px): compensates cleanly and clears pending reading sample.
+      const preCommitAnchorTop = h.getAnchorTop();
+      h.prependPixels(1600);
+      navigation.setInput({
+        historyReady: true,
+        firstSeq: 30,
+        hasMore: true,
+        loadingOlder: false,
+        olderFailed: false,
+        loadOlder,
+        loadThrough: async () => {},
+      });
+      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(h.list.scrollTop).toBe(1604);
+      expect(h.getAnchorTop()).toBe(preCommitAnchorTop);
+      expect(h.reading.pending).toBe(false);
+
+      // Late scrollend must not emit a stale readerSampled() that drops preserving.
+      h.list.dispatch("scrollend");
+      expect(sampledSpy).not.toHaveBeenCalled();
+      expect(h.viewport.preserving).toBe(true);
+
+      // 2 frames at 120Hz (16ms) must not clear the 300ms anti-cascade autoLoadEarlier cooldown.
+      h.advanceMs(8);
+      h.raf.flushFrame();
+      h.advanceMs(8);
+      h.raf.flushFrame();
+      h.list.scrollTop = 100;
+      navigation.autoLoadEarlier();
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+
+      // Once 300ms elapses, autoLoadEarlier can trigger the next page normally.
+      h.advanceMs(300);
+      navigation.autoLoadEarlier();
+      expect(loadOlder).toHaveBeenCalledTimes(2);
+    } finally {
+      disconnectReading();
+      navigation.dispose();
+      h.cleanup();
+    }
   });
 });

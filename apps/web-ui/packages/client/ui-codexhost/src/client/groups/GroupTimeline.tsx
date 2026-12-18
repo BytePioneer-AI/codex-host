@@ -134,6 +134,27 @@ export interface GroupTimelineProps {
 const FOLLOW_TAIL_THRESHOLD_PX = 48;
 /** Maximum pre-submit distance from the floor that still triggers auto-follow on a new user message. */
 export const GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX = 300;
+const GROUP_PREPEND_GUARD_MIN_MS = 300;
+const GROUP_PREPEND_GUARD_MAX_MS = 1000;
+const GROUP_PREPEND_GUARD_MIN_FRAMES = 6;
+const GROUP_PREPEND_GUARD_DOWNWARD_RELEASE_PX = 24;
+
+interface GroupPrependGuard {
+  readonly viewKey: string;
+  readonly anchorSeq: number;
+  readonly preTop: number;
+  expectedTop: number;
+  readonly delta: number;
+  anchorOffsetTop: number;
+  minExpiresAt: number;
+  readonly maxExpiresAt: number;
+  remainingFrames: number;
+  frameId: number | null;
+}
+
+function monotonicNow(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
 
 interface TimelineLayoutMetrics {
   readonly scrollTop: number;
@@ -285,6 +306,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     readonly scrollTop: number;
     readonly userScrollDelta: number;
   } | null>(null);
+  const prependGuardRef = useRef<GroupPrependGuard | null>(null);
   const pendingRestoreAnchorRef = useRef<{
     readonly roomId: string;
     readonly anchorSeq: number;
@@ -317,8 +339,119 @@ export const GroupTimeline = memo(function GroupTimeline({
     };
   }, []);
 
+  const clearPrependGuard = useCallback((): void => {
+    const guard = prependGuardRef.current;
+    if (guard === null) return;
+    if (guard.frameId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(guard.frameId);
+    }
+    prependGuardRef.current = null;
+  }, []);
+
+  const isGroupPrependGuardExpired = useCallback((guard: GroupPrependGuard): boolean => {
+    const now = monotonicNow();
+    if (now >= guard.maxExpiresAt) return true;
+    return now >= guard.minExpiresAt && guard.remainingFrames <= 0;
+  }, []);
+
+  const recoverGroupPrependOverwrite = useCallback(
+    (el: HTMLDivElement, guard: GroupPrependGuard): boolean => {
+      const currentTop = el.scrollTop;
+      const drop = guard.expectedTop - currentTop;
+      const staleLargeDrop = drop > Math.max(200, guard.delta * 0.5);
+      const snappedBackToPreTop =
+        drop > Math.max(40, guard.delta * 0.75) && currentTop <= guard.preTop + 16;
+      if (!staleLargeDrop && !snappedBackToPreTop) {
+        if (currentTop < guard.expectedTop - 0.5) {
+          guard.expectedTop = currentTop;
+          const liveOffset = queryAnchorOffsetTop(el, guard.anchorSeq);
+          if (liveOffset !== null) {
+            guard.anchorOffsetTop = liveOffset;
+          }
+        }
+        return false;
+      }
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const liveOffset = queryAnchorOffsetTop(el, guard.anchorSeq);
+      const restoredTop = Math.max(
+        0,
+        Math.min(
+          maxTop,
+          liveOffset !== null ? currentTop + liveOffset - guard.anchorOffsetTop : guard.expectedTop,
+        ),
+      );
+      el.scrollTop = restoredTop;
+      lastScrollTopRef.current = restoredTop;
+      guard.expectedTop = restoredTop;
+      guard.minExpiresAt = Math.min(
+        guard.maxExpiresAt,
+        Math.max(guard.minExpiresAt, monotonicNow() + GROUP_PREPEND_GUARD_MIN_MS),
+      );
+      recordLayoutMetrics(el);
+      return true;
+    },
+    [recordLayoutMetrics],
+  );
+
+  const armPrependGuard = useCallback(
+    (
+      el: HTMLDivElement,
+      params: {
+        readonly viewKey: string;
+        readonly anchorSeq: number;
+        readonly preTop: number;
+        readonly expectedTop: number;
+        readonly anchorOffsetTop: number;
+      },
+    ): void => {
+      clearPrependGuard();
+      const now = monotonicNow();
+      const guard: GroupPrependGuard = {
+        viewKey: params.viewKey,
+        anchorSeq: params.anchorSeq,
+        preTop: params.preTop,
+        expectedTop: params.expectedTop,
+        delta: params.expectedTop - params.preTop,
+        anchorOffsetTop: params.anchorOffsetTop,
+        minExpiresAt: now + GROUP_PREPEND_GUARD_MIN_MS,
+        maxExpiresAt: now + GROUP_PREPEND_GUARD_MAX_MS,
+        remainingFrames:
+          typeof requestAnimationFrame === "function" ? GROUP_PREPEND_GUARD_MIN_FRAMES : 0,
+        frameId: null,
+      };
+      prependGuardRef.current = guard;
+      if (typeof requestAnimationFrame !== "function") return;
+      const step = (): void => {
+        if (prependGuardRef.current !== guard) return;
+        guard.frameId = null;
+        if (!el.isConnected) {
+          prependGuardRef.current = null;
+          return;
+        }
+        if (guard.remainingFrames > 0) {
+          guard.remainingFrames -= 1;
+        }
+        if (el.scrollTop > guard.expectedTop + GROUP_PREPEND_GUARD_DOWNWARD_RELEASE_PX) {
+          clearPrependGuard();
+          return;
+        }
+        if (recoverGroupPrependOverwrite(el, guard)) {
+          guard.remainingFrames = Math.max(guard.remainingFrames, GROUP_PREPEND_GUARD_MIN_FRAMES);
+        }
+        if (isGroupPrependGuardExpired(guard)) {
+          clearPrependGuard();
+          return;
+        }
+        guard.frameId = requestAnimationFrame(step);
+      };
+      guard.frameId = requestAnimationFrame(step);
+    },
+    [clearPrependGuard, isGroupPrependGuardExpired, recoverGroupPrependOverwrite],
+  );
+
   const scrollToTail = useCallback(
     (el: HTMLDivElement): void => {
+      clearPrependGuard();
       el.scrollTop = el.scrollHeight;
       const clampedTop = Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
       lastScrollTopRef.current = clampedTop;
@@ -334,7 +467,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         };
       }
     },
-    [recordLayoutMetrics, viewKey, isFilterActive],
+    [clearPrependGuard, recordLayoutMetrics, viewKey, isFilterActive],
   );
 
   const applySavedAnchor = useCallback(
@@ -784,6 +917,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     const cleanupViewKey = viewKey;
     const cleanupFilterActive = isFilterActive;
     return () => {
+      clearPrependGuard();
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -830,7 +964,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         ...(anchor ?? {}),
       });
     };
-  }, [room.roomId, viewKey, isFilterActive, groupStore]);
+  }, [room.roomId, viewKey, isFilterActive, groupStore, clearPrependGuard]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -1025,6 +1159,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       lastClientWidthRef.current = el.clientWidth;
       lastInnerWidthRef.current = innerRef.current?.clientWidth ?? 0;
       headAnchorRef.current = null;
+      clearPrependGuard();
       pendingUserScrollRef.current = false;
       lastScrollSnapshotRef.current = null;
       reportedFollowingTailRef.current = null;
@@ -1221,12 +1356,25 @@ export const GroupTimeline = memo(function GroupTimeline({
           if (anchorRow !== null) {
             const currentTop =
               anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top;
-            const delta = currentTop - (prevAnchor.top - prevAnchor.userScrollDelta);
+            const expectedAnchorOffset = prevAnchor.top - prevAnchor.userScrollDelta;
+            const delta = currentTop - expectedAnchorOffset;
             // Viewport-relative top compensation (adjusted for user scroll before commit)
             // stays idempotent with native overflow-anchor.
             if (Math.abs(delta) > 0.5) {
-              el.scrollTop += delta;
-              lastScrollTopRef.current = el.scrollTop;
+              const preTop = el.scrollTop;
+              const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+              const targetTop = Math.max(0, Math.min(maxTop, preTop + delta));
+              el.scrollTop = targetTop;
+              lastScrollTopRef.current = targetTop;
+              if (targetTop - preTop > 50) {
+                armPrependGuard(el, {
+                  viewKey,
+                  anchorSeq: prevAnchor.seq,
+                  preTop,
+                  expectedTop: targetTop,
+                  anchorOffsetTop: expectedAnchorOffset,
+                });
+              }
             }
           }
         }
@@ -1291,6 +1439,8 @@ export const GroupTimeline = memo(function GroupTimeline({
     visibleMessages,
     groupStore,
     applySavedAnchor,
+    armPrependGuard,
+    clearPrependGuard,
     recordLayoutMetrics,
     scrollToTail,
     updateFollowingTail,
@@ -1396,6 +1546,16 @@ export const GroupTimeline = memo(function GroupTimeline({
   const handleScroll = useCallback((): void => {
     const el = scrollRef.current;
     if (!el) return;
+    const activeGuard = prependGuardRef.current;
+    if (activeGuard !== null) {
+      if (activeGuard.viewKey !== viewKey || isGroupPrependGuardExpired(activeGuard)) {
+        clearPrependGuard();
+      } else if (el.scrollTop > activeGuard.expectedTop + GROUP_PREPEND_GUARD_DOWNWARD_RELEASE_PX) {
+        clearPrependGuard();
+      } else if (recoverGroupPrependOverwrite(el, activeGuard)) {
+        return;
+      }
+    }
     recordLayoutMetrics(el);
     const hasPendingUserGesture = Date.now() <= pendingUserGestureUntilRef.current;
     pendingUserGestureUntilRef.current = 0;
@@ -1615,10 +1775,13 @@ export const GroupTimeline = memo(function GroupTimeline({
       }, 150);
     }
   }, [
+    clearPrependGuard,
     flushTailHydration,
     flushTailHydrationForUpwardRead,
     groupStore,
+    isGroupPrependGuardExpired,
     recordLayoutMetrics,
+    recoverGroupPrependOverwrite,
     isFilterActive,
     room.roomId,
     updateFollowingTail,
@@ -1635,6 +1798,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     pendingLiveScrollRef.current = false;
     pendingRestoreAnchorRef.current = null;
     resizeAnchorLockRef.current = null;
+    clearPrependGuard();
     pendingUserGestureUntilRef.current = 0;
     if (tailEndIndexRef.current !== null) {
       pendingUserScrollRef.current = true;
@@ -1671,6 +1835,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       });
     }
   }, [
+    clearPrependGuard,
     flushTailHydration,
     groupStore,
     isFilterActive,
@@ -1737,6 +1902,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       pendingUserScrollRef.current = false;
       pendingRestoreAnchorRef.current = null;
       resizeAnchorLockRef.current = null;
+      clearPrependGuard();
       updateFollowingTail(false, { awayFromBottom: true });
       groupStore.setFollowingTail(room.roomId, false);
       if (typeof scrollEl.scrollTo === "function") {
@@ -1758,7 +1924,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       }, 1_400);
       return true;
     },
-    [groupStore, room.roomId, updateFollowingTail],
+    [clearPrependGuard, groupStore, room.roomId, updateFollowingTail],
   );
 
   useEffect(() => {

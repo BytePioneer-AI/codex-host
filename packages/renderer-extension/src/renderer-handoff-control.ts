@@ -1,4 +1,5 @@
 import {
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   harnessIdSchema,
   hostThreadIdSchema,
   type HarnessInspection,
@@ -30,6 +31,7 @@ import {
   renderHandoffPopoverContent,
 } from "./renderer-handoff-view.js";
 import type { RendererModelClient } from "./renderer-model-client.js";
+import { isUnsupportedMethod, RendererMethodUnavailableError } from "./renderer-request-sender.js";
 import {
   ensureRendererTriggerChipStyle,
   TRIGGER_CHIP_CLASS,
@@ -475,37 +477,51 @@ export function installRendererHandoffControl(
     state.submitting = true;
     state.errorMessage = null;
     renderPopover();
-    void client
-      .handoffThread({
+    void (async () => {
+      let rebindWatches = false;
+      if (client.handoffCapabilities) {
+        try {
+          const capabilities = await client.handoffCapabilities({ sourceThreadId: state.threadId });
+          rebindWatches = capabilities.watchRebindV1 === true;
+        } catch (error) {
+          if (
+            !(error instanceof RendererMethodUnavailableError) &&
+            !isUnsupportedMethod(error, THREAD_HANDOFF_CAPABILITIES_METHOD)
+          ) {
+            throw error;
+          }
+        }
+      }
+      if (disposed || popoverState !== state) return;
+      const result = await client.handoffThread({
         sourceThreadId: state.threadId,
         targetHarnessId: parsedHarness.data,
         ...(state.selectedModelId ? { targetModel: state.selectedModelId } : {}),
         ...(state.selectedThinkingOptionId
           ? { targetThinkingOptionId: state.selectedThinkingOptionId }
           : {}),
-      })
-      .then(async (result) => {
-        if (disposed) return;
-        handoffCache.set(cacheKeyFor(targetHostId, result.threadId), result.handoff);
-        threadOwnerHarness.set(
-          cacheKeyFor(targetHostId, result.threadId),
-          result.handoff.targetHarnessId,
-        );
-        state.createdThreadId = result.threadId;
-        await openCreatedTarget(result.threadId);
-      })
-      .catch((error: unknown) => {
-        if (disposed) return;
-        options.reportError?.(error);
-        if (popoverState === state) {
-          state.submitting = false;
-          state.errorMessage = errorDetail(
-            error,
-            rendererHarnessMessages(currentLocale()).handoffFailed,
-          );
-          renderPopover();
-        }
+        ...(rebindWatches ? { rebindWatches: true } : {}),
       });
+      if (disposed) return;
+      handoffCache.set(cacheKeyFor(targetHostId, result.threadId), result.handoff);
+      threadOwnerHarness.set(
+        cacheKeyFor(targetHostId, result.threadId),
+        result.handoff.targetHarnessId,
+      );
+      state.createdThreadId = result.threadId;
+      await openCreatedTarget(result.threadId);
+    })().catch((error: unknown) => {
+      if (disposed) return;
+      options.reportError?.(error);
+      if (popoverState === state) {
+        state.submitting = false;
+        state.errorMessage = errorDetail(
+          error,
+          rendererHarnessMessages(currentLocale()).handoffFailed,
+        );
+        renderPopover();
+      }
+    });
   };
 
   const renderPopover = (): void => {

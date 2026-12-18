@@ -9,7 +9,7 @@ import ai.bytepioneer.codexhost.android.core.StoredHost
 import java.util.UUID
 
 @Suppress("DEPRECATION") // EncryptedSharedPreferences is intentionally backed by a Keystore MasterKey.
-internal class HostStore(context: Context) {
+internal class HostStore private constructor(context: Context) {
     private val entries = EncryptedSharedPreferences.create(
         context.applicationContext,
         "paired_computers",
@@ -52,5 +52,15 @@ internal class HostStore(context: Context) {
 
     fun delete(id: String) {
         check(entries.edit().remove(id).commit())
+    }
+
+    companion object {
+        @Volatile
+        private var instance: HostStore? = null
+
+        fun getInstance(context: Context): HostStore =
+            instance ?: synchronized(this) {
+                instance ?: HostStore(context.applicationContext).also { instance = it }
+            }
     }
 }

@@ -701,11 +701,21 @@ it.each(["missing tree", "missing seats", "failed seats", "reset", "closed"])(
   },
 );
 
-it.each(["transient", "missing", "reset", "closed"])(
+it.each([
+  "transient",
+  "missing",
+  "reset",
+  "closed",
+  "cooldown",
+  "cooldown reset",
+  "cooldown closed",
+  "cooldown ready",
+])(
   "wakes Web only for a retryable group read of the same Thread with free slots (%s)",
   async (outcome) => {
     vi.useFakeTimers();
     const seatRead = Promise.withResolvers<JsonObject>();
+    const cooldown = outcome.startsWith("cooldown");
     const missing = { error: { code: -32600, message: "Thread not found" } };
     const requests: string[] = [];
     const events = new ClientChannelEvents();
@@ -724,7 +734,10 @@ it.each(["transient", "missing", "reset", "closed"])(
       localStatus: () => undefined,
       waiting: () => false,
       readOfficial: async (id) => {
-        if (id === "parent") return missing;
+        if (id === "parent") {
+          if (cooldown && requests.length === 1) throw new Error("tree unavailable");
+          return missing;
+        }
         requests.push(id);
         if (requests.length === 1) return seatRead.promise;
         return { result: { thread: { id, name: "Recovered" } } };
@@ -744,14 +757,32 @@ it.each(["transient", "missing", "reset", "closed"])(
       expect(requests).toEqual(["seat"]);
       expect(changes).toEqual([]);
 
+      // The parent's failure starts the tree cooldown before the shared group read fails.
+      if (cooldown) await vi.advanceTimersByTimeAsync(1_000);
       if (outcome === "reset") watch.resetOfficial();
       if (outcome === "closed") watch.close();
       if (outcome === "missing") seatRead.resolve(missing);
       else seatRead.reject(new Error("temporarily unavailable"));
       await vi.advanceTimersByTimeAsync(0);
       expect(changes).toEqual(outcome === "transient" ? ["seat"] : []);
-      if (outcome === "transient") {
+      if (cooldown) {
+        if (outcome === "cooldown reset") watch.resetOfficial();
+        if (outcome === "cooldown closed") watch.close();
+        if (outcome === "cooldown ready") {
+          watch.officialReady();
+          watch.officialReady();
+          expect(changes).toEqual(["seat"]);
+        } else {
+          await vi.advanceTimersByTimeAsync(3_999);
+          expect(changes).toEqual([]);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(changes).toEqual(outcome === "cooldown" ? ["seat"] : []);
+        }
+      }
+      if (outcome === "transient" || outcome === "cooldown" || outcome === "cooldown ready") {
         expect((await watch.readSnapshot()).nodes.seat?.title).toBe("Recovered");
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(changes).toEqual(["seat"]);
       }
     } finally {
       seatRead.resolve(missing);

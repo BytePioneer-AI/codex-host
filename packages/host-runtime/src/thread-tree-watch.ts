@@ -294,6 +294,7 @@ export class ThreadTreeWatch {
   #officialFailures = 0;
   #officialRetryAt = 0;
   #officialRetryTimer: NodeJS.Timeout | undefined;
+  #webRetryId: string | undefined;
   #seats: { nodes: Map<string, ThreadTreeNode | undefined>; notify(): void } | undefined;
   #seatFailures = 0;
   #seatRetryAt = 0;
@@ -438,6 +439,7 @@ export class ThreadTreeWatch {
     // The read cooldown stays: native Codex that crashes on start stops right after the failed
     // request that set it. officialReady() ends it.
     this.#officialGeneration++;
+    this.#clearOfficialRetry();
     this.#official.clear();
     this.#read.clear();
     this.#pendingSeatReads.clear();
@@ -458,10 +460,7 @@ export class ThreadTreeWatch {
     this.#seatRetryAt = 0;
     clearTimeout(this.#seatRetryTimer);
     this.#seatRetryTimer = undefined;
-    clearTimeout(this.#officialRetryTimer);
-    this.#officialRetryTimer = undefined;
-    this.#cachedStructure = undefined;
-    this.changed();
+    this.#resumeTree();
     if (retrySeats) this.#notifyUnreadSeats();
   }
 
@@ -518,8 +517,7 @@ export class ThreadTreeWatch {
     this.#owner = null;
     clearTimeout(this.#timer);
     this.#timer = undefined;
-    clearTimeout(this.#officialRetryTimer);
-    this.#officialRetryTimer = undefined;
+    if (this.#webRetryId === undefined) this.#clearOfficialRetry();
     this.#rescanOnReadSlot = false;
     this.#last = undefined;
     this.#cachedStructure = undefined;
@@ -530,6 +528,7 @@ export class ThreadTreeWatch {
 
   close(): void {
     this.#closed = true;
+    this.#clearOfficialRetry();
     clearTimeout(this.#seatRetryTimer);
     this.#seatRetryTimer = undefined;
     this.#seats = undefined;
@@ -787,8 +786,13 @@ export class ThreadTreeWatch {
     // even when none of the occupying reads produce metadata.
     if (onDemand && (this.#readBatches.size || deferred)) {
       this.#notifyAfterReads((updatedId) => {
-        const id = deferred && Date.now() >= this.#officialRetryAt ? deferred : updatedId;
-        if (id !== undefined) this.options.events.changed(id, "codexhost/thread/tree/changed");
+        if (deferred !== undefined) {
+          this.#scheduleOfficialRetry(deferred);
+          if (this.#webRetryId === undefined) return;
+        }
+        if (updatedId !== undefined) {
+          this.options.events.changed(updatedId, "codexhost/thread/tree/changed");
+        }
       });
     }
     if (!onDemand && this.#structureEpoch === structureEpoch) {
@@ -924,15 +928,40 @@ export class ThreadTreeWatch {
     return { updated: true, edgeChanged };
   }
 
-  #scheduleOfficialRetry(): void {
-    if (this.options.externalOnly || !this.#subscriptions.size || this.#officialRetryTimer) return;
-    this.#officialRetryTimer = setTimeout(
-      () => {
-        this.#officialRetryTimer = undefined;
-        this.changed();
-      },
-      Math.max(0, this.#officialRetryAt - Date.now()),
-    );
+  #clearOfficialRetry(): void {
+    clearTimeout(this.#officialRetryTimer);
+    this.#officialRetryTimer = undefined;
+    this.#webRetryId = undefined;
+  }
+
+  #resumeTree(): void {
+    const id = this.#webRetryId;
+    this.#clearOfficialRetry();
+    // The channel event also invalidates the Desktop tree through our subscription.
+    if (id !== undefined) this.options.events.changed(id, "codexhost/thread/tree/changed");
+    else this.changed();
+  }
+
+  #scheduleOfficialRetry(webThreadId?: string): void {
+    // One event refreshes the whole Web tree, even without a Desktop subscription.
+    this.#webRetryId ??= webThreadId;
+    if (this.#officialRetryTimer) return;
+    if (
+      this.#webRetryId === undefined &&
+      (this.options.externalOnly || !this.#subscriptions.size)
+    ) {
+      return;
+    }
+    const remaining = this.#officialRetryAt - Date.now();
+    if (remaining <= 0) {
+      this.#resumeTree();
+      return;
+    }
+    this.#officialRetryTimer = setTimeout(() => {
+      this.#officialRetryTimer = undefined;
+      // Another in-flight batch may have extended the cooldown.
+      this.#scheduleOfficialRetry();
+    }, remaining);
     this.#officialRetryTimer.unref();
   }
 
@@ -1022,9 +1051,7 @@ export class ThreadTreeWatch {
                   }
                 }
                 // A group retry only wakes group listeners. Let the tree retry independently.
-                if (treeWaiting && Date.now() >= this.#officialRetryAt) {
-                  this.options.events.changed(id, "codexhost/thread/tree/changed");
-                }
+                if (treeWaiting) this.#scheduleOfficialRetry(id);
                 continue;
               }
               const thread = object(reply.result) ? reply.result.thread : null;

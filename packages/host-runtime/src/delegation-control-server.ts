@@ -33,6 +33,7 @@ import {
   GROUP_CLI_MEMORY_READ,
   GROUP_CLI_MEMORY_UPDATE,
   GROUP_CLI_POST,
+  GROUP_CLI_SETTINGS,
   GROUP_CLI_READ,
   GROUP_CLI_RESET,
   routeGroupCliRequest,
@@ -280,6 +281,7 @@ export async function routeDelegationRequest(
     case GROUP_CLI_LIST:
     case GROUP_CLI_READ:
     case GROUP_CLI_POST:
+    case GROUP_CLI_SETTINGS:
     case GROUP_CLI_MEMBER_REBIND:
     case GROUP_CLI_MEMBER_RESET:
     case GROUP_CLI_RESET:

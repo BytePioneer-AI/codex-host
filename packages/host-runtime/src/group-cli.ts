@@ -4,6 +4,7 @@ import {
   GROUP_NOTICE_MAX_LENGTH,
   groupCliListParamsSchema,
   groupCliListResultSchema,
+  groupCliSettingsSchema,
   groupCliRebindMemberParamsSchema,
   groupCliResetMemberParamsSchema,
   groupMemberHandleSchema,
@@ -40,6 +41,7 @@ import type { GroupRoomHost } from "./group-room-host.js";
 export const GROUP_CLI_LIST = "/v1/group/list";
 export const GROUP_CLI_READ = "/v1/group/read";
 export const GROUP_CLI_POST = "/v1/group/post";
+export const GROUP_CLI_SETTINGS = "/v1/group/settings";
 export const GROUP_CLI_RESET = "/v1/group/reset";
 export const GROUP_CLI_MEMBER_REBIND = "/v1/group/member/rebind";
 export const GROUP_CLI_MEMBER_RESET = "/v1/group/member/reset";
@@ -52,6 +54,7 @@ export type GroupCliApi = Pick<
   | "readMemoryFromCli"
   | "updateMemoryFromCli"
   | "postFromCli"
+  | "settingsFromCli"
   | "rebindMemberFromCli"
   | "resetMemberFromCli"
   | "resetMembers"
@@ -151,6 +154,13 @@ export function routeGroupCliRequest(
 ) {
   if (!api)
     throw new DelegationControlError("UNSUPPORTED", "Group Rooms are unavailable on this Host");
+  if (route === GROUP_CLI_SETTINGS) {
+    if (auth?.kind === "agent")
+      throw new DelegationControlError("FORBIDDEN", "Group settings require a dispatch client");
+    const parsed = groupCliSettingsSchema.partial({ allowLeaderDirectPost: true }).safeParse(body);
+    if (!parsed.success) throw invalid("Invalid group settings");
+    return api.settingsFromCli(parsed.data.roomId, parsed.data.allowLeaderDirectPost);
+  }
   if (route === GROUP_CLI_LIST) {
     const { callerThreadId, ...list } = body;
     const parsed = groupCliListParamsSchema.safeParse(list);
@@ -328,6 +338,27 @@ export async function runGroupCli(input: {
   callerThreadId: string | undefined;
   request(route: string, body: Record<string, unknown>): Promise<unknown>;
 }): Promise<string> {
+  if (input.command === "settings") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    const roomId = groupRoomIdSchema.safeParse(positionals[0]);
+    if (positionals.length !== 1 || !roomId.success) throw invalid("Provide one Group Room UUID");
+    const format = parseFormat(options);
+    assertAllowedOptions(options, new Set(["--allow-leader-direct-post"]));
+    const value = options.get("--allow-leader-direct-post");
+    if (value !== undefined && value !== "true" && value !== "false")
+      throw invalid("--allow-leader-direct-post must be true or false");
+    const result = groupCliSettingsSchema.parse(
+      await input.request(GROUP_CLI_SETTINGS, {
+        roomId: roomId.data,
+        ...(value !== undefined ? { allowLeaderDirectPost: value === "true" } : {}),
+      }),
+    );
+    return renderOutput(
+      format,
+      result,
+      `${result.roomId} allowLeaderDirectPost=${result.allowLeaderDirectPost}`,
+    );
+  }
   if (input.command === "list") {
     const { positionals, options } = parseDelegationArguments(input.arguments);
     if (positionals.length > 0) throw invalid("group list accepts no positional arguments");
@@ -481,7 +512,7 @@ export async function runGroupCli(input: {
   const post = input.command === "post";
   if (!post && input.command !== "read")
     throw invalid(
-      "Use group list, group read, group post, group reset, group member rebind, group member reset or group memory; see group --help",
+      "Use group list, group settings, group read, group post, group reset, group member rebind, group member reset or group memory; see group --help",
     );
   const { positionals, options, repeated } = parseDelegationArguments(
     input.arguments,

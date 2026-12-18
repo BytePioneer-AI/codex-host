@@ -53,6 +53,63 @@ async function cli(environment: NodeJS.ProcessEnv, arguments_: string[], text?: 
   };
 }
 
+it("keeps thread send and watch private when the leader posts through the managed CLI", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const token = "test-control-token";
+  const internal = await startDelegationControlServer({ api: registry, token });
+  try {
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      leaderMemberIndex: 0,
+      allowLeaderDirectPost: true,
+      members: [
+        { kind: "harness", harnessId: "pi", handle: "lead" },
+        { kind: "harness", harnessId: "pi", handle: "reviewer" },
+      ],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const { roomId, members } = groupsCreateResultSchema.parse(created.result).room;
+    const threadId = members[0]!.threadId;
+    const notifyThreadId = await startExternalThread(fixture, "codexhost/pi-native", 31);
+    await registry.send({ threadId, callerThreadId: notifyThreadId, message: "private brief" });
+    await registry.watch({ threadId, notifyThreadId, timeoutMs: 60_000 });
+    const result = await cli(
+      {
+        CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, threadId),
+      },
+      ["group", "post", roomId, "--to", "@reviewer", "--message", "review", "--format", "json"],
+    );
+    expect(result.code, result.error).toBe(0);
+    expect(JSON.parse(result.output)).toMatchObject({
+      message: { seq: 1, source: "direct_turn" },
+      awakenedMemberIds: [members[1]!.memberId],
+    });
+    const leader = fixture.adapter.sessions[0]!;
+    leader.appendText("private receipt");
+    leader.succeedTurn();
+    await fixture.collector.waitFor(
+      (event) =>
+        event.method === "item/started" &&
+        messageParams(event).threadId === notifyThreadId &&
+        JSON.stringify(messageParams(event).item).includes(`(thread://${threadId}): completed`),
+    );
+    const read = await fixture.host.handleClientRequest(GROUPS_READ_MESSAGES_METHOD, { roomId });
+    if ("error" in read) throw new Error(read.error.message);
+    expect(groupsReadMessagesResultSchema.parse(read.result).messages).toMatchObject([
+      { content: "review" },
+    ]);
+  } finally {
+    await internal.close();
+    registry.close();
+    await stopFixture(fixture);
+  }
+});
+
 it("posts through both credential paths, supports repeated --to and stdin, and reads public sequence ranges", async () => {
   const registry = new DelegationControlRegistry();
   const fixture = createFixture({
@@ -410,6 +467,15 @@ it("supports group list, member rebind, session reset, and system notices with r
       CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, alice!.threadId),
       CODEXHOST_THREAD_ID: carol.threadId,
     };
+
+    const settings = ["group", "settings", room1.roomId];
+    const enable = [...settings, "--allow-leader-direct-post", "true"];
+    for (const denied of [readEnv, aliceAgentEnv]) {
+      expect((await cli(denied, enable)).error).toContain("FORBIDDEN");
+    }
+    expect(JSON.parse((await cli(dispatchEnv, settings)).output).allowLeaderDirectPost).toBe(false);
+    expect((await cli(dispatchEnv, enable)).code).toBe(0);
+    expect(JSON.parse((await cli(dispatchEnv, settings)).output).allowLeaderDirectPost).toBe(true);
 
     // Read-scope external client can list all rooms (without message bodies) and filter by --thread.
     const allRooms = await cli(readEnv, ["group", "list"]);
@@ -1170,6 +1236,7 @@ it("rejects unbound shared runtime token posting when multiple native Codex Thre
     readMemoryFromCli: vi.fn(),
     updateMemoryFromCli: vi.fn(),
     postFromCli: vi.fn(),
+    settingsFromCli: vi.fn(),
     rebindMemberFromCli: vi.fn(),
     resetMemberFromCli: vi.fn(),
     resetMembers: vi.fn(),

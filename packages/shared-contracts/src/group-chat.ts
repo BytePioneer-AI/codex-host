@@ -202,6 +202,7 @@ const groupRoomObjectSchema = z
     leaderSyncedDefaultMember: z.boolean().optional(),
     leaderClearedRosterVersion: positiveInteger.optional(),
     allowAgentMentions: z.boolean().default(true),
+    allowLeaderDirectPost: z.boolean().optional(),
     maxAgentHops: maxAgentHopsSchema.default(DEFAULT_GROUP_MAX_AGENT_HOPS),
     relayHopLimit: maxAgentHopsSchema.optional(),
     lastSeq: nonnegativeInteger,
@@ -291,6 +292,7 @@ export const groupMessageSchema = z.object({
   mentionAll: z.boolean().optional(),
   visibleToMemberIds: z.array(groupMemberIdSchema).optional(),
   hopCount: nonnegativeInteger,
+  source: z.literal("direct_turn").optional(),
   durationMs: nonnegativeInteger.optional(),
   createdAt: timestamp,
 });
@@ -323,11 +325,16 @@ const roomEdits = {
   title: nonblankString.optional(),
   unmentionedPolicy: groupUnmentionedPolicySchema.optional(),
   allowAgentMentions: z.boolean().optional(),
+  allowLeaderDirectPost: z.boolean().optional(),
   maxAgentHops: maxAgentHopsSchema.optional(),
   memoryMaxBytes: memoryMaxBytesSchema.optional(),
 };
 
 export const groupsListParamsSchema = z.strictObject({});
+export const groupCliSettingsSchema = z.strictObject({
+  ...roomIdentity,
+  allowLeaderDirectPost: z.boolean(),
+});
 export const groupsListResultSchema = z.object({
   rooms: z.array(groupRoomSchema),
   failedHostIds: z.array(z.string()).optional(),

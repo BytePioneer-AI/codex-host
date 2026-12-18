@@ -230,6 +230,7 @@ interface StickyReplyTarget {
 }
 interface PublishOptions {
   readonly viaCli?: boolean;
+  readonly directTurn?: boolean;
   readonly stickyReply?: boolean;
   readonly privateReply?: boolean;
   readonly suppressMemberIds?: ReadonlySet<string>;
@@ -1512,6 +1513,7 @@ export class GroupRoomHost {
       defaultCwd: input.defaultCwd ?? "projectless",
       unmentionedPolicy: input.unmentionedPolicy ?? "none",
       allowAgentMentions: input.allowAgentMentions ?? true,
+      allowLeaderDirectPost: input.allowLeaderDirectPost ?? false,
       ...encodeGroupMaxAgentHops(input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS),
       lastSeq: 0,
       rosterVersion: 1,
@@ -1707,6 +1709,8 @@ export class GroupRoomHost {
       }
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
+      if (patch.allowLeaderDirectPost !== undefined)
+        room.allowLeaderDirectPost = patch.allowLeaderDirectPost;
       if (patch.maxAgentHops !== undefined) {
         const encoded = encodeGroupMaxAgentHops(patch.maxAgentHops);
         room.maxAgentHops = encoded.maxAgentHops;
@@ -3368,6 +3372,14 @@ export class GroupRoomHost {
     });
   }
 
+  async settingsFromCli(roomId: string, enabled?: boolean) {
+    const room =
+      enabled === undefined
+        ? await this.#lock(roomId, () => this.#room(roomId))
+        : (await this.update({ roomId, allowLeaderDirectPost: enabled })).room;
+    return { roomId, allowLeaderDirectPost: room.allowLeaderDirectPost === true };
+  }
+
   postFromCli(input: GroupsPostMessageParams, handles: readonly string[], threadId?: string) {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
@@ -3395,16 +3407,29 @@ export class GroupRoomHost {
         !flight.completing &&
         !flight.steered &&
         flight.wake.roomId === room.roomId;
-      if (
-        member &&
+      const directTurn =
         threadKey !== undefined &&
         !hasActiveRoomFlight &&
-        this.#directInputDetachedThreads.has(threadKey)
-      ) {
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "This Thread is currently in a 1:1 direct chat session and cannot post to the group room. Reply directly in the 1:1 conversation instead; wait for an @mention in the group or a group-initiated turn before posting to the group.",
-        );
+        this.#directInputDetachedThreads.has(threadKey);
+      if (directTurn) {
+        // A 1:1 steer on a group Turn does not grant a new public dispatch.
+        if (
+          room.allowLeaderDirectPost !== true ||
+          member?.status !== "active" ||
+          member.memberId !== room.leaderMemberId ||
+          flight ||
+          !this.options.activeTurn(threadKey)
+        ) {
+          throw new DelegationControlError(
+            "FORBIDDEN",
+            "This Thread is currently in a 1:1 direct chat session and cannot post to the group room. Reply directly in the 1:1 conversation instead; wait for an @mention in the group or a group-initiated turn before posting to the group.",
+          );
+        }
+        if (room.relayPaused)
+          throw new DelegationControlError(
+            "FORBIDDEN",
+            "Group relay is paused. Wait for a human to resume relay before posting from 1:1.",
+          );
       }
       const targets = handles
         .filter((handle) => handle !== "all")
@@ -3423,7 +3448,7 @@ export class GroupRoomHost {
         member,
         flight,
         undefined,
-        { viaCli: true },
+        { viaCli: true, directTurn },
       );
     });
   }
@@ -3646,6 +3671,7 @@ export class GroupRoomHost {
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       mentionedMemberIds: mentioned.map((m) => m.memberId),
       hopCount: hop,
+      ...(publishOptions?.directTurn ? { source: "direct_turn" as const } : {}),
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(visibleToMemberIds !== undefined ? { visibleToMemberIds } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),

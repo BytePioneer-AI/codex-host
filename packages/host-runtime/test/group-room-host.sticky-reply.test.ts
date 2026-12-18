@@ -1494,6 +1494,98 @@ it("still auto-posts turn.autonomous.completed when a concurrent history read al
   expect(await read(room.roomId)).toHaveLength(3);
 });
 
+it("allows only an opted-in active leader to dispatch from a direct Turn and charges the room relay budget", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const { host, activeTurns, delivered } = createGroupUnitHost(fixture.mappingStore);
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      leaderMemberIndex: 0,
+      maxAgentHops: 2,
+      members: ["lead", "peer"].map((handle) => ({
+        kind: "harness" as const,
+        harnessId: harnessIdSchema.parse("pi"),
+        handle,
+        displayName: handle,
+      })),
+    });
+    const { roomId } = room;
+    const [lead, peer] = room.members;
+    const { room: other } = await host.create({
+      defaultCwd: "/synthetic",
+      allowLeaderDirectPost: true,
+      leaderMemberIndex: 1,
+      members: room.members.map(({ threadId, handle }) => ({
+        kind: "existing" as const,
+        threadId,
+        handle,
+      })),
+    });
+    for (const member of room.members) {
+      host.clearStickyReply(member.threadId);
+      activeTurns.set(member.threadId, "direct");
+    }
+    const post = (id = roomId, sender = lead!) =>
+      host.postFromCli({ roomId: id, content: "review" }, ["peer"], sender.threadId);
+    await expect(post()).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: expect.stringMatching(/1:1 direct chat/),
+    });
+    await host.update({ roomId, allowLeaderDirectPost: true });
+    await expect(post(roomId, peer!)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(post(other.roomId)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await host.update({ roomId, relayPaused: true });
+    await expect(post()).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: expect.stringMatching(/paused/i),
+    });
+    await host.update({ roomId, relayPaused: false });
+    activeTurns.delete(peer!.threadId);
+    expect(await post()).toMatchObject({
+      message: {
+        seq: 1,
+        source: "direct_turn",
+        senderType: "agent",
+        sourceTurnId: "direct",
+        hopCount: 0,
+      },
+      room: { humanEpoch: 0 },
+      awakenedMemberIds: [peer!.memberId],
+    });
+    await vi.waitFor(() => expect(delivered[0]?.threadId).toBe(peer!.threadId));
+    activeTurns.delete(peer!.threadId);
+    host.turnCompleted(peer!.threadId, delivered[0]!.turnId, () => "@lead reviewed");
+    await vi.waitFor(async () =>
+      expect((await host.get({ roomId })).room?.pendingWakes).toMatchObject([
+        { memberId: lead!.memberId, hop: 2 },
+      ]),
+    );
+    expect(delivered).toHaveLength(1);
+    activeTurns.delete(lead!.threadId);
+    host.turnCompleted(lead!.threadId, "direct", () => "private receipt");
+    await vi.waitFor(() => expect(delivered[1]?.threadId).toBe(lead!.threadId));
+    activeTurns.delete(lead!.threadId);
+    host.turnCompleted(lead!.threadId, delivered[1]!.turnId, () => "accepted");
+    await vi.waitFor(async () =>
+      expect((await host.read({ roomId })).messages).toMatchObject([
+        { source: "direct_turn", content: "review" },
+        { senderMemberId: peer!.memberId, hopCount: 1 },
+        { senderMemberId: lead!.memberId, hopCount: 2, content: "accepted" },
+      ]),
+    );
+    host.clearStickyReply(lead!.threadId);
+    activeTurns.set(lead!.threadId, "next-direct");
+    expect(await post()).toMatchObject({
+      room: { humanEpoch: 0, relayPaused: true },
+      awakenedMemberIds: [],
+    });
+  } finally {
+    host.close();
+  }
+});
+
 it("blocks postFromCli when detached in a 1:1 DM without an active room flight, restores after @mention, and isolates multi-room stops", async () => {
   const fixture = createFixture();
   fixtures.push(fixture);

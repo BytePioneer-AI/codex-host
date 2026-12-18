@@ -108,6 +108,7 @@ export function GroupSettingsPopover({
   const memberConfigCache = getRoomMemberConfigCache(groupStore);
   const [activeTab, setActiveTab] = useState<PopoverTab>("general");
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [savingDirectPost, setSavingDirectPost] = useState(false);
   const [popoverPortalHost, setPopoverPortalHost] = useState<HTMLDivElement | null>(null);
 
   const [nameDraft, setNameDraft] = useState(room.title);
@@ -509,6 +510,30 @@ export function GroupSettingsPopover({
                         {leaderError}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {!room.remote && (leaderModeActive || room.allowLeaderDirectPost) && (
+                  <div className={css.switchRow}>
+                    <div className={css.switchCopy}>
+                      <span className={css.label}>{t("settings.leaderDirectPost")}</span>
+                      <div className={css.hint}>{t("settings.leaderDirectPost.desc")}</div>
+                    </div>
+                    <Switch
+                      checked={room.allowLeaderDirectPost === true}
+                      disabled={savingDirectPost}
+                      label={t("settings.leaderDirectPost")}
+                      onChange={(next) => {
+                        setSavingDirectPost(true);
+                        void groupStore
+                          .updateRoom({ roomId: room.roomId, allowLeaderDirectPost: next })
+                          .catch(() => {
+                            if (activeRoomIdRef.current === room.roomId)
+                              onNotifyRef.current(t("settings.leaderDirectPost.failed"));
+                          })
+                          .finally(() => setSavingDirectPost(false));
+                      }}
+                    />
                   </div>
                 )}
 

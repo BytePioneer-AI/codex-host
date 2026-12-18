@@ -675,7 +675,11 @@ export class NativeClientChannel {
     if (!interaction) {
       if (this.#host.desktopConnected?.()) return;
       const message = `Web cannot answer official Codex request '${value.method}'. Open Codex Desktop to handle it.`;
-      void this.#host.respond(value.id, null, { code: -32601, message }).catch(() => undefined);
+      const requestId = value.id;
+      void this.#host
+        .respond(requestId, null, { code: -32601, message })
+        .then(() => this.#progress.observeRequestAnswered(requestId))
+        .catch(() => undefined);
       if (threadId) {
         this.#interactionErrors.set(threadId, message);
         this.#host.events.changed(threadId, "nativeInteractionError");
@@ -1688,6 +1692,7 @@ export class NativeClientChannel {
     this.#unconfirmedResponses.add(pending.requestId);
     await this.#host.respond(pending.nativeRequestId, response);
     this.#unconfirmedResponses.delete(pending.requestId);
+    this.#progress.observeRequestAnswered(pending.nativeRequestId);
     this.#host.events.changed(pending.threadId, "serverRequest/resolved");
     return true;
   }

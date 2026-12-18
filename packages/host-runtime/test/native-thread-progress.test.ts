@@ -314,6 +314,38 @@ it("tracks waiting for user input from status flags and pending requests", () =>
   expect(progress.snapshot("thread")).toMatchObject({ stage: "toolStarted", atMs: 1_000 });
 });
 
+it("clears a pending request's waiting progress once its response is confirmed", () => {
+  const progress = new NativeThreadProgress();
+  progress.observe(turnEvent("turn/started", "turn-1", "inProgress"));
+  progress.observe(itemStarted("commandExecution", {}, { startedAtMs: 1_000 }));
+  progress.observe(waitingRequest(41, "item/tool/requestUserInput", "turn-1"), 2_000);
+  expect(progress.snapshot("thread")).toEqual({
+    turnId: "turn-1",
+    stage: "awaitingInput",
+    atMs: 2_000,
+  });
+  const waitingRevision = progress.revision("thread");
+
+  progress.observeRequestAnswered(41);
+  expect(progress.revision("thread")).not.toBe(waitingRevision);
+  expect(progress.snapshot("thread")).toEqual({
+    turnId: "turn-1",
+    stage: "toolStarted",
+    atMs: 1_000,
+  });
+
+  // Repeating the confirmation or naming an unknown request changes nothing.
+  const clearedRevision = progress.revision("thread");
+  progress.observeRequestAnswered(41);
+  progress.observeRequestAnswered(999);
+  expect(progress.revision("thread")).toBe(clearedRevision);
+  expect(progress.snapshot("thread")).toEqual({
+    turnId: "turn-1",
+    stage: "toolStarted",
+    atMs: 1_000,
+  });
+});
+
 it("falls back to last confirmed progress when sleep or waiting cannot be confirmed after reset", () => {
   const progress = new NativeThreadProgress();
   progress.observe({
@@ -554,6 +586,71 @@ it("publishes progress in the native snapshot only while the Thread is active", 
 
   status = { type: "idle" };
   expect((await channel.snapshot("thread", {})).threadProgress).toBeUndefined();
+});
+
+it("clears waiting progress after a native request is answered but keeps it when the outcome is unknown", async () => {
+  const events = new ClientChannelEvents();
+  const status: JsonObject = { type: "active", activeFlags: [] };
+  const pageTurn: JsonObject = { id: "turn-1", status: "inProgress", items: [], itemsView: "full" };
+  const request = vi.fn(async (method: string): Promise<NativeClientReply> => {
+    if (method === "thread/resume") return { result: {} };
+    if (method === "thread/read")
+      return {
+        result: {
+          thread: {
+            id: "thread",
+            cwd: "/tmp",
+            modelProvider: "openai",
+            createdAt: 1,
+            updatedAt: 1,
+            status,
+          },
+        },
+      };
+    if (method === "thread/turns/list") return { result: { data: [pageTurn], nextCursor: null } };
+    throw new Error(method);
+  });
+  const respond = vi.fn(async (requestId: string | number) => {
+    if (requestId === 88) throw new Error("native response failed");
+  });
+  const channel = new NativeClientChannel({ events, request, respond });
+  channel.observeMessage(itemStarted("commandExecution"));
+  const askUser = (id: number) => ({
+    id,
+    method: "item/tool/requestUserInput",
+    params: {
+      threadId: "thread",
+      turnId: "turn-1",
+      questions: [{ id: "choice", question: "Pick one", options: [{ label: "A" }] }],
+    },
+  });
+  const answer = { answers: { choice: { answers: ["A"] } } };
+
+  channel.observeMessage(askUser(77));
+  const waiting = await channel.snapshot("thread", {});
+  expect(waiting.threadProgress).toMatchObject({ turnId: "turn-1", stage: "awaitingInput" });
+  const interaction = waiting.interactions[0];
+  if (!interaction) throw new Error("Missing native question");
+  expect(await channel.respond(interaction.requestId, "thread", answer)).toBe(true);
+  expect(respond).toHaveBeenCalledWith(77, answer);
+  expect((await channel.snapshot("thread", {})).threadProgress).toEqual({
+    turnId: "turn-1",
+    stage: "toolStarted",
+    atMs: 1_000,
+  });
+
+  // A failed delivery leaves the outcome unknown, so waiting stays visible.
+  channel.observeMessage(askUser(88));
+  const unknown = await channel.snapshot("thread", {});
+  expect(unknown.threadProgress).toMatchObject({ stage: "awaitingInput" });
+  const failing = unknown.interactions[0];
+  if (!failing) throw new Error("Missing native question");
+  await expect(channel.respond(failing.requestId, "thread", answer)).rejects.toThrow(
+    "native response failed",
+  );
+  expect((await channel.snapshot("thread", {})).threadProgress).toMatchObject({
+    stage: "awaitingInput",
+  });
 });
 
 it("keeps progress started during a snapshot read over the stale snapshot status", async () => {

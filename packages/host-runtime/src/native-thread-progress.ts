@@ -415,6 +415,12 @@ export class NativeThreadProgress {
     }
   }
 
+  /** A confirmed response answered this native request; clear its waiting marker
+   * without changing other progress. Unknown or already-cleared requests are a no-op. */
+  observeRequestAnswered(requestId: string | number): void {
+    this.#observeResolved(undefined, requestId);
+  }
+
   /** Current live-event revision of a Thread; snapshot reads capture it before
    * issuing their RPCs so stale results can be recognized afterwards. */
   revision(threadId: string): number {

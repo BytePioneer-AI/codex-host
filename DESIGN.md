@@ -10,12 +10,33 @@ Minimum engineering floor and live references for CodexHost UI surfaces (`apps/w
 | Codex Desktop Injection | `packages/renderer-extension` | Match host Codex Desktop DOM/tokens; settings pages follow [renderer-settings-styling.md](docs/architecture/renderer-settings-styling.md) |
 | Local Rescue Console | `packages/console-server` | Lightweight standalone HTML/CSS; stay calm, token-consistent, and responsive |
 
-## 2. Two-Tier Visual Intent
+## 2. UI Stack: One Library per Concern (`apps/web-ui`)
+
+Do not add a second library for an existing concern. When importing MIT upstream components, replace overlapping icon or animation imports with the single choice below.
+
+| Concern | Single Choice |
+| --- | --- |
+| Styling & theme tokens | Tailwind CSS v4 (`@theme` semantic tokens, `<html class="dark">`) |
+| Base primitives & overlays | Radix UI + shadcn component conventions |
+| AI & agent UI patterns | MIT agent-UI libraries (`TUFFUI`, `Beautiful UI`; `AgentPrism` for trace flame graphs) |
+| Motion | CSS transitions/keyframes for micro-interactions; `motion/react` for springs, exits, and layout morphs |
+| Icons | `lucide-react` (or clean monochrome inline SVG); `simple-icons` for brand marks |
+| State & validation | Zustand + Immer + Zod |
+| Composer rich editor | Lexical |
+| Virtualized lists | `@tanstack/react-virtual` |
+| Drag & drop | `@dnd-kit/core` + `@dnd-kit/sortable` |
+| Markdown, math & diagrams | `micromark` / `mdast` + KaTeX + Mermaid (`DOMPurify` sanitized) |
+| Syntax highlighting & diffs | Shiki + `diff` |
+| Terminal | `@xterm/xterm` + `anser` |
+
+`tools/check-boundaries.mjs` (`npm run lint`) enforces the raw `<select>` ban and overlapping/commercial UI library guard on `apps/web-ui`.
+
+## 3. Two-Tier Visual Intent
 
 - **Work surfaces (~90%)** — chat, sidebar, settings, diff/Git views, terminal, standard modals: stay calm, legible, and native to macOS/Codex Desktop; avoid decorative gradients on everyday controls.
 - **Expressive stages (intentional focal moments)** — e.g. Roles cards & editor stage, onboarding, featured showcases: tasteful ambient color glow is welcome when anchored to one focal subject using `color-mix` soft washes and crisp highlights, while preserving Light and Dark legibility.
 
-## 3. Non-Negotiable Engineering Floor
+## 4. Non-Negotiable Engineering Floor
 
 Check every item below before opening a UI PR:
 
@@ -27,7 +48,7 @@ Check every item below before opening a UI PR:
 6. **Complete states, overflow & CJK IME**: Handle loading, empty, error, and disabled states; apply `min-width: 0` + ellipsis on dynamic paths/titles; guard `Enter`-to-submit with `observeComposition` / `isComposing` for CJK IME.
 7. **Direct copy & visual proof**: Put all user-facing strings in existing i18n locale files using concise, direct wording (no marketing filler, tutorial microcopy on obvious controls like "click to connect" / "editable to tell apart", parenthetical tech-spec recitals in settings forms, or raw error dumps; prefer 2–6 word labels). Attach sanitized screenshots covering key states (desktop/mobile, Light/Dark) per [codexhost-isolated-testing](.agents/skills/codexhost-isolated-testing/SKILL.md).
 
-## 4. Live Catalog & Reference Files
+## 5. Live Catalog & Reference Files
 
 Read the live source rather than duplicating token or prop tables here:
 

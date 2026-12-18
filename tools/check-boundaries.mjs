@@ -7,6 +7,10 @@ import ts from "typescript";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
 const packagesRoot = resolve(repositoryRoot, "packages");
+const webUiClientRoots = [
+  resolve(repositoryRoot, "apps", "web-ui", "packages", "client"),
+  resolve(repositoryRoot, "apps", "web-ui", "apps", "web", "src"),
+];
 const rendererRoot = resolve(packagesRoot, "renderer-extension");
 const sharedContractsRoot = resolve(packagesRoot, "shared-contracts", "src");
 const builtins = new Set(builtinModules.map((name) => name.replace(/^node:/u, "")));
@@ -16,6 +20,31 @@ const forbiddenLocalRuntimePackages = new Set([
   "@anthropic-ai/claude-agent-sdk",
   "@openai/codex-sdk",
   "electron",
+]);
+
+const forbiddenWebUiPackages = new Map([
+  ["framer-motion", "Import from 'motion/react' instead of 'framer-motion' (see DESIGN.md)."],
+  ["iconoir-react", "Use 'lucide-react' or clean inline SVG icons instead (see DESIGN.md)."],
+  ["lucide", "Use 'lucide-react' in apps/web-ui React components (see DESIGN.md)."],
+  ["antd", "Do not introduce parallel UI component libraries (see DESIGN.md)."],
+]);
+
+const forbiddenWebUiScopePrefixes = new Map([
+  [
+    "@central-icons-react",
+    "Commercial icon library '@central-icons-react' is forbidden; use 'lucide-react' or inline SVG (see DESIGN.md).",
+  ],
+  [
+    "@phosphor-icons",
+    "Do not add overlapping icon libraries; use 'lucide-react' or inline SVG (see DESIGN.md).",
+  ],
+  [
+    "@heroicons",
+    "Do not add overlapping icon libraries; use 'lucide-react' or inline SVG (see DESIGN.md).",
+  ],
+  ["@mui", "Do not introduce parallel UI component libraries (see DESIGN.md)."],
+  ["@ant-design", "Do not introduce parallel UI component libraries (see DESIGN.md)."],
+  ["@chakra-ui", "Do not introduce parallel UI component libraries (see DESIGN.md)."],
 ]);
 
 function isInside(candidate, parent) {
@@ -162,6 +191,51 @@ export function findSourceBoundaryViolations({
   return violations;
 }
 
+export function findWebUiGuardViolations({ filePath, sourceText }) {
+  const violations = [];
+
+  for (const specifier of moduleSpecifiers(sourceText, filePath)) {
+    if (specifier === null) continue;
+    for (const [pkg, reason] of forbiddenWebUiPackages) {
+      if (isPackageOrSubpath(specifier, pkg)) {
+        violations.push(`${filePath}: forbidden UI import '${specifier}' — ${reason}`);
+      }
+    }
+    for (const [scopePrefix, reason] of forbiddenWebUiScopePrefixes) {
+      if (specifier === scopePrefix || specifier.startsWith(`${scopePrefix}/`)) {
+        violations.push(`${filePath}: forbidden UI import '${specifier}' — ${reason}`);
+      }
+    }
+  }
+
+  if (filePath.endsWith(".tsx") || filePath.endsWith(".jsx")) {
+    const sourceFile = ts.createSourceFile(
+      filePath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+
+    function visitJsx(node) {
+      if (
+        (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+        ts.isIdentifier(node.tagName) &&
+        node.tagName.text === "select"
+      ) {
+        violations.push(
+          `${filePath}: raw OS <select> is forbidden in apps/web-ui; use the shared select/menu primitive (see DESIGN.md)`,
+        );
+      }
+      ts.forEachChild(node, visitJsx);
+    }
+
+    visitJsx(sourceFile);
+  }
+
+  return violations;
+}
+
 async function sourceFiles(directory) {
   const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
   const files = [];
@@ -192,6 +266,14 @@ export async function findRepositoryBoundaryViolations() {
 
     const sourceText = await readFile(filePath, "utf8");
     violations.push(...findSourceBoundaryViolations({ filePath, packageRoot, sourceText }));
+  }
+
+  for (const webUiRoot of webUiClientRoots) {
+    const webUiFiles = await sourceFiles(webUiRoot);
+    for (const filePath of webUiFiles) {
+      const sourceText = await readFile(filePath, "utf8");
+      violations.push(...findWebUiGuardViolations({ filePath, sourceText }));
+    }
   }
 
   return violations;

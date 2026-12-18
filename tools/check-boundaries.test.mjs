@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   findRepositoryBoundaryViolations,
   findSourceBoundaryViolations,
+  findWebUiGuardViolations,
 } from "./check-boundaries.mjs";
 
 vi.mock("node:fs/promises", async (importOriginal) => ({
@@ -31,6 +32,8 @@ describe("source boundary checks", () => {
         root,
         resolve(root, "web-server"),
         resolve(root, "web-server/src"),
+        resolve(import.meta.dirname, "../apps/web-ui/packages/client"),
+        resolve(import.meta.dirname, "../apps/web-ui/apps/web/src"),
       ]);
     } finally {
       vi.mocked(readdir).mockReset();
@@ -217,6 +220,37 @@ describe("source boundary checks", () => {
       packagesDirectory,
       rendererDirectory,
       sourceText: 'import { contractVersion } from "@codexhost/shared-contracts";',
+    });
+
+    expect(violations).toEqual([]);
+  });
+
+  it("rejects raw OS <select> and forbidden overlapping/commercial UI libraries in apps/web-ui", () => {
+    const violations = findWebUiGuardViolations({
+      filePath: "/repo/apps/web-ui/packages/client/ui-codexhost/src/Example.tsx",
+      sourceText: [
+        'import { Icon } from "@phosphor-icons/react";',
+        'import { Commercial } from "@central-icons-react/round-outlined-radius-2-stroke-2";',
+        'import { motion } from "framer-motion";',
+        "export function Example() { return <select><option>a</option></select>; }",
+      ].join("\n"),
+    });
+
+    expect(violations).toHaveLength(4);
+    expect(violations.some((v) => v.includes("@phosphor-icons/react"))).toBe(true);
+    expect(violations.some((v) => v.includes("@central-icons-react"))).toBe(true);
+    expect(violations.some((v) => v.includes("framer-motion"))).toBe(true);
+    expect(violations.some((v) => v.includes("raw OS <select>"))).toBe(true);
+  });
+
+  it("allows approved UI stack imports in apps/web-ui", () => {
+    const violations = findWebUiGuardViolations({
+      filePath: "/repo/apps/web-ui/packages/client/ui-codexhost/src/Example.tsx",
+      sourceText: [
+        'import { Check } from "lucide-react";',
+        'import { motion } from "motion/react";',
+        "export function Example() { return <button><Check /></button>; }",
+      ].join("\n"),
     });
 
     expect(violations).toEqual([]);

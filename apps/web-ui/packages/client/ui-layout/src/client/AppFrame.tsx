@@ -258,16 +258,11 @@ export function AppFrame({
     !sidebarCollapsed,
     setPhoneOpen,
   );
+  const leftDrawerOpen = phone && !sidebarCollapsed;
   useLayoutEffect(() => {
     if (drawerBodyRef.current) drawerBodyRef.current.inert = !drawerPresent;
   }, [drawerPresent, phone]);
-  useModalLayer(
-    drawerRef,
-    phone && drawerPresent && phoneViewCount === 0,
-    closePhoneSidebar,
-    false,
-  );
-  const leftDrawerOpen = phone && !sidebarCollapsed;
+  useModalLayer(drawerRef, leftDrawerOpen && phoneViewCount === 0, closePhoneSidebar, false);
   const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
   useEffect(() => {
     if (!isMainPanelDismissibleByEscape(activeMainPanelId)) return;

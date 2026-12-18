@@ -54,7 +54,6 @@ export function isPhoneSidebarGestureTarget(
         )
           return false;
       }
-      return true;
     }
     for (const inertRoot of target.querySelectorAll("[inert]")) {
       if (!containsPoint(inertRoot)) continue;

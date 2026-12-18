@@ -374,7 +374,7 @@ function Surface({
     }
     remeasure();
     return undefined;
-  }, [remeasure, state.rootId, state.nodes]);
+  }, [remeasure, state.rootId, state.nodes, chrome, canSplit]);
   useEffect(() => {
     onRoom?.(fits);
   }, [fits, onRoom]);

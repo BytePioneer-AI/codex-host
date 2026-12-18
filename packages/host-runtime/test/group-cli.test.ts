@@ -90,10 +90,30 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       roomId,
       members: [alice, bob],
     } = groupsCreateResultSchema.parse(created.result).room;
+    // A managed session that cleared its Runtime environment must not silently become the human.
+    const implicitHuman = await cli(environment, [
+      "group",
+      "post",
+      roomId,
+      "--message",
+      "silently human",
+    ]);
+    expect(implicitHuman.code).not.toBe(0);
+    expect(implicitHuman.error).toContain("--as-user");
+    const clearedManaged = await cli(
+      { ...environment, CODEXHOST_CLI_PATH: "/host/cli", CODEXHOST_THREAD_ID: alice!.threadId },
+      ["group", "post", roomId, "--message", "cleared managed environment"],
+    );
+    expect(clearedManaged.code).not.toBe(0);
+    expect(clearedManaged.error).toContain("CODEXHOST_RUNTIME_TOKEN");
+    const beforeHuman = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+    if ("error" in beforeHuman) throw new Error(beforeHuman.error.message);
+    expect(groupsGetResultSchema.parse(beforeHuman.result).room?.lastSeq).toBe(0);
     const human = await cli(environment, [
       "group",
       "post",
       roomId,
+      "--as-user",
       "--to",
       "@alice",
       "--to=@Bob",
@@ -121,6 +141,29 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, alice!.threadId),
       CODEXHOST_THREAD_ID: bob!.threadId, // A bound token, not the environment claim, supplies identity.
     };
+    // Managed sessions can never opt into the human identity, and an unbound shared token cannot
+    // forge a member identity from a claimed callerThreadId.
+    const agentAsUser = await cli(managed, [
+      "group",
+      "post",
+      roomId,
+      "--as-user",
+      "--message",
+      "agent claims human",
+    ]);
+    expect(agentAsUser.code).not.toBe(0);
+    expect(agentAsUser.error).toContain("cannot post as the human user");
+    const forgedIdentity = await cli(
+      {
+        ...environment,
+        CODEXHOST_RUNTIME_ENDPOINT: internal.endpoint,
+        CODEXHOST_RUNTIME_TOKEN: token,
+        CODEXHOST_THREAD_ID: alice!.threadId,
+      },
+      ["group", "post", roomId, "--message", "forged identity"],
+    );
+    expect(forgedIdentity.code).not.toBe(0);
+    expect(forgedIdentity.error).toContain("requires an active Thread identity");
     const memberWhileBusy = await cli(
       managed,
       ["group", "post", roomId, "--to", "@bob", "--message-file", "-"],
@@ -131,6 +174,8 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
       message: {
         senderType: "agent",
         senderHandle: "alice",
+        senderMemberId: alice!.memberId,
+        senderThreadId: alice!.threadId,
         hopCount: 0,
         sourceTurnId: expect.any(String),
         mentionedMemberIds: [bob!.memberId],
@@ -262,6 +307,10 @@ it("explains commands without a Host and rejects conflicting post input before c
   expect(await cli({}, ["group", "post", "--help"])).toMatchObject({
     code: 0,
     output: expect.stringContaining("--notice"),
+  });
+  expect(await cli({}, ["group", "post", "--help"])).toMatchObject({
+    code: 0,
+    output: expect.stringContaining("--as-user"),
   });
   expect(await cli({}, ["group", "--help"])).toMatchObject({
     code: 0,

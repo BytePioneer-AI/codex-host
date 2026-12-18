@@ -110,6 +110,27 @@ describe("Doubao inspection", () => {
     expect(after.some(({ argv }) => argv[0] === "acp")).toBe(false);
     await Promise.all([missing.close(), signedOut.close(), ready.close()]);
   }, 30_000);
+
+  it("keeps Host delegation credentials out of non-session helper processes", async () => {
+    const adapter = createAdapter({
+      environment: {
+        ...cli.environment(),
+        CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1",
+        CODEXHOST_RUNTIME_TOKEN: "base-runtime-token",
+        CODEXHOST_CLI_PATH: "/host/codexhost",
+      },
+    });
+    expect(await adapter.inspect({ cwd })).toMatchObject({ status: "ready" });
+    expect(await adapter.sessionImport.listCandidates()).toMatchObject({ ok: true, value: [] });
+    const invocations = await cli.invocations();
+    expect(invocations.length).toBeGreaterThan(0);
+    expect(
+      invocations.every(
+        ({ delegation, runtimeToken, cliPath }) =>
+          delegation === null && runtimeToken === null && cliPath === null,
+      ),
+    ).toBe(true);
+  }, 30_000);
 });
 
 describe("Doubao Sessions over the native CLI process", () => {
@@ -118,7 +139,10 @@ describe("Doubao Sessions over the native CLI process", () => {
     const session = await opened(adapter, {
       kind: "create",
       cwd,
-      environment: { CODEXHOST_THREAD_ID: "thread-1" },
+      environment: {
+        CODEXHOST_THREAD_ID: "thread-1",
+        CODEXHOST_RUNTIME_TOKEN: "bound-runtime-token",
+      },
       model: harnessModelRefSchema.parse({ id: "doubao-seed-code" }),
       thinkingOptionId: harnessThinkingOptionIdSchema.parse("high"),
     });
@@ -127,7 +151,10 @@ describe("Doubao Sessions over the native CLI process", () => {
       effectiveThinkingOptionId: "high",
       effectivePermissionModeId: "default",
     });
-    expect((await cli.invocations()).at(-1)?.delegation).toBe("thread-1");
+    expect((await cli.invocations()).at(-1)).toMatchObject({
+      delegation: "thread-1",
+      runtimeToken: "bound-runtime-token",
+    });
     const outputs = record(session);
     expect(await session.readSnapshot()).toMatchObject({ ok: true, value: { turns: [] } });
     expect(

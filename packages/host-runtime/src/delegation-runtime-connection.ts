@@ -2,8 +2,11 @@ import { readFile } from "node:fs/promises";
 import { cliCredentialsPath, readCliCredentials } from "./cli-credentials.js";
 
 import {
+  DELEGATION_CLI_NODE_PATH_ENV,
+  DELEGATION_CLI_PATH_ENV,
   DELEGATION_RUNTIME_ENDPOINT_ENV,
   DELEGATION_RUNTIME_TOKEN_ENV,
+  DELEGATION_THREAD_ID_ENV,
   DelegationControlError,
   EXTERNAL_CLIENT_TOKEN_ENV,
   EXTERNAL_CLIENT_TOKEN_FILE_ENV,
@@ -99,6 +102,15 @@ export async function resolveRuntimeConnection(
   if (endpoint || token) throw missingHostEnvironment(missing, false);
   const client = await clientToken(environment);
   if (!client) {
+    // A managed session process keeps Host session markers even after its runtime credentials
+    // are cleared or filtered. Never let that incomplete session silently become the local CLI.
+    if (
+      [DELEGATION_THREAD_ID_ENV, DELEGATION_CLI_PATH_ENV, DELEGATION_CLI_NODE_PATH_ENV].some(
+        (key) => Boolean(environment[key]),
+      )
+    ) {
+      throw missingHostEnvironment(missing, false);
+    }
     const local = await readCliCredentials(cliCredentialsPath(environment));
     if (!local) throw missingHostEnvironment(missing, true);
     return { endpoint: local.endpoint, token: local.token, kind: "client" };

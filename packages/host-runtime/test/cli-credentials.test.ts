@@ -156,6 +156,23 @@ describe("automatic local CLI credentials", () => {
     expect(result.body.events[0]).toMatchObject({ threadId: "child", outcome: "completed" });
   });
 
+  it("refuses local CLI credentials when a managed session environment is incomplete", async () => {
+    const f = await start();
+    for (const marker of [
+      { CODEXHOST_THREAD_ID: "thread-1" },
+      { CODEXHOST_CLI_PATH: "/host/codexhost" },
+      { CODEXHOST_CLI_NODE_PATH: "/host/node" },
+    ]) {
+      const incomplete = await cli(["harness", "list"], { ...environment, ...marker });
+      expect(incomplete).toMatchObject({
+        code: 1,
+        body: { error: { code: "RUNTIME_UNREACHABLE" } },
+      });
+      expect(JSON.stringify(incomplete.body)).toContain("CODEXHOST_RUNTIME_TOKEN");
+    }
+    expect(f.api.listHarnesses).not.toHaveBeenCalled();
+  });
+
   it("keeps explicit client and Host credentials ahead of local discovery", async () => {
     const f = await start();
     const registered = await f.clients.add("bot");

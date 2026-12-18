@@ -17,6 +17,7 @@ import {
   RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
   RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
   RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
+  RELATED_THREADS_TURN_DIFFS_METHOD,
   RELATED_THREAD_IMAGE_PATH,
   THREAD_CATALOG_READ_METHOD,
   relatedSideChatCreateRequestSchema,
@@ -26,6 +27,7 @@ import {
   relatedThreadHostReadResultSchema,
   relatedThreadListRequestSchema,
   relatedThreadReadRequestSchema,
+  relatedThreadTurnDiffsRequestSchema,
   threadCatalogReadResultSchema,
   threadOwnershipListResultSchema,
   type RelatedSideChatCreateResponse,
@@ -39,6 +41,7 @@ import {
   type RelatedThreadReadResponse,
   type RelatedThreadStatus,
   type RelatedThreadSummary,
+  type RelatedThreadTurnDiffsResponse,
   type RelatedThreadsChangedEvent,
   type ThreadOwnership,
 } from "@codexhost/shared-contracts";
@@ -56,6 +59,7 @@ import {
   isAllowedInlineImageDataUrl,
   isRelatedHostReadMethodUnavailable,
   readSafeRelatedHistoryPage,
+  readSafeRelatedTurnDiffs,
   type RelatedImageResolveContext,
 } from "./related-threads-history.ts";
 import {
@@ -315,6 +319,9 @@ export class RelatedThreadsService {
     );
     rpc.register(RELATED_THREADS_READ_METHOD, (args) =>
       this.handleRead(relatedThreadRequestOf(args)),
+    );
+    rpc.register(RELATED_THREADS_TURN_DIFFS_METHOD, (args) =>
+      this.handleTurnDiffs(relatedThreadRequestOf(args)),
     );
     rpc.register(RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, (args) =>
       this.handleCreateSideChat(relatedThreadRequestOf(args)),
@@ -1462,6 +1469,38 @@ export class RelatedThreadsService {
         ? { bodyUnavailableReason: history.bodyUnavailableReason }
         : {}),
     };
+  }
+
+  async handleTurnDiffs(raw: Record<string, unknown>): Promise<RelatedThreadTurnDiffsResponse> {
+    this.assertOnline();
+    const parsed = relatedThreadTurnDiffsRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new RpcError(
+        "related-thread/invalid-request",
+        "Invalid relatedThreads/turnDiffs request.",
+      );
+    }
+    const { hostId, kind, turnId } = parsed.data;
+    this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
+    const parentId = this.resolveAlias(parsed.data.parentId);
+    const childId = this.resolveAlias(parsed.data.childId);
+
+    const requestEpoch = this.epoch;
+    const { thread, owner } = await this.verifyDirectRelation(parentId, childId, kind);
+    const diffs = await readSafeRelatedTurnDiffs({
+      host: this.host,
+      thread,
+      parentId,
+      kind,
+      owner: owner.owner,
+      turnId,
+      ...(parsed.data.path !== undefined ? { path: parsed.data.path } : {}),
+    }).catch((error: unknown) => {
+      rethrowRelatedTransportFailure(error);
+      throw error;
+    });
+    this.assertEpochUnchanged(requestEpoch, "reading related Thread file diffs");
+    return { diffs };
   }
 
   async handleCreateSideChat(raw: Record<string, unknown>): Promise<RelatedSideChatCreateResponse> {

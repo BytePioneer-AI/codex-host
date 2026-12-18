@@ -333,6 +333,9 @@ export interface ReadOnlyChatOwnerProps {
     Record<string, { readonly start: number | null; readonly end: number | null }>
   >;
   readonly turnChanges?: Readonly<Record<string, readonly unknown[]>>;
+  /** Load full diffs for one displayed Turn when its summary omits inline hunks. */
+  readonly loadTurnDiffs?:
+    ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   readonly loadImage: MessageImageLoader;
   readonly topBanner?: ReactNode;
   readonly hasOlder?: boolean;

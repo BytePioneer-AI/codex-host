@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import type { Alias, Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/postcss";
 import { pdfCollections } from "../../packages/client/ui-sidebar-documentpreview/pdf-collections.ts";
 import { clientBuildEnvironmentDefines } from "../../scripts/client-build-environment.ts";
 import { productWebBundleIsolation } from "./product-isolation.ts";
@@ -356,6 +357,11 @@ const MARKDOWN_PACKAGES: ReadonlySet<string> = new Set([
 
 export default defineConfig({
   base: "./",
+  css: {
+    postcss: {
+      plugins: [tailwindcss({ base: WEB_UI_ROOT })],
+    },
+  },
   plugins: [
     rejectStandaloneServe(),
     clientDocumentTitle(),
@@ -432,6 +438,7 @@ export default defineConfig({
     ],
     dedupe: ["react", "react-dom", "katex"],
     alias: [
+      { find: /^@\/(.*)$/, replacement: resolve(WEB_UI_ROOT, "packages/client/ui/src/$1") },
       { find: /^node:module$/, replacement: src("./src/node-module-stub.ts") },
       { find: /^bowser$/, replacement: src("./src/bowser-stub.ts") },
       {

@@ -1,4 +1,9 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@/*": ["../../packages/client/ui/src/*"]
+    }
+  },
   "include": ["src/main.ts", "src/node-module-stub.ts"]
 }

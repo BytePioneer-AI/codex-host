@@ -89,6 +89,8 @@ describe("ui-theme font settings", () => {
 
   it("injects custom font CSS variables only when configured", () => {
     const defaultScript = bootThemeInjections("dark", 15)[1]?.text ?? "";
+    expect(defaultScript).toContain("document.documentElement.classList.toggle('dark', dark)");
+    expect(defaultScript).toContain("document.body.toggleAttribute('data-ds-dark-theme', dark)");
     expect(defaultScript).not.toContain("--dsw-font-family");
     expect(defaultScript).not.toContain("--dsh-ui-font-family");
     expect(defaultScript).not.toContain("--ds-font-family-code");

@@ -3361,10 +3361,19 @@ export class GroupRoomHost {
     };
   }
 
-  post(input: GroupsPostMessageParams) {
+  post(input: GroupsPostMessageParams, onAppended?: () => void) {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
-      return input.notice ? this.#publishNotice(room, input) : this.#publish(room, input);
+      return input.notice
+        ? this.#publishNotice(room, input)
+        : this.#publish(
+            room,
+            input,
+            undefined,
+            undefined,
+            undefined,
+            onAppended ? { onAppended } : undefined,
+          );
     });
   }
 

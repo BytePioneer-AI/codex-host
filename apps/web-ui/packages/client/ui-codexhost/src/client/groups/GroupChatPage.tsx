@@ -88,8 +88,10 @@ import {
   type GroupLiveObserverTarget,
   type GroupLiveStopToken,
 } from "./live-observer.ts";
+import { releaseQueuedAttachment } from "./group-attachment-transfer.ts";
 import {
   buildEditedQueuedMessage,
+  type GroupQueuedMessage,
   deriveGroupPendingDeliveries,
   EMPTY_GROUP_ROOM_QUEUE,
   evaluateGroupMessageWaitState,
@@ -1222,7 +1224,7 @@ export function GroupChatPage({
   }, [groupStore]);
 
   const handleSaveQueueEdit = useCallback(
-    (itemId: string, nextText: string): void => {
+    (itemId: string, nextText: string, attachments: GroupQueuedMessage["attachments"]): void => {
       const currentRoom = roomRef.current;
       if (currentRoom === undefined) return;
       const item = groupStore.messageQueue
@@ -1230,7 +1232,13 @@ export function GroupChatPage({
         .items.find((entry) => entry.id === itemId);
       if (item === undefined) return;
       const rebuilt = buildEditedQueuedMessage(item, nextText, currentRoom.members);
-      groupStore.messageQueue.updateItem(currentRoom.roomId, itemId, rebuilt);
+      if (
+        groupStore.messageQueue.updateItem(currentRoom.roomId, itemId, { ...rebuilt, attachments })
+      ) {
+        for (const attachment of item.attachments) {
+          if (!attachments.includes(attachment)) releaseQueuedAttachment(attachment);
+        }
+      }
     },
     [groupStore],
   );
@@ -1239,7 +1247,10 @@ export function GroupChatPage({
     (itemId: string): void => {
       const currentRoomId = roomRef.current?.roomId;
       if (currentRoomId !== undefined) {
-        groupStore.messageQueue.removeItem(currentRoomId, itemId);
+        const queue = groupStore.messageQueue;
+        const item = queue.getSnapshot(currentRoomId).items.find((entry) => entry.id === itemId);
+        if (item && queue.removeItem(currentRoomId, itemId))
+          item.attachments.forEach(releaseQueuedAttachment);
       }
     },
     [groupStore],

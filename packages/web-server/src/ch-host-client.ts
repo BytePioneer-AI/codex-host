@@ -249,7 +249,10 @@ export class DesktopChHostClient implements ChHostClient {
   private client: CdpClient | undefined;
   private connecting: Promise<CdpClient> | undefined;
   private closed = false;
-  constructor(private readonly endpoint?: string) {}
+  constructor(
+    private readonly endpoint?: string,
+    private readonly controlDirectory?: string,
+  ) {}
 
   private connect(): Promise<CdpClient> {
     if (this.closed)
@@ -292,6 +295,43 @@ export class DesktopChHostClient implements ChHostClient {
   async request<T>(method: string, params: Record<string, unknown>): Promise<T> {
     if (!METHODS.has(method))
       throw new RpcError("host/method-unavailable", `Unsupported CH method: ${method}`);
+    // CDP's manager always presents as Desktop. Web upload references must instead
+    // travel on the authenticated client channel of the same local room.
+    if (
+      method === GROUPS_POST_MESSAGE_METHOD &&
+      Array.isArray(params.attachments) &&
+      params.attachments.length &&
+      this.controlDirectory
+    ) {
+      const directory = this.controlDirectory;
+      const endpoint = await discoverHostClientChannel(directory);
+      if (endpoint) {
+        const channel = new HostClientChannel(directory, endpoint);
+        try {
+          const query = { roomId: params.roomId, limit: 1 };
+          type RoomIdentity = { room: { roomId: string; createdAt: string } | null };
+          const desktop = await this.request<RoomIdentity>(GROUPS_GET_METHOD, query);
+          await hostOperation(channel.start());
+          const owner = await hostOperation(
+            channel.request<RoomIdentity>(GROUPS_GET_METHOD, query),
+          );
+          if (
+            !desktop.room ||
+            !owner.room ||
+            desktop.room.roomId !== params.roomId ||
+            owner.room.roomId !== params.roomId ||
+            owner.room.createdAt !== desktop.room.createdAt
+          )
+            throw new RpcError(
+              "host/unavailable",
+              "Desktop and the client channel must refer to the same Group Chat.",
+            );
+          return await hostOperation(channel.request<T>(method, params));
+        } finally {
+          channel.close();
+        }
+      }
+    }
     const client = await this.connect();
     // JSON literals only, never interpolate a path, model ID or user message as executable code.
     const expression = `(async () => { const route = window.__codexhostHostRoutingV1?.forHost('local'); if (!route) return {ok:false,error:'Local Host unavailable'}; try { return {ok:true,value:await route.manager.sendRequest(${JSON.stringify(method)},${JSON.stringify(params)})}; } catch(error) { return {ok:false,error:String(error?.message ?? error),code:error?.code}; } })()`;
@@ -363,16 +403,32 @@ export class DesktopChHostClient implements ChHostClient {
   }
 }
 
+async function hostOperation<T>(operation: Promise<T>): Promise<T> {
+  try {
+    return await operation;
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    const message = error instanceof Error ? error.message : "Host request failed";
+    if (code === HostClientChannel.disconnectedCode)
+      throw new RpcError(code, message, { requestNotSent: true });
+    throw new RpcError(
+      code === -32094 ? "host/resync" : "host/rejected",
+      message,
+      code === undefined ? {} : { hostCode: code },
+    );
+  }
+}
+
 /** Prefer the stable owner channel; explicit CDP remains the legacy/test route.
  * Once selected, an event connection never silently falls back after a failure.
  */
 export async function createChHostClient(
   options: { cdp?: string; directory?: string; launch?: HostServiceLaunch } = {},
 ): Promise<ChHostClient> {
-  const desktop = new DesktopChHostClient(options.cdp);
   const directory =
     options.directory ??
     join(options.launch?.dataDirectory ?? join(homedir(), ".codexhost"), "client-hosts");
+  const desktop = new DesktopChHostClient(options.cdp, directory);
   const legacy = options.cdp && !options.directory;
   let endpoint = legacy ? null : await discoverHostClientChannel(directory);
   if (!legacy && options.launch && (!endpoint || !(await isHostClientChannelOnline(endpoint)))) {
@@ -401,21 +457,6 @@ export async function createChHostClient(
   } catch (error) {
     channel.close();
     throw error;
-  }
-  async function hostOperation<T>(operation: Promise<T>): Promise<T> {
-    try {
-      return await operation;
-    } catch (error) {
-      const code = error instanceof Error && "code" in error ? error.code : undefined;
-      const message = error instanceof Error ? error.message : "Host request failed";
-      if (code === HostClientChannel.disconnectedCode)
-        throw new RpcError(code, message, { requestNotSent: true });
-      throw new RpcError(
-        code === -32094 ? "host/resync" : "host/rejected",
-        message,
-        code === undefined ? {} : { hostCode: code },
-      );
-    }
   }
   const request: ChHostClient["request"] = (method, params) =>
     hostOperation(channel.request(method, params));

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { JsonObject } from "@codexhost/protocol-core";
@@ -83,11 +83,12 @@ function fakeStore(rooms: GroupRoom[], messages: GroupMessage[]) {
     },
     async readGroupMessages(
       roomId: string,
-      options: { fromSeq?: number; toSeq?: number } = {},
+      options: { fromSeq?: number; toSeq?: number; beforeSeq?: number } = {},
     ): Promise<{ messages: GroupMessage[]; hasMore: boolean }> {
       const selected = messages.filter(
         (message) =>
           message.roomId === roomId &&
+          message.seq < (options.beforeSeq ?? Infinity) &&
           message.seq >= (options.fromSeq ?? 1) &&
           message.seq <= (options.toSeq ?? Number.POSITIVE_INFINITY),
       );
@@ -147,7 +148,9 @@ describe("GroupAttachmentsHost", () => {
   });
 
   it("stores chunks under the shared <host>/web/attachments layout and resolves post paths server-side", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachments-"));
+    const hostData = realpathSync.native(
+      mkdtempSync(path.join(tmpdir(), "codexhost-host-attachments-")),
+    );
     const service = new GroupAttachmentsHost({
       store: fakeStore([makeRoom(ROOM_ID, 0)], []),
       webDataDirectory: path.join(hostData, "web"),
@@ -168,6 +171,15 @@ describe("GroupAttachmentsHost", () => {
     expect(file.path.startsWith(path.join(hostData, "web", "attachments", "files"))).toBe(true);
     expect(file.uploadId).toBeTypeOf("string");
     const webFiles = new WebFileStore(path.join(hostData, "web"));
+    expect(existsSync(file.path)).toBe(false);
+    const forged = { ...file, path: path.join(hostData, "outside.txt") };
+    const resolve = async (attachments: GroupAttachment[]) => attachments;
+    await expect(service.postWithAttachments(OTHER_ROOM_ID, [forged], resolve)).rejects.toThrow(
+      /no longer available/u,
+    );
+    const resolved = await service.postWithAttachments(ROOM_ID, [forged], resolve);
+    expect(resolved[0]?.path).toBe(file.path);
+    expect(resolved[0]).not.toHaveProperty("uploadId");
     expect(webFiles.reference(file.path)).toEqual({
       attachmentId: file.attachmentId,
       name: ".._notes.txt",
@@ -183,22 +195,18 @@ describe("GroupAttachmentsHost", () => {
       await webOpened?.handle.close();
     }
 
-    const forged = { ...file, path: path.join(hostData, "outside.txt") };
-    const resolved = service.resolvePostAttachments(ROOM_ID, [forged]);
-    expect(resolved.attachments?.[0]?.path).toBe(file.path);
-    // Resolved history entries are plain GroupAttachment objects; the claim never persists.
-    expect(resolved.attachments?.[0]).not.toHaveProperty("uploadId");
-    expect(() => service.resolvePostAttachments(OTHER_ROOM_ID, [forged])).toThrow(
+    await expect(service.postWithAttachments(ROOM_ID, [forged], resolve)).rejects.toThrow(
       /no longer available/u,
     );
-    service.commitPostedAttachments(resolved.claimIds);
-    expect(() => service.resolvePostAttachments(ROOM_ID, [forged])).toThrow(/no longer available/u);
 
     const image = await upload(service, ROOM_ID, PNG, "shot.png", "image/png");
     expect(image.kind).toBe("image");
     expect(image.attachmentId).toMatch(/^web-image:[a-f0-9]{64}\.png$/u);
     expect(image.width).toBe(32);
     expect(image.height).toBe(24);
+    expect(existsSync(image.path)).toBe(false);
+    await service.abort({ uploadId: image.uploadId });
+    expect(readdirSync(path.join(hostData, "web", "attachments", "uploads"))).toEqual([]);
     expect(image.path.startsWith(path.join(hostData, "web", "attachments", "images"))).toBe(true);
   });
 
@@ -256,6 +264,7 @@ describe("GroupAttachmentsHost", () => {
     });
 
     const attachment = await upload(service, ROOM_ID, PNG, "shot.png", "image/png");
+    await service.postWithAttachments(ROOM_ID, [attachment], async () => {});
     messages.push(
       makeMessage(ROOM_ID, { ...attachment, path: path.join(hostData, "arbitrary", "path.png") }),
     );
@@ -310,7 +319,7 @@ describe("GroupAttachmentsHost", () => {
     const messages: GroupMessage[] = [];
     let now = 3_000;
     const service = new GroupAttachmentsHost({
-      store: fakeStore([makeRoom(ROOM_ID, 1)], messages),
+      store: fakeStore([makeRoom(ROOM_ID, 0)], messages),
       webDataDirectory: path.join(hostData, "web"),
       now: () => now,
       handleIdleTtlMs: 100,
@@ -323,11 +332,12 @@ describe("GroupAttachmentsHost", () => {
 
     const bytes = Buffer.from("managed file bytes");
     const attachment = await upload(service, ROOM_ID, bytes, "managed.txt");
-    messages.push(makeMessage(ROOM_ID, attachment));
+    await service.postWithAttachments(ROOM_ID, [attachment], async ([file]) =>
+      messages.push(makeMessage(ROOM_ID, file!)),
+    );
     const opened = await service.open({
       roomId: ROOM_ID,
       messageId: MESSAGE_ID,
-      seq: 1,
       attachmentId: attachment.attachmentId,
     });
     expect(opened).toMatchObject({ kind: "file", name: "managed.txt", bytes: bytes.length });
@@ -370,9 +380,11 @@ describe("GroupAttachmentsHost", () => {
 
     const attachment = await upload(service, ROOM_ID, Buffer.from("claim"), "claim.txt");
     now += 201;
-    expect(() => service.resolvePostAttachments(ROOM_ID, [attachment])).toThrow(
-      /no longer available[\s\S]*select the files again/u,
-    );
+    await expect(
+      service.postWithAttachments(ROOM_ID, [attachment], async () => {}),
+    ).rejects.toThrow(/no longer available[\s\S]*select the files again/u);
+    await service.sweep();
+    expect(readdirSync(path.join(hostData, "web", "attachments", "uploads"))).toEqual([]);
   });
 
   it("post routing replaces client paths with room-issued references", async () => {
@@ -408,15 +420,33 @@ describe("GroupAttachmentsHost", () => {
         attachments: [{ ...uploaded, path: path.join(hostData, "forged.txt") }],
       },
     };
-    const response = await handleGroupRoomRequest(request as never, groups, {
-      origin: "desktop",
-      attachments: () => service,
-    });
+    const post = () =>
+      handleGroupRoomRequest(request as never, groups, {
+        origin: "desktop",
+        attachments: () => service,
+      });
+    const [response, duplicate] = await Promise.all([post(), post()]);
+    expect(duplicate).toMatchObject({ error: { code: -32602 } });
     expect("result" in response).toBe(true);
     expect(posted?.[0]?.path).toBe(uploaded.path);
     // The claim resolves to the stored attachment and never persists into the posted message.
     expect(posted?.[0]).not.toHaveProperty("uploadId");
-    expect(() => service.resolvePostAttachments(ROOM_ID, [uploaded])).toThrow(
+    await expect(service.postWithAttachments(ROOM_ID, [uploaded], async () => {})).rejects.toThrow(
+      /no longer available/u,
+    );
+    const retry = await upload(service, ROOM_ID, Buffer.from("retry"), "retry.txt");
+    await expect(
+      service.postWithAttachments(ROOM_ID, [retry], async () => {
+        throw new Error("before append");
+      }),
+    ).rejects.toThrow("before append");
+    await expect(
+      service.postWithAttachments(ROOM_ID, [retry], async (_, onAppended) => {
+        onAppended();
+        throw new Error("save failed");
+      }),
+    ).rejects.toThrow("save failed");
+    await expect(service.postWithAttachments(ROOM_ID, [retry], async () => {})).rejects.toThrow(
       /no longer available/u,
     );
   });
@@ -640,7 +670,9 @@ describe("GroupAttachmentsHost", () => {
       rmSync(hostData, { recursive: true, force: true });
     });
     const stored = await upload(service, ROOM_ID, PNG, "pixel.png", "image/png");
-    messages.push(makeMessage(ROOM_ID, stored));
+    await service.postWithAttachments(ROOM_ID, [stored], async ([image]) =>
+      messages.push(makeMessage(ROOM_ID, image!)),
+    );
     const groups = {} as GroupRoomRpc;
     const opened = await handleGroupRoomRequest(
       {

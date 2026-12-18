@@ -2683,6 +2683,7 @@ export class AppServerHost {
   #groupAttachmentsHost(): GroupAttachmentsHost {
     this.#groupAttachments ??= new GroupAttachmentsHost({
       store: this.#repository,
+      diagnose: (error, context) => this.#diagnose(error, context),
       webDataDirectory: path.join(
         codexhostDataDirectory(this.#options.environment ?? process.env),
         "web",

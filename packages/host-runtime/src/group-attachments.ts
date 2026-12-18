@@ -1,7 +1,7 @@
 /** Room-owned attachment uploads and bounded read handles for Desktop Group Chats. */
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, readdir, rm, stat, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   GROUP_ATTACHMENT_CHUNK_BYTES,
   GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS,
@@ -36,7 +36,6 @@ import {
   attachmentUploadsDirectory,
   inspectImage,
   type PreparedImage,
-  type WebFileRef,
 } from "@codexhost/attachments";
 import type { MappingStore } from "@codexhost/mapping-store";
 import { DelegationControlError } from "./delegation-types.js";
@@ -49,6 +48,7 @@ const HANDLE_IDLE_TTL_MS = 2 * 60 * 1000;
 
 export interface GroupAttachmentsHostOptions {
   readonly store: AttachmentHostStore;
+  readonly diagnose?: (error: unknown, context: string) => void;
   /** `<host-data>/web`; the shared layout expected by Web and Host. */
   readonly webDataDirectory: string;
   readonly now?: () => number;
@@ -74,6 +74,8 @@ interface UploadTask {
 }
 
 interface Claim {
+  readonly source: string;
+  readonly hash: string;
   readonly roomId: string;
   readonly attachment: GroupAttachment;
   readonly expiresAt: number;
@@ -110,6 +112,7 @@ function parseFileHash(attachmentId: string): string | undefined {
 
 export class GroupAttachmentsHost {
   readonly #store: AttachmentHostStore;
+  readonly #diagnose: GroupAttachmentsHostOptions["diagnose"];
   readonly #files: WebFileStore;
   readonly #images: WebImageStore;
   readonly #uploadsDirectory: string;
@@ -125,6 +128,7 @@ export class GroupAttachmentsHost {
 
   constructor(options: GroupAttachmentsHostOptions) {
     this.#store = options.store;
+    this.#diagnose = options.diagnose;
     this.#files = new WebFileStore(options.webDataDirectory);
     this.#images = new WebImageStore(options.webDataDirectory);
     this.#uploadsDirectory = attachmentUploadsDirectory(options.webDataDirectory);
@@ -229,7 +233,7 @@ export class GroupAttachmentsHost {
     return await run;
   }
 
-  /** Finalize an upload into the shared immutable store and mint a room-bound claim. */
+  /** Keep validated bytes private until the room posts the attachment. */
   async finish(params: GroupsAttachmentFinishParams): Promise<GroupsAttachmentFinishResult> {
     await this.sweep();
     const task = this.#uploads.get(params.uploadId);
@@ -252,7 +256,11 @@ export class GroupAttachmentsHost {
       });
       return {};
     }
-    this.#claims.delete(params.uploadId);
+    const claim = this.#claims.get(params.uploadId);
+    if (claim) {
+      this.#claims.delete(params.uploadId);
+      await this.#discardClaim(claim);
+    }
     return {};
   }
 
@@ -351,39 +359,69 @@ export class GroupAttachmentsHost {
     return {};
   }
 
-  /** Resolve Host-issued claims into the actual stored attachment, never the client path. */
-  resolvePostAttachments(
+  async postWithAttachments<T>(
     roomId: string,
-    attachments: readonly GroupPostAttachment[] | undefined,
-  ): { readonly attachments: readonly GroupAttachment[] | undefined; readonly claimIds: string[] } {
-    if (!attachments) return { attachments: undefined, claimIds: [] };
-    const resolved: GroupAttachment[] = [];
-    const claimIds: string[] = [];
-    for (const attachment of attachments) {
-      if (attachment.uploadId === undefined) {
-        resolved.push(attachment);
-        continue;
-      }
-      const claim = this.#claims.get(attachment.uploadId);
+    attachments: readonly GroupPostAttachment[],
+    post: (resolved: GroupAttachment[], onAppended: () => void) => Promise<T>,
+  ): Promise<T> {
+    const reserved = new Map<string, Claim>();
+    for (const { uploadId } of attachments) {
+      if (!uploadId || reserved.has(uploadId))
+        throw invalid("Invalid or duplicate attachment claim.");
+      const claim = this.#claims.get(uploadId);
       if (!claim || claim.roomId !== roomId || claim.expiresAt <= this.#now())
         throw invalid(
           "One or more uploaded Group Chat attachments expired or are no longer available. Remove them and select the files again to resend.",
         );
-      resolved.push(claim.attachment);
-      claimIds.push(attachment.uploadId);
+      reserved.set(uploadId, claim);
     }
-    return { attachments: resolved, claimIds };
+    // Reserve the entire batch before the first await. The JSONL append is irreversible
+    // even when saving room metadata later fails.
+    for (const id of reserved.keys()) this.#claims.delete(id);
+    let appended = false;
+    try {
+      const resolved: GroupAttachment[] = [];
+      for (const { attachment, source, hash } of reserved.values()) {
+        const name = basename(attachment.path);
+        if (attachment.kind === "image") this.#images.publish(source, name);
+        else await this.#files.commitFile(source, hash, attachment.bytes, name);
+        resolved.push(attachment);
+      }
+      const result = await post(resolved, () => {
+        appended = true;
+      });
+      appended = true;
+      return result;
+    } catch (error) {
+      return translateStorageError(error);
+    } finally {
+      for (const [id, claim] of reserved) {
+        if (!appended && !this.#closed && claim.expiresAt > this.#now())
+          this.#claims.set(id, claim);
+        else await this.#discardClaim(claim);
+      }
+    }
   }
 
-  commitPostedAttachments(claimIds: readonly string[]): void {
-    for (const id of claimIds) this.#claims.delete(id);
+  async #discardClaim(claim: Claim): Promise<void> {
+    try {
+      await rm(dirname(claim.source), { recursive: true, force: true });
+    } catch (error) {
+      // Cleanup cannot turn a durable append into a failed post. The stale upload
+      // sweep will retry this directory on shutdown or the next startup.
+      if (!this.#diagnose) throw error;
+      this.#diagnose(error, `Removing staged Group Chat attachment for room ${claim.roomId}`);
+    }
   }
 
   /** Drop expired temporary uploads, finished claims, and open read handles. */
   async sweep(): Promise<void> {
     const now = this.#now();
     for (const [id, claim] of this.#claims) {
-      if (claim.expiresAt <= now) this.#claims.delete(id);
+      if (claim.expiresAt <= now) {
+        this.#claims.delete(id);
+        await this.#discardClaim(claim);
+      }
     }
     for (const [id, handle] of this.#handles) {
       if (handle.updatedAt + this.#handleIdleTtlMs > now) continue;
@@ -407,6 +445,7 @@ export class GroupAttachmentsHost {
       await handle.file?.close().catch(() => undefined);
     }
     this.#handles.clear();
+    for (const claim of this.#claims.values()) await this.#discardClaim(claim);
     this.#claims.clear();
     for (const task of [...this.#uploads.values()]) {
       await this.#discardUpload(task);
@@ -448,12 +487,7 @@ export class GroupAttachmentsHost {
       } catch (error) {
         translateStorageError(error);
       }
-      let path: string;
-      try {
-        path = this.#images.store(image);
-      } catch (error) {
-        translateStorageError(error);
-      }
+      const path = join(this.#images.directory, image.leaf);
       attachment = {
         kind: "image",
         attachmentId: image.ref.attachmentId,
@@ -470,12 +504,7 @@ export class GroupAttachmentsHost {
       // Shorten only the stored name (and so the managed ID); the message keeps a safely
       // cleaned display name, and the ID stays within the public 256-character limit.
       const storageName = safeAttachmentNameForId(task.name, GROUP_ATTACHMENT_ID_MAX_LENGTH);
-      let stored: { readonly path: string; readonly file: WebFileRef };
-      try {
-        stored = await this.#files.commitFile(task.path, hash, task.offset, storageName);
-      } catch (error) {
-        translateStorageError(error);
-      }
+      const stored = this.#files.destination(hash, task.offset, storageName);
       attachment = {
         kind: "file",
         attachmentId: stored.file.attachmentId,
@@ -486,12 +515,13 @@ export class GroupAttachmentsHost {
     }
     const claimId = randomUUID();
     this.#claims.set(claimId, {
+      source: task.path,
+      hash,
       roomId: task.roomId,
       attachment,
       expiresAt: this.#now() + this.#claimTtlMs,
     });
     this.#uploads.delete(task.uploadId);
-    await rm(task.directory, { recursive: true, force: true }).catch(() => undefined);
     return { attachment: { ...attachment, uploadId: claimId } };
   }
 
@@ -515,10 +545,10 @@ export class GroupAttachmentsHost {
       if (message) return message;
       throw notFound("The Group Chat message is no longer available.");
     }
-    let beforeSeq = room.lastSeq + 1;
-    while (beforeSeq > 1) {
+    let beforeSeq: number | undefined;
+    for (;;) {
       const page = await this.#store.readGroupMessages(params.roomId, {
-        beforeSeq,
+        ...(beforeSeq === undefined ? {} : { beforeSeq }),
         limit: 200,
       });
       const message = page.messages.find((item) => item.messageId === params.messageId);

@@ -495,6 +495,16 @@ describe("buildEditedQueuedMessage and GroupMessageQueueStore", () => {
       error: message,
     });
     expect(store.getSnapshot(roomId).items[0]?.attachments[0]?.uploadId).toBe("expired-claim");
+    store.updateItem(roomId, item.id, {
+      ...buildEditedQueuedMessage(item, item.draft.text, []),
+      attachments: [],
+    });
+    expect(store.getSnapshot(roomId).items[0]).toMatchObject({
+      id: item.id,
+      content: "Send this PDF",
+      attachments: [],
+      error: null,
+    });
     expect(store.removeItem(roomId, item.id)).toBe(true);
     expect(store.getSnapshot(roomId).items).toHaveLength(0);
     store.dispose();

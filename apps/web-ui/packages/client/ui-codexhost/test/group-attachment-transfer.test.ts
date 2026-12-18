@@ -14,6 +14,7 @@ import {
 import { setGroupRpcTransport, type GroupRpcTransport } from "../src/client/groups/api.ts";
 import {
   readGroupAttachmentImageBlob,
+  releaseQueuedAttachment,
   uploadGroupAttachment,
 } from "../src/client/groups/group-attachment-transfer.ts";
 
@@ -111,6 +112,10 @@ describe("uploadGroupAttachment over Host RPC", () => {
       if (method === GROUPS_ATTACHMENT_BEGIN_METHOD)
         return { uploadId: "upload-1", chunkBytes: GROUP_ATTACHMENT_CHUNK_BYTES };
       if (method === GROUPS_ATTACHMENT_WRITE_METHOD) {
+        const offset = args.offset as number;
+        expect(args.data).toBe(
+          payload.subarray(offset, offset + GROUP_ATTACHMENT_CHUNK_BYTES).toString("base64"),
+        );
         const bytes = Buffer.from(args.data as string, "base64");
         writes.push({ offset: args.offset as number, bytes });
         return { offset: (args.offset as number) + bytes.length };
@@ -122,7 +127,7 @@ describe("uploadGroupAttachment over Host RPC", () => {
 
     const result = await uploadGroupAttachment(
       "room",
-      new File([payload], "big.txt", { type: "text/plain" }),
+      new File([payload], "   ", { type: "text/plain" }),
     );
 
     expect(result).toEqual(finishResult);
@@ -132,11 +137,17 @@ describe("uploadGroupAttachment over Host RPC", () => {
     expect(writes[1]?.offset).toBe(GROUP_ATTACHMENT_CHUNK_BYTES);
     expect(writes[1]?.bytes.length).toBe(123);
     expect(Buffer.concat(writes.map((item) => item.bytes)).equals(payload)).toBe(true);
+    setGroupRpcTransport(undefined);
+    releaseQueuedAttachment(result);
+    expect(transport.calls).toContainEqual([
+      GROUPS_ATTACHMENT_ABORT_METHOD,
+      { uploadId: "claim-1" },
+    ]);
     expect(transport.calls).toContainEqual([
       GROUPS_ATTACHMENT_BEGIN_METHOD,
       {
         roomId: "room",
-        name: "big.txt",
+        name: "attachment",
         bytes: payload.length,
       },
     ]);

@@ -326,13 +326,11 @@ export async function handleGroupRoomRequest(
       ) {
         // Desktop claim post: swap each claim for the server's stored attachment.
         const host = boundary.attachments();
-        const resolved = host.resolvePostAttachments(parsed.data.roomId, postedAttachments);
-        const resolvedParams =
-          resolved.attachments === undefined
-            ? parsed.data
-            : { ...parsed.data, attachments: [...resolved.attachments] };
-        const result = await groups.post(resolvedParams);
-        host.commitPostedAttachments(resolved.claimIds);
+        const result = await host.postWithAttachments(
+          parsed.data.roomId,
+          postedAttachments,
+          (attachments, onAppended) => groups.post({ ...parsed.data, attachments }, onAppended),
+        );
         return rpcEnvelope(request, {
           result: jsonValueSchema.parse(result),
         });

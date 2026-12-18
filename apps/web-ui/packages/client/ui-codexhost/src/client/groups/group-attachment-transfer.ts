@@ -145,6 +145,13 @@ function base64ToBytes(data: string): Uint8Array {
   return bytes;
 }
 
+// Queue entries outlive the composer. Keep cancellation pinned to the issuing Host.
+const claimReleases = new WeakMap<GroupPostAttachment, () => void>();
+
+export function releaseQueuedAttachment(attachment: GroupPostAttachment): void {
+  claimReleases.get(attachment)?.();
+}
+
 async function abortHostAttachmentUpload(
   transport: GroupRpcTransport,
   uploadId: string,
@@ -183,7 +190,7 @@ async function transferViaHost(
     throwIfAborted(signal);
     const beginParams: GroupsAttachmentBeginParams = {
       roomId,
-      name: file.name || "attachment",
+      name: file.name.trim() ? file.name : "attachment",
       bytes: file.size,
       ...(mime === undefined ? {} : { mediaType: mime }),
     };
@@ -223,6 +230,7 @@ async function transferViaHost(
     );
     finished = result.attachment;
     throwIfAborted(signal);
+    claimReleases.set(finished, abortCurrent);
     return finished;
   } catch (error) {
     // Release the current task or claim, even when the signal already fired: the abort

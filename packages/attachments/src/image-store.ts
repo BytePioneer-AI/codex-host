@@ -1,14 +1,16 @@
 /** Shared Web-owned image bytes. Host stores the same immutable files beside Web. */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
   fstatSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   openSync,
   readSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -141,12 +143,23 @@ export class WebImageStore {
 
   /** Save a validated image into the canonical, immutable image directory. */
   store(image: PreparedImage): string {
-    const path = join(this.directory, image.leaf);
+    const temporary = join(this.directory, randomUUID() + ".tmp");
     try {
-      writeFileSync(path, image.bytes, { flag: "wx", mode: 0o600 });
+      writeFileSync(temporary, image.bytes, { flag: "wx", mode: 0o600 });
+      return this.publish(temporary, image.leaf);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  }
+
+  /** Publish a fully written, validated image without replacing another writer's object. */
+  publish(source: string, leaf: string): string {
+    const path = join(this.directory, leaf);
+    try {
+      linkSync(source, path);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      this.read(image.ref.attachmentId);
+      this.read(WEB_IMAGE_ATTACHMENT_PREFIX + leaf);
     }
     return path;
   }

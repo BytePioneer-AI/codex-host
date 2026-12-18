@@ -418,6 +418,7 @@ export class GroupMessageQueueStore {
       readonly draft: MentionDraft;
       readonly bodyContent: string;
       readonly content: string;
+      readonly attachments?: readonly GroupPostAttachment[];
     },
   ): boolean {
     if (this.disposed) return false;
@@ -430,6 +431,7 @@ export class GroupMessageQueueStore {
       return {
         ...item,
         draft: patch.draft,
+        attachments: patch.attachments ?? item.attachments,
         bodyContent: patch.bodyContent,
         content: patch.content,
         error: null,

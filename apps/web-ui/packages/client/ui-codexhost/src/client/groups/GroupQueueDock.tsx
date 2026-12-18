@@ -74,7 +74,11 @@ export interface GroupQueueDockProps {
   readonly onResumeQueue?: (() => void) | undefined;
   readonly onStartEdit: (itemId: string) => void;
   readonly onCancelEdit: () => void;
-  readonly onSaveEdit: (itemId: string, nextText: string) => void;
+  readonly onSaveEdit: (
+    itemId: string,
+    nextText: string,
+    attachments: GroupQueuedMessage["attachments"],
+  ) => void;
   readonly onRemove: (itemId: string) => void;
   readonly onMove: (itemId: string, direction: "up" | "down") => void;
   readonly onReorder: (orderedIds: readonly string[]) => void;
@@ -242,6 +246,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
   const [steering, setSteering] = useState(false);
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [editText, setEditText] = useState("");
+  const [editAttachments, setEditAttachments] = useState<GroupQueuedMessage["attachments"]>([]);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -255,6 +260,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
   useEffect(() => {
     if (editingItem === null) return;
     setEditText(editingItem.draft.text);
+    setEditAttachments(editingItem.attachments);
     const frame = requestAnimationFrame(() => {
       const el = editTextareaRef.current;
       if (el) {
@@ -373,14 +379,14 @@ export const GroupQueueDock = memo(function GroupQueueDock({
     if (editingItem === null) return;
     if (
       !canSaveQueuedItemEdit({
-        item: editingItem,
+        item: { ...editingItem, attachments: editAttachments },
         editText,
         target: editPreviewWait?.target ?? null,
       })
     ) {
       return;
     }
-    onSaveEdit(editingItem.id, editText);
+    onSaveEdit(editingItem.id, editText, editAttachments);
   };
 
   const handleEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
@@ -707,7 +713,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
             const busyDisabled = dispatching || item.sending === true;
             const isDraggable = canReorder && !isEditing && !busyDisabled;
             const canSaveEdit = canSaveQueuedItemEdit({
-              item,
+              item: { ...item, attachments: editAttachments },
               editText,
               target: isEditing ? (editPreviewWait?.target ?? null) : null,
             });
@@ -731,6 +737,28 @@ export const GroupQueueDock = memo(function GroupQueueDock({
               >
                 {isEditing ? (
                   <div className={css.editBox} data-group-queue-editor={item.id}>
+                    {editAttachments.map(
+                      (file) =>
+                        file.uploadId && (
+                          <div key={file.uploadId} className={css.editActions}>
+                            <span className={css.preview} title={file.name}>
+                              {file.name}
+                            </span>
+                            <button
+                              type="button"
+                              className={clsx(css.action, css.actionDanger)}
+                              aria-label={t("composer.removeAttachment", { name: file.name })}
+                              onClick={() =>
+                                setEditAttachments((current) =>
+                                  current.filter((entry) => entry.uploadId !== file.uploadId),
+                                )
+                              }
+                            >
+                              <IconTrashOutlineRegular size={14} />
+                            </button>
+                          </div>
+                        ),
+                    )}
                     <textarea
                       ref={editTextareaRef}
                       rows={2}

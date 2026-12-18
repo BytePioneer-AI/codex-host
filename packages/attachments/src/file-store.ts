@@ -198,6 +198,14 @@ export class WebFileStore {
     }
   }
 
+  destination(hash: string, bytes: number, name?: string): StoredAttachmentFile {
+    if (!/^[a-f0-9]{64}$/u.test(hash)) throw new Error("Invalid attachment digest");
+    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid attachment size");
+    const filename = safeAttachmentName(name);
+    const path = join(this.directory, hash, filename);
+    return { path, file: fileRef(path, filename, bytes), hash, bytes };
+  }
+
   /** Link an already written upload task into its immutable final location. */
   async commitFile(
     source: string,
@@ -205,14 +213,11 @@ export class WebFileStore {
     bytes: number,
     name?: string,
   ): Promise<StoredAttachmentFile> {
-    if (!/^[a-f0-9]{64}$/u.test(hash)) throw new Error("Invalid attachment digest");
-    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid attachment size");
-    const folder = join(this.directory, hash);
+    const { path } = this.destination(hash, bytes, name);
+    const folder = dirname(path);
     await mkdir(folder, { recursive: true, mode: 0o700 });
     if ((await lstat(folder)).isSymbolicLink() || (await realpath(folder)) !== folder)
       throw new Error("File directory symlink refused");
-    const filename = safeAttachmentName(name);
-    const path = join(folder, filename);
     try {
       await link(source, path);
     } catch (error) {

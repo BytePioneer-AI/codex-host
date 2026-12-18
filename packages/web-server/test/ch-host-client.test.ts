@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
   CLIENT_THREAD_SECTION_MUTATIONS,
+  GROUPS_GET_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
   RELATED_THREADS_HOST_READ_METHOD,
   RELATED_THREADS_READ_METHOD,
 } from "@codexhost/shared-contracts";
-import { createChHostClient } from "../src/ch-host-client.ts";
+import { createChHostClient, DesktopChHostClient } from "../src/ch-host-client.ts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { RelatedThreadsService } from "../src/related-threads.ts";
 import { DataDir } from "../src/store.ts";
@@ -17,6 +19,47 @@ import { Workspaces } from "../src/workspaces.ts";
 import { FakeChChannel, startFakeChChannel } from "./support/ch-channel.ts";
 import { FakeChHost, startFakeChDebugger } from "./support/ch-host.ts";
 import { defined } from "./support/defined.ts";
+
+it("keeps CDP text posts on Desktop and sends Web attachments only to the matching room owner", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "ch-cdp-groups-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const desktop = new FakeChHost();
+  const owner = new FakeChChannel();
+  const debuggerServer = await startFakeChDebugger(desktop);
+  const control = await startFakeChChannel(owner, directory, "service");
+  const client = new DesktopChHostClient(debuggerServer.endpoint, directory);
+  t.after(async () => {
+    client.close();
+    await debuggerServer.close();
+    await control.close();
+  });
+  const roomId = "11111111-1111-4111-8111-111111111111";
+  const room = { roomId, createdAt: "2026-01-01T00:00:00.000Z" };
+  let current = room;
+  const sent: unknown[] = [];
+  desktop.request = async <T>(method: string) =>
+    (method === GROUPS_GET_METHOD ? { room } : "desktop") as T;
+  owner.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === GROUPS_GET_METHOD) return { room: current } as T;
+    sent.push(params);
+    return "channel" as T;
+  };
+  const post = {
+    roomId,
+    content: "hello",
+    attachments: [
+      { kind: "file", name: "a.txt", path: "/demo/a.txt", attachmentId: "web-file:demo", bytes: 1 },
+    ],
+  };
+  assert.equal(
+    await client.request(GROUPS_POST_MESSAGE_METHOD, { roomId, content: "hello" }),
+    "desktop",
+  );
+  assert.equal(await client.request(GROUPS_POST_MESSAGE_METHOD, post), "channel");
+  current = { ...room, createdAt: "2026-04-01T00:00:00.000Z" };
+  await assert.rejects(client.request(GROUPS_POST_MESSAGE_METHOD, post), /same Group Chat/u);
+  assert.deepEqual(sent, [post]);
+});
 
 const busyMessage =
   "External Native Session is busy. Close it in the other client or wait for its active operation to finish, then retry.";

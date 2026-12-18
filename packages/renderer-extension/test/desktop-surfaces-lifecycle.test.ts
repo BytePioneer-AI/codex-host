@@ -8,6 +8,7 @@ import {
   SIDEBAR_GROUPS_HOST_ATTRIBUTE,
 } from "../src/desktop-surfaces-lifecycle.js";
 import {
+  findDockedLeftPanel,
   findSidebarActionInsertionPoint,
   findSidebarNavListInsertionPoint,
   findTitlebarEndInsertionPoint,
@@ -1908,6 +1909,93 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       pendingLaunch.resolve();
       await ownedLaunch;
       expect(lifecycle.activeKind).toBeNull();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("locates the docked left panel without data-app-shell-left-panel-appearance while ignoring floating and unrelated asides", () => {
+    const floatingAside = document.createElement("aside");
+    floatingAside.setAttribute("data-app-shell-floating-left-panel", "true");
+    floatingAside.getBoundingClientRect = () => rect(0, 0, 280, 900);
+    const floatingSidebar = document.createElement("div");
+    floatingSidebar.id = "app-shell-sidebar";
+    floatingAside.append(floatingSidebar);
+
+    const unrelatedAside = document.createElement("aside");
+    unrelatedAside.getBoundingClientRect = () => rect(1100, 46, 300, 900);
+
+    const inactiveWrap = document.createElement("div");
+    inactiveWrap.setAttribute("data-app-shell-active-page", "false");
+    const inactiveAside = document.createElement("aside");
+    inactiveAside.getBoundingClientRect = () => rect(0, 46, 271, 903);
+    const inactiveNav = document.createElement("div");
+    inactiveNav.setAttribute("data-sidebar-navigation-root", "true");
+    inactiveAside.append(inactiveNav);
+    inactiveWrap.append(inactiveAside);
+
+    const dockedAside = document.createElement("aside");
+    dockedAside.className = "app-shell-left-panel";
+    dockedAside.getBoundingClientRect = () => rect(0, 46, 271, 903);
+    const sidebar = document.createElement("div");
+    sidebar.id = "app-shell-sidebar";
+    dockedAside.append(sidebar);
+
+    document.body.append(floatingAside, unrelatedAside, inactiveWrap, dockedAside);
+
+    expect(findDockedLeftPanel(document)).toBe(dockedAside);
+
+    // Also resolves via [data-sidebar-navigation-root] when #app-shell-sidebar is absent.
+    sidebar.removeAttribute("id");
+    sidebar.setAttribute("data-sidebar-navigation-root", "true");
+    expect(findDockedLeftPanel(document)).toBe(dockedAside);
+
+    // Floating-only or unrelated asides never match as docked left panel.
+    dockedAside.remove();
+    expect(findDockedLeftPanel(document)).toBeNull();
+  });
+
+  it("tracks docked left panel bounds in lifecycle when data-app-shell-left-panel-appearance is omitted", () => {
+    const observedElements = new Set<Element>();
+    class FakeResizeObserver {
+      observe(target: Element) {
+        observedElements.add(target);
+      }
+      disconnect() {
+        observedElements.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const dockedAside = document.createElement("aside");
+    dockedAside.className = "app-shell-left-panel";
+    dockedAside.getBoundingClientRect = () => rect(0, 46, 271, 903);
+    const sidebar = document.createElement("div");
+    sidebar.id = "app-shell-sidebar";
+    dockedAside.append(sidebar);
+    document.body.append(dockedAside);
+
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount() {} }),
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+
+    try {
+      expect(lifecycle.open("roles")).toBe(true);
+      const host = document.querySelector<HTMLElement>(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
+      );
+      expect(observedElements.has(dockedAside)).toBe(true);
+      expect(host?.style.left).toBe("271px");
+      expect(host?.style.top).toBe("46px");
     } finally {
       lifecycle.dispose();
     }

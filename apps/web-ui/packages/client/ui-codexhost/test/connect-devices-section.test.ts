@@ -2,6 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConnectDevicesSection } from "../src/client/ConnectDevicesSection.tsx";
+import type { ConnectDevicesHostAdapter } from "../src/client/connect-devices-host-adapter.ts";
 import { RelayControl } from "../src/client/RelayControl.tsx";
 import {
   buildRelayV2AccessLink,
@@ -191,5 +193,118 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       accessKey: "chrv2_secret123",
       pin,
     });
+  });
+  it("refreshes LAN access immediately without restarting when lanSet reports restarting: false, and falls back to restart polling when restarting: true", async () => {
+    const baseAccess = (lan: boolean) => ({
+      secret: "test-remote-secret",
+      lastUsedAt: null,
+      tailscale: { status: "not-installed" as const },
+      networkUrls: lan ? [{ kind: "lan" as const, url: "http://192.168.1.42:4400/" }] : [],
+      directCandidates: [{ kind: "lan" as const, url: "http://192.168.1.42:4400/" }],
+      background: { lan, autostart: { status: "off" as const } },
+    });
+
+    const createAdapter = (
+      lanImpl: (enabled: boolean) => Promise<{ changed: boolean; restarting?: boolean }>,
+      getState: () => ReturnType<typeof baseAccess>,
+    ): ConnectDevicesHostAdapter => ({
+      host: "web",
+      accessToken: {
+        get: vi.fn(async () => getState()),
+        regenerate: vi.fn(async () => getState()),
+        lan: vi.fn(lanImpl),
+        autostart: vi.fn(async () => ({ status: "off" as const })),
+        serve: vi.fn(async () => ({ state: { status: "not-installed" as const } })),
+        relay: vi.fn(async () => ({ status: "off" as const })),
+      },
+      remotePeers: {
+        list: vi.fn(async () => ({ peers: [] })),
+        upgrade: vi.fn(),
+        add: vi.fn(),
+        update: vi.fn(),
+        remove: vi.fn(),
+        reconnect: vi.fn(),
+        test: vi.fn(),
+        syncMesh: vi.fn(),
+        syncLinks: vi.fn(),
+        enableRelay: vi.fn(),
+        listSshConfigHosts: vi.fn(),
+        testSsh: vi.fn(),
+        addSsh: vi.fn(),
+        installSsh: vi.fn(),
+      } as unknown as ConnectDevicesHostAdapter["remotePeers"],
+      readAuthStatus: vi.fn(async () => ({ authenticated: true, local: true })),
+      runTokenRenewal: async (op) => op(),
+      copyText: vi.fn(async () => {}),
+      isWebNotRunningError: () => false,
+      isTransientRestartError: (err) => err instanceof TypeError,
+      canAddRemoteWorkspace: true,
+    });
+
+    // Case 1: hot-swap (restarting: false) immediately refreshes and renders QR without restart state.
+    let lanEnabled = false;
+    const hotSwapAdapter = createAdapter(
+      async (enabled) => {
+        lanEnabled = enabled;
+        return { changed: true, restarting: false };
+      },
+      () => baseAccess(lanEnabled),
+    );
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        createElement(ConnectDevicesSection, {
+          adapter: hotSwapAdapter,
+          t: ((key: string) => key) as Parameters<typeof ConnectDevicesSection>[0]["t"],
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    const enableButton = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("connectDevices.enableQr"),
+    );
+    expect(enableButton).toBeTruthy();
+
+    await act(async () => {
+      enableButton!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(hotSwapAdapter.accessToken.lan).toHaveBeenCalledWith(true);
+    expect(container.textContent).not.toContain("connectDevices.restarting");
+    expect(container.querySelector('svg[role="img"]')).not.toBeNull();
+
+    // Case 2: fallback restart (restarting: true) enters restart wait banner.
+    const restartAdapter = createAdapter(
+      async () => ({ changed: true, restarting: true }),
+      () => baseAccess(false),
+    );
+    await act(async () => {
+      root!.render(
+        createElement(ConnectDevicesSection, {
+          adapter: restartAdapter,
+          t: ((key: string) => key) as Parameters<typeof ConnectDevicesSection>[0]["t"],
+        }),
+      );
+      await Promise.resolve();
+    });
+
+    const fallbackButton = Array.from(container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("connectDevices.enableQr"),
+    );
+    expect(fallbackButton).toBeTruthy();
+
+    await act(async () => {
+      fallbackButton!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(restartAdapter.accessToken.lan).toHaveBeenCalledWith(true);
+    expect(container.textContent).toContain("connectDevices.restarting");
   });
 });

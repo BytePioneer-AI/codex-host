@@ -397,8 +397,8 @@ export async function pairLan(
       const ok = await confirmYesNo(msg.confirmEnableLan, msg, io, true);
       if (!ok) throw new PairingCancelledError();
     }
-    const { changed } = await callLanSet(target, true);
-    if (changed) {
+    const { changed, restarting } = await callLanSet(target, true);
+    if (changed && restarting !== false) {
       const spinner = startSpinner(msg.waitingWebRestartLan, io, {
         showElapsed: true,
         ...(options.quiet ? { quiet: true } : {}),

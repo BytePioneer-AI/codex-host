@@ -95,7 +95,9 @@ export function createConnectDevicesPage(locale: string): RendererSettingsPageDe
             if (reply.error) error.textContent = reply.error;
             else if (reply.state.status === "serving") selected = reply.state.url;
           }
-          if (method === "lanSet" && (result as { changed: boolean }).changed) {
+          const lanReply =
+            method === "lanSet" ? (result as { changed: boolean; restarting?: boolean }) : null;
+          if (lanReply !== null && lanReply.changed && lanReply.restarting !== false) {
             restarting = true;
             status.textContent = t(
               "正在重启 Web… 等待恢复连接。",

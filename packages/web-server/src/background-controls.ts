@@ -54,6 +54,11 @@ export async function autostartState(launcher: string): Promise<WebBackgroundSta
   throw new Error(`Invalid autostart status: ${status}`);
 }
 
+export type LanHostSwitchOutcome =
+  | { readonly status: "applied" }
+  | { readonly status: "restart-required" }
+  | { readonly status: "rolled-back"; readonly message: string };
+
 export function registerBackgroundControls(
   rpc: RpcRegistry,
   tokens: AccessTokenStore | undefined,
@@ -63,8 +68,15 @@ export function registerBackgroundControls(
     launcher: string;
     npmEntrypoint: NodeJS.ProcessEnv;
     shutdown(exitCode: number): Promise<void>;
+    switchLanHost?(host: string): Promise<LanHostSwitchOutcome>;
   },
 ): void {
+  let lanSwitchQueue: Promise<unknown> = Promise.resolve();
+  const enqueueLanSwitch = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = lanSwitchQueue.then(task);
+    lanSwitchQueue = run.catch(() => undefined);
+    return run;
+  };
   const enabled = z.object({ enabled: z.boolean() }).strict();
   const publicUrlInput = z
     .object({
@@ -88,14 +100,34 @@ export function registerBackgroundControls(
     managedAccessTokens(tokens);
     requireBackground();
     const input = enabled.parse(args);
-    const changed = saveServiceOptions(options.data, {
-      host: input.enabled ? "0.0.0.0" : "127.0.0.1",
+    return enqueueLanSwitch(async () => {
+      const targetHost = input.enabled ? "0.0.0.0" : "127.0.0.1";
+      const previousHost = readServiceOptions(options.data).host;
+      const changed = saveServiceOptions(options.data, { host: targetHost });
+      if (!changed) return { changed: false, restarting: false };
+      if (options.switchLanHost === undefined) {
+        context.afterResponse?.(() => {
+          void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
+        });
+        return { changed: true, restarting: true };
+      }
+      const outcome = await options.switchLanHost(targetHost);
+      if (outcome.status === "applied") {
+        return { changed: true, restarting: false };
+      }
+      if (outcome.status === "restart-required") {
+        context.afterResponse?.(() => {
+          void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
+        });
+        return { changed: true, restarting: true };
+      }
+      try {
+        saveServiceOptions(options.data, { host: previousHost });
+      } catch {
+        // Preserve the bind failure if reverting service.json also fails.
+      }
+      throw new RpcError("web/lan-bind-failed", outcome.message, {});
     });
-    if (changed)
-      context.afterResponse?.(() => {
-        void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
-      });
-    return { changed };
   });
   rpc.register("codexhost/publicUrlGet", (_args, context) => {
     requireLocalDirect(context);

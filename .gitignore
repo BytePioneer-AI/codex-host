@@ -29,6 +29,7 @@ node_modules/
 .work/
 .dsh-build/
 /apps/web-ui/**/lib/
+!/apps/web-ui/**/src/lib/
 /apps/wiki/.vitepress/cache/
 /apps/wiki/.vitepress/dist/
 /apps/wiki/.vercel/

@@ -14,6 +14,9 @@ import type { ThemeSnapshot } from "@deepseek-ai/dsh-client-ui-theme/client";
 /** Body attribute selecting the dark base palette in the token stylesheets. */
 export const DARK_ATTRIBUTE = "data-ds-dark-theme";
 
+/** Root class activating Tailwind v4 dark-mode variants and semantic tokens. */
+export const DARK_CLASS = "dark";
+
 /**
  * Root attribute publishing the theme source (`light`, `dark`, or `system`)
  * for host shells that mirror it into the native theme (the Electron preload
@@ -62,8 +65,10 @@ export class ThemePresenter {
    */
   apply(snapshot: ThemeSnapshot): void {
     const scheme = snapshot.active.colorScheme;
+    const isDark = scheme === "dark";
     const root = document.documentElement;
     root.style.colorScheme = scheme;
+    root.classList.toggle(DARK_CLASS, isDark);
     root.setAttribute(THEME_SOURCE_ATTRIBUTE, snapshot.preference === "system" ? "system" : scheme);
     if (snapshot.uiFontFamily !== undefined) {
       root.style.setProperty(UI_FONT_FAMILY_VARIABLE, snapshot.uiFontFamily);
@@ -82,7 +87,7 @@ export class ThemePresenter {
       delete root.dataset.dshCodeFont;
     }
     const body = document.body;
-    if (scheme === "dark") body.setAttribute(DARK_ATTRIBUTE, "");
+    if (isDark) body.setAttribute(DARK_ATTRIBUTE, "");
     else body.removeAttribute(DARK_ATTRIBUTE);
     body.style.setProperty(CONTENT_FONT_SIZE_VARIABLE, `${snapshot.fontSize}px`);
     for (const name of this.appliedTokens) body.style.removeProperty(name);
@@ -110,6 +115,7 @@ export class ThemePresenter {
   dispose(): void {
     const root = document.documentElement;
     root.style.removeProperty("color-scheme");
+    root.classList.remove(DARK_CLASS);
     root.removeAttribute(THEME_SOURCE_ATTRIBUTE);
     root.style.removeProperty(UI_FONT_FAMILY_VARIABLE);
     root.style.removeProperty(UI_FONT_OVERRIDE_VARIABLE);

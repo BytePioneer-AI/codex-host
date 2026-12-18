@@ -7,6 +7,7 @@ import "../styles/onboarding.css";
 import "../styles/scrollbar.css";
 import "../styles/gradient-shadow-text.css";
 import "../styles/shiki.css";
+import "../styles/tailwind.css";
 
 /**
  * Global theme stylesheets are statically imported above so Vite bundles,

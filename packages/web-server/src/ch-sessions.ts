@@ -281,6 +281,7 @@ export class ChSessions {
   private hostEpoch: string | undefined;
   private hiddenGroupVisibilityProvider?: () => WebGroupsSidebarVisibility;
   private ensureHiddenGroupVisibility?: (() => Promise<WebGroupsSidebarVisibility>) | undefined;
+  private pendingHiddenSearchCleanup: Set<string> | undefined;
   private fullArchivedScanned = false;
   private readonly pendingArchivedScanCursors = new Set<string>();
   constructor(
@@ -474,9 +475,34 @@ export class ChSessions {
   private isIndexableMainThread(thread: ChThread): boolean {
     if (thread.ephemeral === true) return false;
     if (thread.canAcceptDirectInput === false) return false;
-    if (classifyThreadVisibility(thread).visibility !== "ordinary") return false;
-    if (this.hiddenGroupVisibilityProvider?.().hiddenIds.has(thread.id) === true) return false;
-    return true;
+    return classifyThreadVisibility(thread).visibility === "ordinary";
+  }
+
+  private async recheckHiddenSearchSessions(id: string): Promise<void> {
+    if (!this.ensureHiddenGroupVisibility) return;
+    if (this.pendingHiddenSearchCleanup) {
+      this.pendingHiddenSearchCleanup.add(id);
+      return;
+    }
+    const pending = new Set([id]);
+    this.pendingHiddenSearchCleanup = pending;
+    try {
+      await this.ensureHiddenGroupVisibility();
+    } catch {
+      if (!this.closed) {
+        console.warn("[session/search] group visibility unavailable; skipping cleanup");
+      }
+      return;
+    } finally {
+      this.pendingHiddenSearchCleanup = undefined;
+    }
+    if (this.closed) return;
+    // A newer update may have superseded the snapshot returned by hydration.
+    const current = this.hiddenGroupVisibilityProvider?.();
+    if (!current || current.stale) return;
+    for (const sessionId of pending) {
+      if (current.hiddenIds.has(sessionId)) this.messageSearch.deleteSession(sessionId);
+    }
   }
 
   private syncMessageSearch(view: ChThreadHistory): void {
@@ -485,6 +511,12 @@ export class ChSessions {
     const row = this.rows.get(id) ?? view.thread;
     if (!this.isIndexableMainThread(row) || !this.isIndexableMainThread(view.thread)) {
       this.messageSearch.deleteSession(id);
+      return;
+    }
+    const visibility = this.hiddenGroupVisibilityProvider?.();
+    if (visibility?.hiddenIds.has(id)) {
+      if (visibility.stale) void this.recheckHiddenSearchSessions(id);
+      else this.messageSearch.deleteSession(id);
       return;
     }
     const messages = extractIndexableMessages(view.log.events);
@@ -4221,8 +4253,9 @@ export class ChSessions {
       const rawQuery = typeof req.query === "string" ? req.query : "";
       const messagesOnly = req.scope === "messages";
       const limit = 20;
-      const hiddenVisibility =
-        (await this.ensureHiddenGroupVisibility?.()) ?? this.hiddenGroupVisibilityProvider?.();
+      await this.ensureHiddenGroupVisibility?.();
+      const visibility = this.hiddenGroupVisibilityProvider?.();
+      if (visibility?.stale) return { items: [], hasMore: false };
       const archivedIds = new Set(this.workspaces.localArchivedSessionIds());
       const fullScanConfirmed = this.fullArchivedScanned && !this.catalogDirty;
       const ghostIds = new Set<string>();
@@ -4247,7 +4280,7 @@ export class ChSessions {
         const fts = this.messageSearch.search(rawQuery, {
           limit,
           allowSession: (sessionId) => {
-            if (hiddenVisibility?.hiddenIds.has(sessionId) === true) return false;
+            if (visibility?.hiddenIds.has(sessionId)) return false;
             const row = this.rows.get(sessionId);
             if (row !== undefined) {
               return this.isIndexableMainThread(row);
@@ -4257,20 +4290,7 @@ export class ChSessions {
             }
             return true;
           },
-          onRejectedSession: (sessionId) => {
-            if (hiddenVisibility?.hiddenIds.has(sessionId) === true) {
-              ghostIds.add(sessionId);
-              return;
-            }
-            const row = this.rows.get(sessionId);
-            if (row !== undefined) {
-              if (!this.isIndexableMainThread(row)) ghostIds.add(sessionId);
-              return;
-            }
-            if (fullScanConfirmed && !archivedIds.has(sessionId)) {
-              ghostIds.add(sessionId);
-            }
-          },
+          onRejectedSession: (sessionId) => ghostIds.add(sessionId),
         });
         messageHasMore = fts.hasMore;
         for (const hit of fts.items) {
@@ -4298,7 +4318,15 @@ export class ChSessions {
         if (ghostIds.size > 0) {
           queueMicrotask(() => {
             if (this.closed) return;
+            const current = this.hiddenGroupVisibilityProvider?.();
             for (const ghostId of ghostIds) {
+              // A visibility change can revoke the rejection before this cleanup runs.
+              if (
+                visibility?.hiddenIds.has(ghostId) &&
+                (current?.stale || !current?.hiddenIds.has(ghostId))
+              ) {
+                continue;
+              }
               this.messageSearch.deleteSession(ghostId);
             }
           });
@@ -4316,7 +4344,7 @@ export class ChSessions {
       const titleHits: SessionSearchItemPayload[] = [];
       const titleSeen = new Set<string>();
       for (const row of this.rows.values()) {
-        if (!this.isIndexableMainThread(row)) continue;
+        if (visibility?.hiddenIds.has(row.id) || !this.isIndexableMainThread(row)) continue;
         const snippet = threadListTitle(row);
         if (snippet.toLowerCase().includes(needle)) {
           titleSeen.add(row.id);

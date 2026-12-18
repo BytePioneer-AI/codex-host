@@ -812,7 +812,7 @@ export function createWebExtensionApi(
           unsubscribe = watchThreadGroups(deliver);
         } else if (rpc.groupsList !== undefined) {
           void rpc.groupsList(controller.signal).then(
-            (result) => deliver(buildThreadGroupsSnapshot(result.rooms)),
+            (result) => deliver(buildThreadGroupsSnapshot(result.rooms, result.threads)),
             () => undefined,
           );
         }

@@ -43,6 +43,7 @@ import {
   groupsCreateResultSchema,
   groupsGetResultSchema,
   groupsInspectCwdResultSchema,
+  groupsListResultSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryResultSchema,
   groupsReadMessagesResultSchema,
@@ -71,6 +72,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HarnessOutput } from "@codexhost/harness-adapter";
+import type { StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import { DelegationControlError } from "../src/delegation-types.js";
 import {
   delegationWorktreeTarget,
@@ -201,6 +203,82 @@ async function storeThreadWithVanishedSession(
   });
   return record.hostThreadId;
 }
+
+it("lists current and earlier local seat Threads without requiring a tree edge", async () => {
+  const { fixture, create, call, nativeInitialize, nativeReply } = await setup();
+  await nativeInitialize();
+  const previous = hostThreadIdSchema.parse(await startPiThread(fixture));
+  const room = await create([{ kind: "existing", threadId: previous }]);
+  const native = { id: "native-replacement", name: "New draft", status: { type: "idle" } };
+  const rebind = call(GROUPS_REBIND_MEMBER_METHOD, {
+    roomId: room.roomId,
+    memberId: room.members[0]!.memberId,
+    threadId: native.id,
+  });
+  await nativeReply("thread/read", { thread: native });
+  await rebind;
+  await fixture.mappingStore.setTitle(previous, "Earlier draft");
+  const archived = await fixture.mappingStore.setArchived(previous, true);
+  expect(await call(GROUPS_LIST_METHOD)).not.toHaveProperty("threads");
+  const listed = call(GROUPS_LIST_METHOD, { includeThreads: true });
+  expect(await nativeReply("thread/read", { thread: native })).toEqual({
+    threadId: native.id,
+    includeTurns: false,
+  });
+  expect(groupsListResultSchema.parse(await listed).threads).toEqual({
+    [previous]: {
+      title: "Earlier draft",
+      harnessId: "pi",
+      status: "idle",
+      archived: true,
+      updatedAtMs: Date.parse(archived.updatedAt),
+    },
+    [native.id]: { title: "New draft", harnessId: "codex", status: "idle", archived: false },
+  });
+});
+
+it("keeps group memberships available when optional seat summaries fail", async () => {
+  const { fixture, create, call } = await setup();
+  const room = await create([{ kind: "harness", harnessId: "pi", handle: "worker" }]);
+  const plain = await call(GROUPS_LIST_METHOD);
+  vi.spyOn(fixture.mappingStore, "getThreadSummary").mockImplementationOnce(() => {
+    throw new Error("Seat summary unavailable");
+  });
+  const list = () => call(GROUPS_LIST_METHOD, { includeThreads: true });
+  expect(await list()).toEqual(plain);
+  const recovered = groupsListResultSchema.parse(await list());
+  expect(recovered.threads?.[room.members[0]!.threadId]?.harnessId).toBe("pi");
+
+  vi.spyOn(fixture.mappingStore, "listGroupRooms").mockRejectedValueOnce(new Error("Rooms failed"));
+  const failed = fixture.host.handleClientRequest(GROUPS_LIST_METHOD, { includeThreads: true });
+  await expect(failed).resolves.toMatchObject({ error: { code: -32603 } });
+});
+
+it("bounds the catalog wait for seats when the store has no summary index", async () => {
+  const { fixture, create, call } = await setup();
+  const room = await create([{ kind: "harness", harnessId: "pi", handle: "worker" }]);
+  const plain = await call(GROUPS_LIST_METHOD);
+  Object.defineProperty(fixture.mappingStore, "getThreadSummary", { value: undefined });
+  const pending = Promise.withResolvers<StoredThreadSummaryV1[]>();
+  const started = Promise.withResolvers<void>();
+  vi.spyOn(fixture.mappingStore, "listThreadSummaries").mockImplementationOnce(() => {
+    started.resolve();
+    return pending.promise;
+  });
+  const list = () => call(GROUPS_LIST_METHOD, { includeThreads: true });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const stalled = list();
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await stalled).toEqual(plain);
+  } finally {
+    pending.resolve([]);
+    vi.useRealTimers();
+  }
+  const recovered = groupsListResultSchema.parse(await list());
+  expect(recovered.threads?.[room.members[0]!.threadId]?.harnessId).toBe("pi");
+});
 
 it("serves mixed member CRUD over the client channel and preserves underlying Threads on removal/deletion", async () => {
   const adapter = new FakeHarnessAdapter(

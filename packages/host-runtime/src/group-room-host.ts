@@ -13,6 +13,7 @@ import {
   hasGroupNoReplyDirective,
   isGroupMessageVisibleToMember,
   isGroupNoReply,
+  isRemoteGroupMember,
   maskGroupMentionCode,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
@@ -45,6 +46,8 @@ import {
   type GroupsInspectMemberConfigResult,
   type GroupsInspectUsageParams,
   type GroupsInspectUsageResult,
+  type GroupsListParams,
+  type GroupsListResult,
   type GroupsPostMessageParams,
   type GroupsReadMemoryParams,
   type GroupsReadMemoryResult,
@@ -168,6 +171,9 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   cancelRemoteMonitor?(threadKey: string): void;
   cancelRemoteRoomMonitors?(roomId: string): void;
   activeTurn(threadKey: string): string | null | undefined;
+  readThreadSummaries?(
+    threads: ReadonlyMap<HostThreadId, HarnessId | undefined>,
+  ): Promise<GroupsListResult["threads"]>;
   isBlocked?: (threadKey: string) => boolean;
   busyRetryDelaysMs?: readonly number[];
   transientRetryDelaysMs?: readonly number[];
@@ -1067,14 +1073,36 @@ export class GroupRoomHost {
     return saved;
   }
 
-  async list() {
+  async list({ includeThreads }: GroupsListParams = {}): Promise<GroupsListResult> {
     const snapshotRevision = this.#nextRoomIndexRevision;
     const rooms = await this.options.store.listGroupRooms();
     if (this.#closed) return { rooms };
     this.#syncRoomsFromListSnapshot(rooms, snapshotRevision);
     this.#compactionIndexLoaded = true;
     this.#flushUnresolvedCompactions();
-    return { rooms: rooms.map((room) => this.#withRuntimeState(room)) };
+    const result: GroupsListResult = { rooms: rooms.map((room) => this.#withRuntimeState(room)) };
+    if (includeThreads && this.options.readThreadSummaries) {
+      const threads = new Map<HostThreadId, HarnessId | undefined>();
+      for (const room of rooms) {
+        if (room.remote !== undefined) continue;
+        for (const member of room.members) {
+          if (isRemoteGroupMember(member)) continue;
+          threads.set(member.threadId, member.harnessId);
+          // A rebind can change Harness. Never attribute an old Thread to its replacement.
+          for (const id of member.formerThreadIds ?? []) {
+            if (!threads.has(id)) threads.set(id, undefined);
+          }
+        }
+      }
+      // Optional metadata must never prevent clients from receiving the membership snapshot.
+      try {
+        const summaries = await this.options.readThreadSummaries(threads);
+        if (summaries) result.threads = summaries;
+      } catch (error) {
+        this.options.diagnose(error);
+      }
+    }
+    return result;
   }
 
   async listForThread(threadId?: string, callerThreadId?: string): Promise<GroupCliListResult> {

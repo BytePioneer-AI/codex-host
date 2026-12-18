@@ -29,6 +29,7 @@ import {
   hostThreadIdSchema,
   remotePeerHostIdSchema,
 } from "./ids.js";
+import { threadTreeNodeSchema } from "./thread-tree-watch.js";
 import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
@@ -327,9 +328,12 @@ const roomEdits = {
   memoryMaxBytes: memoryMaxBytesSchema.optional(),
 };
 
-export const groupsListParamsSchema = z.strictObject({});
+export const groupsListParamsSchema = z.strictObject({
+  includeThreads: z.boolean().optional(),
+});
 export const groupsListResultSchema = z.object({
   rooms: z.array(groupRoomSchema),
+  threads: z.record(hostThreadIdSchema, threadTreeNodeSchema).optional(),
   failedHostIds: z.array(z.string()).optional(),
 });
 export const groupsGetParamsSchema = z.strictObject({

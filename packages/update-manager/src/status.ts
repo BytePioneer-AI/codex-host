@@ -5,6 +5,28 @@ import type { NpmDownloadProgress } from "./npm-registry.js";
 export const STATUS_SCHEMA_VERSION = 1;
 export const SEMVER_PATTERN =
   /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+export const INTERRUPTED_UPDATE_PHASES: ReadonlySet<BackgroundUpdatePhase> = new Set([
+  "waiting-for-exit",
+  "installing",
+  "restarting",
+]);
+export const INTERRUPTED_UPDATE_ERROR_PREFIX = "Background Updater stopped unexpectedly during";
+
+export function isInterruptedUpdatePhase(phase: BackgroundUpdatePhase): boolean {
+  return INTERRUPTED_UPDATE_PHASES.has(phase);
+}
+
+export function buildInterruptedUpdateStatus(
+  status: BackgroundUpdateStatus,
+  options: { updaterLogPath?: string } = {},
+): BackgroundUpdateStatus {
+  const logSuffix = options.updaterLogPath ? `; updater log: ${options.updaterLogPath}` : "";
+  return {
+    ...status,
+    phase: "failed",
+    error: `${INTERRUPTED_UPDATE_ERROR_PREFIX} ${status.phase}; retry the update${logSuffix}`,
+  };
+}
 
 export type BackgroundUpdateInstallation =
   "npm" | "windows-installer" | "macos-dmg" | "linux-archive";

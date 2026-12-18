@@ -321,7 +321,10 @@ describe("MiniMax Code native Session import discovery", () => {
     const { root, db } = await makeRoot();
     const a = `mvs_${"1b".repeat(16)}`;
     const relative = path.relative(process.cwd(), root);
-    if (!relative || path.isAbsolute(relative)) return;
+    if (!relative || path.isAbsolute(relative)) {
+      db.close();
+      return;
+    }
     // Keep the workspace deeper than the `..` segments in `relative`, so resolving the
     // relative root against the workspace cannot clamp at the filesystem root back to `root`.
     const ups = relative.split(path.sep).filter((part) => part === "..").length;

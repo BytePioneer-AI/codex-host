@@ -450,6 +450,63 @@ describe("Group Chat contracts", () => {
         turnId: "compact-1",
       },
     ],
+    [
+      "attachment/upload",
+      contracts.GROUPS_UPLOAD_ATTACHMENT_METHOD,
+      contracts.groupsUploadAttachmentParamsSchema,
+      {
+        roomId,
+        name: "diagram.png",
+        mediaType: "image/png",
+        dataBase64: "AQID",
+      },
+      contracts.groupsUploadAttachmentResultSchema,
+      {
+        attachment: {
+          kind: "image",
+          attachmentId: `web-image:${"a".repeat(64)}.png`,
+          name: "diagram.png",
+          path: "/data/web/attachments/images/diagram.png",
+          bytes: 3,
+          mediaType: "image/png",
+          width: 1,
+          height: 1,
+        },
+      },
+    ],
+    [
+      "attachment/readImage",
+      contracts.GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+      contracts.groupsReadAttachmentImageParamsSchema,
+      {
+        roomId,
+        attachmentId: `web-image:${"a".repeat(64)}.png`,
+      },
+      contracts.groupsReadAttachmentImageResultSchema,
+      {
+        mediaType: "image/png",
+        dataBase64: "AQID",
+        bytes: 3,
+        width: 1,
+        height: 1,
+      },
+    ],
+    [
+      "file/open",
+      contracts.GROUPS_OPEN_LOCAL_FILE_METHOD,
+      contracts.groupsOpenLocalFileParamsSchema,
+      {
+        roomId,
+        path: "/workspace/README.md",
+        mode: "reveal",
+        line: 12,
+        column: 4,
+      },
+      contracts.groupsOpenLocalFileResultSchema,
+      {
+        opened: true,
+      },
+    ],
   ] as const)(
     "round-trips %s and registers it in the client channel",
     (suffix, method, paramsSchema, params, resultSchema, result) => {
@@ -461,6 +518,42 @@ describe("Group Chat contracts", () => {
       expect(resultSchema.safeParse({}).success).toBe(false);
     },
   );
+
+  it("enforces attachment upload base64 and readImage exclusive target contracts", () => {
+    expect(contracts.groupsReadAttachmentImageParamsSchema.safeParse({ roomId }).success).toBe(
+      false,
+    );
+    expect(
+      contracts.groupsReadAttachmentImageParamsSchema.safeParse({
+        roomId,
+        attachmentId: `web-image:${"a".repeat(64)}.png`,
+        path: "/workspace/a.png",
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsUploadAttachmentParamsSchema.safeParse({
+        roomId,
+        dataBase64: "not-valid-base64!",
+      }).success,
+    ).toBe(false);
+    expect(contracts.GROUP_ATTACHMENT_RPC_MAX_BYTES).toBe(10 * 1024 * 1024);
+    expect(contracts.GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH).toBe(
+      Math.ceil((10 * 1024 * 1024) / 3) * 4,
+    );
+    expect(
+      contracts.groupsUploadAttachmentParamsSchema.safeParse({
+        roomId,
+        dataBase64: "A".repeat(contracts.GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH + 4),
+      }).success,
+    ).toBe(false);
+    expect(
+      contracts.groupsOpenLocalFileParamsSchema.safeParse({
+        roomId,
+        path: "/workspace/file.ts",
+        mode: "invalid",
+      }).success,
+    ).toBe(false);
+  });
 
   it("allows omitting defaultCwd on create while still rejecting blank defaultCwd", () => {
     expect(contracts.groupsCreateParamsSchema.parse({ members: [] })).toEqual({ members: [] });

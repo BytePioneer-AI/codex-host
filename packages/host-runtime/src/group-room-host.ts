@@ -45,7 +45,11 @@ import {
   type GroupsInspectMemberConfigResult,
   type GroupsInspectUsageParams,
   type GroupsInspectUsageResult,
+  type GroupsOpenLocalFileParams,
+  type GroupsOpenLocalFileResult,
   type GroupsPostMessageParams,
+  type GroupsReadAttachmentImageParams,
+  type GroupsReadAttachmentImageResult,
   type GroupsReadMemoryParams,
   type GroupsReadMemoryResult,
   type GroupsReadMessagesParams,
@@ -64,6 +68,8 @@ import {
   type GroupsUpdateMemoryParams,
   type GroupsUpdateMemoryResult,
   type GroupsUpdateParams,
+  type GroupsUploadAttachmentParams,
+  type GroupsUploadAttachmentResult,
   type HarnessId,
   type HostThreadId,
   type RemotePeerHostId,
@@ -72,6 +78,7 @@ import {
   type ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { DelegationControlError } from "./delegation-types.js";
+import { codexhostDataDirectory } from "./external-clients.js";
 import type { TurnNotificationClassification } from "./client-channel-events.js";
 import {
   canAutoInitGitDirectory,
@@ -81,6 +88,8 @@ import {
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import { readGroupAttachmentImage, uploadGroupAttachment } from "./group-attachments.js";
+import { openGroupLocalFile, type GroupLocalFileOpener } from "./group-local-files.js";
 import {
   backfillFormerSeatThreads,
   FORMER_SEAT_HISTORY_VERSION,
@@ -137,6 +146,8 @@ export type GroupRoomStore = Pick<
 
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
+  dataDir?: string | undefined;
+  localFileOpener?: GroupLocalFileOpener | undefined;
   roomLocks?: Map<string, Promise<unknown>> | undefined;
   allocateDefaultCwd?: (prompt: string) => Promise<ProjectlessWorkspace>;
   startTurn(
@@ -1256,6 +1267,50 @@ export class GroupRoomHost {
 
   readMemory({ roomId }: GroupsReadMemoryParams): Promise<GroupsReadMemoryResult> {
     return this.#lock(roomId, async () => this.#readMemoryLocked(await this.#room(roomId)));
+  }
+
+  #dataDir(): string {
+    return this.options.dataDir !== undefined
+      ? path.resolve(this.options.dataDir)
+      : codexhostDataDirectory(this.options.environment ?? process.env);
+  }
+
+  async uploadAttachment(
+    input: GroupsUploadAttachmentParams,
+  ): Promise<GroupsUploadAttachmentResult> {
+    await this.#room(input.roomId);
+    const attachment = await uploadGroupAttachment({
+      dataDir: this.#dataDir(),
+      name: input.name,
+      mediaType: input.mediaType,
+      dataBase64: input.dataBase64,
+    });
+    return { attachment };
+  }
+
+  async readAttachmentImage(
+    input: GroupsReadAttachmentImageParams,
+  ): Promise<GroupsReadAttachmentImageResult> {
+    const room = await this.#room(input.roomId);
+    return readGroupAttachmentImage({
+      room,
+      dataDir: this.#dataDir(),
+      attachmentId: input.attachmentId,
+      path: input.path,
+    });
+  }
+
+  async openLocalFile(input: GroupsOpenLocalFileParams): Promise<GroupsOpenLocalFileResult> {
+    const room = await this.#room(input.roomId);
+    return openGroupLocalFile({
+      room,
+      dataDir: this.#dataDir(),
+      path: input.path,
+      mode: input.mode,
+      line: input.line,
+      column: input.column,
+      opener: this.options.localFileOpener,
+    });
   }
 
   updateMemory(input: GroupsUpdateMemoryParams): Promise<GroupsUpdateMemoryResult> {

@@ -89,6 +89,10 @@ export {
 export * from "./agent-role.js";
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_IMAGE_MAX_PIXELS,
+  GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BYTES,
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   GROUP_MEMBER_MENTION_SCHEME,
@@ -127,6 +131,9 @@ export {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
   groupMemberThreadKey,
   hasPrivateGroupInput,
   isGroupMessageVisibleToMember,
@@ -144,6 +151,7 @@ export {
   parseGroupContextMessage,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
+  sanitizeGroupAttachmentFilename,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
   type GroupMentionSegment,

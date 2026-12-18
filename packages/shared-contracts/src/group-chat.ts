@@ -2,6 +2,7 @@ import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_MEMORY_MIN_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
@@ -33,6 +34,10 @@ import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_IMAGE_MAX_PIXELS,
+  GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BYTES,
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   GROUP_MEMBER_MENTION_SCHEME,
@@ -71,6 +76,9 @@ export {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
   groupMemberThreadKey,
   hasPrivateGroupInput,
   isGroupMessageVisibleToMember,
@@ -88,6 +96,7 @@ export {
   parseGroupContextMessage,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
+  sanitizeGroupAttachmentFilename,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
   type GroupMentionSegment,
@@ -734,6 +743,54 @@ export const groupsCompactMemberResultSchema = z.object({
   turnId: z.string().min(1).optional(),
 });
 
+const groupAttachmentBase64Schema = z
+  .string()
+  .max(GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH)
+  .refine(
+    (value) => value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/u.test(value),
+    "Attachment data must be canonical base64",
+  );
+
+export const groupsUploadAttachmentParamsSchema = z.strictObject({
+  ...roomIdentity,
+  name: nonblankString.max(256).optional(),
+  mediaType: nonblankString.max(128).optional(),
+  dataBase64: groupAttachmentBase64Schema,
+});
+export const groupsUploadAttachmentResultSchema = z.object({
+  attachment: groupAttachmentSchema,
+});
+
+export const groupsReadAttachmentImageParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    attachmentId: nonblankString.max(256).optional(),
+    path: nonblankString.max(4096).optional(),
+  })
+  .refine(
+    (value) => (value.attachmentId !== undefined) !== (value.path !== undefined),
+    "Provide exactly one of attachmentId or path",
+  );
+export const groupsReadAttachmentImageResultSchema = z.object({
+  mediaType: nonblankString.max(128),
+  dataBase64: z.string(),
+  bytes: nonnegativeInteger,
+  width: positiveInteger.optional(),
+  height: positiveInteger.optional(),
+});
+
+export const groupLocalFileOpenModeSchema = z.enum(["open", "reveal"]);
+export const groupsOpenLocalFileParamsSchema = z.strictObject({
+  ...roomIdentity,
+  path: nonblankString.max(4096),
+  mode: groupLocalFileOpenModeSchema,
+  line: positiveInteger.optional(),
+  column: positiveInteger.optional(),
+});
+export const groupsOpenLocalFileResultSchema = z.object({
+  opened: z.literal(true),
+});
+
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
 export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
 export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
@@ -835,3 +892,10 @@ export type GroupsInspectUsageParams = z.infer<typeof groupsInspectUsageParamsSc
 export type GroupsInspectUsageResult = z.infer<typeof groupsInspectUsageResultSchema>;
 export type GroupsCompactMemberParams = z.infer<typeof groupsCompactMemberParamsSchema>;
 export type GroupsCompactMemberResult = z.infer<typeof groupsCompactMemberResultSchema>;
+export type GroupLocalFileOpenMode = z.infer<typeof groupLocalFileOpenModeSchema>;
+export type GroupsUploadAttachmentParams = z.infer<typeof groupsUploadAttachmentParamsSchema>;
+export type GroupsUploadAttachmentResult = z.infer<typeof groupsUploadAttachmentResultSchema>;
+export type GroupsReadAttachmentImageParams = z.infer<typeof groupsReadAttachmentImageParamsSchema>;
+export type GroupsReadAttachmentImageResult = z.infer<typeof groupsReadAttachmentImageResultSchema>;
+export type GroupsOpenLocalFileParams = z.infer<typeof groupsOpenLocalFileParamsSchema>;
+export type GroupsOpenLocalFileResult = z.infer<typeof groupsOpenLocalFileResultSchema>;

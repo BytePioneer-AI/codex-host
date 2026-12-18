@@ -493,7 +493,8 @@ function isRecreateableEmptyRecord(record: StoredThreadRecordV1): boolean {
     !record.attachedToThreadId &&
     record.turnMappings.length === 0 &&
     (record.failedTurns?.length ?? 0) === 0 &&
-    (record.inheritedTurnCount ?? 0) === 0
+    (record.inheritedTurnCount ?? 0) === 0 &&
+    (record.injectedTurnPrefixes?.length ?? 0) === 0
   );
 }
 

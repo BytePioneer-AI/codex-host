@@ -40,6 +40,7 @@ import {
   useState,
 } from "react";
 import clsx from "clsx";
+import { FolderPlus, Plus, Search, SlidersHorizontal, SquarePen } from "lucide-react";
 import {
   Button,
   focusWithoutRing,
@@ -51,12 +52,7 @@ import {
   IconCloseFillRegular,
   IconFlatListOutlineRegular,
   IconFolderCloseRegular,
-  IconNewChatOutlineRegular,
-  IconPlusOutlineRegular,
-  IconProjectAddOutlineRegular,
   IconQueueOutlineRegular,
-  IconSearchOutlineRegular,
-  IconSlidersTwoOutlineRegular,
   IconWorkspaceTreeOutlineRegular,
   Menu,
   Modal,
@@ -359,7 +355,7 @@ function ViewOptionsMenu({
               setOpen((v) => !v);
             }}
           >
-            <IconSlidersTwoOutlineRegular />
+            <SlidersHorizontal size={14} strokeWidth={1.7} aria-hidden="true" />
           </button>
         </Tooltip>
       }
@@ -1772,7 +1768,7 @@ function SessionTree({
               canStartProjectless
                 ? {
                     label: t("actions.newSession"),
-                    icon: <IconNewChatOutlineRegular size={16} />,
+                    icon: <SquarePen size={14} strokeWidth={1.7} aria-hidden="true" />,
                     onActivate: () => {
                       setGroupExpanded(group.key, true);
                       phoneSidebar?.close();
@@ -2140,7 +2136,7 @@ function SessionTree({
             onAddWorkspace !== undefined
               ? {
                   label: t("workspace.add"),
-                  icon: <IconPlusOutlineRegular size={14} />,
+                  icon: <Plus size={14} strokeWidth={1.75} aria-hidden="true" />,
                   onActivate: onAddWorkspace,
                 }
               : undefined
@@ -4121,7 +4117,19 @@ function WorkspaceBrowserContent({
     state.pending = false;
   }, [wide, scrollKey, scrollReady, revealSessionId]);
 
+  const scrollTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(scrollTimer.current);
+    };
+  }, []);
+
   const onScroll: UIEventHandler<HTMLDivElement> = ({ currentTarget: node }) => {
+    node.dataset.scrolling = "true";
+    window.clearTimeout(scrollTimer.current);
+    scrollTimer.current = window.setTimeout(() => {
+      delete node.dataset.scrolling;
+    }, 900);
     const state = scrollState.current;
     if (!wide || state?.key !== scrollKey || state.node !== node) return;
     const top = node.scrollTop;
@@ -4525,7 +4533,7 @@ function WorkspaceBrowserContent({
                 }}
               >
                 <span className={css.activityIconWrap}>
-                  <ActivityFilterIcon size={16} />
+                  <ActivityFilterIcon size={14} />
                   {!activityViewOpen && activityProjection.hasAttention && (
                     <span
                       className={css.activityDot}
@@ -4580,7 +4588,7 @@ function WorkspaceBrowserContent({
                     requestSearch();
                   }}
                 >
-                  <IconSearchOutlineRegular size={16} />
+                  <Search size={14} strokeWidth={1.7} aria-hidden="true" />
                 </button>
               </Tooltip>
               <input
@@ -4648,7 +4656,7 @@ function WorkspaceBrowserContent({
                 aria-label={t("section.create.title")}
                 onClick={() => manageThreadSection({ mode: "create" })}
               >
-                <IconPlusOutlineRegular size={16} />
+                <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>
             </Tooltip>
           )}
@@ -4685,7 +4693,7 @@ function WorkspaceBrowserContent({
                 aria-keyshortcuts={addShortcut?.aria}
                 onClick={openCreateWorkspace}
               >
-                <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
+                <FolderPlus size={wide ? 14 : 17} strokeWidth={1.7} aria-hidden="true" />
               </button>
             </Tooltip>
           )}
@@ -4739,7 +4747,7 @@ function WorkspaceBrowserContent({
                 requestSearch();
               }}
             >
-              <IconSearchOutlineRegular size={18} />
+              <Search size={17} strokeWidth={1.7} aria-hidden="true" />
             </button>
           </Tooltip>
         </div>

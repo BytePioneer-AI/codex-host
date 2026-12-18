@@ -4,6 +4,7 @@
  * bar for one-click "Mark all read".
  */
 import clsx from "clsx";
+import { ListFilter } from "lucide-react";
 import { memo, useCallback, type ComponentProps, type ReactNode } from "react";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
@@ -66,31 +67,15 @@ const ActivityGroupMemberRow = memo(function ActivityGroupMemberRow({
   );
 });
 
-/** Minimal 3-bar descending filter icon aligned with 16x16 regular sidebar glyphs. */
+/** Minimal descending filter icon aligned with sidebar toolbar glyphs. */
 export function ActivityFilterIcon({
-  size = 16,
+  size = 14,
   className,
 }: {
   size?: number;
   className?: string;
 }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      className={className}
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={1.2}
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <path d="M2.5 4.5h11" />
-      <path d="M4.5 8h7" />
-      <path d="M6.5 11.5h3" />
-    </svg>
-  );
+  return <ListFilter size={size} strokeWidth={1.7} className={className} aria-hidden="true" />;
 }
 
 export interface ActivityViewListProps

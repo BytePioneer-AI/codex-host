@@ -2053,7 +2053,7 @@ export function apply(ctx: ClientContext): void {
   });
 
   for (const [name, roleSize] of [
-    ["sidebar.session.row.identity", 22],
+    ["sidebar.session.row.identity", 18],
     ["workspace.recent.shortcut.identity", 22],
   ] as const) {
     ctx.slots.inject(name, () =>

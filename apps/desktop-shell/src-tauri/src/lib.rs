@@ -633,8 +633,12 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false).shadow(true);
     #[cfg(target_os = "macos")]
+    const MACOS_TRAFFIC_LIGHT_POSITION: tauri::LogicalPosition<f64> =
+        tauri::LogicalPosition::new(16.0, 26.0);
+    #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .traffic_light_position(MACOS_TRAFFIC_LIGHT_POSITION)
         .hidden_title(true);
     let window = builder
         .on_permission_request(move |_, kind| {

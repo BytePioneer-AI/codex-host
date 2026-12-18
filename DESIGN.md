@@ -6,7 +6,7 @@ Minimum engineering floor and live references for CodexHost UI surfaces (`apps/w
 
 | Surface | Path | Styling & Component Rules |
 | --- | --- | --- |
-| Standalone Web & Tauri Desktop | `apps/web-ui` | CSS Modules + `--dsw-*` tokens + `@deepseek-ai/dsh-client-ui-primitives` |
+| Standalone Web & Tauri Desktop | `apps/web-ui` | CSS Modules + `--dsw-*` tokens + `@deepseek-ai/dsh-client-ui-primitives` + `lucide-react` |
 | Codex Desktop Injection | `packages/renderer-extension` | Match host Codex Desktop DOM/tokens; settings pages follow [renderer-settings-styling.md](docs/architecture/renderer-settings-styling.md) |
 | Local Rescue Console | `packages/console-server` | Lightweight standalone HTML/CSS; stay calm, token-consistent, and responsive |
 
@@ -21,7 +21,7 @@ Check every item below before opening a UI PR:
 
 1. **No raw OS `<select>`**: Never ship OS-native `<select>` in `apps/web-ui`—use `SelectField` for forms/modals or `Menu` for compact toolbar triggers. Check `@deepseek-ai/dsh-client-ui-primitives` before hand-rolling parallel controls.
 2. **Semantic tokens, Light & Dark parity**: Use `--dsw-*` CSS variables rather than raw hex/rgb literals (except intentional brand/role accents via `color-mix`) so Light and Dark themes both read cleanly. Note: in Light mode `bg-base`, `bg-layer-1`, and `bg-layer-2` are all white; dual-pane layouts separate a sidebar rail with `--dsw-specific-sidebar-fill`.
-3. **Crisp SVG icons only**: Import icons from `@deepseek-ai/dsh-client-ui-primitives` or use clean monochrome inline SVG. Never use raw Unicode symbols (`↻`, `×`, `▾`, `▶`), browser-default `<details>` triangles, plain-text initials, or emoji as UI icons.
+3. **Crisp SVG icons only**: Use `lucide-react` (preferred for built-in UI controls), `@deepseek-ai/dsh-client-ui-primitives`, or clean monochrome inline SVG—do not add competing icon libraries. Never use raw Unicode symbols (`↻`, `×`, `▾`, `▶`), browser-default `<details>` triangles, plain-text initials, or emoji as UI icons.
 4. **Readable code & numeric alignment**: Keep code/diff/terminal ligatures off (`font-variant-ligatures: none`, global on `code/pre/kbd/samp` in `base.css`) so operators like `===` and `>=` stay literal. Apply `font-variant-numeric: tabular-nums` to counts, latency, prices, and timestamps.
 5. **Desktop & 390px mobile parity**: Zero horizontal overflow at `390px` width; touch targets `>= 44px` on `(pointer: coarse)`; text inputs `>= 16px` on mobile to prevent iOS Safari zoom.
 6. **Complete states, overflow & CJK IME**: Handle loading, empty, error, and disabled states; apply `min-width: 0` + ellipsis on dynamic paths/titles; guard `Enter`-to-submit with `observeComposition` / `isComposing` for CJK IME.

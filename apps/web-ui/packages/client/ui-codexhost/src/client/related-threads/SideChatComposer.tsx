@@ -560,9 +560,12 @@ export function SideChatComposer({
         setDragActive(false);
       }}
       onDrop={(event) => {
+        const files = Array.from(event.dataTransfer.files);
+        // Only a file drop is taken over; text dropped into the input keeps the browser's insertion.
+        if (files.length === 0) return;
         event.preventDefault();
         setDragActive(false);
-        enqueueImages(Array.from(event.dataTransfer.files));
+        enqueueImages(files);
       }}
     >
       {displayedError ? (

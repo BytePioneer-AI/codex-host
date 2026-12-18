@@ -266,22 +266,45 @@ describe("SideChatComposer image attachments", () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview-3-picked.webp");
   });
 
-  it("sends an image without text and keeps the whole draft when the send is refused", async () => {
+  it("sends an image without text and keeps the draft when the send is refused", async () => {
     render({ onSubmit });
     const sendButton = container.querySelector("[data-side-chat-send]") as HTMLButtonElement;
     expect(sendButton.disabled).toBe(true);
     await drop([imageFile("only.png")]);
     expect(sendButton.disabled).toBe(false);
+    expect(textarea().value).toBe("");
 
     onSubmit.mockResolvedValueOnce(false);
-    await typeText("Try once");
-    expect(await send()).toMatchObject({ text: "Try once", images: [{ mediaType: "image/png" }] });
+    expect(await send()).toEqual({
+      text: "",
+      quotes: [],
+      images: [{ data: Buffer.from(PNG).toString("base64"), mediaType: "image/png" }],
+      selection: null,
+    });
     expect(thumbnails()).toEqual(["blob:preview-1-only.png"]);
-    expect(textarea().value).toBe("Try once");
+    expect(textarea().value).toBe("");
 
+    await typeText("Try once");
     onSubmit.mockResolvedValueOnce(true);
     expect(await send()).toMatchObject({ text: "Try once", images: [{ mediaType: "image/png" }] });
     expect(thumbnails()).toEqual([]);
+    expect(textarea().value).toBe("");
+  });
+
+  it("leaves dropped text to the browser and takes over only file drops", async () => {
+    render({ onSubmit });
+    const composer = container.querySelector("[data-side-chat-composer]") as HTMLElement;
+
+    // A text drag carries no files: no highlight, and the drop stays uncanceled for the textarea.
+    await fire(composer, "dragenter", { dataTransfer: transfer([], "selected words") });
+    expect(composer.className).not.toMatch(/DragActive/u);
+    expect(await fire(composer, "drop", { dataTransfer: transfer([], "selected words") })).toBe(
+      true,
+    );
+    expect(thumbnails()).toEqual([]);
+
+    expect(await fire(composer, "drop", { dataTransfer: transfer([imageFile()]) })).toBe(false);
+    expect(thumbnails()).toEqual(["blob:preview-1-shot.png"]);
   });
 
   it("offers no image intake while the composer is submitting or disabled", async () => {

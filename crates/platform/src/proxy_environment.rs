@@ -18,7 +18,14 @@ pub(crate) struct ProxySettings {
 /// helper path; explicit environment values (including empty) win.
 #[cfg(target_os = "windows")]
 pub fn desktop_helper_proxy_environment() -> Vec<(OsString, OsString)> {
-    proxy_environment()
+    helper_variables(proxy_environment())
+}
+
+#[cfg(windows)]
+fn helper_variables(mut environment: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    // The shim has already stripped Host internals before applying this overlay.
+    environment.retain(|(key, _)| !key.to_string_lossy().starts_with("CODEXHOST_"));
+    environment
 }
 
 /// Returns the proxy environment that should be passed to a codexhost child.
@@ -227,6 +234,13 @@ mod tests {
         );
         assert!(vars.contains(&("HTTPS_PROXY".into(), url.into())));
         assert!(vars.contains(&("ALL_PROXY".into(), "".into())));
+        let helper = super::helper_variables(vars);
+        assert!(helper.contains(&("HTTPS_PROXY".into(), url.into())));
+        assert!(
+            !helper
+                .iter()
+                .any(|(key, _)| key.to_string_lossy().starts_with("CODEXHOST_"))
+        );
     }
 
     #[test]

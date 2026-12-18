@@ -417,4 +417,149 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       expect(iconListeners.size).toBe(0);
     }
   });
+
+  it("loads model catalog, executes member handoff with seat rebind, interrupts member turns, and syncs group panel read state", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const rpc = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "codexhost/roles/list") return { roles: [] };
+      if (method === "thread/read") {
+        if (params?.threadId === "t-paginated") {
+          throw Object.assign(new Error("Paginated External Threads require thread/turns/list"), {
+            code: -32602,
+          });
+        }
+        return { thread: { turns: [{ id: "turn-from-read", status: "inProgress" }] } };
+      }
+      if (method === "thread/turns/list") {
+        return { data: [{ id: "turn-from-list", status: "running" }] };
+      }
+      if (method === "turn/interrupt") return {};
+      return {};
+    }) as DesktopSurfacesAdapter["rpc"];
+
+    const handoffThread = vi.fn(async () => ({
+      threadId: "t-new" as never,
+      handoff: {
+        sourceThreadId: "t-old" as never,
+        sourceHarnessId: "codex" as never,
+        targetHarnessId: "claude-code" as never,
+        totalTurns: 2,
+        boundaryTurnNumber: 2,
+        includedTurnNumbers: [1, 2],
+        omittedTurns: 0,
+        preview: "handoff",
+        createdAtMs: 1,
+      },
+      reboundGroups: [
+        {
+          roomId: "11111111-1111-4111-8111-111111111111",
+          roomTitle: "Room A",
+          memberId: "22222222-2222-4222-8222-222222222222",
+          displayName: "Codex",
+        },
+      ],
+    }));
+
+    const { adapter, listeners } = makeAdapter({ rpc, handoffThread });
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      const catalogPromise = stores.loadModelCatalog();
+      expect(listeners.size).toBe(1);
+      [...listeners][0]!.onRequest(
+        Promise.resolve([
+          {
+            id: "codex",
+            name: "Codex",
+            installed: true,
+            models: [{ id: "gpt-5.4", label: "GPT-5.4", isDefault: true }],
+          },
+        ]),
+      );
+      const catalog = await catalogPromise;
+      expect(catalog.groups.map((g) => g.id)).toEqual(["codex"]);
+
+      const handoffSpy = vi.spyOn(stores.groupStore, "handleThreadHandoff");
+      const handoffResult = await stores.handoffMember!({
+        roomId: "11111111-1111-4111-8111-111111111111",
+        member: {
+          memberId: "22222222-2222-4222-8222-222222222222",
+          threadId: "t-old",
+          handle: "codex",
+          displayName: "Codex",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        } as never,
+        targetHarnessId: "claude-code",
+        targetHarnessLabel: "Claude Code",
+        targetModel: "claude-opus",
+      });
+      expect(handoffThread).toHaveBeenCalledWith({
+        sourceThreadId: "t-old",
+        targetHarnessId: "claude-code",
+        targetModel: "claude-opus",
+        rebindGroupMembers: true,
+        expectedGroupMember: {
+          roomId: "11111111-1111-4111-8111-111111111111",
+          memberId: "22222222-2222-4222-8222-222222222222",
+        },
+      });
+      expect(handoffResult).toEqual({ targetSessionId: "t-new", rebound: true });
+      expect(handoffSpy).toHaveBeenCalledWith(
+        "t-old",
+        "t-new",
+        expect.arrayContaining([
+          expect.objectContaining({ roomId: "11111111-1111-4111-8111-111111111111" }),
+        ]),
+        "claude-code",
+      );
+
+      // Direct turnId interrupt (from steerTargets) skips thread/read.
+      await expect(
+        stores.stopMemberTurn({
+          roomId: "r-1",
+          memberId: "m-1",
+          threadId: "t-direct",
+          expectedTurnId: "turn-direct",
+        }),
+      ).resolves.toBe(true);
+      expect(rpc).toHaveBeenCalledWith("turn/interrupt", {
+        threadId: "t-direct",
+        turnId: "turn-direct",
+      });
+
+      // Fallback via thread/read for official/non-paginated thread.
+      await expect(
+        stores.stopMemberTurn({ roomId: "r-1", memberId: "m-1", threadId: "t-official" }),
+      ).resolves.toBe(true);
+      expect(rpc).toHaveBeenCalledWith("turn/interrupt", {
+        threadId: "t-official",
+        turnId: "turn-from-read",
+      });
+
+      // Fallback via thread/turns/list for paginated external thread.
+      await expect(
+        stores.stopMemberTurn({ roomId: "r-1", memberId: "m-1", threadId: "t-paginated" }),
+      ).resolves.toBe(true);
+      expect(rpc).toHaveBeenCalledWith("turn/interrupt", {
+        threadId: "t-paginated",
+        turnId: "turn-from-list",
+      });
+
+      // Panel active transitions notify groupStore.handleGroupPanelActive exactly once per change.
+      const panelActiveSpy = vi.spyOn(stores.groupStore, "handleGroupPanelActive");
+      stores.setGroupPanelActive(true);
+      stores.setGroupPanelActive(true);
+      stores.setGroupPanelActive(false);
+      expect(panelActiveSpy.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      stores.dispose();
+    }
+  });
 });

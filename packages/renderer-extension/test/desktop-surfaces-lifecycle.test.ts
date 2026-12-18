@@ -1727,7 +1727,7 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     }
   });
 
-  it("closes Desktop Roles on Escape and popstate while protecting inner overlays, editable focus, and Group Chat", () => {
+  it("closes Desktop Roles and Group Chat on Escape while protecting inner overlays and editable focus, and limits popstate dismissal to Roles", () => {
     setupCodexDesktopDom();
     let activeShadow: ShadowRoot | null = null;
     window.__codexhostDesktopSurfacesV1 = {
@@ -1816,10 +1816,33 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       window.dispatchEvent(new PopStateEvent("popstate"));
       expect(lifecycle.activeKind).toBeNull();
 
+      // Group Chat ignores popstate, defers Escape to inner modals/menus/inputs, and closes on clean Escape.
       expect(lifecycle.open("groups", "room-1")).toBe(true);
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
       window.dispatchEvent(new PopStateEvent("popstate"));
       expect(lifecycle.activeKind).toBe("groups");
+
+      const innerDialog = document.createElement("div");
+      innerDialog.setAttribute("role", "dialog");
+      innerDialog.setAttribute("aria-modal", "true");
+      activeShadow!.append(innerDialog);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      expect(lifecycle.activeKind).toBe("groups");
+      innerDialog.remove();
+
+      const composer = document.createElement("textarea");
+      activeShadow!.append(composer);
+      composer.focus();
+      composer.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }),
+      );
+      expect(lifecycle.activeKind).toBe("groups");
+      composer.blur();
+      composer.remove();
+
+      const groupEscape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+      document.dispatchEvent(groupEscape);
+      expect(groupEscape.defaultPrevented).toBe(true);
+      expect(lifecycle.activeKind).toBeNull();
     } finally {
       lifecycle.dispose();
     }

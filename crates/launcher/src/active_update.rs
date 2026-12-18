@@ -292,12 +292,6 @@ impl SpawnedUpdater {
     }
 }
 
-enum UpdaterLaunch {
-    Running(SpawnedUpdater),
-    #[cfg(target_os = "macos")]
-    ExitedEarly(String),
-}
-
 fn wait_for_updater_ready(
     updater: &mut SpawnedUpdater,
     status_path: &Path,
@@ -407,7 +401,11 @@ fn configure_updater_stdio(command: &mut Command, status_path: &Path) {
     }
 }
 
-fn spawn_detached_updater(command: &mut Command, status_path: &Path) -> io::Result<UpdaterLaunch> {
+fn spawn_detached_updater(
+    command: &mut Command,
+    status_path: &Path,
+    service: bool,
+) -> io::Result<Option<SpawnedUpdater>> {
     #[cfg(target_os = "macos")]
     {
         let log_path = updater_log_path(status_path);
@@ -417,15 +415,20 @@ fn spawn_detached_updater(command: &mut Command, status_path: &Path) -> io::Resu
             UPDATER_LAUNCHD_LABEL_PREFIX,
         ) {
             Ok(codexhost_platform::DetachedLaunchdSpawn::Running(process)) => {
-                return Ok(UpdaterLaunch::Running(SpawnedUpdater::Launchd(process)));
+                return Ok(Some(SpawnedUpdater::Launchd(process)));
             }
             Ok(codexhost_platform::DetachedLaunchdSpawn::Exited {
                 exit_code,
                 exit_reason,
             }) => {
-                return Ok(UpdaterLaunch::ExitedEarly(
-                    codexhost_platform::format_launchd_exit(exit_code, exit_reason.as_deref()),
-                ));
+                if evaluate_updater_status(read_update_status(status_path)?, service)? {
+                    return Ok(None);
+                }
+                let summary =
+                    codexhost_platform::format_launchd_exit(exit_code, exit_reason.as_deref());
+                return Err(invalid(format!(
+                    "background Updater exited before waiting for Launcher exit: {summary}"
+                )));
             }
             Err(codexhost_platform::PlatformError::Unsupported(_)) => {
                 // Headless / non-GUI macOS session: fall back to setsid() detachment.
@@ -433,11 +436,10 @@ fn spawn_detached_updater(command: &mut Command, status_path: &Path) -> io::Resu
             Err(error) => return Err(io::Error::other(error.to_string())),
         }
     }
+    let _ = service;
     detach_updater(command)?;
     configure_updater_stdio(command, status_path);
-    Ok(UpdaterLaunch::Running(SpawnedUpdater::Direct(
-        command.spawn()?,
-    )))
+    Ok(Some(SpawnedUpdater::Direct(command.spawn()?)))
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -481,20 +483,10 @@ fn start_pending_update_for(
             .arg(&pending.request_path)
             // npm downloads the update package and needs the same proxy as the Host.
             .envs(codexhost_platform::proxy_environment());
-        let mut updater = match spawn_detached_updater(&mut command, &pending.status_path)? {
-            UpdaterLaunch::Running(updater) => updater,
-            #[cfg(target_os = "macos")]
-            UpdaterLaunch::ExitedEarly(summary) => {
-                if evaluate_updater_status(
-                    read_update_status(&pending.status_path)?,
-                    service_data.is_some(),
-                )? {
-                    return Ok(());
-                }
-                return Err(invalid(format!(
-                    "background Updater exited before waiting for Launcher exit: {summary}"
-                )));
-            }
+        let Some(mut updater) =
+            spawn_detached_updater(&mut command, &pending.status_path, service_data.is_some())?
+        else {
+            return Ok(());
         };
         if let Err(error) = transfer_lock_to_updater(&pending, updater.pid()) {
             updater.terminate();
@@ -533,14 +525,14 @@ mod tests {
     use super::atomic_replace_file;
     #[cfg(unix)]
     use super::detach_updater;
+    #[cfg(target_os = "macos")]
+    use super::spawn_detached_updater;
     use super::{ACTIVE_UPDATE_LOCK_FILE, PendingUpdate, waiting_for_launcher_exit_at};
     #[cfg(unix)]
     use super::{
         STATUS_FILE, SpawnedUpdater, UPDATER_LOG_FILE, configure_updater_stdio,
         wait_for_updater_ready,
     };
-    #[cfg(target_os = "macos")]
-    use super::{UpdaterLaunch, spawn_detached_updater};
     use super::{pending_startable_update_at, pending_update_at, transfer_lock_to_updater};
 
     fn fixture_directory(label: &str) -> PathBuf {
@@ -943,21 +935,16 @@ mod tests {
         let mut command = std::process::Command::new("/bin/sh");
         command.args(["-c", &script]);
 
-        let result = match spawn_detached_updater(&mut command, &status_path)
-            .expect("spawn macOS detached updater")
-        {
-            UpdaterLaunch::Running(mut updater) => {
-                let res = wait_for_updater_ready(&mut updater, &status_path, true);
+        let error = match spawn_detached_updater(&mut command, &status_path, true) {
+            Ok(Some(mut updater)) => {
+                let err = wait_for_updater_ready(&mut updater, &status_path, true)
+                    .expect_err("preflight failure must surface");
                 updater.terminate();
-                res
+                err
             }
-            UpdaterLaunch::ExitedEarly(_) => super::evaluate_updater_status(
-                super::read_update_status(&status_path).expect("read status"),
-                true,
-            )
-            .map(|_| ()),
+            Ok(None) => panic!("preflight failure must not report readiness"),
+            Err(err) => err,
         };
-        let error = result.expect_err("preflight failure must surface");
         assert_eq!(error.to_string(), original_error);
 
         let log = fs::read_to_string(&log_path).expect("read updater.log");

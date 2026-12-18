@@ -110,9 +110,17 @@ fn proxy_environment_from(
             Some("HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY")
         ) && !value.is_empty()
     });
+    #[cfg(windows)]
+    let inherited_no_proxy = inherited.iter().filter_map(|(name, value)| {
+        name.eq_ignore_ascii_case(OsStr::new("NO_PROXY"))
+            .then_some(value)
+    });
+    #[cfg(not(windows))]
     let inherited_no_proxy = ["NO_PROXY", "no_proxy"]
         .into_iter()
         .filter_map(|name| inherited.get(OsStr::new(name)));
+    let mut inherited_no_proxy = inherited_no_proxy.peekable();
+    let has_no_proxy = inherited_no_proxy.peek().is_some();
     let mut exceptions = inherited_no_proxy
         .flat_map(|value| {
             value
@@ -132,10 +140,7 @@ fn proxy_environment_from(
         .collect::<Vec<_>>();
     let mut seen = HashSet::new();
     exceptions.retain(|value| seen.insert(value.to_ascii_lowercase()));
-    if proxy_active
-        || inherited.contains_key(OsStr::new("NO_PROXY"))
-        || inherited.contains_key(OsStr::new("no_proxy"))
-    {
+    if proxy_active || has_no_proxy {
         let value = OsString::from(exceptions.join(","));
         environment.push((OsString::from("NO_PROXY"), value.clone()));
         environment.push((OsString::from("no_proxy"), value));
@@ -207,6 +212,10 @@ mod tests {
     fn marks_only_windows_system_proxy_fallbacks() {
         use sha2::{Digest, Sha256};
         let url = "http://127.0.0.1:3128";
+        let bypass = proxy_environment_from([("No_Proxy".into(), "example.org".into())], None);
+        assert!(bypass.iter().any(
+            |(key, value)| key == "NO_PROXY" && value.to_string_lossy().contains("example.org")
+        ));
         let system = ProxySettings {
             http_proxy: Some(url.into()),
             https_proxy: Some(url.into()),

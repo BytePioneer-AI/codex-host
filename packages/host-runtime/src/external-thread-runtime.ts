@@ -1187,6 +1187,41 @@ export class ExternalThreadRuntime {
     }
   }
 
+  async renameTitle(
+    threadId: string,
+    title: string,
+  ): Promise<
+    | { kind: "official" }
+    | { kind: "error"; error: ExternalThreadRpcError }
+    | { kind: "readOnly" }
+    | { kind: "persistFailed" }
+    | { kind: "renamed"; record: StoredThreadRecordV1 }
+  > {
+    try {
+      return await this.#withLifecycle(threadId, async () => {
+        const location = await this.#locate(threadId);
+        if (location.kind !== "external") return location;
+        if (location.record.subagent) return { kind: "readOnly" };
+        let record: StoredThreadRecordV1;
+        try {
+          record = await this.#repository.setTitle(location.record.hostThreadId, title, {
+            ifUnnamed: false,
+          });
+        } catch {
+          return { kind: "persistFailed" };
+        }
+        if (location.thread) {
+          location.thread.record = record;
+          location.thread.thread.name = record.title;
+          location.thread.thread.updatedAt = Math.floor(Date.now() / 1000);
+        }
+        return { kind: "renamed", record };
+      });
+    } catch (error) {
+      return { kind: "error", error: recoveryError(error) };
+    }
+  }
+
   async #locate(threadId: string): Promise<ExternalThreadLocation> {
     const loaded = this.#threads.get(threadId);
     if (loaded) return { kind: "external", record: loaded.record, thread: loaded };

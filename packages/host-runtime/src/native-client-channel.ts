@@ -1123,19 +1123,22 @@ export class NativeClientChannel {
     // metadata and SQLite thread row finish flushing. Retry only those explicit
     // read errors within one bounded window; persistent errors and writes stay intact.
     // A first-turn snapshot shares one deadline across its reads and keeps the last real reply on expiry.
-    for (const delayMs of [50, 100, 200, 400]) {
-      if (!shouldRetryMaterialization(reply)) break;
-      options?.onRetry?.();
-      if (first) {
-        if (!(await first.wait(delayMs))) break;
-      } else await delay(delayMs);
-      if (generation !== this.#generationToken) return stale();
-      if (first) {
+    if (first) {
+      for (let attempt = 0; shouldRetryMaterialization(reply); attempt += 1) {
+        options?.onRetry?.();
+        if (!(await first.wait(attempt))) break;
+        if (generation !== this.#generationToken) return stale();
         const retried = await first.within(this.#host.request(method, params));
         if (generation !== this.#generationToken) return stale();
         if (!retried) break;
         reply = retried.value;
-      } else {
+      }
+    } else {
+      for (const delayMs of [50, 100, 200, 400]) {
+        if (!shouldRetryMaterialization(reply)) break;
+        options?.onRetry?.();
+        await delay(delayMs);
+        if (generation !== this.#generationToken) return stale();
         reply = await this.#host.request(method, params);
         if (generation !== this.#generationToken) return stale();
       }

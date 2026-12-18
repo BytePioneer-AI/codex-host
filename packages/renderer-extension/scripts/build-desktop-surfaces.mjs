@@ -9,23 +9,11 @@ import react from "@vitejs/plugin-react";
 import { build as viteBuild } from "vite";
 
 const CSS_PLACEHOLDER = "__CODEXHOST_DESKTOP_SURFACES_CSS_PLACEHOLDER__";
+const DOCUMENT_CSS_PLACEHOLDER = "__CODEXHOST_DESKTOP_SURFACES_DOCUMENT_CSS_PLACEHOLDER__";
 const BUILTIN_AVATARS_PLACEHOLDER = "__CODEXHOST_DESKTOP_BUILTIN_ROLE_AVATARS__";
 const CODEX_ICON_PLACEHOLDER = "__CODEXHOST_DESKTOP_CODEX_ICON_DATA_URL__";
-const BOOT_SHIKI_LANGS = new Set(["typescript", "shellscript", "json"]);
 
 const VIRTUAL_STUBS = {
-  "\0desktop-stub-mermaid": `export default {
-    initialize() {},
-    detectType() { return "unknown"; },
-    async parse() { throw new Error("Mermaid is unavailable in Codex Desktop overlay"); },
-    async render() { throw new Error("Mermaid is unavailable in Codex Desktop overlay"); },
-  };`,
-  "\0desktop-stub-katex": `const escapeHtml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  export default {
-    renderToString(value) { return "<code>" + escapeHtml(value) + "</code>"; },
-  };`,
-  "\0desktop-stub-empty-css": "",
-  "\0desktop-stub-empty-lang": "export default [];",
   "\0desktop-stub-node-module":
     "export const createRequire = () => () => { throw new Error('Unavailable in browser'); };",
 };
@@ -35,21 +23,37 @@ function desktopSurfacesStubsPlugin() {
     name: "codexhost-desktop-surfaces-stubs",
     enforce: "pre",
     resolveId(id) {
-      if (id === "mermaid") return "\0desktop-stub-mermaid";
-      if (id === "katex/dist/katex.min.css") return "\0desktop-stub-empty-css";
-      if (id === "katex") return "\0desktop-stub-katex";
       if (id === "node:module") return "\0desktop-stub-node-module";
-      if (id.startsWith("@shikijs/langs/")) {
-        const lang = id.slice("@shikijs/langs/".length);
-        if (!BOOT_SHIKI_LANGS.has(lang)) return "\0desktop-stub-empty-lang";
-      }
       return null;
     },
     load(id) {
       if (Object.hasOwn(VIRTUAL_STUBS, id)) return VIRTUAL_STUBS[id];
       return null;
     },
+    transform(code, id) {
+      // Chromium/Electron always supports woff2; drop redundant woff/ttf fallbacks from KaTeX CSS
+      // so Vite does not inline multi-megabyte legacy font duplicates into the IIFE bundle.
+      if (id.endsWith("katex/dist/katex.min.css")) {
+        return {
+          code: code.replace(
+            /,url\([^)]+\.woff\)\s*format\("woff"\),url\([^)]+\.ttf\)\s*format\("truetype"\)/gu,
+            "",
+          ),
+          map: null,
+        };
+      }
+      return null;
+    },
   };
+}
+
+function extractDocumentFontFaces(rawCss) {
+  const fontFaces = [];
+  const shadowCss = rawCss.replace(/@font-face\s*\{[^}]*\}/gu, (block) => {
+    fontFaces.push(block);
+    return "";
+  });
+  return { documentCss: fontFaces.join("\n"), shadowCss };
 }
 
 function stripCssComments(css) {
@@ -130,6 +134,7 @@ export async function buildDesktopSurfaces(packageRoot, options = {}) {
     define: {
       "process.env.NODE_ENV": '"production"',
       __DESKTOP_SURFACES_CSS__: JSON.stringify(CSS_PLACEHOLDER),
+      __DESKTOP_SURFACES_DOCUMENT_CSS__: JSON.stringify(DOCUMENT_CSS_PLACEHOLDER),
       __DESKTOP_BUILTIN_ROLE_AVATARS__: BUILTIN_AVATARS_PLACEHOLDER,
       __DESKTOP_CODEX_ICON_DATA_URL__: JSON.stringify(CODEX_ICON_PLACEHOLDER),
     },
@@ -179,10 +184,12 @@ export async function buildDesktopSurfaces(packageRoot, options = {}) {
     }
   }
 
+  const { documentCss, shadowCss: componentShadowCss } = extractDocumentFontFaces(componentCss);
+
   const combinedShadowCss = [
     ...themeCssParts.map(transformCssForShadowDom),
     SHADOW_BASE_RESET,
-    transformCssForShadowDom(componentCss),
+    transformCssForShadowDom(componentShadowCss),
   ].join("\n");
 
   const builtinAvatarsMap = inlineBuiltinAvatars ? await loadBuiltinRoleAvatars(packageRoot) : {};
@@ -191,15 +198,18 @@ export async function buildDesktopSurfaces(packageRoot, options = {}) {
 
   const builtJs = await readFile(path.resolve(tempOutDir, "desktop-surfaces.js"), "utf8");
   const placeholderLiteral = JSON.stringify(CSS_PLACEHOLDER);
-  if (!builtJs.includes(placeholderLiteral)) {
-    throw new Error("Desktop surfaces build lost __DESKTOP_SURFACES_CSS__ placeholder");
+  const docCssPlaceholderLiteral = JSON.stringify(DOCUMENT_CSS_PLACEHOLDER);
+  if (!builtJs.includes(placeholderLiteral) || !builtJs.includes(docCssPlaceholderLiteral)) {
+    throw new Error("Desktop surfaces build lost CSS placeholder");
   }
   const finalJs = builtJs
     .replaceAll(placeholderLiteral, () => JSON.stringify(combinedShadowCss))
+    .replaceAll(docCssPlaceholderLiteral, () => JSON.stringify(documentCss))
     .replaceAll(BUILTIN_AVATARS_PLACEHOLDER, () => JSON.stringify(builtinAvatarsMap))
     .replaceAll(JSON.stringify(CODEX_ICON_PLACEHOLDER), () => JSON.stringify(codexIconDataUrl));
   if (
     finalJs.includes(CSS_PLACEHOLDER) ||
+    finalJs.includes(DOCUMENT_CSS_PLACEHOLDER) ||
     finalJs.includes(BUILTIN_AVATARS_PLACEHOLDER) ||
     finalJs.includes(CODEX_ICON_PLACEHOLDER)
   ) {

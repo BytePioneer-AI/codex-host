@@ -1,4 +1,5 @@
 import {
+  GROUPS_RPC_METHODS,
   HARNESS_INSTALLATION_START_METHOD,
   HARNESS_LAUNCH_SETTINGS_GET_METHOD,
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
@@ -1675,5 +1676,21 @@ describe("Renderer fixed Model request client", () => {
     expect(sendRequest).toHaveBeenNthCalledWith(3, THREAD_OWNERSHIP_LIST_METHOD, {
       threadIds: ["thread-2"],
     });
+  });
+
+  it("allows every method in GROUPS_RPC_METHODS and turn interruption helpers on Desktop surfaces", async () => {
+    const sendRequest = vi.fn(async () => ({ ok: true }));
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic Desktop surface client was not created");
+
+    for (const method of GROUPS_RPC_METHODS) {
+      await expect(
+        client.sendDesktopSurfaceRequest?.(method, {}),
+        `ALLOWED_DESKTOP_SURFACE_METHODS missing ${method}`,
+      ).resolves.toEqual({ ok: true });
+    }
+    for (const method of ["thread/read", "thread/turns/list", "turn/interrupt"]) {
+      await expect(client.sendDesktopSurfaceRequest?.(method, {})).resolves.toEqual({ ok: true });
+    }
   });
 });

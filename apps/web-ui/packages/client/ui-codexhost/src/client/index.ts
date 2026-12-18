@@ -1548,6 +1548,8 @@ export function apply(ctx: ClientContext): void {
             searchSessions: searchLocalSessions,
             loadSessionSummary,
             loadMoreSessions,
+            archiveSession: (sessionId, options) =>
+              scope.workspaces.archiveSession(sessionId, options),
           }),
         },
         LazyGroupOverlays,

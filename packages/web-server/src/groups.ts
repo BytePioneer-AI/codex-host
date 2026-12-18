@@ -367,6 +367,7 @@ export class WebGroups {
   private realtimeGlobalSeq = 0;
   private localVisibilitySeq = 0;
   private localVisibilityWatermark = 0;
+  private readonly localRoomVisibilityWatermarks = new Map<string, number>();
   private localVisibilityHydrated = false;
   private hydratingLocalVisibility: Promise<void> | undefined;
   private closed = false;
@@ -425,7 +426,7 @@ export class WebGroups {
       return;
     }
     if (!roomId.startsWith(REMOTE_GROUP_PREFIX)) {
-      this.localVisibilityWatermark = ++this.localVisibilitySeq;
+      this.localRoomVisibilityWatermarks.set(roomId, ++this.localVisibilitySeq);
     }
     this.emitChanged(roomId);
   }
@@ -437,20 +438,33 @@ export class WebGroups {
 
   private invalidateLocalVisibility(): void {
     this.localVisibilityWatermark = ++this.localVisibilitySeq;
+    this.localRoomVisibilityWatermarks.clear();
     this.localVisibilityHydrated = false;
     this.hydratingLocalVisibility = undefined;
   }
 
-  // An enriched list can finish well after the Host took its membership snapshot.
-  private acceptLocalVisibility(seq: number): boolean {
+  // A room read (including a missing room) supersedes only its own part of a slower list.
+  private acceptLocalVisibility(seq: number, roomId?: string): boolean {
     if (this.closed || seq < this.localVisibilityWatermark) return false;
-    this.localVisibilityWatermark = seq;
+    if (roomId !== undefined) {
+      if (seq < (this.localRoomVisibilityWatermarks.get(roomId) ?? 0)) return false;
+      this.localRoomVisibilityWatermarks.set(roomId, seq);
+    } else {
+      this.localVisibilityWatermark = seq;
+      for (const [id, roomSeq] of this.localRoomVisibilityWatermarks) {
+        if (roomSeq <= seq) this.localRoomVisibilityWatermarks.delete(id);
+      }
+    }
     return true;
   }
 
   private applyLocalVisibility(seq: number, rooms: readonly GroupRoom[]): void {
     if (!this.acceptLocalVisibility(seq)) return;
-    this.replaceScopeRoomVisibility(rooms, (roomId) => !roomId.startsWith(REMOTE_GROUP_PREFIX));
+    this.replaceScopeRoomVisibility(
+      rooms,
+      (roomId) => !roomId.startsWith(REMOTE_GROUP_PREFIX),
+      this.localRoomVisibilityWatermarks,
+    );
     this.localVisibilityHydrated = true;
   }
 
@@ -468,11 +482,14 @@ export class WebGroups {
   private replaceScopeRoomVisibility(
     rooms: readonly GroupRoom[],
     predicate: (roomId: string) => boolean,
+    newerRooms?: ReadonlyMap<string, number>,
   ): void {
-    for (const roomId of [...this.roomVisibilityCache.keys()]) {
-      if (predicate(roomId)) this.roomVisibilityCache.delete(roomId);
+    for (const roomId of this.roomVisibilityCache.keys()) {
+      if (predicate(roomId) && !newerRooms?.has(roomId)) this.roomVisibilityCache.delete(roomId);
     }
-    for (const room of rooms) this.recordRoomVisibility(room);
+    for (const room of rooms) {
+      if (!newerRooms?.has(room.roomId)) this.recordRoomVisibility(room);
+    }
   }
 
   /** Cached sidebar member visibility across local and remote group rooms. */
@@ -775,7 +792,7 @@ export class WebGroups {
       const result = groupsGetResultSchema.parse(raw);
       if (peer === undefined) {
         const projectedRoom = result.room === null ? null : this.projectLocalMixedRoom(result.room);
-        if (this.acceptLocalVisibility(seq)) {
+        if (this.acceptLocalVisibility(seq, parsed.roomId)) {
           if (projectedRoom !== null) this.recordRoomVisibility(projectedRoom);
           else this.roomVisibilityCache.delete(parsed.roomId);
         }

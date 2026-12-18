@@ -534,6 +534,59 @@ for (const refresh of ["newer list", "newer room", "groups-changed", "hello"] as
   });
 }
 
+for (const change of ["hidden", "deleted"] as const) {
+  it(`keeps other rooms from a slow list after a GET reports a ${change} room`, async (t) => {
+    const memberB = { ...MEMBER, threadId: "thread-2" };
+    const roomB = {
+      ...ROOM,
+      roomId: "33333333-3333-4333-8333-333333333333",
+      members: [memberB],
+    };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const groups = new WebGroups(
+      {
+        request: async <T>(method: string, params: Record<string, unknown>) => {
+          if (method === GROUPS_GET_METHOD) {
+            const room =
+              change === "deleted"
+                ? null
+                : { ...ROOM, members: [{ ...MEMBER, showInSidebar: false }] };
+            return { room, messages: [], hasMore: false } as T;
+          }
+          if (!params.includeThreads) return { rooms: [ROOM, roomB] } as T;
+          started.resolve();
+          await release.promise;
+          return {
+            rooms: [ROOM, { ...roomB, members: [{ ...memberB, showInSidebar: false }] }],
+          } as T;
+        },
+      },
+      new EventHub("/tmp/home"),
+    );
+    t.after(() => groups.close());
+    const rpc = new RpcRegistry();
+    groups.register(rpc);
+    const initial = await groups.ensureSidebarVisibility();
+    assert.deepEqual(initial.visibleIds, new Set([MEMBER.threadId, memberB.threadId]));
+
+    const pending = rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
+    await started.promise;
+    assert.ok((await rpc.dispatch(GROUPS_GET_METHOD, { args: { roomId: ROOM_ID } })).ok);
+    release.resolve();
+    assert.ok((await pending).ok);
+    assert.deepEqual(await groups.ensureSidebarVisibility(), {
+      hiddenIds: new Set(
+        change === "deleted" ? [memberB.threadId] : [MEMBER.threadId, memberB.threadId],
+      ),
+      visibleIds: new Set(),
+    });
+
+    assert.ok((await rpc.dispatch(GROUPS_LIST_METHOD, {})).ok);
+    assert.deepEqual(groups.sidebarVisibility(), initial);
+  });
+}
+
 it("allows all 10 Group Chat RPC methods through DesktopChHostClient allowlist", async (t) => {
   const host = new FakeChHost();
   const baseRequest = host.request.bind(host);

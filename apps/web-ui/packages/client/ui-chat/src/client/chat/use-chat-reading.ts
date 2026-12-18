@@ -250,11 +250,11 @@ export class ChatReading {
   preservePosition(landing: ViewportLanding): void {
     const hadReaderMove = this.pendingMovedByReader;
     this.cancelPending();
-    const followingTail =
-      hadReaderMove && this.state.followingTail
-        ? !this.tailBounded && this.follow.nearBottom(landing.metrics)
-        : this.state.followingTail;
-    this.commit(landing, followingTail, this.state.activeTurn);
+    const followingTail = hadReaderMove
+      ? !this.tailBounded && this.follow.nearBottom(landing.metrics)
+      : this.state.followingTail;
+    const activeTurn = followingTail ? this.viewport.latestTurn : this.state.activeTurn;
+    this.commit(landing, followingTail, activeTurn);
   }
 
   /**

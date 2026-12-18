@@ -262,7 +262,12 @@ function createMockScrollElement(initial: {
       listeners.get(type)?.delete(listener);
     },
     dispatch(type, extra = {}) {
-      const event = { type, target: el, ...extra } as unknown as Event;
+      const event =
+        typeof extra === "object" &&
+        extra !== null &&
+        Object.getPrototypeOf(extra) !== Object.prototype
+          ? (extra as unknown as Event)
+          : ({ type, target: el, ...extra } as unknown as Event);
       for (const listener of [...(listeners.get(type) ?? [])]) {
         listener(event);
       }
@@ -1302,6 +1307,163 @@ describe("ChatViewport & ChatNavigation mobile upward-scroll prepend stability",
     } finally {
       disconnectReading();
       navigation.dispose();
+      h.cleanup();
+    }
+  });
+
+  it("promotes non-following reader near bottom to followingTail when prepend cancels pending sampling, unless tailBounded", () => {
+    const h = setupPrependHarness();
+    const navigation = new ChatNavigation(
+      h.viewport,
+      h.reading,
+      {
+        historyReady: true,
+        firstSeq: 50,
+        hasMore: true,
+        loadingOlder: false,
+        olderFailed: false,
+        loadOlder: () => {},
+        loadThrough: async () => {},
+      },
+      () => {},
+    );
+    try {
+      // Unbounded tail: reader scrolls down to 20px from floor (within 25px threshold, outside 1px floor lock).
+      expect(h.reading.followingTail).toBe(false);
+      h.list.scrollTop = h.list.scrollHeight - h.list.clientHeight - 20;
+      h.list.dispatch("scroll");
+      expect(h.reading.pending).toBe(true);
+      expect(h.reading.followingTail).toBe(false);
+
+      // Tail-batch prepend captures anchor right before commit and cancels pending sampling.
+      h.viewport.beginPreserving({
+        anchorKey: "row-anchor",
+        anchorTop: h.getAnchorTop(),
+        scrollTop: h.list.scrollTop,
+      });
+      h.prependPixels(800);
+      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(h.reading.pending).toBe(false);
+      expect(h.reading.followingTail).toBe(true);
+      expect(h.viewport.preserving).toBe(false);
+
+      // Bounded tail must stay non-following even when near the temporary bottom edge.
+      h.reading.pauseFollowing();
+      h.reading.setTailBounded(true);
+      h.list.scrollTop = h.list.scrollHeight - h.list.clientHeight - 30;
+      h.list.dispatch("scroll");
+      h.list.scrollTop = h.list.scrollHeight - h.list.clientHeight - 15;
+      h.list.dispatch("scroll");
+      h.viewport.beginPreserving({
+        anchorKey: "row-anchor",
+        anchorTop: h.getAnchorTop(),
+        scrollTop: h.list.scrollTop,
+      });
+      h.prependPixels(400);
+      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(h.reading.followingTail).toBe(false);
+    } finally {
+      navigation.dispose();
+      h.cleanup();
+    }
+  });
+
+  it("does not revert explicit Home/PageUp keyboard navigation or brisk upward wheel scrolls during an active PrependGuard", () => {
+    const h = setupPrependHarness();
+    const originalKeyboardEvent = globalThis.KeyboardEvent;
+    const originalWheelEvent = globalThis.WheelEvent;
+    class FakeKeyboardEvent {
+      readonly type: string;
+      readonly key: string;
+      readonly shiftKey: boolean;
+      readonly target: unknown;
+      constructor(type: string, init: { key: string; shiftKey?: boolean; target?: unknown }) {
+        this.type = type;
+        this.key = init.key;
+        this.shiftKey = init.shiftKey ?? false;
+        this.target = init.target ?? null;
+      }
+    }
+    class FakeWheelEvent {
+      readonly type: string;
+      readonly deltaY: number;
+      readonly deltaMode: number;
+      readonly target: unknown;
+      constructor(type: string, init: { deltaY: number; deltaMode?: number; target?: unknown }) {
+        this.type = type;
+        this.deltaY = init.deltaY;
+        this.deltaMode = init.deltaMode ?? 0;
+        this.target = init.target ?? null;
+      }
+    }
+    globalThis.KeyboardEvent = FakeKeyboardEvent as unknown as typeof KeyboardEvent;
+    globalThis.WheelEvent = FakeWheelEvent as unknown as typeof WheelEvent;
+    try {
+      // Case 1: Home after tail-hydration prepend + stopPreserving() must stay at top (0).
+      h.list.scrollTop = 100;
+      h.viewport.beginPreserving();
+      h.prependPixels(1000);
+      h.viewport.preserve(true);
+      h.viewport.stopPreserving();
+      expect(h.list.scrollTop).toBe(1100);
+
+      h.list.dispatch(
+        "keydown",
+        new FakeKeyboardEvent("keydown", { key: "Home", target: h.list }) as unknown as Record<
+          string,
+          unknown
+        >,
+      );
+      h.list.scrollTop = 0;
+      h.list.dispatch("scroll");
+      h.advanceMs(16);
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(0);
+
+      // Case 2: PageUp must also release PrependGuard rather than snapping back.
+      h.list.scrollTop = 200;
+      h.viewport.beginPreserving();
+      h.prependPixels(1000);
+      h.viewport.preserve(true);
+      h.viewport.stopPreserving();
+      expect(h.list.scrollTop).toBe(1200);
+
+      h.list.dispatch(
+        "keydown",
+        new FakeKeyboardEvent("keydown", { key: "PageUp", target: h.list }) as unknown as Record<
+          string,
+          unknown
+        >,
+      );
+      h.list.scrollTop = 500;
+      h.list.dispatch("scroll");
+      h.advanceMs(16);
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(500);
+
+      // Case 3: Brisk upward wheel flick after a small prepend (100px) must not snap back.
+      h.list.scrollTop = 500;
+      h.viewport.beginPreserving();
+      h.prependPixels(100);
+      h.viewport.preserve(true);
+      h.viewport.stopPreserving();
+      expect(h.list.scrollTop).toBe(600);
+
+      h.list.dispatch(
+        "wheel",
+        new FakeWheelEvent("wheel", { deltaY: -250, target: h.list }) as unknown as Record<
+          string,
+          unknown
+        >,
+      );
+      h.list.scrollTop = 350;
+      h.list.dispatch("scroll");
+      h.advanceMs(16);
+      h.raf.flushFrame();
+      expect(h.list.scrollTop).toBe(350);
+    } finally {
+      globalThis.KeyboardEvent = originalKeyboardEvent;
+      globalThis.WheelEvent = originalWheelEvent;
       h.cleanup();
     }
   });

@@ -91,6 +91,7 @@ const PREPEND_GUARD_MIN_MS = 300;
 const PREPEND_GUARD_MAX_MS = 1000;
 const PREPEND_GUARD_MIN_FRAMES = 6;
 const PREPEND_GUARD_DOWNWARD_RELEASE_PX = 24;
+const UPWARD_GESTURE_BUDGET_TTL_MS = 120;
 const TOUCH_REVERSE_JITTER_PX = 20;
 const TOP_REBOUND_MAX_TOP_PX = 240;
 const TOP_REBOUND_MAX_DELTA_PX = 64;
@@ -196,6 +197,8 @@ export class ChatViewport {
   private prependGuard: PrependGuard | null = null;
   private touchY: number | null = null;
   private touchDownwardAccum = 0;
+  private upwardGestureBudget = 0;
+  private upwardGestureBudgetExpiresAt = 0;
   private viewportWidth: number | null = null;
   private wideTables = new Set<HTMLElement>();
   private lastLayoutWidth: {
@@ -314,6 +317,8 @@ export class ChatViewport {
     this.turns = [];
     this.touchY = null;
     this.touchDownwardAccum = 0;
+    this.upwardGestureBudget = 0;
+    this.upwardGestureBudgetExpiresAt = 0;
     this.viewportWidth = null;
     this.lastLayoutWidth = null;
     this.clearScrollableAncestorCache();
@@ -1102,11 +1107,28 @@ export class ChatViewport {
 
   private clearPrependGuard(): void {
     const guard = this.prependGuard;
+    this.upwardGestureBudget = 0;
+    this.upwardGestureBudgetExpiresAt = 0;
     if (guard === null) return;
     if (guard.frameId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(guard.frameId);
     }
     this.prependGuard = null;
+  }
+
+  private addUpwardGestureBudget(px: number): void {
+    if (px <= 0) return;
+    const now = this.now();
+    const base = now <= this.upwardGestureBudgetExpiresAt ? this.upwardGestureBudget : 0;
+    this.upwardGestureBudget = base + px;
+    this.upwardGestureBudgetExpiresAt = now + UPWARD_GESTURE_BUDGET_TTL_MS;
+  }
+
+  private normalizeWheelDelta(event: WheelEvent): number {
+    const raw = Math.abs(event.deltaY);
+    if (event.deltaMode === 1) return raw * 40;
+    if (event.deltaMode === 2) return raw * (this.elements?.scroller.clientHeight || 400);
+    return raw;
   }
 
   private resolvePrependGuardAnchor(guard: PrependGuard): {
@@ -1135,6 +1157,10 @@ export class ChatViewport {
   }
 
   private syncPrependGuardAfterUpwardScroll(guard: PrependGuard, metrics: ViewportMetrics): void {
+    if (metrics.top <= guard.preTop - 16) {
+      this.clearPrependGuard();
+      return;
+    }
     const elements = this.elements;
     guard.expectedTop = metrics.top;
     if (guard.recoveredTop !== null && Math.abs(metrics.top - guard.recoveredTop) > 16) {
@@ -1203,6 +1229,7 @@ export class ChatViewport {
         }
         if (metrics.top < guard.expectedTop - 0.5) {
           this.syncPrependGuardAfterUpwardScroll(guard, metrics);
+          if (this.prependGuard !== guard) return;
         }
       }
       if (this.isPrependGuardExpired(guard)) {
@@ -1460,10 +1487,24 @@ export class ChatViewport {
     const guard = this.prependGuard;
     if (guard === null) return null;
     const drop = guard.expectedTop - metrics.top;
-    const staleLargeDrop = drop > Math.max(200, guard.delta * 0.5);
+    const budget =
+      drop > 0.5 && this.now() <= this.upwardGestureBudgetExpiresAt ? this.upwardGestureBudget : 0;
+    const unexplainedDrop = Math.max(0, drop - budget);
+    const staleLargeDrop =
+      unexplainedDrop > Math.max(200, guard.delta * 0.5) &&
+      metrics.top <= guard.preTop + Math.max(64, guard.delta * 0.25);
     const snappedBackToPreTop =
-      drop > Math.max(40, guard.delta * 0.75) && metrics.top <= guard.preTop + 16;
-    if (!staleLargeDrop && !snappedBackToPreTop) return null;
+      unexplainedDrop > Math.max(40, guard.delta * 0.75) && metrics.top <= guard.preTop + 16;
+    if (!staleLargeDrop && !snappedBackToPreTop) {
+      if (drop > 0.5 && budget > 0) {
+        const remaining = Math.max(0, budget - drop);
+        this.upwardGestureBudget = remaining;
+        if (remaining === 0) this.upwardGestureBudgetExpiresAt = 0;
+      }
+      return null;
+    }
+    this.upwardGestureBudget = 0;
+    this.upwardGestureBudgetExpiresAt = 0;
     // WebKit's scrolling thread can briefly commit a pre-prepend offset after a main-thread jump.
     const anchor = this.resolvePrependGuardAnchor(guard);
     const rowTop =
@@ -1691,6 +1732,7 @@ export class ChatViewport {
       (typeof TouchEvent !== "undefined" && event instanceof TouchEvent) ||
       event.type === "touchstart" ||
       event.type === "touchmove";
+    let touchMoveDeltaY = 0;
     if (isTouch) {
       const y = "touches" in event ? (event as TouchEvent).touches?.[0]?.clientY : undefined;
       // Direction is unknown at touchstart. Wait for touchmove before releasing
@@ -1711,6 +1753,7 @@ export class ChatViewport {
       this.touchY = y;
       if (deltaY > 0) {
         this.touchDownwardAccum = 0;
+        touchMoveDeltaY = deltaY;
         older = true;
       } else {
         older = false;
@@ -1764,8 +1807,8 @@ export class ChatViewport {
       this.clearWidthResizeLock();
     }
     // Keep an in-flight paging anchor while the reader continues upward toward
-    // older messages; only downward or non-paging gestures release it.
-    if (!older) this.clearPrependGuard();
+    // older messages; explicit keyboard navigation and non-paging gestures release the prepend guard.
+    if (!older || event.type === "keydown") this.clearPrependGuard();
     if (this.paging !== null && !older) {
       this.stopPreserving();
       this.events?.interact();
@@ -1774,6 +1817,11 @@ export class ChatViewport {
       if ((isWheel || isTouch) && this.prependGuard !== null) {
         const metrics = this.metrics();
         if (metrics !== null && this.recoverStalePrependOverwrite(metrics) !== null) return;
+        if (isWheel) {
+          this.addUpwardGestureBudget(this.normalizeWheelDelta(event as WheelEvent));
+        } else if (isTouch && touchMoveDeltaY > 0) {
+          this.addUpwardGestureBudget(touchMoveDeltaY);
+        }
       }
       this.events?.olderIntent();
     }

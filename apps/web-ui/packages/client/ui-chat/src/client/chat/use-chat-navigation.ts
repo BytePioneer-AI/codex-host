@@ -159,6 +159,7 @@ export class ChatNavigation {
     if (landing === null) return false;
     if (historyPrepended) this.startPrependCooldown();
     this.reading.preservePosition(landing);
+    if (this.reading.followingTail) this.viewport.stopPreserving();
     return true;
   }
 

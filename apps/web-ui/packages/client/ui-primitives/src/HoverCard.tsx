@@ -218,20 +218,44 @@ export function HoverCard({
           : r.top;
       setPos({ left: r.right + ANCHOR_GAP, top });
     };
+    let frameId: number | null = null;
+    const schedulePlace = (): void => {
+      if (frameId !== null) return;
+      if (typeof requestAnimationFrame === "function") {
+        frameId = requestAnimationFrame(() => {
+          frameId = null;
+          place();
+        });
+      } else {
+        place();
+      }
+    };
+    const onScroll = (event: Event): void => {
+      const wrapper = rootRef.current;
+      if (wrapper === null) return;
+      const target = event.target;
+      if (target instanceof Node && target !== document && !target.contains(wrapper)) {
+        return;
+      }
+      schedulePlace();
+    };
     place();
     const observer =
       (variant === "preview" || inline) && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(place)
+        ? new ResizeObserver(schedulePlace)
         : null;
     for (const element of [cardRef.current, rootRef.current, widthAnchorRef?.current]) {
       if (element !== null && element !== undefined) observer?.observe(element);
     }
-    window.addEventListener("scroll", place, true);
-    window.addEventListener("resize", place);
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    window.addEventListener("resize", schedulePlace, { passive: true });
     return () => {
+      if (frameId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(frameId);
+      }
       observer?.disconnect();
-      window.removeEventListener("scroll", place, true);
-      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", schedulePlace);
     };
   }, [open, variant, widthAnchorRef, positioned, inline]);
 

@@ -56,10 +56,10 @@ function daysSince(raw: string | undefined, nowMs: number): number | null {
   return Math.max(0, (nowMs - timestamp) / DAY_MS);
 }
 
-export function isHostExtensionDeprecated(
-  entry: Pick<HostExtensionCatalogEntry, "deprecation">,
+export function isHostExtensionArchived(
+  entry: Pick<HostExtensionCatalogEntry, "archived">,
 ): boolean {
-  return entry.deprecation !== undefined;
+  return entry.archived === true;
 }
 
 /**
@@ -458,7 +458,7 @@ export function selectFeaturedHostExtensions(
   entries: readonly HostExtensionCatalogEntry[],
   options: SelectFeaturedHostExtensionsOptions = {},
 ): HostExtensionCatalogEntry[] {
-  const activeEntries = entries.filter((entry) => !isHostExtensionDeprecated(entry));
+  const activeEntries = entries.filter((entry) => !isHostExtensionArchived(entry));
   if (activeEntries.length === 0) return [];
   const fallbackLimit = Math.max(0, Math.floor(options.limit ?? HOST_EXTENSION_FEATURED_LIMIT));
   const nowMs = options.nowMs ?? Date.now();
@@ -586,27 +586,27 @@ export function rankHostExtensionCatalogEntries(
 
   if (!host) {
     const active: HostExtensionCatalogEntry[] = [];
-    const deprecated: HostExtensionCatalogEntry[] = [];
+    const archived: HostExtensionCatalogEntry[] = [];
     for (const entry of entries) {
-      (isHostExtensionDeprecated(entry) ? deprecated : active).push(entry);
+      (isHostExtensionArchived(entry) ? archived : active).push(entry);
     }
     active.sort(compareCore);
-    deprecated.sort(compareCore);
+    archived.sort(compareCore);
     const orderedActive =
       options.applyDiversity && !normalizedQuery && sortMode === "recommended"
         ? applyTopWindowDiversity(active, nowMs)
         : active;
-    return [...orderedActive, ...deprecated];
+    return [...orderedActive, ...archived];
   }
 
   const compatibleActive: HostExtensionCatalogEntry[] = [];
   const incompatibleActive: HostExtensionCatalogEntry[] = [];
-  const compatibleDeprecated: HostExtensionCatalogEntry[] = [];
-  const incompatibleDeprecated: HostExtensionCatalogEntry[] = [];
+  const compatibleArchived: HostExtensionCatalogEntry[] = [];
+  const incompatibleArchived: HostExtensionCatalogEntry[] = [];
   for (const entry of entries) {
     const isCompat = isHostExtensionCompatibleWithHost(entry, host);
-    if (isHostExtensionDeprecated(entry)) {
-      (isCompat ? compatibleDeprecated : incompatibleDeprecated).push(entry);
+    if (isHostExtensionArchived(entry)) {
+      (isCompat ? compatibleArchived : incompatibleArchived).push(entry);
     } else if (isCompat) {
       compatibleActive.push(entry);
     } else {
@@ -616,8 +616,8 @@ export function rankHostExtensionCatalogEntries(
 
   compatibleActive.sort(compareCore);
   incompatibleActive.sort(compareCore);
-  compatibleDeprecated.sort(compareCore);
-  incompatibleDeprecated.sort(compareCore);
+  compatibleArchived.sort(compareCore);
+  incompatibleArchived.sort(compareCore);
 
   const orderedCompatible =
     options.applyDiversity && !normalizedQuery && sortMode === "recommended"
@@ -627,7 +627,7 @@ export function rankHostExtensionCatalogEntries(
   return [
     ...orderedCompatible,
     ...incompatibleActive,
-    ...compatibleDeprecated,
-    ...incompatibleDeprecated,
+    ...compatibleArchived,
+    ...incompatibleArchived,
   ];
 }

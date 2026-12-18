@@ -6,6 +6,7 @@ import {
 import { consoleMessages } from "../console/messages.js";
 import { createRemoteConnectionsPage } from "./remote-connections-page.js";
 import { createMobileWebPage, type RendererMobileWebClient } from "./mobile-web-page.js";
+import { createSponsorSettingsPage } from "./sponsor-page.js";
 import type { RemoteConnectionsControl } from "../remote-connections-control.js";
 import type {
   ReleaseAnnouncement,
@@ -137,6 +138,7 @@ export const DEFAULT_RENDERER_SETTINGS_PAGE_IDS = [
   "appearance",
   "updates",
   "about",
+  "sponsor",
 ] as const;
 
 export type DefaultRendererSettingsPageId = (typeof DEFAULT_RENDERER_SETTINGS_PAGE_IDS)[number];
@@ -400,11 +402,33 @@ function aboutPage(
       tagline.textContent = messages.aboutTagline;
       brandMeta.append(titleRow, tagline);
       const client = getClient();
-      brand.append(
-        mark,
-        brandMeta,
-        createGitHubStarControl(document, messages, client, context.signal, true),
+      const brandActions = createGitHubStarControl(
+        document,
+        messages,
+        client,
+        context.signal,
+        true,
       );
+      if (context.navigateToPage) {
+        const navigateToSponsor = context.navigateToPage;
+        const sponsorButton = document.createElement("button");
+        sponsorButton.type = "button";
+        sponsorButton.className = "settings-github-pill";
+        const heartWrap = document.createElement("span");
+        heartWrap.style.display = "inline-flex";
+        heartWrap.style.alignItems = "center";
+        heartWrap.style.color = "light-dark(#e11d48, #fb7185)";
+        heartWrap.setAttribute("aria-hidden", "true");
+        heartWrap.append(createRendererSettingsIcon("heart", 14));
+        const sponsorLabel = document.createElement("span");
+        sponsorLabel.textContent = messages.aboutSponsorButton;
+        sponsorButton.append(heartWrap, sponsorLabel);
+        sponsorButton.addEventListener("click", () => {
+          navigateToSponsor("sponsor");
+        });
+        brandActions.append(sponsorButton);
+      }
+      brand.append(mark, brandMeta, brandActions);
 
       const introduction = document.createElement("div");
       introduction.className = "settings-about-copy";
@@ -415,7 +439,15 @@ function aboutPage(
       }
       const starCallout = document.createElement("p");
       starCallout.className = "settings-about-star-callout";
-      starCallout.textContent = messages.aboutStarCallout;
+      const starCalloutWrap = document.createElement("span");
+      starCalloutWrap.style.display = "inline-flex";
+      starCalloutWrap.style.alignItems = "center";
+      starCalloutWrap.style.flex = "none";
+      starCalloutWrap.setAttribute("aria-hidden", "true");
+      starCalloutWrap.append(createRendererSettingsIcon("star-filled", 14));
+      const starCalloutText = document.createElement("span");
+      starCalloutText.textContent = messages.aboutStarCallout;
+      starCallout.append(starCalloutWrap, starCalloutText);
       panel.append(brand, introduction, starCallout);
 
       const linksGroup = document.createElement("section");
@@ -1341,6 +1373,7 @@ export function createDefaultRendererSettingsPages(
     }),
     updatesPage(messages, getUpdateClient),
     aboutPage(messages, getUpdateClient),
+    createSponsorSettingsPage(messages, getUpdateClient),
   ]);
 }
 

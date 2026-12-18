@@ -8,7 +8,6 @@ import {
   IconChevronRightOutlineRegular,
   IconCloseOutlineRegular,
   IconDownloadOutlineRegular,
-  IconInfoOutlineRegular,
   IconRightUpOutlineRegular,
   IconShieldOutlineRegular,
   IconTrashOutlineRegular,
@@ -49,7 +48,6 @@ import {
   itemCapabilities,
   itemTargets,
   parseSafeHttpUrl,
-  resolveExtensionDeprecation,
   resolveOptionalLocalizedText,
   type ExtensionLocale,
   type HostExtensionValidItem,
@@ -101,8 +99,6 @@ export interface WebExtensionDetailModalProps {
   readonly likes?: number | undefined;
   readonly myLikes?: number | undefined;
   readonly onLike?: ((extensionId: string) => void) | undefined;
-  readonly catalogById?: ReadonlyMap<string, HostExtensionCatalogEntry> | undefined;
-  readonly onSelectExtension?: ((extensionId: string) => void) | undefined;
 }
 
 const MARKDOWN_CLASSES = {
@@ -282,8 +278,6 @@ export function WebExtensionDetailModal({
   likes,
   myLikes = 0,
   onLike,
-  catalogById,
-  onSelectExtension,
 }: WebExtensionDetailModalProps): ReactNode {
   const [confirmingUninstall, setConfirmingUninstall] = useState(false);
   const [activeScreenshotKey, setActiveScreenshotKey] = useState<string | null>(null);
@@ -484,7 +478,6 @@ export function WebExtensionDetailModal({
     : catalogEntry
       ? catalogCapabilities(catalogEntry)
       : null;
-  const deprecation = resolveExtensionDeprecation(catalogEntry, catalogById, locale, t);
   const targets = validItem ? itemTargets(validItem) : (catalogEntry?.targets ?? []);
   const platformBadge = derivePlatformBadge(targets, t);
   const platformIncompatible =
@@ -583,11 +576,6 @@ export function WebExtensionDetailModal({
                   {statusBadge && (
                     <span className={css.statusBadge} data-tone={statusBadge.tone}>
                       {statusBadge.label}
-                    </span>
-                  )}
-                  {deprecation && (
-                    <span className={css.deprecationBadge} data-deprecation-kind={deprecation.kind}>
-                      {deprecation.badgeLabel}
                     </span>
                   )}
                   {updateAvailable &&
@@ -765,7 +753,7 @@ export function WebExtensionDetailModal({
               {!isInstalled && catalogEntry && (
                 <>
                   <Button
-                    variant={deprecation ? "outline" : "primary"}
+                    variant="primary"
                     size="sm"
                     disabled={controlsDisabled || !canInstall}
                     aria-busy={pendingAction === "install"}
@@ -932,43 +920,6 @@ export function WebExtensionDetailModal({
               <span>{alert.text}</span>
             </div>
           ))}
-
-          {deprecation && (
-            <div
-              className={css.deprecationBanner}
-              data-deprecation-kind={deprecation.kind}
-              role="note"
-            >
-              <IconInfoOutlineRegular size={15} className={css.deprecationBannerIcon} />
-              <div className={css.deprecationBannerBody}>
-                <div className={css.deprecationBannerHeader}>
-                  <span className={css.deprecationBannerTitle}>{deprecation.badgeLabel}</span>
-                  {deprecation.since && (
-                    <span className={css.deprecationSince}>
-                      {t("extensions.deprecation.since", { since: deprecation.since })}
-                    </span>
-                  )}
-                </div>
-                <p className={css.deprecationBannerText}>{deprecation.detailNoticeText}</p>
-                {deprecation.reasonText && (
-                  <p className={css.deprecationBannerReason}>{deprecation.reasonText}</p>
-                )}
-                {deprecation.replacementEntry && onSelectExtension && (
-                  <div className={css.deprecationBannerActions}>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => onSelectExtension(deprecation.replacementEntry!.id)}
-                    >
-                      {t("extensions.deprecation.viewReplacement", {
-                        name: deprecation.replacementName ?? deprecation.replacementEntry.id,
-                      })}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
 
           {currentTab === "changelog" ? (
             <section

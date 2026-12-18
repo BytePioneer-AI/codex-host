@@ -59,19 +59,6 @@ export const hostExtensionChangelogEntrySchema = z.object({
 });
 export type HostExtensionChangelogEntry = z.infer<typeof hostExtensionChangelogEntrySchema>;
 
-export const hostExtensionDeprecationReasonSchema = z.object({
-  en: z.string().trim().min(1).max(1024),
-  "zh-CN": z.string().trim().min(1).max(1024).optional(),
-});
-
-export const hostExtensionDeprecationSchema = z.object({
-  /** `"core"` when absorbed natively into CodexHost, or the successor extension ID. */
-  replacedBy: z.union([z.literal("core"), hostExtensionIdSchema]).optional(),
-  reason: hostExtensionDeprecationReasonSchema.optional(),
-  since: z.string().trim().min(1).max(64).optional(),
-});
-export type HostExtensionDeprecation = z.infer<typeof hostExtensionDeprecationSchema>;
-
 const { downloadUrl, ...catalogMetadata } = desktopExtensionCatalogEntrySchema.shape;
 export const hostExtensionCatalogEntrySchema = z
   .object({
@@ -94,7 +81,7 @@ export const hostExtensionCatalogEntrySchema = z
     downloads7d: z.number().int().min(0).optional(),
     featured: z.boolean().optional(),
     featuredOrder: z.int().nonnegative().optional(),
-    deprecation: hostExtensionDeprecationSchema.optional(),
+    archived: z.boolean().optional(),
     changelog: z.array(hostExtensionChangelogEntrySchema).max(20).optional(),
   })
   .refine(({ targets, apis }) => {

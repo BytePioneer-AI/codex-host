@@ -11,7 +11,6 @@ import {
   IconCheckCircleFillRegular,
   IconCheckOutlineRegular,
   IconDownloadOutlineRegular,
-  IconInfoOutlineRegular,
   IconWarningTriangleOutlineRegular,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
@@ -263,19 +262,7 @@ export interface WebExtensionCardProps {
   readonly update?:
     { readonly version: string; readonly label: string; readonly action?: ReactNode } | undefined;
   readonly attention?: { readonly tone: "warning" | "danger"; readonly text: string } | undefined;
-  readonly deprecated?: boolean | undefined;
-  readonly deprecationBadge?:
-    { readonly kind: "core" | "extension" | "retired"; readonly label: string } | undefined;
-  readonly deprecationReason?: string | null | undefined;
-  readonly deprecationAction?:
-    { readonly label: string; readonly onSelect: () => void } | undefined;
-  readonly deprecationNotice?:
-    | {
-        readonly text: string;
-        readonly actionLabel?: string | undefined;
-        readonly onAction?: (() => void) | undefined;
-      }
-    | undefined;
+  readonly archived?: boolean | undefined;
   readonly secondaryAction?: ReactNode;
   readonly actionControl: ReactNode;
   readonly busy?: boolean | undefined;
@@ -309,11 +296,7 @@ export function WebExtensionCard({
   stateBadge,
   update,
   attention,
-  deprecated = false,
-  deprecationBadge,
-  deprecationReason,
-  deprecationAction,
-  deprecationNotice,
+  archived = false,
   secondaryAction,
   actionControl,
   busy = false,
@@ -411,11 +394,6 @@ export function WebExtensionCard({
       {stateBadge !== undefined && (
         <span className={css.stateBadge} data-tone={stateBadge.tone}>
           {stateBadge.label}
-        </span>
-      )}
-      {deprecationBadge !== undefined && (
-        <span className={css.deprecationBadge} data-deprecation-kind={deprecationBadge.kind}>
-          {deprecationBadge.label}
         </span>
       )}
       {incompatiblePlatformLabel && (
@@ -593,7 +571,7 @@ export function WebExtensionCard({
       data-card-kind={cardKind}
       data-layout={layout}
       data-install-state={installState}
-      data-deprecated={deprecated ? "true" : undefined}
+      data-archived={archived ? "true" : undefined}
       data-busy={busy ? "true" : undefined}
       data-update-available={update ? "true" : undefined}
       tabIndex={0}
@@ -652,49 +630,6 @@ export function WebExtensionCard({
               <p className={css.rowDescription} title={trimmedDescription}>
                 {trimmedDescription}
               </p>
-            )}
-            {(deprecationReason || deprecationAction) && (
-              <div className={css.cardDeprecationReason}>
-                {deprecationReason && <span>{deprecationReason}</span>}
-                {deprecationAction && (
-                  <button
-                    type="button"
-                    className={css.inlineReplacementLink}
-                    data-action="open-replacement"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      deprecationAction.onSelect();
-                    }}
-                    onKeyDown={(event) => event.stopPropagation()}
-                  >
-                    <span>{deprecationAction.label}</span>
-                    <span aria-hidden="true">→</span>
-                  </button>
-                )}
-              </div>
-            )}
-            {deprecationNotice !== undefined && (
-              <div className={css.cardDeprecationNotice} role="note">
-                <IconInfoOutlineRegular size={13} className={css.cardDeprecationNoticeIcon} />
-                <div className={css.cardDeprecationNoticeBody}>
-                  <span>{deprecationNotice.text}</span>
-                  {deprecationNotice.actionLabel && deprecationNotice.onAction && (
-                    <button
-                      type="button"
-                      className={css.inlineReplacementLink}
-                      data-action="open-replacement"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        deprecationNotice.onAction!();
-                      }}
-                      onKeyDown={(event) => event.stopPropagation()}
-                    >
-                      <span>{deprecationNotice.actionLabel}</span>
-                      <span aria-hidden="true">→</span>
-                    </button>
-                  )}
-                </div>
-              </div>
             )}
             {attention !== undefined && (
               <div className={css.cardAttention} data-tone={attention.tone} role="alert">

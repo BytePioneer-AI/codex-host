@@ -120,7 +120,7 @@ import {
 } from "./group-member-tree.ts";
 import { ThreadTreeRows, GroupThreadTreeBranch } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
-import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
+import { navigateSidebar, scheduleSidebarTabStop, syncSidebarTabStop } from "./sidebar-keyboard.ts";
 import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
 import { SessionListError } from "./SessionListError.tsx";
 import { SessionListExpansion } from "./SessionListExpansion.tsx";
@@ -3218,7 +3218,7 @@ function SearchResults({
     : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
 
   useLayoutEffect(() => {
-    syncSidebarTabStop(treeRef.current);
+    scheduleSidebarTabStop(treeRef.current);
   }, [currentId, results, treeRef]);
 
   return (

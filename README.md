@@ -8,12 +8,6 @@
   </picture>
 </p>
 
-<p>
-  <strong>English</strong> ·
-  <a href="docs/project/README.zh-CN.md">简体中文</a> ·
-  <a href="docs/project/README.ko.md">한국어</a>
-</p>
-
 <h2>Codex-grade interface. Multi-agent collaboration that just works.</h2>
 
 <p>
@@ -22,10 +16,25 @@
 </p>
 
 <p>
-  <b><a href="#download--install">Download CodexHost</a></b> &nbsp;·&nbsp;
-  <a href="https://chost.dev/en">Website →</a> &nbsp;·&nbsp;
+  <b><a href="#download--install">Download</a></b> &nbsp;·&nbsp;
+  <a href="https://chost.dev/en">Website</a> &nbsp;·&nbsp;
   <a href="#faq">FAQ</a> &nbsp;·&nbsp;
-  <a href="#微信交流群">微信交流群</a>
+  <a href="#微信交流群">加入微信群</a> &nbsp;·&nbsp;
+  <a href="docs/project/README.zh-CN.md">简体中文</a>
+</p>
+
+<p>
+  <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="release" src="https://img.shields.io/github/v/release/BytePioneer-AI/codex-host?label=release&style=flat-square&labelColor=262a30&color=0d9488" /></a>
+  <a href="https://github.com/BytePioneer-AI/codex-host/releases"><img alt="downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fext-stats.chost.dev%2Fbadges%2Fdownloads.json&style=flat-square&labelColor=262a30" /></a>
+  <a href="#download--install"><img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Win%20%C2%B7%20Linux-444c56?style=flat-square&labelColor=262a30" /></a>
+  <a href="https://linux.do"><img alt="LINUX DO" src="docs/imgs/badge-linuxdo.svg" /></a>
+</p>
+
+<a id="sponsors"></a>
+<p><sub>Sponsored by · <a href="mailto:hello@chost.dev?subject=CodexHost%20Sponsorship">Become a sponsor</a></sub></p>
+
+<p>
+  <a href="https://ext-stats.chost.dev/go/vibeapi?src=en"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/imgs/sponsors/card-vibeapi-en-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/imgs/sponsors/card-vibeapi-en-light.svg" /><img src="docs/imgs/sponsors/card-vibeapi-en-light.svg" alt="VibeAPI — Unified Codex, Claude and leading AI model APIs" width="385" /></picture></a>&nbsp;&nbsp;<a href="https://ext-stats.chost.dev/go/mtnapi?src=en"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/imgs/sponsors/card-mtnapi-en-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/imgs/sponsors/card-mtnapi-en-light.svg" /><img src="docs/imgs/sponsors/card-mtnapi-en-light.svg" alt="Mountains API — Affordable ChatGPT and image generation APIs" width="385" /></picture></a>
 </p>
 
 <br />
@@ -37,28 +46,6 @@
 </picture>
 
 </div>
-
----
-
-<a id="sponsors"></a>
-
-<details open>
-<summary><b>Sponsors</b></summary>
-
-<br />
-
-<table>
-<tr>
-<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/vibeapi?src=en"><img src="docs/imgs/sponsors/vibeapi.jpg" alt="VibeAPI" width="145" /></a></td>
-<td>Thanks to <b>VibeAPI</b> for sponsoring CodexHost! Built for developers and teams, VibeAPI provides unified access to Codex, Claude, and leading AI models with a traceable self-managed account pool, 99.9% SLA, 95%+ cache hit rate, 24/7 human support, and enterprise invoicing. <a href="https://ext-stats.chost.dev/go/vibeapi?src=en">Learn more about VibeAPI →</a></td>
-</tr>
-<tr>
-<td width="160" align="center"><a href="https://ext-stats.chost.dev/go/mtnapi?src=en"><img src="docs/imgs/sponsors/mtnapi.png" alt="Mountains API" width="145" /></a></td>
-<td>Thanks to <b>Mountains API</b> for sponsoring CodexHost! Try Mountains API to access ChatGPT models at lower prices. Check in daily to earn credits, and look out for occasional top-up deals. Sign up now and submit a support ticket to claim 1.00 in API credit! <a href="https://ext-stats.chost.dev/go/mtnapi?src=en">Sign up for Mountains API →</a></td>
-</tr>
-</table>
-
-</details>
 
 ---
 

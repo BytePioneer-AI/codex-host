@@ -1,10 +1,7 @@
 /** Window-chrome controls for the fully hidden sidebar (frame shell.leading seat). */
 import clsx from "clsx";
-import {
-  IconNewChatOutlineRegular,
-  IconPanelLeftOutlineRegular,
-  Tooltip,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { PanelLeft, SquarePen } from "lucide-react";
+import { Tooltip } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { InjectFace, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 // Type-only: pulls the frame's shell.leading slot and root standard hook declarations.
 import type {} from "@deepseek-ai/dsh-client-ui-layout/client";
@@ -65,7 +62,7 @@ export function HeaderLeadingControls({
             toggleSidebar();
           }}
         >
-          <IconPanelLeftOutlineRegular size={16} className={css.sidebarIcon} />
+          <PanelLeft size={15} strokeWidth={1.7} className={css.sidebarIcon} aria-hidden="true" />
           {indicator !== undefined && (
             <span className={css.indicator} data-indicator={indicator} aria-hidden="true" />
           )}
@@ -81,7 +78,7 @@ export function HeaderLeadingControls({
             startSession();
           }}
         >
-          <IconNewChatOutlineRegular size={16} />
+          <SquarePen size={15} strokeWidth={1.7} aria-hidden="true" />
         </button>
       </Tooltip>
     </div>

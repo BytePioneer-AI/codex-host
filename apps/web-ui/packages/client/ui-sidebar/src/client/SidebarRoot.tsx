@@ -28,10 +28,8 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { ChevronDown, PanelLeft, SquarePen } from "lucide-react";
 import {
-  IconNewChatOutlineMedium,
-  IconNewChatOutlineRegular,
-  IconPanelLeftOutlineRegular,
   isDarwinDesktop,
   ShortcutKeys,
   Tooltip,
@@ -394,9 +392,11 @@ export function SidebarRoot({
           toggleSidebar();
         }}
       >
-        <IconPanelLeftOutlineRegular
+        <PanelLeft
           className={css.panelIcon}
-          size={wide || windowsTitlebar ? 16 : 18}
+          size={wide || windowsTitlebar ? 15 : 17}
+          strokeWidth={1.7}
+          aria-hidden="true"
         />
         {!wide && renderSlot("sidebar.toggle.badge", {})}
       </button>
@@ -505,11 +505,11 @@ export function SidebarRoot({
           >
             <span className={css.newSessionLabelMask}>
               <span className={css.newSessionContent}>
-                {wide ? (
-                  <IconNewChatOutlineMedium size={18} />
-                ) : (
-                  <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />
-                )}
+                <SquarePen
+                  size={wide ? 15 : windowsTitlebar ? 15 : 17}
+                  strokeWidth={1.7}
+                  aria-hidden="true"
+                />
                 {wide && (
                   <span className={clsx(css.newSessionLabel, css.wide)}>{t("session.new")}</span>
                 )}
@@ -531,25 +531,15 @@ export function SidebarRoot({
               aria-expanded={panelsExpanded}
               onClick={togglePanelsExpanded}
             >
-              <svg
+              <ChevronDown
                 className={clsx(
                   css.panelToggleChevron,
                   panelsExpanded && css.panelToggleChevronOpen,
                 )}
-                width="14"
-                height="14"
-                viewBox="0 0 14 14"
-                fill="none"
+                size={13}
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                <path
-                  d="M3.75 5.5L7 8.75L10.25 5.5"
-                  stroke="currentColor"
-                  strokeWidth="1.45"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              />
             </button>
           </Tooltip>
         )}

@@ -1650,6 +1650,11 @@ it("preserves full group projection prefixes on Show more overflow keys", () => 
     threadChildrenOverflowKey("member-a", "recent-group:room-1:member-a"),
     "recent-group:room-1:overflow-children:member-a",
   );
+  assert.equal(threadTreeRowKeyPrefix("activity-group:room-1:member-a"), "activity-group:room-1:");
+  assert.equal(
+    threadChildrenOverflowKey("member-a", "activity-group:room-1:member-a"),
+    "activity-group:room-1:overflow-children:member-a",
+  );
 
   const children = Array.from({ length: THREAD_CHILDREN_INITIAL_LIMIT + 2 }, (_, idx) =>
     row(`child-${idx}`, "member-a", idx + 1),
@@ -1660,12 +1665,14 @@ it("preserves full group projection prefixes on Show more overflow keys", () => 
     new Map(),
   );
   const byId = indexThreadForest(forest);
-  const member = shiftThreadTreeDepth(byId.get(id("member-a"))!, 1, "group:room-1");
-  const keys = visibleThreadRowKeys(
-    [member],
-    { [id("member-a")]: true },
-    (nodeId) => `group:room-1:${nodeId}`,
-    { defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT },
-  );
-  assert.equal(keys.at(-1), `group:room-1:overflow-children:${id("member-a")}`);
+  for (const prefix of ["group:room-1", "activity-group:room-1"]) {
+    const member = shiftThreadTreeDepth(byId.get(id("member-a"))!, 1, prefix);
+    const keys = visibleThreadRowKeys(
+      [member],
+      { [id("member-a")]: true },
+      (nodeId) => `${prefix}:${nodeId}`,
+      { defaultChildLimit: THREAD_CHILDREN_INITIAL_LIMIT },
+    );
+    assert.equal(keys.at(-1), `${prefix}:overflow-children:${id("member-a")}`);
+  }
 });

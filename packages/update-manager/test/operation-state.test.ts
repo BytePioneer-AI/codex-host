@@ -19,7 +19,7 @@ afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recur
 async function status(
   root: string,
   name: string,
-  phase: "prepared" | "succeeded" | "failed",
+  phase: "prepared" | "waiting-for-exit" | "installing" | "restarting" | "succeeded" | "failed",
   updatedAt: number,
   serviceStopOutput?: string,
 ): Promise<string> {
@@ -168,6 +168,70 @@ describe("update operation state", () => {
     const recovered = await acquireUpdateOperationLock(root);
     if (!recovered) throw new Error("dead owner operation lock was not recovered");
     await recovered.release();
+  });
+
+  it.each(["waiting-for-exit", "installing", "restarting"] as const)(
+    "marks an interrupted %s status as failed with updater.log path when its owner is dead",
+    async (phase) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-interrupted-"));
+      roots.push(root);
+      const updatedAt = Math.floor(Date.now() / 1000) - 30;
+      const statusPath = await status(
+        root,
+        "update-interrupted",
+        phase,
+        updatedAt,
+        "Shared Host stopped\n",
+      );
+      const logPath = path.join(path.dirname(statusPath), "updater.log");
+      await writeFile(logPath, "codexhost updater: services stopped; starting installation\n");
+      await writeFile(
+        path.join(root, "active-update-v1.lock"),
+        `${JSON.stringify({ ownerPid: 999_999_999, statusPath })}\n`,
+      );
+
+      await recoverUpdateOperationLock(root);
+
+      expect(await isUpdateOperationActive(root)).toBe(false);
+      await expect(discoverRecentCompletedUpdateStatus(root)).resolves.toMatchObject({
+        statusPath,
+        status: {
+          phase: "failed",
+          updatedAt,
+          serviceStopOutput: "Shared Host stopped\n",
+          error: `Background Updater stopped unexpectedly during ${phase}; retry the update; updater log: ${logPath}`,
+        },
+      });
+      await cleanupTerminalUpdateState(root, {
+        now: (updatedAt + 200) * 1000,
+        retentionSeconds: 100,
+      });
+      await expect(discoverLatestUpdateStatus(root)).resolves.toBeNull();
+    },
+  );
+
+  it("finalizes an orphaned lockless installing status without disturbing a live owner", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "codexhost-update-orphan-"));
+    roots.push(root);
+    const liveStatusPath = await status(root, "update-live", "installing", 100);
+    await writeFile(
+      path.join(root, "active-update-v1.lock"),
+      `${JSON.stringify({ ownerPid: process.pid, statusPath: liveStatusPath })}\n`,
+    );
+
+    await recoverUpdateOperationLock(root);
+    expect(await isUpdateOperationActive(root)).toBe(true);
+    expect(JSON.parse(await readFile(liveStatusPath, "utf8"))).toMatchObject({
+      phase: "installing",
+    });
+
+    await rm(path.join(root, "active-update-v1.lock"));
+    await recoverUpdateOperationLock(root);
+    expect(JSON.parse(await readFile(liveStatusPath, "utf8"))).toMatchObject({
+      phase: "failed",
+      updatedAt: 100,
+      error: "Background Updater stopped unexpectedly during installing; retry the update",
+    });
   });
 
   it("cleans only old terminal operation directories", async () => {

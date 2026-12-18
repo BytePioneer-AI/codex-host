@@ -517,9 +517,13 @@ export function ApprovalCard({
         compositionEnded.current = true;
       }}
     >
-      <section className={clsx(css.card, busy && css.cardBusy)} aria-label={headline}>
+      <section
+        className={clsx(css.card, busy && css.cardBusy)}
+        aria-label={headline}
+        data-approval-risk={isTerminal ? "elevated" : "standard"}
+      >
         <div className={css.header}>
-          <div className={css.eyebrow}>
+          <div className={css.eyebrow} data-risk={isTerminal ? "elevated" : undefined}>
             <span className={css.categoryIcon} aria-hidden="true">
               {isTerminal ? (
                 <TerminalGlyph />

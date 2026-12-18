@@ -40,14 +40,14 @@
 
 .track {
   fill: none;
-  stroke: var(--dsw-alias-border-l3);
-  stroke-width: 2;
+  stroke: var(--dsw-alias-border-l2);
+  stroke-width: 1.75;
 }
 
 .fill {
   fill: none;
-  stroke: var(--dsw-alias-label-tertiary);
-  stroke-width: 2;
+  stroke: var(--dsw-alias-state-success-primary);
+  stroke-width: 1.75;
   stroke-linecap: round;
   transition: stroke-dasharray 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }

@@ -268,6 +268,7 @@ it.each([true, false])("forwards current Desktop runtime context (%s)", async (e
       {
         environment: {
           CODEXHOST_DATA_DIR: f.root,
+          CODEXHOST_SYSTEM_HTTP_PROXY: "service-marker",
           ...Object.fromEntries(
             Object.keys(desktopContext).map((key) => [key, "stale-service-value"]),
           ),
@@ -313,6 +314,8 @@ it.each([true, false])("forwards current Desktop runtime context (%s)", async (e
         CODEX_APP_TOOLS_PIPE_PATH: pipe,
         ...(enabled ? desktopContext : {}),
         BROWSER_USE_ACCESS_UNRELATED: "must-not-cross",
+        CODEXHOST_SYSTEM_HTTP_PROXY: "desktop-marker",
+        CODEXHOST_SYSTEM_HTTPS_PROXY: "desktop-only",
         CODEX_UNRELATED_CLIENT_SETTING: "must-not-cross",
         NODE_OPTIONS: "must-not-cross",
         UNRELATED_DESKTOP_SECRET: "must-not-cross",
@@ -323,6 +326,8 @@ it.each([true, false])("forwards current Desktop runtime context (%s)", async (e
     );
     expect(configured).toHaveLength(1);
     expect(configured[0]?.CODEX_APP_TOOLS_PIPE_PATH).toBe(pipe);
+    expect(configured[0]?.CODEXHOST_SYSTEM_HTTP_PROXY).toBe("service-marker");
+    expect(configured[0]).not.toHaveProperty("CODEXHOST_SYSTEM_HTTPS_PROXY");
     for (const [key, value] of Object.entries(desktopContext)) {
       if (enabled) expect(configured[0]?.[key]).toBe(value);
       else expect(configured[0]).not.toHaveProperty(key);

@@ -5,6 +5,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
+import { Filter } from "lucide-react";
 import {
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
@@ -184,21 +185,7 @@ function HostScopeWorkspacesEditor({
 }
 
 function FilterFunnelIcon() {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M2.2 3.2h11.6L9.4 8.4v4.1l-2.8-1.4V8.4L2.2 3.2Z" />
-    </svg>
-  );
+  return <Filter size={13} strokeWidth={1.7} aria-hidden="true" />;
 }
 
 export function HostScopeTabBar({ workspaces, state, onChange, t }: HostScopeFilterProps) {

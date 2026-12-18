@@ -227,7 +227,7 @@ const MAX_SESSION_VERSIONS = 512;
 export class ChInteractions {
   private pending = new Map<string, { sessionId: string; threadId: string; cancel: () => void }>();
   private sessionVersions = new Map<string, number>();
-  private sessionEpochs = new Map<string, string>();
+  private sessionSnapshots = new Map<string, { epoch: string; showsWriterConflict: boolean }>();
   private clearVersion = 0;
   constructor(
     private readonly host: NonNullable<ChHostClient["realtime"]>,
@@ -237,15 +237,20 @@ export class ChInteractions {
   update(snapshot: ClientThreadSnapshot, sessionId = String(snapshot.thread.id)): void {
     const threadId = String(snapshot.thread.id);
     const epoch = snapshot.cursor.epoch;
-    const previousEpoch = this.sessionEpochs.get(sessionId);
-    if (previousEpoch !== undefined && previousEpoch !== epoch) {
+    const previous = this.sessionSnapshots.get(sessionId);
+    if (previous && previous.epoch !== epoch) {
       this.bumpSessionVersion(sessionId);
     }
-    this.sessionEpochs.delete(sessionId);
-    this.sessionEpochs.set(sessionId, epoch);
     const message = snapshot.thread.nativeInteractionError ?? snapshot.thread.nativeSendError;
+    this.sessionSnapshots.delete(sessionId);
+    this.sessionSnapshots.set(sessionId, {
+      epoch,
+      showsWriterConflict:
+        typeof message === "string" && message === snapshot.thread.nativeSendError,
+    });
     if (typeof message === "string") this.error(sessionId, message);
-    else if (!snapshot.interactions.length) this.error(sessionId, null);
+    else if (previous?.showsWriterConflict || !snapshot.interactions.length)
+      this.error(sessionId, null);
     const keyOf = (requestId: string | number) => JSON.stringify([sessionId, epoch, requestId]);
     const keys = new Set(snapshot.interactions.map((value) => keyOf(value.requestId)));
     for (const [key, pending] of this.pending)
@@ -266,7 +271,7 @@ export class ChInteractions {
       const isCurrent = () =>
         this.clearVersion === clearVersion &&
         (this.sessionVersions.get(sessionId) ?? 0) === sessionVersion &&
-        this.sessionEpochs.get(sessionId) === epoch;
+        this.sessionSnapshots.get(sessionId)?.epoch === epoch;
       this.pending.set(key, pending);
       const respond = async (answer: unknown) => {
         if (this.pending.get(key) !== pending || !isCurrent()) return;
@@ -277,10 +282,13 @@ export class ChInteractions {
             threadId,
             result: view.result(answer),
           });
-          if (isCurrent()) this.error(sessionId, null);
+          if (isCurrent() && !this.sessionSnapshots.get(sessionId)?.showsWriterConflict)
+            this.error(sessionId, null);
         } catch (error) {
           if (this.pending.get(key) === pending) this.pending.delete(key);
           if (!isCurrent()) return;
+          const currentSnapshot = this.sessionSnapshots.get(sessionId);
+          if (currentSnapshot) currentSnapshot.showsWriterConflict = false;
           this.error(
             sessionId,
             error instanceof Error ? error.message : "Interaction response failed",
@@ -306,7 +314,7 @@ export class ChInteractions {
     return false;
   }
   clearSession(sessionId: string): void {
-    const hadEpoch = this.sessionEpochs.delete(sessionId);
+    const hadSnapshot = this.sessionSnapshots.delete(sessionId);
     let hadPending = false;
     for (const [key, value] of this.pending) {
       if (value.sessionId === sessionId) {
@@ -315,7 +323,7 @@ export class ChInteractions {
         value.cancel();
       }
     }
-    if (hadPending || hadEpoch || this.sessionVersions.has(sessionId)) {
+    if (hadPending || hadSnapshot || this.sessionVersions.has(sessionId)) {
       this.bumpSessionVersion(sessionId);
       this.pruneSessionTracking();
     }
@@ -323,7 +331,9 @@ export class ChInteractions {
   clear(): void {
     this.clearVersion++;
     this.sessionVersions.clear();
-    this.sessionEpochs.clear();
+    for (const [sessionId, snapshot] of this.sessionSnapshots)
+      if (snapshot.showsWriterConflict) this.error(sessionId, null);
+    this.sessionSnapshots.clear();
     const pending = [...this.pending.values()];
     this.pending.clear();
     for (const value of pending) value.cancel();
@@ -336,7 +346,7 @@ export class ChInteractions {
   private pruneSessionTracking(): void {
     if (
       this.sessionVersions.size <= MAX_SESSION_VERSIONS &&
-      this.sessionEpochs.size <= MAX_SESSION_VERSIONS
+      this.sessionSnapshots.size <= MAX_SESSION_VERSIONS
     )
       return;
     const activeSessions = new Set<string>();
@@ -345,9 +355,9 @@ export class ChInteractions {
       if (this.sessionVersions.size <= MAX_SESSION_VERSIONS) break;
       if (!activeSessions.has(key)) this.sessionVersions.delete(key);
     }
-    for (const key of this.sessionEpochs.keys()) {
-      if (this.sessionEpochs.size <= MAX_SESSION_VERSIONS) break;
-      if (!activeSessions.has(key)) this.sessionEpochs.delete(key);
+    for (const key of this.sessionSnapshots.keys()) {
+      if (this.sessionSnapshots.size <= MAX_SESSION_VERSIONS) break;
+      if (!activeSessions.has(key)) this.sessionSnapshots.delete(key);
     }
   }
 }

@@ -13,6 +13,7 @@ import {
   type HarnessListInput,
   type ThreadAnswerInput,
   type ThreadCancelInput,
+  type ThreadRenameInput,
   type ThreadListInput,
   type ThreadMailInput,
   type ThreadSendInput,
@@ -416,6 +417,26 @@ export async function routeDelegationRequest(
       return handlers.api.cancel(
         attachCallerAuth(normalized, callerAuth) as unknown as ThreadCancelInput,
       );
+    }
+    case "/v1/thread/rename": {
+      const normalized = normalizeThreadTargetBody(body);
+      if (isRemoteHostId(normalized.hostId as string | undefined)) {
+        throw new DelegationControlError(
+          "UNSUPPORTED",
+          "Cross-host thread renaming is not supported",
+        );
+      }
+      if (typeof normalized.title !== "string" || !normalized.title.trim()) {
+        throw new DelegationControlError("INVALID_ARGUMENT", "title must be a non-empty string");
+      }
+      if (!handlers.api.rename) {
+        throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
+      }
+      const input: ThreadRenameInput = {
+        threadId: normalized.threadId as string,
+        title: normalized.title.trim(),
+      };
+      return handlers.api.rename(input);
     }
     case "/v1/thread/export": {
       const normalized = normalizeThreadTargetBody(body);

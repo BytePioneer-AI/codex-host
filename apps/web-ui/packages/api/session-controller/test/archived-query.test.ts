@@ -781,6 +781,85 @@ it("tracks live Session estimatedBytes incrementally across events, tool outputs
   }
 });
 
+const makeStream = <Frame>(open: (signal: AbortSignal) => AsyncIterable<Frame>) => {
+  const controller = new AbortController();
+  return {
+    async *[Symbol.asyncIterator]() {
+      for await (const value of open(controller.signal)) {
+        yield { value, generation: 1, accept: () => {} };
+      }
+    },
+    dispose: vi.fn(async () => {
+      controller.abort();
+    }),
+  };
+};
+
+it("refreshes a cached writer conflict only when the conversation is opened in a view", async () => {
+  const ctx = new Context();
+  const id = SessionId("native-thread");
+  const message = "thread native-thread already has an active writer. 请先在另一端关闭此会话。";
+  let writerError: string | null = message;
+  const projections = vi.fn(async () => ({
+    ok: true as const,
+    value: {
+      asOfSeq: writerError === null ? 1 : 0,
+      values: { nativeInteractionError: writerError },
+    },
+  }));
+  const sessions = new ClientSessions(
+    ctx,
+    {
+      $stream: ({ open }: { open: (signal: AbortSignal) => AsyncIterable<unknown> }) =>
+        makeStream(open),
+      session: {
+        projections,
+        follow: async function* (_request: unknown, signal: AbortSignal) {
+          yield {
+            type: "snapshot",
+            epoch: "ep-1",
+            cursor: -1,
+            records: [],
+            hasMore: false,
+            assistantStream: { revision: 0, blocks: [] },
+          };
+          await new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+        },
+      },
+    } as unknown as SessionRemotes,
+    { tailCache: null },
+  );
+  try {
+    sessions.handleSessionAdded(row(id));
+    const cached = sessions.retain(id, { source: "backgroundWarm" });
+    await cached.ready;
+    const opened = cached.binding.session.getSnapshot();
+    expect(opened.openState, opened.openError?.message).toBe("open");
+    await sessions.refreshProjections(id);
+    writerError = null;
+
+    const warm = sessions.retain(id, { source: "backgroundWarm" });
+    await warm.ready;
+    warm.release();
+    expect(projections).toHaveBeenCalledTimes(1);
+    const reopened = sessions.retain(id, { source: "mainView" });
+    await reopened.ready;
+    expect(reopened.binding).toBe(cached.binding);
+    await vi.waitFor(() => {
+      expect(
+        sessions.list.getSnapshot().byId[id]?.projectionValues?.nativeInteractionError,
+      ).toBeNull();
+    });
+    expect(projections).toHaveBeenCalledTimes(2);
+    reopened.release();
+    cached.release();
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});
+
 it("publishes buffered and fetched summaries before requestAnimationFrame fires on loadSummary and syncSummary", async () => {
   const buffered = SessionId("buffered-canonical");
   const fetched = SessionId("fetched-direct");
@@ -845,19 +924,6 @@ it("clones toolOutputs in captureView, clears cachedJournal after successful ope
     .mockResolvedValueOnce({ ok: true, value: { text: "first" } })
     .mockResolvedValueOnce({ ok: true, value: { text: "second" } });
   const view = makeView(200);
-  const makeStream = <Frame>(open: (signal: AbortSignal) => AsyncIterable<Frame>) => {
-    const controller = new AbortController();
-    return {
-      async *[Symbol.asyncIterator]() {
-        for await (const value of open(controller.signal)) {
-          yield { value, generation: 1, accept: () => {} };
-        }
-      },
-      dispose: vi.fn(async () => {
-        controller.abort();
-      }),
-    };
-  };
   const session = new Session(
     ordinary,
     {

@@ -40,24 +40,17 @@
 }
 
 .bubble {
-  /* Figma's 525px cap held as a share of the width axis (525/748 ≈ 0.702) so
-     the bubble widens with a user-dragged or adaptive column; percentage
-     keeps narrow windows sane. `.userStack` consumes the width axis; cut
-     inheritance here so bubble internals do not restyle on column drags. */
   --dsh-chat-content-width: initial;
   --dsh-chat-viewport-width: initial;
   max-width: 100%;
   background: var(--dsw-specific-bubble);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l1);
   border-radius: var(--dsw-radius-xl);
-  /* 42px single-line bubble at the default size: 22 line + 10 vertical
-     padding each side; the Settings font-size preference moves size and line
-     height together through the body-published axis. */
-  padding: 10px 16px;
+  padding: 10px 15px;
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(22px + var(--dsh-content-font-delta, 0px));
+  letter-spacing: -0.006em;
   color: var(--dsw-alias-label-primary);
-  /* The projected user text is inline runs; the bubble owns wrapping so a
-     decorated single-line message stays one line. */
   white-space: pre-wrap;
   word-break: break-word;
 }

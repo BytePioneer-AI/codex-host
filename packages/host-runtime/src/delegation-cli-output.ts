@@ -15,6 +15,7 @@ import {
   type HarnessInspectResult,
   type ThreadAnswerResult,
   type ThreadCancelResult,
+  type ThreadRenameResult,
   type ThreadSendMailboxResult,
   type ThreadSendResult,
   type ThreadUnwatchResult,
@@ -238,6 +239,14 @@ export function compactDelegationOutput(
         thread: threadLink(result.threadId, result.hostId),
         harnessId: result.harnessId,
         cancelRequested: result.cancelled,
+      };
+    }
+    case "thread rename": {
+      const result = body as ThreadRenameResult;
+      return {
+        thread: threadLink(result.threadId),
+        harnessId: result.harnessId,
+        title: result.title,
       };
     }
     case "thread read":

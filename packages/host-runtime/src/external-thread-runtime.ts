@@ -813,6 +813,18 @@ export class ExternalThreadRuntime {
     await this.#usageSnapshotWrites.drain();
   }
 
+  /** Keep sanitized native resume/create failures in the Runtime log for diagnosis. */
+  #diagnoseFailure(
+    threadId: string,
+    operation: "create" | "resume",
+    error: ExternalThreadRpcError,
+  ): void {
+    if (!error.diagnostic) return;
+    this.#diagnose(
+      `External Thread ${operation} failed (threadId=${threadId}, externalThreadCode=${error.code}): ${error.diagnostic}`,
+    );
+  }
+
   async adoptImported(record: StoredThreadRecordV1, session: HarnessSession): Promise<void> {
     await this.#withLifecycle(record.hostThreadId, async () => {
       if (this.#threads.has(record.hostThreadId)) {
@@ -1170,6 +1182,41 @@ export class ExternalThreadRuntime {
   async locate(threadId: string): Promise<ExternalThreadLocation> {
     try {
       return await this.#withLifecycle(threadId, () => this.#locate(threadId));
+    } catch (error) {
+      return { kind: "error", error: recoveryError(error) };
+    }
+  }
+
+  async renameTitle(
+    threadId: string,
+    title: string,
+  ): Promise<
+    | { kind: "official" }
+    | { kind: "error"; error: ExternalThreadRpcError }
+    | { kind: "readOnly" }
+    | { kind: "persistFailed" }
+    | { kind: "renamed"; record: StoredThreadRecordV1 }
+  > {
+    try {
+      return await this.#withLifecycle(threadId, async () => {
+        const location = await this.#locate(threadId);
+        if (location.kind !== "external") return location;
+        if (location.record.subagent) return { kind: "readOnly" };
+        let record: StoredThreadRecordV1;
+        try {
+          record = await this.#repository.setTitle(location.record.hostThreadId, title, {
+            ifUnnamed: false,
+          });
+        } catch {
+          return { kind: "persistFailed" };
+        }
+        if (location.thread) {
+          location.thread.record = record;
+          location.thread.thread.name = record.title;
+          location.thread.thread.updatedAt = Math.floor(Date.now() / 1000);
+        }
+        return { kind: "renamed", record };
+      });
     } catch (error) {
       return { kind: "error", error: recoveryError(error) };
     }
@@ -1601,6 +1648,7 @@ export class ExternalThreadRuntime {
           }
 
           if (!opened.ok) {
+            this.#diagnoseFailure(threadId, "resume", opened.error);
             return {
               kind: "error",
               error: opened.error,
@@ -2150,6 +2198,7 @@ export class ExternalThreadRuntime {
       ...(this.#resolveProjectRoots ? { resolveProjectRoots: this.#resolveProjectRoots } : {}),
     });
     if (!opened.ok) {
+      this.#diagnoseFailure(thread.id, isDeferredCreate ? "create" : "resume", opened.error);
       await this.#dropIdleSession(thread);
       return opened.error;
     }
@@ -2977,6 +3026,11 @@ export class ExternalThreadRuntime {
       if (opened.ok) recreatedEmpty = true;
     }
     if (!opened.ok) {
+      this.#diagnoseFailure(
+        record.hostThreadId,
+        isDeferredCreate ? "create" : "resume",
+        opened.error,
+      );
       throw new ExternalThreadOpenError(opened.error);
     }
     const session = opened.session;

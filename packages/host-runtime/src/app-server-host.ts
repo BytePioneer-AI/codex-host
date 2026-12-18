@@ -34,7 +34,7 @@ import {
   threadCatalogReadParamsSchema,
   threadArchiveConfirmParamsSchema,
 } from "@codexhost/shared-contracts";
-import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
+import { isSystemProxyVariable, requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
 import { invalidateHarnessInstallationCache } from "./harness-installation.js";
 import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
@@ -449,6 +449,8 @@ import type {
   HarnessInspectResult,
   ThreadCancelInput,
   ThreadCancelResult,
+  ThreadRenameInput,
+  ThreadRenameResult,
   ThreadListInput,
   ThreadReadInput,
   ThreadSendInput,
@@ -1122,8 +1124,12 @@ export function officialEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
     "CODEXHOST_NPM_LAUNCHER_PATH",
     "CODEXHOST_NPM_PACKAGE_ROOT",
   ]);
+  // Windows launcher fallbacks are for Host's Node requests. Codex reads the
+  // system proxy itself; passing these ports to its offline sandbox triggers UAC.
   return Object.fromEntries(
-    Object.entries(source).filter(([key]) => !internal.has(key) || allowed.has(key)),
+    Object.entries(source).filter(
+      ([key]) => (!internal.has(key) || allowed.has(key)) && !isSystemProxyVariable(source, key),
+    ),
   );
 }
 
@@ -1983,6 +1989,15 @@ export class AppServerHost {
       steerExternalTurn: (thread, text, sourceHostId, automaticDelivery) =>
         this.#steerDelegatedExternalTurn(thread, text, sourceHostId, automaticDelivery),
       notifyThreadStarted: (thread) => this.#notifyExternalThreadStarted(thread),
+      notifyThreadRenamed: async (threadId, title) => {
+        this.clientEvents.changed(threadId, "thread/name/updated");
+        await this.#writer
+          .json({
+            method: "thread/name/updated",
+            params: { threadId, threadName: title },
+          })
+          .catch((error: unknown) => this.#diagnose(error));
+      },
       notifyTreeChanged: (threadId) =>
         this.clientEvents.changed(threadId, "codexhost/thread/tree/changed"),
       roles: this.#roles,
@@ -1998,6 +2013,7 @@ export class AppServerHost {
         ),
       sendOfficial: (input) => this.#sendOfficialDelegationThread(input),
       cancelOfficial: (input) => this.#cancelOfficialDelegationThread(input),
+      renameOfficial: (input) => this.#renameOfficialDelegationThread(input),
       startOfficial: (input, resolveConfiguration, readParent, role) =>
         this.#startOfficialDelegation(input, resolveConfiguration, readParent, role),
       listOfficial: (input) => this.#listDelegationThreads(input),
@@ -2091,6 +2107,7 @@ export class AppServerHost {
     });
     this.#groups = new GroupRoomHost({
       store: this.#repository,
+      dataDir: codexhostHome,
       roomLocks: options.remoteControlGroupRooms?.locks,
       environment: hostEnv,
       allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),
@@ -2261,6 +2278,8 @@ export class AppServerHost {
           ),
         cancel: (input) =>
           this.#waitForPlugins().then(() => this.#delegationCoordinator.cancel(input)),
+        rename: (input) =>
+          this.#waitForPlugins().then(() => this.#delegationCoordinator.rename(input)),
         read: (input) => this.#waitForPlugins().then(() => this.#delegationCoordinator.read(input)),
         exportThread: (input: ThreadExportInput) =>
           this.#waitForPlugins().then(() => this.#delegationCoordinator.exportThread(input)),
@@ -2427,6 +2446,8 @@ export class AppServerHost {
               },
               watchUnread: (threadIds, receive) =>
                 this.#ensureExtensionActivity().watchUnread(threadIds, receive),
+              watchNotifications: (receive) =>
+                this.#ensureExtensionActivity().watchNotifications(receive),
               releaseActivity: () => this.#releaseExtensionActivity(),
               describeHarness: async (id) => {
                 if (id === "codex") return { id: harnessIdSchema.parse("codex"), name: "Codex" };
@@ -6161,6 +6182,8 @@ export class AppServerHost {
           const resolved = await this.#resolveExternalThread(threadId, {
             recreateEmptySessionOnNotFound: true,
           });
+          if (resolved.kind === "error")
+            throw externalThreadError(resolved.error, { notStarted: true });
           if (
             resolved.kind !== "external" ||
             resolved.thread.record.subagent ||
@@ -6787,6 +6810,36 @@ export class AppServerHost {
       this.#activeOfficialTurns.set(input.threadId, turnId);
     }
     return officialSendResult(input.threadId, turnId);
+  }
+
+  async #renameOfficialDelegationThread(input: ThreadRenameInput): Promise<ThreadRenameResult> {
+    const response = await this.#requestOfficial("thread/name/set", {
+      threadId: input.threadId,
+      name: input.title,
+    });
+    if (isRecord(response.error)) {
+      const message =
+        typeof response.error.message === "string" && response.error.message.trim()
+          ? response.error.message
+          : "Official Thread could not be renamed";
+      const notFound =
+        isOfficialThreadMissing(message) ||
+        /not found|unknown thread|does not exist/iu.test(message);
+      throw new DelegationControlError(
+        notFound ? "THREAD_NOT_FOUND" : "DELEGATION_FAILED",
+        message,
+      );
+    }
+    this.clientEvents.changed(input.threadId, "thread/name/updated");
+    if (this.#options.externalOnly) {
+      await this.#writer
+        .json({
+          method: "thread/name/updated",
+          params: { threadId: input.threadId, threadName: input.title },
+        })
+        .catch((error: unknown) => this.#diagnose(error));
+    }
+    return { threadId: input.threadId, harnessId: "codex", title: input.title };
   }
 
   async #cancelOfficialDelegationThread(input: ThreadCancelInput): Promise<ThreadCancelResult> {

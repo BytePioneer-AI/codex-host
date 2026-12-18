@@ -1,4 +1,5 @@
 import {
+  GROUPS_RPC_METHODS,
   HARNESS_INSTALLATION_START_METHOD,
   HARNESS_LAUNCH_SETTINGS_GET_METHOD,
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
@@ -27,6 +28,7 @@ import {
   HARNESS_PLUGIN_LIST_METHOD,
   HARNESS_WEB_UI_OPEN_METHOD,
   THREAD_FORK_METHOD,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
   THREAD_INSPECT_METHOD,
   THREAD_MODEL_SELECT_METHOD,
@@ -701,6 +703,7 @@ describe("Renderer fixed Model request client", () => {
       "getHostExtensionSettings",
       "getMacOsSigningStatus",
       "getReleaseAnnouncement",
+      "handoffCapabilities",
       "handoffThread",
       "harnessAuth",
       "hasDesktopThread",
@@ -1432,6 +1435,48 @@ describe("Renderer fixed Model request client", () => {
     expect(sendRequest).toHaveBeenCalledOnce();
   });
 
+  it("probes handoff capabilities without sticking unsupported responses across Threads or upgrades", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error("Method not found"), { code: -32601 }))
+      .mockRejectedValueOnce(
+        Object.assign(
+          new Error(`Invalid request: unknown variant \`${THREAD_HANDOFF_CAPABILITIES_METHOD}\``),
+          { code: -32600 },
+        ),
+      )
+      .mockResolvedValueOnce({ watchRebindV1: true })
+      .mockResolvedValueOnce({ watchRebindV1: false })
+      .mockRejectedValueOnce(new Error("Connection lost"));
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client?.handoffCapabilities) throw new Error("Expected handoffCapabilities");
+
+    const sharedThread = hostThreadIdSchema.parse("thread-shared");
+    const localThread = hostThreadIdSchema.parse("thread-local");
+    await expect(client.handoffCapabilities({ sourceThreadId: sharedThread })).resolves.toEqual({
+      watchRebindV1: false,
+    });
+    await expect(client.handoffCapabilities({ sourceThreadId: sharedThread })).resolves.toEqual({
+      watchRebindV1: false,
+    });
+    await expect(client.handoffCapabilities({ sourceThreadId: localThread })).resolves.toEqual({
+      watchRebindV1: true,
+    });
+    await expect(client.handoffCapabilities({ sourceThreadId: localThread })).resolves.toEqual({
+      watchRebindV1: false,
+    });
+    await expect(client.handoffCapabilities({ sourceThreadId: localThread })).rejects.toThrow(
+      "Connection lost",
+    );
+    expect(sendRequest).toHaveBeenCalledTimes(5);
+    expect(sendRequest).toHaveBeenNthCalledWith(1, THREAD_HANDOFF_CAPABILITIES_METHOD, {
+      sourceThreadId: sharedThread,
+    });
+    expect(sendRequest).toHaveBeenNthCalledWith(3, THREAD_HANDOFF_CAPABILITIES_METHOD, {
+      sourceThreadId: localThread,
+    });
+  });
+
   it("validates and sends Host extension asset, settings, and backend invoke RPCs", async () => {
     const asset = { mimeType: "image/png", base64: "AAAA", digest: "a".repeat(64) };
     const settings = { settingsRevision: 2, values: { opacity: 0.85, theme: "aurora" } };
@@ -1631,5 +1676,21 @@ describe("Renderer fixed Model request client", () => {
     expect(sendRequest).toHaveBeenNthCalledWith(3, THREAD_OWNERSHIP_LIST_METHOD, {
       threadIds: ["thread-2"],
     });
+  });
+
+  it("allows every method in GROUPS_RPC_METHODS and turn interruption helpers on Desktop surfaces", async () => {
+    const sendRequest = vi.fn(async () => ({ ok: true }));
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic Desktop surface client was not created");
+
+    for (const method of GROUPS_RPC_METHODS) {
+      await expect(
+        client.sendDesktopSurfaceRequest?.(method, {}),
+        `ALLOWED_DESKTOP_SURFACE_METHODS missing ${method}`,
+      ).resolves.toEqual({ ok: true });
+    }
+    for (const method of ["thread/read", "thread/turns/list", "turn/interrupt"]) {
+      await expect(client.sendDesktopSurfaceRequest?.(method, {})).resolves.toEqual({ ok: true });
+    }
   });
 });

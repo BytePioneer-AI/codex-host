@@ -5,6 +5,7 @@ import {
   DESKTOP_EXTENSION_ICON_MAX_BYTES,
   EXTENSION_LIKES_MAX_PER_EXTENSION,
   HOST_EXTENSION_MANAGEMENT_METHODS,
+  HOST_EXTENSION_NOTIFICATION_PERMISSION,
   HOST_EXTENSION_PAGE_API_VERSION,
   HOST_EXTENSION_PAGE_CSS_VARIABLES,
   HOST_EXTENSIONS_RPC,
@@ -12,6 +13,7 @@ import {
   hostExtensionAssetUrl,
   hostExtensionCapabilities,
   hostExtensionCatalogEntrySchema,
+  hostExtensionHasPermission,
   hostExtensionListItemSchema,
   hostExtensionManifestV2Schema,
   hostExtensionsListResultSchema,
@@ -105,6 +107,35 @@ it.each([
   { id: "con", desktop },
 ])("rejects invalid v2 input %j", (fields) => {
   expect(parseHostExtensionManifest({ ...header, ...fields }).state).toBe("invalid");
+});
+
+it("parses explicit notification permissions and defaults to none", () => {
+  const parsed = parseHostExtensionManifest({
+    ...header,
+    backend,
+    permissions: [HOST_EXTENSION_NOTIFICATION_PERMISSION],
+  });
+  expect(parsed).toMatchObject({
+    state: "valid",
+    manifest: { permissions: [HOST_EXTENSION_NOTIFICATION_PERMISSION] },
+  });
+  if (parsed.state === "valid")
+    expect(
+      hostExtensionHasPermission(parsed.manifest, HOST_EXTENSION_NOTIFICATION_PERMISSION),
+    ).toBe(true);
+  const legacy = hostExtensionManifestV2Schema.parse({ ...header, backend });
+  expect(legacy.permissions).toBeUndefined();
+  expect(hostExtensionHasPermission(legacy, HOST_EXTENSION_NOTIFICATION_PERMISSION)).toBe(false);
+  expect(
+    parseHostExtensionManifest({
+      ...header,
+      backend,
+      permissions: [HOST_EXTENSION_NOTIFICATION_PERMISSION, HOST_EXTENSION_NOTIFICATION_PERMISSION],
+    }).state,
+  ).toBe("invalid");
+  expect(
+    parseHostExtensionManifest({ ...header, backend, permissions: ["Bad Permission"] }).state,
+  ).toBe("invalid");
 });
 
 it("validates widget catalog targets", () => {

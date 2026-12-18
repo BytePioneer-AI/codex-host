@@ -248,8 +248,8 @@ function ShareThisComputerPanel({
   const enable = (method: "direct" | "https") => {
     void run(async () => {
       if (method === "direct") {
-        const { changed } = await adapter.accessToken.lan(true);
-        if (changed) restart.start(true);
+        const { changed, restarting } = await adapter.accessToken.lan(true);
+        if (changed && restarting !== false) restart.start(true);
         else await refresh();
       } else {
         const result = await adapter.accessToken.serve(true);
@@ -276,8 +276,8 @@ function ShareThisComputerPanel({
     }
     if (data.tailscale.status === "error") throw new Error(data.tailscale.message);
     if (data.background?.lan) {
-      const { changed } = await adapter.accessToken.lan(false);
-      if (changed) restart.start(false);
+      const { changed, restarting } = await adapter.accessToken.lan(false);
+      if (changed && restarting !== false) restart.start(false);
       else await refresh();
     }
     setConfirming(null);

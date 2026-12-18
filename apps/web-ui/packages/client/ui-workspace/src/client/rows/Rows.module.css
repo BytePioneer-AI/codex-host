@@ -229,7 +229,7 @@
   gap: 6px;
   font-size: 12px;
   line-height: 16px;
-  color: #cfd3d6;
+  color: rgba(255, 255, 255, 0.72);
 }
 
 .hoverHostDot {
@@ -259,15 +259,15 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 6px;
-  border-radius: var(--dsw-radius-md);
+  gap: 8px;
+  border-radius: var(--dsw-radius-sm);
   padding: 0 8px;
   padding-inline-start: calc(8px + var(--dsh-workspace-indent, 0px));
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   user-select: none;
   color: var(--dsw-alias-label-primary);
-  transition: background-color 140ms ease;
+  transition: background-color 120ms ease;
 }
 
 .projectRow:is(:focus-visible, :has(:focus-visible), .menuOpen),
@@ -280,16 +280,22 @@
   background: var(--dsh-row-surface);
 }
 
-.sessionRow.selected {
+:is(.projectRow[aria-current="location"], .sessionRow.selected) {
   --dsh-row-surface: color-mix(
     in srgb,
     var(--dsw-alias-label-primary) 6%,
     var(--dsw-specific-sidebar-fill)
   );
   background: var(--dsh-row-surface);
+  color: var(--ch-sidebar-text-selected, var(--dsw-alias-label-primary));
+  font-weight: 500;
 }
 
-.sessionRow.selected:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+:is(.projectRow[aria-current="location"], .sessionRow.selected):is(
+  :focus-visible,
+  :has(:focus-visible),
+  .menuOpen
+) {
   --dsh-row-surface: color-mix(
     in srgb,
     var(--dsw-alias-label-primary) 8%,
@@ -310,12 +316,13 @@
 
   /* When the list's compositor glide capsule is active, let the pill paint
      the hover fill so unselected rows glide smoothly without double-tinting. */
-  :global([role="tree"][data-glide-active="true"]) .projectRow:not(.menuOpen):hover,
+  :global([role="tree"][data-glide-active="true"])
+    .projectRow:not([aria-current="location"]):not(.menuOpen):hover,
   :global([role="tree"][data-glide-active="true"]) .sessionRow:not(.selected):not(.menuOpen):hover {
     background: transparent;
   }
 
-  .sessionRow.selected:hover {
+  :is(.projectRow[aria-current="location"], .sessionRow.selected):hover {
     --dsh-row-surface: color-mix(
       in srgb,
       var(--dsw-alias-label-primary) 8%,
@@ -324,23 +331,15 @@
   }
 }
 
-/* Match Codex Desktop 26.1007 sidebar typography and text-primary/85.
-   Harness artwork using currentColor shares the title color, not the tertiary
-   status-slot tint. Workspace folders and status colors keep DSH semantics. */
+/* Crisp sidebar row typography: 13.5px / 20px, explicit 400 weight (500 on selection). */
 .sessionRow,
 .searchResultRow {
-  --ch-sidebar-text-primary: #1a1c1f;
   font-family: var(--dsw-font-family);
-  font-size: 14px;
-  font-weight: 430;
+  font-size: 13.5px;
+  font-weight: 400;
   line-height: 20px;
-  letter-spacing: normal;
-  color: color-mix(in oklab, var(--ch-sidebar-text-primary) 85%, transparent);
-}
-
-:global(body[data-ds-dark-theme]) .sessionRow,
-:global(body[data-ds-dark-theme]) .searchResultRow {
-  --ch-sidebar-text-primary: #ffffff;
+  letter-spacing: var(--dsw-tracking-ui, -0.008em);
+  color: var(--dsw-alias-label-primary);
 }
 
 .projectRow:focus-visible,
@@ -426,11 +425,14 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-/* Compact one-line Workspace row after removing the session-count subtitle. */
+/* Compact one-line Workspace row matching Codex Desktop nav-row height. */
 .projectRow {
-  height: 34px;
+  height: 30px;
   align-items: center;
   box-sizing: border-box;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-primary);
   /* Keep short vertical swipes native; the activated long-press layer consumes them. */
   touch-action: pan-y;
   -webkit-touch-callout: none;
@@ -556,13 +558,15 @@
 }
 
 .sessionRow .title {
-  margin: 0 6px 0 4px;
+  order: 1;
+  margin: 0 6px 0 0;
 }
 
+/* Lock every row's leading icon/avatar into a fixed 18px column so all titles share one left edge. */
 .slot {
   position: relative;
   flex: none;
-  width: 16px;
+  width: 18px;
   height: 20px;
   display: inline-flex;
   align-items: center;
@@ -572,26 +576,34 @@
 
 .slot:has([data-harness-id]),
 .slot:has([data-role-avatar]) {
-  width: 14px;
+  width: 18px;
   color: inherit;
 }
 
-.sessionRow:has([data-harness-id]) .title,
+.sessionRow .titleGroup {
+  margin-inline-start: 8px;
+}
+
+.sessionRow .titleGroup [data-group-prefix] {
+  order: 0;
+  margin-inline-end: 4px;
+}
+
+/* When a role session has no collapsed subsession summary line, place its role tag at the
+   title's trailing edge as a quiet label so it never shifts the title's left edge. */
+.sessionRow .titleGroup > [data-role-badge],
+.sessionRow .titleGroup [data-role-badge] {
+  order: 2;
+  flex: none;
+  margin-inline-start: 6px;
+}
+
 .searchResultHeading:has([data-harness-id]) .searchResultTitle {
   margin-left: 8px;
 }
 
-.sessionRow:has([data-role-avatar]) .title,
 .searchResultHeading:has([data-role-avatar]) .searchResultTitle {
-  margin-left: 10px;
-}
-
-.sessionRow:has([data-role-badge]) .title {
-  margin-left: 5px;
-}
-
-.sessionRow:has([data-group-prefix]) .title {
-  margin-left: 4px;
+  margin-left: 8px;
 }
 
 .statusOverlay {
@@ -659,7 +671,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 20px;
 }
 
@@ -767,11 +779,16 @@
 
 .time {
   flex: none;
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 400;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   color: var(--dsw-alias-label-tertiary);
-  transition: opacity 120ms ease;
+  transition:
+    opacity 140ms ease,
+    max-width 140ms ease,
+    margin 140ms ease;
 }
 
 .timeStatus {
@@ -788,11 +805,16 @@
   animation: status-breathe 2.4s ease-in-out infinite;
 }
 
-/* Completion unread is an informational reminder, not a Harness success badge. */
+/* Completion unread is an informational reminder rendered as a compact 5px blue dot. */
 .timeStatus [data-state="done"],
 .projectActivity [data-state="done"] {
   color: var(--dsw-alias-state-business-primary);
   animation: status-dot-pop 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.timeStatus [data-state="done"]::after,
+.projectActivity [data-state="done"]::after {
+  inset: 25%;
 }
 
 @keyframes status-dot-pop {
@@ -908,8 +930,30 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
+  /* Keep desktop row trailing edges airy at rest: hide pure timestamps until hover/focus-within,
+     while preserving compact status/unread dots (.timeStatus). */
+  .sessionRow:not(:hover):not(:focus-within):not(.menuOpen)
+    .time:not(.timeStatus):not(:has([data-host-id])) {
+    max-width: 0;
+    opacity: 0;
+    overflow: hidden;
+    margin: 0;
+    pointer-events: none;
+  }
+
+  .sessionRow:is(:hover, :focus-within, .menuOpen)
+    .time:not(.timeStatus):not(:has([data-host-id])) {
+    max-width: 56px;
+    opacity: 0.78;
+    pointer-events: none;
+  }
+
+  .sessionRow:not(.disabledMember):is(:hover, :focus-within, .menuOpen) .time:not(.timeStatus) {
+    margin-inline-end: 54px;
+  }
+
   .sessionRow:not(.disabledMember):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
-    :is(.time, .hostBadge) {
+    :is(.timeStatus, .hostBadge) {
     opacity: 0;
     pointer-events: none;
   }
@@ -970,8 +1014,8 @@
 /* Keep a collapsed Thread's title and summary inside one phone-height row. */
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) {
   display: grid;
-  grid-template-columns: var(--dsh-thread-icon-size, 16px) minmax(0, 1fr) auto;
-  grid-template-rows: 24px 24px;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  grid-template-rows: 24px 22px;
   column-gap: 8px;
   padding-block: 2px;
 }
@@ -994,6 +1038,7 @@
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .titleGroup {
   grid-column: 2;
   grid-row: 1;
+  margin-inline-start: 0;
   align-self: center;
 }
 
@@ -1002,28 +1047,9 @@
 }
 
 :global([data-phone-drawer])
-  .sessionRow:has(> [data-thread-summary]):has([data-role-badge])
-  .title {
-  margin-inline-start: 5px;
-}
-
-:global([data-phone-drawer])
-  .sessionRow:has(> [data-thread-summary]):has([data-group-prefix]):not(:has([data-role-badge]))
-  .title {
-  margin-inline-start: 4px;
-}
-
-:global([data-phone-drawer])
   .sessionRow:has(> [data-thread-summary])
   :is([data-role-badge], [data-group-prefix]) {
   margin-inline-start: 0;
-}
-
-:global([data-phone-drawer])
-  .sessionRow:has(> [data-thread-summary])
-  [data-group-prefix]
-  + [data-role-badge] {
-  margin-inline-start: 4px;
 }
 
 :global([data-phone-drawer]) .sessionRow:has(> [data-thread-summary]) .trailing {
@@ -1115,14 +1141,14 @@
 .hoverPath {
   font-size: 12px;
   line-height: 16px;
-  color: #cfd3d6;
+  color: rgba(255, 255, 255, 0.72);
   word-break: break-all;
 }
 
 .hoverTime {
   font-size: 12px;
   line-height: 16px;
-  color: #cfd3d6;
+  color: rgba(255, 255, 255, 0.72);
 }
 
 .hoverStatus {
@@ -1131,7 +1157,7 @@
   gap: 8px;
   font-size: 12px;
   line-height: 20px;
-  color: #adb2b8;
+  color: rgba(255, 255, 255, 0.58);
 }
 
 /* Archive glyph rides the status row's text color; slight inset aligns it with the 6px status dots. */
@@ -1183,7 +1209,7 @@
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
 }
 
-:global([data-phone-drawer]) .sessionRow.selected {
+:global([data-phone-drawer]) :is(.projectRow[aria-current="location"], .sessionRow.selected) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
@@ -1206,12 +1232,17 @@
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
-:global(body[data-codexhost-wallpaper]) .sessionRow.selected {
+:global(body[data-codexhost-wallpaper])
+  :is(.projectRow[aria-current="location"], .sessionRow.selected) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
 }
 
 :global(body[data-codexhost-wallpaper])
-  .sessionRow.selected:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  :is(.projectRow[aria-current="location"], .sessionRow.selected):is(
+    :focus-visible,
+    :has(:focus-visible),
+    .menuOpen
+  ) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
 }
 
@@ -1220,7 +1251,8 @@
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
   }
 
-  :global(body[data-codexhost-wallpaper]) .sessionRow.selected:hover {
+  :global(body[data-codexhost-wallpaper])
+    :is(.projectRow[aria-current="location"], .sessionRow.selected):hover {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
   }
 }
@@ -1282,7 +1314,9 @@
   }
 
   .sessionRow .time:not(.timeStatus) {
-    display: none;
+    max-width: none;
+    opacity: 0.72;
+    overflow: visible;
   }
 
   .sessionRow .timeStatus {

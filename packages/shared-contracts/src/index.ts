@@ -89,6 +89,14 @@ export {
 export * from "./agent-role.js";
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_PREFIX,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
+  GROUP_ATTACHMENT_IMAGE_MAX_PIXELS,
+  GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BYTES,
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   GROUP_MEMBER_MENTION_SCHEME,
@@ -122,11 +130,16 @@ export {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_RESET_MEMBER_METHOD,
   GROUPS_RESET_MEMBERS_METHOD,
+  GROUPS_RPC_METHODS,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  type GroupsRpcMethod,
   groupMemberThreadKey,
   hasPrivateGroupInput,
   isGroupMessageVisibleToMember,
@@ -134,6 +147,7 @@ export {
   LEGACY_MAX_GROUP_AGENT_HOPS,
   MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
+  buildGroupFileAttachmentId,
   formatGroupMemberMentionLink,
   formerThreadIdsAfterRebind,
   groupUtf8ByteLength,
@@ -144,11 +158,13 @@ export {
   parseGroupContextMessage,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
+  sanitizeGroupAttachmentFilename,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
   type GroupMentionSegment,
   type ParsedGroupContextEntry,
   type ParsedGroupContextMessage,
+  type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 export * from "./group-chat.js";
 export * from "./web.js";
@@ -537,6 +553,8 @@ export {
   npmDownloadProgressSchema,
   updateStatusResultSchema,
   updateStatusSchema,
+  updateRollbackSchema,
+  updateServiceRecoverySchema,
 } from "./updates.js";
 export type {
   MacOsLocalSigningStatus,

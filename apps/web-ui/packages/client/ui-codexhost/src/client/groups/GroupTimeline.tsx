@@ -134,6 +134,104 @@ export interface GroupTimelineProps {
 const FOLLOW_TAIL_THRESHOLD_PX = 48;
 /** Maximum pre-submit distance from the floor that still triggers auto-follow on a new user message. */
 export const GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX = 300;
+const GROUP_PREPEND_GUARD_MIN_MS = 300;
+const GROUP_PREPEND_GUARD_MAX_MS = 1000;
+const GROUP_PREPEND_GUARD_MIN_FRAMES = 6;
+const GROUP_PREPEND_GUARD_DOWNWARD_RELEASE_PX = 24;
+const GROUP_UPWARD_GESTURE_BUDGET_TTL_MS = 120;
+const GROUP_TOUCH_REVERSE_JITTER_PX = 20;
+
+export interface GroupPrependGuard {
+  readonly viewKey: string;
+  readonly anchorSeq: number;
+  readonly preTop: number;
+  expectedTop: number;
+  readonly delta: number;
+  anchorOffsetTop: number;
+  minExpiresAt: number;
+  readonly maxExpiresAt: number;
+  remainingFrames: number;
+  frameId: number | null;
+  upwardGestureBudget: number;
+  upwardGestureBudgetExpiresAt: number;
+}
+
+export type GroupPrependScrollAction =
+  | { readonly kind: "recover" }
+  | { readonly kind: "clear" }
+  | { readonly kind: "sync"; readonly nextExpectedTop: number }
+  | { readonly kind: "noop" };
+
+function monotonicNow(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
+
+export function addGroupUpwardGestureBudget(
+  guard: GroupPrependGuard,
+  px: number,
+  now = monotonicNow(),
+): void {
+  if (px <= 0) return;
+  const base = now <= guard.upwardGestureBudgetExpiresAt ? guard.upwardGestureBudget : 0;
+  guard.upwardGestureBudget = base + px;
+  guard.upwardGestureBudgetExpiresAt = now + GROUP_UPWARD_GESTURE_BUDGET_TTL_MS;
+}
+
+export function evaluateGroupPrependScroll(
+  guard: GroupPrependGuard,
+  currentTop: number,
+  now = monotonicNow(),
+): GroupPrependScrollAction {
+  const drop = guard.expectedTop - currentTop;
+  if (drop <= 0.5) {
+    return { kind: "noop" };
+  }
+  const budget = now <= guard.upwardGestureBudgetExpiresAt ? guard.upwardGestureBudget : 0;
+  const unexplainedDrop = Math.max(0, drop - budget);
+  const staleLargeDrop =
+    unexplainedDrop > Math.max(200, guard.delta * 0.5) &&
+    currentTop <= guard.preTop + Math.max(64, guard.delta * 0.25);
+  const snappedBackToPreTop =
+    unexplainedDrop > Math.max(40, guard.delta * 0.75) && currentTop <= guard.preTop + 16;
+  if (staleLargeDrop || snappedBackToPreTop) {
+    guard.upwardGestureBudget = 0;
+    guard.upwardGestureBudgetExpiresAt = 0;
+    return { kind: "recover" };
+  }
+  if (budget > 0) {
+    const remaining = Math.max(0, budget - drop);
+    guard.upwardGestureBudget = remaining;
+    if (remaining === 0) {
+      guard.upwardGestureBudgetExpiresAt = 0;
+    }
+  } else {
+    guard.upwardGestureBudget = 0;
+    guard.upwardGestureBudgetExpiresAt = 0;
+  }
+  if (currentTop <= guard.preTop - 16) {
+    return { kind: "clear" };
+  }
+  return { kind: "sync", nextExpectedTop: currentTop };
+}
+
+function normalizeGroupWheelDeltaY(event: WheelEvent, el: HTMLElement): number {
+  const raw = Math.abs(event.deltaY);
+  if (event.deltaMode === 1) return raw * 40;
+  if (event.deltaMode === 2) return raw * (el.clientHeight || 400);
+  return raw;
+}
+
+function hasScrollableUpwardAncestor(target: EventTarget | null, scroller: HTMLElement): boolean {
+  if (typeof Element === "undefined" || !(target instanceof Element)) return false;
+  let node: HTMLElement | null = target instanceof HTMLElement ? target : target.parentElement;
+  while (node !== null && node !== scroller) {
+    if (node.scrollHeight > node.clientHeight && node.scrollTop > 0) {
+      return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
 
 interface TimelineLayoutMetrics {
   readonly scrollTop: number;
@@ -285,6 +383,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     readonly scrollTop: number;
     readonly userScrollDelta: number;
   } | null>(null);
+  const prependGuardRef = useRef<GroupPrependGuard | null>(null);
   const pendingRestoreAnchorRef = useRef<{
     readonly roomId: string;
     readonly anchorSeq: number;
@@ -317,8 +416,125 @@ export const GroupTimeline = memo(function GroupTimeline({
     };
   }, []);
 
+  const clearPrependGuard = useCallback((): void => {
+    const guard = prependGuardRef.current;
+    if (guard === null) return;
+    if (guard.frameId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(guard.frameId);
+    }
+    prependGuardRef.current = null;
+  }, []);
+
+  const isGroupPrependGuardExpired = useCallback((guard: GroupPrependGuard): boolean => {
+    const now = monotonicNow();
+    if (now >= guard.maxExpiresAt) return true;
+    return now >= guard.minExpiresAt && guard.remainingFrames <= 0;
+  }, []);
+
+  const recoverGroupPrependOverwrite = useCallback(
+    (el: HTMLDivElement, guard: GroupPrependGuard): boolean => {
+      const currentTop = el.scrollTop;
+      const now = monotonicNow();
+      const action = evaluateGroupPrependScroll(guard, currentTop, now);
+      if (action.kind === "noop") {
+        return false;
+      }
+      if (action.kind === "clear") {
+        clearPrependGuard();
+        return false;
+      }
+      if (action.kind === "sync") {
+        guard.expectedTop = action.nextExpectedTop;
+        const liveOffset = queryAnchorOffsetTop(el, guard.anchorSeq);
+        if (liveOffset !== null) {
+          guard.anchorOffsetTop = liveOffset;
+        }
+        return false;
+      }
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const liveOffset = queryAnchorOffsetTop(el, guard.anchorSeq);
+      const restoredTop = Math.max(
+        0,
+        Math.min(
+          maxTop,
+          liveOffset !== null ? currentTop + liveOffset - guard.anchorOffsetTop : guard.expectedTop,
+        ),
+      );
+      el.scrollTop = restoredTop;
+      lastScrollTopRef.current = restoredTop;
+      guard.expectedTop = restoredTop;
+      guard.minExpiresAt = Math.min(
+        guard.maxExpiresAt,
+        Math.max(guard.minExpiresAt, now + GROUP_PREPEND_GUARD_MIN_MS),
+      );
+      if (typeof requestAnimationFrame === "function") {
+        guard.remainingFrames = Math.max(guard.remainingFrames, GROUP_PREPEND_GUARD_MIN_FRAMES);
+      }
+      recordLayoutMetrics(el);
+      return true;
+    },
+    [clearPrependGuard, recordLayoutMetrics],
+  );
+
+  const armPrependGuard = useCallback(
+    (
+      el: HTMLDivElement,
+      params: {
+        readonly viewKey: string;
+        readonly anchorSeq: number;
+        readonly preTop: number;
+        readonly expectedTop: number;
+        readonly anchorOffsetTop: number;
+      },
+    ): void => {
+      clearPrependGuard();
+      const now = monotonicNow();
+      const guard: GroupPrependGuard = {
+        viewKey: params.viewKey,
+        anchorSeq: params.anchorSeq,
+        preTop: params.preTop,
+        expectedTop: params.expectedTop,
+        delta: params.expectedTop - params.preTop,
+        anchorOffsetTop: params.anchorOffsetTop,
+        minExpiresAt: now + GROUP_PREPEND_GUARD_MIN_MS,
+        maxExpiresAt: now + GROUP_PREPEND_GUARD_MAX_MS,
+        remainingFrames:
+          typeof requestAnimationFrame === "function" ? GROUP_PREPEND_GUARD_MIN_FRAMES : 0,
+        frameId: null,
+        upwardGestureBudget: 0,
+        upwardGestureBudgetExpiresAt: 0,
+      };
+      prependGuardRef.current = guard;
+      if (typeof requestAnimationFrame !== "function") return;
+      const step = (): void => {
+        if (prependGuardRef.current !== guard) return;
+        guard.frameId = null;
+        if (!el.isConnected) {
+          prependGuardRef.current = null;
+          return;
+        }
+        if (guard.remainingFrames > 0) {
+          guard.remainingFrames -= 1;
+        }
+        if (el.scrollTop > guard.expectedTop + GROUP_PREPEND_GUARD_DOWNWARD_RELEASE_PX) {
+          clearPrependGuard();
+          return;
+        }
+        recoverGroupPrependOverwrite(el, guard);
+        if (prependGuardRef.current !== guard || isGroupPrependGuardExpired(guard)) {
+          clearPrependGuard();
+          return;
+        }
+        guard.frameId = requestAnimationFrame(step);
+      };
+      guard.frameId = requestAnimationFrame(step);
+    },
+    [clearPrependGuard, isGroupPrependGuardExpired, recoverGroupPrependOverwrite],
+  );
+
   const scrollToTail = useCallback(
     (el: HTMLDivElement): void => {
+      clearPrependGuard();
       el.scrollTop = el.scrollHeight;
       const clampedTop = Math.min(el.scrollTop, Math.max(0, el.scrollHeight - el.clientHeight));
       lastScrollTopRef.current = clampedTop;
@@ -334,7 +550,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         };
       }
     },
-    [recordLayoutMetrics, viewKey, isFilterActive],
+    [clearPrependGuard, recordLayoutMetrics, viewKey, isFilterActive],
   );
 
   const applySavedAnchor = useCallback(
@@ -784,6 +1000,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     const cleanupViewKey = viewKey;
     const cleanupFilterActive = isFilterActive;
     return () => {
+      clearPrependGuard();
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -830,21 +1047,34 @@ export const GroupTimeline = memo(function GroupTimeline({
         ...(anchor ?? {}),
       });
     };
-  }, [room.roomId, viewKey, isFilterActive, groupStore]);
+  }, [room.roomId, viewKey, isFilterActive, groupStore, clearPrependGuard]);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     let touchY: number | null = null;
+    let touchDownwardAccum = 0;
     const markUserGesture = (): void => {
       resizeAnchorLockRef.current = null;
       pendingUserGestureUntilRef.current = Date.now() + USER_GESTURE_GRACE_MS;
     };
     const onWheel = (event: WheelEvent): void => {
-      if (event.deltaY !== 0) markUserGesture();
+      if (event.deltaY === 0) return;
+      markUserGesture();
+      const guard = prependGuardRef.current;
+      if (guard === null) return;
+      if (event.deltaY < 0) {
+        if (recoverGroupPrependOverwrite(el, guard)) return;
+        if (!hasScrollableUpwardAncestor(event.target, el)) {
+          addGroupUpwardGestureBudget(guard, normalizeGroupWheelDeltaY(event, el), monotonicNow());
+        }
+      } else if (event.deltaMode !== 0 || event.deltaY >= 4) {
+        clearPrependGuard();
+      }
     };
     const onTouchStart = (event: TouchEvent): void => {
       touchY = event.touches[0]?.clientY ?? null;
+      touchDownwardAccum = 0;
     };
     const onTouchMove = (event: TouchEvent): void => {
       const y = event.touches[0]?.clientY;
@@ -852,12 +1082,33 @@ export const GroupTimeline = memo(function GroupTimeline({
         touchY = y ?? null;
         return;
       }
-      if (Math.abs(y - touchY) < 2) return;
+      const deltaY = y - touchY;
+      if (Math.abs(deltaY) < 2) return;
       touchY = y;
       markUserGesture();
+      const guard = prependGuardRef.current;
+      if (guard === null) return;
+      if (deltaY > 0) {
+        touchDownwardAccum = 0;
+        if (recoverGroupPrependOverwrite(el, guard)) return;
+        if (!hasScrollableUpwardAncestor(event.target, el)) {
+          addGroupUpwardGestureBudget(guard, deltaY, monotonicNow());
+        }
+      } else {
+        touchDownwardAccum += -deltaY;
+        if (touchDownwardAccum >= GROUP_TOUCH_REVERSE_JITTER_PX) {
+          clearPrependGuard();
+        }
+      }
     };
     const onTouchEnd = (): void => {
       touchY = null;
+      touchDownwardAccum = 0;
+    };
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.pointerType !== "touch" && event.target === el) {
+        clearPrependGuard();
+      }
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (
@@ -875,6 +1126,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         event.key === "End" ||
         event.key === " "
       ) {
+        clearPrependGuard();
         markUserGesture();
       }
     };
@@ -883,6 +1135,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     el.addEventListener("touchmove", onTouchMove, { passive: true, capture: true });
     el.addEventListener("touchend", onTouchEnd, { passive: true, capture: true });
     el.addEventListener("touchcancel", onTouchEnd, { passive: true, capture: true });
+    el.addEventListener("pointerdown", onPointerDown, { passive: true, capture: true });
     el.addEventListener("keydown", onKeyDown, true);
     return () => {
       el.removeEventListener("wheel", onWheel, true);
@@ -890,9 +1143,10 @@ export const GroupTimeline = memo(function GroupTimeline({
       el.removeEventListener("touchmove", onTouchMove, true);
       el.removeEventListener("touchend", onTouchEnd, true);
       el.removeEventListener("touchcancel", onTouchEnd, true);
+      el.removeEventListener("pointerdown", onPointerDown, true);
       el.removeEventListener("keydown", onKeyDown, true);
     };
-  }, []);
+  }, [clearPrependGuard, recoverGroupPrependOverwrite]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -1025,6 +1279,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       lastClientWidthRef.current = el.clientWidth;
       lastInnerWidthRef.current = innerRef.current?.clientWidth ?? 0;
       headAnchorRef.current = null;
+      clearPrependGuard();
       pendingUserScrollRef.current = false;
       lastScrollSnapshotRef.current = null;
       reportedFollowingTailRef.current = null;
@@ -1221,12 +1476,25 @@ export const GroupTimeline = memo(function GroupTimeline({
           if (anchorRow !== null) {
             const currentTop =
               anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top;
-            const delta = currentTop - (prevAnchor.top - prevAnchor.userScrollDelta);
+            const expectedAnchorOffset = prevAnchor.top - prevAnchor.userScrollDelta;
+            const delta = currentTop - expectedAnchorOffset;
             // Viewport-relative top compensation (adjusted for user scroll before commit)
             // stays idempotent with native overflow-anchor.
             if (Math.abs(delta) > 0.5) {
-              el.scrollTop += delta;
-              lastScrollTopRef.current = el.scrollTop;
+              const preTop = el.scrollTop;
+              const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+              const targetTop = Math.max(0, Math.min(maxTop, preTop + delta));
+              el.scrollTop = targetTop;
+              lastScrollTopRef.current = targetTop;
+              if (targetTop - preTop > 50) {
+                armPrependGuard(el, {
+                  viewKey,
+                  anchorSeq: prevAnchor.seq,
+                  preTop,
+                  expectedTop: targetTop,
+                  anchorOffsetTop: expectedAnchorOffset,
+                });
+              }
             }
           }
         }
@@ -1291,6 +1559,8 @@ export const GroupTimeline = memo(function GroupTimeline({
     visibleMessages,
     groupStore,
     applySavedAnchor,
+    armPrependGuard,
+    clearPrependGuard,
     recordLayoutMetrics,
     scrollToTail,
     updateFollowingTail,
@@ -1396,6 +1666,16 @@ export const GroupTimeline = memo(function GroupTimeline({
   const handleScroll = useCallback((): void => {
     const el = scrollRef.current;
     if (!el) return;
+    const activeGuard = prependGuardRef.current;
+    if (activeGuard !== null) {
+      if (activeGuard.viewKey !== viewKey || isGroupPrependGuardExpired(activeGuard)) {
+        clearPrependGuard();
+      } else if (el.scrollTop > activeGuard.expectedTop + GROUP_PREPEND_GUARD_DOWNWARD_RELEASE_PX) {
+        clearPrependGuard();
+      } else if (recoverGroupPrependOverwrite(el, activeGuard)) {
+        return;
+      }
+    }
     recordLayoutMetrics(el);
     const hasPendingUserGesture = Date.now() <= pendingUserGestureUntilRef.current;
     pendingUserGestureUntilRef.current = 0;
@@ -1615,10 +1895,13 @@ export const GroupTimeline = memo(function GroupTimeline({
       }, 150);
     }
   }, [
+    clearPrependGuard,
     flushTailHydration,
     flushTailHydrationForUpwardRead,
     groupStore,
+    isGroupPrependGuardExpired,
     recordLayoutMetrics,
+    recoverGroupPrependOverwrite,
     isFilterActive,
     room.roomId,
     updateFollowingTail,
@@ -1635,6 +1918,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     pendingLiveScrollRef.current = false;
     pendingRestoreAnchorRef.current = null;
     resizeAnchorLockRef.current = null;
+    clearPrependGuard();
     pendingUserGestureUntilRef.current = 0;
     if (tailEndIndexRef.current !== null) {
       pendingUserScrollRef.current = true;
@@ -1671,6 +1955,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       });
     }
   }, [
+    clearPrependGuard,
     flushTailHydration,
     groupStore,
     isFilterActive,
@@ -1737,6 +2022,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       pendingUserScrollRef.current = false;
       pendingRestoreAnchorRef.current = null;
       resizeAnchorLockRef.current = null;
+      clearPrependGuard();
       updateFollowingTail(false, { awayFromBottom: true });
       groupStore.setFollowingTail(room.roomId, false);
       if (typeof scrollEl.scrollTo === "function") {
@@ -1758,7 +2044,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       }, 1_400);
       return true;
     },
-    [groupStore, room.roomId, updateFollowingTail],
+    [clearPrependGuard, groupStore, room.roomId, updateFollowingTail],
   );
 
   useEffect(() => {

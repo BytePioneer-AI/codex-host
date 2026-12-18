@@ -3,6 +3,7 @@ import type {
   RelatedThreadImage,
   RelatedThreadTarget,
   RelatedThreadTurn,
+  WebFileDiff,
 } from "@codexhost/shared-contracts";
 import type { MessageImageLoader } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { PropsLocale, PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
@@ -10,7 +11,7 @@ import { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { SessionSeq, type SessionEvent } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
 import { relatedThreadAddress } from "./related-threads-address.ts";
-import { readRelatedThread } from "./related-threads-api.ts";
+import { readRelatedThread, readRelatedThreadTurnDiffs } from "./related-threads-api.ts";
 import {
   relatedImageAt,
   rereadRelatedImage,
@@ -220,6 +221,24 @@ export function assembleReadOnlyTranscript(
   return { events, turnTimes, turnChanges, images };
 }
 
+/** Load full diffs for one displayed Turn of a related Thread through the scoped read-only RPC. */
+export async function loadRelatedTurnDiffs(
+  target: RelatedThreadTarget,
+  turns: readonly RelatedThreadTurn[],
+  turn: number,
+  path?: string,
+): Promise<WebFileDiff[]> {
+  const turnId = turns[turn - 1]?.id;
+  if (turnId === undefined) {
+    throw new Error("This Turn is not available in the related Thread viewer.");
+  }
+  return readRelatedThreadTurnDiffs({
+    ...target,
+    turnId,
+    ...(path === undefined ? {} : { path }),
+  });
+}
+
 export function isTerminalRelatedUnavailable(snapshot: RelatedViewerSnapshot): boolean {
   return (
     snapshot.status === "unavailable" ||
@@ -247,6 +266,12 @@ export function RelatedThreadTranscriptBody({
   const { epoch, imageRetryGeneration, turns } = snapshot;
   const assembled = useMemo(() => assembleReadOnlyTranscript(turns), [turns]);
   const turnIds = useMemo(() => turns.map((turn) => turn.id), [turns]);
+  const { hostId, parentId, childId, kind } = target;
+  const loadTurnDiffs = useMemo(
+    () => (turn: number, path?: string) =>
+      loadRelatedTurnDiffs({ hostId, parentId, childId, kind }, turns, turn, path),
+    [hostId, parentId, childId, kind, turns],
+  );
   const imageHistory = useMemo(
     () => ({
       signal: null as AbortSignal | null,
@@ -462,6 +487,7 @@ export function RelatedThreadTranscriptBody({
         running: status === "running",
         turnTimes: assembled.turnTimes,
         turnChanges: assembled.turnChanges,
+        loadTurnDiffs,
         loadImage,
         topBanner,
         hasOlder: snapshot.hasOlder,

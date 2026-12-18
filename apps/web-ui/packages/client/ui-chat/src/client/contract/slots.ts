@@ -7,8 +7,11 @@ import type {
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
   ThreadHandoffHistoryPage,
+  ThreadHandoffInFlightWatch,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReboundWatch,
+  ThreadHandoffWatchRebindFailure,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog, RemoteResult } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
@@ -250,6 +253,7 @@ export interface ChatHandoffInput {
   /** Configured Role to hand off to; the Host applies its Harness, Model, and instructions. */
   readonly targetRoleSlug?: string;
   readonly rebindGroupMembers?: boolean;
+  readonly rebindWatches?: boolean;
   readonly expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
 
@@ -262,6 +266,9 @@ export interface ChatHandoffResult {
   readonly handoff: ThreadHandoffMetadata;
   readonly reboundGroups?: readonly ThreadHandoffReboundGroup[];
   readonly groupRebindFailures?: readonly ThreadHandoffGroupRebindFailure[];
+  readonly reboundWatches?: readonly ThreadHandoffReboundWatch[];
+  readonly inFlightWatches?: readonly ThreadHandoffInFlightWatch[];
+  readonly watchRebindFailures?: readonly ThreadHandoffWatchRebindFailure[];
 }
 
 export interface ChatHandoffGroupBinding {
@@ -333,6 +340,9 @@ export interface ReadOnlyChatOwnerProps {
     Record<string, { readonly start: number | null; readonly end: number | null }>
   >;
   readonly turnChanges?: Readonly<Record<string, readonly unknown[]>>;
+  /** Load full diffs for one displayed Turn when its summary omits inline hunks. */
+  readonly loadTurnDiffs?:
+    ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   readonly loadImage: MessageImageLoader;
   readonly topBanner?: ReactNode;
   readonly hasOlder?: boolean;

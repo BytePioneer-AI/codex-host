@@ -264,6 +264,7 @@ function RemoteFolderGlobe({
  */
 export function ProjectRowItem({
   group,
+  currentLocation,
   foldedActivity,
   onToggle,
   onCreate,
@@ -277,6 +278,7 @@ export function ProjectRowItem({
   t,
 }: {
   group: GroupNode;
+  currentLocation: boolean;
   /** What the folded group hides: its own Threads and those of nested Workspaces. */
   foldedActivity?: GroupNode["activity"] | undefined;
   newShortcut?: ShortcutCatalogEntry | undefined;
@@ -382,6 +384,7 @@ export function ProjectRowItem({
       data-touch-dragging={touchDrag.dragging || undefined}
       role="treeitem"
       aria-expanded={row.expanded}
+      aria-current={currentLocation ? "location" : undefined}
       tabIndex={-1}
       onContextMenu={(e) => {
         if (touchDrag.suppressContextMenu()) {
@@ -1102,7 +1105,13 @@ export const SessionNodeItem = memo(
             titlePrefix={
               hideTitlePrefix
                 ? undefined
-                : renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })
+                : !expanded && collapseStyle === "summary" && descendantCount > 0
+                  ? renderSlot(
+                      "sidebar.session.row.titlePrefix",
+                      { sessionId: node.id },
+                      { exclude: "codexhost.roleBadge" },
+                    )
+                  : renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })
             }
             title={title}
             onIdentityClick={
@@ -1217,6 +1226,15 @@ export const SessionNodeItem = memo(
             node={node}
             count={descendantCount}
             title={title}
+            roleBadge={
+              hideTitlePrefix
+                ? undefined
+                : renderSlot(
+                    "sidebar.session.row.titlePrefix",
+                    { sessionId: node.id },
+                    { only: "codexhost.roleBadge" },
+                  )
+            }
             toggle={() => toggle(node.id, true, childGroupId)}
             t={t}
           />

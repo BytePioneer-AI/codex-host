@@ -324,7 +324,7 @@ export const en = {
   "connectDevices.qrPending": "Enable to show QR code",
   "connectDevices.enableQr": "Enable and show QR code",
   "connectDevices.enableImpact":
-    "Enables HTTP access on this computer’s local network. Web briefly restarts and terminals disconnect; running tasks continue.",
+    "Enables HTTP access on this computer’s local network. Switches in place without disconnecting existing sessions; older services or fallback paths may briefly restart Web while running tasks continue.",
   "connectDevices.httpsSetup": "Tailscale is ready. Enable HTTPS access to show your QR code.",
   "connectDevices.httpsPersistence":
     "HTTPS forwarding stays enabled after Web exits. You can stop it below.",
@@ -368,7 +368,7 @@ export const en = {
   "connectDevices.stopTitle": "Stop device access?",
   "connectDevices.stopConfirm": "Stop access",
   "connectDevices.stopDescription":
-    "Turns off the relay, IP access and Tailscale HTTPS enabled here. Devices and Web terminals connected through them disconnect; running tasks continue. You can enable access again at any time.",
+    "Turns off the relay, IP access and Tailscale HTTPS enabled here. Remote devices connected through them disconnect, while sessions on this computer and running tasks continue. You can enable access again at any time.",
   "connectDevices.stopUnmanaged":
     "Your external proxy or foreground listener is managed separately and may still allow access.",
   "connectDevices.stopIncomplete":
@@ -539,6 +539,20 @@ export const en = {
   "connectDevices.relay.full": "The relay is full. Retrying automatically.",
   "connectDevices.relay.connectionFailed":
     "Cannot connect to the relay. Check its server, DNS and certificate. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.timeout":
+    "Connection to the relay timed out. Check the server address and verify the port is open in your cloud security group and firewall. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.refused":
+    "Connection to the relay was refused. Check that the relay service is running and the port is correct. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.dns":
+    "Could not resolve the relay hostname. Check the relay address spelling and DNS settings. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.tlsPin":
+    "Relay TLS certificate fingerprint (Pin) mismatch. Copy the relay pairing link again and retry. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.tlsCert":
+    "TLS certificate or HTTPS handshake failed. Check the server certificate configuration (enter the certificate pin for bare-IP self-signed relays). Retrying automatically.",
+  "connectDevices.relay.connectionFailed.httpStatus":
+    "Relay returned HTTP {status}. Check your reverse proxy or relay server configuration. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.httpStatusGeneric":
+    "Relay returned an unexpected HTTP response. Check your reverse proxy or relay server configuration. Retrying automatically.",
   "connectDevices.relay.quota": "Today's traffic allowance is used up",
   "connectDevices.relay.quotaUntil": "Available again at {date}",
   "connectDevices.relay.enable": "Enable relay",
@@ -1946,7 +1960,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.qrPending": "启用后显示二维码",
   "connectDevices.enableQr": "启用并显示二维码",
   "connectDevices.enableImpact":
-    "将允许通过这台电脑的局域网访问。Web 会短暂重启，终端会断开，运行中的任务继续。",
+    "将允许通过这台电脑的局域网访问。正常情况下在进程内切换并保留既有连接；旧服务或回退路径可能会短暂重启 Web，运行中的任务继续。",
   "connectDevices.httpsSetup": "Tailscale 已就绪，启用 HTTPS 访问后即可扫码。",
   "connectDevices.httpsPersistence": "HTTPS 转发在 Web 退出后仍保留，可在下方停止。",
   "connectDevices.refreshHint": "刷新以检查可用地址。",
@@ -1981,7 +1995,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.stopTitle": "停止设备访问？",
   "connectDevices.stopConfirm": "停止访问",
   "connectDevices.stopDescription":
-    "关闭此页面开启的中转、IP 访问和 Tailscale HTTPS。通过这些方式连接的设备和 Web 终端会断开，运行中的任务继续。之后可随时重新启用。",
+    "关闭此页面开启的中转、IP 访问和 Tailscale HTTPS。通过这些方式连接的远程设备会断开，本机当前会话和运行中的任务继续。之后可随时重新启用。",
   "connectDevices.stopUnmanaged": "你配置的外部代理或前台监听需单独管理，它们可能仍允许访问。",
   "connectDevices.stopIncomplete": "仍有 HTTPS 转发生效，请刷新后再次停止访问。",
   "connectDevices.restartTimeout": "Web 尚未恢复连接，请确认它正在运行后刷新状态。",
@@ -2132,6 +2146,20 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.relay.banned": "此电脑已被停止使用该中转",
   "connectDevices.relay.full": "中转已满，正在自动重试",
   "connectDevices.relay.connectionFailed": "无法连接中转，请检查服务器、DNS 和证书。正在自动重试。",
+  "connectDevices.relay.connectionFailed.timeout":
+    "连接中转超时，请检查服务器地址以及云安全组和防火墙是否放行对应端口。正在自动重试。",
+  "connectDevices.relay.connectionFailed.refused":
+    "连接中转被拒绝，请检查中转服务是否已启动以及端口是否正确。正在自动重试。",
+  "connectDevices.relay.connectionFailed.dns":
+    "中转域名解析失败，请检查中转地址拼写与 DNS 配置。正在自动重试。",
+  "connectDevices.relay.connectionFailed.tlsPin":
+    "服务器证书指纹（Pin）不匹配，请重新复制中转配对链接。正在自动重试。",
+  "connectDevices.relay.connectionFailed.tlsCert":
+    "TLS 证书或 HTTPS 握手失败，请检查服务器证书配置（纯 IP 自签模式需填写证书指纹）。正在自动重试。",
+  "connectDevices.relay.connectionFailed.httpStatus":
+    "中转返回异常状态（HTTP {status}），请检查反向代理或中转服务配置。正在自动重试。",
+  "connectDevices.relay.connectionFailed.httpStatusGeneric":
+    "中转返回异常 HTTP 响应，请检查反向代理或中转服务配置。正在自动重试。",
   "connectDevices.relay.quota": "今日流量已用完",
   "connectDevices.relay.quotaUntil": "将于 {date} 恢复",
   "connectDevices.relay.enable": "启用中转",

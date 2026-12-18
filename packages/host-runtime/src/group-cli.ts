@@ -225,26 +225,13 @@ export function routeGroupCliRequest(
   if (route !== GROUP_CLI_POST) {
     throw invalid("Unknown group route");
   }
-  const { handles = [], callerThreadId, asUser, ...post } = body;
-  if (asUser !== undefined && typeof asUser !== "boolean") {
-    throw invalid("asUser must be a boolean");
-  }
-  if (auth?.kind === "agent" && asUser === true) {
+  if (auth?.kind === "external-client" && auth.client === LOCAL_CLI_CLIENT_NAME) {
     throw new DelegationControlError(
       "FORBIDDEN",
-      "Managed sessions post as their bound Thread and cannot post as the human user",
+      "Local CLI credentials cannot post group messages. Post as the human user in the UI, or register an explicit dispatch client for scripts and integrations. Managed sessions must keep CODEXHOST_RUNTIME_ENDPOINT, CODEXHOST_RUNTIME_TOKEN and CODEXHOST_THREAD_ID instead of clearing them.",
     );
   }
-  if (
-    auth?.kind === "external-client" &&
-    auth.client === LOCAL_CLI_CLIENT_NAME &&
-    asUser !== true
-  ) {
-    throw new DelegationControlError(
-      "FORBIDDEN",
-      "Local CLI group posting requires --as-user to post as the human user. Managed sessions must keep CODEXHOST_RUNTIME_ENDPOINT, CODEXHOST_RUNTIME_TOKEN and CODEXHOST_THREAD_ID instead of clearing them.",
-    );
-  }
+  const { handles = [], callerThreadId, ...post } = body;
   if (auth?.kind === "agent" && post.notice === true) {
     throw new DelegationControlError("FORBIDDEN", "Group members cannot post system notices");
   }
@@ -513,9 +500,7 @@ export async function runGroupCli(input: {
   assertAllowedOptions(
     options,
     new Set(
-      post
-        ? ["--to", "--notice", "--as-user", "--message", "--message-file"]
-        : ["--from", "--to", "--limit"],
+      post ? ["--to", "--notice", "--message", "--message-file"] : ["--from", "--to", "--limit"],
     ),
   );
 
@@ -525,11 +510,6 @@ export async function runGroupCli(input: {
       throw invalid("--notice must be true or false");
     }
     const notice = rawNotice === "true";
-    const rawAsUser = options.get("--as-user");
-    if (rawAsUser !== undefined && rawAsUser !== "true" && rawAsUser !== "false") {
-      throw invalid("--as-user must be true or false");
-    }
-    const asUser = rawAsUser === "true";
     const rawTargets = repeated.get("--to") ?? [];
     if (notice && rawTargets.length > 0) {
       throw invalid("--notice cannot be combined with --to");
@@ -550,7 +530,6 @@ export async function runGroupCli(input: {
         content,
         handles,
         ...(notice ? { notice: true } : {}),
-        ...(asUser ? { asUser: true } : {}),
         ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
       }),
     );

@@ -59,7 +59,7 @@ The Host SHALL route wakeups via explicit `@handle` mentions (ignoring Markdown 
 - **THEN** the Host marks a pending wake for that member without interrupting its in-flight Turn, and once the member becomes idle delivers one coalesced delta covering all missed public messages
 
 ### Requirement: CLI Readback and Explicit Posting
-The `codexhost` CLI (forwarded through the native launcher and Host control server) SHALL provide `codexhost group read <roomId>` for on-demand bounded readback of earlier public room messages (by `--from` / `--to` sequence range) and `codexhost group post <roomId>` for optional mid-turn public posting by a room member, while existing `codexhost thread read <threadId>` remains the readback path for member execution details. Posting as the human user from the local CLI SHALL require an explicit `--as-user` flag; a managed process that cleared or lost its Host runtime credentials SHALL NOT silently fall back to local CLI credentials or human `senderType: "user"` attribution.
+The `codexhost` CLI (forwarded through the native launcher and Host control server) SHALL provide `codexhost group read <roomId>` for on-demand bounded readback of earlier public room messages (by `--from` / `--to` sequence range) and `codexhost group post <roomId>` for optional mid-turn public posting by a room member, while existing `codexhost thread read <threadId>` remains the readback path for member execution details. The local `local-cli` credential path SHALL be rejected with `FORBIDDEN` for `codexhost group post` in every form, including `--notice`, with no CLI option to post as the human user; humans post through the UI, scripts and integrations use an explicitly registered `dispatch` client, and managed member sessions post as their bound Thread. A managed process that cleared or lost its Host runtime credentials SHALL NOT silently fall back to local CLI credentials or human `senderType: "user"` attribution.
 
 #### Scenario: Member reads trimmed earlier room history via CLI
 - **WHEN** an agent executes `codexhost group read <roomId> --from 1 --to 15 --format text`
@@ -69,9 +69,9 @@ The `codexhost` CLI (forwarded through the native launcher and Host control serv
 - **WHEN** a member executes `codexhost group post <roomId> --message "..."` with optional `--to @handle` targets
 - **THEN** the Host records the public message under that member's identity and routes any valid target mentions under the same hop-limit and human-interrupt guardrails
 
-#### Scenario: Unmanaged CLI posts explicitly as the human user
-- **WHEN** a terminal caller invokes `codexhost group post <roomId> --as-user --message "..."`
-- **THEN** the Host records the message with `senderType: "user"`, while the same local CLI call without `--as-user` is rejected with `FORBIDDEN` and stores no message
+#### Scenario: Local CLI group posting is always rejected
+- **WHEN** a terminal caller invokes `codexhost group post <roomId> --message "..."` (with or without `--notice`) using local CLI credentials
+- **THEN** the Host rejects the request with `FORBIDDEN` and stores no message, while an explicitly registered `dispatch` client can still post with `senderType: "user"`
 
 ### Requirement: CH Web Sidebar Placement and Peer Group Chat UX
 CH Web SHALL show Group Chats in a collapsible **Group Chats** sidebar section between **Pinned** and **Workspaces** (with `+ New Group`), support pinning, and list active groups in **Recent** without moving member native Threads. The Group Chat view SHALL provide direct-jump top member pills (with `← Back to Group`), a `Needs You` banner, a public timeline, and `@handle` / `@all` / `unmentionedPolicy` composer controls.

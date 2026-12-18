@@ -1404,7 +1404,7 @@ it("routes codexhost/thread/rewind for official Codex and external threads throu
           nextCursor: null,
         },
       };
-    if (method === "thread/rollback") return nativeReply;
+    if (method === "thread/revert") return nativeReply;
     return { result: {} };
   });
   const submit = vi.fn(async () => ({ result: { thread: { id: external, turns: [] } } }));
@@ -1447,8 +1447,8 @@ it("routes codexhost/thread/rewind for official Codex and external threads throu
   expect(reply).toEqual(nativeReply);
   expect(submit).not.toHaveBeenCalled();
   expect(calls).toContainEqual({
-    method: "thread/rollback",
-    params: { threadId: "official", numTurns: 2 },
+    method: "thread/revert",
+    params: { threadId: "official", beforeTurnId: "turn-1" },
   });
   expect(changed).toHaveBeenCalledWith("official", "thread/reverted");
 

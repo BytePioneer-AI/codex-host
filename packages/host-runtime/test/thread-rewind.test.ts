@@ -321,8 +321,9 @@ describe("codexhost/thread/rewind — External Threads", () => {
 });
 
 describe("codexhost/thread/rewind — Official Codex NativeClientChannel", () => {
-  it("delegates single-turn rewind to thread/revert and multi-turn paginated rewind to thread/rollback", async () => {
+  it("delegates single-turn and multi-turn paginated rewind to thread/revert, falling back to thread/rollback on -32601", async () => {
     const calls: Array<{ method: string; params: JsonObject }> = [];
+    let failRevertWithMethodNotFound = false;
     const events = new ClientChannelEvents();
     const changed = vi.spyOn(events, "changed");
     const channel = new NativeClientChannel({
@@ -364,6 +365,9 @@ describe("codexhost/thread/rewind — Official Codex NativeClientChannel", () =>
           };
         }
         if (method === "thread/revert") {
+          if (failRevertWithMethodNotFound) {
+            return { error: { code: -32601, message: "unknown variant thread/revert" } };
+          }
           return { result: { thread: { id: "official", turns: [] } } };
         }
         if (method === "thread/rollback") {
@@ -392,6 +396,22 @@ describe("codexhost/thread/rewind — Official Codex NativeClientChannel", () =>
       beforeTurnId: "turn-2",
     });
     expect("result" in multi).toBe(true);
+    expect(calls).toContainEqual({
+      method: "thread/revert",
+      params: { threadId: "official", beforeTurnId: "turn-2" },
+    });
+    expect(calls.some((c) => c.method === "thread/rollback")).toBe(false);
+    expect(changed).toHaveBeenCalledWith("official", "thread/reverted");
+
+    calls.length = 0;
+    changed.mockClear();
+    failRevertWithMethodNotFound = true;
+
+    const legacyMulti = await channel.request("codexhost/thread/rewind", {
+      threadId: "official",
+      beforeTurnId: "turn-2",
+    });
+    expect("result" in legacyMulti).toBe(true);
     expect(calls).toContainEqual({
       method: "thread/rollback",
       params: { threadId: "official", numTurns: 3 },

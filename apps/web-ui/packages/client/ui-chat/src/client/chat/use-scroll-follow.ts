@@ -10,6 +10,11 @@ export interface ViewportMetrics {
 
 let cachedReducedMotion: boolean | undefined;
 let listeningReducedMotion = false;
+const SMOOTH_RETARGET_MIN_INTERVAL_MS = 180;
+
+function nowMs(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now();
+}
 
 function prefersReducedMotion(): boolean {
   if (typeof matchMedia !== "function") return false;
@@ -43,8 +48,10 @@ export function scrollMetrics(element: HTMLElement): ViewportMetrics {
 export class ScrollFollow {
   private static readonly owners = new WeakMap<HTMLElement, ScrollFollow>();
   private target: number | null = null;
+  private smoothRetargetAt = 0;
   private sampledTop: number | undefined;
   private syncFrame: number | null = null;
+  private syncTimer: ReturnType<typeof setTimeout> | null = null;
   private followFrame: number | null = null;
   private pendingFollowBehavior: "instant" | "smooth" | null = null;
 
@@ -62,6 +69,10 @@ export class ScrollFollow {
       cancelAnimationFrame(this.syncFrame);
     }
     this.syncFrame = null;
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+    }
+    this.syncTimer = null;
     if (this.followFrame !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(this.followFrame);
     }
@@ -70,18 +81,25 @@ export class ScrollFollow {
   }
 
   /**
-   * Reconcile `sampledTop` in the next animation frame's read phase after a write
-   * so subpixel scroll clamping stays accurate without forcing a synchronous reflow.
+   * Reconcile `sampledTop` in a post-paint macrotask after a write so subpixel
+   * scroll clamping stays accurate without forcing a mid-frame reflow.
    */
   private scheduleSampleSync(element: HTMLElement): void {
     if (typeof requestAnimationFrame !== "function") return;
     if (this.syncFrame !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(this.syncFrame);
     }
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
     this.syncFrame = requestAnimationFrame(() => {
       this.syncFrame = null;
-      if (!element.isConnected) return;
-      this.sampledTop = element.scrollTop;
+      this.syncTimer = setTimeout(() => {
+        this.syncTimer = null;
+        if (!element.isConnected) return;
+        this.sampledTop = element.scrollTop;
+      }, 0);
     });
   }
 
@@ -140,6 +158,7 @@ export class ScrollFollow {
     this.following = active;
     if (!active) {
       this.target = null;
+      this.smoothRetargetAt = 0;
       this.cancelFrames();
     }
   }
@@ -160,6 +179,14 @@ export class ScrollFollow {
     metrics: ViewportMetrics,
     movedByReader = this.sampledTop === undefined || Math.abs(metrics.top - this.sampledTop) > 0.5,
   ): boolean {
+    if (this.syncFrame !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.syncFrame);
+      this.syncFrame = null;
+    }
+    if (this.syncTimer !== null) {
+      clearTimeout(this.syncTimer);
+      this.syncTimer = null;
+    }
     this.sampledTop = metrics.top;
     if (!this.animating && movedByReader) this.following = this.nearBottom(metrics);
     return this.active;
@@ -173,6 +200,7 @@ export class ScrollFollow {
   settle(metrics: ViewportMetrics): boolean {
     const target = this.target;
     this.target = null;
+    this.smoothRetargetAt = 0;
     this.cancelFrames();
     return this.sample(
       metrics,
@@ -193,6 +221,7 @@ export class ScrollFollow {
   jump(element: HTMLElement, metrics: ViewportMetrics, top: number): ViewportMetrics {
     const animated = this.animating;
     this.target = null;
+    this.smoothRetargetAt = 0;
     this.cancelFrames();
     const target = Math.max(0, Math.min(metrics.floor, top));
     const wrote = animated || target !== metrics.top;
@@ -256,7 +285,17 @@ export class ScrollFollow {
     }
     if (this.target === null) {
       this.target = metrics.floor;
+      this.smoothRetargetAt = nowMs();
       element.scrollTo({ top: metrics.floor, behavior: "smooth" });
+    } else if (metrics.floor > this.target + this.threshold) {
+      const now = nowMs();
+      const arrivingAtTarget = metrics.top >= this.target - this.threshold;
+      const cooldownElapsed = now - this.smoothRetargetAt >= SMOOTH_RETARGET_MIN_INTERVAL_MS;
+      if (arrivingAtTarget || cooldownElapsed) {
+        this.target = metrics.floor;
+        this.smoothRetargetAt = now;
+        element.scrollTo({ top: metrics.floor, behavior: "smooth" });
+      }
     }
     return metrics;
   }
@@ -270,6 +309,7 @@ export class ScrollFollow {
     this.cancelFrames();
     if (!this.animating) return;
     this.target = null;
+    this.smoothRetargetAt = 0;
     this.sampledTop = metrics.top;
     element.scrollTo({ top: metrics.top, behavior: "instant" });
   }

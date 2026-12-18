@@ -34,6 +34,8 @@ const ERROR_TYPES = new Set([
   "TypeError",
   "SyntaxError",
   "AggregateError",
+  "PeerHostPolicyError",
+  "PeerProxyConfigError",
   "Error",
 ]);
 const UPLOAD_REASONS = new Set([

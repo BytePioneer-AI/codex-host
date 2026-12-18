@@ -306,11 +306,12 @@ describe("openGroupWorkspaceFile", () => {
     );
   });
 
-  it("opens directories in the Files sidebar tab after switching to the member session", async () => {
+  it("opens trailing-slash directories in the Files sidebar tab after switching to the member session", async () => {
     const room = makeRoom();
     const mounted = createSnapshotStore<SessionId | undefined>(undefined);
     const openTabIn = vi.fn();
     const openResourceIn = vi.fn();
+    const stat = vi.fn(() => new Promise<RemoteResult<WorkspaceFileStat>>(() => {}));
     const jumpToMemberThread = vi.fn((_roomId: string, threadId: string) => {
       mounted.set(threadId as SessionId);
     });
@@ -321,20 +322,58 @@ describe("openGroupWorkspaceFile", () => {
         getSessionCwd: () => "/workspace/member-a",
         jumpToMemberThread,
         openNativeThread: vi.fn(),
-        workspaceFiles: {
-          stat: async (_sid, target) => directoryStat(target),
-        },
+        workspaceFiles: { stat },
         openWorkspacePath: vi.fn(),
         getSidebarRight: () => ({ mounted, openTabIn, openResourceIn }),
       },
-      "docs/guides",
+      "docs/guides/",
       { threadId: "thread-member-1" },
     );
 
+    expect(stat).not.toHaveBeenCalled();
     expect(openTabIn).toHaveBeenCalledWith(sessionId, "files", {
-      params: { directory: "docs/guides" },
+      params: { directory: "docs/guides/" },
     });
     expect(openResourceIn).not.toHaveBeenCalled();
+  });
+
+  it("opens remote image links immediately without waiting for workspaceFiles.stat", async () => {
+    const room = makeRoom({
+      remote: {
+        peerId: "peer-1",
+        peerName: "Remote",
+        roomId: "remote-room-1",
+        filePreview: true,
+      },
+    });
+    const mounted = createSnapshotStore<SessionId | undefined>(sessionId);
+    const ready = createSnapshotStore<SessionId | undefined>(sessionId);
+    const openTabIn = vi.fn();
+    const openResourceIn = vi.fn();
+    const stat = vi.fn(() => new Promise<RemoteResult<WorkspaceFileStat>>(() => {}));
+
+    await openGroupWorkspaceFile(
+      {
+        getActiveRoom: () => room,
+        getSessionCwd: () => "/remote/repo",
+        selectGroupSidebarSession: vi.fn(),
+        jumpToMemberThread: vi.fn(),
+        openNativeThread: vi.fn(),
+        workspaceFiles: { stat },
+        openWorkspacePath: vi.fn(),
+        getSidebarRight: () => ({ mounted, ready, openTabIn, openResourceIn }),
+        isNavigationCancelled: () => false,
+      },
+      "before.png",
+      { threadId: sessionId },
+    );
+
+    expect(stat).not.toHaveBeenCalled();
+    expect(openResourceIn).toHaveBeenCalledWith(
+      sessionId,
+      `dsh-resource://file/session/${sessionId}/before.png`,
+      undefined,
+    );
   });
 
   it("resolves workspace path and calls openWorkspacePath for external and reveal actions without leaving the room", async () => {
@@ -668,7 +707,8 @@ describe("openGroupWorkspaceFile", () => {
       undefined,
     );
 
-    // Directory link opens Files tab in-place inside Group Chat.
+    // Trailing-slash directory link opens Files tab in-place inside Group Chat without calling stat.
+    const neverStat = vi.fn(() => new Promise<RemoteResult<WorkspaceFileStat>>(() => {}));
     await openGroupWorkspaceFile(
       {
         getActiveRoom: () => room,
@@ -676,18 +716,17 @@ describe("openGroupWorkspaceFile", () => {
         selectGroupSidebarSession,
         jumpToMemberThread,
         openNativeThread,
-        workspaceFiles: {
-          stat: async (_sid, target) => directoryStat(target),
-        },
+        workspaceFiles: { stat: neverStat },
         openWorkspacePath: vi.fn(),
         getSidebarRight: () => ({ mounted, ready, openTabIn, openResourceIn }),
         isNavigationCancelled: () => false,
       },
-      "src/components",
+      "src/components/",
       { threadId: "thread-worktree" },
     );
+    expect(neverStat).not.toHaveBeenCalled();
     expect(openTabIn).toHaveBeenCalledWith("thread-worktree", "files", {
-      params: { directory: "src/components" },
+      params: { directory: "src/components/" },
     });
 
     // Switching to another group room mid-flight cancels silently.

@@ -12,6 +12,7 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type {
   SessionControlBaseline,
   SessionControlFrame,
+  SessionCreateRequest,
   SessionProjectionHints,
   SessionRenameValue,
   SessionSummary,
@@ -829,16 +830,11 @@ export class SessionManager {
    * @returns the create result.
    */
   async create(
-    opts: {
-      workspaceId?: WorkspaceId;
-      cwd?: string;
-      sessionId?: SessionId;
-      matchProjectDefault?: boolean;
-      roleSlug?: string;
-    } = {},
+    opts: Omit<SessionCreateRequest, "agentPreset"> = {},
   ): Promise<RemoteResult<{ sessionId: SessionId }>> {
     const shared = {
       ...(opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }),
+      ...(opts.initialModel === undefined ? {} : { initialModel: opts.initialModel }),
       ...(opts.matchProjectDefault ? { matchProjectDefault: true } : {}),
       ...(opts.roleSlug === undefined ? {} : { roleSlug: opts.roleSlug }),
     };

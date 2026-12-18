@@ -46,6 +46,8 @@ export interface SectionHeadingProps {
   onDragOver?: DragEventHandler<HTMLDivElement>;
   /** Optional drop handler when this heading accepts section drops. */
   onDrop?: DragEventHandler<HTMLDivElement>;
+  /** Marks the heading as the drag source for the block's saved order. */
+  orderHandle?: boolean;
 }
 
 /**
@@ -65,6 +67,7 @@ export function SectionHeading({
   dropTarget = false,
   onDragOver,
   onDrop,
+  orderHandle = false,
 }: SectionHeadingProps) {
   const activeProjectDrop = onDragOver || onDrop ? undefined : projectDrop;
   const foldable = expanded !== undefined && onToggle !== undefined && rowKey !== undefined;
@@ -110,6 +113,7 @@ export function SectionHeading({
       <div
         className={clsx(css.heading, dropTarget && css.dropTarget)}
         data-section-drop-target={dropTarget || undefined}
+        data-sidebar-order-handle={orderHandle || undefined}
         onDragOver={onDragOver}
         onDrop={onDrop}
       >
@@ -124,6 +128,7 @@ export function SectionHeading({
       tabIndex={-1}
       data-row-key={rowKey}
       data-section-drop-target={dropTarget || undefined}
+      data-sidebar-order-handle={orderHandle || undefined}
       aria-label={label}
       data-project-drop-active={activeProjectDrop?.active || undefined}
       onDragOver={

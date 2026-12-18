@@ -181,6 +181,27 @@ describe("Harness Auth client bridge and unified UI", () => {
     expect(writeText).toHaveBeenCalledWith("ABCD-1234");
     expect(panel.element.textContent).toContain("已复制");
 
+    const copyLinkBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="copy-link"]',
+    );
+    expect(copyLinkBtn?.textContent).toContain("复制链接");
+    expect(copyLinkBtn?.className).toContain("pointer-coarse:min-h-11");
+    copyLinkBtn!.click();
+    await flushMicrotasks();
+    expect(writeText).toHaveBeenLastCalledWith("https://example.com/activate");
+    expect(
+      panel.element.querySelector('[data-harness-auth-action="copy-link"]')?.textContent,
+    ).toContain("已复制");
+
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    panel.element
+      .querySelector<HTMLButtonElement>('[data-harness-auth-action="copy-code"]')!
+      .click();
+    await flushMicrotasks();
+    expect(
+      panel.element.querySelector('[data-harness-auth-action="copy-code"]')?.textContent,
+    ).toContain("复制失败");
+
     await vi.advanceTimersByTimeAsync(1_500);
     expect(harnessAuth).toHaveBeenCalledWith({
       harnessId: "claude-code",
@@ -285,6 +306,300 @@ describe("Harness Auth client bridge and unified UI", () => {
     });
     expect(onAuthChanged).toHaveBeenCalledTimes(1);
     controller.abort();
+  });
+
+  it("copies inside the active dialog via execCommand fallback, reports failure, and retains focus", async () => {
+    vi.useFakeTimers();
+    const doc = document;
+    const dialog = doc.createElement("dialog");
+    dialog.open = true;
+    const root = doc.createElement("div");
+    dialog.append(root);
+    doc.body.append(dialog);
+    const controller = new AbortController();
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+    const execCommandDescriptor = Object.getOwnPropertyDescriptor(doc, "execCommand");
+
+    try {
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: undefined,
+        configurable: true,
+      });
+      let copiedValue = "";
+      let textareaParent: HTMLElement | null = null;
+      const execCommand = vi.fn((command: string): boolean => {
+        if (command !== "copy") return false;
+        const textarea = dialog.querySelector<HTMLTextAreaElement>("textarea");
+        textareaParent = textarea?.parentElement ?? null;
+        copiedValue = textarea?.value ?? "";
+        return true;
+      });
+      Object.defineProperty(doc, "execCommand", {
+        value: execCommand,
+        configurable: true,
+      });
+
+      const verificationUri = "https://auth.openai.com/oauth/authorize?state=copy-fallback";
+      const status: HarnessAuthStatus = {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: true,
+        activeAccountId: "slot-1",
+        accounts: [
+          {
+            id: "slot-1",
+            label: "alice@example.com",
+            email: "alice@example.com",
+            authKind: "oauth",
+            active: true,
+          },
+        ],
+        methods: [{ id: "google", label: "Google OAuth", primitive: "browser-oauth" }],
+        activeLogin: {
+          loginId: "pi-copy-1",
+          methodId: "google",
+          primitive: "browser-oauth",
+          state: "waiting",
+          verificationUri,
+          canSubmitCallback: true,
+        },
+      };
+      const harnessAuth = vi.fn(async (): Promise<HarnessAuthStatus> => status);
+      const panel = mountHarnessAuthPanel(
+        root,
+        controller.signal,
+        () => ({ harnessAuth }),
+        harnessAuthChinese,
+        { harnessId: "pi" as HarnessId },
+      );
+      root.append(panel.element);
+      await panel.refresh();
+
+      const copyLink = (): HTMLButtonElement =>
+        panel.element.querySelector<HTMLButtonElement>('[data-harness-auth-action="copy-link"]')!;
+      expect(copyLink().className).toContain("pointer-coarse:min-h-11");
+      copyLink().focus();
+      expect(doc.activeElement).toBe(copyLink());
+      copyLink().click();
+      await flushMicrotasks();
+
+      expect(execCommand).toHaveBeenCalledWith("copy");
+      expect(textareaParent).toBe(dialog);
+      expect(copiedValue).toBe(verificationUri);
+      expect(dialog.querySelector("textarea")).toBeNull();
+      expect(copyLink().textContent).toContain("已复制");
+      expect(doc.activeElement).toBe(copyLink());
+
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: {
+          writeText: vi.fn(async () => {
+            throw new Error("denied");
+          }),
+        },
+        configurable: true,
+      });
+      execCommand.mockReturnValue(false);
+      copyLink().focus();
+      copyLink().click();
+      await flushMicrotasks();
+
+      expect(execCommand).toHaveBeenCalledTimes(2);
+      expect(copyLink().textContent).toContain("复制失败");
+      expect(doc.activeElement).toBe(copyLink());
+    } finally {
+      controller.abort();
+      dialog.remove();
+      if (execCommandDescriptor) {
+        Object.defineProperty(doc, "execCommand", execCommandDescriptor);
+      } else {
+        Reflect.deleteProperty(doc, "execCommand");
+      }
+      if (clipboardDescriptor) {
+        Object.defineProperty(globalThis.navigator, "clipboard", clipboardDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis.navigator, "clipboard");
+      }
+    }
+  });
+
+  it("keeps user focus when a copy finishes after the user moves away", async () => {
+    vi.useFakeTimers();
+    const doc = document;
+    const dialog = doc.createElement("dialog");
+    dialog.open = true;
+    const root = doc.createElement("div");
+    dialog.append(root);
+    doc.body.append(dialog);
+    const controller = new AbortController();
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+    let resolveWrite!: () => void;
+
+    try {
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: {
+          writeText: vi.fn(
+            () =>
+              new Promise<void>((resolve) => {
+                resolveWrite = resolve;
+              }),
+          ),
+        },
+        configurable: true,
+      });
+      const status: HarnessAuthStatus = {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods: [{ id: "google", label: "Google OAuth", primitive: "browser-oauth" }],
+        activeLogin: {
+          loginId: "pi-focus-1",
+          methodId: "google",
+          primitive: "browser-oauth",
+          state: "waiting",
+          verificationUri: "https://accounts.example.com/authorize?state=focus",
+          canSubmitCallback: true,
+        },
+      };
+      const harnessAuth = vi.fn(async (): Promise<HarnessAuthStatus> => status);
+      const panel = mountHarnessAuthPanel(
+        root,
+        controller.signal,
+        () => ({ harnessAuth }),
+        harnessAuthChinese,
+        { harnessId: "pi" as HarnessId },
+      );
+      root.append(panel.element);
+      await panel.refresh();
+
+      panel.element
+        .querySelector<HTMLButtonElement>('[data-harness-auth-action="toggle-callback"]')!
+        .click();
+      const input = panel.element.querySelector<HTMLInputElement>(
+        'input[data-harness-auth-field="callback-input"]',
+      )!;
+      const copyLink = panel.element.querySelector<HTMLButtonElement>(
+        '[data-harness-auth-action="copy-link"]',
+      )!;
+      copyLink.focus();
+      expect(doc.activeElement).toBe(copyLink);
+      copyLink.click();
+      input.focus();
+      expect(doc.activeElement).toBe(input);
+
+      resolveWrite();
+      await flushMicrotasks();
+
+      expect(doc.activeElement).toBe(input);
+      expect(
+        panel.element.querySelector('[data-harness-auth-action="copy-link"]')?.textContent,
+      ).toContain("已复制");
+    } finally {
+      controller.abort();
+      dialog.remove();
+      if (clipboardDescriptor) {
+        Object.defineProperty(globalThis.navigator, "clipboard", clipboardDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis.navigator, "clipboard");
+      }
+    }
+  });
+
+  it("keeps unsent secret-form input when copy feedback settles after switching methods", async () => {
+    vi.useFakeTimers();
+    const doc = makeDoc("copy-feedback-secret-form");
+    const root = doc.createElement("div");
+    const controller = new AbortController();
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+    let resolveWrite!: () => void;
+
+    try {
+      Object.defineProperty(globalThis.navigator, "clipboard", {
+        value: {
+          writeText: vi.fn(
+            () =>
+              new Promise<void>((resolve) => {
+                resolveWrite = resolve;
+              }),
+          ),
+        },
+        configurable: true,
+      });
+      const methods: HarnessAuthStatus["methods"] = [
+        { id: "google", label: "Google OAuth", primitive: "browser-oauth" },
+        {
+          id: "api-key",
+          label: "API Key",
+          primitive: "secret-form",
+          fields: [{ id: "apiKey", label: "API Key", type: "secret" }],
+        },
+      ];
+      const activeStatus: HarnessAuthStatus = {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods,
+        activeLogin: {
+          loginId: "pi-switch-1",
+          methodId: "google",
+          primitive: "browser-oauth",
+          state: "waiting",
+          verificationUri: "https://accounts.example.com/authorize?state=switch",
+        },
+      };
+      const idleStatus: HarnessAuthStatus = {
+        harnessId: "pi" as HarnessId,
+        mode: "coexistence",
+        authenticated: false,
+        accounts: [],
+        methods,
+      };
+      const harnessAuth = vi.fn(async (params: HarnessAuthParams): Promise<HarnessAuthStatus> =>
+        params.action === "loginCancel" ? idleStatus : activeStatus,
+      );
+      const panel = mountHarnessAuthPanel(
+        root,
+        controller.signal,
+        () => ({ harnessAuth }),
+        harnessAuthChinese,
+        { harnessId: "pi" as HarnessId },
+      );
+      root.append(panel.element);
+      await panel.refresh();
+
+      panel.element
+        .querySelector<HTMLButtonElement>('[data-harness-auth-action="copy-link"]')!
+        .click();
+      panel.element
+        .querySelector<HTMLButtonElement>('[data-harness-auth-action="cancel-login"]')!
+        .click();
+      await flushMicrotasks();
+      panel.element
+        .querySelector<HTMLButtonElement>('[data-harness-auth-method-tab="api-key"]')!
+        .click();
+      const input = panel.element.querySelector<HTMLInputElement>(
+        'input[data-harness-auth-field="apiKey"]',
+      )!;
+      input.value = "sk-first";
+
+      resolveWrite();
+      await flushMicrotasks();
+      expect(panel.element.contains(input)).toBe(true);
+      expect(input.value).toBe("sk-first");
+
+      input.value = "sk-second";
+      await vi.advanceTimersByTimeAsync(1_800);
+      expect(panel.element.contains(input)).toBe(true);
+      expect(input.value).toBe("sk-second");
+    } finally {
+      controller.abort();
+      if (clipboardDescriptor) {
+        Object.defineProperty(globalThis.navigator, "clipboard", clipboardDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis.navigator, "clipboard");
+      }
+    }
   });
 
   it("keeps browser-oauth submission feedback active while verifying, preserves draft on error, and completes on loginStatus poll", async () => {
@@ -475,6 +790,11 @@ describe("Harness Auth client bridge and unified UI", () => {
     const doc = makeDoc("browser-oauth-opened-state");
     const root = doc.createElement("div");
     const controller = new AbortController();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(globalThis.navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
 
     let loginSeq = 0;
     const makePending = (loginId: string): HarnessAuthStatus => ({
@@ -546,6 +866,19 @@ describe("Harness Auth client bridge and unified UI", () => {
       .querySelector<HTMLButtonElement>('[data-harness-auth-action="start-login"]')!
       .click();
     await flushMicrotasks();
+
+    const copyLinkBtn = panel.element.querySelector<HTMLButtonElement>(
+      '[data-harness-auth-action="copy-link"]',
+    )!;
+    copyLinkBtn.click();
+    await flushMicrotasks();
+    expect(writeText).toHaveBeenCalledWith("https://auth.openai.com/oauth/authorize?state=abc");
+    expect(
+      panel.element.querySelector('[data-harness-auth-action="copy-link"]')?.textContent,
+    ).toContain("已复制");
+    expect(
+      panel.element.querySelector('[data-harness-auth-waiting="waiting"]')?.textContent,
+    ).toContain("等待在浏览器中完成授权…");
 
     // Stage 1: default waiting banner before opening auth page.
     const authLink = panel.element.querySelector<HTMLAnchorElement>(

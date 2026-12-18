@@ -295,6 +295,8 @@ export interface WorkspaceBaseline {
   readonly pinnedWorkspaceIds?: readonly WorkspaceId[];
   readonly threadSections?: readonly WorkspaceThreadSection[];
   readonly threadSectionsV1?: true;
+  /** The official catalog confirmed the currently published section IDs. */
+  readonly threadSectionsComplete?: true;
 }
 
 /** One ordered Workspace change after a generation's baseline. */
@@ -309,6 +311,7 @@ export type WorkspaceFollowIncrement =
       readonly type: "threadSections";
       readonly threadSections: readonly WorkspaceThreadSection[];
       readonly threadSectionsV1?: true;
+      readonly threadSectionsComplete?: true;
     };
 
 /** Workspace state stream; every generation starts with exactly one baseline. */

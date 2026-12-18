@@ -7,15 +7,17 @@
   /* Above transcript CodeBlock banners (z-index 6). The rail band excludes
      the composer, so its preview never needs to cross the footer. */
   z-index: 7;
-  height: 0;
+  height: 100%;
   /* Query the transcript's usable width while keeping the rail full-bleed. */
   padding-inline: calc(var(--dsh-composer-side-clearance) + 16px);
-  container-type: inline-size;
+  container-type: size;
   pointer-events: none;
 }
 
 :global([data-conversation-scroll]) .slot {
   position: sticky;
+  height: 0;
+  container-type: inline-size;
 }
 
 .frame {
@@ -40,6 +42,32 @@
   cursor: pointer;
   pointer-events: auto;
   transform: translateY(-50%);
+}
+
+/* Side Chat's slot already excludes the composer. Use a length so the scroller
+   inherits the cap without resolving a percentage against the auto-sized frame. */
+.slot:not(:global([data-conversation-scroll]) *) .frame {
+  --turn-rail-band: 100cqh;
+}
+
+/* Fit the existing gutter, including the 16px Side Chat inset. Keeping the
+   hit area inside it leaves links, copy controls and wide tables untouched. */
+.frame[data-compact] {
+  left: 4px;
+  width: clamp(0px, calc(var(--turn-gutter) - 4px), 22px);
+}
+
+.frame[data-compact] .mark::before,
+.frame[data-compact] .mark:focus-visible::after {
+  width: min(100%, 20px);
+}
+
+/* Retain the existing space requirement on touch screens. */
+@media (pointer: coarse) {
+  .frame[data-compact],
+  .slot:not(:global([data-conversation-scroll]) *) .frame {
+    display: none;
+  }
 }
 
 .frame[hidden] {

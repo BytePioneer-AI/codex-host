@@ -135,6 +135,9 @@ export const groupMemberSchema = z.object({
     .optional(),
   hostId: remotePeerHostIdSchema.optional(),
   cwd: nonblankString.optional(),
+  /** The seat was created with an explicit per-member cwd or worktree; reset and handoff keep it
+   * instead of switching to the room's current defaultCwd. */
+  cwdPinned: z.boolean().optional(),
   remote: groupMemberRemoteHostSchema.optional(),
   handle: groupMemberHandleSchema,
   displayName: nonblankString,

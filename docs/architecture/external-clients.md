@@ -69,6 +69,7 @@ HTTP 与 MCP 的以下参数及 JSON 结果和 CLI 对齐（HTTP 用 `threadId`�
 
 CLI、HTTP、MCP 共用 `thread read` / `wait` 的读取投影：
 
+- Thread 有角色时响应带可选的 `roleSlug` / `roleName`，来自创建时保存的 `roleSnapshot`，字段名与 `/v1/group/list` 成员项一致；没有角色时省略这两个字段。
 - `result` 读取最近 Turn 的结果；运行时 compact 输出仍附带最近一条非空 `progress`，停止后不再显示。这是读取当前中间进展的路径。
 - `messages` 以完整 Turn 为单位读取，只返回非空用户消息及每轮的一条最终 Agent 回复，不提供中间说明。优先取带 `phase: "final"` 的非空回复；已结束的 Turn 没有 final 标记时取最后一条非空 Agent 消息，并作为 final 输出。运行中的 Turn 标为 `running`，只含用户输入。
 - 响应含 `totalTurns`（过滤前的 Turn 总数）、实际范围 `from` / `to`，以及 `turns` 数组。每个 Turn 带 `turnNumber`、`turnId`、`status`、`messages`；没有正文的失败或中断 Turn 也保留。Turn 从新到旧排列，轮内先列用户消息，再列最终回复。序号取原始 turns 数组下标加一，追加 Turn 不改变旧序号。

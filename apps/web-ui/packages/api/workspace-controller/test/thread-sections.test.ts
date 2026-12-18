@@ -77,7 +77,7 @@ describe("workspace-controller thread section contracts", () => {
     }
   });
 
-  it("opts in on the real Gateway stream and exposes the Host capability to Workspace consumers", async () => {
+  it("exposes section capability and catalog completeness independently on the real Gateway stream", async () => {
     const endpoint = "workspace/follow";
     const sections = [{ id: "s", name: "Research", appearance: null, threadIds: [] }];
     const carrier = RemoteMock.create().stream(
@@ -90,6 +90,7 @@ describe("workspace-controller thread section contracts", () => {
             archivedSessionIds: [],
             pinnedSessionIds: [],
             threadSectionsV1: true,
+            threadSectionsComplete: true,
             threadSections: sections,
           },
         },
@@ -112,13 +113,34 @@ describe("workspace-controller thread section contracts", () => {
       await vi.waitFor(() => {
         expect(model.getSnapshot()).toMatchObject({
           threadSectionsV1: true,
+          threadSectionsComplete: true,
           threadSections: sections,
         });
+      });
+      carrier.streams.push(endpoint, {
+        type: "threadSections",
+        threadSectionsV1: true,
+        threadSections: [],
+      });
+      await vi.waitFor(() => {
+        expect(model.getSnapshot().threadSections).toEqual([]);
+        expect(model.getSnapshot().threadSectionsV1).toBe(true);
+        expect(model.getSnapshot().threadSectionsComplete).toBeUndefined();
+      });
+      carrier.streams.push(endpoint, {
+        type: "threadSections",
+        threadSectionsV1: true,
+        threadSectionsComplete: true,
+        threadSections: [],
+      });
+      await vi.waitFor(() => {
+        expect(model.getSnapshot().threadSectionsComplete).toBe(true);
       });
       carrier.streams.push(endpoint, { type: "threadSections", threadSections: [] });
       await vi.waitFor(() => {
         expect(model.getSnapshot().threadSections).toEqual([]);
         expect(model.getSnapshot().threadSectionsV1).toBeUndefined();
+        expect(model.getSnapshot().threadSectionsComplete).toBeUndefined();
       });
     } finally {
       await stream.dispose();

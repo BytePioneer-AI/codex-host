@@ -13,7 +13,7 @@
   - **当前活跃 Codex 行**保留实时官方额度条（支持 5 小时、日、7 天、月额度与企业 `spend_control` 消费限额，以及共存型 Credits 剩余额度）、倒计时、重置卡抽屉与「使用重置卡」入口、导入到 Pi 入口与暂停/恢复额度探查开关。
   - **休眠 Codex 槽位**展示邮箱/标签、套餐（如有）、上次缓存或按需刷新的额度快照（`cachedCredits` / `cachedQuotaUpdatedAt`，含月额度、Credits 剩余额度及只读重置卡到期明细；无缓存时标注备用状态，不编造 0%），提供「切换」、单槽刷新（仅本地文件型 ChatGPT OAuth 槽位）与二次确认「移除」操作。休眠槽绝不参与后台定时轮询（如悬浮球 12 分钟轮询），仅在用户手动点击单槽刷新、全局刷新或新增休眠槽刚登录完成时，使用槽位现有 `access_token` 发起只读 `GET https://chatgpt.com/backend-api/wham/usage` 查询（可用重置卡 > 0 时附带 best-effort 重置卡到期查询），严格不调用 `refresh_token` 也不改写槽位 `auth.json`；遇到 HTTP 401 时保留旧快照、标记凭证已过期并提示“凭证已过期，切换后刷新”，对成功响应（`ok`）与 `auth_expired` 结果应用单槽 60 秒内存缓存；遇到 429 时保留旧快照并遵守 `Retry-After`（缺省时默认 60 秒冷却）；遇到网络错误、超时或 Cloudflare 拦截时仅保留旧快照且不设跨调用冷却。
   - **未登录状态**下若存在已保存的 Codex 槽位，仍支持直接切换回任一已保存槽位、移除槽位或通过「+ 添加账号」登录。
-  - **「+ 添加账号」弹窗**将 Codex 排在外部 Harness 之前，支持设备码、浏览器 OAuth 与 OpenAI API Key 登录；当已有活跃 Codex 账号时默认以 `addAsNewSlot: true` 在隔离临时 `CODEX_HOME` 中新增休眠槽，零中断当前账号。
+  - **「+ 添加账号」弹窗**将 Codex 排在外部 Harness 之前，支持设备码、浏览器 OAuth 与 OpenAI API Key 登录；当已有活跃 Codex 账号时默认以 `addAsNewSlot: true` 在隔离临时 `CODEX_HOME` 中新增休眠槽，零中断当前账号。进行中的浏览器授权与设备码登录在「打开授权页 / 打开验证页」旁提供「复制链接」，可将本次登录地址粘贴到本机任意浏览器完成授权；浏览器剪贴板写入不可用或被拒绝时回退到兼容复制命令，仍失败时按钮显示「复制失败」。
   - 当 `config.toml` 配置了非 `file` 存储模式或进程存在 `OPENAI_API_KEY` / `CODEX_API_KEY` / `CODEX_AUTH_TOKEN` / `CODEX_ACCESS_TOKEN` 覆盖时，Codex 区域与弹窗给出可读提示，且不影响当前活跃行的只读额度展示、重置卡与导入 Pi 入口。
   - 遇到外部客户端写冲突（`-32089`）时展示二次确认条，用户确认后携带 `force: true` 重试；切号或退出若中断了运行中的原生 Codex 任务，状态栏会提示已中断的任务数。
   - **切号生效方式**：Standalone Web 与本地控制台在活跃 Codex 登录变化后自动无重载刷新；Codex Desktop 在活跃 Codex 登录态真正变化（切号、登出活跃槽、首次或覆盖登录成功）后短暂提示并自动重载窗口，休眠槽增删及外部 Harness 操作不触发窗口重载。

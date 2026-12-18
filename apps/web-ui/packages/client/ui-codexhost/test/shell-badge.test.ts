@@ -1,0 +1,368 @@
+import { describe, expect, it } from "vitest";
+import {
+  countBadgeSessions,
+  isMainViewCoveredByPanel,
+  isViewingMainSession,
+  ShellBadgeTracker,
+  type BadgeSessionStatus,
+  type ShellBadgeSource,
+} from "../src/client/shell-badge.ts";
+import {
+  isViewingNotificationTarget,
+  shouldDeliverShellNotification,
+} from "../src/client/notifications.ts";
+import type { ShellNotificationState } from "../src/client/shell-notifications.ts";
+
+const unread = { completionUnread: true, pendingInteraction: undefined };
+const pending = { completionUnread: false, pendingInteraction: { kind: "approval" } };
+const background = { blank: false, retainedBy: {} };
+const mainView = { blank: false, retainedBy: { mainView: 1 } };
+const splitPane = { blank: false, retainedBy: { splitPane: 1 } };
+
+function fixture() {
+  const sessions = new Map<string, NonNullable<ReturnType<ShellBadgeSource["session"]>>>();
+  const statuses = new Map<string, BadgeSessionStatus>();
+  const archived = new Set<string>();
+  const window = { focused: false };
+  const coverage = { covered: false };
+  const visibleSplitPanes = new Set<string>();
+  const source: ShellBadgeSource = {
+    statuses: () => statuses,
+    session: (id) => sessions.get(id),
+    isArchived: (id) => archived.has(id),
+    isFocused: () => window.focused,
+    isMainViewCovered: () => coverage.covered,
+    visibleSplitPaneSessions: () => visibleSplitPanes,
+  };
+  const shell = {
+    settings: {
+      enabled: true,
+      permission: "granted",
+      mode: "badge",
+      badgeSupported: true,
+    } as ShellNotificationState,
+    counts: [] as number[],
+  };
+  const tracker = new ShellBadgeTracker(
+    {
+      getState: async () => shell.settings,
+      setBadgeCount: async (count) => {
+        shell.counts.push(count);
+        return true;
+      },
+    },
+    source,
+  );
+  return {
+    source,
+    sessions,
+    statuses,
+    archived,
+    window,
+    coverage,
+    visibleSplitPanes,
+    shell,
+    tracker,
+  };
+}
+
+describe("countBadgeSessions", () => {
+  it("unions unread completions, pending interactions and notifications by session", () => {
+    const { source, sessions, statuses } = fixture();
+    for (const id of ["unread", "pending", "notified", "all", "idle"]) sessions.set(id, background);
+    statuses.set("unread", unread);
+    statuses.set("pending", pending);
+    statuses.set("all", { ...pending, completionUnread: true });
+    statuses.set("idle", { completionUnread: false, pendingInteraction: undefined });
+
+    expect(countBadgeSessions(source, new Set(["notified", "all"]))).toBe(4);
+  });
+
+  it("excludes archived, blank, missing and foreground sessions", () => {
+    const { source, sessions, statuses, archived, window, coverage, visibleSplitPanes } = fixture();
+    const ids = ["included", "archived", "blank", "missing", "viewing", "split"];
+    for (const id of ids) statuses.set(id, pending);
+    sessions.set("included", background);
+    sessions.set("archived", background);
+    sessions.set("blank", { ...background, blank: true });
+    sessions.set("viewing", mainView);
+    sessions.set("split", splitPane);
+    archived.add("archived");
+    window.focused = true;
+    visibleSplitPanes.add("split");
+
+    expect(countBadgeSessions(source, new Set(ids))).toBe(1);
+    coverage.covered = true;
+    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+    coverage.covered = false;
+    window.focused = false;
+    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+  });
+
+  it("counts split sessions whose panes are not displayed", () => {
+    const { source, sessions, statuses, window, coverage, visibleSplitPanes } = fixture();
+    const ids = ["main", "pane-a", "pane-b"];
+    for (const id of ids) statuses.set(id, pending);
+    sessions.set("main", mainView);
+    sessions.set("pane-a", splitPane);
+    sessions.set("pane-b", splitPane);
+    window.focused = true;
+
+    // A wide window displays every split pane next to the main session.
+    visibleSplitPanes.add("pane-a");
+    visibleSplitPanes.add("pane-b");
+    expect(countBadgeSessions(source, new Set(ids))).toBe(0);
+
+    // A narrow window displays only the focused pane; pane-b keeps its splitPane reference.
+    visibleSplitPanes.delete("pane-b");
+    expect(countBadgeSessions(source, new Set(ids))).toBe(1);
+
+    // A covering panel or an unfocused window puts the whole main area out of view.
+    coverage.covered = true;
+    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+    coverage.covered = false;
+    window.focused = false;
+    expect(countBadgeSessions(source, new Set(ids))).toBe(3);
+  });
+
+  it("excludes only the main view when the displayed split panes are unknown", () => {
+    const { source, sessions, statuses, window } = fixture();
+    const withoutSplitPanes: ShellBadgeSource = {
+      statuses: source.statuses,
+      session: source.session,
+      isArchived: source.isArchived,
+      isFocused: source.isFocused,
+    };
+    for (const id of ["main", "pane-a"]) statuses.set(id, pending);
+    sessions.set("main", mainView);
+    sessions.set("pane-a", splitPane);
+    window.focused = true;
+
+    // A splitPane reference alone does not tell whether the user sees the session.
+    expect(countBadgeSessions(withoutSplitPanes, new Set())).toBe(1);
+  });
+});
+
+describe("isMainViewCoveredByPanel", () => {
+  it("treats every active panel as replacing the conversation", () => {
+    expect(isMainViewCoveredByPanel(null)).toBe(false);
+    for (const panelId of ["codexhost-group-chat", "roles", "plugins", "import"]) {
+      expect(isMainViewCoveredByPanel(panelId)).toBe(true);
+    }
+  });
+});
+
+describe("notification delivery with the badge tracker", () => {
+  it("delivers and counts a main-view session while a panel covers it", async () => {
+    const { tracker, shell, source, sessions, window, coverage } = fixture();
+    const deliver = (sessionId: string): boolean =>
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "granted",
+        visibilityState: "visible",
+        hasFocus: window.focused,
+        sessionId,
+        isSessionInMainView: (id) => isViewingMainSession(source, id),
+      });
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    window.focused = true;
+
+    coverage.covered = true;
+    expect(deliver("selected")).toBe(true);
+    tracker.record("selected");
+    expect(shell.counts.at(-1)).toBe(1);
+
+    // Once the panel is gone the user sees the session, so nothing more is needed.
+    coverage.covered = false;
+    expect(deliver("selected")).toBe(false);
+    tracker.sync();
+    expect(shell.counts.at(-1)).toBe(0);
+  });
+
+  it("records badge notifications independently of banner permission when the target is unseen", async () => {
+    const { tracker, shell, source, sessions, window, coverage } = fixture();
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    window.focused = true;
+    coverage.covered = true;
+
+    // Permission denied suppresses the system banner, while the view check still allows badge tracking.
+    expect(
+      shouldDeliverShellNotification({
+        enabled: true,
+        permission: "denied",
+        visibilityState: "visible",
+        hasFocus: window.focused,
+        sessionId: "selected",
+        isSessionInMainView: (id) => isViewingMainSession(source, id),
+      }),
+    ).toBe(false);
+    expect(
+      isViewingNotificationTarget({
+        visibilityState: "visible",
+        hasFocus: window.focused,
+        sessionId: "selected",
+        isSessionInMainView: (id) => isViewingMainSession(source, id),
+      }),
+    ).toBe(false);
+    tracker.record("selected");
+    expect(shell.counts.at(-1)).toBe(1);
+  });
+});
+
+describe("ShellBadgeTracker", () => {
+  it.each([
+    { action: "mark as read", ids: ["one"] },
+    { action: "mark all as read", ids: ["one", "two"] },
+  ])("drops notified background sessions after $action", async ({ ids }) => {
+    const { tracker, shell, sessions, statuses } = fixture();
+    await tracker.refreshSettings();
+    for (const id of ids) {
+      sessions.set(id, background);
+      statuses.set(id, unread);
+      tracker.record(id);
+    }
+    expect(shell.counts.at(-1)).toBe(ids.length);
+
+    for (const id of ids) statuses.delete(id);
+    tracker.sync();
+    expect(shell.counts.at(-1)).toBe(0);
+  });
+
+  it("counts a split session once its pane is narrowed out of view", async () => {
+    const { tracker, shell, sessions, statuses, window, visibleSplitPanes } = fixture();
+    sessions.set("pane-a", splitPane);
+    sessions.set("pane-b", splitPane);
+    statuses.set("pane-a", pending);
+    statuses.set("pane-b", pending);
+    visibleSplitPanes.add("pane-a");
+    visibleSplitPanes.add("pane-b");
+    window.focused = true;
+    await tracker.refreshSettings();
+    expect(shell.counts).toEqual([0]);
+
+    // The displayed panes change while every session keeps its splitPane reference.
+    visibleSplitPanes.delete("pane-b");
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
+  });
+
+  it("clears a notification-only count immediately when its session disappears", async () => {
+    const { tracker, shell, sessions, statuses } = fixture();
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    tracker.record("selected");
+    expect(shell.counts).toEqual([0, 1]);
+
+    sessions.delete("selected");
+    statuses.set("selected", unread); // The session list can update before the status store.
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0]);
+
+    statuses.delete("selected");
+    sessions.set("selected", mainView);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0]);
+  });
+
+  it("deduplicates updates and clears the badge when the window refocuses", async () => {
+    const { tracker, shell, sessions, window } = fixture();
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    tracker.record("selected");
+    tracker.record("selected");
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
+
+    window.focused = true;
+    tracker.sync();
+    window.focused = false;
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0]);
+  });
+
+  it("keeps an unread main-view session counted when switching to a different session or marking read only explicitly", async () => {
+    const { tracker, shell, sessions, window, coverage } = fixture();
+    sessions.set("session-a", mainView);
+    sessions.set("session-b", background);
+    await tracker.refreshSettings();
+
+    // A completes while covered by a panel.
+    window.focused = true;
+    coverage.covered = true;
+    tracker.record("session-a");
+    expect(shell.counts).toEqual([0, 1]);
+
+    // Switching to B closes the panel and demotes A to background without viewing A.
+    coverage.covered = false;
+    sessions.set("session-a", background);
+    sessions.set("session-b", mainView);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
+
+    // Explicitly marking A read clears it even while B stays in the main view.
+    tracker.markRead(["session-a"]);
+    expect(shell.counts).toEqual([0, 1, 0]);
+
+    // Repeating the flow and then actually reopening A also clears it on view.
+    coverage.covered = true;
+    sessions.set("session-a", mainView);
+    sessions.set("session-b", background);
+    tracker.record("session-a");
+    expect(shell.counts).toEqual([0, 1, 0, 1]);
+
+    coverage.covered = false;
+    sessions.set("session-a", background);
+    sessions.set("session-b", mainView);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0, 1]);
+
+    sessions.set("session-a", mainView);
+    sessions.set("session-b", background);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0, 1, 0]);
+  });
+
+  it("keeps a retained main-view session counted while a panel covers it", async () => {
+    const { tracker, shell, sessions, statuses, window, coverage } = fixture();
+    sessions.set("selected", mainView);
+    await tracker.refreshSettings();
+    tracker.record("selected");
+    expect(shell.counts).toEqual([0, 1]);
+
+    // The session stays mounted but unseen, so refocusing does not show the completion.
+    coverage.covered = true;
+    window.focused = true;
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
+    statuses.set("selected", unread);
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1]);
+
+    // Uncovering the session shows it to the user.
+    coverage.covered = false;
+    tracker.sync();
+    expect(shell.counts).toEqual([0, 1, 0]);
+  });
+
+  it.each([
+    { action: "disabling notifications", settings: { enabled: false } },
+    { action: "switching to banner", settings: { mode: "banner" } as const },
+  ])("clears the count after $action", async ({ settings }) => {
+    const { tracker, shell, sessions, statuses } = fixture();
+    sessions.set("unread", background);
+    statuses.set("unread", unread);
+    await tracker.refreshSettings();
+    expect(shell.counts).toEqual([1]);
+
+    shell.settings = { ...shell.settings, ...settings };
+    await tracker.refreshSettings();
+    tracker.sync();
+    expect(shell.counts).toEqual([1, 0]);
+
+    shell.settings = { ...shell.settings, enabled: true, mode: "both" };
+    await tracker.refreshSettings();
+    expect(shell.counts).toEqual([1, 0, 1]);
+  });
+});

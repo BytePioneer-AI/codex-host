@@ -42,6 +42,7 @@ import type { NS } from "../locale.ts";
 import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeList } from "./ChatView.tsx";
+import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
 import css from "./ChatView.module.css";
 
@@ -75,6 +76,7 @@ function makeSessionState(running: boolean): SessionState {
 }
 
 export interface ReadOnlyChatInjected {
+  readonly showTurnNavigation?: boolean;
   readonly uiConversation: UiConversation;
   readonly ScopeBindingProvider: (props: {
     binding: StandardSourceBinding;
@@ -109,6 +111,7 @@ export function ReadOnlyChatView(props: ReadOnlyChatViewProps): ReactNode {
 
 function ReadOnlyChatViewInner({
   readOnlyId,
+  showTurnNavigation,
   events,
   turnIds,
   readingKey,
@@ -418,6 +421,9 @@ function ReadOnlyChatViewInner({
     [loadImage, renderDeclaredSlot],
   );
 
+  const listRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
+  const navigation = showTurnNavigation ? chatSnapshot.navigation.items() : undefined;
   const runningStartTime = useMemo(() => {
     if (!running) return null;
     const latestTurn = chatSnapshot.timeline.turnOrder.at(-1);
@@ -430,8 +436,8 @@ function ReadOnlyChatViewInner({
     <ScopeBindingProvider binding={readOnlyScope}>
       <div ref={frameRef} className={css.frame}>
         <div className={css.root}>
-          <div className={css.scroll}>
-            <div className={css.column} data-chat-flow="">
+          <div ref={listRef} className={css.scroll}>
+            <div ref={columnRef} className={css.column} data-chat-flow="">
               {topBanner}
               {hasOlder && onLoadOlder ? (
                 <div className={css.older}>
@@ -492,6 +498,15 @@ function ReadOnlyChatViewInner({
             </div>
           </div>
         </div>
+        {navigation && navigation.length >= 2 && (
+          <SideChatTurnNavigator
+            key={turnIds?.[0]}
+            listRef={listRef}
+            columnRef={columnRef}
+            turns={navigation}
+            t={t}
+          />
+        )}
       </div>
     </ScopeBindingProvider>
   );

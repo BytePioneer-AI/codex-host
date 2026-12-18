@@ -21,6 +21,7 @@ import {
   type WebExtensionRegion,
 } from "@codexhost/shared-contracts";
 import { ExtensionContributionRegistry } from "./contributions.ts";
+import { ExtensionConversationMessageRegistry } from "./conversation-messages.ts";
 import { ExtensionRightSidebarRegistry } from "./right-sidebar.tsx";
 import type { WebNativeExtensionRpcClient } from "./rpc.ts";
 import { createTabIconContribution } from "./tab-icon.ts";
@@ -345,6 +346,13 @@ export function createWebExtensionApi(
   const hasBackend = Boolean(entry.manifest.backend);
   const controller = new AbortController();
   const contributions = new ExtensionContributionRegistry(ctx, id, controller.signal);
+  const conversationMessages = new ExtensionConversationMessageRegistry({
+    document: doc,
+    extensionId: id,
+    extensionSignal: controller.signal,
+    readActiveSessionId: () => readActiveSessionSnapshot(ctx)?.id ?? null,
+    readSessionCwd: (sessionId) => readSessionSnapshotById(ctx, sessionId)?.cwd ?? null,
+  });
   const rightSidebar = new ExtensionRightSidebarRegistry({
     ctx,
     document: doc,
@@ -839,6 +847,15 @@ export function createWebExtensionApi(
           await sessions.loadSummary(target).catch(() => undefined);
           guard();
         }
+        if (
+          typeof requestAnimationFrame === "function" &&
+          (typeof document === "undefined" || document.visibilityState !== "hidden")
+        ) {
+          await new Promise<void>((resolveFrame) => {
+            requestAnimationFrame(() => resolveFrame());
+          });
+          guard();
+        }
         uiWorkspace.openSession(target);
       },
     },
@@ -884,6 +901,9 @@ export function createWebExtensionApi(
       },
     },
     panels: {
+      openMain(panelId) {
+        return contributions.openMain(panelId);
+      },
       register(panel) {
         guard();
         return contributions.registerPanel(panel);
@@ -903,6 +923,12 @@ export function createWebExtensionApi(
         return rightSidebar.toggleTab(tabId, options);
       },
     },
+    conversation: {
+      observeMessages(callback, observeOptions) {
+        guard();
+        return conversationMessages.observeMessages(callback, observeOptions);
+      },
+    },
   };
 
   const reclaim = (activateDispose?: WebExtensionDispose): void => {
@@ -911,6 +937,7 @@ export function createWebExtensionApi(
     if (!controller.signal.aborted) controller.abort();
     contributions.abortAll();
     rightSidebar.abortAll();
+    conversationMessages.abortAll();
 
     // Drop subscriptions before invoking user cleanup.
     storageListeners.clear();
@@ -920,6 +947,7 @@ export function createWebExtensionApi(
     // Unregister custom settings pages, panels, and right-sidebar tabs.
     contributions.disposeAll();
     rightSidebar.disposeAll();
+    conversationMessages.disposeAll();
 
     // Run activate() disposer and tracked disposers (LIFO) with full isolation.
     if (typeof activateDispose === "function") {

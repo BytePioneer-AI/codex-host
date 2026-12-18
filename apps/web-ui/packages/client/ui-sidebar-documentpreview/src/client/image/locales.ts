@@ -5,7 +5,7 @@ export const zh = {
   ...zoomZh,
   title: "图片",
   preview: "图片预览：{name}",
-  loading: "文档渲染中...",
+  loading: "图片加载中...",
   failed: "无法显示这张图片",
   unsupported: "图片预览需要完整文件内容",
 } satisfies Record<string, string>;
@@ -18,7 +18,7 @@ export const en = {
   ...zoomEn,
   title: "Image",
   preview: "Image preview: {name}",
-  loading: "Rendering document...",
+  loading: "Loading image...",
   failed: "This image could not be displayed.",
   unsupported: "Image preview requires the complete file contents.",
 } satisfies Record<ImagePreviewKey, string>;

@@ -144,8 +144,7 @@ function TurnNavigatorRail(
   const pointerInsideRef = useRef(false);
   const previewId = useId();
   const enabled = items.length >= 2;
-  // Match the native rail's spatial rule rather than a viewport breakpoint: a
-  // collapsed sidebar can leave enough room even in a relatively narrow window.
+  // A split pane can be narrow even on a wide display.
   useLayoutEffect(() => {
     const slot = slotRef.current;
     const nav = navRef.current;
@@ -157,19 +156,44 @@ function TurnNavigatorRail(
       nav.toggleAttribute("hidden", true);
       return;
     }
-    const measure = () => {
+    let lastColumnW = -1;
+    let lastScrollerW = -1;
+    const measure = (entries?: readonly ResizeObserverEntry[]) => {
+      if (entries !== undefined) {
+        if (!column.isConnected || !scroller.isConnected) return;
+        let colW = lastColumnW;
+        let scrW = lastScrollerW;
+        for (const entry of entries) {
+          const w = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+          if (entry.target === column && w > 0) colW = w;
+          if (entry.target === scroller && w > 0) scrW = w;
+        }
+        if (colW <= 0 && scrW <= 0) return;
+        if (
+          lastColumnW > 0 &&
+          lastScrollerW > 0 &&
+          Math.abs(colW - lastColumnW) < 1 &&
+          Math.abs(scrW - lastScrollerW) < 1
+        ) {
+          return;
+        }
+        lastColumnW = colW;
+        lastScrollerW = scrW;
+      }
       const bounds = scroller.getBoundingClientRect();
       const scale = scroller.offsetWidth > 0 ? bounds.width / scroller.offsetWidth : 1;
-      const fits = (column.getBoundingClientRect().left - bounds.left) / (scale || 1) >= 48;
-      if (nav.hasAttribute("hidden") === fits) {
-        nav.toggleAttribute("hidden", !fits);
-      }
+      const gutter = (column.getBoundingClientRect().left - bounds.left) / (scale || 1);
+      nav.toggleAttribute("data-compact", gutter < 48);
+      nav.style.setProperty("--turn-gutter", `${Math.floor(gutter)}px`);
     };
-    const observer = new ResizeObserver(measure);
-    observer.observe(column);
-    observer.observe(scroller);
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver((entries) => measure(entries));
+      observer.observe(column);
+      observer.observe(scroller);
+      return () => observer.disconnect();
+    }
     measure();
-    return () => observer.disconnect();
+    return undefined;
   }, [enabled]);
   useEffect(() => {
     if (previewTurn === null) {

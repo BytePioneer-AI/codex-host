@@ -86,9 +86,16 @@ function LaptopGlyph({ className }: { className?: string }): ReactNode {
   );
 }
 
+function isNativePickerUnavailableError(cause: unknown): boolean {
+  if (!cause || typeof cause !== "object") return false;
+  const code = (cause as { code?: unknown }).code;
+  return code === "directory-picker/unavailable";
+}
+
 export function RemoteWorkspaceDialog({
   controller,
   workspaces,
+  pickLocalDirectory,
   listLocalDirectory,
   createLocalDirectory,
   startLocalSession,
@@ -117,6 +124,8 @@ export function RemoteWorkspaceDialog({
   const [browsing, setBrowsing] = useState(false);
   const [browserInitialPath, setBrowserInitialPath] = useState<string | undefined>(undefined);
   const [browserCandidatePath, setBrowserCandidatePath] = useState("");
+  const [pickingNative, setPickingNative] = useState(false);
+  const [nativePickerUnavailable, setNativePickerUnavailable] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -125,6 +134,12 @@ export function RemoteWorkspaceDialog({
   const nameComposingRef = useRef(false);
   const nameInputId = useId();
   const hostSelectedByUserRef = useRef(false);
+  const dialogContextRef = useRef<{
+    open: boolean;
+    openToken: number;
+    selectedHost: CreateWorkspaceHostTarget;
+  }>({ open: state.open, openToken: state.openToken, selectedHost });
+  dialogContextRef.current = { open: state.open, openToken: state.openToken, selectedHost };
 
   const loadPeers = useCallback(
     (openOptions: CreateWorkspaceOpenOptions, cancelledRef: { current: boolean }): void => {
@@ -164,6 +179,7 @@ export function RemoteWorkspaceDialog({
     setBrowsing(false);
     setBrowserInitialPath(undefined);
     setBrowserCandidatePath("");
+    setPickingNative(false);
     setSubmitError(null);
     setSectionMoveErrorToast(false);
     setSelectedHost(
@@ -217,7 +233,11 @@ export function RemoteWorkspaceDialog({
     activePeer !== null && activePeer.enabled && activePeer.state === "connected";
   const isWaitingForInitialPeer = !isLocal && activePeer === null && peersLoading;
   const isRemotePeerOffline = !isLocal && !isWaitingForInitialPeer && !isRemotePeerConnected;
-  const canBrowseActiveHost = isLocal ? listLocalDirectory !== undefined : isRemotePeerConnected;
+  const canPickLocalNative =
+    isLocal && pickLocalDirectory !== undefined && !nativePickerUnavailable;
+  const canBrowseActiveHost = isLocal
+    ? listLocalDirectory !== undefined || canPickLocalNative
+    : isRemotePeerConnected;
 
   const effectivePath = browsing ? browserCandidatePath : selectedPath;
   const effectiveFolderName = useMemo(() => folderBasename(effectivePath), [effectivePath]);
@@ -275,11 +295,12 @@ export function RemoteWorkspaceDialog({
   }
 
   const close = (): void => {
-    if (!submitting) controller.close();
+    if (!submitting && !pickingNative) controller.close();
   };
 
   const handleSelectHost = (nextId: string): void => {
     setHostMenuOpen(false);
+    if (submitting || pickingNative) return;
     if (nextId === MANAGE_REMOTE_HOSTS_ID) {
       controller.close();
       dispatchOpenRemotePeersSettings();
@@ -307,7 +328,7 @@ export function RemoteWorkspaceDialog({
   };
 
   const handleOpenBrowser = (startPath?: string): void => {
-    if (!canBrowseActiveHost || submitting) return;
+    if (!canBrowseActiveHost || submitting || pickingNative) return;
     setSubmitError(null);
     setSectionMoveErrorToast(false);
     setBrowserInitialPath(startPath || undefined);
@@ -322,8 +343,57 @@ export function RemoteWorkspaceDialog({
     setSectionMoveErrorToast(false);
   };
 
+  const handlePickLocalFolder = async (fallbackStartPath?: string): Promise<void> => {
+    if (!isLocal || !pickLocalDirectory || submitting || pickingNative) return;
+    const expectedToken = state.openToken;
+    const expectedHost = selectedHost;
+    setHostMenuOpen(false);
+    setPickingNative(true);
+    setSubmitError(null);
+    setSectionMoveErrorToast(false);
+    const isStillCurrent = (): boolean => {
+      const current = dialogContextRef.current;
+      return (
+        current.open && current.openToken === expectedToken && current.selectedHost === expectedHost
+      );
+    };
+    try {
+      const picked = await pickLocalDirectory();
+      if (!isStillCurrent()) return;
+      if (picked !== null && picked.trim() !== "") {
+        handleConfirmFolder(picked.trim());
+      }
+    } catch (cause: unknown) {
+      if (!isStillCurrent()) return;
+      if (isNativePickerUnavailableError(cause)) {
+        setNativePickerUnavailable(true);
+        if (listLocalDirectory !== undefined) {
+          setBrowserInitialPath(fallbackStartPath || undefined);
+          setBrowsing(true);
+        } else {
+          setSubmitError(t("createWorkspace.localBrowseUnavailable"));
+        }
+      } else {
+        setSubmitError(extractErrorMessage(cause));
+      }
+    } finally {
+      if (dialogContextRef.current.openToken === expectedToken) {
+        setPickingNative(false);
+      }
+    }
+  };
+
+  const handleChooseFolder = (startPath?: string): void => {
+    if (canPickLocalNative) {
+      void handlePickLocalFolder(startPath);
+      return;
+    }
+    handleOpenBrowser(startPath);
+  };
+
   const canSubmit =
     !submitting &&
+    !pickingNative &&
     !isRemotePeerOffline &&
     !isWaitingForInitialPeer &&
     effectivePath.trim() !== "" &&
@@ -471,7 +541,7 @@ export function RemoteWorkspaceDialog({
           aria-label={t("createWorkspace.switchHost")}
           aria-haspopup="menu"
           aria-expanded={hostMenuOpen}
-          disabled={submitting}
+          disabled={submitting || pickingNative}
           data-create-workspace-host-trigger=""
           onClick={() => setHostMenuOpen((prev) => !prev)}
         >
@@ -612,19 +682,36 @@ export function RemoteWorkspaceDialog({
               <div className={css.browsingCardBody}>
                 <div className={css.cardTopBar}>
                   <div className={css.cardTopHost}>{renderHostSwitcher(true)}</div>
-                  <button
-                    type="button"
-                    className={css.cardLinkBtn}
-                    disabled={submitting}
-                    onClick={() => setBrowsing(false)}
-                  >
-                    {t("createWorkspace.collapseBrowser")}
-                  </button>
+                  <div className={css.cardTopActions}>
+                    {canPickLocalNative && (
+                      <button
+                        type="button"
+                        className={css.cardLinkBtn}
+                        disabled={submitting || pickingNative}
+                        data-create-workspace-system-picker=""
+                        onClick={() =>
+                          void handlePickLocalFolder(browserCandidatePath || selectedPath)
+                        }
+                      >
+                        {pickingNative
+                          ? t("createWorkspace.pickingFolder")
+                          : t("createWorkspace.useSystemPicker")}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={css.cardLinkBtn}
+                      disabled={submitting || pickingNative}
+                      onClick={() => setBrowsing(false)}
+                    >
+                      {t("createWorkspace.collapseBrowser")}
+                    </button>
+                  </div>
                 </div>
                 <WorkspaceDirectoryBrowser
                   hostKey={isLocal ? LOCAL_HOST_TARGET : (activePeer?.peerId ?? selectedHost)}
                   initialPath={browserInitialPath}
-                  disabled={submitting}
+                  disabled={submitting || pickingNative}
                   listDirs={listActiveDirs}
                   createDir={createActiveDir}
                   onCandidatePathChange={setBrowserCandidatePath}
@@ -651,17 +738,19 @@ export function RemoteWorkspaceDialog({
                     <button
                       type="button"
                       className={css.changeBtn}
-                      disabled={submitting || !canBrowseActiveHost}
-                      onClick={() => handleOpenBrowser(selectedPath)}
+                      disabled={submitting || pickingNative || !canBrowseActiveHost}
+                      onClick={() => handleChooseFolder(selectedPath)}
                     >
-                      {t("createWorkspace.changeFolder")}
+                      {pickingNative
+                        ? t("createWorkspace.pickingFolder")
+                        : t("createWorkspace.changeFolder")}
                     </button>
                     <Tooltip label={t("createWorkspace.clearFolder")} side="top" delayMs={400}>
                       <button
                         type="button"
                         className={css.clearFolderBtn}
                         aria-label={t("createWorkspace.clearFolder")}
-                        disabled={submitting}
+                        disabled={submitting || pickingNative}
                         onClick={() => {
                           setSelectedPath("");
                           setBrowserCandidatePath("");
@@ -679,16 +768,39 @@ export function RemoteWorkspaceDialog({
               <div className={css.emptyCardBody}>
                 {renderHostSwitcher(false)}
                 {canBrowseActiveHost ? (
-                  <button
-                    type="button"
-                    className={css.addFolderPill}
-                    disabled={submitting}
-                    data-create-workspace-add-folder=""
-                    onClick={() => handleOpenBrowser()}
-                  >
-                    <IconProjectAddOutlineRegular size={15} className={css.addFolderPillIcon} />
-                    <span>{t("createWorkspace.addFolderButton")}</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className={css.addFolderPill}
+                      disabled={submitting || pickingNative}
+                      data-create-workspace-add-folder=""
+                      onClick={() => handleChooseFolder()}
+                    >
+                      {pickingNative ? (
+                        <span className={css.spinner}>
+                          <IconLoadingOutlineRegular size={15} />
+                        </span>
+                      ) : (
+                        <IconProjectAddOutlineRegular size={15} className={css.addFolderPillIcon} />
+                      )}
+                      <span>
+                        {pickingNative
+                          ? t("createWorkspace.pickingFolder")
+                          : t("createWorkspace.addFolderButton")}
+                      </span>
+                    </button>
+                    {canPickLocalNative && listLocalDirectory !== undefined && (
+                      <button
+                        type="button"
+                        className={css.inlineBrowseLink}
+                        disabled={submitting || pickingNative}
+                        data-create-workspace-browse-inline=""
+                        onClick={() => handleOpenBrowser()}
+                      >
+                        {t("createWorkspace.browseInline")}
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <p className={css.offlineDesc}>{t("createWorkspace.localBrowseUnavailable")}</p>
                 )}

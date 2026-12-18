@@ -52,6 +52,7 @@ export class RemoteWorkspaceDialogController {
 export interface RemoteWorkspaceDialogFace {
   readonly controller: RemoteWorkspaceDialogController;
   readonly workspaces: Pick<IWorkspaces, "list" | "create" | "rename" | "moveWorkspaceToSection">;
+  readonly pickLocalDirectory?: () => Promise<string | null>;
   readonly listLocalDirectory?: (path?: string, signal?: AbortSignal) => Promise<DirectoryListing>;
   readonly createLocalDirectory?: (path: string, name: string) => Promise<string>;
   readonly startLocalSession?: (workspaceId: WorkspaceId) => void;

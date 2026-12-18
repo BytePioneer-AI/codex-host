@@ -5,9 +5,14 @@ import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 
 import { requestOf } from "./store.ts";
+import { NativeDirectoryPicker } from "./native-directory-picker.ts";
 import { type EventHub, RpcError, type RpcRegistry } from "./transport.ts";
 
-export function registerMisc(rpc: RpcRegistry, deps: { events: EventHub }): void {
+export function registerMisc(
+  rpc: RpcRegistry,
+  deps: { events: EventHub; nativePicker?: NativeDirectoryPicker },
+): void {
+  const nativePicker = deps.nativePicker ?? new NativeDirectoryPicker();
   rpc.register("$events/result", (args) => deps.events.settle(requestOf(args)));
   rpc.register("credentials/describe", (args) => {
     const refs = (args.refs as string[] | undefined) ?? [];
@@ -85,11 +90,17 @@ export function registerMisc(rpc: RpcRegistry, deps: { events: EventHub }): void
     }
     return target;
   });
-  rpc.register("directoryPicker/pick", () => {
-    throw new RpcError(
-      "directory-picker/unavailable",
-      "Native folder picker is unavailable in the Web UI",
-      { capability: "native" },
-    );
+  rpc.register("directoryPicker/pick", async (_args, context) => {
+    const isRemote =
+      context.relay ||
+      (context.auth !== undefined ? !context.auth.local : context.loopback === false);
+    if (isRemote) {
+      throw new RpcError(
+        "directory-picker/unavailable",
+        "Native folder picker is only available from local desktop sessions",
+        { capability: "native" },
+      );
+    }
+    return nativePicker.pick();
   });
 }

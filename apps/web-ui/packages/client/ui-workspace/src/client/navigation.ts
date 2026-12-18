@@ -1167,7 +1167,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   async pickDirectory(): Promise<string | null> {
     const result = await this.directoryPicker.pick();
-    if (!result.ok) throw new Error(`directory picker failed: ${result.error.message}`);
+    if (!result.ok) throw new DirectoryBrowseError(result.error);
     return result.value;
   }
 

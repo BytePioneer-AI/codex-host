@@ -1807,6 +1807,11 @@ export function apply(ctx: ClientContext): void {
         inject: (): RemoteWorkspaceDialogFace => ({
           controller: remoteWorkspaceDialog,
           workspaces: ctx.workspaces,
+          ...(typeof ctx.uiWorkspace.pickDirectory === "function"
+            ? {
+                pickLocalDirectory: () => ctx.uiWorkspace.pickDirectory(),
+              }
+            : {}),
           ...(typeof ctx.uiWorkspace.listDirectory === "function"
             ? {
                 listLocalDirectory: (path, signal) => ctx.uiWorkspace.listDirectory(path, signal),

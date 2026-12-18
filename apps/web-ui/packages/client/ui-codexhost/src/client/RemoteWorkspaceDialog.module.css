@@ -204,6 +204,38 @@
   min-width: 0;
 }
 
+.cardTopActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.inlineBrowseLink {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    background-color 120ms ease;
+}
+
+.inlineBrowseLink:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.inlineBrowseLink:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .cardTopHost {
   flex: 1 1 auto;
   min-width: 0;

@@ -587,6 +587,43 @@ for (const change of ["hidden", "deleted"] as const) {
   });
 }
 
+for (const key of ["code", "jsonRpcCode"]) {
+  it(`retries a legacy Desktop groups/list rejection reported via ${key}`, async (t) => {
+    const host = new FakeChHost();
+    let code = -32602;
+    host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      host.requests.push({ method, params });
+      if (params.includeThreads) throw Object.assign(new Error("Rejected"), { [key]: code });
+      return { rooms: [ROOM] } as T;
+    };
+    const server = await startFakeChDebugger(host, { rpc: true });
+    const client = new DesktopChHostClient(server.endpoint);
+    const groups = new WebGroups(client, new EventHub("/tmp/home"));
+    t.after(async () => {
+      groups.close();
+      client.close();
+      await server.close();
+    });
+    const rpc = new RpcRegistry();
+    groups.register(rpc);
+    const list = () => rpc.dispatch(GROUPS_LIST_METHOD, { args: { includeThreads: true } });
+    const result = await list();
+    assert.ok(result.ok);
+    assert.deepEqual(result.value, { rooms: [ROOM] });
+    assert.deepEqual(
+      host.requests.map(({ method, params }) => [method, Object.entries(params)]),
+      [
+        [GROUPS_LIST_METHOD, [["includeThreads", true]]],
+        [GROUPS_LIST_METHOD, []],
+      ],
+    );
+
+    code = -32000;
+    assert.equal((await list()).ok, false);
+    assert.equal(host.requests.length, 3);
+  });
+}
+
 it("allows all 10 Group Chat RPC methods through DesktopChHostClient allowlist", async (t) => {
   const host = new FakeChHost();
   const baseRequest = host.request.bind(host);

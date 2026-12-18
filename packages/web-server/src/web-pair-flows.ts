@@ -230,6 +230,23 @@ export async function pairSelfHostedRelayInteractive(
   explicitHost?: string,
 ): Promise<PairResult> {
   const relay = access.relay;
+  // A configured self-hosted Relay v2 has no v1 control hostname to ask for: pairing without a
+  // host makes the local Web reuse (and if needed re-enable) that v2 relay.
+  if (
+    explicitHost === undefined &&
+    relay?.kind === "self-hosted" &&
+    relay.protocol === "v2" &&
+    relay.v2CustomUrl
+  ) {
+    return waitForRelayPairWithRetry(target, {
+      kind: "self-hosted",
+      waitingText: msg.waitingSelfHostedRelay(
+        URL.parse(relay.v2CustomUrl)?.host ?? relay.v2CustomUrl,
+      ),
+      msg,
+      io,
+    });
+  }
   const host =
     explicitHost !== undefined
       ? webRelayHostSchema.parse(explicitHost)

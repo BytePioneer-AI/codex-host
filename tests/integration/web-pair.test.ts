@@ -24,7 +24,11 @@ import {
   registerRelayRpc,
 } from "../../packages/web-server/src/remote-relay/rpc.ts";
 import { OFFICIAL_RELAY_HOST } from "../../packages/web-server/src/remote-relay/settings.ts";
-import { RemoteRelay } from "../../packages/web-server/src/remote-relay/state.ts";
+import {
+  RemoteRelay,
+  type RemoteRelayV2Options,
+} from "../../packages/web-server/src/remote-relay/state.ts";
+import { parseRelayV2PeerLink } from "../../packages/web-server/src/remote-relay-v2/links.ts";
 import { RequestTrust } from "../../packages/web-server/src/request-trust.ts";
 import { DataDir } from "../../packages/web-server/src/store.ts";
 import type {
@@ -44,6 +48,7 @@ async function fixture(
   options: {
     lan?: boolean;
     lanUrls?: Array<{ kind: "lan" | "tailscale" | "virtual"; url: string }>;
+    connectV2?: RemoteRelayV2Options["connectV2"];
   } = {},
 ) {
   const data = new DataDir(mkdtempSync(join(tmpdir(), "web-pair-")));
@@ -99,13 +104,20 @@ async function fixture(
     });
   });
   let connection: Parameters<typeof connectRelay>[0] | undefined;
-  const relay = new RemoteRelay(data, true, server, trust, (relayOptions) => {
-    connection = relayOptions;
-    relayOptions.connecting();
-    return () => {
-      connection = undefined;
-    };
-  });
+  const relay = new RemoteRelay(
+    data,
+    true,
+    server,
+    trust,
+    (relayOptions) => {
+      connection = relayOptions;
+      relayOptions.connecting();
+      return () => {
+        connection = undefined;
+      };
+    },
+    options.connectV2 ? { accessTokens: tokens, connectV2: options.connectV2 } : undefined,
+  );
   onTestFinished(async () => {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -476,4 +488,45 @@ it("handles interactive --relay conflict menu (switch & cancel) while keeping no
   await switchPending;
   expect(ttySwitch.written()).toContain("https://switched.relay.test/");
   expect(readServiceOptions(f.data).relayHost).toBe("new.relay.test");
+}, 20_000);
+
+it("pairs through an existing self-hosted Relay v2 without asking for a v1 control hostname", async () => {
+  const hostId = "abcdefghijklmnopqrstuvwxyz";
+  const f = await fixture(true, {
+    connectV2: (relayOptions) => {
+      relayOptions.connecting();
+      queueMicrotask(() => relayOptions.registered({ hostId, heartbeatIntervalMs: 25_000 }));
+      return { close() {}, revokeInvalidSessions() {} };
+    },
+  });
+  f.data.writeJson("service.json", {
+    relayKind: "self-hosted",
+    relayProtocol: "v2",
+    relayV2Url: "https://relay.example.test",
+    relayV2AccessKey: "chrv2_test-access-key",
+  });
+
+  // Relay v2 access links carry the pairing data in the URL fragment.
+  const pair = await pairWeb(f.loginUrl);
+  expect(pair.url.startsWith("https://relay.example.test/#")).toBe(true);
+  expect(parseRelayV2PeerLink(pair.url)).toMatchObject({
+    relayUrl: "https://relay.example.test",
+    hostId,
+    key: pair.token,
+  });
+  expect(readServiceOptions(f.data)).toMatchObject({ relayEnabled: true, relayProtocol: "v2" });
+
+  // The wizard reuses the active Relay v2 instead of prompting for a Relay v1 hostname.
+  const tty = createMockTty({ LANG: "en_US.UTF-8" });
+  const pending = runWebPair(f.loginUrl, { lang: "en", io: tty.io });
+  await vi.waitFor(() => expect(tty.written()).toContain("Self-hosted Relay"));
+  tty.input.write("2\r");
+  await pending;
+  expect(tty.written()).not.toContain("Enter self-hosted relay control hostname");
+  expect(tty.written()).toContain(pair.url);
+  expect(readServiceOptions(f.data)).toMatchObject({
+    relayProtocol: "v2",
+    relayV2Url: "https://relay.example.test",
+  });
+  expect(readServiceOptions(f.data).relayHost).toBeUndefined();
 }, 20_000);

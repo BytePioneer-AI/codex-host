@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { WebAccessState, WebRelayKind } from "@codexhost/shared-contracts";
 import { publicAccessUrl } from "./background-service.ts";
 import { RELAY_PAIR_METHOD, RELAY_PAIR_TIMEOUT_MS } from "./remote-relay/rpc.ts";
+import { parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
 
 export interface LocalWebTarget {
   readonly url: URL;
@@ -199,6 +200,23 @@ export async function callRelaySet(
   return callLocalRpc(target, "codexhost/relaySet", args);
 }
 
+/**
+ * Relay v1 answers with the computer's site root. Relay v2 answers with an access link whose
+ * fragment carries the pairing data, so it is accepted as a parsed v2 link instead.
+ */
+function relayPairUrl(value: string): string {
+  const url = URL.parse(value);
+  if (
+    url?.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    parseRelayV2PeerLink(value) !== undefined
+  ) {
+    return value;
+  }
+  return publicAccessUrl(value);
+}
+
 export async function callRelayPair(
   target: LocalWebTarget,
   controlHost?: string,
@@ -213,7 +231,7 @@ export async function callRelayPair(
   if (!parsed.success) {
     throw new Error("Invalid pairing response from local Web.");
   }
-  const url = publicAccessUrl(parsed.data.url);
+  const url = relayPairUrl(parsed.data.url);
   if (!url.startsWith("https://") || parsed.data.token === target.token) {
     throw new Error("Local Web did not return a remote URL and access token.");
   }

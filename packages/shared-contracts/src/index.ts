@@ -537,6 +537,8 @@ export {
   npmDownloadProgressSchema,
   updateStatusResultSchema,
   updateStatusSchema,
+  updateRollbackSchema,
+  updateServiceRecoverySchema,
 } from "./updates.js";
 export type {
   MacOsLocalSigningStatus,

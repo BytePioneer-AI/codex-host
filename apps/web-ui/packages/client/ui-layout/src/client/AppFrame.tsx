@@ -260,8 +260,8 @@ export function AppFrame({
   );
   const leftDrawerOpen = phone && !sidebarCollapsed;
   useLayoutEffect(() => {
-    if (drawerBodyRef.current) drawerBodyRef.current.inert = !drawerPresent;
-  }, [drawerPresent, phone]);
+    if (drawerBodyRef.current) drawerBodyRef.current.inert = !leftDrawerOpen;
+  }, [leftDrawerOpen, phone]);
   useModalLayer(drawerRef, leftDrawerOpen && phoneViewCount === 0, closePhoneSidebar, false);
   const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
   useEffect(() => {

@@ -407,6 +407,19 @@ describe("codexhost/thread/rewind — Official Codex NativeClientChannel", () =>
     changed.mockClear();
     failRevertWithMethodNotFound = true;
 
+    const legacySingle = await channel.request("codexhost/thread/rewind", {
+      threadId: "official",
+      beforeTurnId: "turn-4",
+    });
+    expect("result" in legacySingle).toBe(true);
+    expect(calls).toContainEqual({
+      method: "thread/rollback",
+      params: { threadId: "official", numTurns: 1 },
+    });
+
+    calls.length = 0;
+    changed.mockClear();
+
     const legacyMulti = await channel.request("codexhost/thread/rewind", {
       threadId: "official",
       beforeTurnId: "turn-2",

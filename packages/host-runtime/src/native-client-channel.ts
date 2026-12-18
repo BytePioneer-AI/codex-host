@@ -1405,13 +1405,8 @@ export class NativeClientChannel {
 
     const numTurns = removedTurnIds.length;
     let reply = await this.#host.request("thread/revert", { threadId, beforeTurnId });
-    if (
-      "error" in reply &&
-      numTurns > 1 &&
-      reply.error.code === -32601 &&
-      generation === this.#generationToken
-    ) {
-      // Fall back to thread/rollback only for legacy Codex runtimes lacking multi-turn thread/revert.
+    if ("error" in reply && reply.error.code === -32601 && generation === this.#generationToken) {
+      // Fall back to thread/rollback only for legacy Codex runtimes lacking thread/revert.
       reply = await this.#host.request("thread/rollback", { threadId, numTurns });
     }
     if (generation !== this.#generationToken) return stale();

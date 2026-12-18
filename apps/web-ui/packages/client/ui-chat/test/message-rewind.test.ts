@@ -359,4 +359,44 @@ describe("MessageRewindControl & useMessageRewind", () => {
     });
     expect(document.querySelector("[data-message-rewind-error-banner]")).toBeNull();
   });
+
+  it("focuses the confirm button only after the popover becomes positioned and visible", async () => {
+    const env = installDom();
+    const rootEl = document.getElementById("root")!;
+    const root = createRoot(rootEl);
+    activeCleanup = () => {
+      act(() => root.unmount());
+      env.restore();
+    };
+
+    const rewindMessage = vi.fn(async (): Promise<MessageRewindReceipt> => ({
+      status: "rewound",
+      text: "hello",
+    }));
+    const restoreRewoundPrompt = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(RewindTestHarness, {
+          sessionId: "sess-focus",
+          rewindMessage,
+          restoreRewoundPrompt,
+          targets: [{ seq: 10, turnsToDrop: 1, active: false }],
+          seq: 10,
+        }),
+      );
+    });
+
+    const btn = document.querySelector<HTMLButtonElement>("[data-action-rewind]")!;
+    btn.getBoundingClientRect = () =>
+      ({ top: 300, bottom: 328, left: 700, right: 728, width: 28, height: 28 }) as DOMRect;
+    await act(async () => {
+      btn.click();
+    });
+
+    const popover = document.querySelector<HTMLDivElement>("[data-message-rewind-popover]")!;
+    const confirm = document.querySelector<HTMLButtonElement>("[data-message-rewind-confirm]")!;
+    expect(popover.style.visibility).not.toBe("hidden");
+    expect(document.activeElement).toBe(confirm);
+  });
 });

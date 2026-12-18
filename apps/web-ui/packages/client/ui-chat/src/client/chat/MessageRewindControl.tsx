@@ -276,10 +276,11 @@ export function MessageRewindControl({
     if (contentMeasureKey.length >= 0) reposition();
   }, [isOpen, contentMeasureKey, reposition]);
 
+  const isPositioned = coords !== null;
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !isPositioned) return;
     confirmRef.current?.focus({ preventScroll: true });
-  }, [isOpen]);
+  }, [isOpen, isPositioned]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -295,14 +296,14 @@ export function MessageRewindControl({
     };
     const onPointerDown = (event: PointerEvent) => {
       if (isPending) return;
-      const node = event.target as Node | null;
+      const node = event.target instanceof Node ? event.target : null;
       if (node && (popoverRef.current?.contains(node) || triggerRef.current?.contains(node))) {
         return;
       }
       rewind.close();
     };
     const onScroll = (event: Event) => {
-      const node = event.target as Node | null;
+      const node = event.target instanceof Node ? event.target : null;
       if (node && popoverRef.current?.contains(node)) return;
       const trigger = triggerRef.current;
       if (!trigger || !trigger.isConnected) {

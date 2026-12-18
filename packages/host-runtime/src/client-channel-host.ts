@@ -420,7 +420,8 @@ export class ClientChannelHost {
       (method === NATIVE_CODEX_GOAL_METHOD ||
         method.startsWith("thread/") ||
         method.startsWith("turn/") ||
-        method === "codexhost/thread/collaboration-mode/select") &&
+        method === "codexhost/thread/collaboration-mode/select" ||
+        method === "codexhost/thread/rewind") &&
       method !== "thread/list" &&
       method !== "thread/start"
     ) {

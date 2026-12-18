@@ -140,7 +140,7 @@ body[data-ds-dark-theme] {
   --dsw-static-neutral-bluish-150: rgb(212, 212, 212);
   --dsw-static-neutral-bluish-200: rgb(196, 196, 196);
   --dsw-static-neutral-bluish-300: rgb(163, 163, 163);
-  --dsw-static-neutral-bluish-400: rgb(122, 122, 122);
+  --dsw-static-neutral-bluish-400: rgb(144, 144, 144);
   --dsw-static-neutral-bluish-500: rgb(118, 118, 118);
   --dsw-static-neutral-bluish-50: rgb(236, 236, 236);
   --dsw-static-neutral-bluish-600: rgb(102, 102, 102);
@@ -265,7 +265,7 @@ body {
   --dsw-alias-state-success-primary: var(--dsw-static-green-500);
   --dsw-alias-state-success-secondary: var(--dsw-static-green-400);
   --dsw-alias-state-success-tertiary: var(--dsw-static-green-100);
-  --dsw-alias-state-warn-label: var(--dsw-static-amber-600);
+  --dsw-alias-state-warn-label: rgb(166, 89, 10);
   --dsw-alias-state-warn-primary: var(--dsw-static-amber-500);
   --dsw-alias-state-warn-secondary: var(--dsw-static-amber-400);
   --dsw-alias-state-warn-tertiary: var(--dsw-static-amber-100);

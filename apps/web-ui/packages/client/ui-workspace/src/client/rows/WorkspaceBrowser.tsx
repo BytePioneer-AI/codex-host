@@ -1286,6 +1286,18 @@ function SessionTree({
     for (const root of rootGroups) visit(root, root.key);
     return roots;
   }, [childrenByParent, rootGroups]);
+  const currentGroupAncestors = useMemo(() => {
+    const keys = new Set<string>();
+    if (currentGroup === undefined || !rootKeyOf.has(currentGroup)) return keys;
+    for (
+      let parent = parents.get(currentGroup);
+      parent !== undefined;
+      parent = parents.get(parent)
+    ) {
+      keys.add(parent);
+    }
+    return keys;
+  }, [currentGroup, parents, rootKeyOf]);
   const keptWorkspaceRoots = useMemo(() => {
     const keys = new Set<string>();
     for (const key of [currentGroup, revealGroup]) {
@@ -1771,6 +1783,10 @@ function SessionTree({
             copyWorkingDirectory={copyWorkingDirectory}
             newShortcut={shortcuts.find((row) => row.id === "session.new")}
             group={group}
+            currentLocation={
+              group.key === currentGroup ||
+              (!group.expanded && currentGroupAncestors.has(group.key))
+            }
             foldedActivity={foldedActivity}
             showHost={!singleRemoteHostScoped}
             home={home}
@@ -3293,6 +3309,7 @@ function WorkspaceBrowserContent({
   open,
   openGroupMemberThread,
   markCompletionsRead,
+  markGroupRoomsRead,
   requestSessionRename,
   notifyArchivedNotOpenable,
   renameWorkspace,
@@ -4123,8 +4140,8 @@ function WorkspaceBrowserContent({
   };
   const scrollBinding = { scrollRef, onScroll };
   const activityProjection = useMemo(
-    () => deriveActivityView(scopedList, rowState, statuses),
-    [scopedList, rowState, statuses],
+    () => deriveActivityView(scopedList, rowState, statuses, scopedGroupRooms),
+    [scopedList, rowState, statuses, scopedGroupRooms],
   );
   const activityCurrentId = pendingSelectedId ?? (panelActive ? undefined : mainSessionId);
   const markAllActivityRead = useCallback(
@@ -4780,8 +4797,15 @@ function WorkspaceBrowserContent({
               animationResetKey={`activity/${hostScopeResetKey}`}
               singleRemoteHostScoped={singleRemoteHostScoped}
               onOpen={guardedOpen}
+              onOpenMemberThread={guardedOpenMemberThread}
               onSessionRenameRequest={requestSessionRename}
               onMarkAllRead={markAllActivityRead}
+              onMarkGroupRoomsRead={markGroupRoomsRead}
+              sectionExpansion={sectionExpansion}
+              onToggleGroup={(groupKey, expanded) => {
+                actions.setSectionExpanded(groupKey, expanded);
+              }}
+              useMovingSectionSessions={useMovingSectionSessions}
               onExit={() => {
                 setActivityViewOpen(false);
               }}

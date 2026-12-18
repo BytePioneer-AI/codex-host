@@ -272,37 +272,62 @@
 
 .projectRow:is(:focus-visible, :has(:focus-visible), .menuOpen),
 .sessionRow:is(:focus-visible, :has(:focus-visible), .menuOpen) {
-  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-hover);
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 4%,
+    var(--dsw-specific-sidebar-fill)
+  );
   background: var(--dsh-row-surface);
 }
 
-.sessionRow.selected {
-  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
+:is(.projectRow[aria-current="location"], .sessionRow.selected) {
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 6%,
+    var(--dsw-specific-sidebar-fill)
+  );
   background: var(--dsh-row-surface);
   color: var(--ch-sidebar-text-selected, var(--dsw-alias-label-primary));
   font-weight: 500;
 }
 
-.sessionRow.selected:is(:focus-visible, :has(:focus-visible), .menuOpen) {
-  --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
+:is(.projectRow[aria-current="location"], .sessionRow.selected):is(
+  :focus-visible,
+  :has(:focus-visible),
+  .menuOpen
+) {
+  --dsh-row-surface: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 8%,
+    var(--dsw-specific-sidebar-fill)
+  );
 }
 
 @media (hover: hover) {
   .projectRow:hover,
   .sessionRow:hover {
-    --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-hover);
+    --dsh-row-surface: color-mix(
+      in srgb,
+      var(--dsw-alias-label-primary) 4%,
+      var(--dsw-specific-sidebar-fill)
+    );
     background: var(--dsh-row-surface);
   }
 
   /* When the list's compositor glide capsule is active, let the pill paint
      the hover fill so unselected rows glide smoothly without double-tinting. */
-  :global([role="tree"][data-glide-active="true"]) .projectRow:not(.menuOpen):hover,
+  :global([role="tree"][data-glide-active="true"])
+    .projectRow:not([aria-current="location"]):not(.menuOpen):hover,
   :global([role="tree"][data-glide-active="true"]) .sessionRow:not(.selected):not(.menuOpen):hover {
     background: transparent;
   }
 
-  .sessionRow.selected:hover {
-    --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
+  :is(.projectRow[aria-current="location"], .sessionRow.selected):hover {
+    --dsh-row-surface: color-mix(
+      in srgb,
+      var(--dsw-alias-label-primary) 8%,
+      var(--dsw-specific-sidebar-fill)
+    );
   }
 }
 
@@ -559,7 +584,7 @@
   margin-inline-start: 8px;
 }
 
-.sessionRow .titleGroup > [data-group-prefix] {
+.sessionRow .titleGroup [data-group-prefix] {
   order: 0;
   margin-inline-end: 4px;
 }
@@ -907,7 +932,8 @@
 @media (hover: hover) and (pointer: fine) {
   /* Keep desktop row trailing edges airy at rest: hide pure timestamps until hover/focus-within,
      while preserving compact status/unread dots (.timeStatus). */
-  .sessionRow:not(:hover):not(:focus-within):not(.menuOpen) .time:not(.timeStatus) {
+  .sessionRow:not(:hover):not(:focus-within):not(.menuOpen)
+    .time:not(.timeStatus):not(:has([data-host-id])) {
     max-width: 0;
     opacity: 0;
     overflow: hidden;
@@ -915,7 +941,8 @@
     pointer-events: none;
   }
 
-  .sessionRow:is(:hover, :focus-within, .menuOpen) .time:not(.timeStatus) {
+  .sessionRow:is(:hover, :focus-within, .menuOpen)
+    .time:not(.timeStatus):not(:has([data-host-id])) {
     max-width: 56px;
     opacity: 0.78;
     pointer-events: none;
@@ -1182,7 +1209,7 @@
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent);
 }
 
-:global([data-phone-drawer]) .sessionRow.selected {
+:global([data-phone-drawer]) :is(.projectRow[aria-current="location"], .sessionRow.selected) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
@@ -1205,12 +1232,17 @@
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
 }
 
-:global(body[data-codexhost-wallpaper]) .sessionRow.selected {
+:global(body[data-codexhost-wallpaper])
+  :is(.projectRow[aria-current="location"], .sessionRow.selected) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
 }
 
 :global(body[data-codexhost-wallpaper])
-  .sessionRow.selected:is(:focus-visible, :has(:focus-visible), .menuOpen) {
+  :is(.projectRow[aria-current="location"], .sessionRow.selected):is(
+    :focus-visible,
+    :has(:focus-visible),
+    .menuOpen
+  ) {
   --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
 }
 
@@ -1219,7 +1251,8 @@
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
   }
 
-  :global(body[data-codexhost-wallpaper]) .sessionRow.selected:hover {
+  :global(body[data-codexhost-wallpaper])
+    :is(.projectRow[aria-current="location"], .sessionRow.selected):hover {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
   }
 }

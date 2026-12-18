@@ -293,7 +293,7 @@
 
 .searchExpanded {
   width: calc(100% + 4px);
-  height: 30px;
+  height: 28px;
   margin-inline: -2px;
   padding: 0 4px 0 0;
   border: 0.5px solid var(--dsw-alias-border-l4);
@@ -326,7 +326,7 @@
 
 .searchExpanded .searchButton {
   width: 28px;
-  height: 30px;
+  height: 28px;
   opacity: 0.9;
 }
 
@@ -393,6 +393,7 @@
    circles matching the shell's rail rhythm. Both use the rail's shared base
    left anchor so the outer shell can translate the whole region uniformly. */
 .rail .sectionHeader {
+  height: 36px;
   gap: 0;
   padding-left: 0;
   margin-bottom: 12px;

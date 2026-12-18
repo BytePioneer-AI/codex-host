@@ -18,6 +18,7 @@ Desktop 打开侧边聊天时，先用 `thread/fork` 从主对话 Fork 出子 Th
 ## 上下文交付
 
 - 外部 Harness 没有写入会话历史的接口。暂存文本放在下一个 Turn 原生输入的开头，与用户消息之间空一行；Harness 接受该 Turn 后才释放，开始失败时保留到下次。释放前核对这些文本仍在暂存开头，否则保留暂存。Harness 命令不是模型 Turn，不带暂存文本。
+- Turn 带附件上下文（`# Files mentioned by the user:` 开头）时，附件上下文仍位于输入最前（Harness 只从位于开头的附件上下文读取图片），暂存文本放在其 `## My request:` 标题之后、用户消息之前；回放去掉暂存文本时附件上下文保留。
 - 除侧边聊天边界外，Desktop 发送消息前的应用上下文、被动上下文和语音上下文也走 `thread/inject_items`，普通外部 Thread 同样按上述方式交付。
 - 暂存写在 Thread 记录中，Host 重启后仍会交付。例外：创建时没有原生 ID 的 Harness，侧边聊天在第一条消息前和新建的对话一样只是未完成的记录，Host 重启时连同暂存一起清理。
 - Desktop 只显示用户自己的消息。记录保存已交付前缀的长度和 SHA-256，回放历史时去掉该前缀；对不上时按原文显示。
@@ -39,4 +40,4 @@ Desktop 打开侧边聊天时不指定边界 Turn：持久侧边聊天带 `attac
 - 其他 Fork 行为不变：边界 Turn 没有 Native Checkpoint 时返回 `-32080`。最后一个完成的 Turn 没有 Native Checkpoint 时，侧边聊天同样返回 `-32080`。
 - 新增的记录字段读取失败时按缺省处理，不隔离整个 Thread。旧版 Host 会保留这些字段，但会把侧边聊天显示在普通列表中。
 - 独立 Web 与 CodexHost 桌面壳在本机 Host 上通过父会话作用域的 `codexhost/relatedThreads/*`（`kind: "sidechat"`）按需调用 `thread/list({ attachedToThreadId })` 并在右栏独立的「侧边聊天」标签页（`codexhost-side-chat`）查看与交互持久侧边聊天（仅展示侧聊自身 Turns，不进入 `ChSessions.rows`、左侧栏或全局 `subagentCatalog`）；`ephemeral: true` 临时侧边聊天继续被排除。
-- 独立 Web 创建侧边聊天时优先走同引擎 `thread/fork`（`attachToSource: true, excludeTurns: true`）；若同引擎外部会话不支持 Fork 或跨引擎（仅限非 Codex 主会话或从主会话切往外部 Harness）则降级为 `thread/start({ attachedToThreadId, historyMode: "paginated" })` 并通过 `thread/inject_items` 注入主会话最近已完成的回合摘要。若 `thread/inject_items` 失败则如实降级为 `contextMode: "empty"`；若 `thread/fork` 后置模型设置失败则清理新分叉而不误建第二条会话。支持发送（含引用片段）、中断当前回合及在面板内直接响应审批、方案确认与提问交互。
+- 独立 Web 创建侧边聊天时优先走同引擎 `thread/fork`（`attachToSource: true, excludeTurns: true`）；若同引擎外部会话不支持 Fork 或跨引擎（仅限非 Codex 主会话或从主会话切往外部 Harness）则降级为 `thread/start({ attachedToThreadId, historyMode: "paginated" })` 并通过 `thread/inject_items` 注入主会话最近已完成的回合摘要。若 `thread/inject_items` 失败则如实降级为 `contextMode: "empty"`；若 `thread/fork` 后置模型设置失败则清理新分叉而不误建第二条会话。支持发送文本、引用片段与图片、中断当前回合及在面板内直接响应审批、方案确认与提问交互。图片通过粘贴、拖拽或选择文件添加（PNG、JPEG、WebP、GIF），随 `codexhost/relatedThreads/sideChat/send` 的 `images` 以 base64 提交，由 Web 服务端经与主对话相同的图片校验与存储（`WebImages.prepare`，格式、单张与合计大小、数量上限一致）落到 Turn 文本的附件引用；校验失败返回 `session/attachment-invalid` 并带 `details.reason`，草稿保留在输入框。

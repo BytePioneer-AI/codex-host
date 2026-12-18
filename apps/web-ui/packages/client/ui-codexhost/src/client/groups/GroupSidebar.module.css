@@ -172,11 +172,21 @@
 .row:hover,
 .row.menuOpen {
   --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-hover);
+  --dsh-group-avatar-ring: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 4%,
+    var(--dsw-specific-sidebar-fill)
+  );
   background: var(--dsh-row-surface);
 }
 
 .row.selected {
   --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
+  --dsh-group-avatar-ring: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 7%,
+    var(--dsw-specific-sidebar-fill)
+  );
   background: var(--dsh-row-surface);
   color: var(--ch-sidebar-text-selected, var(--dsw-alias-label-primary));
   font-weight: 500;
@@ -184,6 +194,11 @@
 
 .row.selected:hover {
   --dsh-row-surface: var(--dsw-specific-sidebar-nav-item-active);
+  --dsh-group-avatar-ring: color-mix(
+    in srgb,
+    var(--dsw-alias-label-primary) 7%,
+    var(--dsw-specific-sidebar-fill)
+  );
 }
 
 :global(body[data-codexhost-wallpaper]) .row {

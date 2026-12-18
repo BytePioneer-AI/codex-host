@@ -27,6 +27,7 @@ function deferred<T>() {
 }
 
 function createHarness(options?: {
+  createWorkspace?: IWorkspaces["create"];
   onReuse?: (opts: {
     workspaceId?: WorkspaceId;
     sessionId: SessionId;
@@ -82,6 +83,7 @@ function createHarness(options?: {
   const panelSelections: Array<string | null> = [];
   const retainedMain: SessionId[] = [];
   const releasedMain: SessionId[] = [];
+  const events: string[] = [];
   const adopted: Array<{ sessionId: SessionId; options?: unknown }> = [];
   const toasts: unknown[] = [];
   const createQueue: Array<ReturnType<typeof deferred<SessionId>>> = [];
@@ -181,7 +183,10 @@ function createHarness(options?: {
         sessionId: id,
         binding: ensureBinding(id),
         release: () => {
-          if (isMain) releasedMain.push(id);
+          if (isMain) {
+            releasedMain.push(id);
+            events.push(`released main ${id}`);
+          }
         },
       } as unknown as SessionReference;
     },
@@ -191,6 +196,7 @@ function createHarness(options?: {
 
   const workspaces: Partial<IWorkspaces> = {
     list: workspacesStore,
+    ...(options?.createWorkspace === undefined ? {} : { create: options.createWorkspace }),
     setDraftSection: async (sessionId, sectionId) => {
       setDraftSectionCalls.push({ sessionId, sectionId });
       await options?.onSetDraftSection?.(sessionId, sectionId);
@@ -242,6 +248,7 @@ function createHarness(options?: {
       selectPanel: (panel: string | null) => {
         navController.abort();
         panelSelections.push(panel);
+        events.push(`select panel ${panel}`);
       },
     } as never,
   );
@@ -280,6 +287,7 @@ function createHarness(options?: {
     panelSelections,
     retainedMain,
     releasedMain,
+    events,
     adopted,
     toasts,
     emitRemoved: (id: SessionId) => {
@@ -293,6 +301,32 @@ function createHarness(options?: {
   };
 }
 
+it("shows folder-specific guidance without starting a Session when Workspace creation fails", async () => {
+  for (const [code, message] of [
+    ["workspace/invalid-path", "folderLink.invalidPath"],
+    ["workspace/legacy-project-conflict", "folderLink.projectNotSynced"],
+    ["workspace/refresh-failed", "folderLink.refreshFailed"],
+    ["remote/offline", "folderLink.unavailable"],
+  ]) {
+    const h = createHarness({
+      createWorkspace: async () => {
+        throw Object.assign(new Error("Workspace creation failed"), {
+          name: "WorkspaceCreateError",
+          rpcError: { code },
+        });
+      },
+    });
+    h.service.openSession(h.sessionA);
+    const initialCreates = h.createdOpts.length;
+    const initialPanels = h.panelSelections.length;
+    await h.service.startSessionInFolder("/tmp/my-project", { prompt: "Review the README" });
+    assert.deepEqual(h.toasts, [{ kind: "folderOpenFailed", folder: "my-project", message }]);
+    assert.equal(h.createdOpts.length, initialCreates);
+    assert.equal(h.panelSelections.length, initialPanels);
+    assert.equal(h.retainedMain.at(-1), h.sessionA);
+  }
+});
+
 it("switches immediately to creating state, hands off pending draft on success, and supports retry on failure", async () => {
   const h = createHarness();
   h.service.openSession(h.sessionA);
@@ -304,6 +338,12 @@ it("switches immediately to creating state, hands off pending draft on success, 
   h.service.startSession();
 
   assert.equal(h.releasedMain.includes(h.sessionA), true);
+  // A panel covering the main area is dismissed only after the covered session left the main view.
+  assert.deepEqual(h.events, [
+    "select panel null",
+    `released main ${h.sessionA}`,
+    "select panel null",
+  ]);
   const creatingState = h.service.creating.getSnapshot();
   assert.equal(creatingState.state, "creating");
   assert.equal(creatingState.workspaceId, null);

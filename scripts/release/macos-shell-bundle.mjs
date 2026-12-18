@@ -85,6 +85,17 @@ export function createMacosShellInfoPlist(version) {
   <string>6.0</string>
   <key>CFBundleName</key>
   <string>CodexHost</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.codexhost.shell.link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>codexhost</string>
+      </array>
+    </dict>
+  </array>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

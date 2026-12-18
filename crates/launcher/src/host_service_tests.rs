@@ -357,3 +357,27 @@ fn serve_command_injects_macos_login_shell_path_under_minimal_path() {
     fs::remove_dir_all(&root).unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn serve_command_passes_node_runtime_flags_before_entrypoint() {
+    let root = env::temp_dir().join(format!("codexhost-host-args-{}", std::process::id()));
+    let runtime = root.join("host-runtime.mjs");
+    let options = super::Options {
+        node: root.join("node"),
+        runtime: runtime.clone(),
+        data: root.clone(),
+        ready: None,
+        extras: Vec::new(),
+    };
+    let command = super::serve_command(&options, &root.join("node.ready")).unwrap();
+    let args: Vec<_> = command.get_args().collect();
+    let expected_entrypoint = codexhost_platform::node_entrypoint_path(&runtime);
+    assert_eq!(
+        &args[..3],
+        [
+            std::ffi::OsStr::new("--disable-warning=UNDICI-EHPA"),
+            std::ffi::OsStr::new("--use-system-ca"),
+            expected_entrypoint.as_os_str(),
+        ]
+    );
+}

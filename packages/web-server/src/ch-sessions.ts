@@ -69,7 +69,7 @@ import { projectRootTitles } from "./workspaces.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { readThreadMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
-import { ChThreadHistory } from "./ch-thread-history.ts";
+import { ChThreadHistory, isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 import { WebThreadStates, type UsageLoad } from "./web-thread-state.ts";
 import { ChHarnessCommands, codexPlanCommand, permissionCommand } from "./ch-harness-commands.ts";
 import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./ch-native-goal.ts";
@@ -357,6 +357,7 @@ export class ChSessions {
     this.realtime = host.realtime
       ? new ChRealtime(host.realtime, {
           thread: (id, trigger) => this.view(id, false, { trigger }),
+          turnSeen: (id) => this.noteTurnSeen(id),
           delta: (event) => this.applyRealtimeDelta(event),
           interaction: (id) => this.reconcileBackgroundInteractions(id),
           status: (id) => this.reconcileBackgroundStatus(id),
@@ -438,6 +439,20 @@ export class ChSessions {
           },
         })
       : undefined;
+  }
+
+  /** A Turn is known to exist: later empty or shell-only first pages are no longer a valid opening. */
+  private noteTurnSeen(id: string): void {
+    const state = this.threads.get(id);
+    if (state?.nativeFirstHistory) state.nativeFirstHistory = "turnSeen";
+  }
+
+  /** The hinted read ended unreadable: followers of an already published page must re-open it by hand. */
+  private endInitialHistoryFollow(id: string, error: RpcError): void {
+    const state = this.threads.get(id);
+    if (!state) return;
+    delete state.followedOnce;
+    state.view?.log.invalidate(String(error.code), error.message);
   }
 
   private applyRealtimeDelta(event: ChItemDeltaEvent): boolean {
@@ -690,10 +705,7 @@ export class ChSessions {
     if (snapshot.complete === false)
       throw new RpcError("host/sections-incomplete", "Complete Thread sections are unavailable.");
     this.lastSectionReadWarning = undefined;
-    return {
-      ...snapshot,
-      ...(raw?.officialUnavailable === true ? { officialUnavailable: true as const } : {}),
-    };
+    return snapshot;
   }
 
   private async refreshSectionMove(move?: { threadId: string; sectionId: string | null }) {
@@ -719,6 +731,7 @@ export class ChSessions {
           ("hostCode" in error.details && error.details.hostCode === -32601));
       if (unsupported) snapshot = null;
       else {
+        if (!this.closed) this.workspaces.invalidateThreadSectionCatalog();
         this.warnThreadSectionFailure(error);
         if (!move) throw error;
       }
@@ -760,7 +773,12 @@ export class ChSessions {
     }
     return (
       (!move || destination === move.sectionId) &&
-      this.workspaces.applyThreadSectionMove(sections, capability, move?.threadId)
+      this.workspaces.applyThreadSectionMove(
+        sections,
+        capability,
+        move?.threadId,
+        snapshot.officialUnavailable,
+      )
     );
   }
 
@@ -1055,12 +1073,12 @@ export class ChSessions {
         projectDefinitions.projects,
         projectDefinitions.sectionProjects,
         threadSectionsV1,
-        sections !== undefined &&
-          "officialUnavailable" in sections &&
-          sections.officialUnavailable === true,
+        sections?.officialUnavailable,
       );
     } else if (sectionsUnsupported || (threadSections && !threadSectionsV1)) {
       this.workspaces.setReferenceThreadSections(undefined);
+    } else {
+      this.workspaces.invalidateThreadSectionCatalog();
     }
     const pageIds = new Set(snapshot.threads.map(({ id }) => id));
     for (const id of sectionIds) {
@@ -1451,9 +1469,12 @@ export class ChSessions {
           (error.code === "host/resync" || error.code === -32094)
         ) {
           this.finishReading(id, reading);
+          const resynced = this.threads.get(id);
+          if (resynced) delete resynced.nativeFirstHistory;
           if (swr && expectedView && !expectedView.log.hasFollowers) return expectedView;
           return this.view(id, reuseIdle, options);
         }
+        if (isInitialHistoryUnavailable(error)) this.endInitialHistoryFollow(id, error);
         throw error;
       })
       .finally(() => this.finishReading(id, reading));
@@ -1559,6 +1580,7 @@ export class ChSessions {
           ? (path, projectionKey) => this.attachments?.projectImageView(id, path, projectionKey)
           : undefined,
         {
+          firstHistory: () => this.threads.get(id)?.nativeFirstHistory,
           canEditQueueItem: (input, projected, allowsAttachments) =>
             canEditQueuedInput(input, projected, allowsAttachments, {
               ...(this.images ? { images: this.images } : {}),
@@ -1613,7 +1635,12 @@ export class ChSessions {
       }
       if (this.threads.view(id) !== view)
         throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
-      if (view.isLoaded) break;
+      if (view.isLoaded) {
+        // The hinted read validated this page; a non-empty one ends the first-turn scope.
+        const state = this.threads.get(id);
+        if (state && view.thread.turns.length > 0) delete state.nativeFirstHistory;
+        break;
+      }
       if (this.closed || attempt >= MAX_UNLOADED_REFRESH_RETRIES) {
         throw new RpcError(
           "host/disconnected",
@@ -2040,8 +2067,22 @@ export class ChSessions {
       sessionId?: string;
       matchProjectDefault?: boolean;
       roleSlug?: unknown;
+      initialModel?: { harnessId?: string; model?: string };
     }>(args);
     const roleSlug = configuration ? undefined : requestedRoleSlug(request.roleSlug);
+    const initial = request.initialModel;
+    if (
+      initial !== undefined &&
+      (initial === null ||
+        typeof initial !== "object" ||
+        Array.isArray(initial) ||
+        request.sessionId !== undefined ||
+        roleSlug !== undefined ||
+        [initial.harnessId, initial.model].some(
+          (value) => value !== undefined && (typeof value !== "string" || !value.trim()),
+        ))
+    )
+      throw new RpcError("session/model-unavailable", "Invalid initial Model selection.");
     const workspace = request.workspaceId ? this.workspaces.get(request.workspaceId) : undefined;
     const cwd = request.cwd ?? workspace?.path;
     const byCwd = cwd ? this.workspaces.byPath(resolve(cwd)) : undefined;
@@ -2117,10 +2158,42 @@ export class ChSessions {
       !configuration && typeof roleSlug === "string"
         ? await this.roleSelection(roleSlug, preferences)
         : undefined;
-    const selection =
-      configuration?.selection ??
-      roleResolved?.selection ??
-      (await this.catalog.models(false, undefined, preferences, projectHarnessId)).default;
+    const catalog =
+      configuration || roleResolved
+        ? undefined
+        : await this.catalog.models(
+            false,
+            undefined,
+            preferences,
+            initial?.harnessId ?? projectHarnessId,
+          );
+    let selection = configuration?.selection ?? roleResolved?.selection ?? catalog?.default;
+    if (initial?.harnessId !== undefined && selection?.provider !== initial.harnessId) {
+      throw new RpcError("host/no-harness", "The requested Harness has no available models.");
+    }
+    if (
+      initial?.model !== undefined &&
+      selection !== undefined &&
+      initial.model !== selection.model
+    ) {
+      const model = catalog?.groups
+        .find((group) => group.id === selection?.provider)
+        ?.models.find(
+          (candidate) =>
+            candidate.id === initial.model ||
+            candidate.fastModel === initial.model ||
+            candidate.ultrafastModel === initial.model,
+        );
+      if (model === undefined)
+        throw new RpcError("session/model-unavailable", "The requested Model is unavailable.");
+      selection = {
+        provider: selection.provider,
+        model: initial.model,
+        ...(model.reasoning?.defaultEffort === undefined
+          ? {}
+          : { reasoningEffort: model.reasoning.defaultEffort }),
+      };
+    }
     if (!selection)
       throw new RpcError(
         "host/no-harness",
@@ -2131,7 +2204,12 @@ export class ChSessions {
       ...(cwd ? { cwd } : {}),
       ...(projectId ? { projectId } : {}),
       ...(projectHarnessId ? { projectHarnessId } : {}),
-      ...(typeof roleSlug === "string" ? { roleSlug, explicitSelection: true } : {}),
+      ...(typeof roleSlug === "string" ? { roleSlug } : {}),
+      ...(typeof roleSlug === "string" ||
+      initial?.harnessId !== undefined ||
+      initial?.model !== undefined
+        ? { explicitSelection: true }
+        : {}),
       ...(roleResolved?.thinkingCleared ? { thinkingCleared: true } : {}),
       selection,
       createdAt: Date.now(),
@@ -2322,6 +2400,8 @@ export class ChSessions {
     this.files?.bind(draft.id, thread.id);
     this.rows.set(thread.id, thread);
     this.threads.setHarness(thread.id, harnessId);
+    if (harnessId === "codex" && this.realtime)
+      this.threads.ensure(thread.id).nativeFirstHistory = "new";
     this.workspaces.detachSession(draft.id);
     if (this.workspaces.usesNativeProjects) {
       this.workspaces.updateNativeProjectMember(thread.id, draft.projectId);
@@ -2718,6 +2798,7 @@ export class ChSessions {
 
   private updateArchive(id: string, archived: boolean): void {
     this.archiveRevision++;
+    if (archived) delete this.threads.get(id)?.nativeFirstHistory;
     this.refreshingArchiveChanges?.set(id, archived);
     const ids = new Set(this.workspaces.localArchivedSessionIds());
     if (archived) {
@@ -3891,6 +3972,7 @@ export class ChSessions {
           }
         }
       }
+      if (startedTurnId) this.noteTurnSeen(threadId);
       // Record only accepted user submissions, including continuations of existing Threads.
       const row = this.rows.get(threadId);
       const confirmedProjectId = row?.projectId;

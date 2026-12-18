@@ -9,6 +9,7 @@ import type { PropsLocale, PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-s
 import { MessageId } from "@deepseek-ai/dsh-llm/brand";
 import { SessionSeq, type SessionEvent } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-chat/client";
+import { relatedThreadAddress } from "./related-threads-address.ts";
 import { readRelatedThread } from "./related-threads-api.ts";
 import {
   relatedImageAt,
@@ -453,6 +454,9 @@ export function RelatedThreadTranscriptBody({
     <div key={`${target.kind}:${target.childId}`} className={css.transcriptHost}>
       {renderSlot("conversation.chat.readonly", {
         readOnlyId: `readonly:${target.kind}:${target.childId}`,
+        ...(target.kind === "sidechat" && epoch !== null
+          ? { readingKey: JSON.stringify([relatedThreadAddress(target), epoch]) }
+          : {}),
         events: assembled.events,
         turnIds,
         running: status === "running",

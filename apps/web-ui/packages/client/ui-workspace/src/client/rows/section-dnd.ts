@@ -413,3 +413,11 @@ export function createSectionMoveCoordinator(options: {
     },
   };
 }
+
+/** Whether a drag hits a custom section or Group Chats inside the unsectioned drop zone. */
+export function isInsideSectionDropExclusion(target: EventTarget): boolean {
+  return (
+    target instanceof Element &&
+    target.closest("[data-sidebar-custom-section], [data-sidebar-group-chats]") !== null
+  );
+}

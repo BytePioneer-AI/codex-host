@@ -115,6 +115,13 @@ export const IconSettingsAboutOutline = (props: IconProps) => (
   </SettingsNavSvg>
 );
 
+/** Heart glyph for Sponsor. */
+export const IconSettingsSponsorOutline = (props: IconProps) => (
+  <SettingsNavSvg {...props}>
+    <path d="M8 13.5S2.75 10.1 2.75 6.35A3.1 3.1 0 0 1 8 4.2a3.1 3.1 0 0 1 5.25 2.15C13.25 10.1 8 13.5 8 13.5Z" />
+  </SettingsNavSvg>
+);
+
 /** Puzzle piece glyph for dynamic extension settings pages. */
 export const IconSettingsExtensionsOutline = (props: IconProps) => (
   <SettingsNavSvg {...props}>

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { RequestError } from "@agentclientprotocol/sdk";
 import type {
   Client,
@@ -77,21 +78,67 @@ import { DELEGATION_UPDATE, MiniMaxSubagents } from "./subagents.js";
 const CANCEL_GRACE_MS = 5_000;
 const QUESTION_READY_MS = 5_000;
 // A Turn prompt has no other RPC guard: if the native process stays alive but
-// never replies (deadlock, stalled upstream gateway), the Turn would otherwise
-// hang until the Host reclaims an idle Session after its default 10-minute
-// inactive timer (`IDLE_RELEASE_TIMEOUT_MINUTES_DEFAULT = 10`). Other RPCs
-// carry 5–30s guards; a Turn is a longer operation, so this backstop is an
-// order of magnitude above normal interactive Turn length while still bounding
-// a silent hang. Trade-off: a legitimately multi-minute Turn that produces no
-// streamed chunk near the limit could be failed early; raise the constant if
-// real long Turns hit it.
-const PROMPT_TIMEOUT_MS = 10 * 60_000;
+// makes no observable progress (deadlock, stalled upstream gateway), the Turn
+// would otherwise hang until the Host reclaims an idle Session after its
+// default 10-minute inactive timer (`IDLE_RELEASE_TIMEOUT_MINUTES_DEFAULT = 10`).
+// Other RPCs carry 5–30s guards. This idle guard resets on meaningful Turn
+// progress (nonblank text/thought deltas, tool or subagent changes, and
+// interaction progress), so a long Turn that keeps working is not failed.
+const PROMPT_IDLE_TIMEOUT_MS = 10 * 60_000;
 const REALTIME_KINDS = new Set([
   "agent_message_chunk",
   "agent_thought_chunk",
   "tool_call",
   "tool_call_update",
 ]);
+const TOOL_PROGRESS_FIELDS = [
+  "name",
+  "title",
+  "kind",
+  "status",
+  "content",
+  "locations",
+  "rawInput",
+  "rawOutput",
+] as const;
+
+function hasProgressText(content: unknown): boolean {
+  const value = record(content);
+  return value?.type === "text" && typeof value.text === "string" && value.text.trim() !== "";
+}
+
+function toolProgressSnapshot(tool: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(TOOL_PROGRESS_FIELDS.map((field) => [field, tool[field]]));
+}
+
+class IdleTimer {
+  readonly #expired: Promise<never>;
+  #reject!: (error: MiniMaxError) => void;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(
+    readonly timeoutMs: number,
+    readonly makeError: () => MiniMaxError,
+  ) {
+    this.#expired = new Promise<never>((_, reject) => {
+      this.#reject = reject;
+    });
+  }
+
+  get expired(): Promise<never> {
+    return this.#expired;
+  }
+
+  reset(): void {
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => this.#reject(this.makeError()), this.timeoutMs);
+  }
+
+  clear(): void {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+}
 const CANCELLED_PERMISSION = { outcome: { outcome: "cancelled" } } as const;
 // Upper bound on remembered message/tool/questionnaire notification IDs. The
 // set only deduplicates late notifications, so the oldest entries may be
@@ -125,8 +172,12 @@ type Turn = {
   settled?: boolean;
   cancel?: Promise<void>;
   cancelTimer?: ReturnType<typeof setTimeout>;
+  idle?: IdleTimer | undefined;
   done?: Promise<void>;
 };
+export interface MiniMaxSessionOptions {
+  readonly promptIdleTimeoutMs?: number;
+}
 type PendingInteraction = {
   interaction: HostInteraction;
   respond: (response: HostInteractionResponse) => void | Promise<void>;
@@ -174,6 +225,7 @@ export class MiniMaxSession implements HarnessSession {
   #closeSession = false;
   #closing?: Promise<void>;
   #fault?: MiniMaxError;
+  readonly #promptIdleTimeoutMs: number;
 
   constructor(
     readonly cwd: string,
@@ -181,12 +233,17 @@ export class MiniMaxSession implements HarnessSession {
     invocation: Invocation,
     env: NodeJS.ProcessEnv,
     readonly onClose: () => void,
+    options: MiniMaxSessionOptions = {},
   ) {
+    this.#promptIdleTimeoutMs = options.promptIdleTimeoutMs ?? PROMPT_IDLE_TIMEOUT_MS;
     const handler: Client = {
       sessionUpdate: (params) => this.#update(params),
       extNotification: (method, params) => {
         if (method === DELEGATION_UPDATE && this.#sessionId && !this.#closing && !this.#fault) {
-          this.#subagents.observe(this.#sessionId, params);
+          const turn = this.#active;
+          const activeTurnId = turn && !turn.settled ? turn.id : undefined;
+          if (this.#subagents.observe(this.#sessionId, params, activeTurnId) && turn)
+            this.#progress(turn);
         }
       },
       requestPermission: (params) => this.#permission(params),
@@ -385,6 +442,8 @@ export class MiniMaxSession implements HarnessSession {
             );
           pending.responding = true;
           try {
+            const active = this.#active;
+            if (active && active.id === interaction.turnId) this.#progress(active);
             const delivery = pending.respond(response);
             if (delivery) await delivery;
             if (this.#interactions.get(interaction.interactionId) !== pending)
@@ -393,6 +452,7 @@ export class MiniMaxSession implements HarnessSession {
                 "MiniMax Code Interaction is no longer active",
               );
             this.#closeInteraction(interaction, "responded");
+            if (active && active.id === interaction.turnId) this.#progress(active);
             return { ok: true, value: { accepted: true } };
           } finally {
             pending.responding = false;
@@ -551,11 +611,18 @@ export class MiniMaxSession implements HarnessSession {
       if (error instanceof MiniMaxError && error.code === "sessionNotFound") before = new Set();
       // Without a verified baseline, use only the ACP message/Question identity path.
     }
+    let idle: IdleTimer | undefined;
     try {
-      const response = await this.#transport.rpc(
-        this.#transport.connection.prompt({ sessionId, prompt }),
-        PROMPT_TIMEOUT_MS,
+      idle = new IdleTimer(
+        this.#promptIdleTimeoutMs,
+        () => new AcpRequestTimeoutError(this.#transport.stderrTail || undefined),
       );
+      turn.idle = idle;
+      idle.reset();
+      const response = await Promise.race([
+        this.#transport.rpc(this.#transport.connection.prompt({ sessionId, prompt })),
+        idle.expired,
+      ]);
       metadata = response?._meta;
       switch (response?.stopReason) {
         case "end_turn":
@@ -585,6 +652,9 @@ export class MiniMaxSession implements HarnessSession {
     } catch (error) {
       if (error instanceof AcpRequestTimeoutError) this.#transport.fault(error);
       outcome = { status: "failed", error: nativeError(error) };
+    } finally {
+      idle?.clear();
+      if (turn.idle === idle) turn.idle = undefined;
     }
     turn.settled = true;
     for (const id of turn.messageIds)
@@ -689,6 +759,8 @@ export class MiniMaxSession implements HarnessSession {
   #cancel(turn: Turn): Promise<void> {
     if (turn.settled) return Promise.resolve();
     if (turn.cancel) return turn.cancel;
+    turn.idle?.clear();
+    turn.idle = undefined;
     turn.cancel = this.#transport.rpc(
       this.#transport.connection.cancel({ sessionId: this.#sessionId! }),
       CANCEL_GRACE_MS,
@@ -702,6 +774,10 @@ export class MiniMaxSession implements HarnessSession {
       CANCEL_GRACE_MS,
     );
     return turn.cancel;
+  }
+
+  #progress(turn: Turn): void {
+    if (this.#active === turn && !turn.settled) turn.idle?.reset();
   }
 
   #update(params: SessionNotification): void {
@@ -784,6 +860,7 @@ export class MiniMaxSession implements HarnessSession {
           turn.commandItemId ??
           itemId("modelReplacement", String(++turn.noticeCount) + ":" + turn.id);
         this.#textUpdate(turn, key, "agentMessage", content);
+        if (hasProgressText(content)) this.#progress(turn);
         return;
       }
     }
@@ -810,13 +887,18 @@ export class MiniMaxSession implements HarnessSession {
       turn.messageIds.add(id);
       const type = kind === "agent_message_chunk" ? "agentMessage" : "reasoning";
       this.#textUpdate(turn, itemId(type, id), type, update.content);
+      if (hasProgressText(update.content)) this.#progress(turn);
       return;
     }
     const previous = turn.tools.get(id);
     const current = { ...previous, ...update };
     turn.tools.set(id, current);
+    const toolChanged =
+      previous === undefined ||
+      !isDeepStrictEqual(toolProgressSnapshot(previous), toolProgressSnapshot(current));
+    let subagentChanged = false;
     if (kind === "tool_call_update" && previous?.name === "task") {
-      this.#subagents.taskResult(turn.id, params.sessionId, current);
+      subagentChanged = this.#subagents.taskResult(turn.id, params.sessionId, current);
     }
     const status = current.status;
     if (
@@ -853,6 +935,7 @@ export class MiniMaxSession implements HarnessSession {
           update: { type: "fileChanges.replace", changes: item.changes },
         });
     }
+    if (toolChanged || subagentChanged) this.#progress(turn);
   }
 
   #textUpdate(
@@ -928,6 +1011,7 @@ export class MiniMaxSession implements HarnessSession {
       actions.push({ id: option.optionId, label: option.name, effect });
     }
     if (!actions.length) return CANCELLED_PERMISSION;
+    this.#progress(turn);
     const interactionId = hostInteractionIdSchema.parse(randomUUID());
     const interaction: HostApprovalInteraction = {
       type: "approval",
@@ -1011,6 +1095,7 @@ export class MiniMaxSession implements HarnessSession {
       [...this.#interactions.values()].some(({ interaction }) => interaction.type === "question")
     )
       return { action: "decline" };
+    this.#progress(turn);
     const abort = new AbortController();
     const interaction: HostQuestionInteraction = {
       type: "question",

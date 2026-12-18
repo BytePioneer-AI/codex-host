@@ -31,6 +31,11 @@ import {
 import { requestNativeGoal } from "./codex-runtime/native-goal.js";
 import { sendNativeQueuedMessage } from "./native-queued-steering.js";
 import { submitNativeQueuedInput } from "./native-queued-input.js";
+import {
+  FIRST_HISTORY_NOT_READY_MESSAGE,
+  NativeFirstHistoryRead,
+  firstHistoryPending,
+} from "./native-first-history.js";
 import { NativeClientItems } from "./native-client-items.js";
 import { NATIVE_ASYNC_QUESTION_WINDOW, NativeAsyncQuestions } from "./native-async-questions.js";
 import {
@@ -463,6 +468,11 @@ const CHANGED_METHODS = new Set([
   "turn/steer",
   "turn/interrupt",
 ]);
+interface NativeReadOptions {
+  onRetry?: () => void;
+  /** First-turn scope of one foreground snapshot; set only by `#snapshot`. */
+  firstHistory?: NativeFirstHistoryRead;
+}
 const EMPTY_ROLLOUT_ERROR =
   /^failed to (?:read thread|load thread history for thread ([^\s:]+)): thread-store internal error: failed to read session metadata ([\s\S]+): rollout at \2 is empty$/u;
 const LIST_TURNS_UNSUPPORTED_ERROR = "list_turns is not supported yet";
@@ -852,7 +862,7 @@ export class NativeClientChannel {
   async #request(
     method: string,
     params: JsonObject,
-    options?: { onRetry?: () => void },
+    options?: NativeReadOptions,
   ): Promise<NativeClientReply> {
     const threadId = threadIdFromParams(params);
     if (method === "codexhost/thread/collaboration-mode/select") {
@@ -946,7 +956,7 @@ export class NativeClientChannel {
   async #dispatchRequest(
     method: string,
     params: JsonObject,
-    options?: { onRetry?: () => void },
+    options?: NativeReadOptions,
   ): Promise<NativeClientReply> {
     const generation = this.#generationToken;
     const stale = (): NativeClientReply => ({
@@ -1082,7 +1092,17 @@ export class NativeClientChannel {
     }
     const initialTurnsPage =
       method === "thread/turns/list" && (params.cursor === undefined || params.cursor === null);
+    const first = options?.firstHistory;
     const shouldRetryMaterialization = (current: NativeClientReply): boolean => {
+      if (
+        first &&
+        initialTurnsPage &&
+        threadId !== undefined &&
+        firstHistoryPending(first.mode, threadId, current, (message) =>
+          HISTORY_MATERIALIZATION_UNSUPPORTED_ERRORS.has(message),
+        )
+      )
+        return true;
       if (!("error" in current)) return false;
       if (
         (method === "thread/read" || method === "thread/turns/list") &&
@@ -1102,14 +1122,29 @@ export class NativeClientChannel {
     // Codex can expose a newly started Thread's rollout path before its session
     // metadata and SQLite thread row finish flushing. Retry only those explicit
     // read errors within one bounded window; persistent errors and writes stay intact.
+    // A first-turn snapshot shares one deadline across its reads and keeps the last real reply on expiry.
     for (const delayMs of [50, 100, 200, 400]) {
       if (!shouldRetryMaterialization(reply)) break;
       options?.onRetry?.();
-      await delay(delayMs);
+      if (first) {
+        if (!(await first.wait(delayMs))) break;
+      } else await delay(delayMs);
       if (generation !== this.#generationToken) return stale();
-      reply = await this.#host.request(method, params);
-      if (generation !== this.#generationToken) return stale();
+      if (first) {
+        const retried = await first.within(this.#host.request(method, params));
+        if (generation !== this.#generationToken) return stale();
+        if (!retried) break;
+        reply = retried.value;
+      } else {
+        reply = await this.#host.request(method, params);
+        if (generation !== this.#generationToken) return stale();
+      }
     }
+    // A failed candidate is neither observed nor projected: it stays a read error.
+    if (first && initialTurnsPage && shouldRetryMaterialization(reply))
+      return "error" in reply
+        ? reply
+        : { error: { code: -32603, message: FIRST_HISTORY_NOT_READY_MESSAGE } };
     if (method === "thread/turns/list" && threadId && "result" in reply)
       this.#startedThreads.delete(threadId);
     // A native Thread exists before its first user message materializes history.
@@ -1441,6 +1476,10 @@ export class NativeClientChannel {
         }
       }
       const applyHistory = this.#asyncQuestions.captureHistory(threadId);
+      const firstHistory =
+        !readOnly && options.acknowledgeHistory && options.nativeFirstHistory
+          ? new NativeFirstHistoryRead(options.nativeFirstHistory)
+          : undefined;
       let readRetrying = false;
       let readFailed = false;
       const readPromise = this.#request(
@@ -1450,6 +1489,7 @@ export class NativeClientChannel {
           onRetry: () => {
             readRetrying = true;
           },
+          ...(firstHistory ? { firstHistory } : {}),
         },
       ).then((reply) => {
         if ("error" in reply) readFailed = true;
@@ -1469,12 +1509,16 @@ export class NativeClientChannel {
       }
       const [read, turnsReply, queueReply, handoff, roleSnapshot] = await Promise.all([
         readPromise,
-        this.#request("thread/turns/list", {
-          threadId,
-          limit: NATIVE_ASYNC_QUESTION_WINDOW,
-          sortDirection: "desc",
-          itemsView: "full",
-        }),
+        this.#request(
+          "thread/turns/list",
+          {
+            threadId,
+            limit: NATIVE_ASYNC_QUESTION_WINDOW,
+            sortDirection: "desc",
+            itemsView: "full",
+          },
+          firstHistory ? { firstHistory } : undefined,
+        ),
         !readOnly && extras?.includeQueue
           ? nativeSendError
             ? Promise.resolve<NativeClientReply>({ result: { data: [] } })
@@ -1495,6 +1539,13 @@ export class NativeClientChannel {
       if (queueReply && "error" in queueReply)
         throw new ClientChannelRequestError(queueReply.error.code, queueReply.error.message);
       const turnsResult = resultObject(turnsReply) ?? {};
+      // A first-turn read never substitutes `[]` for a missing or contradictory page.
+      if (
+        firstHistory &&
+        (!Array.isArray(turnsResult.data) ||
+          (turnsResult.data.length === 0 && typeof turnsResult.nextCursor === "string"))
+      )
+        throw new ClientChannelRequestError(-32603, "Native Codex returned an invalid Turn page");
       const data = Array.isArray(turnsResult.data) ? turnsResult.data : [];
       // This is the cursorless newest page, so a full window proves older Turns exist.
       const history = applyHistory(data, { newestWindow: true });

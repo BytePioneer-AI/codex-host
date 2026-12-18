@@ -32,6 +32,12 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.styleControl {
+  align-self: flex-start;
+  max-width: 100%;
+  margin-top: 4px;
+}
+
 .button {
   flex: none;
   min-height: 44px;
@@ -80,9 +86,23 @@
     flex: auto;
   }
 
+  .styleControl {
+    grid-auto-columns: minmax(0, 1fr);
+  }
+
+  .styleControl > button {
+    padding-inline: 4px;
+  }
+
   .actions {
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: 1fr;
+  }
+}
+
+@media (pointer: coarse) {
+  .styleControl > button {
+    min-height: 44px;
   }
 }

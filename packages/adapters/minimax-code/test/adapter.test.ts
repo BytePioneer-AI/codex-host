@@ -23,6 +23,7 @@ import {
   AcpTransport,
   projectMiniMaxSessionObservation,
 } from "../src/acp-transport.js";
+import { MiniMaxCodeAdapter } from "../src/adapter.js";
 import { Configuration } from "../src/configuration.js";
 import { MiniMaxError, nativeError, supportsCliVersion } from "../src/native.js";
 import { createHarnessAdapter } from "../src/plugin.js";
@@ -934,6 +935,128 @@ test("faults the transport when the prompt RPC times out", async () => {
     await session.close();
   }
 });
+
+test.each(["idle progress", "idle tool progress"])(
+  "keeps a Turn alive beyond the idle window while it makes progress (%s)",
+  async (input) => {
+    await adapter.close();
+    adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+      promptIdleTimeoutMs: 500,
+    });
+    const session = value(await adapter.open({ kind: "create", cwd }));
+    const outputs = session.outputs[Symbol.asyncIterator]();
+    const started = performance.now();
+    value(await session.execute(start(input)));
+    const result = await completed(outputs);
+    expect(result.outcome.status).toBe("succeeded");
+    expect(performance.now() - started).toBeGreaterThan(500);
+    await session.close();
+  },
+);
+
+test("fails and faults the transport when a Turn is idle for the timeout window", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 100,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("timeout")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: {
+      code: "unavailable",
+      retryable: true,
+      message: "MiniMax Code ACP request timed out",
+    },
+  });
+  const fault = await nextMatching(
+    outputs,
+    (output) => output.kind === "event" && output.event.type === "session.faulted",
+  );
+  expect(fault).toMatchObject({
+    kind: "event",
+    event: {
+      type: "session.faulted",
+      error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+    },
+  });
+  await session.close();
+});
+
+test("does not restart the idle window for non-progress updates", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 500,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("idle noise")));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+  });
+  await session.close();
+}, 2_500);
+
+test("does not let a previous Turn's background Subagent updates extend the idle window", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 400,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("spawn children")));
+  expect((await completed(outputs)).outcome).toMatchObject({ status: "succeeded" });
+  const nextTurnId = hostTurnIdSchema.parse("30000000-1111-4222-8333-444444444444");
+  value(await session.execute(start("idle old delegation", nextTurnId)));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+  });
+  expect(result.items).toContainEqual(
+    expect.objectContaining({
+      kind: "event",
+      event: expect.objectContaining({
+        type: "subagent.state.changed",
+        nativeSubagentId: `mvs_${"2".repeat(32)}`,
+      }),
+    }),
+  );
+  await session.close();
+}, 3_000);
+
+test("keeps active cancellation independent of the idle timer", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 100,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("idle cancel")));
+  value(await session.execute({ type: "turn.cancel", turnId }));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("cancelled");
+  await session.close();
+}, 3_000);
+
+test("restarts the idle window when progress resumes before the deadline", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 1_500,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  const started = performance.now();
+  value(await session.execute(start("idle resumed")));
+  const result = await completed(outputs);
+  expect(result.outcome.status).toBe("succeeded");
+  expect(performance.now() - started).toBeGreaterThan(1_500);
+  await session.close();
+}, 5_000);
 
 test.each(["owned", "foreign", "ambiguous", "unclaimed"])(
   "retains an output-free failure's identity only with unique current-process ownership (%s)",

@@ -130,6 +130,7 @@ export function HostSettingsSection({
   locale,
   colorScheme,
   shadowCss,
+  navigateToPage,
 }: HostSettingsSectionFace & PropsLocale<"codexhostImport">) {
   const host = useRef<HTMLDivElement>(null);
   const [waitingForPages, setWaitingForPages] = useState(
@@ -149,6 +150,7 @@ export function HostSettingsSection({
           locale: activeLocale,
           colorScheme: activeScheme,
           installationCache: sharedCliInstallationCache,
+          ...(navigateToPage ? { navigateToPage } : {}),
           subscribeInspectionChanged: (listener) =>
             subscribeHostExtensionEvents({
               document,
@@ -176,7 +178,7 @@ export function HostSettingsSection({
         setError(message);
       },
     });
-  }, [pageId, activeLocale, activeScheme, shadowCss]);
+  }, [pageId, activeLocale, activeScheme, shadowCss, navigateToPage]);
   return (
     <>
       {error ? (

@@ -9,7 +9,7 @@ import {
   type UIEventHandler,
 } from "react";
 import css from "./AnimatedRows.module.css";
-import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
+import { navigateSidebar, scheduleSidebarTabStop, syncSidebarTabStop } from "./sidebar-keyboard.ts";
 
 const ROW_ENTER_MS = 190;
 const ROW_EXIT_MS = 135;
@@ -94,7 +94,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   override componentDidMount(): void {
-    syncSidebarTabStop(this.list.current);
+    scheduleSidebarTabStop(this.list.current);
   }
 
   override getSnapshotBeforeUpdate(previous: AnimatedRowsProps): RowSnapshot | null {
@@ -170,7 +170,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     _state: unknown,
     snapshot: RowSnapshot | null,
   ): void {
-    syncSidebarTabStop(this.list.current);
+    scheduleSidebarTabStop(this.list.current);
     const listChanged =
       !sameRows(previous, this.props) || previous.resetKey !== this.props.resetKey;
     if (listChanged) this.hideGlide();

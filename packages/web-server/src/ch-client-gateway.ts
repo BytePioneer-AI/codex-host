@@ -175,7 +175,11 @@ export async function serveChClientGateway(
       return;
     }
     if (route === "/v1/snapshot" && typeof input.threadId === "string") {
-      const { threadId, ...options } = clientSnapshotRequestSchema.parse(input);
+      const {
+        threadId,
+        nativeFirstHistory: _localOnly,
+        ...options
+      } = clientSnapshotRequestSchema.parse(input);
       await reply(200, { result: await channel.snapshot(threadId, options) });
     } else if (route === "/v1/respond")
       await reply(200, { result: await channel.respond(clientChannelResponseSchema.parse(input)) });

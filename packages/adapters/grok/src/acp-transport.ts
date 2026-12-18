@@ -1,6 +1,5 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readdir, readFile } from "node:fs/promises";
-import os from "node:os";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 
@@ -62,6 +61,14 @@ import {
   type GrokQuestionRequest,
   type GrokQuestionResponse,
 } from "./grok-questions.js";
+import {
+  grokHomeDir,
+  grokNativeSessionDirectory,
+  locateGrokNativeSessionInStores,
+  readGrokNativeSignals,
+  readUnifiedSessionHistory,
+  resolveGrokHistorySource,
+} from "./native-storage.js";
 
 export type GrokTransportFaultKind =
   "notInstalled" | "authenticationRequired" | "unavailable" | "protocolError" | "processExited";
@@ -415,50 +422,7 @@ function transportEvent(
   }
 }
 
-export function grokHomeDir(options: Pick<GrokAcpTransportOptions, "environment">): string {
-  const environment = { ...process.env, ...options.environment };
-  const explicit = environment.GROK_HOME?.trim();
-  if (explicit) return explicit;
-  const home = environment.HOME?.trim() || environment.USERPROFILE?.trim() || os.homedir();
-  return path.join(home, ".grok");
-}
-
-export function grokNativeSessionDirectory(
-  options: Pick<GrokAcpTransportOptions, "cwd" | "environment">,
-  sessionId: string,
-): string {
-  return path.join(
-    grokHomeDir(options),
-    "sessions",
-    encodeURIComponent(path.resolve(options.cwd)),
-    sessionId,
-  );
-}
-
-function nativeSessionFile(
-  options: GrokAcpTransportOptions,
-  sessionId: string,
-  fileName: string,
-): string {
-  return path.join(grokNativeSessionDirectory(options, sessionId), fileName);
-}
-
-function nativeHistoryPath(options: GrokAcpTransportOptions, sessionId: string): string {
-  return nativeSessionFile(options, sessionId, "updates.jsonl");
-}
-
-async function readNativeSignals(
-  options: GrokAcpTransportOptions,
-  sessionId: string,
-): Promise<unknown | undefined> {
-  try {
-    return JSON.parse(
-      await readFile(nativeSessionFile(options, sessionId, "signals.json"), "utf8"),
-    );
-  } catch {
-    return undefined;
-  }
-}
+export { grokHomeDir, grokNativeSessionDirectory };
 
 function isMissingFile(error: unknown): boolean {
   return isRecord(error) && error.code === "ENOENT";
@@ -468,57 +432,13 @@ export async function locateGrokNativeSession(
   options: Pick<GrokAcpTransportOptions, "environment">,
   sessionId: string,
 ): Promise<GrokNativeSessionLocation | null> {
-  if (sessionId.length === 0) return null;
-  let entries: Array<{ name: string; isDirectory(): boolean }>;
   try {
-    entries = await readdir(path.join(grokHomeDir(options), "sessions"), { withFileTypes: true });
+    return await locateGrokNativeSessionInStores(options, sessionId);
   } catch (error) {
-    if (isMissingFile(error)) return null;
-    throw new GrokTransportError("unavailable", "Grok Native Session directory could not be read", {
+    throw new GrokTransportError("unavailable", "Grok Native Session metadata could not be read", {
       cause: error,
     });
   }
-  const matches: GrokNativeSessionLocation[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    let summaryRaw: string;
-    try {
-      summaryRaw = await readFile(
-        path.join(grokHomeDir(options), "sessions", entry.name, sessionId, "summary.json"),
-        "utf8",
-      );
-    } catch (error) {
-      if (isMissingFile(error) || (isRecord(error) && error.code === "ENOTDIR")) continue;
-      throw new GrokTransportError(
-        "unavailable",
-        "Grok Native Session metadata could not be read",
-        {
-          cause: error,
-        },
-      );
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(summaryRaw);
-    } catch {
-      continue;
-    }
-    if (!isRecord(parsed)) continue;
-    const info = parsed.info;
-    const cwd =
-      isRecord(info) && typeof info.cwd === "string" && info.cwd.length > 0
-        ? path.resolve(info.cwd)
-        : path.resolve(decodeURIComponent(entry.name));
-    const sourceWorkspaceDir =
-      typeof parsed.source_workspace_dir === "string" && parsed.source_workspace_dir.length > 0
-        ? path.resolve(parsed.source_workspace_dir)
-        : undefined;
-    matches.push({
-      cwd,
-      ...(sourceWorkspaceDir ? { sourceWorkspaceDir } : {}),
-    });
-  }
-  return matches.length === 1 ? (matches[0] ?? null) : null;
 }
 
 export async function readGrokNativeHistory(
@@ -526,13 +446,13 @@ export async function readGrokNativeHistory(
   sessionId: string,
 ): Promise<GrokTransportEvent[]> {
   try {
-    return parseNativeHistory(
-      await readFile(
-        nativeHistoryPath({ ...options, cwd: path.resolve(options.cwd) }, sessionId),
-        "utf8",
-      ),
-      sessionId,
-    );
+    const resolvedOptions = { ...options, cwd: path.resolve(options.cwd) };
+    const source = await resolveGrokHistorySource(resolvedOptions, sessionId);
+    if (!source) return [];
+    if (source.kind === "unified") {
+      return (await readUnifiedSessionHistory(source.sessionDirectory, sessionId)).events;
+    }
+    return parseNativeHistory(await readFile(source.updatesPath, "utf8"), sessionId);
   } catch (error) {
     if (isMissingFile(error)) return [];
     if (error instanceof GrokTransportError) throw error;
@@ -754,7 +674,7 @@ export class GrokAcpTransport {
       this.#replay = null;
       const signals =
         input.kind === "resume" || input.kind === "fork" || input.kind === "rewind"
-          ? await readNativeSignals(this.#options, sessionId)
+          ? await readGrokNativeSignals(this.#options, sessionId)
           : undefined;
       return {
         initialize,
@@ -806,11 +726,33 @@ export class GrokAcpTransport {
   async #forkSession(params: GrokForkParams): Promise<{ newSessionId: string }> {
     if (!this.#connection) throw new GrokTransportError("unavailable", "Grok ACP is unavailable");
     try {
-      const raw = await withTimeout(
-        this.#connection.request(GROK_SESSION_FORK_METHOD, params),
-        this.#options.commandTimeoutMs,
-        "Grok Session fork",
-      );
+      let raw: unknown;
+      try {
+        raw = await withTimeout(
+          this.#connection.request(GROK_SESSION_FORK_METHOD, params),
+          this.#options.commandTimeoutMs,
+          "Grok Session fork",
+        );
+      } catch (error) {
+        const isPlainForkOnly =
+          params.sessionKind !== undefined &&
+          params.sessionKind !== "fork" &&
+          error instanceof RequestError &&
+          error.code === -32602 &&
+          /sessionKind|plain fork/iu.test(
+            typeof error.data === "string" ? error.data : error.message,
+          );
+        if (!isPlainForkOnly) throw error;
+        const { sourceWorkspaceDir: _unused, ...plainParams } = params;
+        raw = await withTimeout(
+          this.#connection.request(GROK_SESSION_FORK_METHOD, {
+            ...plainParams,
+            sessionKind: "fork",
+          }),
+          this.#options.commandTimeoutMs,
+          "Grok Session fork",
+        );
+      }
       const parsed = parseGrokForkResponse(raw);
       if (!parsed) {
         throw new GrokTransportError("protocolError", "Grok Fork returned no Session identity");

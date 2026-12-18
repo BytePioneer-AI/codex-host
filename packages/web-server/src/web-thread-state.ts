@@ -30,6 +30,9 @@ export interface WebThreadState {
   harnessId?: string;
   /** First sequence a rebuilt journal may use. */
   viewOrigin?: number;
+  /** Foreground read hint for a just-created local official Thread, until its first non-empty
+   * history is installed. `new`: nothing sent; `turnSeen`: a Turn is known to exist. */
+  nativeFirstHistory?: "new" | "turnSeen";
 }
 
 /** How long a view may go unfollowed before `discardIdleViews` drops it. */
@@ -202,6 +205,7 @@ export class WebThreadStates {
     delete state.view;
     delete state.historyReadAt;
     delete state.followedOnce;
+    delete state.nativeFirstHistory;
     delete state.controls;
     delete state.usage;
     delete state.usageReadAt;
@@ -243,6 +247,7 @@ export class WebThreadStates {
       delete state.reading;
       delete state.swrReading;
       delete state.followedOnce;
+      delete state.nativeFirstHistory;
       delete state.controls;
       delete state.usage;
       delete state.usageReadAt;

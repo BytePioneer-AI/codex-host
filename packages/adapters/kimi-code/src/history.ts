@@ -170,6 +170,28 @@ export async function locateKimiSession(
   return { sessionDir, mainHomeDir, state };
 }
 
+export type KimiWireStreamEvent =
+  | { type: "text"; text: string }
+  | { type: "thought"; text: string }
+  | {
+      type: "tool.call";
+      toolCallId: string;
+      name: string;
+      args: unknown;
+      display?: unknown;
+    }
+  | { type: "tool.result"; toolCallId: string; result: unknown };
+
+/** Ordered, branch-filtered records of one native turn for live projection. */
+export interface KimiWireTurnStream {
+  turnId: number;
+  autonomous: boolean;
+  terminal: boolean;
+  input: HostTextInput[];
+  startedAtMs?: number;
+  events: readonly KimiWireStreamEvent[];
+}
+
 export interface KimiNativeTurnBuilder {
   turnId: number;
   autonomous?: boolean;
@@ -193,16 +215,12 @@ export interface KimiNativeTurnBuilder {
       order: number;
     }
   >;
+  streamEvents: KimiWireStreamEvent[];
   fileHistoryTracked: Map<string, { key: string | null; version: number }>;
   fileHistoryCheckpoint: Map<string, { key: string; version: number; size?: number }>;
 }
 
-export async function parseKimiWireLog(
-  wireContent: string,
-  sessionId: string,
-  mainHomeDir?: string,
-  options: { autonomousOnly?: boolean; includePendingNotifications?: boolean } = {},
-): Promise<HostTurnSnapshot[]> {
+function collectKimiWireTurns(wireContent: string): Map<number, KimiNativeTurnBuilder> {
   const turns = new Map<number, KimiNativeTurnBuilder>();
   let eventOrder = 0;
 
@@ -214,6 +232,7 @@ export async function parseKimiWireLog(
         input: [],
         contentParts: [],
         toolCalls: new Map(),
+        streamEvents: [],
         fileHistoryTracked: new Map(),
         fileHistoryCheckpoint: new Map(),
       };
@@ -327,6 +346,14 @@ export async function parseKimiWireLog(
         typeof record.turnId === "number" ? record.turnId : (Array.from(turns.keys()).pop() ?? 0);
       const turn = getOrCreateTurn(turnId);
       turn.reason = "cancelled";
+      // "aborted" confirms the native loop stopped without always writing turn.ended;
+      // a bare cancel request without that reason is not terminal evidence.
+      if (record.reason === "aborted") {
+        turn.terminal = true;
+        if (turn.completedAtMs === undefined && typeof record.time === "number") {
+          turn.completedAtMs = record.time;
+        }
+      }
     } else if (type === "turn.step.interrupted") {
       const turnId =
         typeof record.turnId === "number" ? record.turnId : (Array.from(turns.keys()).pop() ?? 0);
@@ -403,6 +430,11 @@ export async function parseKimiWireLog(
               order: eventOrder++,
             });
           }
+          if (isThought) {
+            if (text) turn.streamEvents.push({ type: "thought", text });
+          } else if (text) {
+            turn.streamEvents.push({ type: "text", text });
+          }
         }
       } else if (eventType === "tool.call") {
         const toolCallId =
@@ -419,26 +451,60 @@ export async function parseKimiWireLog(
           display,
           order: eventOrder++,
         });
+        turn.streamEvents.push({
+          type: "tool.call",
+          toolCallId,
+          name,
+          args,
+          ...(display !== undefined ? { display } : {}),
+        });
       } else if (eventType === "tool.result") {
         const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
-        const call = toolCallId ? turn.toolCalls.get(toolCallId) : undefined;
-        if (call) {
-          call.result = event.result;
-        } else {
+        let call = toolCallId ? turn.toolCalls.get(toolCallId) : undefined;
+        if (!call) {
           // Check by parentUuid
           const parentUuid = typeof event.parentUuid === "string" ? event.parentUuid : undefined;
           if (parentUuid) {
-            for (const call of turn.toolCalls.values()) {
-              if (call.toolCallId === parentUuid) {
-                call.result = event.result;
+            for (const candidate of turn.toolCalls.values()) {
+              if (candidate.toolCallId === parentUuid) {
+                call = candidate;
                 break;
               }
             }
           }
         }
+        if (call) {
+          call.result = event.result;
+          turn.streamEvents.push({
+            type: "tool.result",
+            toolCallId: call.toolCallId,
+            result: event.result,
+          });
+        }
       }
     }
   }
+  return turns;
+}
+
+export function collectKimiWireTurnStreams(wireContent: string): KimiWireTurnStream[] {
+  return Array.from(collectKimiWireTurns(wireContent).values(), (turn) => ({
+    turnId: turn.turnId,
+    autonomous: turn.autonomous === true,
+    terminal: turn.terminal === true,
+    input: turn.input.map((item) => ({ ...item })),
+    ...(turn.startedAtMs !== undefined ? { startedAtMs: turn.startedAtMs } : {}),
+    events: turn.streamEvents,
+  }));
+}
+
+export async function parseKimiWireLog(
+  wireContent: string,
+  sessionId: string,
+  mainHomeDir?: string,
+  options: { autonomousOnly?: boolean; includePendingNotifications?: boolean } = {},
+): Promise<HostTurnSnapshot[]> {
+  const turns = collectKimiWireTurns(wireContent);
 
   const snapshots: HostTurnSnapshot[] = [];
 

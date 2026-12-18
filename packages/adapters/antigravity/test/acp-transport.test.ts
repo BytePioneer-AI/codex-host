@@ -416,6 +416,10 @@ describe("native ACP stdio transport", () => {
     const home = await mkdtemp(path.join(tmpdir(), "agy-acp-tail-"));
     const adapter = new AntigravityAdapter({
       environment: { HOME: home, USERPROFILE: home, AGY_TEST_SCENARIO: "same-write-tail" },
+      authSlotsDir: path.join(home, "auth-slots"),
+      authDependencies: {
+        storage: { platform: "linux", homeDirectory: home, isWsl: async () => true },
+      },
     });
     try {
       const db = await createNativeHistoryDatabase(home, "native");

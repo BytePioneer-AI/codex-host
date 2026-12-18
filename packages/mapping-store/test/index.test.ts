@@ -1039,6 +1039,27 @@ describe("mapping-store package", () => {
     await store.close();
   });
 
+  it("updates cwd with an absolute path without bumping updatedAt and rejects relative paths", async () => {
+    const store = new MappingStore({ directory: await temporaryStoreDirectory() });
+    await store.initialize();
+    await createReady(store);
+    const before = await store.getThread(threadId);
+    const updated = await store.updateMetadata(threadId, { cwd: "/workspace/renamed-project" });
+    expect(updated.cwd).toBe("/workspace/renamed-project");
+    expect(updated.updatedAt).toBe(before?.updatedAt);
+    expect((await store.getThread(threadId))?.cwd).toBe("/workspace/renamed-project");
+    await expect(store.updateMetadata(threadId, { cwd: "relative/path" })).rejects.toThrow(
+      "External Thread cwd must be an absolute path",
+    );
+    await expect(
+      store.upsertTurnMappings(threadId, [mapping(1)], {
+        metadataPatch: { cwd: "/workspace/other", preview: "ignored" } as never,
+      }),
+    ).rejects.toMatchObject({ code: "INVALID_RECORD" });
+    expect((await store.getThread(threadId))?.cwd).toBe("/workspace/renamed-project");
+    await store.close();
+  });
+
   it("keeps prior archive state and Revision when archive replacement fails", async () => {
     const directory = await temporaryStoreDirectory();
     let fail = false;

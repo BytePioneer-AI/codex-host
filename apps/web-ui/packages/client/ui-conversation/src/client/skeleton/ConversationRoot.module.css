@@ -322,9 +322,12 @@ button.crumb:hover {
   pointer-events: auto;
 }
 
+/* Pad `.viewArea` rather than `.scrollBody`: WebKit offsets `position: sticky`
+   descendants by the scroll container's `padding-top`, which pins headers below
+   the floating glass chrome while scrolled lines bleed out above them. */
 :global([data-phone])
   .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-  .scrollBody {
+  .viewArea {
   padding-top: var(--dsh-phone-header-height);
 }
 
@@ -611,7 +614,7 @@ button.crumb:hover {
 
   :global([data-phone])
     .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-    .scrollBody {
+    .viewArea {
     padding-top: 0;
   }
 
@@ -654,7 +657,7 @@ button.crumb:hover {
 
   :global([data-phone])
     .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-    .scrollBody {
+    .viewArea {
     padding-top: 0;
   }
 
@@ -723,6 +726,7 @@ button.crumb:hover {
 }
 
 .viewArea {
+  box-sizing: border-box;
   display: flex;
   flex: 1;
   flex-direction: column;

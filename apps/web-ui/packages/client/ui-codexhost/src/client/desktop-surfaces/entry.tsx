@@ -497,6 +497,7 @@ function DesktopRolesApp({
               if (!(error instanceof DOMException && error.name === "AbortError")) throw error;
             }
           }}
+          onClose={adapter.onClose}
           t={t}
         />
       </div>

@@ -84,6 +84,7 @@ export async function fixtureCli() {
         pid: number;
         delegation: string | null;
         runtimeToken: string | null;
+        runtimeEndpoint: string | null;
         cliPath: string | null;
       }>
     > =>
@@ -97,6 +98,7 @@ export async function fixtureCli() {
               pid: number;
               delegation: string | null;
               runtimeToken: string | null;
+              runtimeEndpoint: string | null;
               cliPath: string | null;
             },
         ),

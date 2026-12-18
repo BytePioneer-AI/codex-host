@@ -117,6 +117,7 @@ describe("Doubao inspection", () => {
         ...cli.environment(),
         CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1",
         CODEXHOST_RUNTIME_TOKEN: "base-runtime-token",
+        CODEXHOST_THREAD_ID: "thread-1",
         CODEXHOST_CLI_PATH: "/host/codexhost",
       },
     });
@@ -126,8 +127,11 @@ describe("Doubao inspection", () => {
     expect(invocations.length).toBeGreaterThan(0);
     expect(
       invocations.every(
-        ({ delegation, runtimeToken, cliPath }) =>
-          delegation === null && runtimeToken === null && cliPath === null,
+        ({ delegation, runtimeToken, runtimeEndpoint, cliPath }) =>
+          delegation === null &&
+          runtimeToken === null &&
+          runtimeEndpoint === null &&
+          cliPath === null,
       ),
     ).toBe(true);
   }, 30_000);
@@ -135,7 +139,14 @@ describe("Doubao inspection", () => {
 
 describe("Doubao Sessions over the native CLI process", () => {
   it("creates, runs, closes and resumes the same native Session with stable Turn identity", async () => {
-    const adapter = createAdapter({ environment: cli.environment() });
+    const adapter = createAdapter({
+      environment: {
+        ...cli.environment(),
+        // The Host's shared base credential, which a Session's Thread-bound environment replaces.
+        CODEXHOST_RUNTIME_ENDPOINT: "http://127.0.0.1:1",
+        CODEXHOST_RUNTIME_TOKEN: "base-runtime-token",
+      },
+    });
     const session = await opened(adapter, {
       kind: "create",
       cwd,
@@ -194,6 +205,15 @@ describe("Doubao Sessions over the native CLI process", () => {
       cwd,
       nativeRef,
       knownTurnRefs: [completed.nativeTurnRef!],
+      environment: {
+        CODEXHOST_THREAD_ID: "thread-1",
+        CODEXHOST_RUNTIME_TOKEN: "bound-runtime-token",
+      },
+    });
+    // A resumed Session receives its Thread-bound environment over the adapter's base token.
+    expect((await cli.invocations()).at(-1)).toMatchObject({
+      delegation: "thread-1",
+      runtimeToken: "bound-runtime-token",
     });
     const snapshot = await resumed.readSnapshot();
     expect(snapshot).toMatchObject({

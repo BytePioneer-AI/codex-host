@@ -283,6 +283,92 @@ it("posts through both credential paths, supports repeated --to and stdin, and r
   }
 });
 
+it("keeps launcher-injected CLI path variables from blocking local CLI credentials", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const token = "test-control-token";
+  const localToken = `chc_${"a".repeat(43)}`;
+  const local = await startExternalClientServer({
+    port: 0,
+    route: externalClientRouter({ api: registry }),
+    descriptorPath: externalClientDescriptorPath(environment),
+    clients: new ExternalClientRegistry(
+      path.join(fixture.mappingStoreDirectory, "clients.json"),
+      localToken,
+    ),
+    cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+  });
+  try {
+    expect(local).toBeDefined();
+    await fixture.ready;
+    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "alice" }],
+    });
+    if ("error" in created) throw new Error(created.error.message);
+    const {
+      roomId,
+      members: [alice],
+    } = groupsCreateResultSchema.parse(created.result).room;
+    const roomNow = async () => {
+      const got = await fixture.host.handleClientRequest(GROUPS_GET_METHOD, { roomId });
+      if ("error" in got) throw new Error(got.error.message);
+      return groupsGetResultSchema.parse(got.result).room!;
+    };
+    // Both official launchers set CODEXHOST_CLI_PATH on every CLI command they forward, and an npm
+    // install without its own Node needs the user's CODEXHOST_CLI_NODE_PATH. Neither says that the
+    // caller is a managed Session, so the human keeps the local CLI credentials.
+    const launcher = {
+      ...environment,
+      CODEXHOST_CLI_PATH: "/launcher/codexhost",
+      CODEXHOST_CLI_NODE_PATH: "/launcher/node",
+    };
+    const listed = await cli(launcher, ["group", "list"]);
+    expect(listed.code, listed.error).toBe(0);
+    expect(JSON.parse(listed.output)).toMatchObject({
+      rooms: [expect.objectContaining({ roomId })],
+    });
+    // The explicit human identity is still required, and a refused post stores nothing.
+    const implicit = await cli(launcher, ["group", "post", roomId, "--message", "silently human"]);
+    expect(implicit.code).not.toBe(0);
+    expect(implicit.error).toContain("FORBIDDEN");
+    expect(implicit.error).toContain("--as-user");
+    expect((await roomNow()).lastSeq).toBe(0);
+    const human = await cli(launcher, [
+      "group",
+      "post",
+      roomId,
+      "--as-user",
+      "--message",
+      "Hello from the terminal",
+    ]);
+    expect(human.code, human.error).toBe(0);
+    expect(JSON.parse(human.output)).toMatchObject({ message: { senderType: "user", seq: 1 } });
+    // The Thread identity marker still marks a managed Session that lost its Runtime credentials,
+    // so --as-user cannot turn it into the human either.
+    const clearedManaged = await cli({ ...launcher, CODEXHOST_THREAD_ID: alice!.threadId }, [
+      "group",
+      "post",
+      roomId,
+      "--as-user",
+      "--message",
+      "cleared managed environment",
+    ]);
+    expect(clearedManaged.code).not.toBe(0);
+    expect(clearedManaged.error).toContain("CODEXHOST_RUNTIME_TOKEN");
+    expect((await roomNow()).lastSeq).toBe(1);
+  } finally {
+    await local?.close();
+    await stopFixture(fixture);
+  }
+});
+
 it("explains commands without a Host and rejects conflicting post input before connecting", async () => {
   expect(await cli({}, ["group", "--help"])).toMatchObject({
     code: 0,

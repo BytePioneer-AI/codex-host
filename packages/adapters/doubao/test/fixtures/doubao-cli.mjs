@@ -12,7 +12,7 @@ const home = process.env.DOUBAO_FIXTURE_HOME;
 if (process.env.DOUBAO_FIXTURE_LOG)
   appendFileSync(
     process.env.DOUBAO_FIXTURE_LOG,
-    `${JSON.stringify({ argv, pid: process.pid, cwd: process.cwd(), delegation: process.env.CODEXHOST_THREAD_ID ?? null, runtimeToken: process.env.CODEXHOST_RUNTIME_TOKEN ?? null, cliPath: process.env.CODEXHOST_CLI_PATH ?? null })}\n`,
+    `${JSON.stringify({ argv, pid: process.pid, cwd: process.cwd(), delegation: process.env.CODEXHOST_THREAD_ID ?? null, runtimeToken: process.env.CODEXHOST_RUNTIME_TOKEN ?? null, runtimeEndpoint: process.env.CODEXHOST_RUNTIME_ENDPOINT ?? null, cliPath: process.env.CODEXHOST_CLI_PATH ?? null })}\n`,
   );
 
 const signedOut = scenario === "signed-out";

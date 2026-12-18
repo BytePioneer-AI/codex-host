@@ -1053,6 +1053,26 @@ export function apply(ctx: ClientContext): void {
       },
     });
     activeGroupStore = groupStore;
+    // Back/Forward revisit Group Chat rooms; the key is the room the page shows.
+    const shownRoomId = (): string | null => {
+      const snap = groupStore.store.getSnapshot();
+      return snap.activeRoomId ?? snap.rooms[0]?.roomId ?? null;
+    };
+    scope.effect(
+      () =>
+        scope.uiWorkspace.registerPanelSubView?.(GROUP_CHAT_PANEL_ID, {
+          getKey: shownRoomId,
+          subscribe: (listener) => groupStore.store.subscribe(listener),
+          restore: (roomId) => {
+            if (roomId !== null && roomId !== shownRoomId()) groupStore.openRoom(roomId);
+          },
+          isValid: (roomId) => {
+            const snap = groupStore.store.getSnapshot();
+            return snap.listStatus !== "ready" || snap.rooms.some((room) => room.roomId === roomId);
+          },
+        }) ?? (() => {}),
+      "ui-codexhost: group room history",
+    );
     scope.effect(
       () =>
         groupStore.store.subscribe(() => {
@@ -1687,6 +1707,22 @@ export function apply(ctx: ClientContext): void {
   const { locale, colorScheme } = webExtensionAppearance(ctx);
   const plugins = createPluginsNavigation(document, () => ctx.layout.selectPanel(PLUGINS_PANEL_ID));
   ctx.effect(() => plugins.dispose, "ui-codexhost: plugin navigation snapshot");
+  // Back/Forward revisit the plugin center and each extension page opened in it.
+  ctx.effect(
+    () =>
+      ctx.uiWorkspace.registerPanelSubView?.(PLUGINS_PANEL_ID, {
+        getKey: () => plugins.store.getSnapshot().selectedPage?.id ?? null,
+        subscribe: (listener) => plugins.store.subscribe(listener),
+        restore: (pageId) => {
+          const page = plugins.store.getSnapshot().pages.find(({ id }) => id === pageId);
+          plugins.selectPage(page ?? null);
+        },
+        // Pages list only enabled extensions that declare one.
+        isValid: (pageId) => plugins.store.getSnapshot().pages.some(({ id }) => id === pageId),
+        isReconciling: () => plugins.reconciling,
+      }) ?? (() => {}),
+    "ui-codexhost: plugin page history",
+  );
   ctx.slots.inject("sidebar.primary.action", () =>
     ctx.slots.register(
       {

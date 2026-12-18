@@ -1,0 +1,256 @@
+/**
+ * Connects NavigationHistory to the main view. Every committed change to the
+ * selected panel, a panel's registered sub view, or the main Session is
+ * observed once per task, so the many entry points that navigate need no
+ * history calls of their own. Traversals are applied through the same public
+ * navigation those entry points use.
+ */
+import type { SessionTarget } from "@deepseek-ai/dsh-api-session-controller/client";
+import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
+import type { MainPanelId, PanelInfo } from "@deepseek-ai/dsh-client-ui-layout/client";
+import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
+import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
+import type { SessionId } from "@deepseek-ai/dsh-session/types";
+import {
+  NAVIGATION_HISTORY_LIMIT,
+  NavigationHistory,
+  type NavigationHistoryState,
+  type NavigationLocation,
+  type NavigationRecordMode,
+} from "./navigation-history.ts";
+
+/**
+ * A location inside one main panel that Back/Forward should revisit, such as
+ * the page selected in the Plugins workspace.
+ */
+export interface PanelSubView {
+  /** Current key, or null for the panel's landing view. */
+  getKey(): string | null;
+  /** Notify key changes and changes to which keys are valid. */
+  subscribe(listener: () => void): () => void;
+  /** Show a recorded key; called right after the panel is selected. */
+  restore(key: string | null): void;
+  /** Whether a recorded key can still be shown; omitted means always. */
+  isValid?(key: string): boolean;
+  /**
+   * True while the owner, not the user, changes the key, such as restoring the
+   * page selected before a reload once the page list loads. Those changes
+   * replace the current entry.
+   */
+  isReconciling?(): boolean;
+}
+
+/** Main-view facts and actions owned by the Workspace navigation service and the layout. */
+export interface NavigationHistoryPort {
+  readonly panelInfo: HostObservable<PanelInfo>;
+  readonly selection: ObservableSnapshot<{
+    readonly sessionId?: SessionId;
+    readonly subagentAddress?: SubagentAddress;
+  }>;
+  /** Session ID resolution; an error ends a traversal waiting for that Session. */
+  readonly opening: ObservableSnapshot<{ readonly state: string }>;
+  /** New Session creation; the empty view it shows first is not an entry of its own. */
+  readonly creating: ObservableSnapshot<{ readonly state: string }>;
+  /** True while startup restoration or the layout, not the user, changes the view. */
+  isReconciling(): boolean;
+  hasMainPanel(panelId: MainPanelId): boolean;
+  /** False once a Session is archived or removed. */
+  isSessionAvailable(sessionId: SessionId): boolean;
+  selectPanel(panelId: MainPanelId | null): void;
+  openSession(target: SessionTarget): void;
+  /** Show the New Session view without a selected Session. */
+  showHome(): void;
+}
+
+/** Back/Forward state and actions for the main view. */
+export class NavigationHistoryController {
+  readonly state = createSnapshotStore<NavigationHistoryState>({
+    canGoBack: false,
+    canGoForward: false,
+  });
+  private history: NavigationHistory | undefined;
+  private readonly subViews = new Map<MainPanelId, PanelSubView>();
+  private readonly subViewStops = new Map<MainPanelId, () => void>();
+  private replaceDepth = 0;
+  private batch: NavigationRecordMode | undefined;
+  private scheduled = false;
+
+  constructor(private readonly port: NavigationHistoryPort) {}
+
+  /**
+   * Seed the history with the shown location and observe navigation.
+   * @returns a disposer that stops observing.
+   */
+  start(): () => void {
+    this.history = new NavigationHistory(this.observe());
+    const onChange = (): void => {
+      this.noteChange();
+    };
+    const stops = [
+      this.port.panelInfo.subscribe(onChange),
+      this.port.selection.subscribe(onChange),
+      this.port.creating.subscribe(onChange),
+      this.port.opening.subscribe(() => {
+        if (this.port.opening.getSnapshot().state !== "error") return;
+        this.history?.cancelPending();
+        this.publish();
+      }),
+    ];
+    this.publish();
+    return () => {
+      for (const stop of stops) stop();
+      this.history = undefined;
+      this.scheduled = false;
+      this.batch = undefined;
+    };
+  }
+
+  /** Show the previous valid location. */
+  goBack(): void {
+    this.go(-1);
+  }
+
+  /** Show the next valid location. */
+  goForward(): void {
+    this.go(1);
+  }
+
+  /**
+   * Run a navigation that stands in for the shown entry instead of adding one,
+   * such as continuing a Thread in its successor.
+   */
+  replacing<T>(run: () => T): T {
+    this.replaceDepth += 1;
+    try {
+      return run();
+    } finally {
+      this.replaceDepth -= 1;
+    }
+  }
+
+  /**
+   * Record a panel's sub view as part of its history entries.
+   * @returns a disposer; entries for keys that are no longer valid are then dropped.
+   */
+  registerSubView(panelId: MainPanelId, view: PanelSubView): () => void {
+    this.subViewStops.get(panelId)?.();
+    this.subViews.set(panelId, view);
+    const stop = view.subscribe(() => {
+      this.prune();
+      if (this.port.panelInfo.getSnapshot().activePanelId === panelId)
+        this.noteChange(view.isReconciling?.() === true);
+    });
+    this.subViewStops.set(panelId, stop);
+    return () => {
+      if (this.subViews.get(panelId) !== view) return;
+      stop();
+      this.subViews.delete(panelId);
+      this.subViewStops.delete(panelId);
+    };
+  }
+
+  /** Drop entries that can no longer be shown, such as archived Threads or unloaded panels. */
+  prune(): void {
+    if (this.history?.prune((location) => this.isValid(location)) === true) this.publish();
+  }
+
+  private go(direction: -1 | 1): void {
+    const history = this.history;
+    if (history === undefined) return;
+    // Commit anything observed but not yet flushed so the step starts from the shown entry.
+    this.flush();
+    for (let attempt = 0; attempt < NAVIGATION_HISTORY_LIMIT; attempt += 1) {
+      const target = history.traverse(direction, (location) => this.isValid(location));
+      this.publish();
+      if (target === undefined) return;
+      this.apply(target);
+      this.flush();
+      // Sessions may open asynchronously; the traversal stays pending until one appears.
+      if (target.kind === "session" || history.pendingTarget !== target) return;
+      // Panel and empty-view targets apply synchronously. One that changed
+      // nothing (a sub view that cannot show its key) is skipped like an invalid entry.
+      history.discardPending();
+      this.publish();
+    }
+  }
+
+  private apply(location: NavigationLocation): void {
+    switch (location.kind) {
+      case "home":
+        this.port.showHome();
+        return;
+      case "session":
+        this.port.openSession(location.target);
+        return;
+      case "panel":
+        this.port.selectPanel(location.panelId);
+        this.subViews.get(location.panelId)?.restore(location.subView);
+        return;
+    }
+  }
+
+  private noteChange(reconciling = false): void {
+    const mode: NavigationRecordMode =
+      reconciling || this.replaceDepth > 0 || this.port.isReconciling() ? "replace" : "push";
+    this.batch = this.batch === "push" || mode === "push" ? "push" : "replace";
+    if (this.scheduled) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.flush();
+    });
+  }
+
+  private flush(): void {
+    this.scheduled = false;
+    const batch = this.batch;
+    this.batch = undefined;
+    const history = this.history;
+    if (history === undefined || batch === undefined) return;
+    const location = this.observe();
+    // The empty view shown while a New Session is created becomes an entry
+    // only if creation fails; the created draft is the real destination.
+    if (location.kind === "home" && this.port.creating.getSnapshot().state === "creating") return;
+    // Leaving a location that has become unavailable is the owner's fallback, not a step forward.
+    const mode = batch === "push" && this.isValid(history.current) ? "push" : "replace";
+    history.commit(location, mode);
+    this.publish();
+  }
+
+  private observe(): NavigationLocation {
+    const panelId = this.port.panelInfo.getSnapshot().activePanelId;
+    if (panelId !== null) {
+      return { kind: "panel", panelId, subView: this.subViews.get(panelId)?.getKey() ?? null };
+    }
+    const { sessionId, subagentAddress } = this.port.selection.getSnapshot();
+    if (subagentAddress !== undefined) return { kind: "session", target: subagentAddress };
+    if (sessionId !== undefined) return { kind: "session", target: sessionId };
+    return { kind: "home" };
+  }
+
+  private isValid(location: NavigationLocation): boolean {
+    switch (location.kind) {
+      case "home":
+        return true;
+      case "session": {
+        const { target } = location;
+        return typeof target === "string"
+          ? this.port.isSessionAvailable(target)
+          : this.port.isSessionAvailable(target.parentSessionId) &&
+              this.port.isSessionAvailable(target.childSessionId);
+      }
+      case "panel": {
+        if (!this.port.hasMainPanel(location.panelId)) return false;
+        if (location.subView === null) return true;
+        return this.subViews.get(location.panelId)?.isValid?.(location.subView) !== false;
+      }
+    }
+  }
+
+  private publish(): void {
+    const next = this.history?.state ?? { canGoBack: false, canGoForward: false };
+    const previous = this.state.getSnapshot();
+    if (previous.canGoBack !== next.canGoBack || previous.canGoForward !== next.canGoForward) {
+      this.state.set(next);
+    }
+  }
+}

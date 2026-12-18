@@ -415,20 +415,21 @@
 /* Published while the shell.leading seat is mounted (same condition as the
    TSX mount: darwin with the sidebar collapsed — the collapse that hides the
    column entirely): the inline band the window chrome occupies, measured from
-   the frame's left edge — traffic lights to x 68, controls at x 88
-   (28 + 8 + 28), then 8px of air. Main panels whose content reaches the
-   top-left corner pad by this. */
+   the frame's left edge — traffic lights to x 76, then 20px to the seat, the
+   four 28px controls (toggle, New Session, Back, Forward) with three 8px gaps
+   (4 × 28 + 3 × 8 = 136), then 8px of air: 20 + 136 + 8 = 164. Main panels
+   whose content reaches the top-left corner pad by this. */
 :global([data-platform="darwin"]) .frame[data-sidebar-hidden] {
-  --dsh-frame-leading-clearance: calc(var(--dsh-mac-lights-end, 76px) + 92px);
+  --dsh-frame-leading-clearance: calc(var(--dsh-mac-lights-end, 76px) + 164px);
 }
 
 /* Fullscreen hides the traffic lights (preload mirrors the window state onto
    html[data-fullscreen]): the seat takes their band and the clearance keeps
-   only the controls (12 + 28 + 8 + 28 + 8). The 12px start matches the
-   expanded sidebar strip's inline padding (ui-sidebar .topStrip), so
+   only the controls: 12 + 136 + 8 = 156. The 12px start matches the expanded
+   sidebar strip's fullscreen inline start (ui-sidebar .topStrip), so
    collapsing never shifts the toggle. */
 :global([data-platform="darwin"][data-fullscreen]) .frame[data-sidebar-hidden] {
-  --dsh-frame-leading-clearance: 84px;
+  --dsh-frame-leading-clearance: 156px;
 }
 
 :global([data-platform="darwin"][data-fullscreen]) .leadingSeat {
@@ -442,7 +443,7 @@
    beside #root, which puts it after every drag row in document order. The Windows
    caption row above is the other platform's chrome and stays. */
 
-/* The seat itself: the two 28px controls centered on the conversation title
+/* The seat itself: the 28px controls centered on the conversation title
    row (10px header inset + 30px row → centre y 25) and level with the traffic
    lights (centre y ≈ 24). Sits above column content, below frame overlays
    (20) and the fullscreen right panel (40). The box subtracts itself from any

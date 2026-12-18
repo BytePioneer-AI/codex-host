@@ -1,0 +1,64 @@
+/* Two 28px round controls 8px apart: the same box and rhythm as the sidebar
+   toggle and the collapsed window-chrome controls (HeaderLeadingControls). */
+.group {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+}
+
+.button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.button:hover:not([aria-disabled="true"]) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.button:active:not([aria-disabled="true"]) {
+  transform: scale(0.92);
+}
+
+.button[aria-disabled="true"] {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: default;
+}
+
+/* The phone layout leaves Back to the system gesture. */
+:global([data-phone]) .group {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+
+  .button:active:not([aria-disabled="true"]) {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .button[aria-disabled="true"] {
+    color: GrayText;
+  }
+}

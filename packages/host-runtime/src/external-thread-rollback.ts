@@ -432,6 +432,7 @@ export async function executeExternalThreadRollback(input: {
   runtime: ExternalThreadRuntime;
   expectedLastTurnId?: HostTurnId;
   rewindBeforeTurnId?: HostTurnId;
+  hasQueuedItems?: (threadId: ExternalThread["id"]) => boolean;
   environment?: NodeJS.ProcessEnv;
 }): Promise<ExternalThreadRollbackResult> {
   const {
@@ -442,9 +443,16 @@ export async function executeExternalThreadRollback(input: {
     runtime,
     expectedLastTurnId,
     rewindBeforeTurnId,
+    hasQueuedItems,
   } = input;
   if (derived.running || derived.admittingTurnId !== null) {
     return { ok: false, error: { code: -32072, message: "External Thread has an active Turn" } };
+  }
+  if (hasQueuedItems?.(derived.id)) {
+    return {
+      ok: false,
+      error: { code: -32080, message: "Clear pending queued messages before rewinding history." },
+    };
   }
   if (rewindBeforeTurnId === undefined) {
     // Native history may have split a steered Turn that Desktop still shows whole. Only the undone
@@ -505,6 +513,7 @@ export async function executeExternalThreadRollback(input: {
   }
   const displayedLastTurn = derived.turns.at(-1);
   if (
+    rewindBeforeTurnId === undefined &&
     displayedLastTurn &&
     displayedLastTurn.id !== derived.record.turnMappings.at(-1)?.hostTurnId
   ) {

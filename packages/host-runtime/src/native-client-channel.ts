@@ -1341,8 +1341,7 @@ export class NativeClientChannel {
     let found = false;
     let cursor: string | null = null;
     const seenCursors = new Set<string>();
-    const MAX_REWIND_SCAN_TURNS = 500;
-    while (!found && removedTurnIds.length < MAX_REWIND_SCAN_TURNS) {
+    while (!found) {
       const listed = await this.#host.request("thread/turns/list", {
         threadId,
         limit: 50,

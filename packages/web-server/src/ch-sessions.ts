@@ -3100,8 +3100,10 @@ export class ChSessions {
       });
     });
     rpc.register("codexhost/rewindMessage", async (args) => {
-      const request = requestOf<{ sessionId: string; atSeq: number }>(args);
+      const request = requestOf<{ sessionId: string; atSeq: number } | null>(args);
       if (
+        typeof request !== "object" ||
+        request === null ||
         typeof request.sessionId !== "string" ||
         !request.sessionId ||
         !Number.isSafeInteger(request.atSeq) ||
@@ -3117,14 +3119,22 @@ export class ChSessions {
         seq: request.atSeq,
         displayed: this.threads.view(id),
         read: () => this.view(id),
-        reconcile: async () => {
+        reconcile: async (confirmedRewind) => {
           // Reopen from Host even after a rejected/unknown write; never synthesize a truncated log.
           const old = this.threads.view(id);
+          const previousTurnIds = old ? old.thread.turns.map((turn) => turn.id) : [];
           if (old) {
             this.threads.discardView(id, old);
             old.log.reconnectFollowers();
           }
-          await this.view(id);
+          const reopened = await this.view(id);
+          const currentTurnIds = new Set(reopened.thread.turns.map((turn) => turn.id));
+          const historyShortened =
+            confirmedRewind || previousTurnIds.some((turnId) => !currentTurnIds.has(turnId));
+          if (historyShortened && reopened.hasMoreHistory) {
+            this.messageSearch.deleteSession(id);
+            this.syncMessageSearch(reopened);
+          }
         },
       });
     });

@@ -3367,7 +3367,11 @@ export class AppServerHost {
       method === "thread/unarchive" ||
       method === "codexhost/thread/model/select" ||
       method === "codexhost/thread/thinking/select" ||
-      method === "codexhost/thread/permission-mode/select"
+      method === "codexhost/thread/permission-mode/select" ||
+      method === "codexhost/thread/rewind" ||
+      method === "thread/revert" ||
+      method === "thread/rollback" ||
+      method === "turn/start"
         ? requestThreadId
         : undefined;
     const passiveInspectThreadId = isPassiveThreadInspectMethod(method)
@@ -11552,6 +11556,7 @@ export class AppServerHost {
       derived: thread,
       rollback: { threadId: rewind.threadId, numTurns: 1 },
       rewindBeforeTurnId: rewind.beforeTurnId,
+      hasQueuedItems: (threadId) => this.#externalQueue.has(threadId),
       adapters: this.#externalAdapters,
       repository: this.#repository,
       runtime: this.#externalRuntime,

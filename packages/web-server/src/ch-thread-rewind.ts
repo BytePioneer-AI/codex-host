@@ -52,10 +52,23 @@ async function waitForThreadIdle(
 ): Promise<boolean> {
   const deadline = Date.now() + Math.max(0, timeoutMs);
   for (;;) {
-    const { thread } = await host.request<{ thread: ChThread }>("thread/read", {
-      threadId,
-      includeTurns: false,
-    });
+    const budget = deadline - Date.now();
+    if (budget <= 0) return false;
+    let thread: ChThread;
+    try {
+      ({ thread } = await host.request<{ thread: ChThread }>(
+        "thread/read",
+        {
+          threadId,
+          includeTurns: false,
+        },
+        Math.max(1, budget),
+      ));
+    } catch (error) {
+      if (Date.now() >= deadline) return false;
+      throw error;
+    }
+    if (Date.now() > deadline) return false;
     if (thread.status.type !== "active") return true;
     const remaining = deadline - Date.now();
     if (remaining <= 0) return false;
@@ -63,11 +76,14 @@ async function waitForThreadIdle(
   }
 }
 
+type HostRewindSuffixResult =
+  { status: "found"; turnIds: string[] } | { status: "not_found" } | { status: "unknown" };
+
 async function readHostRewindSuffix(
   host: ChHostClient,
   threadId: string,
   targetTurnId: string,
-): Promise<string[] | null> {
+): Promise<HostRewindSuffixResult> {
   const reversed: string[] = [];
   try {
     let cursor: string | null = null;
@@ -85,21 +101,24 @@ async function readHostRewindSuffix(
       });
       for (const turn of page.data) {
         reversed.push(turn.id);
-        if (turn.id === targetTurnId) return reversed.reverse();
+        if (turn.id === targetTurnId) return { status: "found", turnIds: reversed.reverse() };
       }
-      if (!page.nextCursor || seenCursors.has(page.nextCursor)) return null;
+      if (!page.nextCursor) return { status: "not_found" };
+      if (seenCursors.has(page.nextCursor)) return { status: "unknown" };
       seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
-    return null;
+    return { status: "unknown" };
   } catch {
     const { thread } = await host.request<{ thread: ChThread }>("thread/read", {
       threadId,
       includeTurns: true,
     });
-    if (!Array.isArray(thread.turns)) return null;
+    if (!Array.isArray(thread.turns)) return { status: "unknown" };
     const idx = thread.turns.findIndex((turn) => turn.id === targetTurnId);
-    return idx < 0 ? null : thread.turns.slice(idx).map((turn) => turn.id);
+    return idx < 0
+      ? { status: "not_found" }
+      : { status: "found", turnIds: thread.turns.slice(idx).map((turn) => turn.id) };
   }
 }
 
@@ -121,7 +140,7 @@ export class ChThreadRewind {
     seq: number;
     displayed: ChThreadHistory | undefined;
     read: () => Promise<ChThreadHistory>;
-    reconcile: () => Promise<void>;
+    reconcile: (confirmedRewind: boolean) => Promise<void>;
     interruptTimeoutMs?: number | undefined;
     interruptPollMs?: number | undefined;
     busyRetryTimeoutMs?: number | undefined;
@@ -133,6 +152,7 @@ export class ChThreadRewind {
     this.busy.add(threadId);
     let dispatched = false;
     let needsReconcile = false;
+    let confirmedRewind = false;
     let interrupted = false;
     try {
       if (!displayed) throw new Error("Conversation history expired. Reopen the conversation.");
@@ -209,8 +229,9 @@ export class ChThreadRewind {
           };
         }
         const currentSuffix = await readHostRewindSuffix(host, threadId, confirmed.turnId);
-        if (!currentSuffix) {
+        if (currentSuffix.status === "not_found") {
           if (confirmed.turnId === activeTurnId) {
+            confirmedRewind = true;
             return {
               status: "rewound",
               text: confirmed.text,
@@ -226,7 +247,11 @@ export class ChThreadRewind {
               "The target Turn disappeared while stopping the active Turn. Check current history.",
           };
         }
-        if (expectedSuffix && !sameTurnIds(currentSuffix, expectedSuffix)) {
+        if (
+          currentSuffix.status === "found" &&
+          expectedSuffix &&
+          !sameTurnIds(currentSuffix.turnIds, expectedSuffix)
+        ) {
           return {
             status: "rejected",
             interrupted: true,
@@ -285,7 +310,10 @@ export class ChThreadRewind {
           }
           if (!expectedSuffix) return busyRejected();
           const latestSuffix = await readHostRewindSuffix(host, threadId, confirmed.turnId);
-          if (!latestSuffix || !sameTurnIds(latestSuffix, expectedSuffix)) {
+          if (
+            latestSuffix.status !== "found" ||
+            !sameTurnIds(latestSuffix.turnIds, expectedSuffix)
+          ) {
             return {
               status: "rejected",
               ...(interrupted ? { interrupted: true } : {}),
@@ -317,6 +345,7 @@ export class ChThreadRewind {
       }
       if (response.thread?.id !== threadId)
         throw new Error("Host did not confirm the rewound Thread.");
+      confirmedRewind = true;
       return {
         status: "rewound",
         text: confirmed.text,
@@ -338,7 +367,7 @@ export class ChThreadRewind {
       };
     } finally {
       this.busy.delete(threadId);
-      if (needsReconcile) await input.reconcile().catch(() => undefined);
+      if (needsReconcile) await input.reconcile(confirmedRewind).catch(() => undefined);
     }
   }
 }

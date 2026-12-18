@@ -448,7 +448,7 @@ export function MessageRewindErrorBanner({
     <div role="alert" className={css.sessionErrorBanner} data-message-rewind-error-banner="">
       <span className={css.sessionErrorText}>{text}</span>
       <Button variant="outline" size="sm" onClick={rewind.dismissError}>
-        {t("message.rewind.cancel")}
+        {t("message.rewind.dismiss")}
       </Button>
     </div>
   );

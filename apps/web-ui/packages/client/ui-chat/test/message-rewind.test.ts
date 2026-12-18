@@ -352,6 +352,7 @@ describe("MessageRewindControl & useMessageRewind", () => {
     expect(document.querySelector("[data-message-rewind-popover]")).toBeNull();
     const banner = document.querySelector("[data-message-rewind-error-banner]");
     expect(banner?.textContent).toContain("Host did not confirm the rewind");
+    expect(banner?.querySelector("button")?.textContent).toBe("Dismiss");
 
     // Dismissing the banner clears it cleanly.
     await act(async () => {

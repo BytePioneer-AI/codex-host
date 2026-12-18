@@ -16,8 +16,29 @@ export interface RewindReceipt {
 
 const DEFAULT_INTERRUPT_TIMEOUT_MS = 15_000;
 const DEFAULT_INTERRUPT_POLL_MS = 150;
+const DEFAULT_BUSY_RETRY_TIMEOUT_MS = 11_000;
+const BUSY_RETRY_DELAYS_MS = [250, 250, 500, 500, 1_000] as const;
 const MAX_TURN_CHECK_PAGES = 20;
 const TURN_CHECK_PAGE_LIMIT = 50;
+
+function isHostSessionBusyError(error: unknown): boolean {
+  if (error instanceof RpcError) {
+    const hostCode = (error.details as { hostCode?: unknown }).hostCode;
+    if (hostCode === -32072) return true;
+  }
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === -32072
+  );
+}
+
+function ensureSentence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  return /[.!?。！？]$/u.test(trimmed) ? trimmed : `${trimmed}.`;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -42,11 +63,12 @@ async function waitForThreadIdle(
   }
 }
 
-async function hostHasTurn(
+async function readHostRewindSuffix(
   host: ChHostClient,
   threadId: string,
   targetTurnId: string,
-): Promise<boolean> {
+): Promise<string[] | null> {
+  const reversed: string[] = [];
   try {
     let cursor: string | null = null;
     const seenCursors = new Set<string>();
@@ -61,19 +83,28 @@ async function hostHasTurn(
         itemsView: "full",
         ...(cursor ? { cursor } : {}),
       });
-      if (page.data.some((turn) => turn.id === targetTurnId)) return true;
-      if (!page.nextCursor || seenCursors.has(page.nextCursor)) return false;
+      for (const turn of page.data) {
+        reversed.push(turn.id);
+        if (turn.id === targetTurnId) return reversed.reverse();
+      }
+      if (!page.nextCursor || seenCursors.has(page.nextCursor)) return null;
       seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
-    return false;
+    return null;
   } catch {
     const { thread } = await host.request<{ thread: ChThread }>("thread/read", {
       threadId,
       includeTurns: true,
     });
-    return Array.isArray(thread.turns) && thread.turns.some((turn) => turn.id === targetTurnId);
+    if (!Array.isArray(thread.turns)) return null;
+    const idx = thread.turns.findIndex((turn) => turn.id === targetTurnId);
+    return idx < 0 ? null : thread.turns.slice(idx).map((turn) => turn.id);
   }
+}
+
+function sameTurnIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
 }
 
 /** Prevent overlapping edits and rewinds on one Thread; Host keeps authoritative boundary checks. */
@@ -93,12 +124,15 @@ export class ChThreadRewind {
     reconcile: () => Promise<void>;
     interruptTimeoutMs?: number | undefined;
     interruptPollMs?: number | undefined;
+    busyRetryTimeoutMs?: number | undefined;
+    busyRetryPollMs?: number | undefined;
   }): Promise<RewindReceipt> {
     const { host, threadId, displayed } = input;
     if (this.busy.has(threadId))
       throw new RpcError("session/busy", "A sent message edit or rewind is in progress.");
     this.busy.add(threadId);
     let dispatched = false;
+    let needsReconcile = false;
     let interrupted = false;
     try {
       if (!displayed) throw new Error("Conversation history expired. Reopen the conversation.");
@@ -133,6 +167,12 @@ export class ChThreadRewind {
       if (!confirmed || confirmed.turnId !== target.turnId)
         throw new Error("The rewind boundary changed. Reopen the conversation.");
 
+      const targetTurnIndex = view.thread.turns.findIndex((turn) => turn.id === confirmed.turnId);
+      const expectedSuffix =
+        targetTurnIndex < 0
+          ? null
+          : view.thread.turns.slice(targetTurnIndex).map((turn) => turn.id);
+
       const threadActive =
         view.thread.status.type === "active" ||
         view.thread.turns.some((turn) => !isFinishedTurnStatus(turn.status));
@@ -150,6 +190,7 @@ export class ChThreadRewind {
         if (!activeTurnId) {
           throw new Error("Could not identify the active Turn to interrupt.");
         }
+        needsReconcile = true;
         dispatched = true;
         await host.request("turn/interrupt", { threadId, turnId: activeTurnId });
         interrupted = true;
@@ -167,8 +208,8 @@ export class ChThreadRewind {
               "The active Turn did not finish stopping in time. Check current history before retrying.",
           };
         }
-        const stillExists = await hostHasTurn(host, threadId, confirmed.turnId);
-        if (!stillExists) {
+        const currentSuffix = await readHostRewindSuffix(host, threadId, confirmed.turnId);
+        if (!currentSuffix) {
           if (confirmed.turnId === activeTurnId) {
             return {
               status: "rewound",
@@ -185,13 +226,95 @@ export class ChThreadRewind {
               "The target Turn disappeared while stopping the active Turn. Check current history.",
           };
         }
+        if (expectedSuffix && !sameTurnIds(currentSuffix, expectedSuffix)) {
+          return {
+            status: "rejected",
+            interrupted: true,
+            message:
+              "Conversation history changed while stopping the active reply. History was not changed; review current history and try again.",
+          };
+        }
       }
 
-      dispatched = true;
-      const response = await host.request<{ thread?: { id?: string } }>("codexhost/thread/rewind", {
-        threadId,
-        beforeTurnId: confirmed.turnId,
+      needsReconcile = true;
+      const busyDeadline =
+        Date.now() + Math.max(0, input.busyRetryTimeoutMs ?? DEFAULT_BUSY_RETRY_TIMEOUT_MS);
+      const busyRejected = (): RewindReceipt => ({
+        status: "rejected",
+        ...(interrupted ? { interrupted: true } : {}),
+        message: interrupted
+          ? "Stopped the active reply, but the session is still finishing a background operation. History was not changed; wait a moment and try again."
+          : "The session is still finishing a background operation. History was not changed; wait a moment and try again.",
       });
+      let response: { thread?: { id?: string } } | undefined;
+      for (let attempt = 0; ; attempt += 1) {
+        if (attempt > 0) {
+          dispatched = false;
+          if (Date.now() >= busyDeadline) return busyRejected();
+          if ((await input.read()) !== displayed) {
+            return {
+              status: "rejected",
+              ...(interrupted ? { interrupted: true } : {}),
+              message:
+                "Conversation history changed while waiting for the session to become idle. History was not changed; review current history and try again.",
+            };
+          }
+          const { thread: latestThread } = await host.request<{ thread: ChThread }>("thread/read", {
+            threadId,
+            includeTurns: false,
+          });
+          if (latestThread.status.type === "active") {
+            return {
+              status: "rejected",
+              ...(interrupted ? { interrupted: true } : {}),
+              message:
+                "A new reply started while waiting to rewind. History was not changed; review current history and try again.",
+            };
+          }
+          const latestQueue = await host.request<{ data: unknown[]; nextCursor: string | null }>(
+            "thread/queue/list",
+            { threadId },
+          );
+          if (latestQueue.data.length || latestQueue.nextCursor) {
+            return {
+              status: "rejected",
+              ...(interrupted ? { interrupted: true } : {}),
+              message:
+                "Pending queued messages were added while waiting to rewind. History was not changed; clear the queue and try again.",
+            };
+          }
+          if (!expectedSuffix) return busyRejected();
+          const latestSuffix = await readHostRewindSuffix(host, threadId, confirmed.turnId);
+          if (!latestSuffix || !sameTurnIds(latestSuffix, expectedSuffix)) {
+            return {
+              status: "rejected",
+              ...(interrupted ? { interrupted: true } : {}),
+              message:
+                "Conversation history changed while waiting for the session to become idle. History was not changed; review current history and try again.",
+            };
+          }
+          if (Date.now() >= busyDeadline) return busyRejected();
+        }
+        try {
+          dispatched = true;
+          response = await host.request<{ thread?: { id?: string } }>("codexhost/thread/rewind", {
+            threadId,
+            beforeTurnId: confirmed.turnId,
+          });
+          break;
+        } catch (error) {
+          if (!isHostSessionBusyError(error)) throw error;
+          dispatched = false;
+          if (!expectedSuffix) return busyRejected();
+          const delay =
+            input.busyRetryPollMs ??
+            BUSY_RETRY_DELAYS_MS[Math.min(attempt, BUSY_RETRY_DELAYS_MS.length - 1)] ??
+            1_000;
+          const remaining = busyDeadline - Date.now();
+          if (remaining <= delay) return busyRejected();
+          await sleep(Math.max(1, delay));
+        }
+      }
       if (response.thread?.id !== threadId)
         throw new Error("Host did not confirm the rewound Thread.");
       return {
@@ -203,16 +326,19 @@ export class ChThreadRewind {
       };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const detail = ensureSentence(reason);
       return {
         status: dispatched ? "unconfirmed" : "rejected",
         ...(interrupted ? { interrupted: true } : {}),
         message: dispatched
-          ? `Host did not confirm the rewind. ${reason} Check current history.`
+          ? detail
+            ? `Host did not confirm the rewind. ${detail} Check current history.`
+            : "Host did not confirm the rewind. Check current history."
           : reason,
       };
     } finally {
       this.busy.delete(threadId);
-      if (dispatched) await input.reconcile().catch(() => undefined);
+      if (needsReconcile) await input.reconcile().catch(() => undefined);
     }
   }
 }

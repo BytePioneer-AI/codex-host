@@ -9,7 +9,7 @@ import { ChSessions } from "../src/ch-sessions.ts";
 import { ChThreadEditing } from "../src/ch-thread-edit.ts";
 import { ChThreadRewind } from "../src/ch-thread-rewind.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
 import type { WireEvent } from "../src/session-log.ts";
 import { FakeChHost } from "./support/ch-host.ts";
 
@@ -306,4 +306,184 @@ it("fails closed when interrupt times out, capabilities are unsupported, queue i
     /in progress/,
   );
   sharedBusy.delete(source.id);
+});
+
+it("retries transient host -32072 busy rejections after interrupt, classifies persistent busy as rejected, and punctuates unconfirmed errors", async (t) => {
+  const { host, source, page, userSeqs } = fixture(t, 2);
+  source.status.type = "active";
+  defined(source.turns[1]).status = "inProgress";
+  const recent = await page();
+  const targetSeq = defined(userSeqs(recent)[1]);
+  const fakeView = {
+    thread: source,
+    ownerSnapshot: { activeTurnId: "native-1" },
+    rewindTargetBySeq: () => ({
+      seq: targetSeq,
+      turnId: "native-1",
+      turnsToDrop: 1,
+      active: true,
+      text: "User prompt 1",
+    }),
+  } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
+
+  const origRequest = host.request.bind(host);
+  let rewindAttempts = 0;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "turn/interrupt") {
+      host.requests.push({ method, params });
+      defined(source.turns[1]).status = "interrupted";
+      source.status.type = "idle";
+      return {} as T;
+    }
+    if (method === "codexhost/thread/rewind") {
+      rewindAttempts += 1;
+      if (rewindAttempts <= 2) {
+        throw new RpcError("host/rejected", "External Thread has an active operation", {
+          hostCode: -32072,
+        });
+      }
+    }
+    return origRequest<T>(method, params);
+  };
+
+  const rewinder = new ChThreadRewind();
+  const retried = await rewinder.rewind({
+    host,
+    threadId: source.id,
+    seq: targetSeq,
+    displayed: fakeView,
+    read: async () => fakeView,
+    reconcile: async () => {},
+    busyRetryTimeoutMs: 200,
+    busyRetryPollMs: 5,
+  });
+  assert.equal(retried.status, "rewound");
+  assert.equal(retried.interrupted, true);
+  assert.equal(rewindAttempts, 3);
+
+  // Respect deadline strictly when poll interval exceeds remaining timeout (no extra call).
+  const { host: host2, source: source2, page: page2, userSeqs: userSeqs2 } = fixture(t, 2);
+  source2.status.type = "active";
+  defined(source2.turns[1]).status = "inProgress";
+  const seq2 = defined(userSeqs2(await page2())[1]);
+  const fakeView2 = {
+    thread: source2,
+    ownerSnapshot: { activeTurnId: "native-1" },
+    rewindTargetBySeq: () => ({
+      seq: seq2,
+      turnId: "native-1",
+      turnsToDrop: 1,
+      active: true,
+      text: "User prompt 1",
+    }),
+  } as unknown as NonNullable<Parameters<ChThreadRewind["rewind"]>[0]["displayed"]>;
+  const orig2 = host2.request.bind(host2);
+  let busyCalls = 0;
+  host2.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "turn/interrupt") {
+      defined(source2.turns[1]).status = "interrupted";
+      source2.status.type = "idle";
+      return {} as T;
+    }
+    if (method === "codexhost/thread/rewind") {
+      busyCalls += 1;
+      throw new RpcError("host/rejected", "External Thread has an active operation", {
+        hostCode: -32072,
+      });
+    }
+    return orig2<T>(method, params);
+  };
+  const busyTimedOut = await rewinder.rewind({
+    host: host2,
+    threadId: source2.id,
+    seq: seq2,
+    displayed: fakeView2,
+    read: async () => fakeView2,
+    reconcile: async () => {},
+    busyRetryTimeoutMs: 20,
+    busyRetryPollMs: 100,
+  });
+  assert.equal(busyCalls, 1);
+  assert.equal(busyTimedOut.status, "rejected");
+  assert.equal(busyTimedOut.interrupted, true);
+  assert.match(busyTimedOut.message ?? "", /History was not changed/);
+
+  // Abort retry without deleting a newer turn appended by another client while waiting.
+  let concurrentCalls = 0;
+  host2.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/rewind") {
+      concurrentCalls += 1;
+      const appended = structuredClone(defined(source2.turns[0]));
+      appended.id = "native-2";
+      appended.status = "completed";
+      source2.turns.push(appended);
+      throw new RpcError("host/rejected", "External Thread has an active operation", {
+        hostCode: -32072,
+      });
+    }
+    return orig2<T>(method, params);
+  };
+  const historyChanged = await rewinder.rewind({
+    host: host2,
+    threadId: source2.id,
+    seq: seq2,
+    displayed: fakeView2,
+    read: async () => fakeView2,
+    reconcile: async () => {},
+    busyRetryTimeoutMs: 200,
+    busyRetryPollMs: 5,
+  });
+  assert.equal(concurrentCalls, 1);
+  assert.equal(historyChanged.status, "rejected");
+  assert.match(historyChanged.message ?? "", /Conversation history changed/);
+  assert.equal(source2.turns.length, 3);
+
+  // If a retry pre-check fails after an explicit -32072 rejection, report rejected (not unconfirmed).
+  let precheckFailAttempt = 0;
+  host2.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/rewind") {
+      precheckFailAttempt += 1;
+      throw new RpcError("host/rejected", "External Thread has an active operation", {
+        hostCode: -32072,
+      });
+    }
+    if (method === "thread/read" && precheckFailAttempt > 0) {
+      throw new Error("Transient read error");
+    }
+    return orig2<T>(method, params);
+  };
+  const precheckFailed = await rewinder.rewind({
+    host: host2,
+    threadId: source2.id,
+    seq: seq2,
+    displayed: fakeView2,
+    read: async () => fakeView2,
+    reconcile: async () => {},
+    busyRetryTimeoutMs: 200,
+    busyRetryPollMs: 5,
+  });
+  assert.equal(precheckFailAttempt, 1);
+  assert.equal(precheckFailed.status, "rejected");
+  assert.equal(precheckFailed.message, "Transient read error");
+
+  // Non-busy failure after dispatch remains unconfirmed with proper punctuation.
+  host2.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/rewind") {
+      throw new Error("Transport closed unexpectedly");
+    }
+    return orig2<T>(method, params);
+  };
+  const unconfirmed = await rewinder.rewind({
+    host: host2,
+    threadId: source2.id,
+    seq: seq2,
+    displayed: fakeView2,
+    read: async () => fakeView2,
+    reconcile: async () => {},
+  });
+  assert.equal(unconfirmed.status, "unconfirmed");
+  assert.equal(
+    unconfirmed.message,
+    "Host did not confirm the rewind. Transport closed unexpectedly. Check current history.",
+  );
 });

@@ -93,6 +93,32 @@ async function waitUntil(check: () => boolean, timeoutMs = 3_000): Promise<void>
   }
 }
 
+const makeEmitterResponse = () => {
+  const emitter = new EventEmitter();
+  let status = 0;
+  let headers: Record<string, string> = {};
+  let body: Buffer | string | undefined;
+  const mockRes = Object.assign(emitter, {
+    destroyed: false,
+    writeHead(code: number, h: Record<string, string>) {
+      status = code;
+      headers = h;
+    },
+    end(chunk?: Buffer | string) {
+      body = chunk;
+    },
+  });
+  return {
+    mockRes: mockRes as never,
+    emitter,
+    disconnect() {
+      mockRes.destroyed = true;
+      emitter.emit("close");
+    },
+    result: () => ({ status, headers, body }),
+  };
+};
+
 interface MockHostThread extends ChThread {
   owner: "codex" | "external";
   harnessId?: string;
@@ -2075,32 +2101,6 @@ it("enforces pure Windows/POSIX path safety, in-flight revocation, Web-owned tex
   assert.equal(lateView.image.url, undefined);
 
   // 3. Pre-allocation byte budget held through HTTP response lifetime (until 'finish').
-  const makeEmitterResponse = () => {
-    const emitter = new EventEmitter();
-    let status = 0;
-    let headers: Record<string, string> = {};
-    let body: Buffer | string | undefined;
-    const mockRes = Object.assign(emitter, {
-      destroyed: false,
-      writeHead(code: number, h: Record<string, string>) {
-        status = code;
-        headers = h;
-      },
-      end(chunk?: Buffer | string) {
-        body = chunk;
-      },
-    });
-    return {
-      mockRes: mockRes as never,
-      emitter,
-      disconnect() {
-        mockRes.destroyed = true;
-        emitter.emit("close");
-      },
-      result: () => ({ status, headers, body }),
-    };
-  };
-
   const heldResp = makeEmitterResponse();
   await svc.serveImage(
     { method: "GET", url: structuredUrl, headers: {} } as never,
@@ -2173,6 +2173,96 @@ it("enforces pure Windows/POSIX path safety, in-flight revocation, Web-owned tex
   // Also verify readPaths never included any forged path before structured item (sanity check).
   assert.ok(readPaths.includes(ownedPath));
   svc.close();
+});
+
+it("reads images up to the 50 MiB send cap while keeping the concurrent byte budget separate", async (t) => {
+  const mock = createMockHost();
+  const cwd = tmpdir();
+  const parent = mock.add("parent-image-cap", cwd);
+  const childId = "child-image-cap";
+  const smallPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const MiB = 1024 * 1024;
+  let logicalSize = 33 * MiB;
+  const calls: Array<{ maxBytes?: number; reservedSize?: number }> = [];
+  const svc = new RelatedThreadsService({
+    host: mock.host,
+    // Emulate readImageFileAsync's per-file cap and pre-allocation budget without buffering large bytes.
+    readLocalImage: async (_filePath, options) => {
+      const call: { maxBytes?: number; reservedSize?: number } = {};
+      calls.push(call);
+      if (options?.maxBytes !== undefined) call.maxBytes = options.maxBytes;
+      const maxBytes = Math.min(50 * MiB, options?.maxBytes ?? 50 * MiB);
+      if (logicalSize > maxBytes) {
+        throw new RpcError("session/attachment-invalid", "Image exceeds 50 MiB.");
+      }
+      if (options?.beforeAlloc && !options.beforeAlloc(logicalSize)) {
+        throw new Error("Image byte budget exceeded");
+      }
+      call.reservedSize = logicalSize;
+      return smallPng;
+    },
+  });
+  t.after(() => svc.close());
+  svc.register(new RpcRegistry(), new CapturingStreams());
+  mock.emit({ type: "hello", cursor: { epoch: "image-cap-epoch", seq: 1 } });
+  mock.add(childId, cwd, {
+    attachedToThreadId: parent.id,
+    turns: [
+      {
+        id: "turn-image-cap",
+        status: "completed",
+        items: [{ id: "view-image-cap", type: "imageView", path: join(cwd, "large.png") }],
+      },
+    ],
+  });
+  const read = async () => {
+    const result = await svc.handleRead({
+      hostId: "local",
+      parentId: parent.id,
+      childId,
+      kind: "sidechat",
+    });
+    assert.ok("turns" in result);
+    const item = result.turns[0]!.items[0]!;
+    assert.equal(item.type, "imageView");
+    return item.image;
+  };
+
+  // 33 MiB is above the old 32 MiB shared limit but within the 50 MiB send cap.
+  const readable = await read();
+  assert.equal(readable.available, true);
+  assert.ok(readable.url);
+  assert.equal(calls.at(-1)?.maxBytes, 50 * MiB);
+  assert.equal(calls.at(-1)?.reservedSize, 33 * MiB);
+
+  // The default 64 MiB total budget holds one 33 MiB response and refuses a concurrent second.
+  const held = makeEmitterResponse();
+  await svc.serveImage({ method: "GET", url: readable.url, headers: {} } as never, held.mockRes);
+  assert.equal(held.result().status, 200);
+  const busy = makeEmitterResponse();
+  await svc.serveImage({ method: "GET", url: readable.url, headers: {} } as never, busy.mockRes);
+  assert.equal(busy.result().status, 503);
+  assert.equal(busy.result().headers["retry-after"], "1");
+  held.emitter.emit("finish");
+  const afterFinish = makeEmitterResponse();
+  await svc.serveImage(
+    { method: "GET", url: readable.url, headers: {} } as never,
+    afterFinish.mockRes,
+  );
+  assert.equal(afterFinish.result().status, 200);
+  afterFinish.emitter.emit("finish");
+
+  // Images beyond the 50 MiB per-file cap are still refused before allocation.
+  logicalSize = 50 * MiB + 1;
+  calls.length = 0;
+  const tooLarge = await read();
+  assert.equal(tooLarge.available, false);
+  assert.equal(tooLarge.url, undefined);
+  assert.equal(calls.at(-1)?.maxBytes, 50 * MiB);
+  assert.equal(calls.at(-1)?.reservedSize, undefined);
 });
 
 function createImageViewFixture(readLocalImage: () => Promise<Buffer>) {

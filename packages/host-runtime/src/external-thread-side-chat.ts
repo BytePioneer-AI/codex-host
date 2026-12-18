@@ -92,10 +92,18 @@ export function withInjectedText(
   const released = held?.releasedInjectedTexts ?? 0;
   const heldPrefix = pending.length ? `${pending.join("\n\n")}\n\n` : "";
   const attachmentContext = splitAttachmentContext(text);
+  // A request heading at the very end has no newline for the held text to follow. Supply one so
+  // the heading still closes the attachment context, and include it in the prefix so replay
+  // removes both.
+  const eofHeading =
+    attachmentContext !== undefined &&
+    attachmentContext.request.length === 0 &&
+    !attachmentContext.context.endsWith("\n");
+  const injectedPrefix = eofHeading && heldPrefix.length > 0 ? `\n${heldPrefix}` : heldPrefix;
   const delivered = attachmentContext
-    ? attachmentContext.context + heldPrefix + attachmentContext.request
-    : heldPrefix + text;
-  const prefix = hideInput ? delivered : heldPrefix;
+    ? attachmentContext.context + injectedPrefix + attachmentContext.request
+    : injectedPrefix + text;
+  const prefix = hideInput ? delivered : injectedPrefix;
   return {
     text: delivered,
     through: released + pending.length,
@@ -176,12 +184,17 @@ export function withoutInjectedText(
   const first = input[0];
   if (!prefix || !first || first.text.length < prefix.length) return input;
   const attachmentContext = splitAttachmentContext(first.text);
-  const start = [
-    0,
-    ...(attachmentContext && attachmentContext.context.length <= first.text.length - prefix.length
-      ? [attachmentContext.context.length]
-      : []),
-  ].find((offset) => sha256(first.text.slice(offset, offset + prefix.length)) === prefix.sha256);
+  const candidates = new Set([0]);
+  if (attachmentContext) {
+    // An EOF heading's separator newline belongs to the prefix, so it starts right before the
+    // heading end that splitAttachmentContext reports for the delivered text.
+    for (const offset of [attachmentContext.context.length, attachmentContext.context.length - 1]) {
+      if (offset >= 0 && offset <= first.text.length - prefix.length) candidates.add(offset);
+    }
+  }
+  const start = [...candidates].find(
+    (offset) => sha256(first.text.slice(offset, offset + prefix.length)) === prefix.sha256,
+  );
   if (start === undefined) return input;
   const remaining = first.text.slice(0, start) + first.text.slice(start + prefix.length);
   return remaining ? [{ ...first, text: remaining }, ...input.slice(1)] : input.slice(1);

@@ -284,7 +284,16 @@ describe("SideChatComposer image attachments", () => {
     expect(thumbnails()).toEqual(["blob:preview-1-only.png"]);
     expect(textarea().value).toBe("");
 
+    // A refused send that throws also keeps the draft and releases the composer.
     await typeText("Try once");
+    onSubmit.mockRejectedValueOnce(new Error("offline"));
+    await send();
+    expect(alertText()).toBe(text("sidechat.composer.sendError"));
+    expect(thumbnails()).toEqual(["blob:preview-1-only.png"]);
+    expect(textarea().value).toBe("Try once");
+    expect(textarea().disabled).toBe(false);
+    expect(sendButton.disabled).toBe(false);
+
     onSubmit.mockResolvedValueOnce(true);
     expect(await send()).toMatchObject({ text: "Try once", images: [{ mediaType: "image/png" }] });
     expect(thumbnails()).toEqual([]);
@@ -294,17 +303,42 @@ describe("SideChatComposer image attachments", () => {
   it("leaves dropped text to the browser and takes over only file drops", async () => {
     render({ onSubmit });
     const composer = container.querySelector("[data-side-chat-composer]") as HTMLElement;
+    const ancestorEvents: string[] = [];
+    const ancestorListener = (event: Event) => ancestorEvents.push(event.type);
+    for (const type of ["dragenter", "dragover", "drop"]) {
+      document.body.addEventListener(type, ancestorListener);
+    }
+    try {
+      // A text drag carries no files: no highlight, no interception, and the events still bubble.
+      await fire(composer, "dragenter", { dataTransfer: transfer([], "selected words") });
+      expect(composer.className).not.toMatch(/DragActive/u);
+      expect(
+        await fire(composer, "dragover", { dataTransfer: transfer([], "selected words") }),
+      ).toBe(true);
+      expect(await fire(composer, "drop", { dataTransfer: transfer([], "selected words") })).toBe(
+        true,
+      );
+      expect(ancestorEvents).toEqual(["dragenter", "dragover", "drop"]);
+      expect(thumbnails()).toEqual([]);
 
-    // A text drag carries no files: no highlight, and the drop stays uncanceled for the textarea.
-    await fire(composer, "dragenter", { dataTransfer: transfer([], "selected words") });
-    expect(composer.className).not.toMatch(/DragActive/u);
-    expect(await fire(composer, "drop", { dataTransfer: transfer([], "selected words") })).toBe(
-      true,
-    );
-    expect(thumbnails()).toEqual([]);
-
-    expect(await fire(composer, "drop", { dataTransfer: transfer([imageFile()]) })).toBe(false);
-    expect(thumbnails()).toEqual(["blob:preview-1-shot.png"]);
+      // A file drag is taken over by the composer and never reaches the parent drop handlers.
+      ancestorEvents.length = 0;
+      expect(await fire(composer, "dragenter", { dataTransfer: transfer([imageFile()]) })).toBe(
+        false,
+      );
+      expect(composer.className).toMatch(/DragActive/u);
+      expect(await fire(composer, "dragover", { dataTransfer: transfer([imageFile()]) })).toBe(
+        false,
+      );
+      expect(await fire(composer, "drop", { dataTransfer: transfer([imageFile()]) })).toBe(false);
+      expect(ancestorEvents).toEqual([]);
+      expect(composer.className).not.toMatch(/DragActive/u);
+      expect(thumbnails()).toEqual(["blob:preview-1-shot.png"]);
+    } finally {
+      for (const type of ["dragenter", "dragover", "drop"]) {
+        document.body.removeEventListener(type, ancestorListener);
+      }
+    }
   });
 
   it("offers no image intake while the composer is submitting or disabled", async () => {
@@ -321,5 +355,81 @@ describe("SideChatComposer image attachments", () => {
     await drop([imageFile()]);
     expect(thumbnails()).toEqual([]);
     expect(URL.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it("locks the draft while images encode and keeps it for retry when encoding fails", async () => {
+    const encodes: Array<ReturnType<typeof Promise.withResolvers<ArrayBuffer>>> = [];
+    const slowFile = {
+      name: "slow.png",
+      type: "image/png",
+      arrayBuffer: () => {
+        const deferred = Promise.withResolvers<ArrayBuffer>();
+        encodes.push(deferred);
+        return deferred.promise;
+      },
+    } as unknown as File;
+    render({ onSubmit });
+    await drop([slowFile]);
+    await typeText("check this");
+    const sendButton = container.querySelector("[data-side-chat-send]") as HTMLButtonElement;
+    const control = <T extends Element>(selector: string) => container.querySelector(selector) as T;
+    const imageRemove = () => control<HTMLButtonElement>("[data-side-chat-images] button");
+    expect(imageRemove().disabled).toBe(false);
+
+    await act(async () => {
+      sendButton.click();
+    });
+
+    // Encoding is still in flight: every draft control is disabled and no send has started.
+    expect(textarea().disabled).toBe(true);
+    expect(sendButton.disabled).toBe(true);
+    expect(control<HTMLButtonElement>("[data-side-chat-image-add]").disabled).toBe(true);
+    expect(control<HTMLInputElement>("input[data-side-chat-image-input]").disabled).toBe(true);
+    expect(control<HTMLButtonElement>("[data-side-chat-model-trigger]").disabled).toBe(true);
+    expect(control<HTMLButtonElement>("[data-side-chat-quote-toggle]").disabled).toBe(true);
+    expect(imageRemove().disabled).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Editing, removing, pasting, dropping, and picking are all refused while encoding.
+    await paste({ items: [{ kind: "file", getAsFile: () => imageFile("pasted.png") }] });
+    await drop([imageFile("dropped.png")]);
+    await pick([imageFile("picked.png")]);
+    await typeText("changed");
+    imageRemove().click();
+    expect(thumbnails()).toEqual(["blob:preview-1-slow.png"]);
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // A failed encode unlocks the composer and keeps the whole draft, text included.
+    await act(async () => {
+      encodes.at(-1)!.reject(new Error("encode failed"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(alertText()).toBe(text("sidechat.composer.sendError"));
+    expect(thumbnails()).toEqual(["blob:preview-1-slow.png"]);
+    expect(textarea().value).toBe("check this");
+    expect(textarea().disabled).toBe(false);
+    expect(sendButton.disabled).toBe(false);
+    expect(imageRemove().disabled).toBe(false);
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Retrying encodes the same snapshot and clears the draft on success.
+    onSubmit.mockResolvedValueOnce(true);
+    await act(async () => {
+      sendButton.click();
+    });
+    await act(async () => {
+      encodes.at(-1)!.resolve(Uint8Array.from(PNG).buffer);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]?.[0]).toEqual({
+      text: "check this",
+      quotes: [],
+      images: [{ data: Buffer.from(PNG).toString("base64"), mediaType: "image/png" }],
+      selection: null,
+    });
+    expect(thumbnails()).toEqual([]);
+    expect(textarea().value).toBe("");
+    expect(sendButton.disabled).toBe(true);
   });
 });

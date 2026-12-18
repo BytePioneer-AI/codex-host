@@ -83,6 +83,7 @@ import {
   type StreamSink,
 } from "./transport.ts";
 import {
+  WEB_IMAGE_LIMITS,
   inspectImage,
   isSafeLocalImagePath,
   normalizeLocalImagePath,
@@ -232,6 +233,7 @@ export interface RelatedThreadsServiceOptions {
   readonly webImages?: Pick<WebImages, "idForPath" | "prepare">;
   readonly readLocalImage?: (filePath: string, options?: ReadImageFileOptions) => Promise<Buffer>;
   readonly reconcileInteractions?: (threadId: string) => void;
+  /** Total byte budget across concurrent local image reads; defaults to 64 MiB. */
   readonly maxInflightImageBytes?: number;
   readonly debounceMs?: number;
   readonly followRetryMs?: number;
@@ -240,7 +242,14 @@ export interface RelatedThreadsServiceOptions {
 const MAX_IMAGE_TOKENS = 256;
 const MAX_IMAGE_VIEW_OBSERVATIONS = 4096;
 const MAX_INFLIGHT_IMAGE_READS = 4;
-const MAX_INFLIGHT_IMAGE_BYTES = 32 * 1024 * 1024;
+/** One image may be as large as the send gate's per-image cap. */
+const MAX_IMAGE_FILE_BYTES = WEB_IMAGE_LIMITS.maxImageBytes;
+/**
+ * Concurrent read budget: holds one maximum-size image plus room for smaller reads while
+ * bounding buffered bytes. Separate from the per-file cap so a valid maximum-size image never
+ * fails its own read.
+ */
+const MAX_INFLIGHT_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_FOLLOW_RETRY_MS = 30_000;
 const ARCHIVED_PHASE_START_CURSOR = "__archived_start__";
 
@@ -454,7 +463,7 @@ export class RelatedThreadsService {
     };
     try {
       const bytes = await this.readLocalImage(filePath, {
-        maxBytes: this.maxInflightImageBytes,
+        maxBytes: MAX_IMAGE_FILE_BYTES,
         beforeAlloc: (size) => {
           if (this.inflightImageBytes + size > this.maxInflightImageBytes) {
             budgetRejected = true;

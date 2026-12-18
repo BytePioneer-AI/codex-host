@@ -402,10 +402,24 @@ export class GroupStoreCore {
   constructor(private readonly callbacks: GroupStoreCallbacks) {
     this.syncSidebarMeta();
     this.syncMemberPrefixes(this.store.getSnapshot().rooms, this.store.getSnapshot().showInSidebar);
+    let prevLastReadSeqByRoom = this.store.getSnapshot().lastReadSeqByRoom;
+    let prevActiveRoomId = this.store.getSnapshot().activeRoomId;
+    let prevRooms = this.store.getSnapshot().rooms;
     this.unsubDerivedStores = this.store.subscribe(() => {
       const snap = this.store.getSnapshot();
       this.syncSidebarMeta();
       this.syncMemberPrefixes(snap.rooms, snap.showInSidebar);
+      // The sidebar projection also depends on the read cursor, the selected room, and the room list.
+      if (
+        snap.lastReadSeqByRoom !== prevLastReadSeqByRoom ||
+        snap.activeRoomId !== prevActiveRoomId ||
+        snap.rooms !== prevRooms
+      ) {
+        prevLastReadSeqByRoom = snap.lastReadSeqByRoom;
+        prevActiveRoomId = snap.activeRoomId;
+        prevRooms = snap.rooms;
+        this.syncSidebarRooms(snap.rooms);
+      }
     });
   }
 
@@ -1443,9 +1457,15 @@ export class GroupStoreCore {
   }
 
   private syncSidebarRooms(rooms: readonly GroupRoom[], showInSidebar?: boolean): void {
-    const visible = showInSidebar ?? this.store.getSnapshot().showInSidebar;
+    const snap = this.store.getSnapshot();
+    const visible = showInSidebar ?? snap.showInSidebar;
     this.syncMemberPrefixes(rooms, visible);
-    const next = visible ? deriveSidebarGroupRooms(rooms, this.latestSessionList) : [];
+    const next = visible
+      ? deriveSidebarGroupRooms(rooms, this.latestSessionList, {
+          lastReadSeqByRoom: snap.lastReadSeqByRoom,
+          selectedRoomId: this.callbacks.isGroupPanelActive() ? snap.activeRoomId : null,
+        })
+      : [];
     const prev = this.sidebarRooms.getSnapshot();
     if (sameJsonValue(prev, next)) return;
     this.sidebarRooms.set(next);
@@ -1505,6 +1525,15 @@ export class GroupStoreCore {
     const targetRooms = rooms ?? state.rooms;
     const activeRoomId = state.activeRoomId ?? targetRooms[0]?.roomId ?? null;
     return activeRoomId === roomId && this.callbacks.isGroupPanelActive();
+  }
+
+  /** Advance each room's read cursor to its latest message sequence (sidebar "Mark all read"). */
+  markGroupRoomsRead(roomIds: readonly string[]): void {
+    const rooms = this.store.getSnapshot().rooms;
+    for (const roomId of new Set(roomIds)) {
+      const room = rooms.find((item) => item.roomId === roomId);
+      if (room !== undefined) this.markRoomRead(roomId, room.lastSeq);
+    }
   }
 
   private markRoomRead(roomId: string, seq: number): void {

@@ -314,6 +314,7 @@ export const relatedThreadHostReadResultSchema = z.union([
     owner: z.enum(["codex", "external"]),
     bodyAvailable: z.boolean(),
     reason: relatedThreadBodyUnavailableReasonSchema.optional(),
+    observedSubagentModel: z.string().min(1).max(256).optional(),
     data: z.array(z.unknown()),
     nextCursor: z.unknown().nullable(),
   }),

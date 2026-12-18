@@ -1024,6 +1024,27 @@ describe("Claude history mapping", () => {
     });
   });
 
+  it("keeps the latest concrete Model from the child's own Assistant history", () => {
+    const response = (id: string, model: string) => {
+      const row = message("assistant", id, "Fixture");
+      return { ...row, message: { ...row.message, model } };
+    };
+    const snapshot = (history: unknown[]) =>
+      mapClaudeSubagentSnapshot(history, sessionId, "native-agent-1", [
+        response("parent", "claude-opus-fixture"),
+      ]);
+    const noEvidence = [response("unknown", "<synthetic>"), response("alias", "default")];
+    expect(snapshot(noEvidence).observedSubagentModel).toBeUndefined();
+    expect(
+      snapshot([
+        response("older", "claude-sonnet-fixture"),
+        response("actual", "claude-haiku-fixture"),
+        { ...response("failed", "claude-failed-fixture"), isApiErrorMessage: true },
+        ...noEvidence,
+      ]),
+    ).toMatchObject({ observedSubagentModel: "claude-haiku-fixture" });
+  });
+
   it("projects Subagent command executions and intermediate Assistant output", () => {
     const history = [
       message("user", "subagent-user", "inspect files"),

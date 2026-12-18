@@ -159,9 +159,13 @@ import {
   codexAccountListResultSchema,
   externalThreadForkParamsSchema,
   externalThreadForkResultSchema,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  threadHandoffCapabilitiesResultSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
+  type HostThreadId,
+  type ThreadHandoffCapabilitiesResult,
   type ThreadHandoffParams,
   type ThreadHandoffResult,
   harnessCommandCatalogSchema,
@@ -283,7 +287,7 @@ export const HARNESS_ACCOUNT_SOURCES_METHOD = "codexhost/harness/accounts/source
 export const HARNESS_ACCOUNT_INSPECT_METHOD = "codexhost/harness/accounts/inspect";
 export const HARNESS_WEB_UI_OPEN_METHOD = "codexhost/harness/web-ui/open";
 export const THREAD_FORK_METHOD = "codexhost/thread/fork";
-export { THREAD_HANDOFF_METHOD };
+export { THREAD_HANDOFF_CAPABILITIES_METHOD, THREAD_HANDOFF_METHOD };
 export const THREAD_INSPECT_METHOD = "codexhost/thread/inspect";
 export const HARNESS_COMMANDS_INSPECT_METHOD = "codexhost/harness/commands/inspect";
 export const THREAD_COMMANDS_INSPECT_METHOD = "codexhost/thread/commands/inspect";
@@ -446,6 +450,9 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   subscribeSkillsChanged?(listener: (params: SkillsChangedParams) => void): () => void;
   clientForHost?(hostId: string): RendererModelClient | null;
   forkThread(input: ExternalThreadForkParams): Promise<ExternalThreadForkResult>;
+  handoffCapabilities?(input: {
+    sourceThreadId: HostThreadId;
+  }): Promise<ThreadHandoffCapabilitiesResult>;
   handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult>;
   inspectHarness(
     input: HarnessInspectParams,
@@ -938,6 +945,24 @@ export function createRendererModelClient(
       const params = externalThreadForkParamsSchema.parse(input);
       const result = await manager.sendRequest(THREAD_FORK_METHOD, params);
       return externalThreadForkResultSchema.parse(result);
+    },
+    async handoffCapabilities(input: {
+      sourceThreadId: HostThreadId;
+    }): Promise<ThreadHandoffCapabilitiesResult> {
+      const sourceThreadId = hostThreadIdSchema.parse(input.sourceThreadId);
+      // Asked directly rather than through the remembering sender: a mixed local/shared
+      // Host or an updated remote Host can vary per Thread or after in-place upgrades.
+      try {
+        const result = await source.sendRequest(THREAD_HANDOFF_CAPABILITIES_METHOD, {
+          sourceThreadId,
+        });
+        return threadHandoffCapabilitiesResultSchema.parse(result);
+      } catch (error) {
+        if (isUnsupportedMethod(error, THREAD_HANDOFF_CAPABILITIES_METHOD)) {
+          return { watchRebindV1: false };
+        }
+        throw error;
+      }
     },
     async handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult> {
       const params = threadHandoffParamsSchema.parse(input);

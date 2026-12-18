@@ -6158,7 +6158,9 @@ export class AppServerHost {
       }
       return await this.#desktopRequests.run(threadId, () =>
         this.#externalRuntime.idleRelease.runOperation(threadId, async () => {
-          const resolved = await this.#resolveExternalThread(threadId);
+          const resolved = await this.#resolveExternalThread(threadId, {
+            recreateEmptySessionOnNotFound: true,
+          });
           if (
             resolved.kind !== "external" ||
             resolved.thread.record.subagent ||
@@ -10998,7 +11000,11 @@ export class AppServerHost {
 
   async #resolveExternalThread(
     threadId: string,
-    options?: { skipInitialSnapshot?: boolean; cwd?: string },
+    options?: {
+      skipInitialSnapshot?: boolean;
+      cwd?: string;
+      recreateEmptySessionOnNotFound?: boolean;
+    },
   ): Promise<ExternalThreadResolution> {
     const initialRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
     if (initialRestoreError) return initialRestoreError;

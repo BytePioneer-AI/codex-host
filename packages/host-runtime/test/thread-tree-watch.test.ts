@@ -701,6 +701,67 @@ it.each(["missing tree", "missing seats", "failed seats", "reset", "closed"])(
   },
 );
 
+it.each(["transient", "missing", "reset", "closed"])(
+  "wakes Web only for a retryable group read of the same Thread with free slots (%s)",
+  async (outcome) => {
+    vi.useFakeTimers();
+    const seatRead = Promise.withResolvers<JsonObject>();
+    const missing = { error: { code: -32600, message: "Thread not found" } };
+    const requests: string[] = [];
+    const events = new ClientChannelEvents();
+    const changes: string[] = [];
+    const stop = events.subscribe((event) => {
+      if (event.type === "changed" && event.method === "codexhost/thread/tree/changed") {
+        changes.push(event.threadId);
+      }
+    });
+    const watch = new ThreadTreeWatch({
+      codexHome: path.resolve("fixture-codex-home"),
+      tree: { readWithDelegations: async () => ({ delegations: {}, parents: { seat: "parent" } }) },
+      repository: { listSummaries: async () => [] },
+      events,
+      externalOnly: true,
+      localStatus: () => undefined,
+      waiting: () => false,
+      readOfficial: async (id) => {
+        if (id === "parent") return missing;
+        requests.push(id);
+        if (requests.length === 1) return seatRead.promise;
+        return { result: { thread: { id, name: "Recovered" } } };
+      },
+      send: async () => {},
+      diagnose: (error) => {
+        throw error;
+      },
+    });
+    try {
+      const seats = new Map([["seat", harnessIdSchema.parse("codex")]]);
+      const groups = watch.readNodes(seats, new Map(), () => events.groupsChanged());
+      await vi.advanceTimersByTimeAsync(200);
+      expect((await groups).seat?.status).toBe("unknown");
+      expect(requests).toEqual(["seat"]);
+      expect((await watch.readSnapshot()).nodes.seat?.status).toBe("unknown");
+      expect(requests).toEqual(["seat"]);
+      expect(changes).toEqual([]);
+
+      if (outcome === "reset") watch.resetOfficial();
+      if (outcome === "closed") watch.close();
+      if (outcome === "missing") seatRead.resolve(missing);
+      else seatRead.reject(new Error("temporarily unavailable"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changes).toEqual(outcome === "transient" ? ["seat"] : []);
+      if (outcome === "transient") {
+        expect((await watch.readSnapshot()).nodes.seat?.title).toBe("Recovered");
+      }
+    } finally {
+      seatRead.resolve(missing);
+      stop();
+      watch.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("retries seat metadata after cooldown without backing off unrelated tree reads", async () => {
   vi.useFakeTimers();
   const events = new ClientChannelEvents();

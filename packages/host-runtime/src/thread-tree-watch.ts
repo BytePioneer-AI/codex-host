@@ -278,6 +278,8 @@ export class ThreadTreeWatch {
   readonly #ready = new Set<string>();
   readonly #official = new Map<string, OfficialNode>();
   readonly #read = new Set<string>();
+  /** In-flight group reads, flagged when a tree request skips the same Thread. */
+  readonly #pendingSeatReads = new Map<string, boolean>();
   readonly #interactions = new Map<string | number, string>();
   readonly #stopEvents: () => void;
   #archiveDirectory: string | undefined;
@@ -425,6 +427,7 @@ export class ThreadTreeWatch {
   forget(id: string): void {
     this.#official.delete(id);
     this.#read.delete(id);
+    this.#pendingSeatReads.delete(id);
     for (const [requestId, threadId] of this.#interactions)
       if (threadId === id) this.#interactions.delete(requestId);
     if (this.#refreshSeat(id)) this.#seats?.notify();
@@ -437,6 +440,7 @@ export class ThreadTreeWatch {
     this.#officialGeneration++;
     this.#official.clear();
     this.#read.clear();
+    this.#pendingSeatReads.clear();
     this.#interactions.clear();
     this.#pendingOfficialIds = [];
     this.#pendingOfficialSet.clear();
@@ -529,6 +533,7 @@ export class ThreadTreeWatch {
     clearTimeout(this.#seatRetryTimer);
     this.#seatRetryTimer = undefined;
     this.#seats = undefined;
+    this.#pendingSeatReads.clear();
     for (const id of this.#subscriptions) this.release(id);
     this.#stopEvents();
   }
@@ -749,7 +754,7 @@ export class ThreadTreeWatch {
         ...new Set([...bounded.ids, ...projectedInitial.extraReadCandidates]),
       ].filter(
         (id) =>
-          !external.has(id) && !this.options.shared?.knowsTreeOwner(id) && !this.#read.has(id),
+          !external.has(id) && !this.options.shared?.knowsTreeOwner(id) && this.#needsTreeRead(id),
       );
       const reads = this.#startReads(candidates, onDemand ? "snapshot" : "watch");
       if (initial) {
@@ -943,9 +948,15 @@ export class ThreadTreeWatch {
     this.#seatRetryTimer.unref();
   }
 
+  #needsTreeRead(id: string): boolean {
+    if (!this.#read.has(id)) return true;
+    if (this.#pendingSeatReads.has(id)) this.#pendingSeatReads.set(id, true);
+    return false;
+  }
+
   #enqueueOfficialReads(ids: readonly string[]): void {
     for (const id of ids) {
-      if (this.#read.has(id) || this.#pendingOfficialSet.has(id)) continue;
+      if (!this.#needsTreeRead(id) || this.#pendingOfficialSet.has(id)) continue;
       this.#pendingOfficialSet.add(id);
       this.#pendingOfficialIds.push(id);
     }
@@ -991,10 +1002,13 @@ export class ThreadTreeWatch {
               if (failed || Date.now() < (seats ? this.#seatRetryAt : this.#officialRetryAt)) break;
               const id = wave.shift();
               if (!id) break;
-              if (this.#read.has(id)) continue;
+              if (seats ? this.#read.has(id) : !this.#needsTreeRead(id)) continue;
               this.#read.add(id);
+              if (seats) this.#pendingSeatReads.set(id, false);
               const reply = await this.options.readOfficial(id).catch(() => null);
               if (generation !== this.#officialGeneration || this.#closed) break;
+              const treeWaiting = seats && this.#pendingSeatReads.get(id);
+              if (seats) this.#pendingSeatReads.delete(id);
               const error = reply?.error;
               if (reply === null || (object(error) && !isOfficialThreadMissing(error.message))) {
                 // A group list can also be waiting on a tree read of the same Thread.
@@ -1006,6 +1020,10 @@ export class ThreadTreeWatch {
                     this.#officialRetryAt = retryDeadline(++this.#officialFailures);
                     this.#scheduleOfficialRetry();
                   }
+                }
+                // A group retry only wakes group listeners. Let the tree retry independently.
+                if (treeWaiting && Date.now() >= this.#officialRetryAt) {
+                  this.options.events.changed(id, "codexhost/thread/tree/changed");
                 }
                 continue;
               }
@@ -1070,7 +1088,7 @@ export class ThreadTreeWatch {
       while (nextWave.length < INITIAL_READ_LIMIT && this.#pendingOfficialIds.length > 0) {
         const nextId = this.#pendingOfficialIds.shift()!;
         this.#pendingOfficialSet.delete(nextId);
-        if (!this.#read.has(nextId)) nextWave.push(nextId);
+        if (this.#needsTreeRead(nextId)) nextWave.push(nextId);
       }
       if (nextWave.length === 0) break;
       const result = await drainWave(nextWave);

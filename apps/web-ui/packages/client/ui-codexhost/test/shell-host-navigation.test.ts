@@ -4,10 +4,12 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import {
+  clearPendingShellHostRoute,
   getShellHostNavigationBridge,
   openShellHostRoute,
   watchShellHostNavigation,
   type ShellHostConnectionState,
+  type ShellHostNavigationStorage,
   type ShellHostNavigationTarget,
 } from "../src/client/shell-host-navigation.ts";
 
@@ -50,6 +52,20 @@ function createBridge() {
       },
     },
     dispatch: (route: string) => listener?.(route),
+  };
+}
+
+function createMemoryStorage(): ShellHostNavigationStorage & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
   };
 }
 
@@ -363,5 +379,138 @@ describe("shell host navigation", () => {
     const target = createTarget() as unknown as ShellHostNavigationTarget;
     openShellHostRoute("/?session=thread-1", target);
     expect(target.openSession).toHaveBeenCalledWith("thread-1");
+  });
+
+  it("persists a queued route in storage across reload and clears it once connected", () => {
+    const storage = createMemoryStorage();
+    const firstBridge = createBridge();
+    const firstHost = createConnection("connecting");
+    const firstTarget = createTarget();
+    const disposeFirst = watchShellHostNavigation({
+      bridge: firstBridge.bridge,
+      connection: firstHost.connection,
+      target: firstTarget,
+      storage,
+    });
+
+    firstBridge.dispatch("/?session=after-reload");
+    expect(firstTarget.openSession).not.toHaveBeenCalled();
+    expect(storage.data.size).toBe(1);
+    disposeFirst();
+
+    const secondBridge = createBridge();
+    const secondHost = createConnection("connecting");
+    const secondTarget = createTarget();
+    const disposeSecond = watchShellHostNavigation({
+      bridge: secondBridge.bridge,
+      connection: secondHost.connection,
+      target: secondTarget,
+      storage,
+    });
+
+    expect(secondTarget.openSession).not.toHaveBeenCalled();
+    secondHost.set("connected");
+    expect(secondTarget.openSession.mock.calls).toEqual([["after-reload"]]);
+    expect(storage.data.size).toBe(0);
+    disposeSecond();
+
+    // Already-connected mount immediately opens and clears persisted route.
+    storage.setItem("codexhost:pending-shell-host-route", "/?room=immediate");
+    const thirdBridge = createBridge();
+    const thirdHost = createConnection("connected");
+    const thirdTarget = createTarget();
+    const disposeThird = watchShellHostNavigation({
+      bridge: thirdBridge.bridge,
+      connection: thirdHost.connection,
+      target: thirdTarget,
+      storage,
+    });
+    expect(thirdTarget.openRoom.mock.calls).toEqual([["immediate"]]);
+    expect(storage.data.size).toBe(0);
+    disposeThird();
+  });
+
+  it("overwrites a stale persisted route when a newer native route arrives", () => {
+    const storage = createMemoryStorage();
+    storage.setItem("codexhost:pending-shell-host-route", "/?session=stale");
+    const { bridge, dispatch } = createBridge();
+    const host = createConnection("connecting");
+    const target = createTarget();
+    const dispose = watchShellHostNavigation({
+      bridge,
+      connection: host.connection,
+      target,
+      storage,
+    });
+
+    dispatch("/?room=fresh");
+    expect(storage.getItem("codexhost:pending-shell-host-route")).toBe("/?room=fresh");
+    host.set("connected");
+    expect(target.openSession).not.toHaveBeenCalled();
+    expect(target.openRoom.mock.calls).toEqual([["fresh"]]);
+    expect(storage.data.size).toBe(0);
+    dispose();
+  });
+
+  it("clears a persisted route via clearPendingShellHostRoute when an explicit deep link runs", () => {
+    const storage = createMemoryStorage();
+    const firstBridge = createBridge();
+    const firstHost = createConnection("connecting");
+    const firstTarget = createTarget();
+    const disposeFirst = watchShellHostNavigation({
+      bridge: firstBridge.bridge,
+      connection: firstHost.connection,
+      target: firstTarget,
+      storage,
+    });
+    firstBridge.dispatch("/?session=stale");
+    disposeFirst();
+    expect(storage.data.size).toBe(1);
+
+    clearPendingShellHostRoute(storage);
+    expect(storage.data.size).toBe(0);
+
+    const secondBridge = createBridge();
+    const secondHost = createConnection("connected");
+    const secondTarget = createTarget();
+    const disposeSecond = watchShellHostNavigation({
+      bridge: secondBridge.bridge,
+      connection: secondHost.connection,
+      target: secondTarget,
+      storage,
+    });
+    expect(secondTarget.openSession).not.toHaveBeenCalled();
+    expect(secondTarget.openRoom).not.toHaveBeenCalled();
+    disposeSecond();
+  });
+
+  it("degrades safely when storage throws on read, write, or remove", () => {
+    const throwingStorage: ShellHostNavigationStorage = {
+      getItem: () => {
+        throw new Error("SecurityError: read blocked");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError: write blocked");
+      },
+      removeItem: () => {
+        throw new Error("SecurityError: remove blocked");
+      },
+    };
+    expect(() => clearPendingShellHostRoute(throwingStorage)).not.toThrow();
+
+    const { bridge, dispatch } = createBridge();
+    const host = createConnection("connecting");
+    const target = createTarget();
+    const dispose = watchShellHostNavigation({
+      bridge,
+      connection: host.connection,
+      target,
+      storage: throwingStorage,
+    });
+
+    expect(() => dispatch("/?session=in-memory")).not.toThrow();
+    expect(() => host.set("connected")).not.toThrow();
+    expect(target.openSession.mock.calls).toEqual([["in-memory"]]);
+    dispose();
   });
 });

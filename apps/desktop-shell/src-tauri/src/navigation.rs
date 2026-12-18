@@ -50,12 +50,19 @@ pub(crate) fn apply_host_route(url: &mut Url, route: &str) {
 
 /// Whether a host route may be dispatched to the loaded Web UI in place instead
 /// of reloading the document: a valid root route carrying a non-empty `session`
-/// or `room` query parameter, whose fragment is empty or only `sidechat=...`.
+/// or `room` query parameter (without `newSessionPath`, which must keep the full
+/// navigation parser's precedence), whose fragment is empty or only `sidechat=...`.
 pub(crate) fn is_in_page_session_route(route: &str) -> bool {
     valid_host_route(route)
         && Url::parse("http://127.0.0.1/")
             .and_then(|base| base.join(route))
             .is_ok_and(|target| {
+                let has_new_session = target
+                    .query_pairs()
+                    .any(|(name, _)| name == "newSessionPath");
+                if has_new_session {
+                    return false;
+                }
                 let has_target = target.query_pairs().any(|(name, value)| {
                     (name == "session" || name == "room") && !value.is_empty()
                 });
@@ -536,6 +543,9 @@ mod tests {
             "/?session=",
             "/?room=",
             "/?session=t1#settings",
+            "/?session=p1&newSessionPath=%2Ftmp",
+            "/?room=r1&newSessionPath=",
+            "/?session=p1&newSessionPath=%2Ftmp#sidechat=sc1",
             "/?token=leak",
             "/settings",
         ] {
@@ -603,7 +613,13 @@ mod tests {
             );
         }
         let main = login.join("/").unwrap();
-        for route in ["/", "/#settings", "/?token=leak"] {
+        for route in [
+            "/",
+            "/#settings",
+            "/?token=leak",
+            "/?session=p1&newSessionPath=%2Ftmp",
+            "/?room=r1&newSessionPath=",
+        ] {
             assert!(
                 !should_dispatch_in_page_route(&Page::Web, true, Some(&main), Some(&login), route),
                 "{route}"

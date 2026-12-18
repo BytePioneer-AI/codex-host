@@ -31,6 +31,7 @@ import type {
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { EMPTY_CHAT_SNAPSHOT, type ChatSnapshot } from "../contract/snapshot.ts";
 import type {
+  ChatNodeOwnerProps,
   ChatViewSlotProps,
   ReadOnlyChatOwnerProps,
   RenderMessageImages,
@@ -38,8 +39,10 @@ import type {
 } from "../contract/slots.ts";
 import type { ChatStoreState, TurnProcessViewEntry } from "../contract/store.ts";
 import type { NS } from "../locale.ts";
+import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeList } from "./ChatView.tsx";
+import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
 import css from "./ChatView.module.css";
 
@@ -73,6 +76,7 @@ function makeSessionState(running: boolean): SessionState {
 }
 
 export interface ReadOnlyChatInjected {
+  readonly showTurnNavigation?: boolean;
   readonly uiConversation: UiConversation;
   readonly ScopeBindingProvider: (props: {
     binding: StandardSourceBinding;
@@ -87,6 +91,7 @@ export interface ReadOnlyChatInjected {
     import("../contract/presentation.ts").ChatPresentationPolicy
   >;
   readonly openExternalLink: (url: string) => void;
+  readonly openFile?: ChatNodeOwnerProps["openFile"];
   readonly openLinkInSidebar?: (url: string) => boolean;
 }
 
@@ -106,8 +111,10 @@ export function ReadOnlyChatView(props: ReadOnlyChatViewProps): ReactNode {
 
 function ReadOnlyChatViewInner({
   readOnlyId,
+  showTurnNavigation,
   events,
   turnIds,
+  readingKey,
   running,
   cwd,
   turnTimes,
@@ -126,6 +133,7 @@ function ReadOnlyChatViewInner({
   presentation,
   openExternalLink,
   openLinkInSidebar,
+  openFile = NOOP_FILE,
   t,
 }: ReadOnlyChatViewProps): ReactNode {
   const toWindowEntries = (
@@ -246,6 +254,13 @@ function ReadOnlyChatViewInner({
     conversationSource.getSnapshot,
   );
   const entries: readonly RenderEntry[] = conversationSnapshot.views.grouped("chat")?.entries ?? [];
+
+  const frameRef = useReadOnlyScroll(
+    uiConversation,
+    readingKey,
+    previousTurnIds,
+    entries.length > 0,
+  );
 
   const usePresentation = useMemo<UsePresentation>(
     () =>
@@ -406,6 +421,9 @@ function ReadOnlyChatViewInner({
     [loadImage, renderDeclaredSlot],
   );
 
+  const listRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
+  const navigation = showTurnNavigation ? chatSnapshot.navigation.items() : undefined;
   const runningStartTime = useMemo(() => {
     if (!running) return null;
     const latestTurn = chatSnapshot.timeline.turnOrder.at(-1);
@@ -416,10 +434,10 @@ function ReadOnlyChatViewInner({
 
   return (
     <ScopeBindingProvider binding={readOnlyScope}>
-      <div className={css.frame}>
+      <div ref={frameRef} className={css.frame}>
         <div className={css.root}>
-          <div className={css.scroll}>
-            <div className={css.column} data-chat-flow="">
+          <div ref={listRef} className={css.scroll}>
+            <div ref={columnRef} className={css.column} data-chat-flow="">
               {topBanner}
               {hasOlder && onLoadOlder ? (
                 <div className={css.older}>
@@ -438,7 +456,7 @@ function ReadOnlyChatViewInner({
                   openExternalLink={openExternalLink}
                   openLinkInSidebar={openLinkInSidebar}
                   hideLocalFileActions={true}
-                  openFile={NOOP_FILE}
+                  openFile={openFile}
                   t={t}
                 >
                   <ChatNodeList
@@ -454,7 +472,7 @@ function ReadOnlyChatViewInner({
                     useStore={useStore}
                     actions={actions}
                     cwd={cwd}
-                    openFile={NOOP_FILE}
+                    openFile={openFile}
                     openSkill={NOOP_SKILL}
                     inspectCall={undefined}
                     forkAt={undefined}
@@ -480,6 +498,15 @@ function ReadOnlyChatViewInner({
             </div>
           </div>
         </div>
+        {navigation && navigation.length >= 2 && (
+          <SideChatTurnNavigator
+            key={turnIds?.[0]}
+            listRef={listRef}
+            columnRef={columnRef}
+            turns={navigation}
+            t={t}
+          />
+        )}
       </div>
     </ScopeBindingProvider>
   );

@@ -367,6 +367,7 @@ export interface FindRecentDelegationInput {
  * unchanged; `null` clears the stored value.
  */
 export interface ThreadMetadataPatch {
+  cwd?: string;
   preview?: string | null;
   projectId?: string | null;
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"] | null;

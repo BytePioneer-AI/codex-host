@@ -41,7 +41,7 @@
 }
 
 .root[data-chat-following-tail] .scroll,
-:global([data-conversation-scroll]):has(.root[data-chat-following-tail]) {
+:global([data-conversation-scroll][data-chat-following-tail]) {
   overflow-anchor: none;
 }
 
@@ -84,11 +84,12 @@
    hidden and genuinely empty Seats do not contribute spacing.
    Empty slot wrappers are tracked via `[data-chat-empty]` rather than `:has()`.
    Avoids O(N²) general-sibling (`~`) matching across long flat columns. */
-.column > :not([hidden]):not(.flowItem:is(:empty, [data-chat-empty])) {
+.column > :where(:not([hidden]):not(.flowItem:is(:empty, [data-chat-empty]))) {
   margin-top: var(--dsh-chat-flow-gap, 6px);
 }
 
-.column > :nth-child(1 of :not([hidden]):not(.flowItem:is(:empty, [data-chat-empty]))) {
+.column > :first-child,
+.column > [data-chat-first-visible] {
   margin-top: 0;
 }
 
@@ -108,6 +109,23 @@
 .flowItem {
   min-width: 0;
   contain: layout style;
+}
+
+/* Skip off-screen layout/paint for settled transcript items; lifted synchronously
+   on Cmd/Ctrl+F (`data-chat-find-expanded`) for exact find-in-page scroll jumps.
+   Rows containing wide markdown tables (`data-chat-wide-table`) stay exempt so
+   implicit paint containment never clips `.md-table-wide` horizontal breakout. */
+.scroll:not([data-chat-find-expanded])
+  .flowItem:not(:is([hidden], [data-chat-empty], [data-chat-wide-table])) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+/* Keep the trailing screenful at exact intrinsic height so landing at the floor
+   measures real heights instead of placeholder stubs. */
+.scroll .column > .flowItem:nth-last-child(-n + 12):not([hidden]):not([data-chat-empty]) {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
 }
 
 /* The Turn header has 16px clearance from its input and following content. */

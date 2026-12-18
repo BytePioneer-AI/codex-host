@@ -1097,7 +1097,7 @@ fn pair_web(options: &Options, arguments: &[String]) -> Result<(), Box<dyn Error
         command.env("CODEXHOST_UI_LOCALE", locale);
     }
     let status = command
-        .arg("--disable-warning=UNDICI-EHPA")
+        .args(crate::NODE_RUNTIME_ARGS)
         .arg(node_entrypoint_path(&options.runtime))
         .arg("--pair")
         .arg("--login-url-file")

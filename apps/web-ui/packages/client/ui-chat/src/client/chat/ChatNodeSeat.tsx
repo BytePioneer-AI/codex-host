@@ -25,6 +25,7 @@ import {
   useSearchableHidden,
 } from "./searchable-hidden.ts";
 import { useTurnAnnotations } from "./turn-annotations.ts";
+import { syncFirstVisibleColumnChild } from "./use-chat-viewport.ts";
 import css from "./ChatView.module.css";
 
 interface ChatNodeSeatProps extends Omit<ChatNodeOwnerProps, "responseAnnotations"> {
@@ -91,14 +92,24 @@ function isElementEmpty(element: Element): boolean {
   return true;
 }
 
-function syncSeatEmptyAttribute(wrapper: HTMLElement, slot: Element | null): void {
+function syncSeatEmptyAttribute(
+  wrapper: HTMLElement,
+  slot: Element | null,
+  forceSyncFirstVisible = false,
+): void {
   const empty = slot !== null && isElementEmpty(slot);
+  let changed = false;
   if (empty) {
     if (!wrapper.hasAttribute(CHAT_EMPTY_ATTRIBUTE)) {
       wrapper.setAttribute(CHAT_EMPTY_ATTRIBUTE, "");
+      changed = true;
     }
   } else if (wrapper.hasAttribute(CHAT_EMPTY_ATTRIBUTE)) {
     wrapper.removeAttribute(CHAT_EMPTY_ATTRIBUTE);
+    changed = true;
+  }
+  if ((changed || forceSyncFirstVisible) && wrapper.parentElement?.hasAttribute("data-chat-flow")) {
+    syncFirstVisibleColumnChild(wrapper.parentElement);
   }
 }
 
@@ -152,6 +163,7 @@ function seatEmptyCoordinatorFor(doc: Document): SeatEmptyCoordinator | null {
     }
     for (const wrapper of dirtyWrappers) {
       let slot = activeSeats.get(wrapper) ?? null;
+      let slotTransitioned = false;
       if (wrapperChanged.has(wrapper)) {
         const nextSlot = seatSlotOf(wrapper);
         if (nextSlot !== slot) {
@@ -161,10 +173,11 @@ function seatEmptyCoordinatorFor(doc: Document): SeatEmptyCoordinator | null {
             slotToWrapper.set(nextSlot, wrapper);
             observeNode(observer, nextSlot);
           }
+          slotTransitioned = (slot === null) !== (nextSlot === null);
           slot = nextSlot;
         }
       }
-      syncSeatEmptyAttribute(wrapper, slot);
+      syncSeatEmptyAttribute(wrapper, slot, slotTransitioned);
     }
   };
 
@@ -222,7 +235,13 @@ function seatEmptyCoordinatorFor(doc: Document): SeatEmptyCoordinator | null {
         slotToWrapper.set(slot, wrapper);
         observeNode(observer, slot);
       }
-      syncSeatEmptyAttribute(wrapper, slot);
+      // Always resync the column's first-visible marker when a deferred seat mounts its slot
+      // so stale `data-chat-first-visible` marks on later siblings are cleared immediately.
+      syncSeatEmptyAttribute(
+        wrapper,
+        slot,
+        prevSlot === undefined || (prevSlot === null) !== (slot === null),
+      );
     },
     unobserve(wrapper) {
       if (!activeSeats.has(wrapper)) return;
@@ -412,11 +431,14 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
       if (element.hasAttribute(CHAT_EMPTY_ATTRIBUTE)) {
         element.removeAttribute(CHAT_EMPTY_ATTRIBUTE);
       }
+      if (element.parentElement?.hasAttribute("data-chat-flow")) {
+        syncFirstVisibleColumnChild(element.parentElement);
+      }
       return;
     }
     const coordinator = seatEmptyCoordinatorFor(element.ownerDocument);
     if (coordinator === null) {
-      syncSeatEmptyAttribute(element, seatSlotOf(element));
+      syncSeatEmptyAttribute(element, seatSlotOf(element), true);
       return;
     }
     coordinator.observe(element);

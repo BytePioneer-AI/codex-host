@@ -177,12 +177,18 @@ export function observeControlRow(
     revealFocus();
   };
   let resizeFrame: number | undefined;
-  const resize = new ResizeObserver(() => {
-    resizeFrame ??= requestAnimationFrame(() => {
-      resizeFrame = undefined;
-      if (!disposed) measure();
-    });
-  });
+  const scheduleMeasure = (): void => {
+    if (disposed || resizeFrame !== undefined) return;
+    if (typeof requestAnimationFrame === "function") {
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = undefined;
+        if (!disposed) measure();
+      });
+    } else {
+      measure();
+    }
+  };
+  const resize = new ResizeObserver(scheduleMeasure);
   const watchControls = (): void => {
     const current = collectLayoutControls();
     for (const node of observed) {
@@ -202,7 +208,7 @@ export function observeControlRow(
     if (records.some((record) => record.type === "childList")) {
       watchControls();
     }
-    measure();
+    scheduleMeasure();
   });
   mutation.observe(row, {
     subtree: true,
@@ -220,7 +226,7 @@ export function observeControlRow(
       "data-toolbar-activity",
     ],
   });
-  const posture = new MutationObserver(measure);
+  const posture = new MutationObserver(scheduleMeasure);
   for (let parent = row.parentElement; parent !== null; parent = parent.parentElement) {
     posture.observe(parent, {
       attributes: true,
@@ -232,13 +238,13 @@ export function observeControlRow(
   }
   const afterFocus = (): void => {
     queueMicrotask(() => {
-      if (!disposed) measure();
+      if (!disposed) scheduleMeasure();
     });
   };
   row.addEventListener("focusin", revealFocus);
   row.addEventListener("focusout", afterFocus);
   const fonts = document.fonts;
-  fonts.addEventListener("loadingdone", measure);
+  fonts.addEventListener("loadingdone", scheduleMeasure);
   watchControls();
   measure();
   return () => {
@@ -249,6 +255,6 @@ export function observeControlRow(
     posture.disconnect();
     row.removeEventListener("focusin", revealFocus);
     row.removeEventListener("focusout", afterFocus);
-    fonts.removeEventListener("loadingdone", measure);
+    fonts.removeEventListener("loadingdone", scheduleMeasure);
   };
 }

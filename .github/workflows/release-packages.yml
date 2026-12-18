@@ -505,6 +505,151 @@ jobs:
           fi
           echo "Verified https://app.chost.dev/cdn/${VERSION}/asset-integrity.json (HTTP 200)"
 
+  sync-relay-v2-r2:
+    name: Sync Relay v2 binaries to Cloudflare R2
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.relay-v2-binaries.result == 'success' &&
+      needs.prepare.outputs.npm_tag != 'test'
+    needs: [prepare, relay-v2-binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check R2 secrets
+        id: check
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -n "$R2_ENDPOINT" && -n "$R2_BUCKET" && -n "$R2_ACCESS_KEY_ID" && -n "$R2_SECRET_ACCESS_KEY" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Cloudflare R2 secrets are not configured; skipping R2 binary sync."
+          fi
+
+      - name: Checkout release commit (for install.sh and R2 prune script)
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          sparse-checkout: |
+            services/relay-v2
+            scripts/release
+          persist-credentials: false
+
+      - name: Setup Node.js
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Download Relay v2 binaries
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: codexhost-relay-v2-binaries
+          path: relay-v2-binaries
+
+      - name: Upload Relay v2 binaries and manifest to Cloudflare R2
+        if: steps.check.outputs.configured == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          AMD64_BIN="$(find relay-v2-binaries -type f -name 'codexhost-relay-v2-linux-amd64' | head -n 1)"
+          ARM64_BIN="$(find relay-v2-binaries -type f -name 'codexhost-relay-v2-linux-arm64' | head -n 1)"
+          if [[ -z "$AMD64_BIN" || ! -s "$AMD64_BIN" || -z "$ARM64_BIN" || ! -s "$ARM64_BIN" ]]; then
+            echo "expected both amd64 and arm64 relay-v2 binaries" >&2
+            exit 1
+          fi
+
+          AMD64_SIZE="$(wc -c < "$AMD64_BIN" | tr -d '[:space:]')"
+          ARM64_SIZE="$(wc -c < "$ARM64_BIN" | tr -d '[:space:]')"
+          AMD64_SHA="$(sha256sum "$AMD64_BIN" | awk '{print tolower($1)}')"
+          ARM64_SHA="$(sha256sum "$ARM64_BIN" | awk '{print tolower($1)}')"
+
+          MANIFEST="${RUNNER_TEMP}/relay-v2-manifest.json"
+          cat > "$MANIFEST" <<EOF
+          {
+            "schemaVersion": 1,
+            "tagName": "${TAG}",
+            "version": "${VERSION}",
+            "assets": [
+              { "name": "codexhost-relay-v2-linux-amd64", "size": ${AMD64_SIZE}, "sha256": "${AMD64_SHA}" },
+              { "name": "codexhost-relay-v2-linux-arm64", "size": ${ARM64_SIZE}, "sha256": "${ARM64_SHA}" }
+            ]
+          }
+          EOF
+
+          aws s3 cp "$AMD64_BIN" "s3://${R2_BUCKET}/relay-v2/${TAG}/codexhost-relay-v2-linux-amd64" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/octet-stream" \
+            --cache-control "public, max-age=31536000, immutable"
+
+          aws s3 cp "$ARM64_BIN" "s3://${R2_BUCKET}/relay-v2/${TAG}/codexhost-relay-v2-linux-arm64" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/octet-stream" \
+            --cache-control "public, max-age=31536000, immutable"
+
+          aws s3 cp "$MANIFEST" "s3://${R2_BUCKET}/relay-v2/${TAG}/relay-v2-manifest.json" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type "application/json; charset=utf-8" \
+            --cache-control "public, max-age=31536000, immutable"
+
+          if [[ "$NPM_TAG" == "latest" && "$VERSION" != *-* ]]; then
+            aws s3 cp "$MANIFEST" "s3://${R2_BUCKET}/relay-v2/latest.json" \
+              --endpoint-url "$R2_ENDPOINT" \
+              --content-type "application/json; charset=utf-8" \
+              --cache-control "public, max-age=60"
+
+            if [[ -s "services/relay-v2/install.sh" ]]; then
+              aws s3 cp "services/relay-v2/install.sh" "s3://${R2_BUCKET}/install.sh" \
+                --endpoint-url "$R2_ENDPOINT" \
+                --content-type "text/plain; charset=utf-8" \
+                --cache-control "public, max-age=60"
+            fi
+          fi
+
+          LATEST_TAG=""
+          LATEST_ERR="${RUNNER_TEMP}/relay-v2-latest.err"
+          if LATEST_JSON="$(aws s3 cp "s3://${R2_BUCKET}/relay-v2/latest.json" - --endpoint-url "$R2_ENDPOINT" 2>"$LATEST_ERR")"; then
+            LATEST_TAG="$(printf '%s' "$LATEST_JSON" | node -e '
+              const fs = require("node:fs");
+              const parsed = JSON.parse(fs.readFileSync(0, "utf8"));
+              if (typeof parsed?.tagName === "string" && parsed.tagName.startsWith("v") && !parsed.tagName.includes("/")) {
+                process.stdout.write(parsed.tagName.trim());
+              }
+            ')"
+          elif ! grep -qiE 'NoSuchKey|NotFound|404|does not exist' "$LATEST_ERR"; then
+            cat "$LATEST_ERR" >&2
+            rm -f "$LATEST_ERR"
+            exit 1
+          fi
+          rm -f "$LATEST_ERR"
+
+          PRUNE_ARGS=(
+            --prune-only
+            --prefix relay-v2/
+            --keep 10
+            --current-tag "$TAG"
+          )
+          if [[ -n "$LATEST_TAG" ]]; then
+            PRUNE_ARGS+=(--latest-tag "$LATEST_TAG")
+          fi
+          node scripts/release/sync-r2.mjs "${PRUNE_ARGS[@]}"
+
+          echo "Synced Relay v2 ${TAG} binaries and manifest to R2 bucket ${R2_BUCKET}"
+
   publish-release:
     name: Publish GitHub Release
     if: >-
@@ -632,6 +777,11 @@ jobs:
             "${files[@]}"
           files+=("release-metadata/release-manifest.json")
 
+          node .release-automation/scripts/release/render-github-release-notes.mjs \
+            --version "$VERSION" \
+            --notes-file release-metadata/release-notes.md \
+            --output release-metadata/github-release-notes.md
+
           if [[ "$RELEASE_EXISTS" == "true" ]]; then
             gh release upload "$TAG" "${files[@]}" --clobber --repo "${{ github.repository }}"
           else
@@ -639,7 +789,7 @@ jobs:
               --repo "${{ github.repository }}"
               --verify-tag
               --title "codexhost ${VERSION}"
-              --notes-file release-metadata/release-notes.md
+              --notes-file release-metadata/github-release-notes.md
             )
             if [[ "$PRERELEASE" == "true" ]]; then
               flags+=(--prerelease --latest=false)
@@ -712,6 +862,23 @@ jobs:
           name: release-manifest
           path: release-metadata
 
+      - name: Download release notes
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-notes
+          path: release-metadata
+
+      - name: Render release notes for CNB
+        if: steps.check.outputs.configured == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: >-
+          node scripts/release/render-github-release-notes.mjs
+          --version "$VERSION"
+          --notes-file release-metadata/release-notes.md
+          --output release-metadata/github-release-notes.md
+
       - name: Sync release assets to CNB
         if: steps.check.outputs.configured == 'true'
         env:
@@ -721,4 +888,78 @@ jobs:
           node scripts/release/sync-cnb.mjs
           --dir release-assets
           --manifest release-metadata/release-manifest.json
+          --notes-file release-metadata/github-release-notes.md
           --keep 15
+
+  sync-release-r2:
+    name: Sync full-platform release to Cloudflare R2
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.publish-release.result == 'success' &&
+      needs.prepare.outputs.npm_tag != 'test'
+    needs: [prepare, publish-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check R2 secrets
+        id: check
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -n "$R2_ENDPOINT" && -n "$R2_BUCKET" && -n "$R2_ACCESS_KEY_ID" && -n "$R2_SECRET_ACCESS_KEY" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Cloudflare R2 secrets are not configured; skipping R2 full-platform release sync."
+          fi
+
+      - name: Checkout pinned release sync scripts
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare.outputs.automation_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/release
+
+      - name: Setup Node.js
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Download packaged artifacts
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: codexhost-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Download release manifest
+        if: steps.check.outputs.configured == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-manifest
+          path: release-metadata
+
+      - name: Sync release assets and manifest to Cloudflare R2
+        if: steps.check.outputs.configured == 'true'
+        env:
+          NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: >-
+          node scripts/release/sync-r2.mjs
+          --dir release-assets
+          --manifest release-metadata/release-manifest.json
+          --npm-tag "$NPM_TAG"
+          --keep 5

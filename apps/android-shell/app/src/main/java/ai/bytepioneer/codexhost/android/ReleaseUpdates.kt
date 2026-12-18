@@ -22,13 +22,25 @@ internal object ReleaseUpdates {
         "https://github.com$REPOSITORY/latest/download/release-manifest.json"
     internal const val CNB_LATEST_MANIFEST_URL =
         "https://cnb.cool/$OFFICIAL_REPO/-/releases/latest/download/release-manifest.json"
+    internal const val R2_LATEST_MANIFEST_URL =
+        "https://dl.chost.dev/releases/latest/release-manifest.json"
     private const val MAX_MANIFEST_BYTES = 512L * 1024L
     private const val MAX_APK_BYTES = 100L * 1024L * 1024L
     private const val MAX_REDIRECTS = 5
     private const val FRESHNESS_WAIT_MS = 1_500L
     private const val OVERALL_DISCOVERY_TIMEOUT_MS = 15_000L
 
-    internal enum class Source { GITHUB, CNB }
+    internal enum class Source(val tieBreakRank: Int) {
+        GITHUB(2),
+        R2(1),
+        CNB(0),
+    }
+
+    internal data class ManifestMirror(
+        val source: Source,
+        val manifestUrl: String,
+        val validateUrl: (HttpUrl) -> Boolean,
+    )
 
     private val allowedGitHubHosts = setOf(
         "github.com",
@@ -40,6 +52,20 @@ internal object ReleaseUpdates {
     private val allowedCnbHosts = setOf(
         "cnb.cool",
         "asset.cnb.cool",
+    )
+
+    private val allowedR2Hosts = setOf(
+        "dl.chost.dev",
+    )
+
+    private val ALLOWED_DOWNLOAD_HOSTS = allowedGitHubHosts + allowedCnbHosts + allowedR2Hosts
+
+    private val fallbackDownloadOrder = listOf(Source.R2, Source.CNB, Source.GITHUB)
+
+    private val defaultManifestMirrors = listOf(
+        ManifestMirror(Source.GITHUB, GITHUB_LATEST_MANIFEST_URL, ::isAllowedGitHubUrl),
+        ManifestMirror(Source.R2, R2_LATEST_MANIFEST_URL, ::isAllowedR2Url),
+        ManifestMirror(Source.CNB, CNB_LATEST_MANIFEST_URL, ::isAllowedCnbUrl),
     )
 
     private val manifestClient = OkHttpClient.Builder()
@@ -99,13 +125,10 @@ internal object ReleaseUpdates {
 
     class ChecksumMismatchException : IOException("APK checksum verification failed")
 
-    fun check(installed: String): Available? = checkDualManifests(
+    fun check(installed: String): Available? = checkManifests(
         installed = installed,
-        githubManifestUrl = GITHUB_LATEST_MANIFEST_URL,
-        cnbManifestUrl = CNB_LATEST_MANIFEST_URL,
+        mirrors = defaultManifestMirrors,
         client = manifestClient,
-        validateGitHubUrl = ::isAllowedGitHubUrl,
-        validateCnbUrl = ::isAllowedCnbUrl,
     )
 
     internal fun checkFromEndpoint(
@@ -116,47 +139,42 @@ internal object ReleaseUpdates {
         validateUrl: (HttpUrl) -> Boolean = { true },
     ): Available? {
         val manifest = fetchManifest(endpointUrl, source, client, validateUrl) ?: return null
-        return toAvailable(installed, manifest, other = null)
+        return toAvailable(installed, manifest, candidates = listOf(manifest))
     }
 
-    internal fun checkDualManifests(
+    internal fun checkManifests(
         installed: String,
-        githubManifestUrl: String,
-        cnbManifestUrl: String,
+        mirrors: List<ManifestMirror>,
         client: OkHttpClient = manifestClient,
-        validateGitHubUrl: (HttpUrl) -> Boolean = ::isAllowedGitHubUrl,
-        validateCnbUrl: (HttpUrl) -> Boolean = ::isAllowedCnbUrl,
         freshnessWaitMs: Long = FRESHNESS_WAIT_MS,
         overallTimeoutMs: Long = OVERALL_DISCOVERY_TIMEOUT_MS,
     ): Available? {
-        val executor = Executors.newFixedThreadPool(2)
+        if (mirrors.isEmpty()) return null
+        val executor = Executors.newFixedThreadPool(mirrors.size)
         try {
-            val ghFuture = executor.submit(Callable {
-                runCatching { fetchManifest(githubManifestUrl, Source.GITHUB, client, validateGitHubUrl) }
-            })
-            val cnbFuture = executor.submit(Callable {
-                runCatching { fetchManifest(cnbManifestUrl, Source.CNB, client, validateCnbUrl) }
-            })
+            val futures = mirrors.map { mirror ->
+                executor.submit(Callable {
+                    runCatching { fetchManifest(mirror.manifestUrl, mirror.source, client, mirror.validateUrl) }
+                })
+            }
 
             val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(overallTimeoutMs)
-            var ghResult: Result<DiscoveredManifest?>? = null
-            var cnbResult: Result<DiscoveredManifest?>? = null
+            val results = MutableList<Result<DiscoveredManifest?>?>(mirrors.size) { null }
             var firstSuccessNanos: Long? = null
 
             while (System.nanoTime() < deadlineNanos) {
-                if (ghResult == null && ghFuture.isDone) {
-                    ghResult = runCatching { ghFuture.get() }.getOrElse { Result.failure(it) }
-                    if (ghResult.getOrNull() != null && firstSuccessNanos == null) {
-                        firstSuccessNanos = System.nanoTime()
+                var completedCount = 0
+                for (index in futures.indices) {
+                    if (results[index] == null && futures[index].isDone) {
+                        val settled = runCatching { futures[index].get() }.getOrElse { Result.failure(it) }
+                        results[index] = settled
+                        if (settled.getOrNull() != null && firstSuccessNanos == null) {
+                            firstSuccessNanos = System.nanoTime()
+                        }
                     }
+                    if (results[index] != null) completedCount += 1
                 }
-                if (cnbResult == null && cnbFuture.isDone) {
-                    cnbResult = runCatching { cnbFuture.get() }.getOrElse { Result.failure(it) }
-                    if (cnbResult.getOrNull() != null && firstSuccessNanos == null) {
-                        firstSuccessNanos = System.nanoTime()
-                    }
-                }
-                if (ghResult != null && cnbResult != null) break
+                if (completedCount == futures.size) break
                 if (firstSuccessNanos != null) {
                     val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - firstSuccessNanos)
                     if (elapsedMs >= freshnessWaitMs) break
@@ -164,65 +182,95 @@ internal object ReleaseUpdates {
                 Thread.sleep(20)
             }
 
-            ghFuture.cancel(true)
-            cnbFuture.cancel(true)
+            for (future in futures) {
+                future.cancel(true)
+            }
 
-            val ghManifest = ghResult?.getOrNull()
-            val cnbManifest = cnbResult?.getOrNull()
+            val manifests = results.mapNotNull { it?.getOrNull() }
 
-            if (ghManifest == null && cnbManifest == null) {
-                val ghError = ghResult?.exceptionOrNull()
-                val cnbError = cnbResult?.exceptionOrNull()
-                if (ghError != null) throw (ghError as? IOException ?: IOException(ghError.message, ghError))
-                if (cnbError != null) throw (cnbError as? IOException ?: IOException(cnbError.message, cnbError))
-                if (ghResult == null || cnbResult == null) {
+            if (manifests.isEmpty()) {
+                val firstError = results.firstNotNullOfOrNull { it?.exceptionOrNull() }
+                if (firstError != null) {
+                    throw (firstError as? IOException ?: IOException(firstError.message, firstError))
+                }
+                if (results.any { it == null }) {
                     throw IOException("Release discovery timed out")
                 }
                 return null
             }
 
-            if (ghManifest != null && cnbManifest != null) {
-                val winner = if (compareStableVersions(ghManifest.version, cnbManifest.version) >= 0) {
-                    ghManifest
-                } else {
-                    cnbManifest
-                }
-                val other = if (winner === ghManifest) cnbManifest else ghManifest
-                return toAvailable(installed, winner, other)
-            }
-
-            val winner = ghManifest ?: cnbManifest!!
-            return toAvailable(installed, winner, other = null)
+            val winner = manifests.maxWith(
+                Comparator<DiscoveredManifest> { left, right ->
+                    val cmp = compareStableVersions(left.version, right.version)
+                    if (cmp != 0) cmp else left.source.tieBreakRank.compareTo(right.source.tieBreakRank)
+                },
+            )
+            return toAvailable(installed, winner, manifests)
         } finally {
             executor.shutdownNow()
         }
     }
 
+    internal fun checkDualManifests(
+        installed: String,
+        githubManifestUrl: String,
+        cnbManifestUrl: String,
+        r2ManifestUrl: String? = null,
+        client: OkHttpClient = manifestClient,
+        validateGitHubUrl: (HttpUrl) -> Boolean = ::isAllowedGitHubUrl,
+        validateCnbUrl: (HttpUrl) -> Boolean = ::isAllowedCnbUrl,
+        validateR2Url: (HttpUrl) -> Boolean = ::isAllowedR2Url,
+        freshnessWaitMs: Long = FRESHNESS_WAIT_MS,
+        overallTimeoutMs: Long = OVERALL_DISCOVERY_TIMEOUT_MS,
+    ): Available? {
+        val mirrors = buildList {
+            add(ManifestMirror(Source.GITHUB, githubManifestUrl, validateGitHubUrl))
+            if (r2ManifestUrl != null) {
+                add(ManifestMirror(Source.R2, r2ManifestUrl, validateR2Url))
+            }
+            add(ManifestMirror(Source.CNB, cnbManifestUrl, validateCnbUrl))
+        }
+        return checkManifests(
+            installed = installed,
+            mirrors = mirrors,
+            client = client,
+            freshnessWaitMs = freshnessWaitMs,
+            overallTimeoutMs = overallTimeoutMs,
+        )
+    }
+
+    internal fun apkDownloadUrl(source: Source, tagName: String, apkName: String): String = when (source) {
+        Source.GITHUB -> "https://github.com$REPOSITORY/download/$tagName/$apkName"
+        Source.R2 -> "https://dl.chost.dev/releases/$tagName/$apkName"
+        Source.CNB -> "https://cnb.cool/$OFFICIAL_REPO/-/releases/download/$tagName/$apkName"
+    }
+
     private fun toAvailable(
         installed: String,
         winner: DiscoveredManifest,
-        other: DiscoveredManifest?,
+        candidates: List<DiscoveredManifest>,
     ): Available? {
         if (!isNewer(winner.tagName, installed)) return null
         val apkName = winner.apkName
         val apkSha256 = winner.apkSha256
-        val shaConflict = other != null &&
-            other.version == winner.version &&
-            other.apkName == apkName &&
-            other.apkSha256 != null &&
-            apkSha256 != null &&
-            !other.apkSha256.equals(apkSha256, ignoreCase = true)
+        val shaConflict = apkName != null && apkSha256 != null && candidates.any { other ->
+            other !== winner &&
+                other.version == winner.version &&
+                other.apkName == apkName &&
+                other.apkSha256 != null &&
+                !other.apkSha256.equals(apkSha256, ignoreCase = true)
+        }
 
         val primaryUrl: String?
         val alternates: List<String>
         if (apkName != null && apkSha256 != null) {
-            val ghUrl = "https://github.com$REPOSITORY/download/${winner.tagName}/$apkName"
-            val cnbUrl = "https://cnb.cool/$OFFICIAL_REPO/-/releases/download/${winner.tagName}/$apkName"
-            primaryUrl = if (winner.source == Source.CNB) cnbUrl else ghUrl
+            primaryUrl = apkDownloadUrl(winner.source, winner.tagName, apkName)
             alternates = if (shaConflict) {
                 emptyList()
             } else {
-                listOf(if (winner.source == Source.CNB) ghUrl else cnbUrl)
+                fallbackDownloadOrder
+                    .filter { it != winner.source }
+                    .map { apkDownloadUrl(it, winner.tagName, apkName) }
             }
         } else {
             primaryUrl = null
@@ -439,22 +487,24 @@ internal object ReleaseUpdates {
         }
     }
 
-    internal fun isAllowedGitHubUrl(url: HttpUrl): Boolean =
+    private fun isAllowedHostUrl(url: HttpUrl, allowedHosts: Set<String>): Boolean =
         url.isHttps &&
             url.port == 443 &&
             url.username.isEmpty() &&
             url.password.isEmpty() &&
-            url.host.lowercase() in allowedGitHubHosts
+            url.host.lowercase() in allowedHosts
+
+    internal fun isAllowedGitHubUrl(url: HttpUrl): Boolean =
+        isAllowedHostUrl(url, allowedGitHubHosts)
 
     internal fun isAllowedCnbUrl(url: HttpUrl): Boolean =
-        url.isHttps &&
-            url.port == 443 &&
-            url.username.isEmpty() &&
-            url.password.isEmpty() &&
-            url.host.lowercase() in allowedCnbHosts
+        isAllowedHostUrl(url, allowedCnbHosts)
+
+    internal fun isAllowedR2Url(url: HttpUrl): Boolean =
+        isAllowedHostUrl(url, allowedR2Hosts)
 
     internal fun isAllowedDownloadUrl(url: HttpUrl): Boolean =
-        isAllowedGitHubUrl(url) || isAllowedCnbUrl(url)
+        isAllowedHostUrl(url, ALLOWED_DOWNLOAD_HOSTS)
 
     internal fun parseSha256Digest(raw: String?): String? {
         if (raw.isNullOrBlank()) return null

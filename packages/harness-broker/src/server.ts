@@ -1149,6 +1149,40 @@ export async function startHarnessBrokerServer(input: {
       return null;
     };
 
+    const dispatch = async (request: HarnessBrokerRequest): Promise<void> => {
+      if (state.closed) return;
+      if (retiring) {
+        await respond(request, {
+          ok: false,
+          error: {
+            code: HARNESS_BROKER_RETIRING_ERROR_CODE,
+            message: "Harness broker is exiting; retry on a new broker",
+            retryable: true,
+          },
+        });
+        return;
+      }
+      try {
+        await respond(request, { ok: true, value: await handleRequest(request) });
+      } catch (error) {
+        await respond(request, {
+          ok: false,
+          error: protocolError(error instanceof Error ? error.message : String(error)),
+        });
+      }
+    };
+    // Stop and interaction answers must reach the adapter while a steer still waits for native
+    // consumption; serializing those behind the steer would stall a user-visible Stop.
+    const isUrgent = (request: HarnessBrokerRequest): boolean => {
+      if (request.method !== "session.execute") return false;
+      const params = sessionExecuteParamsSchema.safeParse(request.params);
+      if (!params.success) return false;
+      const command = brokerHostCommandSchema.safeParse(params.data.command);
+      return (
+        command.success &&
+        (command.data.type === "turn.cancel" || command.data.type === "interaction.respond")
+      );
+    };
     consumeBrokerFrames(
       socket,
       (raw) => {
@@ -1159,10 +1193,13 @@ export async function startHarnessBrokerServer(input: {
           socket.destroy();
           return;
         }
-        state.queue = state.queue
-          .then(async () => {
-            if (state.closed) return;
-            if (!state.authenticated) {
+        const release = (): void => {
+          state.queuedFrames -= 1;
+          scheduleIdle();
+        };
+        if (!state.authenticated) {
+          state.queue = state.queue
+            .then(async () => {
               const hello = harnessBrokerHelloSchema.safeParse(raw);
               if (
                 !hello.success ||
@@ -1179,71 +1216,52 @@ export async function startHarnessBrokerServer(input: {
               state.authenticated = true;
               state.inputSequence = 1;
               await send({ kind: "response", id: randomUUID(), ok: true, value: { ready: true } });
-              return;
-            }
-            const parsed = harnessBrokerRequestSchema.safeParse(raw);
-            if (
-              !parsed.success ||
-              parsed.data.generation !== generation ||
-              parsed.data.sequence !== state.inputSequence + 1
-            ) {
+            })
+            .finally(release)
+            .catch(() => {
               socket.destroy();
-              return;
-            }
-            state.inputSequence = parsed.data.sequence;
-            if (retiring) {
-              await respond(parsed.data, {
-                ok: false,
-                error: {
-                  code: HARNESS_BROKER_RETIRING_ERROR_CODE,
-                  message: "Harness broker is exiting; retry on a new broker",
-                  retryable: true,
-                },
-              });
-              return;
-            }
-            if (
-              parsed.data.method === "adapter.auth.handle" ||
-              parsed.data.method === "adapter.auth.preflightMutation"
-            ) {
-              // Run interactive auth RPCs off state.queue so they never block sessions or loginCancel.
-              state.queuedFrames += 1;
-              void (async () => {
-                try {
-                  await respond(parsed.data, {
-                    ok: true,
-                    value: await handleRequest(parsed.data),
-                  });
-                } catch (error) {
-                  await respond(parsed.data, {
-                    ok: false,
-                    error: brokerAuthError(error),
-                  });
-                } finally {
-                  state.queuedFrames -= 1;
-                  scheduleIdle();
-                }
-              })().catch(() => {
-                socket.destroy();
-              });
-              return;
-            }
+            });
+          return;
+        }
+        const parsed = harnessBrokerRequestSchema.safeParse(raw);
+        if (
+          !parsed.success ||
+          parsed.data.generation !== generation ||
+          parsed.data.sequence !== state.inputSequence + 1
+        ) {
+          socket.destroy();
+          return;
+        }
+        state.inputSequence = parsed.data.sequence;
+        if (
+          parsed.data.method === "adapter.auth.handle" ||
+          parsed.data.method === "adapter.auth.preflightMutation"
+        ) {
+          // Run interactive auth RPCs off state.queue so they never block sessions or loginCancel.
+          void (async () => {
             try {
               await respond(parsed.data, { ok: true, value: await handleRequest(parsed.data) });
             } catch (error) {
-              await respond(parsed.data, {
-                ok: false,
-                error: protocolError(error instanceof Error ? error.message : String(error)),
-              });
+              await respond(parsed.data, { ok: false, error: brokerAuthError(error) });
             } finally {
-              // One authenticated connection intentionally serializes requests. This bounds
-              // native Harness concurrency at one while the client bounds queued requests.
+              release();
             }
-          })
-          .finally(() => {
-            state.queuedFrames -= 1;
-            scheduleIdle();
-          })
+          })().catch(() => {
+            socket.destroy();
+          });
+          return;
+        }
+        if (isUrgent(parsed.data)) {
+          void dispatch(parsed.data)
+            .finally(release)
+            .catch(() => {
+              socket.destroy();
+            });
+          return;
+        }
+        state.queue = state.queue
+          .then(() => dispatch(parsed.data))
+          .finally(release)
           .catch(() => {
             socket.destroy();
           });

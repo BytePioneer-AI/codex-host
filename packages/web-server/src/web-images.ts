@@ -183,7 +183,10 @@ function viewProjectLink(path: string, cwd: string | undefined) {
 }
 
 /** Bounded, read-only local raster access for authenticated media or authorized Thread attachments. */
-export function readImageFile(path: string, nativeViewCwd?: string): Buffer {
+export function readImageFile(
+  path: string,
+  nativeViewCwd?: string | (() => string | undefined),
+): Buffer {
   // Harness-written image links carry the POSIX-style drive prefix (`/D:/…`)
   // the workspace file service canonicalizes; Windows resolution would
   // otherwise read it as a `D:` directory under the current drive. A directory
@@ -203,8 +206,17 @@ export function readImageFile(path: string, nativeViewCwd?: string): Buffer {
     }
     if (lstatSync(path).isSymbolicLink()) throw new Error("Image symlink refused");
     const actual = realpathSync(path);
-    if (!sameImagePath(actual, expected, nativeViewCwd)) {
-      const link = viewProjectLink(path, nativeViewCwd);
+    // Only inspect reply text for a redirected Windows path, never for regular image reads.
+    if (
+      !sameImagePath(
+        actual,
+        expected,
+        typeof nativeViewCwd === "string" ? nativeViewCwd : undefined,
+      )
+    ) {
+      if (process.platform !== "win32") throw new Error("Image symlink refused");
+      const cwd = typeof nativeViewCwd === "function" ? nativeViewCwd() : nativeViewCwd;
+      const link = viewProjectLink(path, cwd);
       if (!link || !link.matches(readlinkSync(link.directory), actual))
         throw new Error("Image symlink refused");
       path = actual;

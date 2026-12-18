@@ -205,6 +205,34 @@ it("places a promoted child's subtree in pins using Host parents, outside the or
   assert.deepEqual(rowState.pinnedSessionIds, ["b"]);
 });
 
+it("dates a group by its newest ordinary Thread, including delegated children and pinned rows", () => {
+  const list = catalog(
+    row("a", null, 10),
+    row("a-child", "a", 100),
+    row("b", null, 50),
+    row("p", null, 70),
+  );
+  const rowState = { ...state, pinnedSessionIds: [id("p")] };
+  const groups = deriveGroups(
+    list,
+    [workspace("A", "a", "a-child"), workspace("B", "b"), workspace("P", "p"), workspace("none")],
+    rowState,
+    new Map(),
+    { expandedGroups: [], excludePinned: true },
+  );
+  assert.deepEqual(
+    groups
+      .filter((group) => group.workspaceId !== undefined)
+      .map((group) => [group.key, group.lastActivityAt]),
+    [
+      ["A", 100],
+      ["B", 50],
+      ["P", 70],
+      ["none", undefined],
+    ],
+  );
+});
+
 it("pins a whole subtree once, outside ordinary workspace and flat roots", () => {
   const list = catalog(row("a"), row("b", "a"), row("other"));
   const rowState = { ...state, pinnedSessionIds: [id("a")] };

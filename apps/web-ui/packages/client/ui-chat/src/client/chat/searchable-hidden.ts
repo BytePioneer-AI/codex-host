@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { syncFirstVisibleColumnChild } from "./use-chat-viewport.ts";
 
 export const SEARCHABLE_HYDRATION_DELAY_MS = 150;
 /**
@@ -272,6 +273,9 @@ export function useSearchableHidden(
     }
     if (hidden) element.setAttribute("hidden", "until-found");
     else element.removeAttribute("hidden");
+    if (element.parentElement?.hasAttribute("data-chat-flow")) {
+      syncFirstVisibleColumnChild(element.parentElement);
+    }
   }, [hidden, reveal]);
   useEffect(() => {
     const element = ref.current;

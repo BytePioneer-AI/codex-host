@@ -18,6 +18,7 @@ import {
   canCommitSectionDrop,
   createSectionMoveCoordinator,
   findSessionCustomSection,
+  isInsideSectionDropExclusion,
   isManageableCustomSection,
   localReorderGapTarget,
   isSectionMovableSession,
@@ -1010,5 +1011,48 @@ describe("mixed Codex and external Harness sidebar section projection", () => {
       restarted.groups.find((g) => g.key === localWorkspace.workspaceId)?.sessions.map((n) => n.id),
       [sid("ext-proj"), sid("codex-older")],
     );
+  });
+});
+
+describe("isInsideSectionDropExclusion", () => {
+  // Node has no DOM: stand in for `Element` with the one method the check uses.
+  class FakeElement {
+    constructor(
+      private readonly attribute?: string,
+      private readonly parent?: FakeElement,
+    ) {}
+    closest(selector: string) {
+      for (let element: FakeElement | undefined = this; element; element = element.parent) {
+        if (selector.split(/,\s*/).includes(`[${element.attribute}]`)) return element;
+      }
+      return null;
+    }
+  }
+  it("excludes custom-section gaps and Group Chats from unsectioned hover and drop", () => {
+    const previousElement = Object.getOwnPropertyDescriptor(globalThis, "Element");
+    Object.defineProperty(globalThis, "Element", {
+      value: FakeElement,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const customSection = new FakeElement("data-sidebar-custom-section");
+      const groups = new FakeElement("data-sidebar-group-chats");
+      const groupsHeading = new FakeElement("data-sidebar-group-chats", groups);
+      for (const target of [
+        new FakeElement(undefined, customSection),
+        groups,
+        new FakeElement(undefined, groups),
+        groupsHeading,
+        new FakeElement(undefined, groupsHeading),
+      ]) {
+        assert.equal(isInsideSectionDropExclusion(target), true);
+      }
+      assert.equal(isInsideSectionDropExclusion(new FakeElement()), false);
+      assert.equal(isInsideSectionDropExclusion(new EventTarget()), false);
+    } finally {
+      if (previousElement === undefined) delete (globalThis as { Element?: unknown }).Element;
+      else Object.defineProperty(globalThis, "Element", previousElement);
+    }
   });
 });

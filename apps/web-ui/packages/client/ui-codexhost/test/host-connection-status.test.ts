@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { resolveHostConnectionNotice } from "../src/client/HostConnectionStatus.tsx";
+import {
+  resolveHostConnectionNotice,
+  resolveHostConnectionToast,
+} from "../src/client/HostConnectionStatus.tsx";
 
 describe("resolveHostConnectionNotice", () => {
   it("suppresses downstream remote history error while host is reconnecting", () => {
@@ -119,5 +122,78 @@ describe("resolveHostConnectionNotice", () => {
         openState: "ready",
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("resolveHostConnectionToast", () => {
+  it("suppresses passive peer disconnect message while host is reconnecting", () => {
+    const notice = resolveHostConnectionNotice({
+      carrier: "connected",
+      computer: false,
+      noticeRecovery: false,
+      host: "reconnecting",
+      openState: "ready",
+    });
+    expect(
+      resolveHostConnectionToast({
+        nativeInteractionError: null,
+        nativeConnection: {
+          state: "reconnecting",
+          message: "Remote peer offline; check its connection.",
+        },
+        notice,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("suppresses passive connection message when carrier connection banner is active", () => {
+    const notice = resolveHostConnectionNotice({
+      carrier: "disconnected",
+      computer: false,
+      noticeRecovery: true,
+      host: "connected",
+    });
+    expect(
+      resolveHostConnectionToast({
+        nativeInteractionError: null,
+        nativeConnection: {
+          state: "connected",
+          message: "Remote peer offline; check its connection.",
+        },
+        notice,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("preserves explicit user-initiated interaction errors even while reconnecting", () => {
+    const notice = resolveHostConnectionNotice({
+      carrier: "connected",
+      computer: false,
+      noticeRecovery: false,
+      host: "reconnecting",
+    });
+    expect(
+      resolveHostConnectionToast({
+        nativeInteractionError: "Approval failed: request expired",
+        nativeConnection: {
+          state: "reconnecting",
+          message: "Remote peer offline; check its connection.",
+        },
+        notice,
+      }),
+    ).toBe("Approval failed: request expired");
+  });
+
+  it("shows non-disconnect connection warnings when connected without a connection banner", () => {
+    expect(
+      resolveHostConnectionToast({
+        nativeInteractionError: null,
+        nativeConnection: {
+          state: "connected",
+          message: "Remote peer restarted",
+        },
+        notice: undefined,
+      }),
+    ).toBe("Remote peer restarted");
   });
 });

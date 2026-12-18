@@ -9,6 +9,7 @@ import type { TabId } from "@deepseek-ai/dsh-client-ui-dockkit";
 import { InlineTextEditor } from "../src/client/InlineTextEditor.tsx";
 import { MarkdownToc } from "../src/client/markdown/MarkdownToc.tsx";
 import { en, type SidebarDocumentPreviewKey } from "../src/client/locales.ts";
+import { IMAGE_BODY_ID, imageBodyDefinition } from "../src/client/image/index.ts";
 import { MARKDOWN_BODY_ID } from "../src/client/markdown/index.ts";
 import { PLAIN_BODY_ID } from "../src/client/text/index.ts";
 import { createTextStore, editDocumentKey, type TextStore } from "../src/client/store.ts";
@@ -784,5 +785,147 @@ describe("Inline edit & TOC DOM regressions", () => {
         delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
       }
     }
+  });
+
+  it("replaces a document tab in-place with Files when a directory error arrives and shows image loading copy for pending images", async () => {
+    const sessionId = "web-remote:peer-1:t1" as SessionId;
+    const tabId = "tab-dir-1" as TabId;
+    const storeHandle = createTextStore();
+    const instance = storeHandle.create(sessionId);
+    const openTab = vi.fn();
+    const controller = new AbortController();
+    const directoryFailure = {
+      name: "RemoteError",
+      isDSHRemoteError: true,
+      code: "workspace-file/not-regular-file",
+      message: '"docs/guides" is a directory',
+      details: { path: "docs/guides", kind: "directory" },
+    };
+
+    const useStore = <Selected>(
+      selector: (state: ReturnType<typeof instance.getSnapshot>) => Selected,
+    ): Selected =>
+      useSyncExternalStore(
+        instance.subscribe,
+        () => selector(instance.getSnapshot()),
+        () => selector(instance.getSnapshot()),
+      );
+
+    function DirectoryHarness() {
+      return createElement(TextPreview, {
+        useTabInfo: (() => ({
+          tab: {
+            id: tabId,
+            kind: "text",
+            contentId: `dsh-resource://file/session/${sessionId}/docs/guides`,
+            title: "guides",
+            navigation: { revision: 1, params: undefined },
+            signal: controller.signal,
+            actions: { bindCommands: () => () => {}, openTab },
+          },
+        })) as never,
+        useSessions: () => undefined as never,
+        useResource: () => ({
+          status: "failed" as const,
+          value: undefined,
+          failure: directoryFailure as never,
+        }),
+        useStore: useStore as never,
+        actions: instance.actions as never,
+        loadPage: vi.fn(),
+        reloadPages: vi.fn(),
+        loadAll: vi.fn(),
+        reloadAll: vi.fn(),
+        prepareRenderer: vi.fn(),
+        syncSavedVersion: vi.fn(),
+        useDocumentPreviews: ((selector: (defs: readonly unknown[]) => unknown) =>
+          selector([
+            {
+              id: PLAIN_BODY_ID,
+              extensions: ["txt"],
+              priority: "builtin",
+              title: () => "Plain text",
+              loading: "text-pages",
+              wrap: true,
+              sourceLines: true,
+            },
+          ])) as never,
+        renderSlot: () => null,
+        t: translate as never,
+        addResource: vi.fn(),
+        setResources: vi.fn(),
+        openExternal: vi.fn(),
+        writeFile: vi.fn(),
+        readAllBytes: vi.fn(),
+        inputActions: undefined as never,
+      });
+    }
+
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(createElement(DirectoryHarness));
+    });
+    await flushMicrotasks();
+
+    expect(openTab).toHaveBeenCalledTimes(1);
+    expect(openTab).toHaveBeenCalledWith("files", {
+      replaceTab: true,
+      params: { directory: "docs/guides" },
+    });
+    expect(host.querySelector("[data-textpreview-failed]")).toBeNull();
+    expect(host.querySelector('[data-textpreview-state="loading"]')).not.toBeNull();
+
+    // Pending image preview renders image-specific loading copy immediately.
+    const imageTabId = "tab-img-1" as TabId;
+    instance.actions.loading(imageTabId, "bytes-complete", undefined);
+    function ImageLoadingHarness() {
+      return createElement(TextPreview, {
+        useTabInfo: (() => ({
+          tab: {
+            id: imageTabId,
+            kind: "text",
+            contentId: `dsh-resource://file/session/${sessionId}/before.png`,
+            title: "before.png",
+            navigation: { revision: 1, params: undefined },
+            signal: controller.signal,
+            actions: { bindCommands: () => () => {}, openTab: vi.fn() },
+          },
+        })) as never,
+        useSessions: () => undefined as never,
+        useResource: () => ({
+          status: "loading" as const,
+          value: undefined,
+          failure: undefined,
+        }),
+        useStore: useStore as never,
+        actions: instance.actions as never,
+        loadPage: vi.fn(),
+        reloadPages: vi.fn(),
+        loadAll: vi.fn(),
+        reloadAll: vi.fn(),
+        prepareRenderer: vi.fn(),
+        syncSavedVersion: vi.fn(),
+        useDocumentPreviews: ((selector: (defs: readonly unknown[]) => unknown) =>
+          selector([imageBodyDefinition(() => "Image")])) as never,
+        renderSlot: () => null,
+        t: translate as never,
+        addResource: vi.fn(),
+        setResources: vi.fn(),
+        openExternal: vi.fn(),
+        writeFile: vi.fn(),
+        readAllBytes: vi.fn(),
+        inputActions: undefined as never,
+      });
+    }
+
+    await act(async () => {
+      root?.render(createElement(ImageLoadingHarness));
+    });
+    await flushMicrotasks();
+
+    const loadingNode = host.querySelector("[data-document-loading]");
+    expect(loadingNode).not.toBeNull();
+    expect(loadingNode?.textContent).toContain("Loading image...");
+    expect(IMAGE_BODY_ID).toContain("image");
   });
 });

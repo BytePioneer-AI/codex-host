@@ -54,7 +54,7 @@
 | `CODEXHOST_DEFAULT_WORKSPACE` | 前台 `web-server` 默认工作区根目录。 | `~/codexhost-workspace` | CLI `--workspace` |
 | `CODEXHOST_HARNESSES` | 逗号分隔的前台 Web 启用 Harness 列表（`all` 表示全部）。 | 启用全部已打包会话 Harness | CLI `--harness` |
 | `CODEXHOST_IMPORT_RECENT` | 启动前台 `web-server` 时自动导入最近原生会话的条数上限。 | 未设置（不自动导入） | CLI `--import-recent` |
-| `CODEXHOST_BROWSER_EXECUTABLE` | 指定 Web 侧栏内置浏览器启动的 Chrome/Edge/Chromium 可执行文件路径。 | 自动依次查找 Chrome、Edge 与 Playwright Chromium | 无 |
+| `CODEXHOST_BROWSER_EXECUTABLE` | 指定 Web 侧栏内置浏览器启动的 Chrome/Edge/Chromium 可执行文件路径。 | 自动依次查找 Chrome、Edge、（Linux 上）系统 Chromium 与 Playwright Chromium | 无 |
 | `CODEXHOST_EXTERNAL_CLIENT_PORT` | 指定本机外部客户端 / 委派 HTTP 监听端口（绑定 `127.0.0.1`）。 | `4398` | 无 |
 | `CODEXHOST_CLIENT_TOKEN` | 外部 CLI / MCP 客户端连接本机 Host 监听端口时使用的 Bearer Token。 | 同用户本机 CLI 自动认证 | 优先使用 `CODEXHOST_CLIENT_TOKEN_FILE` |
 | `CODEXHOST_CLIENT_TOKEN_FILE` | 包含外部客户端 Bearer Token 的本地文件路径。 | 未设置 | 同用户本机 CLI 自动认证 |

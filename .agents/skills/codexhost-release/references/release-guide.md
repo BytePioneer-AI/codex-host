@@ -74,87 +74,74 @@ codexhost v<version>
 
 本次更新带来 Composer 命令按钮和 Grok 上下文压缩，并改进了 Windows 和手机端体验。
 
-### ⌨️ Composer 更好用
-输入框旁新增 Harness 命令按钮，模型列表支持搜索；设置页可以复制 Agent 连接诊断。
+### ⌨️ Composer 命令按钮与模型搜索
+输入框旁新增 Harness 命令按钮，模型列表支持搜索。
 — @maintainer · @contributor-a
 
-### 🗜 Grok 可以压缩上下文
-对话过长时可以自动或手动压缩，压缩后继续在同一个 Thread 里对话。
+### 🗜 Grok 上下文压缩
+支持自动或手动压缩长对话上下文，压缩后可在同一个 Thread 内继续对话。
 — @contributor-b
-
-## 📋 完整更新清单
-
-<details>
-<summary>展开查看全部新功能（3 项）与修复（3 项）</summary>
-
-### 🚀 新功能
-- Composer：新增 Harness 命令按钮 (#123)
-- 模型选择器：支持搜索
-- 设置：可以复制 Agent 连接诊断
-
-### 🐛 修复
-- Usage：对话过程中不再停止更新 (#126, #127)
-- Linux：Inspector 无法打开 Codex Desktop
-- 另有 12 项稳定性修复
-- ⚠️ 已知问题：<一句话>
-
-</details>
 
 ---
 
 This release brings a Composer commands button and Grok context compaction, with improvements to Windows and mobile.
 
-### ⌨️ Better Composer
-A Harness commands button sits next to the input, and the model list is searchable; Settings can copy Agent connection diagnostics.
+### ⌨️ Composer commands & searchable model picker
+A Harness commands button now sits next to the input, and the model list supports search.
 — @maintainer · @contributor-a
 
 ### 🗜 Grok context compaction
-Compact long conversations automatically or on demand, then keep going in the same Thread.
+Long conversations can now be compacted automatically or on demand without leaving the Thread.
 — @contributor-b
 
-## 📋 Full Changelog
+## 📋 完整更新清单与致谢 / Full Changelog & Thanks
 
 <details>
-<summary>Show all features (3) and fixes (3)</summary>
+<summary>展开查看完整更新清单与致谢 / Show full changelog & thanks</summary>
+
+### 🚀 新功能
+- Composer：新增 Harness 命令按钮 (#123)
+- 模型选择器：支持搜索
+- 设置：支持复制 Agent 连接诊断
+
+### 🐛 修复
+- Usage：对话过程中不再停止更新 (#126, #127)
+- Linux：修复 Inspector 无法打开 Codex Desktop
+- 另有 12 项稳定性修复
+- ⚠️ 已知问题：<一句话>
 
 ### 🚀 Features
-- Composer: Harness commands button (#123)
-- Model picker: search
+- Composer: add Harness commands button (#123)
+- Model picker: add search
 - Settings: copy Agent connection diagnostics
 
 ### 🐛 Fixes
-- Usage: stopped updating during a conversation (#126, #127)
-- Linux: Inspector could not open Codex Desktop
+- Usage: no longer stops updating mid-conversation (#126, #127)
+- Linux: fix Inspector failing to open Codex Desktop
 - 12 more stability fixes
 - ⚠️ Known issue: <one sentence>
 
-</details>
-
-## Install & Upgrade
-- New install: `npm install -g @codexhost/cli`, or download the installer for your platform from Assets below.
-- Upgrade: `codexhost update`. For npm installs, run `codexhost stop` before reinstalling.
-- macOS "cannot verify this app": `xattr -dr com.apple.quarantine /Applications/codexhost.app`
-- More: [README](https://github.com/BytePioneer-AI/codex-host#readme)
-
-## 🙏 致谢 / Thanks
+### 🙏 致谢 / Thanks
 @maintainer · @contributor-a (#123, #124) · @contributor-b (#125)
+
+</details>
 ````
 
 ### Release Notes 写作规范
 
-读者主要有两类：在应用内更新页看全文、想知道跟自己有没有关系的现有用户；在 GitHub 下载安装包的新用户。应用内会渲染整篇正文，所以中文在前，安装说明压到最后几行。
+读者主要有两类：在应用内更新弹窗看版本要点的现有用户；在 GitHub 下载安装包的新用户。Tag 正文保持精炼纯净，顶部下载跳转行和底部极简下载区由发布流水线在创建 GitHub Release 时自动拼装，**不要在 Tag 正文中手写下载链接、安装/升级命令或 `## Install & Upgrade`**。
 
-- **结构**：一句话总结 → 主题 → `## 📋 完整更新清单`（内部用 `<details><summary>...</summary>...</details>` 默认折叠 `### 🚀 新功能` 与 `### 🐛 修复` 明细）→ `---` → 同结构英文（`## 📋 Full Changelog` 下同样折叠 `### 🚀 Features` 与 `### 🐛 Fixes`）→ Install & Upgrade → 致谢。总结和主题前不加栏目标题；`## 📋 完整更新清单` / `## 📋 Full Changelog` 保留 `## ` 二级标题以确保老版本应用内更新公告解析器按首个 `## ` 截断而不吞入明细。有破坏性变更时，在总结之后、主题之前单列 `## ⚠️ 破坏性变更`（不折叠），英文同样处理。
-- **应用内更新公告**：总结和主题会作为该版本的应用内更新公告，在用户升级后弹出，规则见 [更新公告](../../../../docs/product/release-announcement.md)。没有主题的 Release 不弹公告。发布后修改 Release 正文，只影响尚未确认的用户和手动查看。
-- **一句话总结**：正文第一段，`本次更新带来……，并改进了……。`，点出最重要的两三件事和涉及的方面。
-- **主题**：4～7 个，按用户能感知的方面归并（一个主题可以合并多个 PR 和修复），每个主题三行：`### <图标> <短标题>`、一两句说明（写用户现在能做什么、哪些问题不再出现，多件事用分号隔开，不带 PR 编号）、`— @a · @b`（该主题涉及 PR 的作者，维护者直接提交的记维护者）。图标每个主题不同。每位贡献者至少出现在一个主题里。
-- **新功能 / 修复**：每条只写一件事，一句话。开头写关键词（Harness 名、平台或功能区，如 `Claude Code：`、`Windows：`），方便用户扫到跟自己相关的条目。新功能写用户能做什么；修复写用户遇到过的现象，不写原因和实现。新功能不超过约 10 条，修复不超过约 16 条，其余合并为最后一条"另有 N 项…修复"。
+- **结构**：中文（一句摘要 → 精炼要点）→ `---` → 英文（同结构）→ 底部单一 `## 📋 完整更新清单与致谢 / Full Changelog & Thanks`（内部用单个 `<details><summary>...</summary>...</details>` 默认折叠完整中英文清单与 `### 🙏 致谢 / Thanks`）。摘要和要点前不加 `## ` 二级标题；`## 📋 完整更新清单与致谢 / Full Changelog & Thanks` 保留 `## ` 二级标题，使应用内更新公告解析器按首个 `## ` 截断，只提取精炼要点而不吞入折叠明细。有破坏性变更时，在摘要之后、要点之前用 `### ⚠️ 破坏性变更` 单列（不使用 `## ` 以免截断要点），英文同样处理。
+- **应用内更新公告**：总结和 `###` 要点会作为该版本的应用内更新公告，在用户升级后弹出，规则见 [更新公告](../../../../docs/product/release-announcement.md)。`release-manifest.json` 继续读取原始纯净的 Tag 正文（不含 CI 自动拼装的顶部跳转与底部下载区），确保客户端弹窗 100% 向后兼容；没有 `###` 要点的 Release 不弹公告。发布后修改 Release 正文，只影响尚未确认的用户和手动查看。
+- **一句摘要**：正文第一段，`本次更新带来……，并改进了……。`，点出最重要的两三件事和涉及的方面。
+- **精炼要点**：3～6 个，按用户能感知的方面归并（一个要点可以合并多个 PR 和修复），每个要点保持精简三行：`### <图标> <短标题>`、一句精炼说明（直接写用户现在能做什么或哪些问题不再出现，不写大段散文，不带 PR 编号）、`— @a · @b`（该要点涉及 PR 的作者，维护者直接提交的记维护者）。图标每个要点不同，每位贡献者至少出现在一个要点里。
+- **完整更新清单（折叠内）**：每条只写一件事，一句话。开头写关键词（Harness 名、平台或功能区，如 `Claude Code：`、`Windows：`），方便用户扫到跟自己相关的条目。新功能写用户能做什么；修复写用户遇到过的现象，不写原因和实现。新功能不超过约 10 条，修复不超过约 16 条，其余合并为最后一条"另有 N 项…修复"。
 - **不写内部细节**：不出现内部名词、文件、字段和机制；不列 docs、chore、测试、CI 改动。
 - **已知问题**：没有固定栏目。有时在修复列表末尾加一行 `⚠️ 已知问题：…`，没有就不写。
 - **术语不翻译**：`codexhost`、`Harness`、`Composer`、`Thread`、`Fork`、`Model`、`Thinking` 等保持英文，嵌在中文句子里。
 - **Issue / PR 编号**：条目末尾写 `(#123)`，多个写 `(#123, #124)`。只标能从 Git 历史、GitHub 关联或 PR 内容核实的已合入编号；没有对应 PR 就不写。同一条的中英文使用相同编号。
-- **Install & Upgrade**：只写英文，固定 4 行，内容如模板。其余安装问题指向 README，不在 Release Notes 里重复。
-- **致谢**：放在最后，标题固定为 `## 🙏 致谢 / Thanks`（GitHub 会在正文下方自动生成头像区 Contributors，标题不能与它重名），一行用 ` · ` 分隔。以从上一个 Release Tag 到目标提交的实际 Git/GitHub 贡献者为准，使用 GitHub 用户名；同一人的多个提交身份合并；维护者也列入。有已合入 PR 时写 `@user (#123, #124)`，没有就只写用户名。测试机器人、合并机器人和纯自动化账号不列入。
+- **禁止手写安装/升级区**：顶部跳转与底部常用版本下载区由 CI 发布流水线自动拼装，Tag 正文中不要出现 `Install & Upgrade`、`npm install`、`codexhost update` 等升级或 CLI 命令。
+- **致谢**：放在底部单一 `<details>` 折叠内的 `### 🙏 致谢 / Thanks` 小节（保留 `### ` 三级标题，且不放外层以免与 GitHub 原生 Contributors 头像区冲突），一行用 ` · ` 分隔。以从上一个 Release Tag 到目标提交的实际 Git/GitHub 贡献者为准，使用 GitHub 用户名；同一人的多个提交身份合并；维护者也列入。有已合入 PR 时写 `@user (#123, #124)`，没有就只写用户名。测试机器人、合并机器人和纯自动化账号不列入。
 
 6. Release Notes 完成后，必须向用户展示全文并取得明确确认。用户未确认或要求修改时，必须暂停，不得创建或推送 Tag。
 
@@ -203,7 +190,8 @@ Tag 推送后，GitHub Actions 会自动：
 - 构建 macOS x64/arm64 DMG。
 - 发布 macOS、Windows、Linux 的 x64/arm64 共六个平台 npm 包和 `@codexhost/cli` 元包。
 - 根据版本及手动发布输入创建公开 GitHub Release Prerelease 或正式 Release；`test` 渠道不创建 GitHub Release。
-- GitHub Release 只上传四个安装包，不上传 npm tarball。
+- GitHub Release（与 CNB 镜像）正文由流水线自动在 Tag 正文顶部拼装锚点跳转、底部拼装常用安装包文件名与官网下载链接；`release-manifest.json` 仍保留原始纯净的 Tag 正文以兼容应用内更新弹窗。
+- GitHub Release 上传各平台安装包、Relay v2 二进制及 `release-manifest.json`，不上传 npm tarball。
 
 ## 失败处理
 

@@ -1745,6 +1745,56 @@ describe("single official runtime owner", () => {
     },
   );
 
+  it.each(["turn/start", "thread/queue/start"])(
+    "keeps %s live across an early idle read and a history page overtaken by turn/started",
+    async (method) => {
+      const f = fixture();
+      const { client } = f.attach();
+      const threadId = "thread-one";
+      const turn = { id: "turn-one", status: "inProgress", items: [] };
+      try {
+        await f.owner.start();
+        await client.initialize(initialization);
+        f.gate.initialized();
+        await client.request("thread/start", {});
+        const connection = f.connection();
+        connection.setResponse(({ id, method }) => {
+          if (method === "thread/read")
+            return {
+              id: id ?? null,
+              result: { thread: { id: threadId, status: { type: "idle" } } },
+            };
+          if (method === "thread/turns/list") {
+            connection.emit({ method: "turn/started", params: { threadId, turn } });
+            return {
+              id: id ?? null,
+              result: { data: [{ ...turn, status: "interrupted", completedAt: null }] },
+            };
+          }
+          return { id: id ?? null, result: { turn } };
+        });
+        await client.request(
+          method,
+          method === "turn/start"
+            ? { threadId, input: [] }
+            : { threadId, queuedSubmissionId: "submission" },
+        );
+        const read = () => client.request("thread/read", { threadId, includeTurns: false });
+        await read();
+        expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
+        await client.request("thread/turns/list", { threadId, sortDirection: "desc" });
+        expect(f.owner.activeTurnId(threadId)).toBe(turn.id);
+        // A fresh idle read can still reconcile a missed completion.
+        await read();
+        expect(f.owner.hasActiveWork).toBe(false);
+        expect(f.owner.isTurnCompleted(threadId, turn.id)).toBe(true);
+      } finally {
+        client.close();
+        await f.owner.stop();
+      }
+    },
+  );
+
   it("does not clear a successor Turn when a stale turn/completed arrives on another connection", async () => {
     const f = fixture();
     const a = f.attach();

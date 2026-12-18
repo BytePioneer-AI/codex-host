@@ -8,12 +8,6 @@ import { Toast, useSustainedRecovery } from "@deepseek-ai/dsh-client-ui-primitiv
 import css from "./HostConnectionStatus.module.css";
 import { computerOffline } from "./auth-watch.ts";
 
-declare module "@deepseek-ai/dsh-session-projection/types" {
-  interface SessionProjectionMap {
-    nativeInteractionError: string | null;
-  }
-}
-
 export type HostConnectionNotice =
   | {
       readonly kind: "connection";

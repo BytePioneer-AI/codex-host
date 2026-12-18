@@ -48,10 +48,6 @@
       "types": "./dist/remote-peers-pure.d.ts",
       "import": "./dist/remote-peers-pure.js"
     },
-    "./attachments": {
-      "types": "./dist/attachments.d.ts",
-      "import": "./dist/attachments.js"
-    },
     "./group-chat": {
       "types": "./dist/group-chat-pure.d.ts",
       "import": "./dist/group-chat-pure.js"

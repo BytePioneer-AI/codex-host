@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   formatGroupMemberMentionLink,
-  type GroupAttachment,
   type GroupMember,
   type GroupMessage,
+  type GroupPostAttachment,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -468,7 +468,7 @@ describe("buildEditedQueuedMessage and GroupMessageQueueStore", () => {
   it("keeps an expired-claim attachment queued with a reselect error and still allows removal", async () => {
     const store = new GroupMessageQueueStore();
     const roomId = "11111111-1111-4111-8111-111111111111";
-    const attachment: GroupAttachment = {
+    const attachment: GroupPostAttachment = {
       kind: "file",
       attachmentId: "web-file:" + "d".repeat(64) + "/requirements.pdf",
       name: "requirements.pdf",

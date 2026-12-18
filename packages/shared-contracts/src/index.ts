@@ -1,4 +1,3 @@
-export * from "./attachments.js";
 export * from "./client-channel.js";
 export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
@@ -90,12 +89,8 @@ export {
 export * from "./agent-role.js";
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
-  GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES,
   GROUP_ATTACHMENT_CHUNK_BYTES,
-  GROUP_ATTACHMENT_CLAIM_TTL_MS,
-  GROUP_ATTACHMENT_HANDLE_IDLE_TTL_MS,
   GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS,
-  GROUP_ATTACHMENT_UPLOAD_IDLE_TTL_MS,
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   GROUP_MEMBER_MENTION_SCHEME,

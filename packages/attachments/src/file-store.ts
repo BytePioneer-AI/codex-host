@@ -9,15 +9,17 @@ import {
   ATTACHMENT_FILE_DIRECTORY,
   WEB_FILE_ATTACHMENT_PREFIX,
 } from "./constants.js";
-import { WEB_FILE_ATTACHMENT_NAME_MAX_BYTES } from "@codexhost/shared-contracts/attachments";
 import { AttachmentStoreError } from "./errors.js";
+
+const WEB_FILE_ATTACHMENT_HASH_LENGTH = 64;
+const WEB_FILE_ATTACHMENT_NAME_MAX_BYTES = 160;
 
 export interface WebFileRef {
   attachmentId: string;
   name: string;
   bytes: number;
 }
-export interface StoredAttachmentFile {
+interface StoredAttachmentFile {
   readonly path: string;
   readonly file: WebFileRef;
   readonly hash: string;
@@ -58,15 +60,87 @@ function fitName(clean: string, limit: number): string {
   return kept ? `attachment${kept}` : trimName(truncateBytes(clean, limit));
 }
 
+/** NFC, filesystem-illegal characters become `_`, trailing dots and spaces drop. */
+function cleanName(name: string): string {
+  return trimName(name.normalize("NFC").replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/gu, "_"));
+}
+
 /** Idempotent: `reference()` accepts a stored object only when its name is already safe. */
-export function safeAttachmentName(name = "attachment"): string {
-  const clean = trimName(name.normalize("NFC").replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/gu, "_"));
-  let result = fitName(clean, WEB_FILE_ATTACHMENT_NAME_MAX_BYTES);
+function safeAttachmentName(name = "attachment"): string {
+  let result = fitName(cleanName(name), WEB_FILE_ATTACHMENT_NAME_MAX_BYTES);
   // Check device names on the final name: trimming a cut can expose one ("CON   .txt").
   // The prefix gets its byte from the name so the result stays within the limit.
   if (RESERVED_NAME.test(result))
     result = `_${fitName(result, WEB_FILE_ATTACHMENT_NAME_MAX_BYTES - 1)}`;
   return result || "attachment";
+}
+
+/** Longest prefix of `value` whose percent-encoded form stays within `encoded` characters and whose UTF-8 form stays within `bytes`, never splitting a code point. */
+function truncateEncoded(value: string, encoded: number, bytes: number): string {
+  let result = "";
+  for (const char of value) {
+    if (
+      encodeURIComponent(result + char).length > encoded ||
+      Buffer.byteLength(result + char) > bytes
+    )
+      break;
+    result += char;
+  }
+  return result;
+}
+
+/**
+ * Storage name whose `web-file:<sha256>/<encodedName>` managed ID stays within `idMaxLength`
+ * characters, so Desktop uploads stay readable by older contract versions. Shortens only when
+ * the sanitized name is over-long — UTF-8 bytes past the storage cap or the encoded form past
+ * the ID budget; the shortened name keeps a readable prefix, a stable digest of the original
+ * full name, and a short extension, so same-content uploads with different long names never
+ * share a storage name. The result is always a `safeAttachmentName` fixed point (Web and Host
+ * can both open the stored object).
+ */
+export function safeAttachmentNameForId(name: string, idMaxLength: number): string {
+  const clean = cleanName(name);
+  // `safeAttachmentName` prefixes Windows device names with "_"; reserve that extra character.
+  const reservedNamePrefix = RESERVED_NAME.test(clean) ? 1 : 0;
+  const byteBudget = WEB_FILE_ATTACHMENT_NAME_MAX_BYTES - reservedNamePrefix;
+  const budget =
+    idMaxLength -
+    WEB_FILE_ATTACHMENT_PREFIX.length -
+    WEB_FILE_ATTACHMENT_HASH_LENGTH -
+    1 -
+    reservedNamePrefix;
+  if (Buffer.byteLength(clean) <= byteBudget && encodeURIComponent(clean).length <= budget)
+    return safeAttachmentName(name);
+  // Truncation drops trailing distinguishing characters (…稿A vs …稿B), so the digest of the
+  // original name is what keeps distinct uploads on distinct storage names.
+  const extension = /\.[^. ]+$/u.exec(clean)?.[0] ?? "";
+  const kept = Buffer.byteLength(extension) <= MAX_EXTENSION_BYTES ? extension : "";
+  const suffix = `~${createHash("sha256").update(name).digest("hex").slice(0, 8)}${kept}`;
+  const stem = truncateEncoded(
+    clean.slice(0, clean.length - kept.length),
+    budget - encodeURIComponent(suffix).length,
+    byteBudget - Buffer.byteLength(suffix),
+  );
+  return safeAttachmentName(`${stem}${suffix}`);
+}
+
+/** Message attachment names are capped at the Group Chat contract's 256 characters. */
+const ATTACHMENT_NAME_MAX_CHARS = 256;
+
+/**
+ * Message display name: the same character cleaning as `safeAttachmentName` (NFC, filesystem
+ * and control characters become `_`, trailing dots and spaces drop) without the storage byte
+ * cap, so legal long display names survive. NFC can expand a schema-valid upload name past the
+ * contract's attachment-name limit, so an over-long result is cut as a fallback.
+ */
+export function safeAttachmentDisplayName(name: string): string {
+  const clean = cleanName(name);
+  if (clean.length <= ATTACHMENT_NAME_MAX_CHARS) return clean || "attachment";
+  let cut = clean.slice(0, ATTACHMENT_NAME_MAX_CHARS);
+  // Never leave half of a surrogate pair at the cut.
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return trimName(cut) || "attachment";
 }
 
 function fileRef(path: string, name: string, bytes: number): WebFileRef {

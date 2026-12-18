@@ -92,10 +92,6 @@ export type GroupRpcTransport = <TResult>(
 
 let customTransport: GroupRpcTransport | undefined;
 let attachmentsUploadEnabled = true;
-let hostAttachmentsEnabled = false;
-let remoteAttachmentsEnabled = true;
-let workspaceMediaEnabled = true;
-let remoteMediaEnabled = true;
 
 /** Override the Group Chat RPC transport (e.g. Codex Desktop Host IPC instead of Web HTTP). */
 export function setGroupRpcTransport(transport: GroupRpcTransport | undefined): void {
@@ -107,42 +103,32 @@ export function hasCustomGroupRpcTransport(): boolean {
   return customTransport !== undefined;
 }
 
+/**
+ * The currently installed custom transport, if any. Attachment transfers read it once at start
+ * and keep sending every later read, write, abort, and release to that instance, so a mid-flight
+ * `setGroupRpcTransport` swap or removal cannot reroute cleanup to HTTP or another Host.
+ */
+export function getGroupRpcTransport(): GroupRpcTransport | undefined {
+  return customTransport;
+}
+
 /** Enable or disable HTTP attachment uploads (disabled in hosts without Web upload routes). */
 export function setGroupAttachmentsEnabled(enabled: boolean): void {
   attachmentsUploadEnabled = enabled;
-}
-
-/** Narrow surfaces that share the Group Chat UI but own different media/transport routes. */
-export function setGroupAttachmentCapabilities(capabilities: {
-  readonly hostAttachments?: boolean;
-  readonly remoteAttachments?: boolean;
-  readonly workspaceMedia?: boolean;
-  readonly remoteMedia?: boolean;
-}): void {
-  if (capabilities.hostAttachments !== undefined)
-    hostAttachmentsEnabled = capabilities.hostAttachments;
-  if (capabilities.remoteAttachments !== undefined)
-    remoteAttachmentsEnabled = capabilities.remoteAttachments;
-  if (capabilities.workspaceMedia !== undefined)
-    workspaceMediaEnabled = capabilities.workspaceMedia;
-  if (capabilities.remoteMedia !== undefined) remoteMediaEnabled = capabilities.remoteMedia;
 }
 
 export function isGroupAttachmentsEnabled(): boolean {
   return attachmentsUploadEnabled;
 }
 
-/** Desktop Host transfers use room-bound claims, bounded queues, and cancellable reads. */
-export function isGroupHostAttachmentTransfersEnabled(): boolean {
-  return attachmentsUploadEnabled && hostAttachmentsEnabled;
-}
-
+/** Workspace file media requires the Web HTTP origin; Host-transport surfaces have none. */
 export function isGroupWorkspaceMediaEnabled(): boolean {
-  return attachmentsUploadEnabled && workspaceMediaEnabled;
+  return !hasCustomGroupRpcTransport() && attachmentsUploadEnabled;
 }
 
+/** Remote Peer file media requires the Web HTTP proxy; Host-transport surfaces have none. */
 export function isGroupRemoteMediaEnabled(): boolean {
-  return remoteMediaEnabled;
+  return !hasCustomGroupRpcTransport();
 }
 
 /** A failed Group Chat RPC, keeping the server's structured error code. */
@@ -163,7 +149,8 @@ interface GroupCallOptions {
 
 const READ_CALL_OPTIONS: GroupCallOptions = { timeoutMs: GROUP_REQUEST_TIMEOUT_MS };
 
-export async function groupCall<TResult>(
+/** Browser RPC invocation used by `groupsApi`; attachment transfers pin the transport instead. */
+async function groupCall<TResult>(
   method: string,
   args: Record<string, unknown>,
   options?: GroupCallOptions,
@@ -237,8 +224,9 @@ export function canUploadGroupAttachments(room: {
   readonly remote?: { readonly attachments?: boolean } | undefined;
 }): boolean {
   if (!isGroupAttachmentsEnabled()) return false;
+  // Host-transfer surfaces have no Web HTTP upload route for remote rooms.
   return (
-    room.remote === undefined || (remoteAttachmentsEnabled && room.remote.attachments === true)
+    room.remote === undefined || (!hasCustomGroupRpcTransport() && room.remote.attachments === true)
   );
 }
 

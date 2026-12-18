@@ -20,10 +20,6 @@ export const GROUP_NOTICE_MAX_LENGTH = 2_000;
 export const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
 export const GROUP_ATTACHMENT_CHUNK_BYTES = 256 * 1024;
 export const GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS = 2;
-export const GROUP_ATTACHMENT_UPLOAD_IDLE_TTL_MS = 10 * 60 * 1000;
-export const GROUP_ATTACHMENT_CLAIM_TTL_MS = 60 * 60 * 1000;
-export const GROUP_ATTACHMENT_HANDLE_IDLE_TTL_MS = 2 * 60 * 1000;
-export const GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES = 64 * 1024 * 1024;
 
 export function normalizeGroupFormerThreadIds<T extends string>(ids: readonly T[]): T[] {
   const recent = new Set<T>();

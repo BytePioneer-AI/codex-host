@@ -2,15 +2,16 @@
 import { randomUUID } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import {
-  AttachmentStoreError,
-  WEB_FILE_ATTACHMENT_PREFIX,
-  WebFileStore,
-  type WebFileRef,
-} from "@codexhost/attachments";
+import { WEB_FILE_ATTACHMENT_PREFIX, WebFileStore, type WebFileRef } from "@codexhost/attachments";
 import type { DataDir } from "./store.ts";
 import { RpcError } from "./transport.ts";
-import { WebImages, inspectImage, WEB_IMAGE_LIMITS, type WebImageRef } from "./web-images.ts";
+import {
+  inspectImage,
+  translateAttachmentStoreError,
+  WebImages,
+  WEB_IMAGE_LIMITS,
+  type WebImageRef,
+} from "./web-images.ts";
 
 export { WEB_FILE_ATTACHMENT_PREFIX };
 export type { WebFileRef };
@@ -93,17 +94,6 @@ export class WebFiles {
     return receiptId;
   }
 
-  private translate(error: unknown): never {
-    if (error instanceof AttachmentStoreError) {
-      throw new RpcError(
-        error.code,
-        error.message,
-        error.reason === undefined ? {} : { reason: error.reason },
-      );
-    }
-    throw error;
-  }
-
   async upload(
     sessionId: string,
     chunks: AsyncIterable<Uint8Array>,
@@ -137,7 +127,7 @@ export class WebFiles {
         });
         return { receiptId, file };
       } catch (error) {
-        this.translate(error);
+        translateAttachmentStoreError(error);
       }
     }
     try {
@@ -152,7 +142,7 @@ export class WebFiles {
       // on this response so the uploader can open the existing preview.
       return { receiptId, file: stored.file, nativePath: stored.path };
     } catch (error) {
-      this.translate(error);
+      translateAttachmentStoreError(error);
     }
   }
 
@@ -172,7 +162,7 @@ export class WebFiles {
         try {
           await this.store.verify(receipt.path, receipt.hash, receipt.file.bytes);
         } catch (error) {
-          this.translate(error);
+          translateAttachmentStoreError(error);
         }
       }
       files.push(receipt);
@@ -215,7 +205,7 @@ export class WebFiles {
     try {
       await this.store.verify(canonical, hash, file.bytes);
     } catch (error) {
-      this.translate(error);
+      translateAttachmentStoreError(error);
     }
     const receiptId = this.issueReceipt({
       sessionId,

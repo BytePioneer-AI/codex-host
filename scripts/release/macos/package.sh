@@ -45,6 +45,7 @@ for relative in \
   licenses/Claude-Agent-SDK-LICENSE.md \
   licenses/MCP-SDK-LICENSE.txt \
   licenses/diff-LICENSE.txt \
+  licenses/image-size-LICENSE.txt \
   licenses/zod-LICENSE.txt \
   THIRD_PARTY_NOTICES.txt; do
   test -f "$PAYLOAD_ROOT/$relative" || {

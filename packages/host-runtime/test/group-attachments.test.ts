@@ -13,12 +13,12 @@ import {
   GROUPS_ATTACHMENT_WRITE_METHOD,
   GROUPS_CREATE_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
-  WEB_FILE_ATTACHMENT_ID_MAX_LENGTH,
   groupMessageSchema,
   groupRoomSchema,
   groupsCreateResultSchema,
   groupsPostMessageResultSchema,
   type GroupAttachment,
+  type GroupAttachmentUpload,
   type GroupMessage,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
@@ -30,11 +30,11 @@ import type { SharedThreadPeer } from "../src/shared-thread-peer.js";
 import {
   DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE,
   GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE,
-  desktopGroupPostAttachmentClaimMissing,
+  groupPostBoundaryViolation,
   handleGroupRoomRequest,
   isGroupMethod,
-  nonDesktopGroupPostAttachmentClaimsPresent,
   type GroupRoomRpc,
+  type GroupRoomRequestBoundary,
 } from "../src/group-room-requests.js";
 import { createFixture, requestId, stopFixture, writeRequest } from "./app-server-host-fixture.js";
 
@@ -102,7 +102,7 @@ async function upload(
   bytes: Buffer,
   name: string,
   mediaType?: string,
-): Promise<GroupAttachment> {
+): Promise<GroupAttachmentUpload> {
   const { uploadId, chunkBytes } = await service.begin({
     roomId,
     name,
@@ -126,6 +126,10 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
+
+function desktopBoundary(service: GroupAttachmentsHost): GroupRoomRequestBoundary {
+  return { origin: "desktop", attachments: () => service };
+}
 
 describe("GroupAttachmentsHost", () => {
   it("routes every attachment transfer method through the Group room dispatcher", () => {
@@ -157,20 +161,33 @@ describe("GroupAttachmentsHost", () => {
     const bytes = Buffer.from("hello from desktop");
     const file = await upload(service, ROOM_ID, bytes, "../notes.txt");
     expect(file.kind).toBe("file");
+    // The display name keeps the safe character cleaning; the stored filename is the same
+    // sanitized fixed point Web and Host both open.
     expect(file.name).toBe(".._notes.txt");
-    expect(file.attachmentId).toMatch(/^web-file:[a-f0-9]{64}\//u);
+    expect(file.attachmentId).toMatch(/^web-file:[a-f0-9]{64}\/\.\._notes\.txt$/u);
     expect(file.path.startsWith(path.join(hostData, "web", "attachments", "files"))).toBe(true);
     expect(file.uploadId).toBeTypeOf("string");
-    expect(new WebFileStore(path.join(hostData, "web")).reference(file.path)).toEqual({
+    const webFiles = new WebFileStore(path.join(hostData, "web"));
+    expect(webFiles.reference(file.path)).toEqual({
       attachmentId: file.attachmentId,
-      name: file.name,
+      name: ".._notes.txt",
       bytes: bytes.length,
     });
+    // Web surfaces open the Host-written object through the same managed layout.
+    const webOpened = await webFiles.openByAttachmentId(file.attachmentId);
+    expect(webOpened).toBeDefined();
+    try {
+      expect(webOpened?.name).toBe(".._notes.txt");
+      expect((await webOpened?.handle.readFile())?.equals(bytes)).toBe(true);
+    } finally {
+      await webOpened?.handle.close();
+    }
 
     const forged = { ...file, path: path.join(hostData, "outside.txt") };
     const resolved = service.resolvePostAttachments(ROOM_ID, [forged]);
     expect(resolved.attachments?.[0]?.path).toBe(file.path);
-    expect(resolved.attachments?.[0]?.uploadId).toBeUndefined();
+    // Resolved history entries are plain GroupAttachment objects; the claim never persists.
+    expect(resolved.attachments?.[0]).not.toHaveProperty("uploadId");
     expect(() => service.resolvePostAttachments(OTHER_ROOM_ID, [forged])).toThrow(
       /no longer available/u,
     );
@@ -391,16 +408,20 @@ describe("GroupAttachmentsHost", () => {
         attachments: [{ ...uploaded, path: path.join(hostData, "forged.txt") }],
       },
     };
-    const response = await handleGroupRoomRequest(request as never, groups, service);
+    const response = await handleGroupRoomRequest(request as never, groups, {
+      origin: "desktop",
+      attachments: () => service,
+    });
     expect("result" in response).toBe(true);
     expect(posted?.[0]?.path).toBe(uploaded.path);
-    expect(posted?.[0]?.uploadId).toBeUndefined();
+    // The claim resolves to the stored attachment and never persists into the posted message.
+    expect(posted?.[0]).not.toHaveProperty("uploadId");
     expect(() => service.resolvePostAttachments(ROOM_ID, [uploaded])).toThrow(
       /no longer available/u,
     );
   });
 
-  it("keeps a real Chinese PDF filename valid through post and open after its web-file ID exceeds 256 characters", async () => {
+  it("keeps a real Chinese PDF filename postable and openable while its managed ID stays within 256 characters", async () => {
     const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-cjk-"));
     const messages: GroupMessage[] = [];
     const service = new GroupAttachmentsHost({
@@ -415,10 +436,48 @@ describe("GroupAttachmentsHost", () => {
     const fileName = "项目需求规格说明书最终修改版本设计文档评审稿.pdf";
     const bytes = Buffer.from("%PDF-1.4\nreal filename regression\n");
     const attachment = await upload(service, ROOM_ID, bytes, fileName);
+    // The display name survives unchanged; only the stored filename shortens.
     expect(attachment.name).toBe(fileName);
-    expect(attachment.attachmentId.length).toBe(276);
-    expect(attachment.attachmentId.length).toBeGreaterThan(256);
-    expect(attachment.attachmentId.length).toBeLessThanOrEqual(WEB_FILE_ATTACHMENT_ID_MAX_LENGTH);
+    expect(attachment.attachmentId.length).toBeLessThanOrEqual(256);
+    expect(attachment.attachmentId).toMatch(/^web-file:[a-f0-9]{64}\/[^\s]*\.pdf$/u);
+    // v0.47.1-era readers reject longer IDs, so the full message must satisfy the public schema;
+    // zod strips the claim when the upload result is parsed as history.
+    expect(groupMessageSchema.parse(makeMessage(ROOM_ID, attachment))).toBeDefined();
+    // Same bytes under different over-long names: the shortened storage names must stay
+    // distinct, or the IDs (message React keys and Host opens) collapse into one attachment.
+    const stem = fileName.slice(0, -4);
+    const twinA = await upload(service, ROOM_ID, bytes, `${stem}A.pdf`);
+    const twinB = await upload(service, ROOM_ID, bytes, `${stem}B.pdf`);
+    expect(twinA.name).toBe(`${stem}A.pdf`);
+    expect(twinB.name).toBe(`${stem}B.pdf`);
+    expect(twinA.attachmentId).not.toBe(twinB.attachmentId);
+    expect(twinA.path).not.toBe(twinB.path);
+    expect(twinA.attachmentId.length).toBeLessThanOrEqual(256);
+    expect(twinB.attachmentId.length).toBeLessThanOrEqual(256);
+    // ASCII names over the 160-byte storage cap (not just the encoded ID budget) shorten the
+    // same way: the digest keeps same-content uploads distinct.
+    const asciiStem = "a".repeat(159);
+    const asciiA = await upload(service, ROOM_ID, bytes, `${asciiStem}A.pdf`);
+    const asciiB = await upload(service, ROOM_ID, bytes, `${asciiStem}B.pdf`);
+    expect(asciiA.name).toBe(`${asciiStem}A.pdf`);
+    expect(asciiB.name).toBe(`${asciiStem}B.pdf`);
+    expect(asciiA.attachmentId).not.toBe(asciiB.attachmentId);
+    expect(asciiA.path).not.toBe(asciiB.path);
+    expect(asciiA.attachmentId.length).toBeLessThanOrEqual(256);
+    expect(asciiB.attachmentId.length).toBeLessThanOrEqual(256);
+    // A 160-byte device name needs one more byte for the Windows-safe prefix.
+    const deviceStem = "CON." + "a".repeat(151);
+    const deviceA = await upload(service, ROOM_ID, bytes, `${deviceStem}A.txt`);
+    const deviceB = await upload(service, ROOM_ID, bytes, `${deviceStem}B.txt`);
+    expect(deviceA.attachmentId).not.toBe(deviceB.attachmentId);
+    expect(deviceA.path).not.toBe(deviceB.path);
+    // Both twins must coexist on one message: zod strips their claims when parsing as history.
+    expect(
+      groupMessageSchema.parse({
+        ...makeMessage(ROOM_ID, twinA),
+        attachments: [twinA, twinB],
+      }),
+    ).toBeDefined();
 
     let posted: GroupAttachment | undefined;
     const groups = {
@@ -441,11 +500,13 @@ describe("GroupAttachmentsHost", () => {
         params: { roomId: ROOM_ID, content: "", attachments: [attachment] },
       } as never,
       groups,
-      service,
+      { origin: "desktop", attachments: () => service },
     );
     expect("result" in postResponse).toBe(true);
     expect(posted?.attachmentId).toBe(attachment.attachmentId);
-    expect(posted?.uploadId).toBeUndefined();
+    expect(posted?.name).toBe(fileName);
+    // The resolved claim never persists into the posted history entry.
+    expect(posted).not.toHaveProperty("uploadId");
 
     const opened = await handleGroupRoomRequest(
       {
@@ -460,13 +521,24 @@ describe("GroupAttachmentsHost", () => {
         },
       } as never,
       groups,
-      service,
+      { origin: "desktop", attachments: () => service },
     );
     expect("result" in opened).toBe(true);
     const openedValue = (opened as { result: { handleId: string; bytes: number } }).result;
     expect(openedValue.bytes).toBe(bytes.length);
     const read = await service.read({ handleId: openedValue.handleId, offset: 0, length: 1024 });
     expect(Buffer.from(read.data, "base64").equals(bytes)).toBe(true);
+
+    // Web surfaces open the same stored object through the shared managed layout.
+    const webOpened = await new WebFileStore(path.join(hostData, "web")).openByAttachmentId(
+      posted!.attachmentId,
+    );
+    expect(webOpened).toBeDefined();
+    try {
+      expect((await webOpened?.handle.readFile())?.equals(bytes)).toBe(true);
+    } finally {
+      await webOpened?.handle.close();
+    }
   });
 
   it("requires a Host claim for Desktop posts while preserving Web path attachments", async () => {
@@ -493,32 +565,34 @@ describe("GroupAttachmentsHost", () => {
       method: GROUPS_POST_MESSAGE_METHOD,
       params: { roomId: ROOM_ID, content: "", attachments: [legacy] },
     };
-    expect(desktopGroupPostAttachmentClaimMissing("desktop", request as never)).toBe(true);
-    expect(desktopGroupPostAttachmentClaimMissing("client", request as never)).toBe(false);
-    expect(desktopGroupPostAttachmentClaimMissing("console", request as never)).toBe(false);
+    expect(groupPostBoundaryViolation("desktop", request as never)).toMatchObject({
+      code: -32602,
+      message: DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE,
+    });
+    expect(groupPostBoundaryViolation("client", request as never)).toBeUndefined();
+    expect(groupPostBoundaryViolation("console", request as never)).toBeUndefined();
     expect(
-      desktopGroupPostAttachmentClaimMissing("desktop", {
+      groupPostBoundaryViolation("desktop", {
         ...request,
         params: { ...request.params, attachments: [{ ...legacy, uploadId: "claim-1" }] },
       } as never),
-    ).toBe(false);
+    ).toBeUndefined();
     expect(
-      desktopGroupPostAttachmentClaimMissing("desktop", {
+      groupPostBoundaryViolation("desktop", {
         ...request,
         params: { roomId: ROOM_ID, content: "no attachments" },
       } as never),
-    ).toBe(false);
+    ).toBeUndefined();
     expect(DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE).toContain("select the file again");
     const claimedRequest = {
       ...request,
       params: { ...request.params, attachments: [{ ...legacy, uploadId: "claim-1" }] },
     };
-    expect(nonDesktopGroupPostAttachmentClaimsPresent("desktop", claimedRequest as never)).toBe(
-      false,
-    );
-    expect(nonDesktopGroupPostAttachmentClaimsPresent("client", claimedRequest as never)).toBe(
-      true,
-    );
+    expect(groupPostBoundaryViolation("desktop", claimedRequest as never)).toBeUndefined();
+    expect(groupPostBoundaryViolation("client", claimedRequest as never)).toMatchObject({
+      code: -32602,
+      message: GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE,
+    });
     expect(GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE).toContain("Codex Desktop");
 
     let posted: GroupAttachment | undefined;
@@ -532,7 +606,22 @@ describe("GroupAttachmentsHost", () => {
         };
       },
     } as unknown as GroupRoomRpc;
-    const response = await handleGroupRoomRequest(request as never, groups, service);
+    // The dispatcher enforces the same boundary on its single local parse: a Desktop legacy
+    // post without claims and a non-Desktop post carrying claims both fail before posting.
+    expect(
+      await handleGroupRoomRequest(request as never, groups, { origin: "desktop" }),
+    ).toMatchObject({
+      error: { code: -32602, message: DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE },
+    });
+    expect(
+      await handleGroupRoomRequest(claimedRequest as never, groups, { origin: "client" }),
+    ).toMatchObject({
+      error: { code: -32602, message: GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE },
+    });
+    // A non-Desktop origin with no attachments factory: the plain Web post path.
+    const response = await handleGroupRoomRequest(request as never, groups, {
+      origin: "client",
+    });
     expect("result" in response).toBe(true);
     expect(posted?.attachmentId).toBe(legacy.attachmentId);
     expect(posted?.path).toBe(legacy.path);
@@ -566,7 +655,7 @@ describe("GroupAttachmentsHost", () => {
         },
       } as never,
       groups,
-      service,
+      desktopBoundary(service),
     );
     expect("result" in opened).toBe(true);
     const openedValue = (opened as { result: { handleId: string } }).result;
@@ -578,7 +667,7 @@ describe("GroupAttachmentsHost", () => {
         params: { handleId: openedValue.handleId, offset: 0, length: 8 },
       } as never,
       groups,
-      service,
+      desktopBoundary(service),
     );
     expect("result" in read).toBe(true);
     const closed = await handleGroupRoomRequest(
@@ -589,7 +678,7 @@ describe("GroupAttachmentsHost", () => {
         params: { handleId: openedValue.handleId },
       } as never,
       groups,
-      service,
+      desktopBoundary(service),
     );
     expect(closed).toMatchObject({ result: {} });
   });
@@ -640,13 +729,15 @@ describe("GroupAttachmentsHost", () => {
     });
     if ("error" in created) throw new Error(created.error.message);
     const { room } = groupsCreateResultSchema.parse(created.result);
-    const legacy: GroupAttachment = {
+    // `satisfies` keeps the precise literal type (no optional-undefined members) so the
+    // fixture stays assignable to the JSON-RPC `writeRequest` payload.
+    const legacy = {
       kind: "file",
       attachmentId: "web-file:" + "c".repeat(64) + "/legacy.txt",
       name: "legacy.txt",
       path: "/legacy/legacy.txt",
       bytes: 1,
-    };
+    } satisfies GroupAttachment;
     const posted = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
       roomId: room.roomId,
       content: "legacy attachment",
@@ -726,13 +817,13 @@ describe("GroupAttachmentsHost", () => {
     });
     cleanups.push(() => stopFixture(fixture));
     await fixture.ready;
-    const legacy: GroupAttachment = {
+    const legacy = {
       kind: "file",
       attachmentId: "web-file:" + "d".repeat(64) + "/legacy.txt",
       name: "legacy.txt",
       path: "/legacy/legacy.txt",
       bytes: 1,
-    };
+    } satisfies GroupAttachment;
 
     writeRequest(fixture.desktopInput, {
       id: 80,

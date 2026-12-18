@@ -1,24 +1,18 @@
 /** Desktop Group Chat attachment download via standard File System Access APIs. */
-import {
-  GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES,
-  type GroupAttachment,
-} from "@codexhost/shared-contracts";
+import type { GroupAttachment } from "@codexhost/shared-contracts";
 import type {
   FileSystemFileHandleLike,
   FileSystemWritableFileStreamLike,
 } from "../workspace-downloads.ts";
-import { hasCustomGroupRpcTransport } from "./api.ts";
+import { getGroupRpcTransport } from "./api.ts";
 import {
-  decodeGroupAttachmentChunk,
   GroupAttachmentTooLargeError,
-  closeGroupAttachmentHandle,
-  openGroupAttachmentHandle,
-  readGroupAttachmentHandle,
+  GROUP_ATTACHMENT_BLOB_LIMIT_BYTES,
   readGroupAttachmentBlob,
+  streamGroupAttachment,
 } from "./group-attachment-transfer.ts";
 
 const OBJECT_URL_REVOKE_DELAY_MS = 60_000;
-const PICKER_CHUNK_BYTES = 256 * 1024;
 
 export interface GroupAttachmentDownloadTarget {
   readonly roomId: string;
@@ -89,53 +83,30 @@ function writeChunk(writable: FileSystemWritableFileStreamLike, bytes: Uint8Arra
   return writable.write(copy);
 }
 
-async function streamToWritable(
-  target: GroupAttachmentDownloadTarget,
-  writable: FileSystemWritableFileStreamLike,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  const opened = await openGroupAttachmentHandle({
-    roomId: target.roomId,
-    messageId: target.messageId,
-    ...(target.seq === undefined ? {} : { seq: target.seq }),
-    attachmentId: target.attachment.attachmentId,
-  });
-  let offset = 0;
-  try {
-    while (offset < opened.bytes) {
-      checkAborted(signal);
-      const result = await readGroupAttachmentHandle(
-        opened.handleId,
-        offset,
-        Math.min(PICKER_CHUNK_BYTES, opened.bytes - offset),
-      );
-      const chunk = decodeGroupAttachmentChunk(result.data);
-      if (chunk.byteLength === 0) throw new Error("Host returned an empty attachment chunk.");
-      await writeChunk(writable, chunk);
-      offset += chunk.byteLength;
-      if (result.eof && offset < opened.bytes)
-        throw new Error("Host ended the attachment before its declared size.");
-    }
-  } finally {
-    await closeGroupAttachmentHandle(opened.handleId).catch(() => undefined);
-  }
-}
-
 /**
  * Save a Desktop Group Chat attachment. The picker path streams from Host handles; without a
  * picker, only a bounded in-memory Blob download is allowed and oversized files fail explicitly.
+ * The Host transport is pinned before the save picker can block so a mid-picker swap or removal
+ * never reroutes reads or the handle close to HTTP or another Host.
  */
 export async function downloadGroupAttachment(
   target: GroupAttachmentDownloadTarget,
   options: GroupAttachmentDownloadOptions = {},
 ): Promise<"saved" | "downloaded" | "cancelled"> {
-  if (!hasCustomGroupRpcTransport())
+  const transport = getGroupRpcTransport();
+  if (transport === undefined)
     throw new GroupAttachmentDownloadError(
       "unsupported",
       "Host attachment downloads are unavailable on this surface.",
     );
   checkAborted(options.signal);
   const fileName = target.attachment.name || "attachment";
+  const params = {
+    roomId: target.roomId,
+    messageId: target.messageId,
+    ...(target.seq === undefined ? {} : { seq: target.seq }),
+    attachmentId: target.attachment.attachmentId,
+  };
   const picker = resolveSaveFilePicker(options.showSaveFilePicker);
   if (picker !== undefined) {
     let handle: FileSystemFileHandleLike;
@@ -147,7 +118,10 @@ export async function downloadGroupAttachment(
     }
     const writable = await handle.createWritable();
     try {
-      await streamToWritable(target, writable, options.signal);
+      await streamGroupAttachment(transport, params, {
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        onChunk: (chunk) => writeChunk(writable, chunk),
+      });
       await writable.close();
     } catch (error) {
       await writable.abort?.().catch(() => undefined);
@@ -155,25 +129,17 @@ export async function downloadGroupAttachment(
     }
     return "saved";
   }
-  if (target.attachment.bytes > GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES)
+  if (target.attachment.bytes > GROUP_ATTACHMENT_BLOB_LIMIT_BYTES)
     throw new GroupAttachmentDownloadError(
       "too_large",
       "This file is too large to download without a save-file picker.",
     );
   let blob: Blob;
   try {
-    blob = await readGroupAttachmentBlob(
-      {
-        roomId: target.roomId,
-        messageId: target.messageId,
-        ...(target.seq === undefined ? {} : { seq: target.seq }),
-        attachmentId: target.attachment.attachmentId,
-      },
-      {
-        maxBytes: GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES,
-        signal: options.signal,
-      },
-    );
+    blob = await readGroupAttachmentBlob(transport, params, {
+      maxBytes: GROUP_ATTACHMENT_BLOB_LIMIT_BYTES,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
   } catch (error) {
     if (error instanceof GroupAttachmentTooLargeError)
       throw new GroupAttachmentDownloadError(

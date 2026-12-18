@@ -8,7 +8,6 @@ import type {
   GroupRoom,
   VoiceTranscribeResult,
 } from "@codexhost/shared-contracts";
-import { GROUPS_ATTACHMENT_ABORT_METHOD } from "@codexhost/shared-contracts";
 import { voiceApi } from "../src/client/api.ts";
 import { groupVoiceKey, VoiceInput } from "../src/client/voice-input.ts";
 import {
@@ -252,7 +251,7 @@ describe("GroupComposerDraftStore", () => {
     store.dispose();
   });
 
-  it("caps concurrent Desktop Host uploads at two, starts queued work after failure, and retains the failed attachment", async () => {
+  it("retains the failed attachment row when an injected upload rejects", async () => {
     const uploads = [
       deferred<GroupAttachment>(),
       deferred<GroupAttachment>(),
@@ -268,27 +267,24 @@ describe("GroupComposerDraftStore", () => {
     const store = new GroupComposerDraftStore({
       persist: false,
       uploadAttachment,
-      hostAttachmentTransfers: true,
     });
     store.enqueueFiles("room-a", [
       new File(["one"], "one.txt", { type: "text/plain" }),
       new File(["two"], "two.txt", { type: "text/plain" }),
       new File(["three"], "three.txt", { type: "text/plain" }),
     ]);
-    expect(calls).toHaveLength(2);
-    expect(calls[0]?.file.name).toBe("one.txt");
-    expect(calls[1]?.file.name).toBe("two.txt");
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(3);
+    });
     expect(calls.every((call) => call.signal instanceof AbortSignal)).toBe(true);
 
     uploads[0]!.reject(new Error("network down"));
     await vi.waitFor(() => {
-      expect(calls).toHaveLength(3);
-    });
-    expect(calls[2]?.file.name).toBe("three.txt");
-    expect(store.getSnapshot("room-a").attachments[0]).toMatchObject({
-      name: "one.txt",
-      status: "error",
-      error: "network down",
+      expect(store.getSnapshot("room-a").attachments[0]).toMatchObject({
+        name: "one.txt",
+        status: "error",
+        error: "network down",
+      });
     });
 
     uploads[1]!.resolve(makeUploadedAttachment("two", "file", "two.txt"));
@@ -331,12 +327,11 @@ describe("GroupComposerDraftStore", () => {
     store.dispose();
   });
 
-  it("aborts an active Desktop Host upload on removal and releases its finished claim", async () => {
+  it("aborts the staged upload signal on removal so cancellable implementations release", async () => {
     const download = deferred<GroupAttachment>();
     let signal: AbortSignal | undefined;
     const store = new GroupComposerDraftStore({
       persist: false,
-      hostAttachmentTransfers: true,
       uploadAttachment: vi.fn(
         (_roomId: string, _file: File, options?: { readonly signal?: AbortSignal }) => {
           signal = options?.signal;
@@ -353,27 +348,6 @@ describe("GroupComposerDraftStore", () => {
     await Promise.resolve();
     expect(store.getSnapshot("room-a").attachments).toHaveLength(0);
     store.dispose();
-
-    const transport = vi.fn(async () => ({}));
-    setGroupRpcTransport(transport);
-    const ready = new GroupComposerDraftStore({
-      persist: false,
-      hostAttachmentTransfers: true,
-      uploadAttachment: vi.fn(async () => ({
-        ...makeUploadedAttachment("claim", "file", "claim.txt"),
-        uploadId: "claim-1",
-      })),
-    });
-    ready.enqueueFiles("room-a", [new File(["claim"], "claim.txt")]);
-    await vi.waitFor(() => {
-      expect(ready.getSnapshot("room-a").attachments[0]?.status).toBe("ready");
-    });
-    const readyId = ready.getSnapshot("room-a").attachments[0]!.id;
-    ready.removeAttachment("room-a", readyId);
-    expect(transport).toHaveBeenCalledWith(GROUPS_ATTACHMENT_ABORT_METHOD, {
-      uploadId: "claim-1",
-    });
-    ready.dispose();
   });
 
   it("persists non-empty text + mention spans with debounce, flushes on unload/send, and removes empty records", async () => {

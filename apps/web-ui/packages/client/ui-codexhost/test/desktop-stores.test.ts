@@ -10,7 +10,6 @@ import {
   canUploadGroupAttachments,
   hasCustomGroupRpcTransport,
   isGroupAttachmentsEnabled,
-  isGroupHostAttachmentTransfersEnabled,
   isGroupRemoteMediaEnabled,
   isGroupWorkspaceMediaEnabled,
 } from "../src/client/groups/api.ts";
@@ -64,7 +63,6 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     try {
       expect(hasCustomGroupRpcTransport()).toBe(true);
       expect(isGroupAttachmentsEnabled()).toBe(true);
-      expect(isGroupHostAttachmentTransfersEnabled()).toBe(true);
       expect(canUploadGroupAttachments({})).toBe(true);
       expect(canUploadGroupAttachments({ remote: { attachments: true } })).toBe(false);
       expect(isGroupWorkspaceMediaEnabled()).toBe(false);
@@ -73,7 +71,6 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       stores.dispose();
     }
     expect(hasCustomGroupRpcTransport()).toBe(false);
-    expect(isGroupHostAttachmentTransfersEnabled()).toBe(false);
     expect(isGroupWorkspaceMediaEnabled()).toBe(true);
     expect(isGroupRemoteMediaEnabled()).toBe(true);
   });

@@ -4,16 +4,13 @@
  * and by eager `GroupStore` wrappers used in Desktop surfaces and unit tests.
  */
 import { GroupComposerDraftStore } from "./composer-drafts.ts";
-import { isGroupHostAttachmentTransfersEnabled } from "./api.ts";
 import { GroupMessageQueueStore } from "./message-queue.ts";
 import { createLatestLeaderQueue } from "./reply-target.ts";
 import type { GroupChatRuntime, GroupStoreCore } from "./store-core.ts";
 
 export function ensureGroupChatRuntime(groupStore: GroupStoreCore): GroupChatRuntime {
   return groupStore.attachChatRuntime(({ onLeaderStateChange }) => ({
-    composerDrafts: new GroupComposerDraftStore({
-      hostAttachmentTransfers: isGroupHostAttachmentTransfersEnabled(),
-    }),
+    composerDrafts: new GroupComposerDraftStore(),
     messageQueue: new GroupMessageQueueStore(),
     leaderQueue: createLatestLeaderQueue({ onStateChange: onLeaderStateChange }),
   }));

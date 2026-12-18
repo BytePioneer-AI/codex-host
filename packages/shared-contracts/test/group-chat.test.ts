@@ -700,11 +700,9 @@ describe("Group Chat contracts", () => {
     }
   });
 
-  it("sizes managed web-file attachment IDs for 160-byte percent-encoded filenames", () => {
-    expect(contracts.WEB_FILE_ATTACHMENT_NAME_MAX_BYTES).toBe(160);
-    expect(contracts.WEB_FILE_ATTACHMENT_HASH_LENGTH).toBe(64);
-    expect(contracts.WEB_FILE_ATTACHMENT_ID_MAX_LENGTH).toBe(554);
-    const attachmentId = "a".repeat(contracts.WEB_FILE_ATTACHMENT_ID_MAX_LENGTH);
+  it("caps managed attachment IDs at the v0.47.1 public limit and confines uploadId to post entries", () => {
+    expect(contracts.GROUP_ATTACHMENT_ID_MAX_LENGTH).toBe(256);
+    const attachmentId = "a".repeat(contracts.GROUP_ATTACHMENT_ID_MAX_LENGTH);
     const attachment = {
       kind: "file",
       attachmentId,
@@ -726,6 +724,34 @@ describe("Group Chat contracts", () => {
         attachmentId: `${attachmentId}a`,
       }).success,
     ).toBe(false);
+    // History messages never carry an upload claim; the post entry and finish result may.
+    // zod strips unknown keys, so parsing a claim-bearing message succeeds — the parsed
+    // history result must not contain the claim, while the parsed post entry keeps it.
+    const history = contracts.groupMessageSchema.parse({
+      roomId,
+      seq: 1,
+      messageId: "message-1",
+      senderType: "user",
+      content: "",
+      attachments: [{ ...attachment, uploadId: "claim-1" }],
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    expect(history.attachments?.[0]).not.toHaveProperty("uploadId");
+    const post = contracts.groupsPostMessageParamsSchema.parse({
+      roomId,
+      content: "with claim",
+      attachments: [{ ...attachment, uploadId: "claim-1" }],
+    });
+    expect(post.attachments?.[0]?.uploadId).toBe("claim-1");
+    expect(
+      contracts.groupAttachmentUploadSchema.safeParse({
+        ...attachment,
+        uploadId: "claim-1",
+      }).success,
+    ).toBe(true);
+    expect(contracts.groupAttachmentUploadSchema.safeParse(attachment).success).toBe(false);
   });
 
   it("validates shared room memory byte limits, per-room memoryMaxBytes, and no-reply markers", () => {

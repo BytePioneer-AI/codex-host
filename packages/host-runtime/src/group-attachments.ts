@@ -4,10 +4,8 @@ import { mkdir, open, readFile, readdir, rm, stat, type FileHandle } from "node:
 import { join } from "node:path";
 import {
   GROUP_ATTACHMENT_CHUNK_BYTES,
-  GROUP_ATTACHMENT_CLAIM_TTL_MS,
-  GROUP_ATTACHMENT_HANDLE_IDLE_TTL_MS,
   GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS,
-  GROUP_ATTACHMENT_UPLOAD_IDLE_TTL_MS,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
   type GroupAttachment,
   type GroupsAttachmentAbortParams,
   type GroupsAttachmentAbortResult,
@@ -24,16 +22,18 @@ import {
   type GroupsAttachmentWriteParams,
   type GroupsAttachmentWriteResult,
   type GroupMessage,
+  type GroupPostAttachment,
 } from "@codexhost/shared-contracts";
 import {
   AttachmentStoreError,
+  safeAttachmentDisplayName,
+  safeAttachmentNameForId,
   WEB_FILE_ATTACHMENT_PREFIX,
   WEB_IMAGE_ATTACHMENT_PREFIX,
   WEB_IMAGE_LIMITS,
   WebFileStore,
   WebImageStore,
   attachmentUploadsDirectory,
-  attachmentsDirectory,
   inspectImage,
   type PreparedImage,
   type WebFileRef,
@@ -42,6 +42,10 @@ import type { MappingStore } from "@codexhost/mapping-store";
 import { DelegationControlError } from "./delegation-types.js";
 
 type AttachmentHostStore = Pick<MappingStore, "getGroupRoom" | "readGroupMessages">;
+
+const UPLOAD_IDLE_TTL_MS = 10 * 60 * 1000;
+const CLAIM_TTL_MS = 60 * 60 * 1000;
+const HANDLE_IDLE_TTL_MS = 2 * 60 * 1000;
 
 export interface GroupAttachmentsHostOptions {
   readonly store: AttachmentHostStore;
@@ -75,17 +79,10 @@ interface Claim {
   readonly expiresAt: number;
 }
 
-interface ReadHandle {
-  readonly kind: "image" | "file";
-  readonly name: string;
+type ReadHandle = {
   readonly bytes: number;
-  readonly mediaType?: string;
-  readonly width?: number;
-  readonly height?: number;
-  readonly image?: Buffer;
-  readonly file?: FileHandle;
   updatedAt: number;
-}
+} & ({ readonly image: Buffer; readonly file?: never } | { readonly file: FileHandle });
 
 const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
 const notFound = (message: string) => new DelegationControlError("THREAD_NOT_FOUND", message);
@@ -113,7 +110,6 @@ function parseFileHash(attachmentId: string): string | undefined {
 
 export class GroupAttachmentsHost {
   readonly #store: AttachmentHostStore;
-  readonly #webDataDirectory: string;
   readonly #files: WebFileStore;
   readonly #images: WebImageStore;
   readonly #uploadsDirectory: string;
@@ -129,25 +125,19 @@ export class GroupAttachmentsHost {
 
   constructor(options: GroupAttachmentsHostOptions) {
     this.#store = options.store;
-    this.#webDataDirectory = options.webDataDirectory;
     this.#files = new WebFileStore(options.webDataDirectory);
     this.#images = new WebImageStore(options.webDataDirectory);
     this.#uploadsDirectory = attachmentUploadsDirectory(options.webDataDirectory);
     this.#now = options.now ?? Date.now;
-    this.#uploadIdleTtlMs = options.uploadIdleTtlMs ?? GROUP_ATTACHMENT_UPLOAD_IDLE_TTL_MS;
-    this.#claimTtlMs = options.claimTtlMs ?? GROUP_ATTACHMENT_CLAIM_TTL_MS;
-    this.#handleIdleTtlMs = options.handleIdleTtlMs ?? GROUP_ATTACHMENT_HANDLE_IDLE_TTL_MS;
+    this.#uploadIdleTtlMs = options.uploadIdleTtlMs ?? UPLOAD_IDLE_TTL_MS;
+    this.#claimTtlMs = options.claimTtlMs ?? CLAIM_TTL_MS;
+    this.#handleIdleTtlMs = options.handleIdleTtlMs ?? HANDLE_IDLE_TTL_MS;
     const interval = options.sweepIntervalMs ?? 30_000;
     if (interval > 0) {
       this.#timer = setInterval(() => void this.sweep(), interval);
       this.#timer.unref?.();
     }
     void this.#removeStaleUploadDirectories();
-  }
-
-  /** `<host-data>/web/attachments` is the default shared Web/Host storage layout. */
-  get attachmentsDirectory(): string {
-    return attachmentsDirectory(this.#webDataDirectory);
   }
 
   /** Start a room-scoped upload task. At most two uploads may be active per room. */
@@ -290,12 +280,7 @@ export class GroupAttachmentsHost {
       }
       const handleId = randomUUID();
       this.#handles.set(handleId, {
-        kind: "image",
-        name: attachment.name,
         bytes: image.bytes.byteLength,
-        mediaType: image.ref.mediaType,
-        width: image.ref.width,
-        height: image.ref.height,
         image: image.bytes,
         updatedAt: this.#now(),
       });
@@ -322,10 +307,7 @@ export class GroupAttachmentsHost {
     }
     const handleId = randomUUID();
     this.#handles.set(handleId, {
-      kind: "file",
-      name: attachment.name,
       bytes: opened.bytes,
-      ...(attachment.mediaType === undefined ? {} : { mediaType: attachment.mediaType }),
       file: opened.handle,
       updatedAt: this.#now(),
     });
@@ -344,11 +326,11 @@ export class GroupAttachmentsHost {
     if (!handle) throw notFound("The Group Chat attachment read handle is no longer available.");
     if (params.offset > handle.bytes) throw invalid("Attachment read offset is out of range.");
     let data: Buffer;
-    if (handle.kind === "image") {
-      data = handle.image!.subarray(params.offset, params.offset + params.length);
+    if ("image" in handle) {
+      data = handle.image.subarray(params.offset, params.offset + params.length);
     } else {
       const buffer = Buffer.allocUnsafe(params.length);
-      const { bytesRead } = await handle.file!.read(buffer, 0, params.length, params.offset);
+      const { bytesRead } = await handle.file.read(buffer, 0, params.length, params.offset);
       data = buffer.subarray(0, bytesRead);
     }
     handle.updatedAt = this.#now();
@@ -372,7 +354,7 @@ export class GroupAttachmentsHost {
   /** Resolve Host-issued claims into the actual stored attachment, never the client path. */
   resolvePostAttachments(
     roomId: string,
-    attachments: readonly GroupAttachment[] | undefined,
+    attachments: readonly GroupPostAttachment[] | undefined,
   ): { readonly attachments: readonly GroupAttachment[] | undefined; readonly claimIds: string[] } {
     if (!attachments) return { attachments: undefined, claimIds: [] };
     const resolved: GroupAttachment[] = [];
@@ -475,7 +457,9 @@ export class GroupAttachmentsHost {
       attachment = {
         kind: "image",
         attachmentId: image.ref.attachmentId,
-        name: task.name || `image.${image.leaf.split(".").at(-1)}`,
+        name: task.name
+          ? safeAttachmentDisplayName(task.name)
+          : `image.${image.leaf.split(".").at(-1)}`,
         path,
         bytes: image.ref.bytes,
         mediaType: image.ref.mediaType,
@@ -483,16 +467,19 @@ export class GroupAttachmentsHost {
         height: image.ref.height,
       };
     } else {
+      // Shorten only the stored name (and so the managed ID); the message keeps a safely
+      // cleaned display name, and the ID stays within the public 256-character limit.
+      const storageName = safeAttachmentNameForId(task.name, GROUP_ATTACHMENT_ID_MAX_LENGTH);
       let stored: { readonly path: string; readonly file: WebFileRef };
       try {
-        stored = await this.#files.commitFile(task.path, hash, task.offset, task.name);
+        stored = await this.#files.commitFile(task.path, hash, task.offset, storageName);
       } catch (error) {
         translateStorageError(error);
       }
       attachment = {
         kind: "file",
         attachmentId: stored.file.attachmentId,
-        name: stored.file.name,
+        name: safeAttachmentDisplayName(task.name),
         path: stored.path,
         bytes: stored.file.bytes,
       };

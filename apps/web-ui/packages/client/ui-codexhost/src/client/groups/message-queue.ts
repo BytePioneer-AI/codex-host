@@ -13,10 +13,10 @@ import {
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
 import type {
-  GroupAttachment,
   GroupMember,
   GroupMessage,
   GroupPendingWake,
+  GroupPostAttachment,
   GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
@@ -68,7 +68,7 @@ export interface GroupQueuedMessage {
   readonly draft: MentionDraft;
   readonly content: string;
   readonly bodyContent: string;
-  readonly attachments: readonly GroupAttachment[];
+  readonly attachments: readonly GroupPostAttachment[];
   readonly annotations: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number | undefined;
   readonly private?: boolean | undefined;
@@ -81,7 +81,7 @@ export interface GroupQueuedMessageInput {
   readonly draft: MentionDraft;
   readonly content: string;
   readonly bodyContent: string;
-  readonly attachments?: readonly GroupAttachment[] | undefined;
+  readonly attachments?: readonly GroupPostAttachment[] | undefined;
   readonly annotations?: readonly GroupDraftAnnotation[] | undefined;
   readonly replyToSeq?: number | undefined;
   readonly private?: boolean | undefined;

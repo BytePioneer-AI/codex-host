@@ -35,11 +35,7 @@ import {
   setRoleAvatarUrlResolver,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
-import {
-  setGroupAttachmentCapabilities,
-  setGroupAttachmentsEnabled,
-  setGroupRpcTransport,
-} from "../groups/api.ts";
+import { setGroupAttachmentsEnabled, setGroupRpcTransport } from "../groups/api.ts";
 import { GroupStore } from "../groups/store.ts";
 import { setRoleAvatarUploadEnabled } from "../roles/api.ts";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
@@ -245,13 +241,6 @@ export function createDesktopStores(
 ): DesktopStores {
   setGroupRpcTransport((method, args) => adapter.rpc(method, args));
   setGroupAttachmentsEnabled(true);
-  // Desktop uploads and reads use Host RPCs; Web URLs for workspace/remote media are not valid here.
-  setGroupAttachmentCapabilities({
-    hostAttachments: true,
-    remoteAttachments: false,
-    workspaceMedia: false,
-    remoteMedia: false,
-  });
   setRoleAvatarUploadEnabled(false);
 
   const rawCodexIcon: unknown = __DESKTOP_CODEX_ICON_DATA_URL__;
@@ -694,12 +683,6 @@ export function createDesktopStores(
       groupStore.dispose();
       setGroupRpcTransport(undefined);
       setGroupAttachmentsEnabled(true);
-      setGroupAttachmentCapabilities({
-        hostAttachments: false,
-        remoteAttachments: true,
-        workspaceMedia: true,
-        remoteMedia: true,
-      });
       setRoleAvatarUploadEnabled(true);
       setRoleAvatarUrlResolver(undefined);
       setHarnessIconSourceResolver(undefined);

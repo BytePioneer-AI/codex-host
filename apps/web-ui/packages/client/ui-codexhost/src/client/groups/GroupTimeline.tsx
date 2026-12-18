@@ -12,12 +12,11 @@ import {
 } from "react";
 import clsx from "clsx";
 import { stripGroupMentionLinks } from "@codexhost/shared-contracts/group-chat";
-import {
-  GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES,
-  type GroupAttachment,
-  type GroupMember,
-  type GroupMessage,
-  type GroupRoom,
+import type {
+  GroupAttachment,
+  GroupMember,
+  GroupMessage,
+  GroupRoom,
 } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -32,14 +31,15 @@ import {
   formatAttachmentBytes,
   groupAttachmentDownloadUrl,
   groupAttachmentImageUrl,
+  hasCustomGroupRpcTransport,
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
-  isGroupHostAttachmentTransfersEnabled,
 } from "./api.ts";
 import {
   downloadGroupAttachment,
   GroupAttachmentDownloadError,
 } from "./group-attachment-download.ts";
+import { GROUP_ATTACHMENT_BLOB_LIMIT_BYTES } from "./group-attachment-transfer.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import type { GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
@@ -682,7 +682,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         if (error instanceof GroupAttachmentDownloadError && error.code === "too_large") {
           showToast(
             t("timeline.attachmentDownloadTooLarge", {
-              limit: formatAttachmentBytes(GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES),
+              limit: formatAttachmentBytes(GROUP_ATTACHMENT_BLOB_LIMIT_BYTES),
             }),
           );
           return;
@@ -711,7 +711,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       message: GroupMessage,
       previewBlob?: Blob,
     ) => {
-      const hostAttachmentTransfers = isGroupHostAttachmentTransfersEnabled();
+      const hostAttachmentTransfers = hasCustomGroupRpcTransport();
       const hostAttachment =
         hostAttachmentTransfers &&
         !isRemoteRoom &&

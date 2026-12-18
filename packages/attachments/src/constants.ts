@@ -1,8 +1,6 @@
 /** Layout and format constants shared by Web uploads and Host group attachments. */
-export {
-  WEB_FILE_ATTACHMENT_PREFIX,
-  WEB_IMAGE_ATTACHMENT_PREFIX,
-} from "@codexhost/shared-contracts/attachments";
+export const WEB_FILE_ATTACHMENT_PREFIX = "web-file:";
+export const WEB_IMAGE_ATTACHMENT_PREFIX = "web-image:";
 
 export const WEB_IMAGE_LIMITS = {
   maxImageBytes: 50 * 1024 * 1024,

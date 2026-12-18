@@ -175,14 +175,10 @@ import {
 } from "./group-remote-members.js";
 import type { NewGroupThread } from "./group-room-members.js";
 import {
-  DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE,
-  GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE,
-  desktopGroupPostAttachmentClaimMissing,
-  groupPostHasAttachments,
+  groupPostBoundaryViolation,
   handleGroupRoomRequest,
   isGroupAttachmentMethod,
   isGroupMethod,
-  nonDesktopGroupPostAttachmentClaimsPresent,
 } from "./group-room-requests.js";
 import {
   createCachedMemberHarnessInspector,
@@ -2484,25 +2480,23 @@ export class AppServerHost {
           await this.#writer.json(rpcError(request, -32601, "Unknown Group Room method"));
           return;
         }
-        if (desktopGroupPostAttachmentClaimMissing(origin, request)) {
-          await this.#writer.json(
-            rpcError(request, -32602, DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE),
-          );
-          return;
-        }
-        if (nonDesktopGroupPostAttachmentClaimsPresent(origin, request)) {
-          await this.#writer.json(
-            rpcError(request, -32602, GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE),
-          );
-          return;
-        }
         if (!groupProxy) {
-          const attachments =
-            origin === "desktop" &&
-            (isGroupAttachmentMethod(request.method) || groupPostHasAttachments(request))
-              ? this.#groupAttachmentsHost()
-              : this.#groupAttachments;
-          await this.#writer.json(await handleGroupRoomRequest(request, this.#groups, attachments));
+          // The owning Host parses each request once; the post branch applies the origin and
+          // claim boundary on that same parse.
+          await this.#writer.json(
+            await handleGroupRoomRequest(request, this.#groups, {
+              origin,
+              // Desktop alone may create the shared attachment service, lazily on first use.
+              ...(origin === "desktop" ? { attachments: () => this.#groupAttachmentsHost() } : {}),
+            }),
+          );
+          return;
+        }
+        // A proxying Host checks the origin and claim boundary once before forwarding; the
+        // owning Host re-checks on its own single parse when it executes the post.
+        const violation = groupPostBoundaryViolation(origin, request);
+        if (violation) {
+          await this.#writer.json(rpcError(request, violation.code, violation.message));
           return;
         }
         const forwarded = await groupProxy.request(request.method, requestObject(request));

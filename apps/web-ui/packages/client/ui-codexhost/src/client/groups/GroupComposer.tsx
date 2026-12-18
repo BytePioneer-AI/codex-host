@@ -19,9 +19,9 @@ import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations
 import { GROUP_MEMBER_MENTION_ALL_TARGET } from "@codexhost/shared-contracts/group-chat";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type {
-  GroupAttachment,
   GroupMember,
   GroupMessage,
+  GroupPostAttachment,
   GroupRoom,
   GroupsUpdateParams,
   ResponseAnnotation,
@@ -42,6 +42,7 @@ import {
 import {
   canUploadGroupAttachments,
   formatAttachmentBytes,
+  hasCustomGroupRpcTransport,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
 import {
@@ -91,7 +92,7 @@ export interface GroupComposerSendPayload {
   readonly content: string;
   readonly bodyContent?: string;
   readonly draft?: MentionDraft;
-  readonly attachments?: readonly GroupAttachment[];
+  readonly attachments?: readonly GroupPostAttachment[];
   readonly annotations?: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number;
   readonly private?: boolean;
@@ -715,6 +716,10 @@ export const GroupComposer = memo(function GroupComposer({
         if (file) pastedFiles.push(file);
       }
     }
+    // Desktop Group Chat file copies can reach only `files`; text-only paste stays untouched.
+    if (pastedFiles.length === 0 && attachmentsSupported && hasCustomGroupRpcTransport()) {
+      for (const file of Array.from(event.clipboardData.files)) pastedFiles.push(file);
+    }
     if (pastedFiles.length === 0) return;
     event.preventDefault();
     enqueueFiles(pastedFiles);
@@ -761,7 +766,7 @@ export const GroupComposer = memo(function GroupComposer({
   );
   const readyAttachments = attachments
     .filter(
-      (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
+      (item): item is GroupPendingAttachment & { readonly uploaded: GroupPostAttachment } =>
         item.status === "ready" && item.uploaded !== undefined,
     )
     .map((item) => item.uploaded);
@@ -800,7 +805,7 @@ export const GroupComposer = memo(function GroupComposer({
       const currentAttachments = snapshot.attachments;
       const currentReadyAttachments = currentAttachments
         .filter(
-          (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
+          (item): item is GroupPendingAttachment & { readonly uploaded: GroupPostAttachment } =>
             item.status === "ready" && item.uploaded !== undefined,
         )
         .map((item) => item.uploaded);

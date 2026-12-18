@@ -38,9 +38,9 @@ import {
   formatAttachmentBytes,
   groupAttachmentDownloadUrl,
   groupAttachmentImageUrl,
+  hasCustomGroupRpcTransport,
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
-  isGroupHostAttachmentTransfersEnabled,
 } from "./api.ts";
 import type { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { GroupAttachmentImage } from "./GroupAttachmentImage.tsx";
@@ -327,7 +327,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
       (item): item is GroupAttachment => item.kind === "file",
     );
     const hasText = (userParsed?.body.trim().length ?? 0) > 0;
-    const hostAttachmentTransfers = isGroupHostAttachmentTransfersEnabled();
+    const hostAttachmentTransfers = hasCustomGroupRpcTransport();
     const hostAttachmentAccess =
       hostAttachmentTransfers && !isRemoteRoom && isGroupAttachmentsEnabled();
     const attachmentDownloadUrl = (item: GroupAttachment): string | undefined =>

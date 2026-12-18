@@ -19,7 +19,7 @@ import {
   usePortalContainer,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { downloadViaBlobFetch } from "../relay-v2-download.ts";
-import { isGroupHostAttachmentTransfersEnabled } from "./api.ts";
+import { hasCustomGroupRpcTransport } from "./api.ts";
 import { readGroupAttachmentImageBlob } from "./group-attachment-transfer.ts";
 import {
   fileNameOfPath,
@@ -214,7 +214,7 @@ export function GroupLinkMenu({
   const attachmentPreview =
     attachmentLink !== undefined &&
     attachmentLink.attachment.kind === "image" &&
-    isGroupHostAttachmentTransfersEnabled()
+    hasCustomGroupRpcTransport()
       ? attachmentLink
       : undefined;
   const menuImagePreviewUrl =

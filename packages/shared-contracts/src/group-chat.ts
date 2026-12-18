@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
-import { WEB_FILE_ATTACHMENT_ID_MAX_LENGTH } from "./attachments.js";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   GROUP_ATTACHMENT_CHUNK_BYTES,
@@ -35,12 +34,8 @@ import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
-  GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES,
   GROUP_ATTACHMENT_CHUNK_BYTES,
-  GROUP_ATTACHMENT_CLAIM_TTL_MS,
-  GROUP_ATTACHMENT_HANDLE_IDLE_TTL_MS,
   GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS,
-  GROUP_ATTACHMENT_UPLOAD_IDLE_TTL_MS,
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   GROUP_MEMBER_MENTION_SCHEME,
@@ -276,22 +271,28 @@ export const groupRoomSchema = z.preprocess((value) => {
 
 export const groupRoomSummarySchema = groupRoomSchema;
 
+// Existing clients also enforce this limit when reading message history.
+export const GROUP_ATTACHMENT_ID_MAX_LENGTH = 256;
+
 export const groupAttachmentSchema = z.object({
   kind: z.enum(["image", "file"]),
-  attachmentId: nonblankString.max(WEB_FILE_ATTACHMENT_ID_MAX_LENGTH),
+  attachmentId: nonblankString.max(GROUP_ATTACHMENT_ID_MAX_LENGTH),
   name: nonblankString.max(256),
   path: nonblankString.max(4096),
   bytes: nonnegativeInteger,
   mediaType: nonblankString.max(128).optional(),
   width: positiveInteger.optional(),
   height: positiveInteger.optional(),
-  /** Host-issued, room-bound claim used when a Desktop upload is posted. */
-  uploadId: nonblankString.max(128).optional(),
 });
 
 const groupAttachmentChunkBase64Length = Math.ceil(GROUP_ATTACHMENT_CHUNK_BYTES / 3) * 4;
+/** Upload result from `attachments/finish`: a room-bound claim plus the stored attachment. */
 export const groupAttachmentUploadSchema = groupAttachmentSchema.extend({
   uploadId: nonblankString.max(128),
+});
+/** Post entries accept either a Desktop claim or the legacy full Web attachment. */
+const groupPostAttachmentSchema = groupAttachmentSchema.extend({
+  uploadId: nonblankString.max(128).optional(),
 });
 export const groupsAttachmentBeginParamsSchema = z.strictObject({
   roomId: groupRoomIdSchema,
@@ -324,7 +325,7 @@ export const groupsAttachmentAbortResultSchema = z.object({});
 export const groupsAttachmentOpenParamsSchema = z.strictObject({
   roomId: groupRoomIdSchema,
   messageId: nonblankString.max(256),
-  attachmentId: nonblankString.max(WEB_FILE_ATTACHMENT_ID_MAX_LENGTH),
+  attachmentId: nonblankString.max(GROUP_ATTACHMENT_ID_MAX_LENGTH),
   seq: positiveInteger.optional(),
 });
 export const groupsAttachmentOpenResultSchema = z.object({
@@ -600,7 +601,7 @@ export const groupsPostMessageParamsSchema = z
   .strictObject({
     ...roomIdentity,
     content: z.string().max(64_000),
-    attachments: z.array(groupAttachmentSchema).max(12).optional(),
+    attachments: z.array(groupPostAttachmentSchema).max(12).optional(),
     replyToSeq: positiveInteger.optional(),
     targetMemberIds: z.array(groupMemberIdSchema).optional(),
     steer: groupSteerTargetSchema.optional(),
@@ -853,6 +854,8 @@ export function normalizeGroupRoomMaxAgentHops(room: GroupRoom): GroupRoom {
 }
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
 export type GroupAttachmentUpload = z.infer<typeof groupAttachmentUploadSchema>;
+/** Post entry: a Desktop claim or the legacy full attachment (schema stays private). */
+export type GroupPostAttachment = z.infer<typeof groupPostAttachmentSchema>;
 export type GroupsAttachmentBeginParams = z.infer<typeof groupsAttachmentBeginParamsSchema>;
 export type GroupsAttachmentBeginResult = z.infer<typeof groupsAttachmentBeginResultSchema>;
 export type GroupsAttachmentWriteParams = z.infer<typeof groupsAttachmentWriteParamsSchema>;

@@ -34,7 +34,8 @@ import { RpcError } from "./transport.ts";
 export { WEB_IMAGE_LIMITS };
 export type { PreparedImage, WebImageRef };
 
-function translateShared(error: unknown): never {
+/** Shared translation from the @codexhost/attachments store error to the Web RPC error. */
+export function translateAttachmentStoreError(error: unknown): never {
   if (error instanceof AttachmentStoreError) {
     throw new RpcError(
       error.code,
@@ -49,7 +50,7 @@ export function inspectImageHeader(bytes: Buffer, mediaType?: string) {
   try {
     return inspectImageHeaderBytes(bytes, mediaType);
   } catch (error) {
-    return translateShared(error);
+    return translateAttachmentStoreError(error);
   }
 }
 
@@ -57,7 +58,7 @@ export function inspectImage(bytes: Buffer, mediaType?: string): PreparedImage {
   try {
     return inspectImageBytes(bytes, mediaType);
   } catch (error) {
-    return translateShared(error);
+    return translateAttachmentStoreError(error);
   }
 }
 
@@ -346,7 +347,7 @@ export class WebImages {
     try {
       return this.imageStore.store(image);
     } catch (error) {
-      this.translate(error);
+      translateAttachmentStoreError(error);
     }
   }
 
@@ -381,13 +382,9 @@ export class WebImages {
     try {
       return this.imageStore.read(id);
     } catch (error) {
-      if (error instanceof AttachmentStoreError) this.translate(error);
+      if (error instanceof AttachmentStoreError) translateAttachmentStoreError(error);
       throw new RpcError("session/attachment-not-found", "The saved Web image is unavailable.");
     }
-  }
-
-  private translate(error: unknown): never {
-    return translateShared(error);
   }
 }
 

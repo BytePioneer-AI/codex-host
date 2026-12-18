@@ -339,6 +339,7 @@ export function expectedNpmPackagePaths(target) {
     "licenses/Cordis-LICENSE.txt",
     "licenses/Cosmokit-LICENSE.txt",
     "licenses/diff-LICENSE.txt",
+    "licenses/image-size-LICENSE.txt",
     "licenses/entities-LICENSE.txt",
     "licenses/lucide-LICENSE.txt",
     "licenses/parse5-LICENSE.txt",

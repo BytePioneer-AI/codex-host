@@ -1,17 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES,
   GROUPS_ATTACHMENT_CLOSE_METHOD,
   GROUPS_ATTACHMENT_OPEN_METHOD,
   GROUPS_ATTACHMENT_READ_METHOD,
   type GroupAttachment,
 } from "@codexhost/shared-contracts";
-import { setGroupRpcTransport } from "../src/client/groups/api.ts";
+import { setGroupRpcTransport, type GroupRpcTransport } from "../src/client/groups/api.ts";
 import {
   downloadGroupAttachment,
   GroupAttachmentDownloadError,
 } from "../src/client/groups/group-attachment-download.ts";
+import { GROUP_ATTACHMENT_BLOB_LIMIT_BYTES } from "../src/client/groups/group-attachment-transfer.ts";
 
 function attachment(bytes: number): GroupAttachment {
   return {
@@ -23,9 +23,29 @@ function attachment(bytes: number): GroupAttachment {
   };
 }
 
-function fileTransport(payload: Buffer, calls: string[] = []) {
-  return async (method: string, args: Record<string, unknown>): Promise<unknown> => {
-    calls.push(method);
+/** A `GroupRpcTransport` mock that records every call for plain-data assertions. */
+type RecordingGroupRpcTransport = GroupRpcTransport & {
+  readonly calls: readonly [method: string, args: Record<string, unknown>][];
+};
+
+/**
+ * The single typed mock boundary for Host RPC tests: adapts a method-dispatching handler to
+ * the generic `GroupRpcTransport` signature and records each call, so assertions read
+ * recorded RPC traffic instead of `vi.fn` mock internals.
+ */
+function recordingTransport(
+  handler: (method: string, args: Record<string, unknown>) => Promise<unknown>,
+): RecordingGroupRpcTransport {
+  const calls: [method: string, args: Record<string, unknown>][] = [];
+  const transport = <TResult>(method: string, args: Record<string, unknown>): Promise<TResult> => {
+    calls.push([method, args]);
+    return handler(method, args) as Promise<TResult>;
+  };
+  return Object.assign(transport, { calls });
+}
+
+function fileTransport(payload: Buffer): RecordingGroupRpcTransport {
+  return recordingTransport(async (method: string, args: Record<string, unknown>) => {
     if (method === GROUPS_ATTACHMENT_OPEN_METHOD)
       return {
         handleId: "handle-1",
@@ -45,7 +65,7 @@ function fileTransport(payload: Buffer, calls: string[] = []) {
     }
     if (method === GROUPS_ATTACHMENT_CLOSE_METHOD) return {};
     throw new Error(`Unexpected method ${method}`);
-  };
+  });
 }
 
 afterEach(() => {
@@ -55,8 +75,8 @@ afterEach(() => {
 describe("downloadGroupAttachment", () => {
   it("streams through showSaveFilePicker without buffering the whole file", async () => {
     const payload = Buffer.alloc(300 * 1024, 7);
-    const calls: string[] = [];
-    setGroupRpcTransport(fileTransport(payload, calls));
+    const transport = fileTransport(payload);
+    setGroupRpcTransport(transport);
     const writes: Buffer[] = [];
     let closed = false;
     let aborted = false;
@@ -94,7 +114,7 @@ describe("downloadGroupAttachment", () => {
     expect(aborted).toBe(false);
     expect(saveBlob).not.toHaveBeenCalled();
     expect(picker).toHaveBeenCalledWith({ suggestedName: "big.bin" });
-    expect(calls).toEqual([
+    expect(transport.calls.map(([method]) => method)).toEqual([
       GROUPS_ATTACHMENT_OPEN_METHOD,
       GROUPS_ATTACHMENT_READ_METHOD,
       GROUPS_ATTACHMENT_READ_METHOD,
@@ -120,20 +140,22 @@ describe("downloadGroupAttachment", () => {
   });
 
   it("rejects oversized Blob fallback downloads with an explicit limit", async () => {
-    const transport = vi.fn();
+    const transport = recordingTransport(async () => {
+      throw new Error("an oversized download must not reach the Host");
+    });
     setGroupRpcTransport(transport);
     await expect(
       downloadGroupAttachment(
         {
           roomId: "room",
           messageId: "message",
-          attachment: attachment(GROUP_ATTACHMENT_BLOB_DOWNLOAD_LIMIT_BYTES + 1),
+          attachment: attachment(GROUP_ATTACHMENT_BLOB_LIMIT_BYTES + 1),
         },
         { showSaveFilePicker: null },
       ),
     ).rejects.toMatchObject({
       code: "too_large",
     } satisfies Partial<GroupAttachmentDownloadError>);
-    expect(transport).not.toHaveBeenCalled();
+    expect(transport.calls).toHaveLength(0);
   });
 });

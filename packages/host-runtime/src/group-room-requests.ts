@@ -63,6 +63,7 @@ import {
   groupsUpdateMemoryParamsSchema,
   groupsUpdateParamsSchema,
   jsonValueSchema,
+  type GroupPostAttachment,
 } from "@codexhost/shared-contracts";
 import { rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { DelegationControlError } from "./delegation-types.js";
@@ -97,18 +98,20 @@ export type GroupRoomRpc = Pick<
   | "compactMember"
 >;
 
-function endpoint<T>(
-  schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
-  invoke: (groups: GroupRoomRpc, value: T) => Promise<unknown>,
-) {
-  return (groups: GroupRoomRpc, params: unknown) => {
-    const parsed = schema.safeParse(params);
-    if (!parsed.success)
-      throw new DelegationControlError("INVALID_ARGUMENT", "Invalid Group Room request");
-    return invoke(groups, parsed.data);
+function endpointFor<Host>(invalidRequest: string) {
+  return <T>(
+    schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
+    invoke: (host: Host, value: T) => Promise<unknown>,
+  ) => {
+    return (host: Host, params: unknown) => {
+      const parsed = schema.safeParse(params);
+      if (!parsed.success) throw new DelegationControlError("INVALID_ARGUMENT", invalidRequest);
+      return invoke(host, parsed.data);
+    };
   };
 }
 
+const endpoint = endpointFor<GroupRoomRpc>("Invalid Group Room request");
 const handlers = {
   [GROUPS_LIST_METHOD]: endpoint(groupsListParamsSchema, (groups) => groups.list()),
   [GROUPS_GET_METHOD]: endpoint(groupsGetParamsSchema, (groups, params) => groups.get(params)),
@@ -146,9 +149,6 @@ const handlers = {
   [GROUPS_RESET_MEMBERS_METHOD]: endpoint(groupsResetMembersParamsSchema, (groups, params) =>
     groups.resetMembers(params),
   ),
-  [GROUPS_POST_MESSAGE_METHOD]: endpoint(groupsPostMessageParamsSchema, (groups, params) =>
-    groups.post(params),
-  ),
   [GROUPS_READ_MESSAGES_METHOD]: endpoint(groupsReadMessagesParamsSchema, (groups, params) =>
     groups.read(params),
   ),
@@ -181,18 +181,7 @@ const handlers = {
   ),
 };
 
-function attachmentEndpoint<T>(
-  schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
-  invoke: (attachments: GroupAttachmentsHost, value: T) => Promise<unknown>,
-) {
-  return (attachments: GroupAttachmentsHost, params: unknown) => {
-    const parsed = schema.safeParse(params);
-    if (!parsed.success)
-      throw new DelegationControlError("INVALID_ARGUMENT", "Invalid Group Attachment request");
-    return invoke(attachments, parsed.data);
-  };
-}
-
+const attachmentEndpoint = endpointFor<GroupAttachmentsHost>("Invalid Group Attachment request");
 const attachmentHandlers = {
   [GROUPS_ATTACHMENT_BEGIN_METHOD]: attachmentEndpoint(groupsAttachmentBeginParamsSchema, (a, p) =>
     a.begin(p),
@@ -226,46 +215,65 @@ function isGroupRoomMethod(method: string): method is keyof typeof handlers {
   return Object.hasOwn(handlers, method);
 }
 
-function parsedGroupPostAttachments(request: JsonRpcRequest) {
-  if (request.method !== GROUPS_POST_MESSAGE_METHOD) return undefined;
-  const parsed = groupsPostMessageParamsSchema.safeParse(request.params ?? {});
-  return parsed.success ? parsed.data.attachments : undefined;
-}
-
 /** Desktop's Group Chat post must use a Host-issued upload claim, never a client path. */
 export const DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE =
   "Desktop Group Chat posts must attach files uploaded to this Host. Remove the attachment and select the file again to resend.";
 export const GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE =
   "Group Chat attachment upload claims are only accepted from Codex Desktop.";
 
-export function desktopGroupPostAttachmentClaimMissing(
+/** Origin and claim boundary for one already parsed post. */
+function postAttachmentBoundaryViolation(
   origin: HostRequestOrigin,
-  request: JsonRpcRequest,
-): boolean {
-  if (origin !== "desktop") return false;
-  return (parsedGroupPostAttachments(request) ?? []).some(
-    (attachment) => attachment.uploadId === undefined,
-  );
+  attachments: readonly GroupPostAttachment[] | undefined,
+): { readonly code: number; readonly message: string } | undefined {
+  const entries = attachments ?? [];
+  if (origin === "desktop") {
+    return entries.some((attachment) => attachment.uploadId === undefined)
+      ? { code: -32602, message: DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE }
+      : undefined;
+  }
+  return entries.some((attachment) => attachment.uploadId !== undefined)
+    ? { code: -32602, message: GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE }
+    : undefined;
 }
 
-export function groupPostHasAttachments(request: JsonRpcRequest): boolean {
-  return (parsedGroupPostAttachments(request)?.length ?? 0) > 0;
-}
-
-export function nonDesktopGroupPostAttachmentClaimsPresent(
+/**
+ * Origin gate for a proxying Host: Desktop posts must carry a claim for every attachment, and
+ * non-Desktop origins must never send claims. Malformed posts pass through so the owning Group
+ * Room handler reports them with its own validation error.
+ */
+export function groupPostBoundaryViolation(
   origin: HostRequestOrigin,
   request: JsonRpcRequest,
-): boolean {
-  if (origin === "desktop") return false;
-  return (parsedGroupPostAttachments(request) ?? []).some(
-    (attachment) => attachment.uploadId !== undefined,
-  );
+): { readonly code: number; readonly message: string } | undefined {
+  if (request.method !== GROUPS_POST_MESSAGE_METHOD) return undefined;
+  const parsed = groupsPostMessageParamsSchema.safeParse(request.params ?? {});
+  if (!parsed.success) return undefined;
+  return postAttachmentBoundaryViolation(origin, parsed.data.attachments);
 }
 
 export function isGroupMethod(
   method: string,
-): method is keyof typeof handlers | keyof typeof attachmentHandlers {
-  return isGroupRoomMethod(method) || isGroupAttachmentMethod(method);
+): method is
+  keyof typeof handlers | keyof typeof attachmentHandlers | typeof GROUPS_POST_MESSAGE_METHOD {
+  return (
+    method === GROUPS_POST_MESSAGE_METHOD ||
+    isGroupRoomMethod(method) ||
+    isGroupAttachmentMethod(method)
+  );
+}
+
+/**
+ * Origin context for the Group room and attachment dispatch boundary. `origin` carries the
+ * post claim judgment: Desktop posts must carry a claim, other origins must not send one.
+ */
+export interface GroupRoomRequestBoundary {
+  readonly origin: HostRequestOrigin;
+  /**
+   * Creates the Desktop attachment service on first use. Only Desktop origins get it, so
+   * ordinary Web posts and legacy path attachments never enter the claim-resolving flow.
+   */
+  readonly attachments?: (() => GroupAttachmentsHost) | undefined;
 }
 
 function controlErrorResponse(request: JsonRpcRequest, error: DelegationControlError) {
@@ -285,11 +293,12 @@ function controlErrorResponse(request: JsonRpcRequest, error: DelegationControlE
 export async function handleGroupRoomRequest(
   request: JsonRpcRequest,
   groups: GroupRoomRpc,
-  attachments?: GroupAttachmentsHost,
+  boundary?: GroupRoomRequestBoundary,
 ) {
   const { method } = request;
   try {
     if (isGroupAttachmentMethod(method)) {
+      const attachments = boundary?.attachments?.();
       if (!attachments)
         return rpcError(request, -32000, "Group Chat attachment service is unavailable");
       return rpcEnvelope(request, {
@@ -298,25 +307,41 @@ export async function handleGroupRoomRequest(
         ),
       });
     }
-    if (!isGroupRoomMethod(method)) return rpcError(request, -32601, "Unknown Group Room method");
-    if (method === GROUPS_POST_MESSAGE_METHOD && attachments) {
+    if (method === GROUPS_POST_MESSAGE_METHOD) {
       const parsed = groupsPostMessageParamsSchema.safeParse(request.params ?? {});
       if (!parsed.success)
         throw new DelegationControlError("INVALID_ARGUMENT", "Invalid Group Room request");
-      const resolved = attachments.resolvePostAttachments(
-        parsed.data.roomId,
+      // This single parse also applies the origin and claim boundary, so the Host that
+      // executes a post never parses it twice.
+      const violation = postAttachmentBoundaryViolation(
+        boundary?.origin ?? "client",
         parsed.data.attachments,
       );
-      const resolvedParams =
-        resolved.attachments === undefined
-          ? parsed.data
-          : { ...parsed.data, attachments: [...resolved.attachments] };
-      const result = await groups.post(resolvedParams);
-      attachments.commitPostedAttachments(resolved.claimIds);
+      if (violation) throw new DelegationControlError("INVALID_ARGUMENT", violation.message);
+      const postedAttachments = parsed.data.attachments;
+      if (
+        postedAttachments !== undefined &&
+        postedAttachments.length > 0 &&
+        boundary?.attachments
+      ) {
+        // Desktop claim post: swap each claim for the server's stored attachment.
+        const host = boundary.attachments();
+        const resolved = host.resolvePostAttachments(parsed.data.roomId, postedAttachments);
+        const resolvedParams =
+          resolved.attachments === undefined
+            ? parsed.data
+            : { ...parsed.data, attachments: [...resolved.attachments] };
+        const result = await groups.post(resolvedParams);
+        host.commitPostedAttachments(resolved.claimIds);
+        return rpcEnvelope(request, {
+          result: jsonValueSchema.parse(result),
+        });
+      }
       return rpcEnvelope(request, {
-        result: jsonValueSchema.parse(result),
+        result: jsonValueSchema.parse(await groups.post(parsed.data)),
       });
     }
+    if (!isGroupRoomMethod(method)) return rpcError(request, -32601, "Unknown Group Room method");
     return rpcEnvelope(request, {
       result: jsonValueSchema.parse(await handlers[method](groups, request.params ?? {})),
     });

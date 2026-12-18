@@ -1451,3 +1451,200 @@ it("deduplicates concurrent asset fetches between navigation precache and browse
   const entryFetches = f.fetchCalls.filter((call) => call.url.endsWith("/assets/index-v1.js"));
   assert.equal(entryFetches.length, 1);
 });
+
+it("purges both SHELL_CACHE and ASSET_CACHE on codexhost/clear-shell-cache for remote origins", async () => {
+  const f = shellAssetFixture(async (url) => {
+    if (url === "https://host.example/web/") {
+      return f.makeResponse(200, shellHtmlForVersion("v1"));
+    }
+    return f.makeResponse(200, `body:${url}`, "text/javascript");
+  });
+
+  await f.runFetch({
+    mode: "navigate",
+    method: "GET",
+    url: "https://host.example/web/",
+    cache: "default",
+  });
+  assert.equal(f.buckets.has("codexhost-shell-v1"), true);
+  assert.equal(f.buckets.has("codexhost-assets-v1"), true);
+
+  await f.clearShell();
+  assert.equal(f.buckets.has("codexhost-shell-v1"), false);
+  assert.equal(f.buckets.has("codexhost-assets-v1"), false);
+});
+
+for (const origin of [
+  "http://127.0.0.1:4400",
+  "http://localhost:4400",
+  "http://[::1]:4400",
+  "http://127.0.1.1:4400",
+]) {
+  it(`bypasses fetch caching on loopback origin ${origin}, purges stale caches on activate, and keeps Web Push`, async () => {
+    const scope = `${origin}/`;
+    const buckets = new Map<string, Map<string, string>>([
+      ["codexhost-shell-v1", new Map([[scope, "<html>stale</html>"]])],
+      ["codexhost-assets-v1", new Map([[`${origin}/assets/index-stale.js`, "stale"]])],
+      ["codexhost-legacy-v0", new Map([[scope, "legacy"]])],
+      ["unrelated-cache", new Map([["k", "v"]])],
+    ]);
+    const cachesStub = {
+      async open(name: string) {
+        let bucket = buckets.get(name);
+        if (!bucket) {
+          bucket = new Map();
+          buckets.set(name, bucket);
+        }
+        return {
+          async match(key: string | { url: string }) {
+            return bucket.get(typeof key === "string" ? key : key.url);
+          },
+          async put(key: string | { url: string }, value: string) {
+            bucket.set(typeof key === "string" ? key : key.url, value);
+          },
+          async keys() {
+            return [...bucket.keys()];
+          },
+          async delete(key: string) {
+            return bucket.delete(key);
+          },
+        };
+      },
+      async delete(name: string) {
+        return buckets.delete(name);
+      },
+      async keys() {
+        return [...buckets.keys()];
+      },
+    };
+
+    const handlers = new Map<string, (event: Record<string, unknown>) => void>();
+    const notifications: Array<{ title: string; options: Record<string, unknown> }> = [];
+    let fetchCount = 0;
+    let claimed = false;
+
+    runInNewContext(source, {
+      URL,
+      Headers,
+      Response,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      caches: cachesStub,
+      navigator: { language: "zh-CN", onLine: true },
+      fetch: async () => {
+        fetchCount += 1;
+        return new Response("unexpected", { status: 200 });
+      },
+      self: {
+        caches: cachesStub,
+        location: { href: `${origin}/sw.js` },
+        addEventListener(type: string, handler: (event: Record<string, unknown>) => void) {
+          handlers.set(type, handler);
+        },
+        clients: {
+          async claim() {
+            claimed = true;
+          },
+        },
+        registration: {
+          scope,
+          async showNotification(title: string, options: Record<string, unknown>) {
+            notifications.push({ title, options });
+          },
+        },
+      },
+    });
+
+    const onActivate = handlers.get("activate");
+    const onFetch = handlers.get("fetch");
+    const onPush = handlers.get("push");
+    assert.ok(onActivate && onFetch && onPush);
+
+    // Activate on loopback removes all codexhost-* caches (including shell & assets) and claims clients.
+    let activateDone: Promise<unknown> | undefined;
+    onActivate({
+      waitUntil(promise: Promise<unknown>) {
+        activateDone = promise;
+      },
+    });
+    assert.ok(activateDone);
+    await activateDone;
+    assert.equal(claimed, true);
+    assert.equal(buckets.has("codexhost-shell-v1"), false);
+    assert.equal(buckets.has("codexhost-assets-v1"), false);
+    assert.equal(buckets.has("codexhost-legacy-v0"), false);
+    assert.equal(buckets.has("unrelated-cache"), true);
+
+    // Neither navigation nor /assets/* or /plugins/*?rev= is intercepted on loopback.
+    for (const request of [
+      { mode: "navigate", method: "GET", url: scope },
+      { mode: "cors", method: "GET", url: `${origin}/assets/index-abc.js` },
+      { mode: "cors", method: "GET", url: `${origin}/plugins/??foo.js&rev=1` },
+    ]) {
+      let intercepted = false;
+      onFetch({
+        request,
+        respondWith() {
+          intercepted = true;
+        },
+      });
+      assert.equal(intercepted, false, `Expected loopback bypass for ${request.url}`);
+    }
+    assert.equal(fetchCount, 0);
+
+    // Web Push remains functional on loopback.
+    let pushDone: Promise<unknown> | undefined;
+    onPush({
+      data: { json: () => ({ kind: "turn", title: "Local", body: "Done", tag: "t1" }) },
+      waitUntil(promise: Promise<unknown>) {
+        pushDone = promise;
+      },
+    });
+    assert.ok(pushDone);
+    await pushDone;
+    assert.equal(notifications.length, 1);
+    assert.equal(notifications[0]?.title, "Local");
+  });
+}
+
+it("preserves SHELL_CACHE and ASSET_CACHE on activate for remote HTTPS origins while pruning legacy caches", async () => {
+  const buckets = new Map<string, Map<string, string>>([
+    ["codexhost-shell-v1", new Map([["https://host.example/web/", "<html>v1</html>"]])],
+    ["codexhost-assets-v1", new Map([["https://host.example/web/assets/a.js", "ok"]])],
+    ["codexhost-legacy-v0", new Map([["https://host.example/web/", "old"]])],
+  ]);
+  const cachesStub = {
+    async delete(name: string) {
+      return buckets.delete(name);
+    },
+    async keys() {
+      return [...buckets.keys()];
+    },
+  };
+  const handlers = new Map<string, (event: Record<string, unknown>) => void>();
+  runInNewContext(source, {
+    URL,
+    caches: cachesStub,
+    self: {
+      caches: cachesStub,
+      location: { href: "https://host.example/web/sw.js" },
+      addEventListener(type: string, handler: (event: Record<string, unknown>) => void) {
+        handlers.set(type, handler);
+      },
+      clients: { async claim() {} },
+      registration: { scope: "https://host.example/web/" },
+    },
+  });
+
+  let activateDone: Promise<unknown> | undefined;
+  handlers.get("activate")?.({
+    waitUntil(promise: Promise<unknown>) {
+      activateDone = promise;
+    },
+  });
+  await activateDone;
+  assert.equal(buckets.has("codexhost-shell-v1"), true);
+  assert.equal(buckets.has("codexhost-assets-v1"), true);
+  assert.equal(buckets.has("codexhost-legacy-v0"), false);
+});

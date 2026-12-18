@@ -786,7 +786,7 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
     };
   }
 
-  // 1. First failed boot script clears shell cache and reloads once automatically.
+  // 1. First failed boot script clears shell & asset caches and reloads once automatically.
   const sharedSession = new Map<string, string>();
   const desktopGlobals = { __CODEXHOST_DESKTOP_SHELL__: true };
   const first = runHarness({ sessionData: sharedSession, desktopGlobals });
@@ -795,7 +795,7 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   assert.deepEqual(JSON.parse(JSON.stringify(first.swMessages)), [
     { type: "codexhost/clear-shell-cache" },
   ]);
-  assert.deepEqual(first.deletedCaches, ["codexhost-shell-v1"]);
+  assert.deepEqual(first.deletedCaches, ["codexhost-shell-v1", "codexhost-assets-v1"]);
   assert.equal(first.reloadCount, 1);
   assert.equal(sharedSession.get("codexhost.boot.recovery.v1"), "1");
 
@@ -804,6 +804,8 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   second.emitScriptError("./assets/index-stale.js");
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(second.reloadCount, 0);
+  assert.deepEqual(second.deletedCaches, ["codexhost-shell-v1", "codexhost-assets-v1"]);
+  second.deletedCaches.length = 0;
   const overlay = findById(second.documentElement, "codexhost-boot-recovery");
   assert.ok(overlay, "fallback recovery overlay must render when auto-reload already fired");
   assert.equal(overlay.style.zIndex, "2147483635");
@@ -811,6 +813,7 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   assert.ok(button);
   for (const click of button.listeners.get("click") ?? []) click();
   await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(second.deletedCaches, ["codexhost-shell-v1", "codexhost-assets-v1"]);
   assert.equal(second.reloadCount, 1);
 
   // 3. Mounting #root disconnects the watchdog, removes any overlay, and clears the recovery flag.
@@ -846,7 +849,7 @@ it("injects an inline boot recovery watchdog that reloads once, prevents loops, 
   assert.ok(reloadButton);
   for (const click of reloadButton.listeners.get("click") ?? []) click();
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(slowDesktop.deletedCaches, ["codexhost-shell-v1"]);
+  assert.deepEqual(slowDesktop.deletedCaches, ["codexhost-shell-v1", "codexhost-assets-v1"]);
   assert.equal(slowDesktop.reloadCount, 1);
   slowDesktop.mountRootChild();
 

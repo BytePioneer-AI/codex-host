@@ -418,6 +418,7 @@ export async function pairLan(
       }
     } else {
       access = await fetchAccessState(target);
+      if (access.background?.lan !== true) throw new Error(msg.lanNoAddressError);
     }
   }
 

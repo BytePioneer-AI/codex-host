@@ -55,9 +55,10 @@ export async function autostartState(launcher: string): Promise<WebBackgroundSta
 }
 
 export type LanHostSwitchOutcome =
-  | { readonly status: "applied" }
+  | { readonly status: "applied"; readonly afterResponse?: () => void }
   | { readonly status: "restart-required" }
-  | { readonly status: "rolled-back"; readonly message: string };
+  | { readonly status: "rolled-back"; readonly message: string }
+  | { readonly status: "failed"; readonly message: string };
 
 export function registerBackgroundControls(
   rpc: RpcRegistry,
@@ -68,10 +69,19 @@ export function registerBackgroundControls(
     launcher: string;
     npmEntrypoint: NodeJS.ProcessEnv;
     shutdown(exitCode: number): Promise<void>;
+    currentLanHost?: () => string | undefined;
     switchLanHost?(host: string): Promise<LanHostSwitchOutcome>;
   },
 ): void {
   let lanSwitchQueue: Promise<unknown> = Promise.resolve();
+  let restartPending = false;
+  const scheduleRestart = (context: RpcContext): void => {
+    if (!context.afterResponse) return;
+    restartPending = true;
+    context.afterResponse(() => {
+      void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
+    });
+  };
   const enqueueLanSwitch = <T>(task: () => Promise<T>): Promise<T> => {
     const run = lanSwitchQueue.then(task);
     lanSwitchQueue = run.catch(() => undefined);
@@ -102,31 +112,48 @@ export function registerBackgroundControls(
     const input = enabled.parse(args);
     return enqueueLanSwitch(async () => {
       const targetHost = input.enabled ? "0.0.0.0" : "127.0.0.1";
-      const previousHost = readServiceOptions(options.data).host;
+      const liveHost = options.currentLanHost?.();
+      const previousHost = liveHost ?? readServiceOptions(options.data).host;
       const changed = saveServiceOptions(options.data, { host: targetHost });
-      if (!changed) return { changed: false, restarting: false };
+      if (!changed && (restartPending || liveHost === undefined || liveHost === targetHost)) {
+        return { changed: false, restarting: restartPending };
+      }
       if (options.switchLanHost === undefined) {
-        context.afterResponse?.(() => {
-          void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
-        });
+        scheduleRestart(context);
         return { changed: true, restarting: true };
       }
       const outcome = await options.switchLanHost(targetHost);
       if (outcome.status === "applied") {
-        return { changed: true, restarting: false };
+        if (outcome.afterResponse) {
+          if (context.afterResponse) context.afterResponse(outcome.afterResponse);
+          else outcome.afterResponse();
+        }
+        return { changed: true, restarting: restartPending };
       }
       if (outcome.status === "restart-required") {
-        context.afterResponse?.(() => {
-          void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
-        });
+        scheduleRestart(context);
         return { changed: true, restarting: true };
       }
+      let revertErrorMessage: string | undefined;
       try {
         saveServiceOptions(options.data, { host: previousHost });
-      } catch {
-        // Preserve the bind failure if reverting service.json also fails.
+      } catch (revertError) {
+        revertErrorMessage =
+          revertError instanceof Error ? revertError.message : String(revertError);
       }
-      throw new RpcError("web/lan-bind-failed", outcome.message, {});
+      if (outcome.status === "failed") {
+        scheduleRestart(context);
+        const recoveryNote =
+          revertErrorMessage === undefined
+            ? `Configuration was reverted to ${previousHost} and Web is restarting to restore the listener.`
+            : `Failed to revert service.json (${revertErrorMessage}); Web is restarting to attempt recovery.`;
+        throw new RpcError("web/lan-bind-failed", `${outcome.message}. ${recoveryNote}`, {});
+      }
+      const message =
+        revertErrorMessage === undefined
+          ? outcome.message
+          : `${outcome.message}; also failed to revert service.json: ${revertErrorMessage}`;
+      throw new RpcError("web/lan-bind-failed", message, {});
     });
   });
   rpc.register("codexhost/publicUrlGet", (_args, context) => {
@@ -160,10 +187,7 @@ export function registerBackgroundControls(
         {},
       );
     }
-    if (changed)
-      context.afterResponse?.(() => {
-        void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
-      });
+    if (changed) scheduleRestart(context);
     const saved = readServiceOptions(options.data);
     return {
       changed,

@@ -67,6 +67,7 @@ export class HotSwapListener {
   private currentHost: string | undefined;
   private currentPort: number | undefined;
   private closed = false;
+  private httpLifecycleInitialized = false;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -89,6 +90,7 @@ export class HotSwapListener {
 
   async listen(port: number, host: string): Promise<{ host: string; port: number }> {
     if (this.closed) throw new Error("HTTP listener is closed");
+    if (host.trim() === "") throw new Error("HTTP listener host must not be empty");
     if (this.activeServer !== undefined) throw new Error("HTTP listener is already listening");
     const server = await this.tryBind(host, port);
     if (this.closed) {
@@ -122,6 +124,7 @@ export class HotSwapListener {
 
   private async performSwitch(targetHost: string): Promise<SwitchHostResult> {
     if (this.closed) throw new Error("HTTP listener is closed");
+    if (targetHost.trim() === "") throw new Error("HTTP listener host must not be empty");
     if (
       this.activeServer === undefined ||
       this.currentHost === undefined ||
@@ -218,6 +221,10 @@ export class HotSwapListener {
         listener.on("error", (error) => {
           console.error("[http] listener error", error);
         });
+        if (!this.httpLifecycleInitialized) {
+          this.httpLifecycleInitialized = true;
+          this.httpServer.emit("listening");
+        }
         resolve(listener);
       };
       listener.once("error", onError);

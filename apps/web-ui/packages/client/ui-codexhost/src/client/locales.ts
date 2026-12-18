@@ -324,7 +324,7 @@ export const en = {
   "connectDevices.qrPending": "Enable to show QR code",
   "connectDevices.enableQr": "Enable and show QR code",
   "connectDevices.enableImpact":
-    "Enables HTTP access on this computer’s local network. Web briefly restarts and terminals disconnect; running tasks continue.",
+    "Enables HTTP access on this computer’s local network. Switches in place without disconnecting existing sessions; older services or fallback paths may briefly restart Web while running tasks continue.",
   "connectDevices.httpsSetup": "Tailscale is ready. Enable HTTPS access to show your QR code.",
   "connectDevices.httpsPersistence":
     "HTTPS forwarding stays enabled after Web exits. You can stop it below.",
@@ -368,7 +368,7 @@ export const en = {
   "connectDevices.stopTitle": "Stop device access?",
   "connectDevices.stopConfirm": "Stop access",
   "connectDevices.stopDescription":
-    "Turns off the relay, IP access and Tailscale HTTPS enabled here. Devices and Web terminals connected through them disconnect; running tasks continue. You can enable access again at any time.",
+    "Turns off the relay, IP access and Tailscale HTTPS enabled here. Remote devices connected through them disconnect, while sessions on this computer and running tasks continue. You can enable access again at any time.",
   "connectDevices.stopUnmanaged":
     "Your external proxy or foreground listener is managed separately and may still allow access.",
   "connectDevices.stopIncomplete":
@@ -1960,7 +1960,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.qrPending": "启用后显示二维码",
   "connectDevices.enableQr": "启用并显示二维码",
   "connectDevices.enableImpact":
-    "将允许通过这台电脑的局域网访问。Web 会短暂重启，终端会断开，运行中的任务继续。",
+    "将允许通过这台电脑的局域网访问。正常情况下在进程内切换并保留既有连接；旧服务或回退路径可能会短暂重启 Web，运行中的任务继续。",
   "connectDevices.httpsSetup": "Tailscale 已就绪，启用 HTTPS 访问后即可扫码。",
   "connectDevices.httpsPersistence": "HTTPS 转发在 Web 退出后仍保留，可在下方停止。",
   "connectDevices.refreshHint": "刷新以检查可用地址。",
@@ -1995,7 +1995,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.stopTitle": "停止设备访问？",
   "connectDevices.stopConfirm": "停止访问",
   "connectDevices.stopDescription":
-    "关闭此页面开启的中转、IP 访问和 Tailscale HTTPS。通过这些方式连接的设备和 Web 终端会断开，运行中的任务继续。之后可随时重新启用。",
+    "关闭此页面开启的中转、IP 访问和 Tailscale HTTPS。通过这些方式连接的远程设备会断开，本机当前会话和运行中的任务继续。之后可随时重新启用。",
   "connectDevices.stopUnmanaged": "你配置的外部代理或前台监听需单独管理，它们可能仍允许访问。",
   "connectDevices.stopIncomplete": "仍有 HTTPS 转发生效，请刷新后再次停止访问。",
   "connectDevices.restartTimeout": "Web 尚未恢复连接，请确认它正在运行后刷新状态。",

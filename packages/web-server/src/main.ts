@@ -31,6 +31,7 @@ import { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 import { resolvePeerHarnessIcon } from "./peer-thread-source.ts";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -885,9 +886,9 @@ const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
 });
-async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
-  const host = listenHost;
+async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
   const { state: tailscale, addresses } = await tailscaleStatus(listeningPort, undefined, options);
+  const host = listenHost;
   trust.trustLoopback = tailscale.status === "serving";
   trust.tailscaleAddresses = new Set(addresses);
   const serve: WebNetworkAccessUrl[] = [];
@@ -898,27 +899,33 @@ async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
     });
   }
   return {
-    tailscale,
-    relay: relay.access,
-    networkUrls: [
-      ...publicUrls,
-      ...(relay.state.status === "connected"
-        ? [{ kind: "relay" as const, url: relay.state.url }]
-        : []),
-      ...serve,
-      ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
-    ],
-    ...(background
-      ? {
-          directCandidates: networkAccessUrls(
-            "0.0.0.0",
-            listeningPort,
-            undefined,
-            trust.tailscaleAddresses,
-          ),
-        }
-      : {}),
+    host,
+    access: {
+      tailscale,
+      relay: relay.access,
+      networkUrls: [
+        ...publicUrls,
+        ...(relay.state.status === "connected"
+          ? [{ kind: "relay" as const, url: relay.state.url }]
+          : []),
+        ...serve,
+        ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
+      ],
+      ...(background
+        ? {
+            directCandidates: networkAccessUrls(
+              "0.0.0.0",
+              listeningPort,
+              undefined,
+              trust.tailscaleAddresses,
+            ),
+          }
+        : {}),
+    },
   };
+}
+async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
+  return (await readNetworkAccessSnapshot(options)).access;
 }
 registerAccessTokenRpc(rpc, accessTokens, {
   port: () => listeningPort,
@@ -926,8 +933,8 @@ registerAccessTokenRpc(rpc, accessTokens, {
     trust.trustLoopback = state.status === "serving";
   },
   access: async () => {
-    const [access, autostart] = await Promise.all([
-      readNetworkAccess({ forceRefresh: true }),
+    const [{ host, access }, autostart] = await Promise.all([
+      readNetworkAccessSnapshot({ forceRefresh: true }),
       background ? autostartState(launcher) : undefined,
     ]);
     return {
@@ -935,45 +942,10 @@ registerAccessTokenRpc(rpc, accessTokens, {
       ...(autostart === undefined
         ? {}
         : {
-            background: { lan: isWildcardHost(listenHost), autostart },
+            background: { lan: isWildcardHost(host), autostart },
           }),
     };
   },
-});
-let listener: HotSwapListener | undefined;
-const switchLanHost = async (targetHost: string): Promise<LanHostSwitchOutcome> => {
-  if (listener === undefined) return { status: "restart-required" };
-  const result = await listener.switchHost(targetHost);
-  if (result.status === "switched" || result.status === "unchanged") {
-    listenHost = result.host;
-    values.host = result.host;
-    syncTailscaleAddressRefresh(listenHost);
-    return { status: "applied" };
-  }
-  if (result.status === "rolled-back") {
-    listenHost = result.host;
-    values.host = result.host;
-    syncTailscaleAddressRefresh(listenHost);
-    if (process.platform === "win32" && isBindConflictError(result.error)) {
-      return { status: "restart-required" };
-    }
-    return {
-      status: "rolled-back",
-      message:
-        result.error.code === "EADDRINUSE"
-          ? `Web port ${String(result.port)} is already in use on ${targetHost}`
-          : result.error.message,
-    };
-  }
-  return { status: "restart-required" };
-};
-registerBackgroundControls(rpc, accessTokens, {
-  background: background !== undefined,
-  data,
-  launcher,
-  npmEntrypoint,
-  shutdown,
-  switchLanHost,
 });
 registerMisc(rpc, { events });
 registerUiExtensionRpc(rpc, extensions);
@@ -1374,14 +1346,33 @@ const server = createWebServer((request, response) => {
         if (!response.writableEnded) rpcAbort.abort();
       };
       response.once("close", abortRpc);
+      const afterResponse = (callback: () => void): void => {
+        if (
+          rpcAbort.signal.aborted ||
+          response.destroyed ||
+          response.closed ||
+          response.writableFinished
+        ) {
+          queueMicrotask(callback);
+          return;
+        }
+        let ran = false;
+        const run = () => {
+          if (ran) return;
+          ran = true;
+          response.off("finish", run);
+          response.off("close", run);
+          callback();
+        };
+        response.once("finish", run);
+        response.once("close", run);
+      };
       let reply: string;
       try {
         reply = await rpc.handleHttp(
           body,
           requestAuth,
-          (callback) => {
-            response.once("finish", callback);
-          },
+          afterResponse,
           trust.isRelay(request),
           (timing, ok) => {
             listTiming = timing;
@@ -1643,13 +1634,80 @@ server.on("upgrade", (request, socket, head) => {
   }
 });
 
-let stopTailscaleRefresh: (() => void) | undefined;
+const activeSockets = new Set<Socket>();
+server.on("connection", (socket) => {
+  activeSockets.add(socket);
+  socket.once("close", () => activeSockets.delete(socket));
+});
+const listener = new HotSwapListener(server);
+const switchLanHost = async (targetHost: string): Promise<LanHostSwitchOutcome> => {
+  const result = await listener.switchHost(targetHost);
+  if (result.status === "switched" || result.status === "unchanged") {
+    listenHost = result.host;
+    values.host = result.host;
+    syncTailscaleAddressRefresh(listenHost);
+    const revokeRemoteSockets =
+      result.status === "switched" &&
+      isLoopbackHost(result.host) &&
+      !isLoopbackHost(result.previousHost)
+        ? () => {
+            for (const socket of activeSockets) {
+              if (trust.isDirectRemoteSocket(socket)) socket.destroy();
+            }
+          }
+        : undefined;
+    return {
+      status: "applied",
+      ...(revokeRemoteSockets === undefined ? {} : { afterResponse: revokeRemoteSockets }),
+    };
+  }
+  if (result.status === "rolled-back") {
+    listenHost = result.host;
+    values.host = result.host;
+    syncTailscaleAddressRefresh(listenHost);
+    if (process.platform === "win32" && isBindConflictError(result.error)) {
+      return { status: "restart-required" };
+    }
+    return {
+      status: "rolled-back",
+      message:
+        result.error.code === "EADDRINUSE"
+          ? `Web port ${String(result.port)} is already in use on ${targetHost}`
+          : result.error.message,
+    };
+  }
+  listenHost = result.host;
+  values.host = result.host;
+  syncTailscaleAddressRefresh(listenHost);
+  if (process.platform === "win32" && isBindConflictError(result.error)) {
+    return { status: "restart-required" };
+  }
+  const bindReason =
+    result.error.code === "EADDRINUSE"
+      ? `Web port ${String(result.port)} is already in use on ${targetHost}`
+      : result.error.message;
+  return {
+    status: "failed",
+    message: `${bindReason}; failed to restore listener on ${result.host}: ${result.rollbackError.message}`,
+  };
+};
+registerBackgroundControls(rpc, accessTokens, {
+  background: background !== undefined,
+  data,
+  launcher,
+  npmEntrypoint,
+  shutdown,
+  currentLanHost: () => listenHost,
+  switchLanHost,
+});
+
+let stopTailscaleRefresh: () => void = () => undefined;
 let shuttingDown: Promise<void> | undefined;
 function shutdown(exitCode = 0): Promise<void> {
   return (shuttingDown ??= (async () => {
     try {
       stopTailscaleAddressRefresh?.();
-      stopTailscaleRefresh?.();
+      stopTailscaleRefresh();
       stopEpoch?.();
       stopHarnessAccountsChanged?.();
       stopStateVectorRealtime?.();
@@ -1662,8 +1720,7 @@ function shutdown(exitCode = 0): Promise<void> {
       relay.close();
       shellReload?.close();
       accessTokens?.close();
-      if (listener !== undefined) listener.close();
-      else server.close();
+      listener.close();
       desktopScreenshots.close();
       await sidebarBrowser.close();
       await dsh?.close();
@@ -1689,7 +1746,6 @@ function shutdown(exitCode = 0): Promise<void> {
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
 
-listener = new HotSwapListener(server);
 let bound: { host: string; port: number };
 try {
   bound = await listener.listen(Number(values.port), listenHost);
@@ -1738,16 +1794,15 @@ const urls = reachableNetworkUrls(
         ...networkAccessUrls(host, port, undefined, new Set(await tailscaleAddresses())),
       ],
 );
-stopTailscaleRefresh =
-  accessTokens !== undefined && local
-    ? startTailscaleTrustRefresh({
-        port,
-        ...(tailscaleRefreshMs !== undefined ? { intervalMs: tailscaleRefreshMs } : {}),
-        onTrustLoopback: (trusted) => {
-          trust.trustLoopback = trusted;
-        },
-      })
-    : () => undefined;
+if (accessTokens !== undefined && local) {
+  stopTailscaleRefresh = startTailscaleTrustRefresh({
+    port,
+    ...(tailscaleRefreshMs !== undefined ? { intervalMs: tailscaleRefreshMs } : {}),
+    onTrustLoopback: (trusted) => {
+      trust.trustLoopback = trusted;
+    },
+  });
+}
 const printStartup = (qrCode?: string) =>
   console.log(
     formatWebStartup({

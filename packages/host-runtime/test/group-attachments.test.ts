@@ -1,908 +1,885 @@
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import type { JsonObject } from "@codexhost/protocol-core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  GROUPS_ATTACHMENT_ABORT_METHOD,
-  GROUPS_ATTACHMENT_BEGIN_METHOD,
-  GROUPS_ATTACHMENT_CLOSE_METHOD,
-  GROUPS_ATTACHMENT_FINISH_METHOD,
-  GROUPS_ATTACHMENT_OPEN_METHOD,
-  GROUPS_ATTACHMENT_READ_METHOD,
-  GROUPS_ATTACHMENT_WRITE_METHOD,
-  GROUPS_CREATE_METHOD,
-  GROUPS_POST_MESSAGE_METHOD,
-  groupMessageSchema,
-  groupRoomSchema,
-  groupsCreateResultSchema,
-  groupsPostMessageResultSchema,
-  type GroupAttachment,
-  type GroupAttachmentUpload,
-  type GroupMessage,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  groupsPostMessageParamsSchema,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
-import { GROUP_ATTACHMENT_CHUNK_BYTES } from "@codexhost/shared-contracts";
-import { WebFileStore } from "@codexhost/attachments";
-import { GroupAttachmentsHost } from "../src/group-attachments.js";
-import { SharedThreadBridge } from "../src/shared-thread-bridge.js";
-import type { SharedThreadPeer } from "../src/shared-thread-peer.js";
+import { GroupRoomHost, type GroupRoomStore } from "../src/group-room-host.js";
+import { handleGroupRoomRequest, isGroupMethod } from "../src/group-room-requests.js";
 import {
-  DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE,
-  GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE,
-  groupPostBoundaryViolation,
-  handleGroupRoomRequest,
-  isGroupMethod,
-  type GroupRoomRpc,
-  type GroupRoomRequestBoundary,
-} from "../src/group-room-requests.js";
-import { createFixture, requestId, stopFixture, writeRequest } from "./app-server-host-fixture.js";
+  buildGroupLocalFileOpenCommand,
+  type GroupLocalFileCommand,
+} from "../src/group-local-files.js";
+import { groupMember, groupRoom } from "./group-chat-fixture.js";
 
-const PNG_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAACAAAAAYCAYAAACbU/80AAAAK0lEQVR4nO3OIQEAAAgDMOIQkcTUgBg3E/Ornr2kEhAQEBAQEBAQEBBIBx4BFY9qImKs7gAAAABJRU5ErkJggg==";
-const PNG = Buffer.from(PNG_BASE64, "base64");
-const ROOM_ID = "8f0f2f0a-2b78-4c40-b13d-6c3d3a0f3a11";
-const OTHER_ROOM_ID = "c2f5d7f0-5a5c-4717-b5a4-3c8c9a1b2d4e";
-const MESSAGE_ID = "message-1";
+// Valid 1x1 PNG (67 bytes)
+const PNG_1X1_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+const PNG_1X1_BYTES = Buffer.from(PNG_1X1_BASE64, "base64");
 
-function makeRoom(roomId: string, lastSeq: number): GroupRoom {
-  return groupRoomSchema.parse({
-    roomId,
-    title: "Attachments",
-    defaultCwd: "/workspace",
-    lastSeq,
-    rosterVersion: 0,
-    memoryVersion: 0,
-    humanEpoch: 1,
-    relayPaused: false,
-    pinned: false,
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    members: [],
-  });
+// Minimal valid 2x3 baseline JPEG header + EOI
+const JPEG_2X3_BYTES = Buffer.from([
+  0xff,
+  0xd8, // SOI
+  0xff,
+  0xe0,
+  0x00,
+  0x10, // APP0 JFIF (length 16)
+  0x4a,
+  0x46,
+  0x49,
+  0x46,
+  0x00,
+  0x01,
+  0x01,
+  0x00,
+  0x00,
+  0x01,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0xff,
+  0xc0,
+  0x00,
+  0x0b, // SOF0 (length 11)
+  0x08, // 8-bit precision
+  0x00,
+  0x03, // height = 3
+  0x00,
+  0x02, // width = 2
+  0x01,
+  0x01,
+  0x11,
+  0x00,
+  0xff,
+  0xd9, // EOI
+]);
+
+// Minimal valid 4x5 GIF89a header
+const GIF_4X5_BYTES = Buffer.from([
+  0x47,
+  0x49,
+  0x46,
+  0x38,
+  0x39,
+  0x61, // GIF89a
+  0x04,
+  0x00, // width = 4
+  0x05,
+  0x00, // height = 5
+  0x00,
+  0x00,
+  0x00,
+  0x3b,
+]);
+
+// Minimal valid 6x7 WebP VP8X header
+const WEBP_6X7_BYTES = Buffer.from([
+  0x52,
+  0x49,
+  0x46,
+  0x46, // RIFF
+  0x16,
+  0x00,
+  0x00,
+  0x00, // chunk size
+  0x57,
+  0x45,
+  0x42,
+  0x50, // WEBP
+  0x56,
+  0x50,
+  0x38,
+  0x58, // VP8X
+  0x0a,
+  0x00,
+  0x00,
+  0x00, // payload size 10
+  0x00,
+  0x00,
+  0x00,
+  0x00, // flags
+  0x05,
+  0x00,
+  0x00, // width - 1 = 5 -> 6
+  0x06,
+  0x00,
+  0x00, // height - 1 = 6 -> 7
+]);
+
+// Forged huge-dimension PNG header (10000 x 10000 = 100M pixels > 64M limit)
+function hugePixelPngBytes(): Buffer {
+  const buf = Buffer.from(PNG_1X1_BYTES);
+  buf.writeUInt32BE(10_000, 16);
+  buf.writeUInt32BE(10_000, 20);
+  return buf;
 }
 
-function makeMessage(roomId: string, attachment: GroupAttachment): GroupMessage {
-  return groupMessageSchema.parse({
-    roomId,
-    seq: 1,
-    messageId: MESSAGE_ID,
-    senderType: "user",
-    content: "",
-    attachments: [attachment],
-    mentionedMemberIds: [],
-    hopCount: 0,
-    createdAt: "2026-01-01T00:00:00.000Z",
-  });
+function sha256(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
-function fakeStore(rooms: GroupRoom[], messages: GroupMessage[]) {
+function createMemoryRoomStore(initialRooms: readonly GroupRoom[]): GroupRoomStore {
+  const rooms = new Map(initialRooms.map((room) => [room.roomId, structuredClone(room)]));
   return {
-    async getGroupRoom(roomId: string): Promise<GroupRoom | null> {
-      return rooms.find((room) => room.roomId === roomId) ?? null;
+    listGroupRooms: async () => [...rooms.values()].map((r) => structuredClone(r)),
+    listGroupRoomsStrict: async () => [...rooms.values()].map((r) => structuredClone(r)),
+    listGroupRoomIds: async () => [...rooms.keys()],
+    getGroupRoom: async (roomId) => {
+      const found = rooms.get(roomId);
+      return found ? structuredClone(found) : null;
     },
-    async readGroupMessages(
-      roomId: string,
-      options: { fromSeq?: number; toSeq?: number; beforeSeq?: number } = {},
-    ): Promise<{ messages: GroupMessage[]; hasMore: boolean }> {
-      const selected = messages.filter(
-        (message) =>
-          message.roomId === roomId &&
-          message.seq < (options.beforeSeq ?? Infinity) &&
-          message.seq >= (options.fromSeq ?? 1) &&
-          message.seq <= (options.toSeq ?? Number.POSITIVE_INFINITY),
-      );
-      return { messages: selected, hasMore: false };
+    getGroupRoomStrict: async (roomId) => {
+      const found = rooms.get(roomId);
+      return found ? structuredClone(found) : null;
     },
+    saveGroupRoom: async (room) => {
+      rooms.set(room.roomId, structuredClone(room));
+    },
+    deleteGroupRoom: async (roomId) => rooms.delete(roomId),
+    appendGroupMessage: async () => undefined,
+    readGroupMessages: async () => ({ messages: [], totalSeq: 0 }),
+    readFormerGroupSeatThreads: async () => [],
+    readGroupMemory: async () => ({ content: "", updatedAt: "2026-01-01T00:00:00.000Z" }),
+    writeGroupMemory: async () => undefined,
   };
 }
 
-async function upload(
-  service: GroupAttachmentsHost,
-  roomId: string,
-  bytes: Buffer,
-  name: string,
-  mediaType?: string,
-): Promise<GroupAttachmentUpload> {
-  const { uploadId, chunkBytes } = await service.begin({
-    roomId,
-    name,
-    bytes: bytes.length,
-    ...(mediaType === undefined ? {} : { mediaType }),
-  });
-  let offset = 0;
-  while (offset < bytes.length) {
-    const chunk = bytes.subarray(offset, offset + chunkBytes);
-    const result = await service.write({
-      uploadId,
-      offset,
-      data: chunk.toString("base64"),
-    });
-    offset = result.offset;
+describe("group attachments and controlled local file open", () => {
+  const tempDirs: string[] = [];
+
+  function makeTempDir(prefix: string): string {
+    const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
   }
-  return (await service.finish({ uploadId })).attachment;
-}
 
-const cleanups: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
-
-function desktopBoundary(service: GroupAttachmentsHost): GroupRoomRequestBoundary {
-  return { origin: "desktop", attachments: () => service };
-}
-
-describe("GroupAttachmentsHost", () => {
-  it("routes every attachment transfer method through the Group room dispatcher", () => {
-    for (const method of [
-      GROUPS_ATTACHMENT_BEGIN_METHOD,
-      GROUPS_ATTACHMENT_WRITE_METHOD,
-      GROUPS_ATTACHMENT_FINISH_METHOD,
-      GROUPS_ATTACHMENT_ABORT_METHOD,
-      GROUPS_ATTACHMENT_OPEN_METHOD,
-      GROUPS_ATTACHMENT_READ_METHOD,
-      GROUPS_ATTACHMENT_CLOSE_METHOD,
-    ]) {
-      expect(isGroupMethod(method)).toBe(true);
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("stores chunks under the shared <host>/web/attachments layout and resolves post paths server-side", async () => {
-    const hostData = realpathSync.native(
-      mkdtempSync(path.join(tmpdir(), "codexhost-host-attachments-")),
-    );
-    const service = new GroupAttachmentsHost({
-      store: fakeStore([makeRoom(ROOM_ID, 0)], []),
-      webDataDirectory: path.join(hostData, "web"),
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
+  function createFixture() {
+    const root = makeTempDir("codexhost-group-att-");
+    const dataDir = path.join(root, "data");
+    const workspaceDir = path.join(root, "workspace");
+    const memberDir = path.join(root, "member-cwd");
+    const outsideDir = path.join(root, "outside");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(workspaceDir, { recursive: true });
+    mkdirSync(memberDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
 
-    const bytes = Buffer.from("hello from desktop");
-    const file = await upload(service, ROOM_ID, bytes, "../notes.txt");
-    expect(file.kind).toBe("file");
-    // The display name keeps the safe character cleaning; the stored filename is the same
-    // sanitized fixed point Web and Host both open.
-    expect(file.name).toBe(".._notes.txt");
-    expect(file.attachmentId).toMatch(/^web-file:[a-f0-9]{64}\/\.\._notes\.txt$/u);
-    expect(file.path.startsWith(path.join(hostData, "web", "attachments", "files"))).toBe(true);
-    expect(file.uploadId).toBeTypeOf("string");
-    const webFiles = new WebFileStore(path.join(hostData, "web"));
-    expect(existsSync(file.path)).toBe(false);
-    const forged = { ...file, path: path.join(hostData, "outside.txt") };
-    const resolve = async (attachments: GroupAttachment[]) => attachments;
-    await expect(service.postWithAttachments(OTHER_ROOM_ID, [forged], resolve)).rejects.toThrow(
-      /no longer available/u,
-    );
-    const resolved = await service.postWithAttachments(ROOM_ID, [forged], resolve);
-    expect(resolved[0]?.path).toBe(file.path);
-    expect(resolved[0]).not.toHaveProperty("uploadId");
-    expect(webFiles.reference(file.path)).toEqual({
-      attachmentId: file.attachmentId,
-      name: ".._notes.txt",
-      bytes: bytes.length,
-    });
-    // Web surfaces open the Host-written object through the same managed layout.
-    const webOpened = await webFiles.openByAttachmentId(file.attachmentId);
-    expect(webOpened).toBeDefined();
-    try {
-      expect(webOpened?.name).toBe(".._notes.txt");
-      expect((await webOpened?.handle.readFile())?.equals(bytes)).toBe(true);
-    } finally {
-      await webOpened?.handle.close();
-    }
+    const alice = groupMember("alice", { cwd: memberDir });
+    const room = groupRoom([alice], { defaultCwd: workspaceDir });
+    const store = createMemoryRoomStore([room]);
+    const openedCommands: Array<GroupLocalFileCommand & { platform: NodeJS.Platform }> = [];
 
-    await expect(service.postWithAttachments(ROOM_ID, [forged], resolve)).rejects.toThrow(
-      /no longer available/u,
-    );
-
-    const image = await upload(service, ROOM_ID, PNG, "shot.png", "image/png");
-    expect(image.kind).toBe("image");
-    expect(image.attachmentId).toMatch(/^web-image:[a-f0-9]{64}\.png$/u);
-    expect(image.width).toBe(32);
-    expect(image.height).toBe(24);
-    expect(existsSync(image.path)).toBe(false);
-    await service.abort({ uploadId: image.uploadId });
-    expect(readdirSync(path.join(hostData, "web", "attachments", "uploads"))).toEqual([]);
-    expect(image.path.startsWith(path.join(hostData, "web", "attachments", "images"))).toBe(true);
-  });
-
-  it("enforces chunk size, in-order offsets, per-room concurrency and abort cleanup", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-limits-"));
-    const service = new GroupAttachmentsHost({
-      store: fakeStore([makeRoom(ROOM_ID, 0)], []),
-      webDataDirectory: path.join(hostData, "web"),
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
-
-    const first = await service.begin({ roomId: ROOM_ID, name: "a.txt", bytes: 5 });
-    const second = await service.begin({ roomId: ROOM_ID, name: "b.txt", bytes: 4 });
-    await expect(service.begin({ roomId: ROOM_ID, name: "c.txt" })).rejects.toThrow(/At most two/u);
-    await expect(
-      service.write({ uploadId: first.uploadId, offset: 1, data: "YWJj" }),
-    ).rejects.toThrow(/in order/u);
-    await expect(
-      service.write({
-        uploadId: first.uploadId,
-        offset: 0,
-        data: Buffer.alloc(GROUP_ATTACHMENT_CHUNK_BYTES + 1).toString("base64"),
-      }),
-    ).rejects.toThrow(/256 KiB/u);
-    await expect(
-      service.write({ uploadId: first.uploadId, offset: 0, data: "====" }),
-    ).rejects.toThrow(/base64/u);
-    await service.write({ uploadId: first.uploadId, offset: 0, data: "YWJjZA==" });
-    await expect(service.finish({ uploadId: first.uploadId })).rejects.toThrow(/declared size/u);
-    const uploadsDir = path.join(hostData, "web", "attachments", "uploads");
-    expect(readdirSync(uploadsDir)).not.toContain(first.uploadId);
-    await service.abort({ uploadId: second.uploadId });
-    expect(readdirSync(uploadsDir)).not.toContain(second.uploadId);
-  });
-
-  it("opens only from room message managed IDs, reads chunks, and drops handles on close/TTL", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-read-"));
-    const room = makeRoom(ROOM_ID, 1);
-    const messages: GroupMessage[] = [];
-    const store = fakeStore([room], messages);
-    let now = 1_000;
-    const service = new GroupAttachmentsHost({
+    const host = new GroupRoomHost({
       store,
-      webDataDirectory: path.join(hostData, "web"),
-      now: () => now,
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
-
-    const attachment = await upload(service, ROOM_ID, PNG, "shot.png", "image/png");
-    await service.postWithAttachments(ROOM_ID, [attachment], async () => {});
-    messages.push(
-      makeMessage(ROOM_ID, { ...attachment, path: path.join(hostData, "arbitrary", "path.png") }),
-    );
-    const openParams = {
-      roomId: ROOM_ID,
-      messageId: MESSAGE_ID,
-      seq: 1,
-      attachmentId: attachment.attachmentId,
-    };
-    const opened = await service.open(openParams);
-    expect(opened.kind).toBe("image");
-    expect(opened.bytes).toBe(PNG.length);
-    // Removing the source after open must not affect chunk reads: verification ran once.
-    rmSync(attachment.path);
-    const first = await service.read({
-      handleId: opened.handleId,
-      offset: 0,
-      length: 8,
-    });
-    expect(first.eof).toBe(false);
-    const rest = await service.read({
-      handleId: opened.handleId,
-      offset: 8,
-      length: 256 * 1024,
-    });
-    const assembled = Buffer.concat([
-      Buffer.from(first.data, "base64"),
-      Buffer.from(rest.data, "base64"),
-    ]);
-    expect(assembled.equals(PNG)).toBe(true);
-    expect(rest.eof).toBe(true);
-
-    now += 3 * 60 * 60 * 1000;
-    await service.sweep();
-    await expect(service.read({ handleId: opened.handleId, offset: 0, length: 1 })).rejects.toThrow(
-      /no longer available/u,
-    );
-
-    writeFileSync(attachment.path, PNG);
-    const reopened = await service.open(openParams);
-    await service.close({ handleId: reopened.handleId });
-    await expect(
-      service.read({ handleId: reopened.handleId, offset: 0, length: 1 }),
-    ).rejects.toThrow(/no longer available/u);
-    await expect(
-      service.open({ ...openParams, attachmentId: "web-file:" + "0".repeat(64) + "/x.txt" }),
-    ).rejects.toThrow(/part of this message/u);
-  });
-
-  it("opens managed files by message ID and releases their handles on TTL", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-file-open-"));
-    const messages: GroupMessage[] = [];
-    let now = 3_000;
-    const service = new GroupAttachmentsHost({
-      store: fakeStore([makeRoom(ROOM_ID, 0)], messages),
-      webDataDirectory: path.join(hostData, "web"),
-      now: () => now,
-      handleIdleTtlMs: 100,
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
-
-    const bytes = Buffer.from("managed file bytes");
-    const attachment = await upload(service, ROOM_ID, bytes, "managed.txt");
-    await service.postWithAttachments(ROOM_ID, [attachment], async ([file]) =>
-      messages.push(makeMessage(ROOM_ID, file!)),
-    );
-    const opened = await service.open({
-      roomId: ROOM_ID,
-      messageId: MESSAGE_ID,
-      attachmentId: attachment.attachmentId,
-    });
-    expect(opened).toMatchObject({ kind: "file", name: "managed.txt", bytes: bytes.length });
-    const read = await service.read({ handleId: opened.handleId, offset: 0, length: 1024 });
-    expect(Buffer.from(read.data, "base64").equals(bytes)).toBe(true);
-    expect(read.eof).toBe(true);
-
-    now += 101;
-    await service.sweep();
-    await expect(service.read({ handleId: opened.handleId, offset: 0, length: 1 })).rejects.toThrow(
-      /no longer available/u,
-    );
-  });
-
-  it("drops expired upload tasks and unresolved claims", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-ttl-"));
-    let now = 2_000;
-    const service = new GroupAttachmentsHost({
-      store: fakeStore([makeRoom(ROOM_ID, 0)], []),
-      webDataDirectory: path.join(hostData, "web"),
-      now: () => now,
-      uploadIdleTtlMs: 100,
-      claimTtlMs: 200,
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
-
-    const pending = await service.begin({ roomId: ROOM_ID, name: "expired.txt" });
-    now += 101;
-    await service.sweep();
-    await expect(
-      service.write({ uploadId: pending.uploadId, offset: 0, data: "YQ==" }),
-    ).rejects.toThrow(/no longer available/u);
-    expect(readdirSync(path.join(hostData, "web", "attachments", "uploads"))).not.toContain(
-      pending.uploadId,
-    );
-
-    const attachment = await upload(service, ROOM_ID, Buffer.from("claim"), "claim.txt");
-    now += 201;
-    await expect(
-      service.postWithAttachments(ROOM_ID, [attachment], async () => {}),
-    ).rejects.toThrow(/no longer available[\s\S]*select the files again/u);
-    await service.sweep();
-    expect(readdirSync(path.join(hostData, "web", "attachments", "uploads"))).toEqual([]);
-  });
-
-  it("post routing replaces client paths with room-issued references", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-post-"));
-    const service = new GroupAttachmentsHost({
-      store: fakeStore([makeRoom(ROOM_ID, 0)], []),
-      webDataDirectory: path.join(hostData, "web"),
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
-    const uploaded = await upload(service, ROOM_ID, Buffer.from("post"), "post.txt");
-    let posted: GroupAttachment[] | undefined;
-    const groups = {
-      post: async (params: { attachments?: GroupAttachment[] }) => {
-        posted = params.attachments;
-        return {
-          room: makeRoom(ROOM_ID, 1),
-          message: makeMessage(ROOM_ID, params.attachments![0]!),
-          awakenedMemberIds: [],
-        };
+      dataDir,
+      localFileOpener: async (spec) => {
+        openedCommands.push(spec);
       },
-    } as unknown as GroupRoomRpc;
-    const request = {
-      jsonrpc: "2.0",
-      id: "post-1",
-      method: GROUPS_POST_MESSAGE_METHOD,
-      params: {
-        roomId: ROOM_ID,
-        content: "with file",
-        attachments: [{ ...uploaded, path: path.join(hostData, "forged.txt") }],
+      getRole: async () => null,
+      getThread: async () => null,
+      createThread: async () => {
+        throw new Error("unused");
       },
+      startTurn: async () => null,
+      activeTurn: () => null,
+      changed: () => undefined,
+      diagnose: () => undefined,
+    });
+
+    const rpc = (method: string, params: Record<string, unknown>) =>
+      handleGroupRoomRequest({ jsonrpc: "2.0", id: "req-1", method, params }, host);
+
+    return {
+      root,
+      dataDir,
+      workspaceDir,
+      memberDir,
+      outsideDir,
+      room,
+      store,
+      host,
+      rpc,
+      openedCommands,
     };
-    const post = () =>
-      handleGroupRoomRequest(request as never, groups, {
-        origin: "desktop",
-        attachments: () => service,
-      });
-    const [response, duplicate] = await Promise.all([post(), post()]);
-    expect(duplicate).toMatchObject({ error: { code: -32602 } });
-    expect("result" in response).toBe(true);
-    expect(posted?.[0]?.path).toBe(uploaded.path);
-    // The claim resolves to the stored attachment and never persists into the posted message.
-    expect(posted?.[0]).not.toHaveProperty("uploadId");
-    await expect(service.postWithAttachments(ROOM_ID, [uploaded], async () => {})).rejects.toThrow(
-      /no longer available/u,
-    );
-    const retry = await upload(service, ROOM_ID, Buffer.from("retry"), "retry.txt");
-    await expect(
-      service.postWithAttachments(ROOM_ID, [retry], async () => {
-        throw new Error("before append");
-      }),
-    ).rejects.toThrow("before append");
-    await expect(
-      service.postWithAttachments(ROOM_ID, [retry], async (_, onAppended) => {
-        onAppended();
-        throw new Error("save failed");
-      }),
-    ).rejects.toThrow("save failed");
-    await expect(service.postWithAttachments(ROOM_ID, [retry], async () => {})).rejects.toThrow(
-      /no longer available/u,
-    );
+  }
+
+  it("registers all three new group RPC methods in isGroupMethod", () => {
+    expect(isGroupMethod(GROUPS_UPLOAD_ATTACHMENT_METHOD)).toBe(true);
+    expect(isGroupMethod(GROUPS_READ_ATTACHMENT_IMAGE_METHOD)).toBe(true);
+    expect(isGroupMethod(GROUPS_OPEN_LOCAL_FILE_METHOD)).toBe(true);
   });
 
-  it("keeps a real Chinese PDF filename postable and openable while its managed ID stays within 256 characters", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-cjk-"));
-    const messages: GroupMessage[] = [];
-    const service = new GroupAttachmentsHost({
-      store: fakeStore([makeRoom(ROOM_ID, 0)], messages),
-      webDataDirectory: path.join(hostData, "web"),
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
-    const fileName = "项目需求规格说明书最终修改版本设计文档评审稿.pdf";
-    const bytes = Buffer.from("%PDF-1.4\nreal filename regression\n");
-    const attachment = await upload(service, ROOM_ID, bytes, fileName);
-    // The display name survives unchanged; only the stored filename shortens.
-    expect(attachment.name).toBe(fileName);
-    expect(attachment.attachmentId.length).toBeLessThanOrEqual(256);
-    expect(attachment.attachmentId).toMatch(/^web-file:[a-f0-9]{64}\/[^\s]*\.pdf$/u);
-    // v0.47.1-era readers reject longer IDs, so the full message must satisfy the public schema;
-    // zod strips the claim when the upload result is parsed as history.
-    expect(groupMessageSchema.parse(makeMessage(ROOM_ID, attachment))).toBeDefined();
-    // Same bytes under different over-long names: the shortened storage names must stay
-    // distinct, or the IDs (message React keys and Host opens) collapse into one attachment.
-    const stem = fileName.slice(0, -4);
-    const twinA = await upload(service, ROOM_ID, bytes, `${stem}A.pdf`);
-    const twinB = await upload(service, ROOM_ID, bytes, `${stem}B.pdf`);
-    expect(twinA.name).toBe(`${stem}A.pdf`);
-    expect(twinB.name).toBe(`${stem}B.pdf`);
-    expect(twinA.attachmentId).not.toBe(twinB.attachmentId);
-    expect(twinA.path).not.toBe(twinB.path);
-    expect(twinA.attachmentId.length).toBeLessThanOrEqual(256);
-    expect(twinB.attachmentId.length).toBeLessThanOrEqual(256);
-    // ASCII names over the 160-byte storage cap (not just the encoded ID budget) shorten the
-    // same way: the digest keeps same-content uploads distinct.
-    const asciiStem = "a".repeat(159);
-    const asciiA = await upload(service, ROOM_ID, bytes, `${asciiStem}A.pdf`);
-    const asciiB = await upload(service, ROOM_ID, bytes, `${asciiStem}B.pdf`);
-    expect(asciiA.name).toBe(`${asciiStem}A.pdf`);
-    expect(asciiB.name).toBe(`${asciiStem}B.pdf`);
-    expect(asciiA.attachmentId).not.toBe(asciiB.attachmentId);
-    expect(asciiA.path).not.toBe(asciiB.path);
-    expect(asciiA.attachmentId.length).toBeLessThanOrEqual(256);
-    expect(asciiB.attachmentId.length).toBeLessThanOrEqual(256);
-    // A 160-byte device name needs one more byte for the Windows-safe prefix.
-    const deviceStem = "CON." + "a".repeat(151);
-    const deviceA = await upload(service, ROOM_ID, bytes, `${deviceStem}A.txt`);
-    const deviceB = await upload(service, ROOM_ID, bytes, `${deviceStem}B.txt`);
-    expect(deviceA.attachmentId).not.toBe(deviceB.attachmentId);
-    expect(deviceA.path).not.toBe(deviceB.path);
-    // Both twins must coexist on one message: zod strips their claims when parsing as history.
-    expect(
-      groupMessageSchema.parse({
-        ...makeMessage(ROOM_ID, twinA),
-        attachments: [twinA, twinB],
-      }),
-    ).toBeDefined();
+  it("uploads PNG, JPEG, GIF, WebP and plain files using WebImages/WebFiles disk layout and reads images back", async () => {
+    const { dataDir, room, rpc } = createFixture();
 
-    let posted: GroupAttachment | undefined;
-    const groups = {
-      post: async (params: { attachments?: GroupAttachment[] }) => {
-        posted = params.attachments?.[0];
-        const message = makeMessage(ROOM_ID, posted!);
-        messages.push(message);
-        return {
-          room: makeRoom(ROOM_ID, 1),
-          message,
-          awakenedMemberIds: [],
-        };
-      },
-    } as unknown as GroupRoomRpc;
-    const postResponse = await handleGroupRoomRequest(
-      {
-        jsonrpc: "2.0",
-        id: "post-cjk",
-        method: GROUPS_POST_MESSAGE_METHOD,
-        params: { roomId: ROOM_ID, content: "", attachments: [attachment] },
-      } as never,
-      groups,
-      { origin: "desktop", attachments: () => service },
-    );
-    expect("result" in postResponse).toBe(true);
-    expect(posted?.attachmentId).toBe(attachment.attachmentId);
-    expect(posted?.name).toBe(fileName);
-    // The resolved claim never persists into the posted history entry.
-    expect(posted).not.toHaveProperty("uploadId");
-
-    const opened = await handleGroupRoomRequest(
-      {
-        jsonrpc: "2.0",
-        id: "open-cjk",
-        method: GROUPS_ATTACHMENT_OPEN_METHOD,
-        params: {
-          roomId: ROOM_ID,
-          messageId: MESSAGE_ID,
-          seq: 1,
-          attachmentId: posted!.attachmentId,
-        },
-      } as never,
-      groups,
-      { origin: "desktop", attachments: () => service },
-    );
-    expect("result" in opened).toBe(true);
-    const openedValue = (opened as { result: { handleId: string; bytes: number } }).result;
-    expect(openedValue.bytes).toBe(bytes.length);
-    const read = await service.read({ handleId: openedValue.handleId, offset: 0, length: 1024 });
-    expect(Buffer.from(read.data, "base64").equals(bytes)).toBe(true);
-
-    // Web surfaces open the same stored object through the shared managed layout.
-    const webOpened = await new WebFileStore(path.join(hostData, "web")).openByAttachmentId(
-      posted!.attachmentId,
-    );
-    expect(webOpened).toBeDefined();
-    try {
-      expect((await webOpened?.handle.readFile())?.equals(bytes)).toBe(true);
-    } finally {
-      await webOpened?.handle.close();
-    }
-  });
-
-  it("requires a Host claim for Desktop posts while preserving Web path attachments", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-web-legacy-"));
-    const service = new GroupAttachmentsHost({
-      store: fakeStore([makeRoom(ROOM_ID, 0)], []),
-      webDataDirectory: path.join(hostData, "web"),
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
-    const legacy: GroupAttachment = {
-      kind: "file",
-      attachmentId: "web-file:" + "c".repeat(64) + "/legacy.txt",
-      name: "legacy.txt",
-      path: "/legacy/legacy.txt",
-      bytes: 1,
-    };
-    const request = {
-      jsonrpc: "2.0",
-      id: "legacy-post",
-      method: GROUPS_POST_MESSAGE_METHOD,
-      params: { roomId: ROOM_ID, content: "", attachments: [legacy] },
-    };
-    expect(groupPostBoundaryViolation("desktop", request as never)).toMatchObject({
-      code: -32602,
-      message: DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE,
-    });
-    expect(groupPostBoundaryViolation("client", request as never)).toBeUndefined();
-    expect(groupPostBoundaryViolation("console", request as never)).toBeUndefined();
-    expect(
-      groupPostBoundaryViolation("desktop", {
-        ...request,
-        params: { ...request.params, attachments: [{ ...legacy, uploadId: "claim-1" }] },
-      } as never),
-    ).toBeUndefined();
-    expect(
-      groupPostBoundaryViolation("desktop", {
-        ...request,
-        params: { roomId: ROOM_ID, content: "no attachments" },
-      } as never),
-    ).toBeUndefined();
-    expect(DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE).toContain("select the file again");
-    const claimedRequest = {
-      ...request,
-      params: { ...request.params, attachments: [{ ...legacy, uploadId: "claim-1" }] },
-    };
-    expect(groupPostBoundaryViolation("desktop", claimedRequest as never)).toBeUndefined();
-    expect(groupPostBoundaryViolation("client", claimedRequest as never)).toMatchObject({
-      code: -32602,
-      message: GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE,
-    });
-    expect(GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE).toContain("Codex Desktop");
-
-    let posted: GroupAttachment | undefined;
-    const groups = {
-      post: async (params: { attachments?: GroupAttachment[] }) => {
-        posted = params.attachments?.[0];
-        return {
-          room: makeRoom(ROOM_ID, 1),
-          message: makeMessage(ROOM_ID, posted!),
-          awakenedMemberIds: [],
-        };
-      },
-    } as unknown as GroupRoomRpc;
-    // The dispatcher enforces the same boundary on its single local parse: a Desktop legacy
-    // post without claims and a non-Desktop post carrying claims both fail before posting.
-    expect(
-      await handleGroupRoomRequest(request as never, groups, { origin: "desktop" }),
-    ).toMatchObject({
-      error: { code: -32602, message: DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE },
-    });
-    expect(
-      await handleGroupRoomRequest(claimedRequest as never, groups, { origin: "client" }),
-    ).toMatchObject({
-      error: { code: -32602, message: GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE },
-    });
-    // A non-Desktop origin with no attachments factory: the plain Web post path.
-    const response = await handleGroupRoomRequest(request as never, groups, {
-      origin: "client",
-    });
-    expect("result" in response).toBe(true);
-    expect(posted?.attachmentId).toBe(legacy.attachmentId);
-    expect(posted?.path).toBe(legacy.path);
-  });
-
-  it("serves attachment RPCs through the group request dispatcher", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-rpc-"));
-    const messages: GroupMessage[] = [];
-    const service = new GroupAttachmentsHost({
-      store: fakeStore([makeRoom(ROOM_ID, 1)], messages),
-      webDataDirectory: path.join(hostData, "web"),
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
-    const stored = await upload(service, ROOM_ID, PNG, "pixel.png", "image/png");
-    await service.postWithAttachments(ROOM_ID, [stored], async ([image]) =>
-      messages.push(makeMessage(ROOM_ID, image!)),
-    );
-    const groups = {} as GroupRoomRpc;
-    const opened = await handleGroupRoomRequest(
-      {
-        jsonrpc: "2.0",
-        id: "open-1",
-        method: GROUPS_ATTACHMENT_OPEN_METHOD,
-        params: {
-          roomId: ROOM_ID,
-          messageId: MESSAGE_ID,
-          seq: 1,
-          attachmentId: stored.attachmentId,
-        },
-      } as never,
-      groups,
-      desktopBoundary(service),
-    );
-    expect("result" in opened).toBe(true);
-    const openedValue = (opened as { result: { handleId: string } }).result;
-    const read = await handleGroupRoomRequest(
-      {
-        jsonrpc: "2.0",
-        id: "read-1",
-        method: GROUPS_ATTACHMENT_READ_METHOD,
-        params: { handleId: openedValue.handleId, offset: 0, length: 8 },
-      } as never,
-      groups,
-      desktopBoundary(service),
-    );
-    expect("result" in read).toBe(true);
-    const closed = await handleGroupRoomRequest(
-      {
-        jsonrpc: "2.0",
-        id: "close-1",
-        method: GROUPS_ATTACHMENT_CLOSE_METHOD,
-        params: { handleId: openedValue.handleId },
-      } as never,
-      groups,
-      desktopBoundary(service),
-    );
-    expect(closed).toMatchObject({ result: {} });
-  });
-
-  it("rejects remote group rooms before creating an upload task", async () => {
-    const hostData = mkdtempSync(path.join(tmpdir(), "codexhost-host-attachment-remote-"));
-    const service = new GroupAttachmentsHost({
-      store: fakeStore([], []),
-      webDataDirectory: path.join(hostData, "web"),
-      sweepIntervalMs: 0,
-    });
-    cleanups.push(async () => {
-      await service.dispose();
-      rmSync(hostData, { recursive: true, force: true });
-    });
-    const remoteRoomId = "remote:" + "a".repeat(16);
-    await expect(service.begin({ roomId: remoteRoomId, name: "remote.txt" })).rejects.toThrow(
-      /Remote Group Chat attachments are not supported/u,
-    );
-    expect(existsSync(path.join(hostData, "web", "attachments", "uploads"))).toBe(false);
-    await expect(
-      service.open({
-        roomId: remoteRoomId,
-        messageId: MESSAGE_ID,
-        attachmentId: "web-file:" + "b".repeat(64) + "/remote.txt",
-      }),
-    ).rejects.toThrow(/Remote Group Chat attachments are not supported/u);
-  });
-
-  it("creates Desktop attachment storage only for Desktop transfers and keeps Web legacy posts working", async () => {
-    const fixture = createFixture();
-    cleanups.push(() => stopFixture(fixture));
-    await fixture.ready;
-    const webData = path.join(fixture.mappingStoreDirectory, "web");
-    expect(existsSync(webData)).toBe(false);
-
-    const denied = await fixture.host.handleClientRequest(GROUPS_ATTACHMENT_BEGIN_METHOD, {
-      roomId: ROOM_ID,
-      name: "blocked.txt",
-    });
-    expect(denied).toMatchObject({ error: { code: -32601 } });
-    expect(existsSync(webData)).toBe(false);
-
-    const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
-      title: "Web legacy room",
-      defaultCwd: "/synthetic",
-      members: [],
-    });
-    if ("error" in created) throw new Error(created.error.message);
-    const { room } = groupsCreateResultSchema.parse(created.result);
-    // `satisfies` keeps the precise literal type (no optional-undefined members) so the
-    // fixture stays assignable to the JSON-RPC `writeRequest` payload.
-    const legacy = {
-      kind: "file",
-      attachmentId: "web-file:" + "c".repeat(64) + "/legacy.txt",
-      name: "legacy.txt",
-      path: "/legacy/legacy.txt",
-      bytes: 1,
-    } satisfies GroupAttachment;
-    const posted = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+    const pngReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
       roomId: room.roomId,
-      content: "legacy attachment",
-      attachments: [legacy],
+      name: "diagram.png",
+      mediaType: "image/png",
+      dataBase64: PNG_1X1_BASE64,
     });
-    if ("error" in posted) throw new Error(posted.error.message);
-    expect(groupsPostMessageResultSchema.parse(posted.result).message.attachments?.[0]).toEqual(
-      legacy,
+    expect("result" in pngReply).toBe(true);
+    const pngAttachment = (pngReply as { result: { attachment: Record<string, unknown> } }).result
+      .attachment;
+    const expectedPngHash = sha256(PNG_1X1_BYTES);
+    expect(pngAttachment).toMatchObject({
+      kind: "image",
+      attachmentId: `web-image:${expectedPngHash}.png`,
+      name: "diagram.png",
+      bytes: PNG_1X1_BYTES.byteLength,
+      mediaType: "image/png",
+      width: 1,
+      height: 1,
+    });
+    expect(pngAttachment.path).toBe(
+      path
+        .join(path.resolve(dataDir), "web", "attachments", "images", `${expectedPngHash}.png`)
+        .replace(/^\/var\//u, (match) =>
+          String(pngAttachment.path).startsWith("/private/var/") ? `/private${match}` : match,
+        ),
     );
-    expect(existsSync(webData)).toBe(false);
+    expect(readFileSync(String(pngAttachment.path))).toEqual(PNG_1X1_BYTES);
 
-    const claimed = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+    // Reading back by attachmentId returns exact image metadata and base64 payload.
+    const readBack = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
       roomId: room.roomId,
-      content: "claimed attachment",
-      attachments: [{ ...legacy, uploadId: "claim-1" }],
+      attachmentId: pngAttachment.attachmentId,
     });
-    expect(claimed).toMatchObject({
-      error: { code: -32602, message: GROUP_ATTACHMENT_CLAIM_DESKTOP_ONLY_MESSAGE },
+    expect("result" in readBack).toBe(true);
+    expect((readBack as { result: unknown }).result).toEqual({
+      mediaType: "image/png",
+      dataBase64: PNG_1X1_BASE64,
+      bytes: PNG_1X1_BYTES.byteLength,
+      width: 1,
+      height: 1,
     });
-    expect(existsSync(webData)).toBe(false);
 
-    writeRequest(fixture.desktopInput, {
-      id: 71,
-      method: GROUPS_POST_MESSAGE_METHOD,
-      params: {
+    // JPEG, GIF, and WebP dimension detection and storage
+    for (const [bytes, mediaType, ext, width, height] of [
+      [JPEG_2X3_BYTES, "image/jpeg", "jpg", 2, 3],
+      [GIF_4X5_BYTES, "image/gif", "gif", 4, 5],
+      [WEBP_6X7_BYTES, "image/webp", "webp", 6, 7],
+    ] as const) {
+      const reply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
         roomId: room.roomId,
-        content: "claimless Desktop post",
-        attachments: [legacy],
-      },
-    });
-    const rejected = await fixture.collector.waitFor((message) => requestId(message, 71));
-    expect(rejected).toMatchObject({
-      error: { code: -32602, message: DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE },
-    });
-    expect(existsSync(webData)).toBe(false);
+        name: `sample.${ext}`,
+        mediaType,
+        dataBase64: bytes.toString("base64"),
+      });
+      expect("result" in reply).toBe(true);
+      const attachment = (reply as { result: { attachment: Record<string, unknown> } }).result
+        .attachment;
+      expect(attachment).toMatchObject({
+        kind: "image",
+        attachmentId: `web-image:${sha256(bytes)}.${ext}`,
+        mediaType,
+        width,
+        height,
+        bytes: bytes.byteLength,
+      });
+    }
 
-    writeRequest(fixture.desktopInput, {
-      id: 72,
-      method: GROUPS_POST_MESSAGE_METHOD,
-      params: { roomId: room.roomId, content: "ordinary Desktop post" },
+    // Plain text file with path traversal name is sanitized and stored under web/attachments/files/<sha256>/<name>
+    const textBytes = Buffer.from("hello group file\n", "utf8");
+    const textReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "../../etc/passwd",
+      mediaType: "text/plain",
+      dataBase64: textBytes.toString("base64"),
     });
-    const ordinary = await fixture.collector.waitFor((message) => requestId(message, 72));
-    expect(ordinary).not.toHaveProperty("error");
-    expect(existsSync(webData)).toBe(false);
-
-    writeRequest(fixture.desktopInput, {
-      id: 73,
-      method: GROUPS_ATTACHMENT_BEGIN_METHOD,
-      params: { roomId: room.roomId, name: "owner.txt" },
+    expect("result" in textReply).toBe(true);
+    const fileAttachment = (textReply as { result: { attachment: Record<string, unknown> } }).result
+      .attachment;
+    const expectedTextHash = sha256(textBytes);
+    expect(fileAttachment).toMatchObject({
+      kind: "file",
+      attachmentId: `web-file:${expectedTextHash}/${encodeURIComponent(".._.._etc_passwd")}`,
+      name: ".._.._etc_passwd",
+      bytes: textBytes.byteLength,
     });
-    const begun = await fixture.collector.waitFor((message) => requestId(message, 73));
-    expect(begun).toMatchObject({ result: { chunkBytes: GROUP_ATTACHMENT_CHUNK_BYTES } });
-    expect(existsSync(path.join(webData, "attachments", "uploads"))).toBe(true);
+    expect(fileAttachment.mediaType).toBeUndefined();
+    expect(String(fileAttachment.path)).toContain(
+      path.join("web", "attachments", "files", expectedTextHash, ".._.._etc_passwd"),
+    );
+    expect(readFileSync(String(fileAttachment.path))).toEqual(textBytes);
   });
 
-  it("forwards Desktop attachment transfers and claimed posts to the shared owner", async () => {
-    const forwarded: Array<{ readonly method: string; readonly params: JsonObject }> = [];
-    const peer: SharedThreadPeer = {
-      request: async (method, params) => {
-        forwarded.push({ method, params });
-        if (method === GROUPS_ATTACHMENT_BEGIN_METHOD)
-          return { result: { uploadId: "upload-1", chunkBytes: GROUP_ATTACHMENT_CHUNK_BYTES } };
-        if (method === GROUPS_POST_MESSAGE_METHOD) return { result: { forwardedToOwner: true } };
-        return { error: { code: -32601, message: "Method not found" } };
-      },
-      respond: async () => {},
-      subscribe: () => () => {},
-      closed: new Promise<void>(() => {}),
-      close: () => {},
-    };
-    const fixture = createFixture({
-      sharedThreads: new SharedThreadBridge({
-        connect: async () => peer,
-        delegateCreates: true,
-        diagnose: () => {},
+  it("bounds CJK web-file attachmentIds to <= 256 chars for schema validation and handles lone surrogates and Windows superscript reserved names", async () => {
+    const { room, rpc } = createFixture();
+    const payload = Buffer.from("cjk filename test", "utf8");
+
+    for (const rawName of [`${"中".repeat(21)}.txt`, `${"中".repeat(40)}.txt`]) {
+      const uploadReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+        roomId: room.roomId,
+        name: rawName,
+        mediaType: "text/plain",
+        dataBase64: payload.toString("base64"),
+      });
+      expect("result" in uploadReply).toBe(true);
+      const attachment = (
+        uploadReply as {
+          result: { attachment: { kind: string; attachmentId: string; name: string } };
+        }
+      ).result.attachment;
+      expect(attachment.kind).toBe("file");
+      expect(attachment.attachmentId.length).toBeLessThanOrEqual(GROUP_ATTACHMENT_ID_MAX_LENGTH);
+      expect(
+        groupsPostMessageParamsSchema.safeParse({
+          roomId: room.roomId,
+          content: "",
+          attachments: [attachment],
+        }).success,
+      ).toBe(true);
+    }
+
+    const surrogateReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "bad\ud800name.txt",
+      mediaType: "text/plain",
+      dataBase64: payload.toString("base64"),
+    });
+    expect("result" in surrogateReply).toBe(true);
+    const surrogateAttachment = (
+      surrogateReply as { result: { attachment: { attachmentId: string; name: string } } }
+    ).result.attachment;
+    expect(surrogateAttachment.name).toBe("bad\ufffdname.txt");
+    expect(
+      groupsPostMessageParamsSchema.safeParse({
+        roomId: room.roomId,
+        content: "",
+        attachments: [surrogateAttachment],
+      }).success,
+    ).toBe(true);
+
+    const reservedReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "COM¹.txt",
+      mediaType: "text/plain",
+      dataBase64: payload.toString("base64"),
+    });
+    expect("result" in reservedReply).toBe(true);
+    expect(
+      (reservedReply as { result: { attachment: { name: string } } }).result.attachment.name,
+    ).toBe("_COM¹.txt");
+  });
+
+  it("publishes raster images atomically via temp file + link without leaving temp files or downgrading storage errors", async () => {
+    const { dataDir, outsideDir, room, rpc } = createFixture();
+
+    // First upload publishes atomically and leaves no temp files in images dir
+    const first = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "atomic.png",
+      mediaType: "image/png",
+      dataBase64: PNG_1X1_BASE64,
+    });
+    expect("result" in first).toBe(true);
+    const imagesDir = path.join(dataDir, "web", "attachments", "images");
+    const leaf = `${sha256(PNG_1X1_BYTES)}.png`;
+    expect(readdirSync(imagesDir)).toEqual([leaf]);
+
+    // Second upload of identical bytes hits EEXIST, verifies existing file, and cleans temp file
+    const second = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "atomic-dup.png",
+      dataBase64: PNG_1X1_BASE64,
+    });
+    expect("result" in second).toBe(true);
+    expect(readdirSync(imagesDir)).toEqual([leaf]);
+
+    // Corrupt existing image at final destination -> EEXIST verification fails instead of overwriting
+    writeFileSync(path.join(imagesDir, leaf), "corrupted");
+    const corruptCollision = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "atomic.png",
+      mediaType: "image/png",
+      dataBase64: PNG_1X1_BASE64,
+    });
+    expect("error" in corruptCollision).toBe(true);
+    expect(readdirSync(imagesDir)).toEqual([leaf]);
+
+    // Storage failure when mediaType is omitted must propagate instead of silently downgrading to web-file
+    rmSync(imagesDir, { recursive: true, force: true });
+    symlinkSync(outsideDir, imagesDir);
+    const storageFailure = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "valid-but-unwritable.png",
+      dataBase64: PNG_1X1_BASE64,
+    });
+    expect("error" in storageFailure).toBe(true);
+    expect((storageFailure as { error: { code: number } }).error.code).toBe(-32000);
+  });
+
+  it("rejects spoofed/oversized/corrupt raster images and safely downgrades forged extensions and SVG to opaque files", async () => {
+    const { room, rpc } = createFixture();
+
+    // Fake bytes declaring image/png -> rejected
+    const spoofedPng = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "evil.png",
+      mediaType: "image/png",
+      dataBase64: Buffer.from("<script>alert(1)</script>").toString("base64"),
+    });
+    expect("error" in spoofedPng).toBe(true);
+    expect((spoofedPng as { error: { code: number } }).error.code).toBe(-32602);
+
+    // MIME mismatch: JPEG bytes declaring image/png -> rejected
+    const mimeMismatch = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "wrong.png",
+      mediaType: "image/png",
+      dataBase64: JPEG_2X3_BYTES.toString("base64"),
+    });
+    expect("error" in mimeMismatch).toBe(true);
+    expect((mimeMismatch as { error: { code: number } }).error.code).toBe(-32602);
+
+    // Pixel bomb (> 64M pixels) -> rejected
+    const tooManyPixels = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "huge.png",
+      mediaType: "image/png",
+      dataBase64: hugePixelPngBytes().toString("base64"),
+    });
+    expect("error" in tooManyPixels).toBe(true);
+    expect((tooManyPixels as { error: { code: number } }).error.code).toBe(-32602);
+
+    // Non-canonical base64 -> rejected
+    const badBase64 = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "bad.txt",
+      dataBase64: "not-valid-base64!!!",
+    });
+    expect("error" in badBase64).toBe(true);
+    expect((badBase64 as { error: { code: number } }).error.code).toBe(-32602);
+
+    // Oversized base64 payload (> 10 MiB RPC frame cap) -> rejected before decoding
+    const oversizedBase64 = "A".repeat(GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH + 4);
+    const tooLarge = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "huge.bin",
+      dataBase64: oversizedBase64,
+    });
+    expect("error" in tooLarge).toBe(true);
+    expect((tooLarge as { error: { code: number } }).error.code).toBe(-32602);
+
+    // Oversized decoded payload at exact max base64 length (10 MiB + 1 byte) -> passes schema length check and is rejected by Host byte cap
+    const overByteLimit = Buffer.alloc(GROUP_ATTACHMENT_RPC_MAX_BYTES + 1, 0x41).toString("base64");
+    expect(overByteLimit.length).toBe(GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH);
+    const overByteReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "over-limit.bin",
+      dataBase64: overByteLimit,
+    });
+    expect("error" in overByteReply).toBe(true);
+    expect((overByteReply as { error: { code: number; message: string } }).error.code).toBe(-32602);
+    expect((overByteReply as { error: { message: string } }).error.message).toContain(
+      "exceeds 10 MiB",
+    );
+
+    // Forged .png extension with NO mediaType and text payload -> safely downgraded to web-file
+    const forgedExt = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "fake.png",
+      dataBase64: Buffer.from("plain text pretending to be png").toString("base64"),
+    });
+    expect("result" in forgedExt).toBe(true);
+    expect(
+      (forgedExt as { result: { attachment: { kind: string; attachmentId: string } } }).result
+        .attachment.kind,
+    ).toBe("file");
+    expect(
+      (
+        forgedExt as { result: { attachment: { attachmentId: string } } }
+      ).result.attachment.attachmentId.startsWith("web-file:"),
+    ).toBe(true);
+
+    // SVG upload (even with image/svg+xml) -> stored strictly as opaque web-file, never web-image
+    const svgBytes = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    );
+    const svgUpload = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "vector.svg",
+      mediaType: "image/svg+xml",
+      dataBase64: svgBytes.toString("base64"),
+    });
+    expect("result" in svgUpload).toBe(true);
+    const svgAttachment = (
+      svgUpload as {
+        result: {
+          attachment: { kind: string; attachmentId: string; path: string; mediaType?: string };
+        };
+      }
+    ).result.attachment;
+    expect(svgAttachment.kind).toBe("file");
+    expect(svgAttachment.attachmentId.startsWith("web-file:")).toBe(true);
+    expect(svgAttachment.mediaType).toBeUndefined();
+
+    // readAttachmentImage refuses both web-file IDs and .svg paths
+    const readSvgById = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+      roomId: room.roomId,
+      attachmentId: svgAttachment.attachmentId,
+    });
+    expect("error" in readSvgById).toBe(true);
+    const readSvgByPath = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+      roomId: room.roomId,
+      path: svgAttachment.path,
+    });
+    expect("error" in readSvgByPath).toBe(true);
+  });
+
+  it("enforces room existence and strict attachmentId validation", async () => {
+    const { room, store, rpc } = createFixture();
+    const missingRoomId = "99999999-9999-4999-8999-999999999999";
+
+    for (const [method, params] of [
+      [
+        GROUPS_UPLOAD_ATTACHMENT_METHOD,
+        { roomId: missingRoomId, dataBase64: PNG_1X1_BASE64, mediaType: "image/png" },
+      ],
+      [
+        GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+        { roomId: missingRoomId, attachmentId: `web-image:${"a".repeat(64)}.png` },
+      ],
+      [
+        GROUPS_OPEN_LOCAL_FILE_METHOD,
+        { roomId: missingRoomId, path: "/tmp/file.txt", mode: "open" },
+      ],
+    ] as const) {
+      const reply = await rpc(method, params as Record<string, unknown>);
+      expect("error" in reply).toBe(true);
+      expect((reply as { error: { code: number } }).error.code).toBe(-32602);
+    }
+
+    // Path traversal / malformed attachmentIds are rejected
+    for (const badId of [
+      "web-image:../secret.png",
+      "web-image:/etc/passwd",
+      "web-image:../../etc/passwd.png",
+      "web-image:not-a-sha256.png",
+      `web-file:${"a".repeat(64)}/a.png`,
+      `${"a".repeat(64)}.png`,
+    ]) {
+      const reply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+        roomId: room.roomId,
+        attachmentId: badId,
+      });
+      expect("error" in reply).toBe(true);
+      expect((reply as { error: { code: number } }).error.code).toBe(-32602);
+    }
+
+    // Deleted room is rejected
+    await store.deleteGroupRoom(room.roomId);
+    const afterDelete = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "after.png",
+      mediaType: "image/png",
+      dataBase64: PNG_1X1_BASE64,
+    });
+    expect("error" in afterDelete).toBe(true);
+  });
+
+  it("reads local images only inside room/member/attachment directories and blocks symlink escapes", async () => {
+    const { dataDir, workspaceDir, memberDir, outsideDir, room, rpc } = createFixture();
+
+    const workspaceImg = path.join(workspaceDir, "chart.png");
+    const memberImg = path.join(memberDir, "member.jpg");
+    const outsideImg = path.join(outsideDir, "secret.png");
+    const outsideSecret = path.join(outsideDir, "secret.txt");
+    const fakeWorkspaceImg = path.join(workspaceDir, "fake.png");
+    const workspaceText = path.join(workspaceDir, "notes.txt");
+
+    writeFileSync(workspaceImg, PNG_1X1_BYTES);
+    writeFileSync(memberImg, JPEG_2X3_BYTES);
+    writeFileSync(outsideImg, PNG_1X1_BYTES);
+    writeFileSync(outsideSecret, "top-secret");
+    writeFileSync(fakeWorkspaceImg, "not a real png");
+    writeFileSync(workspaceText, "hello");
+
+    // Allowed: workspace PNG & member cwd JPEG
+    const wsReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+      roomId: room.roomId,
+      path: workspaceImg,
+    });
+    expect("result" in wsReply).toBe(true);
+    expect((wsReply as { result: unknown }).result).toEqual({
+      mediaType: "image/png",
+      dataBase64: PNG_1X1_BASE64,
+      bytes: PNG_1X1_BYTES.byteLength,
+      width: 1,
+      height: 1,
+    });
+
+    const memberReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+      roomId: room.roomId,
+      path: memberImg,
+    });
+    expect("result" in memberReply).toBe(true);
+    expect(
+      (memberReply as { result: { mediaType: string; width: number; height: number } }).result,
+    ).toMatchObject({
+      mediaType: "image/jpeg",
+      width: 2,
+      height: 3,
+    });
+
+    // Denied: outside room workspace (including /etc/passwd and sibling temp dir)
+    for (const deniedPath of [outsideImg, "/etc/passwd", workspaceText, fakeWorkspaceImg]) {
+      const reply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+        roomId: room.roomId,
+        path: deniedPath,
+      });
+      expect("error" in reply).toBe(true);
+    }
+    const outsideReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+      roomId: room.roomId,
+      path: outsideImg,
+    });
+    expect((outsideReply as { error: { code: number; message: string } }).error.code).toBe(-32000);
+
+    // Denied: symlink inside workspace pointing to image or secret file outside workspace
+    const symlinkImg = path.join(workspaceDir, "escape.png");
+    const symlinkSecret = path.join(workspaceDir, "escape-secret.png");
+    symlinkSync(outsideImg, symlinkImg);
+    symlinkSync(outsideSecret, symlinkSecret);
+
+    for (const escapePath of [symlinkImg, symlinkSecret]) {
+      const reply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+        roomId: room.roomId,
+        path: escapePath,
+      });
+      expect("error" in reply).toBe(true);
+      expect((reply as { error: { code: number } }).error.code).toBe(-32000);
+    }
+
+    // Denied: symlinked directory inside workspace pointing outside
+    const symlinkDir = path.join(workspaceDir, "linked-outside");
+    symlinkSync(outsideDir, symlinkDir);
+    const dirEscapeReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+      roomId: room.roomId,
+      path: path.join(symlinkDir, "secret.png"),
+    });
+    expect("error" in dirEscapeReply).toBe(true);
+    expect((dirEscapeReply as { error: { code: number } }).error.code).toBe(-32000);
+
+    // Denied: local image exceeding 10 MiB RPC limit (both by path and by attachmentId)
+    const oversizedImgPath = path.join(workspaceDir, "oversized.png");
+    const oversizedPng = Buffer.concat([
+      PNG_1X1_BYTES,
+      Buffer.alloc(GROUP_ATTACHMENT_RPC_MAX_BYTES - PNG_1X1_BYTES.byteLength + 1),
+    ]);
+    writeFileSync(oversizedImgPath, oversizedPng);
+    const oversizedReadReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+      roomId: room.roomId,
+      path: oversizedImgPath,
+    });
+    expect("error" in oversizedReadReply).toBe(true);
+    expect(
+      (oversizedReadReply as { error: { code: number; message: string } }).error,
+    ).toMatchObject({
+      code: -32602,
+      message: "Image exceeds 10 MiB.",
+    });
+
+    const oversizedLeaf = `${sha256(oversizedPng)}.png`;
+    const imagesDir = path.join(dataDir, "web", "attachments", "images");
+    mkdirSync(imagesDir, { recursive: true });
+    writeFileSync(path.join(imagesDir, oversizedLeaf), oversizedPng);
+    const oversizedIdReply = await rpc(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+      roomId: room.roomId,
+      attachmentId: `web-image:${oversizedLeaf}`,
+    });
+    expect("error" in oversizedIdReply).toBe(true);
+    expect((oversizedIdReply as { error: { code: number; message: string } }).error).toMatchObject({
+      code: -32602,
+      message: "Image exceeds 10 MiB.",
+    });
+  });
+
+  it("opens and reveals local files only inside allowed roots and blocks outside paths, URL schemes, and symlink escapes", async () => {
+    const { workspaceDir, memberDir, outsideDir, room, rpc, openedCommands } = createFixture();
+
+    const wsFile = path.join(workspaceDir, "report; $(echo injected).md");
+    const memberFile = path.join(memberDir, "app.ts");
+    const outsideFile = path.join(outsideDir, "credentials.env");
+    writeFileSync(wsFile, "# report");
+    writeFileSync(memberFile, "export const ok = true;");
+    writeFileSync(outsideFile, "SECRET=1");
+
+    // Upload a file into the room's attachment directory so we also verify opening attachment paths
+    const uploadReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "attached.txt",
+      mediaType: "text/plain",
+      dataBase64: Buffer.from("attached").toString("base64"),
+    });
+    const attachedPath = (uploadReply as { result: { attachment: { path: string } } }).result
+      .attachment.path;
+
+    // Allowed: open file in workspace, reveal file in member cwd, open uploaded attachment
+    const openWs = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+      roomId: room.roomId,
+      path: wsFile,
+      mode: "open",
+      line: 10,
+      column: 2,
+    });
+    expect("result" in openWs).toBe(true);
+    expect((openWs as { result: unknown }).result).toEqual({ opened: true });
+
+    const revealMember = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+      roomId: room.roomId,
+      path: memberFile,
+      mode: "reveal",
+    });
+    expect("result" in revealMember).toBe(true);
+
+    const openAttachment = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+      roomId: room.roomId,
+      path: attachedPath,
+      mode: "open",
+    });
+    expect("result" in openAttachment).toBe(true);
+    expect(openedCommands).toHaveLength(3);
+
+    // Denied: outside file, /etc/passwd, URL schemes, traversal, relative paths, non-existent file
+    const countBeforeDenied = openedCommands.length;
+    for (const badPath of [
+      outsideFile,
+      "/etc/passwd",
+      "https://example.com/payload",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "relative/path.txt",
+      path.join(workspaceDir, "..", "outside", "credentials.env"),
+      "//server/share/file.txt",
+      path.join(workspaceDir, "does-not-exist.txt"),
+    ]) {
+      const reply = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: room.roomId,
+        path: badPath,
+        mode: "open",
+      });
+      expect("error" in reply).toBe(true);
+    }
+
+    // Denied: symlink escape (both file symlink and directory symlink)
+    const fileSymlink = path.join(workspaceDir, "leak.env");
+    const dirSymlink = path.join(workspaceDir, "outside-link");
+    symlinkSync(outsideFile, fileSymlink);
+    symlinkSync(outsideDir, dirSymlink);
+
+    for (const mode of ["open", "reveal"] as const) {
+      const fileEscape = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: room.roomId,
+        path: fileSymlink,
+        mode,
+      });
+      expect("error" in fileEscape).toBe(true);
+      expect((fileEscape as { error: { code: number } }).error.code).toBe(-32000);
+
+      const dirEscape = await rpc(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: room.roomId,
+        path: path.join(dirSymlink, "credentials.env"),
+        mode,
+      });
+      expect("error" in dirEscape).toBe(true);
+      expect((dirEscape as { error: { code: number } }).error.code).toBe(-32000);
+    }
+
+    // Confirm opener was NEVER called for any rejected path
+    expect(openedCommands).toHaveLength(countBeforeDenied);
+  });
+
+  it("builds safe non-shell command argument arrays for macOS, Linux, and Windows", () => {
+    const posixFile = "/workspace/dir/file; $(whoami) & echo.txt";
+    const posixDir = "/workspace/dir";
+    const winFile = "C:\\Users\\demo\\file & calc.txt";
+    const winDir = "C:\\Users\\demo\\project";
+
+    expect(
+      buildGroupLocalFileOpenCommand(posixFile, "open", { isDirectory: false, platform: "darwin" }),
+    ).toEqual({
+      command: "/usr/bin/open",
+      args: [posixFile],
+    });
+    expect(
+      buildGroupLocalFileOpenCommand(posixFile, "reveal", {
+        isDirectory: false,
+        platform: "darwin",
       }),
+    ).toEqual({
+      command: "/usr/bin/open",
+      args: ["-R", posixFile],
     });
-    cleanups.push(() => stopFixture(fixture));
-    await fixture.ready;
-    const legacy = {
-      kind: "file",
-      attachmentId: "web-file:" + "d".repeat(64) + "/legacy.txt",
-      name: "legacy.txt",
-      path: "/legacy/legacy.txt",
-      bytes: 1,
-    } satisfies GroupAttachment;
 
-    writeRequest(fixture.desktopInput, {
-      id: 80,
-      method: GROUPS_ATTACHMENT_BEGIN_METHOD,
-      params: { roomId: ROOM_ID, name: "forwarded.txt" },
-    });
-    const begun = await fixture.collector.waitFor((message) => requestId(message, 80));
-    expect(begun).toMatchObject({
-      result: { uploadId: "upload-1", chunkBytes: GROUP_ATTACHMENT_CHUNK_BYTES },
+    expect(
+      buildGroupLocalFileOpenCommand(posixFile, "open", { isDirectory: false, platform: "linux" }),
+    ).toEqual({
+      command: "xdg-open",
+      args: [posixFile],
     });
     expect(
-      forwarded.filter((entry) => entry.method === GROUPS_ATTACHMENT_BEGIN_METHOD),
-    ).toHaveLength(1);
-
-    writeRequest(fixture.desktopInput, {
-      id: 81,
-      method: GROUPS_POST_MESSAGE_METHOD,
-      params: {
-        roomId: ROOM_ID,
-        content: "claimed",
-        attachments: [{ ...legacy, uploadId: "claim-1" }],
-      },
+      buildGroupLocalFileOpenCommand(posixFile, "reveal", {
+        isDirectory: false,
+        platform: "linux",
+      }),
+    ).toEqual({
+      command: "xdg-open",
+      args: [posixDir],
     });
-    const posted = await fixture.collector.waitFor((message) => requestId(message, 81));
-    expect(posted).not.toHaveProperty("error");
     expect(
-      forwarded.find((entry) => entry.method === GROUPS_POST_MESSAGE_METHOD)?.params,
-    ).toMatchObject({ attachments: [{ uploadId: "claim-1" }] });
+      buildGroupLocalFileOpenCommand(posixDir, "reveal", { isDirectory: true, platform: "linux" }),
+    ).toEqual({
+      command: "xdg-open",
+      args: [posixDir],
+    });
 
-    const forwardedBeforeReject = forwarded.length;
-    writeRequest(fixture.desktopInput, {
-      id: 82,
-      method: GROUPS_POST_MESSAGE_METHOD,
-      params: { roomId: ROOM_ID, content: "claimless", attachments: [legacy] },
+    expect(
+      buildGroupLocalFileOpenCommand(winFile, "open", { isDirectory: false, platform: "win32" }),
+    ).toEqual({
+      command: "explorer.exe",
+      args: [winFile],
+      detached: true,
     });
-    const rejected = await fixture.collector.waitFor((message) => requestId(message, 82));
-    expect(rejected).toMatchObject({
-      error: { code: -32602, message: DESKTOP_GROUP_ATTACHMENT_CLAIM_REQUIRED_MESSAGE },
+    expect(
+      buildGroupLocalFileOpenCommand(winFile, "reveal", { isDirectory: false, platform: "win32" }),
+    ).toEqual({
+      command: "explorer.exe",
+      args: ["/select,", winFile],
+      detached: true,
     });
-    expect(forwarded).toHaveLength(forwardedBeforeReject);
-
-    const clientDenied = await fixture.host.handleClientRequest(GROUPS_ATTACHMENT_BEGIN_METHOD, {
-      roomId: ROOM_ID,
-      name: "web.txt",
+    expect(
+      buildGroupLocalFileOpenCommand(winDir, "reveal", { isDirectory: true, platform: "win32" }),
+    ).toEqual({
+      command: "explorer.exe",
+      args: [winDir],
+      detached: true,
     });
-    expect(clientDenied).toMatchObject({ error: { code: -32601 } });
-    expect(forwarded).toHaveLength(forwardedBeforeReject);
-    expect(existsSync(path.join(fixture.mappingStoreDirectory, "web"))).toBe(false);
   });
 });

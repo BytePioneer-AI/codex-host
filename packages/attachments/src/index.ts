@@ -4,7 +4,6 @@ export {
   WEB_IMAGE_LIMITS,
 } from "./constants.js";
 export { AttachmentStoreError } from "./errors.js";
-export { attachmentUploadsDirectory } from "./layout.js";
 export {
   inspectImage,
   inspectImageHeader,

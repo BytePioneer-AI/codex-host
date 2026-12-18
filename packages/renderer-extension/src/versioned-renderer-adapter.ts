@@ -874,6 +874,14 @@ export function installCurrentRendererAdapter(): {
       return client.listHarnessPlugins();
     },
     forkThread: (input: ExternalThreadForkParams) => currentModelClient().forkThread(input),
+    handoffCapabilities: (
+      input: Parameters<NonNullable<RendererModelClient["handoffCapabilities"]>>[0],
+    ) => {
+      const client = currentModelClient();
+      return client.handoffCapabilities
+        ? client.handoffCapabilities(input)
+        : Promise.resolve({ watchRebindV1: false });
+    },
     handoffThread: (input: ThreadHandoffParams) => currentModelClient().handoffThread(input),
     inspectHarness: (...args: Parameters<RendererModelClient["inspectHarness"]>) =>
       currentModelClient().inspectHarness(...args),

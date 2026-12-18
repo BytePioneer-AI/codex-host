@@ -24,33 +24,8 @@ import {
   type GitHubStarPromptActionParams,
   type GitHubStarPromptState,
   type GitHubStarState,
-  GROUPS_ADD_MEMBER_METHOD,
-  GROUPS_ATTACHMENT_ABORT_METHOD,
-  GROUPS_ATTACHMENT_BEGIN_METHOD,
-  GROUPS_ATTACHMENT_CLOSE_METHOD,
-  GROUPS_ATTACHMENT_FINISH_METHOD,
-  GROUPS_ATTACHMENT_OPEN_METHOD,
-  GROUPS_ATTACHMENT_READ_METHOD,
-  GROUPS_ATTACHMENT_WRITE_METHOD,
-  GROUPS_CANCEL_WAKE_METHOD,
   GROUPS_CHANGED_EVENT,
-  GROUPS_CREATE_METHOD,
-  GROUPS_DELETE_METHOD,
-  GROUPS_GET_METHOD,
-  GROUPS_INSPECT_CWD_METHOD,
-  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
-  GROUPS_INSPECT_USAGE_METHOD,
-  GROUPS_COMPACT_MEMBER_METHOD,
-  GROUPS_LIST_METHOD,
-  GROUPS_POST_MESSAGE_METHOD,
-  GROUPS_READ_MEMORY_METHOD,
-  GROUPS_READ_MESSAGES_METHOD,
-  GROUPS_REMOVE_MEMBER_METHOD,
-  GROUPS_STOP_METHOD,
-  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
-  GROUPS_UPDATE_MEMBER_METHOD,
-  GROUPS_UPDATE_MEMORY_METHOD,
-  GROUPS_UPDATE_METHOD,
+  GROUPS_RPC_METHODS,
   HOST_EXTENSIONS_RPC,
   ROLES_AVATAR_METHOD,
   ROLES_CATALOG_METHOD,
@@ -166,9 +141,13 @@ import {
   codexAccountListResultSchema,
   externalThreadForkParamsSchema,
   externalThreadForkResultSchema,
+  THREAD_HANDOFF_CAPABILITIES_METHOD,
   THREAD_HANDOFF_METHOD,
+  threadHandoffCapabilitiesResultSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
+  type HostThreadId,
+  type ThreadHandoffCapabilitiesResult,
   type ThreadHandoffParams,
   type ThreadHandoffResult,
   harnessCommandCatalogSchema,
@@ -290,7 +269,7 @@ export const HARNESS_ACCOUNT_SOURCES_METHOD = "codexhost/harness/accounts/source
 export const HARNESS_ACCOUNT_INSPECT_METHOD = "codexhost/harness/accounts/inspect";
 export const HARNESS_WEB_UI_OPEN_METHOD = "codexhost/harness/web-ui/open";
 export const THREAD_FORK_METHOD = "codexhost/thread/fork";
-export { THREAD_HANDOFF_METHOD };
+export { THREAD_HANDOFF_CAPABILITIES_METHOD, THREAD_HANDOFF_METHOD };
 export const THREAD_INSPECT_METHOD = "codexhost/thread/inspect";
 export const HARNESS_COMMANDS_INSPECT_METHOD = "codexhost/harness/commands/inspect";
 export const THREAD_COMMANDS_INSPECT_METHOD = "codexhost/thread/commands/inspect";
@@ -453,6 +432,9 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
   subscribeSkillsChanged?(listener: (params: SkillsChangedParams) => void): () => void;
   clientForHost?(hostId: string): RendererModelClient | null;
   forkThread(input: ExternalThreadForkParams): Promise<ExternalThreadForkResult>;
+  handoffCapabilities?(input: {
+    sourceThreadId: HostThreadId;
+  }): Promise<ThreadHandoffCapabilitiesResult>;
   handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult>;
   inspectHarness(
     input: HarnessInspectParams,
@@ -945,6 +927,24 @@ export function createRendererModelClient(
       const params = externalThreadForkParamsSchema.parse(input);
       const result = await manager.sendRequest(THREAD_FORK_METHOD, params);
       return externalThreadForkResultSchema.parse(result);
+    },
+    async handoffCapabilities(input: {
+      sourceThreadId: HostThreadId;
+    }): Promise<ThreadHandoffCapabilitiesResult> {
+      const sourceThreadId = hostThreadIdSchema.parse(input.sourceThreadId);
+      // Asked directly rather than through the remembering sender: a mixed local/shared
+      // Host or an updated remote Host can vary per Thread or after in-place upgrades.
+      try {
+        const result = await source.sendRequest(THREAD_HANDOFF_CAPABILITIES_METHOD, {
+          sourceThreadId,
+        });
+        return threadHandoffCapabilitiesResultSchema.parse(result);
+      } catch (error) {
+        if (isUnsupportedMethod(error, THREAD_HANDOFF_CAPABILITIES_METHOD)) {
+          return { watchRebindV1: false };
+        }
+        throw error;
+      }
     },
     async handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult> {
       const params = threadHandoffParamsSchema.parse(input);
@@ -1534,32 +1534,7 @@ export function createRendererModelClient(
 }
 
 const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
-  GROUPS_LIST_METHOD,
-  GROUPS_GET_METHOD,
-  GROUPS_CREATE_METHOD,
-  GROUPS_UPDATE_METHOD,
-  GROUPS_STOP_METHOD,
-  GROUPS_CANCEL_WAKE_METHOD,
-  GROUPS_DELETE_METHOD,
-  GROUPS_ADD_MEMBER_METHOD,
-  GROUPS_UPDATE_MEMBER_METHOD,
-  GROUPS_REMOVE_MEMBER_METHOD,
-  GROUPS_ATTACHMENT_ABORT_METHOD,
-  GROUPS_ATTACHMENT_BEGIN_METHOD,
-  GROUPS_ATTACHMENT_CLOSE_METHOD,
-  GROUPS_ATTACHMENT_FINISH_METHOD,
-  GROUPS_ATTACHMENT_OPEN_METHOD,
-  GROUPS_ATTACHMENT_READ_METHOD,
-  GROUPS_ATTACHMENT_WRITE_METHOD,
-  GROUPS_POST_MESSAGE_METHOD,
-  GROUPS_READ_MESSAGES_METHOD,
-  GROUPS_READ_MEMORY_METHOD,
-  GROUPS_UPDATE_MEMORY_METHOD,
-  GROUPS_INSPECT_CWD_METHOD,
-  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
-  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
-  GROUPS_INSPECT_USAGE_METHOD,
-  GROUPS_COMPACT_MEMBER_METHOD,
+  ...GROUPS_RPC_METHODS,
   HARNESS_INSPECT_METHOD,
   ROLES_LIST_METHOD,
   ROLES_GET_METHOD,
@@ -1570,6 +1545,9 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
   ROLES_AVATAR_METHOD,
   "codexhost/thread/tree/read",
   "thread/list",
+  "thread/read",
+  "thread/turns/list",
+  "turn/interrupt",
   "model/list",
   "config/read",
 ]);

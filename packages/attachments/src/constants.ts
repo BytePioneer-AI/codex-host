@@ -12,4 +12,3 @@ export const WEB_IMAGE_LIMITS = {
 export const ATTACHMENT_DATA_DIRECTORY = "attachments";
 export const ATTACHMENT_IMAGE_DIRECTORY = "images";
 export const ATTACHMENT_FILE_DIRECTORY = "files";
-export const ATTACHMENT_UPLOAD_DIRECTORY = "uploads";

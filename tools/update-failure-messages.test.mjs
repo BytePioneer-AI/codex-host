@@ -19,6 +19,7 @@ const SOURCES = [
   "crates/updater/src/restart.rs",
   "packages/update-manager/src/updater-ready.ts",
   "packages/update-manager/src/npm-registry.ts",
+  "packages/update-manager/src/status.ts",
   "packages/host-runtime/src/update-coordinator.ts",
 ];
 /** Built from a template in install.rs rather than written out. */
@@ -58,6 +59,11 @@ it.each([
     "zh-CN",
     "macOS application is running from App Translocation (/private/var/folders/x/AppTranslocation/1/d/codexhost.app)",
     "当前应用正从系统临时隔离目录运行，无法自动更新。请将 codexhost.app 移至「应用程序」目录后重新打开再试。",
+  ],
+  [
+    "zh-CN",
+    "Background Updater stopped unexpectedly during installing; retry the update; updater log: /tmp/updater.log",
+    "后台更新程序意外中止，请查看更新日志后重试。",
   ],
   ["zh-CN", "unexpected Updater output", "更新失败。"],
   [

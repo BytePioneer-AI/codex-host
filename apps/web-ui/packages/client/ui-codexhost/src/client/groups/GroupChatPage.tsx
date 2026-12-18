@@ -111,9 +111,18 @@ import type { GroupStore } from "./store.ts";
 import { useRemotePeers } from "./use-remote-peers.ts";
 import css from "./GroupChatPage.module.css";
 
+export interface GroupStopMemberTurnInput {
+  readonly roomId: string;
+  readonly memberId: string;
+  readonly threadId: string;
+  readonly expectedTurnId?: string | undefined;
+}
+
 export interface GroupChatPageFace {
   readonly groupStore: GroupStore;
   readonly sessions?: ISessions | undefined;
+  /** Lightweight per-member Turn interruption for hosts without `ISessions` (e.g. Codex Desktop). */
+  readonly stopMemberTurn?: ((input: GroupStopMemberTurnInput) => Promise<boolean>) | undefined;
   readonly panelInfo?: HostObservable<PanelInfo> | undefined;
   readonly groupPanelId?: MainPanelId | undefined;
   readonly sessionsList: HostObservable<SessionListState>;
@@ -193,6 +202,7 @@ function sameStringMap(
 export function GroupChatPage({
   groupStore,
   sessions,
+  stopMemberTurn,
   panelInfo,
   groupPanelId,
   sessionsList,
@@ -1335,7 +1345,7 @@ export function GroupChatPage({
 
   const handleStopMember = useMemo(
     () =>
-      sessions === undefined
+      sessions === undefined && stopMemberTurn === undefined
         ? undefined
         : (
             memberId: string,
@@ -1351,6 +1361,12 @@ export function GroupChatPage({
                 ? preCapturedToken
                 : liveObserver.getMemberStopToken(memberId, threadId);
             const expectedTurnKey = stopGuard?.turnKey ?? expectedTurnKeyOverride ?? null;
+            const expectedTurnId =
+              sessions === undefined
+                ? (expectedTurnKeyOverride ??
+                  currentRoom.steerTargets?.find((item) => item.memberId === memberId)
+                    ?.expectedTurnId)
+                : undefined;
             const reqSeq = (stoppingRequestSeqRef.current.get(memberId) ?? 0) + 1;
             stoppingRequestSeqRef.current.set(memberId, reqSeq);
             stoppingThreadsRef.current.set(memberId, threadId);
@@ -1364,24 +1380,33 @@ export function GroupChatPage({
             void (async () => {
               let accepted = false;
               try {
-                const result = await sessions.using(
-                  threadId as SessionId,
-                  { source: "groupLivePreview" },
-                  (ref) => {
-                    if (expectedTurnKey !== null) {
-                      const latestTurn = inspectSessionLatestTurn(ref);
-                      if (
-                        latestTurn === null ||
-                        latestTurn.closed ||
-                        latestTurn.turnKey !== expectedTurnKey
-                      ) {
-                        return { ok: false as const };
+                if (sessions !== undefined) {
+                  const result = await sessions.using(
+                    threadId as SessionId,
+                    { source: "groupLivePreview" },
+                    (ref) => {
+                      if (expectedTurnKey !== null) {
+                        const latestTurn = inspectSessionLatestTurn(ref);
+                        if (
+                          latestTurn === null ||
+                          latestTurn.closed ||
+                          latestTurn.turnKey !== expectedTurnKey
+                        ) {
+                          return { ok: false as const };
+                        }
                       }
-                    }
-                    return ref.binding.session.cancel();
-                  },
-                );
-                accepted = result.ok;
+                      return ref.binding.session.cancel();
+                    },
+                  );
+                  accepted = result.ok;
+                } else if (stopMemberTurn !== undefined) {
+                  accepted = await stopMemberTurn({
+                    roomId: roomAtStart,
+                    memberId,
+                    threadId,
+                    ...(expectedTurnId !== undefined ? { expectedTurnId } : {}),
+                  });
+                }
               } catch {
                 accepted = false;
               }
@@ -1430,7 +1455,7 @@ export function GroupChatPage({
               }
             })();
           },
-    [sessions, liveObserver, clearStoppingTimer],
+    [sessions, stopMemberTurn, liveObserver, clearStoppingTimer],
   );
 
   const handleRetryStopRoom = useCallback((): void => {
@@ -1450,7 +1475,7 @@ export function GroupChatPage({
 
   const handleStopAll = useMemo(
     () =>
-      sessions === undefined
+      sessions === undefined && stopMemberTurn === undefined
         ? undefined
         : (): void => {
             if (handleStopMember === undefined) return;
@@ -1466,22 +1491,41 @@ export function GroupChatPage({
             const targetsToCancel: Array<{
               readonly memberId: string;
               readonly threadId: string;
-              readonly capturedTurnKey: string;
+              readonly capturedTurnKey?: string | undefined;
+              readonly expectedTurnId?: string | undefined;
             }> = [];
-            for (const target of latestLiveTargetsRef.current) {
-              if (stoppingMemberIdsRef.current.has(target.member.memberId)) continue;
-              const clickTurn = liveObserver.inspectMemberClickTurn(
-                target.member.memberId,
-                target.member.threadId,
+            if (sessions !== undefined) {
+              for (const target of latestLiveTargetsRef.current) {
+                if (stoppingMemberIdsRef.current.has(target.member.memberId)) continue;
+                const clickTurn = liveObserver.inspectMemberClickTurn(
+                  target.member.memberId,
+                  target.member.threadId,
+                );
+                if (clickTurn.status === "open") {
+                  targetsToCancel.push({
+                    memberId: target.member.memberId,
+                    threadId: target.member.threadId,
+                    capturedTurnKey: clickTurn.turnKey,
+                  });
+                } else if (clickTurn.status === "unknown") {
+                  skippedUnknownTurnCount += 1;
+                }
+              }
+            } else {
+              const steerByMember = new Map(
+                (currentRoom.steerTargets ?? []).map((entry) => [
+                  entry.memberId,
+                  entry.expectedTurnId,
+                ]),
               );
-              if (clickTurn.status === "open") {
+              for (const target of latestLiveTargetsRef.current) {
+                if (stoppingMemberIdsRef.current.has(target.member.memberId)) continue;
+                const expectedTurnId = steerByMember.get(target.member.memberId);
                 targetsToCancel.push({
                   memberId: target.member.memberId,
                   threadId: target.member.threadId,
-                  capturedTurnKey: clickTurn.turnKey,
+                  ...(expectedTurnId !== undefined ? { expectedTurnId } : {}),
                 });
-              } else if (clickTurn.status === "unknown") {
-                skippedUnknownTurnCount += 1;
               }
             }
             setStoppingRoomId(roomAtStart);
@@ -1512,55 +1556,94 @@ export function GroupChatPage({
                 setStoppingRoomId((prev) => (prev === roomAtStart ? null : prev));
               }
               for (const target of targetsToCancel) {
-                if (mountedRoomIdRef.current === roomAtStart) {
-                  const currentTarget = latestLiveTargetsRef.current.find(
-                    (item) => item.member.memberId === target.memberId,
-                  );
-                  const sameBinding =
-                    currentTarget !== undefined &&
-                    currentTarget.member.threadId === target.threadId;
-                  // Check Turn identity directly (not slotGeneration) so switching away and back
-                  // to the same room while the original Turn is still open still cancels it.
-                  const currentToken = sameBinding
-                    ? liveObserver.getMemberStopToken(target.memberId, target.threadId)
-                    : null;
-                  const turnReplaced =
-                    currentToken !== null &&
-                    currentToken.turnKey !== null &&
-                    currentToken.turnKey !== target.capturedTurnKey;
-                  if (!sameBinding || turnReplaced) {
-                    setStoppingMemberIds((prev) => {
-                      if (!prev.has(target.memberId)) return prev;
-                      const next = new Set(prev);
-                      next.delete(target.memberId);
-                      return next;
-                    });
-                    continue;
-                  }
-                  const graceGuard =
-                    currentToken !== null && currentToken.turnKey === target.capturedTurnKey
-                      ? currentToken
+                if (sessions !== undefined) {
+                  if (mountedRoomIdRef.current === roomAtStart) {
+                    const currentTarget = latestLiveTargetsRef.current.find(
+                      (item) => item.member.memberId === target.memberId,
+                    );
+                    const sameBinding =
+                      currentTarget !== undefined &&
+                      currentTarget.member.threadId === target.threadId;
+                    // Check Turn identity directly (not slotGeneration) so switching away and back
+                    // to the same room while the original Turn is still open still cancels it.
+                    const currentToken = sameBinding
+                      ? liveObserver.getMemberStopToken(target.memberId, target.threadId)
                       : null;
-                  handleStopMember(
-                    target.memberId,
-                    target.threadId,
-                    graceGuard,
-                    target.capturedTurnKey,
-                  );
-                } else {
-                  void sessions
-                    .using(target.threadId as SessionId, { source: "groupLivePreview" }, (ref) => {
-                      const latestTurn = inspectSessionLatestTurn(ref);
-                      if (
-                        latestTurn === null ||
-                        latestTurn.closed ||
-                        latestTurn.turnKey !== target.capturedTurnKey
-                      ) {
-                        return { ok: false as const };
-                      }
-                      return ref.binding.session.cancel();
-                    })
-                    .catch(() => undefined);
+                    const turnReplaced =
+                      currentToken !== null &&
+                      currentToken.turnKey !== null &&
+                      currentToken.turnKey !== target.capturedTurnKey;
+                    if (!sameBinding || turnReplaced) {
+                      setStoppingMemberIds((prev) => {
+                        if (!prev.has(target.memberId)) return prev;
+                        const next = new Set(prev);
+                        next.delete(target.memberId);
+                        return next;
+                      });
+                      continue;
+                    }
+                    const graceGuard =
+                      currentToken !== null && currentToken.turnKey === target.capturedTurnKey
+                        ? currentToken
+                        : null;
+                    handleStopMember(
+                      target.memberId,
+                      target.threadId,
+                      graceGuard,
+                      target.capturedTurnKey,
+                    );
+                  } else {
+                    void sessions
+                      .using(
+                        target.threadId as SessionId,
+                        { source: "groupLivePreview" },
+                        (ref) => {
+                          const latestTurn = inspectSessionLatestTurn(ref);
+                          if (
+                            latestTurn === null ||
+                            latestTurn.closed ||
+                            latestTurn.turnKey !== target.capturedTurnKey
+                          ) {
+                            return { ok: false as const };
+                          }
+                          return ref.binding.session.cancel();
+                        },
+                      )
+                      .catch(() => undefined);
+                  }
+                } else if (stopMemberTurn !== undefined) {
+                  if (mountedRoomIdRef.current === roomAtStart) {
+                    const currentTarget = latestLiveTargetsRef.current.find(
+                      (item) => item.member.memberId === target.memberId,
+                    );
+                    const sameBinding =
+                      currentTarget !== undefined &&
+                      currentTarget.member.threadId === target.threadId;
+                    if (!sameBinding) {
+                      setStoppingMemberIds((prev) => {
+                        if (!prev.has(target.memberId)) return prev;
+                        const next = new Set(prev);
+                        next.delete(target.memberId);
+                        return next;
+                      });
+                      continue;
+                    }
+                    handleStopMember(
+                      target.memberId,
+                      target.threadId,
+                      undefined,
+                      target.expectedTurnId ?? null,
+                    );
+                  } else {
+                    void stopMemberTurn({
+                      roomId: roomAtStart,
+                      memberId: target.memberId,
+                      threadId: target.threadId,
+                      ...(target.expectedTurnId !== undefined
+                        ? { expectedTurnId: target.expectedTurnId }
+                        : {}),
+                    }).catch(() => undefined);
+                  }
                 }
               }
               const notices: string[] = [];
@@ -1580,7 +1663,7 @@ export function GroupChatPage({
               }
             });
           },
-    [sessions, handleStopMember, liveObserver, groupStore],
+    [sessions, stopMemberTurn, handleStopMember, liveObserver, groupStore],
   );
 
   if (room === undefined) {

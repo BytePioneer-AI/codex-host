@@ -1,4 +1,5 @@
 /** Shared content-addressed Web-owned file bytes. */
+import { sanitizeGroupAttachmentFilename as safeAttachmentName } from "@codexhost/shared-contracts/group-chat";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { lstat, link, mkdir, open, realpath, rm, type FileHandle } from "node:fs/promises";
@@ -27,52 +28,23 @@ interface StoredAttachmentFile {
 }
 
 const MAX_EXTENSION_BYTES = 32;
-const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu;
+const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu;
 
 function invalid(message: string): never {
   throw new AttachmentStoreError("session/attachment-invalid", message, "FILE_UNAVAILABLE");
 }
 
-/** Longest prefix of `value` within `bytes` UTF-8 bytes, never splitting a code point. */
-function truncateBytes(value: string, bytes: number): string {
-  let result = "";
-  for (const char of value) {
-    if (Buffer.byteLength(result + char) > bytes) break;
-    result += char;
-  }
-  return result;
-}
 // Windows drops trailing dots and spaces. Strip dots and every `trim()` whitespace in one
 // pass, so a cut ending in "\u00a0." cannot leave a no-break space that a second pass removes.
 const trimName = (value: string): string => value.trim().replace(/[.\s]+$/u, "");
-/** Fits an already trimmed name within `limit` bytes, keeping a short extension. */
-function fitName(clean: string, limit: number): string {
-  if (Buffer.byteLength(clean) <= limit) return clean;
-  // Keep a short extension so a long file name still opens as its type.
-  const extension = /\.[^. ]+$/u.exec(clean)?.[0] ?? "";
-  const kept = Buffer.byteLength(extension) <= MAX_EXTENSION_BYTES ? extension : "";
-  const stem = trimName(
-    truncateBytes(clean.slice(0, clean.length - kept.length), limit - Buffer.byteLength(kept)),
-  );
-  // A cut may end on a dot or space, which Windows drops and `trimName` removes.
-  if (stem) return `${stem}${kept}`;
-  // A stem of only dots or spaces trims away; name it so the extension survives.
-  return kept ? `attachment${kept}` : trimName(truncateBytes(clean, limit));
-}
-
 /** NFC, filesystem-illegal characters become `_`, trailing dots and spaces drop. */
 function cleanName(name: string): string {
-  return trimName(name.normalize("NFC").replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/gu, "_"));
-}
-
-/** Idempotent: `reference()` accepts a stored object only when its name is already safe. */
-function safeAttachmentName(name = "attachment"): string {
-  let result = fitName(cleanName(name), WEB_FILE_ATTACHMENT_NAME_MAX_BYTES);
-  // Check device names on the final name: trimming a cut can expose one ("CON   .txt").
-  // The prefix gets its byte from the name so the result stays within the limit.
-  if (RESERVED_NAME.test(result))
-    result = `_${fitName(result, WEB_FILE_ATTACHMENT_NAME_MAX_BYTES - 1)}`;
-  return result || "attachment";
+  return trimName(
+    name
+      .toWellFormed()
+      .normalize("NFC")
+      .replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/gu, "_"),
+  );
 }
 
 /** Longest prefix of `value` whose percent-encoded form stays within `encoded` characters and whose UTF-8 form stays within `bytes`, never splitting a code point. */

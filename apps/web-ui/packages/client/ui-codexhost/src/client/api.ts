@@ -73,8 +73,11 @@ import type {
   ThreadCommandExecuteResult,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
+  ThreadHandoffInFlightWatch,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReboundWatch,
+  ThreadHandoffWatchRebindFailure,
   UpdateCheckResult,
   VoiceConfigSnapshot,
   VoiceConfigUpdateParams,
@@ -814,6 +817,7 @@ export const handoffApi = {
     targetThinkingOptionId?: string;
     targetRoleSlug?: string;
     rebindGroupMembers?: boolean;
+    rebindWatches?: boolean;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember;
   }) =>
     call<{
@@ -821,6 +825,9 @@ export const handoffApi = {
       handoff: ThreadHandoffMetadata;
       reboundGroups?: ThreadHandoffReboundGroup[];
       groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+      reboundWatches?: ThreadHandoffReboundWatch[];
+      inFlightWatches?: ThreadHandoffInFlightWatch[];
+      watchRebindFailures?: ThreadHandoffWatchRebindFailure[];
     }>("session/handoff", {
       request,
     }),

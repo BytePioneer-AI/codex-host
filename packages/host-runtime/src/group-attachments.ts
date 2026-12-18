@@ -1,583 +1,679 @@
-/** Room-owned attachment uploads and bounded read handles for Desktop Group Chats. */
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rm, stat, type FileHandle } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { constants, createReadStream } from "node:fs";
 import {
-  GROUP_ATTACHMENT_CHUNK_BYTES,
-  GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS,
+  link,
+  lstat,
+  mkdir,
+  open,
+  realpath,
+  rm,
+  writeFile,
+  type FileHandle,
+} from "node:fs/promises";
+import path from "node:path";
+import {
+  GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_PREFIX,
   GROUP_ATTACHMENT_ID_MAX_LENGTH,
+  GROUP_ATTACHMENT_IMAGE_MAX_PIXELS,
+  GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  buildGroupFileAttachmentId,
+  sanitizeGroupAttachmentFilename,
   type GroupAttachment,
-  type GroupsAttachmentAbortParams,
-  type GroupsAttachmentAbortResult,
-  type GroupsAttachmentBeginParams,
-  type GroupsAttachmentBeginResult,
-  type GroupsAttachmentCloseParams,
-  type GroupsAttachmentCloseResult,
-  type GroupsAttachmentFinishParams,
-  type GroupsAttachmentFinishResult,
-  type GroupsAttachmentOpenParams,
-  type GroupsAttachmentOpenResult,
-  type GroupsAttachmentReadParams,
-  type GroupsAttachmentReadResult,
-  type GroupsAttachmentWriteParams,
-  type GroupsAttachmentWriteResult,
-  type GroupMessage,
-  type GroupPostAttachment,
+  type GroupRoom,
+  type GroupsReadAttachmentImageResult,
 } from "@codexhost/shared-contracts";
-import {
-  AttachmentStoreError,
-  safeAttachmentDisplayName,
-  safeAttachmentNameForId,
-  WEB_FILE_ATTACHMENT_PREFIX,
-  WEB_IMAGE_ATTACHMENT_PREFIX,
-  WEB_IMAGE_LIMITS,
-  WebFileStore,
-  WebImageStore,
-  attachmentUploadsDirectory,
-  inspectImage,
-  type PreparedImage,
-} from "@codexhost/attachments";
-import type { MappingStore } from "@codexhost/mapping-store";
 import { DelegationControlError } from "./delegation-types.js";
 
-type AttachmentHostStore = Pick<MappingStore, "getGroupRoom" | "readGroupMessages">;
+export const WEB_IMAGE_ATTACHMENT_PREFIX = "web-image:";
+export const WEB_FILE_ATTACHMENT_PREFIX = GROUP_ATTACHMENT_FILE_ID_PREFIX;
 
-const UPLOAD_IDLE_TTL_MS = 10 * 60 * 1000;
-const CLAIM_TTL_MS = 60 * 60 * 1000;
-const HANDLE_IDLE_TTL_MS = 2 * 60 * 1000;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
+const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:/u;
+const WEB_IMAGE_LEAF_PATTERN = /^([a-f0-9]{64})\.(png|jpg|webp|gif)$/u;
+const RASTER_EXTENSION_PATTERN = /\.(png|jpe?g|webp|gif)$/iu;
+const SUPPORTED_RASTER_MEDIA_TYPES: ReadonlySet<string> = new Set(
+  GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
+);
+const JPEG_SOF_MARKERS = new Set([
+  0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+]);
 
-export interface GroupAttachmentsHostOptions {
-  readonly store: AttachmentHostStore;
-  readonly diagnose?: (error: unknown, context: string) => void;
-  /** `<host-data>/web`; the shared layout expected by Web and Host. */
-  readonly webDataDirectory: string;
-  readonly now?: () => number;
-  readonly uploadIdleTtlMs?: number;
-  readonly claimTtlMs?: number;
-  readonly handleIdleTtlMs?: number;
-  readonly sweepIntervalMs?: number;
+export interface InspectedRasterImage {
+  readonly mediaType: (typeof GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES)[number];
+  readonly extension: "png" | "jpg" | "webp" | "gif";
+  readonly width: number;
+  readonly height: number;
 }
 
-interface UploadTask {
-  readonly uploadId: string;
-  readonly roomId: string;
-  readonly name: string;
-  readonly expectedBytes?: number;
-  readonly mediaType?: string;
-  readonly directory: string;
-  readonly path: string;
-  fd: FileHandle | undefined;
-  offset: number;
-  readonly hash: ReturnType<typeof createHash>;
-  updatedAt: number;
-  queue: Promise<void>;
+function invalid(message: string, details?: Record<string, unknown>): never {
+  throw new DelegationControlError("INVALID_ARGUMENT", message, details);
 }
 
-interface Claim {
-  readonly source: string;
-  readonly hash: string;
-  readonly roomId: string;
-  readonly attachment: GroupAttachment;
-  readonly expiresAt: number;
+function forbidden(message: string, details?: Record<string, unknown>): never {
+  throw new DelegationControlError("FORBIDDEN", message, details);
 }
 
-type ReadHandle = {
-  readonly bytes: number;
-  updatedAt: number;
-} & ({ readonly image: Buffer; readonly file?: never } | { readonly file: FileHandle });
+function sha256Hex(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
 
-const invalid = (message: string) => new DelegationControlError("INVALID_ARGUMENT", message);
-const notFound = (message: string) => new DelegationControlError("THREAD_NOT_FOUND", message);
-const busy = (message: string) => new DelegationControlError("THREAD_BUSY", message);
-const unsupported = (message: string) => new DelegationControlError("UNSUPPORTED", message);
+function normalizeDeclaredMediaType(mediaType: string | undefined): string | undefined {
+  if (mediaType === undefined) return undefined;
+  const normalized = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  return normalized.length > 0 ? normalized : undefined;
+}
 
-function translateStorageError(error: unknown): never {
-  if (error instanceof AttachmentStoreError) {
+/**
+ * Shared attachment root under `<hostDataDir>/web/attachments`, matching `WebImages` and `WebFiles`
+ * in `packages/web-server` so Desktop and Web read and write the exact same store.
+ */
+export function groupAttachmentsRoot(dataDir: string): string {
+  return path.join(path.resolve(dataDir), "web", "attachments");
+}
+
+export function groupAttachmentImagesDirectory(dataDir: string): string {
+  return path.join(groupAttachmentsRoot(dataDir), "images");
+}
+
+export function groupAttachmentFilesDirectory(dataDir: string): string {
+  return path.join(groupAttachmentsRoot(dataDir), "files");
+}
+
+async function ensurePrivateDirectory(directory: string, label: string): Promise<string> {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  if ((await lstat(directory)).isSymbolicLink()) {
+    throw new DelegationControlError("INTERNAL_ERROR", `${label} must not be a symlink`);
+  }
+  const canonical = await realpath(directory);
+  if (CONTROL_CHAR_PATTERN.test(canonical)) {
     throw new DelegationControlError(
-      error.code === "session/attachment-not-found" ? "THREAD_NOT_FOUND" : "INVALID_ARGUMENT",
-      error.message,
+      "INTERNAL_ERROR",
+      `${label} cannot contain control characters`,
     );
   }
-  throw error;
+  return canonical;
 }
 
-function parseFileHash(attachmentId: string): string | undefined {
-  if (!attachmentId.startsWith(WEB_FILE_ATTACHMENT_PREFIX)) return undefined;
-  const rest = attachmentId.slice(WEB_FILE_ATTACHMENT_PREFIX.length);
-  const slash = rest.indexOf("/");
-  if (slash <= 0 || rest.indexOf("/", slash + 1) !== -1) return undefined;
-  const hash = rest.slice(0, slash);
-  return /^[a-f0-9]{64}$/u.test(hash) ? hash : undefined;
+/** Strip a leading slash before a Windows drive prefix (`/D:/...` -> `D:/...`). */
+export function normalizeLocalFilePath(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  return platform === "win32" ? filePath.replace(/^\/(?=[A-Za-z]:[/\\])/u, "") : filePath;
 }
 
-export class GroupAttachmentsHost {
-  readonly #store: AttachmentHostStore;
-  readonly #diagnose: GroupAttachmentsHostOptions["diagnose"];
-  readonly #files: WebFileStore;
-  readonly #images: WebImageStore;
-  readonly #uploadsDirectory: string;
-  readonly #now: () => number;
-  readonly #uploadIdleTtlMs: number;
-  readonly #claimTtlMs: number;
-  readonly #handleIdleTtlMs: number;
-  readonly #uploads = new Map<string, UploadTask>();
-  readonly #claims = new Map<string, Claim>();
-  readonly #handles = new Map<string, ReadHandle>();
-  #timer: ReturnType<typeof setInterval> | undefined;
-  #closed = false;
-
-  constructor(options: GroupAttachmentsHostOptions) {
-    this.#store = options.store;
-    this.#diagnose = options.diagnose;
-    this.#files = new WebFileStore(options.webDataDirectory);
-    this.#images = new WebImageStore(options.webDataDirectory);
-    this.#uploadsDirectory = attachmentUploadsDirectory(options.webDataDirectory);
-    this.#now = options.now ?? Date.now;
-    this.#uploadIdleTtlMs = options.uploadIdleTtlMs ?? UPLOAD_IDLE_TTL_MS;
-    this.#claimTtlMs = options.claimTtlMs ?? CLAIM_TTL_MS;
-    this.#handleIdleTtlMs = options.handleIdleTtlMs ?? HANDLE_IDLE_TTL_MS;
-    const interval = options.sweepIntervalMs ?? 30_000;
-    if (interval > 0) {
-      this.#timer = setInterval(() => void this.sweep(), interval);
-      this.#timer.unref?.();
-    }
-    void this.#removeStaleUploadDirectories();
+/**
+ * Pure lexical path gate run BEFORE any filesystem syscall (`realpath`, `lstat`, `open`).
+ * Rejects control characters, URL schemes, relative paths, `..` traversal, UNC / mixed-separator
+ * network paths (`\\`, `//`, `\/`, `/\`), Win32 / NT device paths (`\\?\`, `\\.\`, `\??\`), and ADS.
+ */
+export function isSafeAbsoluteLocalPath(
+  rawPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!rawPath || CONTROL_CHAR_PATTERN.test(rawPath)) return false;
+  if (/^[\\/]{2}/u.test(rawPath) || /^\\[?]{2}[\\/]/u.test(rawPath)) return false;
+  if (platform === "win32") {
+    const normalized = normalizeLocalFilePath(rawPath, platform);
+    if (/^[\\/]{2}/u.test(normalized) || /^\\[?]{2}[\\/]/u.test(normalized)) return false;
+    if (!/^[A-Za-z]:[\\/]/u.test(normalized)) return false;
+    if (normalized.slice(2).includes(":")) return false;
+    return !normalized.split(/[\\/]/u).includes("..");
   }
+  if (URL_SCHEME_PATTERN.test(rawPath)) return false;
+  if (!path.posix.isAbsolute(rawPath)) return false;
+  return !rawPath.split("/").includes("..");
+}
 
-  /** Start a room-scoped upload task. At most two uploads may be active per room. */
-  async begin(params: GroupsAttachmentBeginParams): Promise<GroupsAttachmentBeginResult> {
-    await this.sweep();
-    if (this.#closed) throw notFound("The Group Chat attachment owner is closed.");
-    if (params.roomId.startsWith("remote:"))
-      throw unsupported("Remote Group Chat attachments are not supported.");
-    const room = await this.#store.getGroupRoom(params.roomId);
-    if (!room) throw notFound("Group room not found.");
-    const active = [...this.#uploads.values()].filter(
-      (task) => task.roomId === params.roomId,
-    ).length;
-    if (active >= GROUP_ATTACHMENT_MAX_CONCURRENT_UPLOADS)
-      throw busy("At most two Group Chat attachments can upload at once.");
-    const uploadId = randomUUID();
-    const directory = join(this.#uploadsDirectory, uploadId);
-    const path = join(directory, "upload");
-    const task: UploadTask = {
-      uploadId,
-      roomId: params.roomId,
-      name: params.name,
-      ...(params.bytes === undefined ? {} : { expectedBytes: params.bytes }),
-      ...(params.mediaType === undefined ? {} : { mediaType: params.mediaType }),
-      directory,
-      path,
-      fd: undefined,
-      offset: 0,
-      hash: createHash("sha256"),
-      updatedAt: this.#now(),
-      queue: Promise.resolve(),
-    };
-    // Reserve the slot before filesystem awaits so concurrent begins honor the limit.
-    this.#uploads.set(uploadId, task);
+/**
+ * Resolve canonical (`realpath`) root directories that a Group Room is allowed to access for local
+ * image previews and controlled file open/reveal operations.
+ */
+export async function resolveGroupRoomAllowedRoots(
+  room: GroupRoom,
+  dataDir: string,
+): Promise<string[]> {
+  const candidates = new Set<string>();
+  const addCandidate = (candidate: string | undefined) => {
+    const trimmed = candidate?.trim();
+    if (!trimmed) return;
+    candidates.add(path.resolve(trimmed));
+  };
+  addCandidate(room.defaultCwd);
+  addCandidate(room.projectlessWorkspace?.workspaceRoot);
+  addCandidate(room.projectlessWorkspace?.outputDirectory);
+  for (const member of room.members) {
+    if (member.status === "removed" || member.hostId !== undefined) continue;
+    addCandidate(member.cwd);
+  }
+  addCandidate(groupAttachmentsRoot(dataDir));
+
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
     try {
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      task.fd = await open(path, "wx", 0o600);
-    } catch (error) {
-      this.#uploads.delete(uploadId);
-      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
-      throw error;
+      const canonical = await realpath(candidate);
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        resolved.push(canonical);
+      }
+    } catch {
+      // Missing or inaccessible roots cannot contain readable files.
     }
-    return { uploadId, chunkBytes: GROUP_ATTACHMENT_CHUNK_BYTES };
+  }
+  return resolved;
+}
+
+export function isPathWithinAllowedRoots(
+  realTarget: string,
+  allowedRoots: readonly string[],
+  options: { readonly allowEqualRoot?: boolean } = {},
+): boolean {
+  const allowEqualRoot = options.allowEqualRoot === true;
+  for (const root of allowedRoots) {
+    const rel = path.relative(root, realTarget);
+    if (rel === "") {
+      if (allowEqualRoot) return true;
+      continue;
+    }
+    if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parsePngDimensions(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 24) return null;
+  if (bytes.toString("ascii", 12, 16) !== "IHDR") return null;
+  return {
+    width: bytes.readUInt32BE(16),
+    height: bytes.readUInt32BE(20),
+  };
+}
+
+function parseGifDimensions(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 10) return null;
+  return {
+    width: bytes.readUInt16LE(6),
+    height: bytes.readUInt16LE(8),
+  };
+}
+
+function parseWebpDimensions(bytes: Buffer): { width: number; height: number } | null {
+  if (bytes.length < 16) return null;
+  const chunk = bytes.toString("ascii", 12, 16);
+  if (chunk === "VP8 ") {
+    if (bytes.length < 30) return null;
+    if ((bytes[20]! & 1) !== 0) return null;
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+    return {
+      width: bytes.readUInt16LE(26) & 0x3fff,
+      height: bytes.readUInt16LE(28) & 0x3fff,
+    };
+  }
+  if (chunk === "VP8L") {
+    if (bytes.length < 25 || bytes[20] !== 0x2f) return null;
+    const bits = bytes.readUInt32LE(21);
+    return {
+      width: (bits & 0x3fff) + 1,
+      height: ((bits >>> 14) & 0x3fff) + 1,
+    };
+  }
+  if (chunk === "VP8X") {
+    if (bytes.length < 30) return null;
+    return {
+      width: 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16)),
+      height: 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16)),
+    };
+  }
+  return null;
+}
+
+function parseJpegDimensions(bytes: Buffer): { width: number; height: number } | null {
+  let offset = 2;
+  while (offset < bytes.length) {
+    if (bytes[offset] !== 0xff) return null;
+    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
+    if (offset >= bytes.length) return null;
+    const marker = bytes[offset]!;
+    offset += 1;
+    if (marker === 0x00) continue;
+    if (marker === 0xd9 || marker === 0xda) return null;
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+    if (offset + 2 > bytes.length) return null;
+    const segmentLength = bytes.readUInt16BE(offset);
+    if (segmentLength < 2 || offset + segmentLength > bytes.length) return null;
+    if (JPEG_SOF_MARKERS.has(marker)) {
+      if (segmentLength < 7) return null;
+      return {
+        height: bytes.readUInt16BE(offset + 3),
+        width: bytes.readUInt16BE(offset + 5),
+      };
+    }
+    offset += segmentLength;
+  }
+  return null;
+}
+
+/**
+ * Inspect raw bytes for supported raster image formats (PNG, JPEG, WebP, GIF) using magic bytes
+ * and binary header dimensions. Rejects SVG, HTML, and all non-raster formats.
+ */
+export function inspectRasterImage(
+  bytes: Buffer,
+  declaredMediaType?: string,
+): InspectedRasterImage {
+  if (!bytes.length) invalid("Image is empty.", { reason: "INVALID_IMAGE" });
+  if (bytes.length > GROUP_ATTACHMENT_RPC_MAX_BYTES) {
+    invalid("Image exceeds 10 MiB.", { reason: "IMAGE_TOO_LARGE" });
+  }
+  let mediaType: InspectedRasterImage["mediaType"] | undefined;
+  let extension: InspectedRasterImage["extension"] | undefined;
+  let dimensions: { width: number; height: number } | null = null;
+
+  if (
+    bytes.length >= 8 &&
+    bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  ) {
+    mediaType = "image/png";
+    extension = "png";
+    dimensions = parsePngDimensions(bytes);
+  } else if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    mediaType = "image/jpeg";
+    extension = "jpg";
+    dimensions = parseJpegDimensions(bytes);
+  } else if (
+    bytes.length >= 6 &&
+    (bytes.toString("ascii", 0, 6) === "GIF87a" || bytes.toString("ascii", 0, 6) === "GIF89a")
+  ) {
+    mediaType = "image/gif";
+    extension = "gif";
+    dimensions = parseGifDimensions(bytes);
+  } else if (
+    bytes.length >= 12 &&
+    bytes.toString("ascii", 0, 4) === "RIFF" &&
+    bytes.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    mediaType = "image/webp";
+    extension = "webp";
+    dimensions = parseWebpDimensions(bytes);
   }
 
-  /** Append one raw 256 KiB chunk encoded as canonical base64, strictly in order. */
-  async write(params: GroupsAttachmentWriteParams): Promise<GroupsAttachmentWriteResult> {
-    await this.sweep();
-    const task = this.#uploads.get(params.uploadId);
-    if (!task) throw notFound("The Group Chat attachment upload is no longer available.");
-    const run = this.#enqueueUpload(task, async () => {
-      if (this.#uploads.get(task.uploadId) !== task)
-        throw notFound("The Group Chat attachment upload is no longer available.");
-      if (task.offset !== params.offset)
-        throw invalid("Attachment chunks must be uploaded in order.");
-      if (params.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(params.data))
-        throw invalid("Attachment chunks must use canonical base64.");
-      const bytes = Buffer.from(params.data, "base64");
-      if (bytes.toString("base64") !== params.data)
-        throw invalid("Attachment chunks must use canonical base64.");
-      if (bytes.length === 0) throw invalid("Attachment chunks cannot be empty.");
-      if (bytes.length > GROUP_ATTACHMENT_CHUNK_BYTES)
-        throw invalid("Attachment chunks exceed 256 KiB.");
-      if (task.expectedBytes !== undefined && task.offset + bytes.length > task.expectedBytes)
-        throw invalid("Attachment upload exceeds its declared size.");
-      const fd = task.fd;
-      if (!fd) throw invalid("Attachment upload is not ready.");
-      try {
-        let written = 0;
-        while (written < bytes.length) {
-          const result = await fd.write(
-            bytes,
-            written,
-            bytes.length - written,
-            task.offset + written,
-          );
-          if (!result.bytesWritten) throw new Error("Attachment write made no progress");
-          written += result.bytesWritten;
-        }
-      } catch (error) {
-        await this.#discardUpload(task);
+  if (!mediaType || !extension) {
+    invalid("Only PNG, JPEG, WebP and GIF images are supported.", { reason: "INVALID_IMAGE" });
+  }
+  if (!dimensions) {
+    invalid("Image header is invalid.", { reason: "INVALID_IMAGE" });
+  }
+  const normalizedDeclared = normalizeDeclaredMediaType(declaredMediaType);
+  if (normalizedDeclared && normalizedDeclared !== mediaType) {
+    invalid("Image bytes do not match the declared type.", { reason: "IMAGE_TYPE_MISMATCH" });
+  }
+  const { width, height } = dimensions;
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
+    invalid("Image dimensions are invalid.", { reason: "INVALID_IMAGE" });
+  }
+  if (width * height > GROUP_ATTACHMENT_IMAGE_MAX_PIXELS) {
+    invalid("Image exceeds 64 million pixels.", { reason: "IMAGE_TOO_MANY_PIXELS" });
+  }
+  return { mediaType, extension, width, height };
+}
+
+function decodeCanonicalBase64(dataBase64: string): Buffer {
+  if (dataBase64.length > GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH) {
+    invalid("Attachment exceeds 10 MiB.", { reason: "ATTACHMENT_TOO_LARGE" });
+  }
+  if (dataBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(dataBase64)) {
+    invalid("Attachment payload must use canonical base64.", { reason: "INVALID_BASE64" });
+  }
+  const bytes = Buffer.from(dataBase64, "base64");
+  if (bytes.toString("base64") !== dataBase64) {
+    invalid("Attachment payload must use canonical base64.", { reason: "INVALID_BASE64" });
+  }
+  if (bytes.byteLength > GROUP_ATTACHMENT_RPC_MAX_BYTES) {
+    invalid("Attachment exceeds 10 MiB.", { reason: "ATTACHMENT_TOO_LARGE" });
+  }
+  return bytes;
+}
+
+async function readRegularFileBounded(
+  filePath: string,
+  maxBytes: number,
+  options: { readonly requireNoSymlink?: boolean } = {},
+): Promise<Buffer> {
+  if (options.requireNoSymlink) {
+    const statBefore = await lstat(filePath);
+    if (statBefore.isSymbolicLink()) {
+      forbidden("Symlinked attachment file is not allowed.");
+    }
+  }
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(
+      filePath,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    const before = await handle.stat();
+    if (!before.isFile()) {
+      invalid("Referenced path is not a regular file.");
+    }
+    if (before.size > maxBytes) {
+      invalid("Image exceeds 10 MiB.", { reason: "IMAGE_TOO_LARGE" });
+    }
+    const buffer = Buffer.alloc(before.size + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, null);
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    const after = await handle.stat();
+    if (length !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+      invalid("File changed while reading.");
+    }
+    return buffer.subarray(0, length);
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function verifyStoredFileHash(
+  filePath: string,
+  expectedHash: string,
+  expectedBytes: number,
+): Promise<void> {
+  const [realTarget, linkStat] = await Promise.all([realpath(filePath), lstat(filePath)]);
+  if (realTarget !== filePath || linkStat.isSymbolicLink()) {
+    throw new DelegationControlError("INTERNAL_ERROR", "Stored attachment symlink refused");
+  }
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(
+      filePath,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    const before = await handle.stat();
+    if (!before.isFile() || before.size !== expectedBytes) {
+      throw new DelegationControlError("INTERNAL_ERROR", "Existing attachment content mismatch");
+    }
+    const digest = createHash("sha256");
+    let length = 0;
+    for await (const chunk of createReadStream(filePath, { fd: handle.fd, autoClose: false })) {
+      const buf = chunk as Buffer;
+      length += buf.length;
+      if (length > expectedBytes) {
+        throw new DelegationControlError(
+          "INTERNAL_ERROR",
+          "Existing attachment grew while reading",
+        );
+      }
+      digest.update(buf);
+    }
+    const after = await handle.stat();
+    if (
+      length !== expectedBytes ||
+      digest.digest("hex") !== expectedHash ||
+      after.size !== before.size ||
+      after.mtimeMs !== before.mtimeMs
+    ) {
+      throw new DelegationControlError("INTERNAL_ERROR", "Existing attachment content mismatch");
+    }
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function storeRasterImage(
+  dataDir: string,
+  bytes: Buffer,
+  inspected: InspectedRasterImage,
+  requestedName?: string,
+): Promise<GroupAttachment> {
+  const imagesDir = await ensurePrivateDirectory(
+    groupAttachmentImagesDirectory(dataDir),
+    "Group image directory",
+  );
+  const hash = sha256Hex(bytes);
+  const leaf = `${hash}.${inspected.extension}`;
+  const destination = path.join(imagesDir, leaf);
+  const tempPath = path.join(imagesDir, `.${leaf}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(tempPath, bytes, { flag: "wx", mode: 0o600 });
+    try {
+      await link(tempPath, destination);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const existing = await readRegularFileBounded(destination, GROUP_ATTACHMENT_RPC_MAX_BYTES, {
+        requireNoSymlink: true,
+      });
+      const verified = inspectRasterImage(existing);
+      if (`${sha256Hex(existing)}.${verified.extension}` !== leaf) {
+        throw new DelegationControlError("INTERNAL_ERROR", "Existing image attachment is invalid");
+      }
+    }
+  } finally {
+    await rm(tempPath, { force: true });
+  }
+  const displayName =
+    requestedName !== undefined
+      ? sanitizeGroupAttachmentFilename(requestedName)
+      : `image.${inspected.extension}`;
+  return {
+    kind: "image",
+    attachmentId: `${WEB_IMAGE_ATTACHMENT_PREFIX}${leaf}`,
+    name: displayName,
+    path: destination,
+    bytes: bytes.byteLength,
+    mediaType: inspected.mediaType,
+    width: inspected.width,
+    height: inspected.height,
+  };
+}
+
+async function storeOpaqueFile(
+  dataDir: string,
+  bytes: Buffer,
+  requestedName?: string,
+): Promise<GroupAttachment> {
+  const filesDir = await ensurePrivateDirectory(
+    groupAttachmentFilesDirectory(dataDir),
+    "Group file directory",
+  );
+  const hash = sha256Hex(bytes);
+  const filename = sanitizeGroupAttachmentFilename(requestedName, {
+    maxEncodedLength: GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+  });
+  const attachmentId = buildGroupFileAttachmentId(hash, filename);
+  if (attachmentId.length > GROUP_ATTACHMENT_ID_MAX_LENGTH) {
+    throw new DelegationControlError(
+      "INTERNAL_ERROR",
+      "Group file attachment ID exceeds maximum length",
+    );
+  }
+  const pendingDir = path.join(filesDir, randomUUID());
+  await mkdir(pendingDir, { mode: 0o700 });
+  const tempPath = path.join(pendingDir, "pending");
+  try {
+    await writeFile(tempPath, bytes, { flag: "wx", mode: 0o600 });
+    const folder = path.join(filesDir, hash);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    if ((await lstat(folder)).isSymbolicLink() || (await realpath(folder)) !== folder) {
+      throw new DelegationControlError("INTERNAL_ERROR", "Group file directory symlink refused");
+    }
+    const destination = path.join(folder, filename);
+    try {
+      await link(tempPath, destination);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      await verifyStoredFileHash(destination, hash, bytes.byteLength);
+    }
+    return {
+      kind: "file",
+      attachmentId,
+      name: filename,
+      path: destination,
+      bytes: bytes.byteLength,
+    };
+  } finally {
+    await rm(pendingDir, { recursive: true, force: true });
+  }
+}
+
+export interface UploadGroupAttachmentInput {
+  readonly dataDir: string;
+  readonly name?: string | undefined;
+  readonly mediaType?: string | undefined;
+  readonly dataBase64: string;
+}
+
+/**
+ * Validate and persist a group attachment into the shared `<dataDir>/web/attachments` layout so
+ * Web HTTP endpoints and Host RPCs interoperate seamlessly.
+ */
+export async function uploadGroupAttachment(
+  input: UploadGroupAttachmentInput,
+): Promise<GroupAttachment> {
+  const bytes = decodeCanonicalBase64(input.dataBase64);
+  const declaredMediaType = normalizeDeclaredMediaType(input.mediaType);
+
+  // Declared supported raster image MIME: strictly require valid raster header + MIME match.
+  if (declaredMediaType !== undefined && SUPPORTED_RASTER_MEDIA_TYPES.has(declaredMediaType)) {
+    const inspected = inspectRasterImage(bytes, declaredMediaType);
+    return storeRasterImage(input.dataDir, bytes, inspected, input.name);
+  }
+
+  // Omitted MIME with raster image extension: promote valid raster images, safely downgrade forged
+  // extensions (e.g. text/HTML renamed to .png) to opaque `web-file:` attachments.
+  if (declaredMediaType === undefined && input.name && RASTER_EXTENSION_PATTERN.test(input.name)) {
+    let inspected: InspectedRasterImage | undefined;
+    try {
+      inspected = inspectRasterImage(bytes);
+    } catch (error) {
+      if (
+        error instanceof DelegationControlError &&
+        (error.details?.reason === "IMAGE_TOO_LARGE" ||
+          error.details?.reason === "IMAGE_TOO_MANY_PIXELS")
+      ) {
         throw error;
       }
-      task.hash.update(bytes);
-      task.offset += bytes.length;
-      task.updatedAt = this.#now();
-      return { offset: task.offset };
-    });
-    return await run;
+    }
+    if (inspected !== undefined) {
+      return storeRasterImage(input.dataDir, bytes, inspected, input.name);
+    }
   }
 
-  /** Keep validated bytes private until the room posts the attachment. */
-  async finish(params: GroupsAttachmentFinishParams): Promise<GroupsAttachmentFinishResult> {
-    await this.sweep();
-    const task = this.#uploads.get(params.uploadId);
-    if (!task) throw notFound("The Group Chat attachment upload is no longer available.");
+  // Ordinary files and non-raster image types (including SVG) are stored strictly as opaque files,
+  // never as inline `web-image:` attachments.
+  return storeOpaqueFile(input.dataDir, bytes, input.name);
+}
+
+export interface ReadGroupAttachmentImageInput {
+  readonly room: GroupRoom;
+  readonly dataDir: string;
+  readonly attachmentId?: string | undefined;
+  readonly path?: string | undefined;
+  readonly platform?: NodeJS.Platform | undefined;
+}
+
+/**
+ * Read a raster image for a Group Room either by validated `web-image:` attachment ID or by a
+ * room-scoped local file path (resolved via `realpath` against the room's allowed roots).
+ */
+export async function readGroupAttachmentImage(
+  input: ReadGroupAttachmentImageInput,
+): Promise<GroupsReadAttachmentImageResult> {
+  const { room, dataDir } = input;
+  if (input.attachmentId !== undefined) {
+    if (!input.attachmentId.startsWith(WEB_IMAGE_ATTACHMENT_PREFIX)) {
+      invalid("Invalid image attachment reference.", { reason: "INVALID_IMAGE" });
+    }
+    const leaf = input.attachmentId.slice(WEB_IMAGE_ATTACHMENT_PREFIX.length);
+    if (!WEB_IMAGE_LEAF_PATTERN.test(leaf)) {
+      invalid("Invalid image attachment reference.", { reason: "INVALID_IMAGE" });
+    }
+    const imagesDirPath = groupAttachmentImagesDirectory(dataDir);
+    let canonicalDir: string;
     try {
-      return await this.#enqueueUpload(task, async () => await this.#finishTask(task));
-    } catch (error) {
-      await this.#discardUpload(task);
-      throw error;
-    }
-  }
-
-  /** Release a temporary upload or an unused finished claim. */
-  async abort(params: GroupsAttachmentAbortParams): Promise<GroupsAttachmentAbortResult> {
-    await this.sweep();
-    const task = this.#uploads.get(params.uploadId);
-    if (task) {
-      await this.#enqueueUpload(task, async () => {
-        await this.#discardUpload(task);
-      });
-      return {};
-    }
-    const claim = this.#claims.get(params.uploadId);
-    if (claim) {
-      this.#claims.delete(params.uploadId);
-      await this.#discardClaim(claim);
-    }
-    return {};
-  }
-
-  async open(params: GroupsAttachmentOpenParams): Promise<GroupsAttachmentOpenResult> {
-    await this.sweep();
-    if (params.roomId.startsWith("remote:"))
-      throw unsupported("Remote Group Chat attachments are not supported.");
-    const message = await this.#findMessage(params);
-    const attachment = message.attachments?.find(
-      (item) => item.attachmentId === params.attachmentId,
-    );
-    if (!attachment) throw notFound("The Group Chat attachment is no longer part of this message.");
-    const isImage = params.attachmentId.startsWith(WEB_IMAGE_ATTACHMENT_PREFIX);
-    const isFile = params.attachmentId.startsWith(WEB_FILE_ATTACHMENT_PREFIX);
-    if (!isImage && !isFile) throw invalid("Group Chat attachments must use managed IDs.");
-    if ((isImage && attachment.kind !== "image") || (isFile && attachment.kind !== "file"))
-      throw invalid("The Group Chat attachment kind does not match its managed ID.");
-
-    if (isImage) {
-      let image: PreparedImage;
-      try {
-        image = this.#images.read(params.attachmentId);
-      } catch (error) {
-        translateStorageError(error);
+      if ((await lstat(imagesDirPath)).isSymbolicLink()) {
+        forbidden("Group image directory must not be a symlink.");
       }
-      const handleId = randomUUID();
-      this.#handles.set(handleId, {
-        bytes: image.bytes.byteLength,
-        image: image.bytes,
-        updatedAt: this.#now(),
-      });
-      return {
-        handleId,
-        kind: "image",
-        name: attachment.name,
-        bytes: image.bytes.byteLength,
-        mediaType: image.ref.mediaType,
-        width: image.ref.width,
-        height: image.ref.height,
-      };
-    }
-
-    const hash = parseFileHash(params.attachmentId);
-    if (!hash) throw invalid("Invalid managed file attachment.");
-    const opened = await this.#files.openByAttachmentId(params.attachmentId);
-    if (!opened) throw notFound("The Group Chat attachment is unavailable.");
-    try {
-      await this.#files.verifyOpened(opened.handle, hash, opened.bytes);
+      canonicalDir = await realpath(imagesDirPath);
     } catch (error) {
-      await opened.handle.close().catch(() => undefined);
-      translateStorageError(error);
+      if (error instanceof DelegationControlError) throw error;
+      invalid("The saved image attachment is unavailable.");
     }
-    const handleId = randomUUID();
-    this.#handles.set(handleId, {
-      bytes: opened.bytes,
-      file: opened.handle,
-      updatedAt: this.#now(),
-    });
+    const filePath = path.join(canonicalDir, leaf);
+    let bytes: Buffer;
+    try {
+      const resolvedFile = await realpath(filePath);
+      if (resolvedFile !== filePath) {
+        forbidden("Symlinked image attachment is not allowed.");
+      }
+      bytes = await readRegularFileBounded(filePath, GROUP_ATTACHMENT_RPC_MAX_BYTES, {
+        requireNoSymlink: true,
+      });
+    } catch (error) {
+      if (error instanceof DelegationControlError) throw error;
+      invalid("The saved image attachment is unavailable.");
+    }
+    const inspected = inspectRasterImage(bytes);
+    if (`${sha256Hex(bytes)}.${inspected.extension}` !== leaf) {
+      invalid("The saved image attachment failed integrity verification.");
+    }
     return {
-      handleId,
-      kind: "file",
-      name: attachment.name,
-      bytes: opened.bytes,
-      ...(attachment.mediaType === undefined ? {} : { mediaType: attachment.mediaType }),
+      mediaType: inspected.mediaType,
+      dataBase64: bytes.toString("base64"),
+      bytes: bytes.byteLength,
+      width: inspected.width,
+      height: inspected.height,
     };
   }
 
-  async read(params: GroupsAttachmentReadParams): Promise<GroupsAttachmentReadResult> {
-    await this.sweep();
-    const handle = this.#handles.get(params.handleId);
-    if (!handle) throw notFound("The Group Chat attachment read handle is no longer available.");
-    if (params.offset > handle.bytes) throw invalid("Attachment read offset is out of range.");
-    let data: Buffer;
-    if ("image" in handle) {
-      data = handle.image.subarray(params.offset, params.offset + params.length);
-    } else {
-      const buffer = Buffer.allocUnsafe(params.length);
-      const { bytesRead } = await handle.file.read(buffer, 0, params.length, params.offset);
-      data = buffer.subarray(0, bytesRead);
-    }
-    handle.updatedAt = this.#now();
-    return {
-      offset: params.offset,
-      data: data.toString("base64"),
-      eof: params.offset + data.byteLength >= handle.bytes,
-    };
+  const rawPath = input.path;
+  const platform = input.platform ?? process.platform;
+  if (!rawPath || !isSafeAbsoluteLocalPath(rawPath, platform)) {
+    invalid("An absolute local image path is required.");
+  }
+  const normalizedPath = normalizeLocalFilePath(rawPath, platform);
+  if (!RASTER_EXTENSION_PATTERN.test(normalizedPath)) {
+    invalid("Only PNG, JPEG, WebP and GIF local image files are supported.");
   }
 
-  async close(params: GroupsAttachmentCloseParams): Promise<GroupsAttachmentCloseResult> {
-    await this.sweep();
-    const handle = this.#handles.get(params.handleId);
-    if (handle) {
-      this.#handles.delete(params.handleId);
-      await handle.file?.close().catch(() => undefined);
-    }
-    return {};
+  let realTarget: string;
+  try {
+    realTarget = await realpath(normalizedPath);
+  } catch {
+    invalid("The referenced local image is unavailable.");
   }
 
-  async postWithAttachments<T>(
-    roomId: string,
-    attachments: readonly GroupPostAttachment[],
-    post: (resolved: GroupAttachment[], onAppended: () => void) => Promise<T>,
-  ): Promise<T> {
-    const reserved = new Map<string, Claim>();
-    for (const { uploadId } of attachments) {
-      if (!uploadId || reserved.has(uploadId))
-        throw invalid("Invalid or duplicate attachment claim.");
-      const claim = this.#claims.get(uploadId);
-      if (!claim || claim.roomId !== roomId || claim.expiresAt <= this.#now())
-        throw invalid(
-          "One or more uploaded Group Chat attachments expired or are no longer available. Remove them and select the files again to resend.",
-        );
-      reserved.set(uploadId, claim);
-    }
-    // Reserve the entire batch before the first await. The JSONL append is irreversible
-    // even when saving room metadata later fails.
-    for (const id of reserved.keys()) this.#claims.delete(id);
-    let appended = false;
-    try {
-      const resolved: GroupAttachment[] = [];
-      for (const { attachment, source, hash } of reserved.values()) {
-        const name = basename(attachment.path);
-        if (attachment.kind === "image") this.#images.publish(source, name);
-        else await this.#files.commitFile(source, hash, attachment.bytes, name);
-        resolved.push(attachment);
-      }
-      const result = await post(resolved, () => {
-        appended = true;
-      });
-      appended = true;
-      return result;
-    } catch (error) {
-      return translateStorageError(error);
-    } finally {
-      for (const [id, claim] of reserved) {
-        if (!appended && !this.#closed && claim.expiresAt > this.#now())
-          this.#claims.set(id, claim);
-        else await this.#discardClaim(claim);
-      }
-    }
+  const allowedRoots = await resolveGroupRoomAllowedRoots(room, dataDir);
+  if (!isPathWithinAllowedRoots(realTarget, allowedRoots, { allowEqualRoot: false })) {
+    forbidden("Image path is outside the allowed Group Room directories.");
   }
 
-  async #discardClaim(claim: Claim): Promise<void> {
-    try {
-      await rm(dirname(claim.source), { recursive: true, force: true });
-    } catch (error) {
-      // Cleanup cannot turn a durable append into a failed post. The stale upload
-      // sweep will retry this directory on shutdown or the next startup.
-      if (!this.#diagnose) throw error;
-      this.#diagnose(error, `Removing staged Group Chat attachment for room ${claim.roomId}`);
-    }
+  if (!RASTER_EXTENSION_PATTERN.test(realTarget)) {
+    invalid("Only PNG, JPEG, WebP and GIF local image files are supported.");
   }
 
-  /** Drop expired temporary uploads, finished claims, and open read handles. */
-  async sweep(): Promise<void> {
-    const now = this.#now();
-    for (const [id, claim] of this.#claims) {
-      if (claim.expiresAt <= now) {
-        this.#claims.delete(id);
-        await this.#discardClaim(claim);
-      }
-    }
-    for (const [id, handle] of this.#handles) {
-      if (handle.updatedAt + this.#handleIdleTtlMs > now) continue;
-      this.#handles.delete(id);
-      await handle.file?.close().catch(() => undefined);
-    }
-    for (const task of [...this.#uploads.values()]) {
-      if (task.updatedAt + this.#uploadIdleTtlMs > now) continue;
-      await this.#enqueueUpload(task, async () => {
-        await this.#discardUpload(task);
-      });
-    }
-  }
-
-  async dispose(): Promise<void> {
-    if (this.#closed) return;
-    this.#closed = true;
-    if (this.#timer) clearInterval(this.#timer);
-    this.#timer = undefined;
-    for (const handle of this.#handles.values()) {
-      await handle.file?.close().catch(() => undefined);
-    }
-    this.#handles.clear();
-    for (const claim of this.#claims.values()) await this.#discardClaim(claim);
-    this.#claims.clear();
-    for (const task of [...this.#uploads.values()]) {
-      await this.#discardUpload(task);
-    }
-    await this.#removeStaleUploadDirectories();
-  }
-
-  #enqueueUpload<T>(task: UploadTask, work: () => Promise<T>): Promise<T> {
-    const run = task.queue.then(work);
-    task.queue = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
-  }
-
-  async #finishTask(task: UploadTask): Promise<GroupsAttachmentFinishResult> {
-    if (this.#uploads.get(task.uploadId) !== task)
-      throw notFound("The Group Chat attachment upload is no longer available.");
-    if (task.expectedBytes !== undefined && task.offset !== task.expectedBytes)
-      throw invalid("Attachment upload did not match its declared size.");
-    await task.fd?.close();
-    task.fd = undefined;
-    const hash = task.hash.digest("hex");
-    const isImage =
-      task.mediaType !== undefined && WEB_IMAGE_LIMITS.mediaTypes.includes(task.mediaType);
-    let attachment: GroupAttachment;
-    if (isImage) {
-      if (task.offset > WEB_IMAGE_LIMITS.maxImageBytes) throw invalid("Image exceeds 50 MiB.");
-      let bytes: Buffer;
-      try {
-        bytes = await readFile(task.path);
-      } catch {
-        throw notFound("The uploaded image is unavailable.");
-      }
-      let image: PreparedImage;
-      try {
-        image = inspectImage(bytes, task.mediaType);
-      } catch (error) {
-        translateStorageError(error);
-      }
-      const path = join(this.#images.directory, image.leaf);
-      attachment = {
-        kind: "image",
-        attachmentId: image.ref.attachmentId,
-        name: task.name
-          ? safeAttachmentDisplayName(task.name)
-          : `image.${image.leaf.split(".").at(-1)}`,
-        path,
-        bytes: image.ref.bytes,
-        mediaType: image.ref.mediaType,
-        width: image.ref.width,
-        height: image.ref.height,
-      };
-    } else {
-      // Shorten only the stored name (and so the managed ID); the message keeps a safely
-      // cleaned display name, and the ID stays within the public 256-character limit.
-      const storageName = safeAttachmentNameForId(task.name, GROUP_ATTACHMENT_ID_MAX_LENGTH);
-      const stored = this.#files.destination(hash, task.offset, storageName);
-      attachment = {
-        kind: "file",
-        attachmentId: stored.file.attachmentId,
-        name: safeAttachmentDisplayName(task.name),
-        path: stored.path,
-        bytes: stored.file.bytes,
-      };
-    }
-    const claimId = randomUUID();
-    this.#claims.set(claimId, {
-      source: task.path,
-      hash,
-      roomId: task.roomId,
-      attachment,
-      expiresAt: this.#now() + this.#claimTtlMs,
+  let bytes: Buffer;
+  try {
+    bytes = await readRegularFileBounded(realTarget, GROUP_ATTACHMENT_RPC_MAX_BYTES, {
+      requireNoSymlink: true,
     });
-    this.#uploads.delete(task.uploadId);
-    return { attachment: { ...attachment, uploadId: claimId } };
+  } catch (error) {
+    if (error instanceof DelegationControlError) throw error;
+    invalid("The referenced local image is unavailable.");
   }
-
-  async #discardUpload(task: UploadTask): Promise<void> {
-    if (this.#uploads.get(task.uploadId) === task) this.#uploads.delete(task.uploadId);
-    await task.fd?.close().catch(() => undefined);
-    task.fd = undefined;
-    await rm(task.directory, { recursive: true, force: true }).catch(() => undefined);
-  }
-
-  async #findMessage(params: GroupsAttachmentOpenParams): Promise<GroupMessage> {
-    const room = await this.#store.getGroupRoom(params.roomId);
-    if (!room) throw notFound("Group room not found.");
-    if (params.seq !== undefined) {
-      const result = await this.#store.readGroupMessages(params.roomId, {
-        fromSeq: params.seq,
-        toSeq: params.seq,
-        limit: 1,
-      });
-      const message = result.messages.find((item) => item.messageId === params.messageId);
-      if (message) return message;
-      throw notFound("The Group Chat message is no longer available.");
-    }
-    let beforeSeq: number | undefined;
-    for (;;) {
-      const page = await this.#store.readGroupMessages(params.roomId, {
-        ...(beforeSeq === undefined ? {} : { beforeSeq }),
-        limit: 200,
-      });
-      const message = page.messages.find((item) => item.messageId === params.messageId);
-      if (message) return message;
-      if (!page.hasMore || page.messages.length === 0) break;
-      beforeSeq = page.messages[0]!.seq;
-    }
-    throw notFound("The Group Chat message is no longer available.");
-  }
-
-  async #removeStaleUploadDirectories(): Promise<void> {
-    let entries: string[];
-    try {
-      entries = await readdir(this.#uploadsDirectory);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      return;
-    }
-    const now = this.#now();
-    for (const entry of entries) {
-      if (this.#uploads.has(entry)) continue;
-      const path = join(this.#uploadsDirectory, entry);
-      try {
-        const info = await stat(path);
-        if (now - info.mtimeMs > this.#uploadIdleTtlMs)
-          await rm(path, { recursive: true, force: true });
-      } catch {
-        // Another upload or cleanup may have removed this directory first.
-      }
-    }
-  }
+  const inspected = inspectRasterImage(bytes);
+  return {
+    mediaType: inspected.mediaType,
+    dataBase64: bytes.toString("base64"),
+    bytes: bytes.byteLength,
+    width: inspected.width,
+    height: inspected.height,
+  };
 }

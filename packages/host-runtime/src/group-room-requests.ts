@@ -31,6 +31,9 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
   groupsAddMemberParamsSchema,
   groupsAttachmentAbortParamsSchema,
   groupsAttachmentBeginParamsSchema,
@@ -62,12 +65,15 @@ import {
   groupsUpdateMemberParamsSchema,
   groupsUpdateMemoryParamsSchema,
   groupsUpdateParamsSchema,
+  groupsUploadAttachmentParamsSchema,
+  groupsReadAttachmentImageParamsSchema,
+  groupsOpenLocalFileParamsSchema,
   jsonValueSchema,
   type GroupPostAttachment,
 } from "@codexhost/shared-contracts";
 import { rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { DelegationControlError } from "./delegation-types.js";
-import type { GroupAttachmentsHost } from "./group-attachments.js";
+import type { GroupAttachmentsHost } from "./desktop-group-attachments.js";
 import type { GroupRoomHost } from "./group-room-host.js";
 
 export type GroupRoomRpc = Pick<
@@ -96,6 +102,9 @@ export type GroupRoomRpc = Pick<
   | "updateMemberConfig"
   | "inspectUsage"
   | "compactMember"
+  | "uploadAttachment"
+  | "readAttachmentImage"
+  | "openLocalFile"
 >;
 
 function endpointFor<Host>(invalidRequest: string) {
@@ -178,6 +187,17 @@ const handlers = {
   ),
   [GROUPS_COMPACT_MEMBER_METHOD]: endpoint(groupsCompactMemberParamsSchema, (groups, params) =>
     groups.compactMember(params),
+  ),
+  [GROUPS_UPLOAD_ATTACHMENT_METHOD]: endpoint(
+    groupsUploadAttachmentParamsSchema,
+    (groups, params) => groups.uploadAttachment(params),
+  ),
+  [GROUPS_READ_ATTACHMENT_IMAGE_METHOD]: endpoint(
+    groupsReadAttachmentImageParamsSchema,
+    (groups, params) => groups.readAttachmentImage(params),
+  ),
+  [GROUPS_OPEN_LOCAL_FILE_METHOD]: endpoint(groupsOpenLocalFileParamsSchema, (groups, params) =>
+    groups.openLocalFile(params),
   ),
 };
 

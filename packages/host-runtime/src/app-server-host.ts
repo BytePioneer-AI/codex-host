@@ -166,7 +166,7 @@ import { RoleStore } from "./role-store.js";
 import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
-import { GroupAttachmentsHost } from "./group-attachments.js";
+import { GroupAttachmentsHost } from "./desktop-group-attachments.js";
 import {
   GROUP_WAKE_MESSAGE_PREFIX,
   RemoteGroupMemberCoordinator,
@@ -2098,6 +2098,7 @@ export class AppServerHost {
     });
     this.#groups = new GroupRoomHost({
       store: this.#repository,
+      dataDir: codexhostHome,
       roomLocks: options.remoteControlGroupRooms?.locks,
       environment: hostEnv,
       allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),
@@ -6198,7 +6199,9 @@ export class AppServerHost {
       }
       return await this.#desktopRequests.run(threadId, () =>
         this.#externalRuntime.idleRelease.runOperation(threadId, async () => {
-          const resolved = await this.#resolveExternalThread(threadId);
+          const resolved = await this.#resolveExternalThread(threadId, {
+            recreateEmptySessionOnNotFound: true,
+          });
           if (
             resolved.kind !== "external" ||
             resolved.thread.record.subagent ||
@@ -11038,7 +11041,11 @@ export class AppServerHost {
 
   async #resolveExternalThread(
     threadId: string,
-    options?: { skipInitialSnapshot?: boolean; cwd?: string },
+    options?: {
+      skipInitialSnapshot?: boolean;
+      cwd?: string;
+      recreateEmptySessionOnNotFound?: boolean;
+    },
   ): Promise<ExternalThreadResolution> {
     const initialRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
     if (initialRestoreError) return initialRestoreError;

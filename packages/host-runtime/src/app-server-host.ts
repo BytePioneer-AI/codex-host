@@ -2427,6 +2427,8 @@ export class AppServerHost {
               },
               watchUnread: (threadIds, receive) =>
                 this.#ensureExtensionActivity().watchUnread(threadIds, receive),
+              watchNotifications: (receive) =>
+                this.#ensureExtensionActivity().watchNotifications(receive),
               releaseActivity: () => this.#releaseExtensionActivity(),
               describeHarness: async (id) => {
                 if (id === "codex") return { id: harnessIdSchema.parse("codex"), name: "Codex" };

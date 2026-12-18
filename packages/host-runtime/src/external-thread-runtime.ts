@@ -813,6 +813,18 @@ export class ExternalThreadRuntime {
     await this.#usageSnapshotWrites.drain();
   }
 
+  /** Keep sanitized native resume/create failures in the Runtime log for diagnosis. */
+  #diagnoseFailure(
+    threadId: string,
+    operation: "create" | "resume",
+    error: ExternalThreadRpcError,
+  ): void {
+    if (!error.diagnostic) return;
+    this.#diagnose(
+      `External Thread ${operation} failed (threadId=${threadId}, externalThreadCode=${error.code}): ${error.diagnostic}`,
+    );
+  }
+
   async adoptImported(record: StoredThreadRecordV1, session: HarnessSession): Promise<void> {
     await this.#withLifecycle(record.hostThreadId, async () => {
       if (this.#threads.has(record.hostThreadId)) {
@@ -1601,6 +1613,7 @@ export class ExternalThreadRuntime {
           }
 
           if (!opened.ok) {
+            this.#diagnoseFailure(threadId, "resume", opened.error);
             return {
               kind: "error",
               error: opened.error,
@@ -2150,6 +2163,7 @@ export class ExternalThreadRuntime {
       ...(this.#resolveProjectRoots ? { resolveProjectRoots: this.#resolveProjectRoots } : {}),
     });
     if (!opened.ok) {
+      this.#diagnoseFailure(thread.id, isDeferredCreate ? "create" : "resume", opened.error);
       await this.#dropIdleSession(thread);
       return opened.error;
     }
@@ -2977,6 +2991,11 @@ export class ExternalThreadRuntime {
       if (opened.ok) recreatedEmpty = true;
     }
     if (!opened.ok) {
+      this.#diagnoseFailure(
+        record.hostThreadId,
+        isDeferredCreate ? "create" : "resume",
+        opened.error,
+      );
       throw new ExternalThreadOpenError(opened.error);
     }
     const session = opened.session;

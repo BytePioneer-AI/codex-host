@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +19,26 @@ import {
   remoteControlBridgeDescriptorPath,
   remoteControlBridgePipePath,
 } from "../src/remote-control-app-server.js";
+
+it("keeps explicit proxy settings but strips Windows system fallbacks from official backends", () => {
+  const url = "http://127.0.0.1:3128";
+  const digest = createHash("sha256").update(url).digest("hex");
+  const source = {
+    CODEXHOST_SYSTEM_HTTP_PROXY: digest,
+    CODEXHOST_SYSTEM_ALL_PROXY: digest,
+    HTTP_PROXY: url,
+    http_proxy: url,
+    HTTPS_PROXY: url,
+    ALL_PROXY: "http://replacement:8080",
+    NO_PROXY: "localhost",
+  };
+  expect(officialEnvironment(source)).toEqual({
+    HTTPS_PROXY: url,
+    ALL_PROXY: "http://replacement:8080",
+    NO_PROXY: "localhost",
+  });
+  expect(source.HTTP_PROXY).toBe(url);
+});
 
 describe("Remote Control app-server bridge", () => {
   it("publishes Node-compatible equivalents of Win32 extended-length paths", () => {

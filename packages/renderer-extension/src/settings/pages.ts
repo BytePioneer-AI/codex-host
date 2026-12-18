@@ -817,7 +817,7 @@ function updatesPage(
           if (message) renderPendingStatus(status, message);
           // The check path decides whether a failed record is a completed update with a
           // warning, which needs the version the Host reports after recovery.
-          if (status?.phase === "failed") void load({ quiet: true });
+          if (status?.phase === "failed") void load({ recheck: status });
           if (status?.phase === "succeeded") {
             setMetadataLoading(false);
             currentVersionValue.textContent = `v${status.version}`;
@@ -1105,9 +1105,14 @@ function updatesPage(
         }
         const failedStatus = result.status?.phase === "failed" ? result.status : null;
         // A failed record whose target is already the current version is a completed update
-        // with a warning, even after a newer release appears.
+        // with a warning, even after a newer release appears. A failed background download of
+        // that newer release takes precedence, since it needs the manual install path.
         const warningStatus =
-          !result.error && failedStatus?.version === result.currentVersion ? failedStatus : null;
+          !result.error &&
+          !(result.updateAvailable && result.backgroundPhase === "failed") &&
+          failedStatus?.version === result.currentVersion
+            ? failedStatus
+            : null;
         const actionableStatus =
           !warningStatus && failedStatus?.version === result.latestVersion ? failedStatus : null;
         const stagedReady =
@@ -1313,7 +1318,11 @@ function updatesPage(
       };
 
       let loadToken = 0;
-      const load = ({ quiet = false }: { quiet?: boolean } = {}): Promise<void> => {
+      /**
+       * `recheck` reclassifies a failed status the poll just read. Its card is replaced only when
+       * the check returns that same record without an error; any other result keeps it.
+       */
+      const load = ({ recheck }: { recheck?: UpdateStatus } = {}): Promise<void> => {
         const client = getClient();
         if (!client) {
           renderUnavailable(messages.runtimeCapabilityNotInstalled);
@@ -1324,7 +1333,7 @@ function updatesPage(
         let settled = false;
         pending = true;
         setMetadataLoading(true);
-        if (!quiet) renderPendingStatus(null, messages.updateChecking);
+        if (!recheck) renderPendingStatus(null, messages.updateChecking);
         return context
           .runLatest(
             (signal) => runBoundedRendererUpdateRequest(() => client.checkUpdate(), signal),
@@ -1332,6 +1341,18 @@ function updatesPage(
               success(result) {
                 settled = true;
                 pending = false;
+                if (
+                  recheck &&
+                  (!result ||
+                    result.error ||
+                    result.status?.phase !== "failed" ||
+                    result.status.version !== recheck.version ||
+                    result.status.updatedAt !== recheck.updatedAt)
+                ) {
+                  setMetadataLoading(false);
+                  restoreMetadata();
+                  return;
+                }
                 renderCheck(result, client);
               },
               failure(error) {
@@ -1339,8 +1360,7 @@ function updatesPage(
                 pending = false;
                 setMetadataLoading(false);
                 restoreMetadata();
-                // A quiet re-check keeps the failed status it was started from.
-                if (!quiet) renderRequestFailure(error);
+                if (!recheck) renderRequestFailure(error);
               },
             },
           )

@@ -183,7 +183,10 @@ for (const native of [false, true]) {
   it(`changes ${native ? "native" : "external"} Thinking through its configuration owner`, async (t) => {
     const f = await fixture(t, native);
     const before = f.host.requests.length;
-    assert.ok((await f.select("high", "native")).ok);
+    assert.deepEqual(await f.select("high", "native"), {
+      ok: true,
+      value: { selected: expectedSelection("native", "high", native ? "codex" : "fake").next },
+    });
     assert.deepEqual(
       f.host.requests.slice(before).map(({ method }) => method),
       native

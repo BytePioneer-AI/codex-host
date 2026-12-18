@@ -334,7 +334,11 @@ export async function recoverUpdateOperationLock(stateDirectory: string): Promis
         if (TERMINAL_PHASES.has(status.phase)) {
           await rm(lockPath, { force: true });
         } else if (ownerDead) {
-          await finalizeInterruptedStatus(stateDirectory, statusPath, status);
+          try {
+            await finalizeInterruptedStatus(stateDirectory, statusPath, status);
+          } catch {
+            // Diagnostic status finalization is best-effort and must not block unlocking.
+          }
           await rm(lockPath, { force: true });
         } else {
           return;

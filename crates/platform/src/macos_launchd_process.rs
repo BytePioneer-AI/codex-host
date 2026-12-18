@@ -41,6 +41,18 @@ const INHERITED_ENV_ALLOWLIST: &[&str] = &[
     "CODEXHOST_WEB_SERVICE",
     "CODEXHOST_INSTALL_ROOT",
     "CODEXHOST_LAUNCHER_EXECUTABLE",
+    "NPM_CONFIG_PREFIX",
+    "npm_config_prefix",
+    "NPM_CONFIG_CACHE",
+    "npm_config_cache",
+    "NPM_CONFIG_REGISTRY",
+    "npm_config_registry",
+    "NPM_CONFIG_@CODEXHOST:REGISTRY",
+    "npm_config_@codexhost:registry",
+    "NPM_CONFIG_USERCONFIG",
+    "npm_config_userconfig",
+    "NPM_CONFIG_GLOBALCONFIG",
+    "npm_config_globalconfig",
 ];
 
 const STRIPPED_ENV: &[&str] = &[CODEX_DESKTOP_MANAGED_ENV, CODEX_SERVICE_OWNER_ENV];

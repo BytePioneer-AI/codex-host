@@ -401,6 +401,32 @@ fn configure_updater_stdio(command: &mut Command, status_path: &Path) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn evaluate_early_exited_updater_status(
+    status: Option<UpdateStatusProbe>,
+    service: bool,
+    summary: &str,
+) -> io::Result<()> {
+    if let Some(status) = status {
+        match status.phase.as_str() {
+            "succeeded" if service => return Ok(()),
+            "failed" => {
+                let message = status
+                    .error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or("background Updater failed before waiting for Launcher exit");
+                return Err(invalid(message));
+            }
+            _ => {}
+        }
+    }
+    Err(invalid(format!(
+        "background Updater exited before waiting for Launcher exit: {summary}"
+    )))
+}
+
 fn spawn_detached_updater(
     command: &mut Command,
     status_path: &Path,
@@ -421,14 +447,14 @@ fn spawn_detached_updater(
                 exit_code,
                 exit_reason,
             }) => {
-                if evaluate_updater_status(read_update_status(status_path)?, service)? {
-                    return Ok(None);
-                }
                 let summary =
                     codexhost_platform::format_launchd_exit(exit_code, exit_reason.as_deref());
-                return Err(invalid(format!(
-                    "background Updater exited before waiting for Launcher exit: {summary}"
-                )));
+                evaluate_early_exited_updater_status(
+                    read_update_status(status_path)?,
+                    service,
+                    &summary,
+                )?;
+                return Ok(None);
             }
             Err(codexhost_platform::PlatformError::Unsupported(_)) => {
                 // Headless / non-GUI macOS session: fall back to setsid() detachment.
@@ -953,5 +979,31 @@ mod tests {
             "missing updater output in log: {log}"
         );
         fs::remove_dir_all(fixture).expect("remove macOS detached updater fixture");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn early_exited_launchd_updater_rejects_nonterminal_phases() {
+        for phase in ["prepared", "waiting-for-exit", "installing", "restarting"] {
+            let probe = super::UpdateStatusProbe {
+                schema_version: 1,
+                phase: phase.to_owned(),
+                error: None,
+            };
+            let error =
+                super::evaluate_early_exited_updater_status(Some(probe), true, "exit status: 143")
+                    .expect_err("exited updater with nonterminal phase must fail");
+            assert!(
+                error.to_string().contains("exit status: 143"),
+                "unexpected error for {phase}: {error}"
+            );
+        }
+        let succeeded = super::UpdateStatusProbe {
+            schema_version: 1,
+            phase: "succeeded".to_owned(),
+            error: None,
+        };
+        super::evaluate_early_exited_updater_status(Some(succeeded), true, "exit status: 0")
+            .expect("service update with confirmed succeeded terminal phase should succeed");
     }
 }

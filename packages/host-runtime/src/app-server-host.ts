@@ -6162,6 +6162,8 @@ export class AppServerHost {
           const resolved = await this.#resolveExternalThread(threadId, {
             recreateEmptySessionOnNotFound: true,
           });
+          if (resolved.kind === "error")
+            throw externalThreadError(resolved.error, { notStarted: true });
           if (
             resolved.kind !== "external" ||
             resolved.thread.record.subagent ||

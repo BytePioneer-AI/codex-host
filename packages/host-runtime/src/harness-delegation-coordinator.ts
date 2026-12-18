@@ -68,6 +68,7 @@ import {
   type ExternalThreadRepository,
 } from "./external-thread-repository.js";
 import type { ExternalThread, ExternalThreadRuntime } from "./external-thread-runtime.js";
+import { sanitizeHostDiagnosticText } from "./host-diagnostic.js";
 import { startWithDelegationWorktree } from "./delegation-worktree.js";
 import type { DelegatedParentProjectInput } from "./delegation-project.js";
 import { roleThreadStartup, threadRoleFields } from "./role-threads.js";
@@ -109,8 +110,12 @@ export function externalThreadError(
   error: ExternalThreadRpcError,
   details?: { notStarted: true },
 ): DelegationControlError {
+  const diagnostic = error.diagnostic
+    ? sanitizeHostDiagnosticText(error.diagnostic, 800)
+    : undefined;
   return new DelegationControlError("INTERNAL_ERROR", error.message, {
     externalThreadCode: error.code,
+    ...(diagnostic ? { externalThreadDiagnostic: diagnostic } : {}),
     ...details,
   });
 }

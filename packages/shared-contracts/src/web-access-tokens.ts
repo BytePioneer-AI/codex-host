@@ -71,6 +71,17 @@ export type WebRelayCertificate = z.infer<typeof webRelayCertificateSchema>;
 export const webRelayProtocolSchema = z.enum(["v1", "v2"]);
 export type WebRelayProtocol = z.infer<typeof webRelayProtocolSchema>;
 
+export const webRelayConnectionErrorCodeSchema = z.enum([
+  "timeout",
+  "refused",
+  "dns",
+  "tls-cert",
+  "tls-pin",
+  "http-status",
+  "network",
+]);
+export type WebRelayConnectionErrorCode = z.infer<typeof webRelayConnectionErrorCodeSchema>;
+
 export const webRelayStateSchema = z
   .discriminatedUnion("status", [
     z.object({
@@ -82,6 +93,8 @@ export const webRelayStateSchema = z
       status: z.literal("connecting"),
       protocol: webRelayProtocolSchema.optional(),
       reason: z.enum(["full", "unreachable", "draining"]).optional(),
+      errorCode: webRelayConnectionErrorCodeSchema.optional(),
+      httpStatus: z.number().int().min(100).max(599).optional(),
     }),
     z.object({
       status: z.literal("connected"),

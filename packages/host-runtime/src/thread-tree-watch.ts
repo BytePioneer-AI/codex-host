@@ -12,6 +12,7 @@ import {
   threadTreeUnwatchParamsSchema,
   threadTreeWatchParamsSchema,
   type ThreadTreeDelegation,
+  type ThreadTreeNode,
   type ThreadTreeSnapshot,
   type HarnessId,
   type HostThreadId,
@@ -288,7 +289,7 @@ export class ThreadTreeWatch {
   #officialFailures = 0;
   #officialRetryAt = 0;
   #officialRetryTimer: NodeJS.Timeout | undefined;
-  #seats: { threads: ReadonlyMap<string, HarnessId | undefined>; notify(): void } | undefined;
+  #seats: { nodes: Map<string, ThreadTreeNode | undefined>; notify(): void } | undefined;
   #seatFailures = 0;
   #seatRetryAt = 0;
   #seatRetryTimer: NodeJS.Timeout | undefined;
@@ -349,7 +350,7 @@ export class ThreadTreeWatch {
     }
     const turn = object(params.turn) ? params.turn : {};
     if (official) {
-      const before = this.#official.get(id) ?? {};
+      const before = this.#official.get(id);
       if (method === "thread/status/changed") {
         this.#official.set(id, {
           ...before,
@@ -363,7 +364,7 @@ export class ThreadTreeWatch {
           updatedAtMs: Date.now(),
           ...(typeof turn.id === "string" ? { turnId: turn.id } : {}),
         });
-      } else if (method === "turn/completed" && (!before.turnId || before.turnId === turn.id)) {
+      } else if (method === "turn/completed" && (!before?.turnId || before.turnId === turn.id)) {
         const next: OfficialNode = { ...before, status: "idle", updatedAtMs: Date.now() };
         delete next.turnId;
         this.#official.set(id, next);
@@ -375,9 +376,6 @@ export class ThreadTreeWatch {
           if (threadId === id) this.#interactions.delete(requestId);
       } else if (method === "thread/name/updated" && typeof params.threadName === "string") {
         this.#official.set(id, { ...before, title: params.threadName });
-        if (before.title !== params.threadName && this.#seats?.threads.has(id)) {
-          this.#seats.notify();
-        }
       } else if (method === "thread/archived" || method === "thread/unarchived") {
         this.#official.set(id, { ...before, archived: method === "thread/archived" });
       } else if (
@@ -389,6 +387,7 @@ export class ThreadTreeWatch {
       } else if (method === "serverRequest/resolved" && rpcId(params.requestId)) {
         this.resolveOfficial(params.requestId);
       }
+      if (this.#official.get(id) !== before && this.#refreshSeat(id)) this.#seats?.notify();
     }
     if (
       /^turn\/(started|completed)$|^thread\/(closed|status\/changed|name\/updated|archived|unarchived)$|requestApproval|requestUserInput|review\/request|serverRequest\/resolved/u.test(
@@ -408,8 +407,10 @@ export class ThreadTreeWatch {
 
   resolveOfficial(id: string | number): void {
     const threadId = this.#interactions.get(id);
-    if (this.#interactions.delete(id)) {
-      if (threadId && this.#cachedStructure?.bounded.ids.has(threadId)) {
+    if (threadId !== undefined) {
+      this.#interactions.delete(id);
+      if (this.#refreshSeat(threadId)) this.#seats?.notify();
+      if (this.#cachedStructure?.bounded.ids.has(threadId)) {
         this.#notifyMetadataChanged();
       } else {
         this.changed();
@@ -423,6 +424,7 @@ export class ThreadTreeWatch {
     this.#read.delete(id);
     for (const [requestId, threadId] of this.#interactions)
       if (threadId === id) this.#interactions.delete(requestId);
+    if (this.#refreshSeat(id)) this.#seats?.notify();
     this.changed();
   }
 
@@ -443,11 +445,16 @@ export class ThreadTreeWatch {
   officialReady(): void {
     this.#officialFailures = 0;
     this.#officialRetryAt = 0;
+    // Consume this failure once. Only a successful read restores the automatic retry.
+    const retrySeats = this.#seatRetryAt !== 0;
     this.#seatRetryAt = 0;
+    clearTimeout(this.#seatRetryTimer);
+    this.#seatRetryTimer = undefined;
     clearTimeout(this.#officialRetryTimer);
     this.#officialRetryTimer = undefined;
     this.#cachedStructure = undefined;
     this.changed();
+    if (retrySeats) this.#notifyUnreadSeats();
   }
 
   async handle(request: JsonRpcRequest): Promise<boolean> {
@@ -543,18 +550,34 @@ export class ThreadTreeWatch {
     onMetadataReady: () => void,
   ): Promise<ThreadTreeSnapshot["nodes"]> {
     if (this.#closed) return {};
-    this.#seats = { threads, notify: onMetadataReady };
+    const seats = { nodes: new Map<string, ThreadTreeNode | undefined>(), notify: onMetadataReady };
+    this.#seats = seats;
     const candidates: string[] = [];
     for (const [id, harness] of threads) {
       if (external.has(id) || (harness && harness !== CODEX_HARNESS_ID)) continue;
-      if (!this.#read.has(id) && !this.options.shared?.knowsTreeOwner(id)) candidates.push(id);
+      if (this.options.shared?.knowsTreeOwner(id)) continue;
+      seats.nodes.set(id, undefined);
+      if (!this.#read.has(id)) candidates.push(id);
     }
     if (candidates.length && Date.now() >= this.#seatRetryAt) {
       await waitForInitialReads(this.#startReads(candidates, "groups"));
     }
-    if (external.size < threads.size && this.#readBatches.size) {
-      this.#notifyAfterReads(onMetadataReady);
+    const nodes = this.#buildNodes(threads.keys(), external, threads);
+    for (const id of seats.nodes.keys()) seats.nodes.set(id, nodes[id]);
+    if (seats.nodes.size && this.#readBatches.size) {
+      this.#notifyAfterReads(() => {
+        if (this.#seats !== seats) return;
+        for (const id of seats.nodes.keys()) {
+          if (this.#refreshSeat(id, true)) {
+            seats.notify();
+            return;
+          }
+        }
+        // Other reads may have occupied all slots when the group list arrived.
+        if (candidates.length && Date.now() >= this.#seatRetryAt) this.#notifyUnreadSeats();
+      });
     } else if (
+      this.#seats === seats &&
       candidates.length > INITIAL_READ_LIMIT &&
       this.#read.has(candidates[0]!) &&
       Date.now() >= this.#seatRetryAt
@@ -562,7 +585,39 @@ export class ThreadTreeWatch {
       // The next refresh skips cached IDs and can read the next bounded wave.
       onMetadataReady();
     }
-    return this.#buildNodes(threads.keys(), external, threads);
+    return nodes;
+  }
+
+  #notifyUnreadSeats(): void {
+    if (!this.#seats) return;
+    for (const id of this.#seats.nodes.keys()) {
+      if (!this.#read.has(id)) {
+        this.#seats.notify();
+        return;
+      }
+    }
+  }
+
+  #refreshSeat(id: string, fromRead = false): boolean {
+    const seats = this.#seats;
+    const before = seats?.nodes.get(id);
+    if (!seats || !before) return false;
+    let waiting = false;
+    for (const threadId of this.#interactions.values()) {
+      if (threadId === id) {
+        waiting = true;
+        break;
+      }
+    }
+    const node = this.#buildNode(id, waiting);
+    seats.nodes.set(id, node);
+    // Repeated status/turn events stamp Date.now() even if nothing visible changed.
+    return (
+      before.status !== node.status ||
+      before.archived !== node.archived ||
+      before.title !== node.title ||
+      (fromRead && before.updatedAtMs !== node.updatedAtMs)
+    );
   }
 
   changed(): void {
@@ -765,38 +820,38 @@ export class ThreadTreeWatch {
     const waiting = new Set(this.#interactions.values());
     return Object.fromEntries(
       Array.from(ids, (id) => {
-        const record = external.get(id);
-        const local = this.options.localStatus(id);
-        const owner =
-          this.#owner && Object.hasOwn(this.#owner.nodes, id)
-            ? this.#owner.nodes[id as HostThreadId]
-            : undefined;
-        const shared =
-          this.options.shared?.knowsTreeOwner(id) ||
-          (record && this.options.shared?.options.delegateCreates && local === undefined);
-        const observed = this.#official.get(id);
-        const title = record?.title || owner?.title || observed?.title;
-        const harnessId =
-          record?.harnessId ?? owner?.harnessId ?? harnesses?.get(id) ?? CODEX_HARNESS_ID;
-        const status = shared
-          ? (owner?.status ?? "unknown")
-          : waiting.has(id) || this.options.waiting(id)
-            ? "waiting"
-            : (local ?? (record ? "idle" : (observed?.status ?? "unknown")));
-        const updatedAtMs =
-          normalizeTimestampMs(record?.updatedAt) ?? owner?.updatedAtMs ?? observed?.updatedAtMs;
-        return [
-          id,
-          {
-            harnessId,
-            ...(title ? { title } : {}),
-            status,
-            archived: record?.archived ?? (shared ? owner?.archived : observed?.archived) ?? false,
-            ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
-          },
-        ] as const;
+        const node = this.#buildNode(id, waiting.has(id), external.get(id), harnesses?.get(id));
+        return [id, node] as const;
       }),
     );
+  }
+
+  #buildNode(id: string, waiting: boolean, record?: StoredThreadSummaryV1, harness?: HarnessId) {
+    const local = this.options.localStatus(id);
+    const owner =
+      this.#owner && Object.hasOwn(this.#owner.nodes, id)
+        ? this.#owner.nodes[id as HostThreadId]
+        : undefined;
+    const shared =
+      this.options.shared?.knowsTreeOwner(id) ||
+      (record && this.options.shared?.options.delegateCreates && local === undefined);
+    const observed = this.#official.get(id);
+    const title = record?.title || owner?.title || observed?.title;
+    const harnessId = record?.harnessId ?? owner?.harnessId ?? harness ?? CODEX_HARNESS_ID;
+    const status = shared
+      ? (owner?.status ?? "unknown")
+      : waiting || this.options.waiting(id)
+        ? "waiting"
+        : (local ?? (record ? "idle" : (observed?.status ?? "unknown")));
+    const updatedAtMs =
+      normalizeTimestampMs(record?.updatedAt) ?? owner?.updatedAtMs ?? observed?.updatedAtMs;
+    return {
+      harnessId,
+      ...(title ? { title } : {}),
+      status,
+      archived: record?.archived ?? (shared ? owner?.archived : observed?.archived) ?? false,
+      ...(updatedAtMs !== undefined ? { updatedAtMs } : {}),
+    } satisfies ThreadTreeNode;
   }
 
   async #officialArchived(thread: JsonObject): Promise<boolean | undefined> {
@@ -871,7 +926,7 @@ export class ThreadTreeWatch {
     if (this.#seatFailures > 1 || this.#seatRetryTimer) return;
     this.#seatRetryTimer = setTimeout(() => {
       this.#seatRetryTimer = undefined;
-      this.#seats?.notify();
+      this.#notifyUnreadSeats();
     }, OFFICIAL_RETRY_BASE_MS);
     this.#seatRetryTimer.unref();
   }
@@ -932,7 +987,7 @@ export class ThreadTreeWatch {
               if (reply === null || (object(error) && !isOfficialThreadMissing(error.message))) {
                 // A group list can also be waiting on a tree read of the same Thread.
                 this.#read.delete(id);
-                if (this.#seats?.threads.has(id)) this.#scheduleSeatRetry();
+                if (this.#seats?.nodes.has(id)) this.#scheduleSeatRetry();
                 if (!failed) {
                   failed = true;
                   if (!seats) {
@@ -969,6 +1024,7 @@ export class ThreadTreeWatch {
       Date.now() >= this.#seatRetryAt
     ) {
       this.#seatFailures = 0;
+      this.#seatRetryAt = 0;
       clearTimeout(this.#seatRetryTimer);
       this.#seatRetryTimer = undefined;
     }

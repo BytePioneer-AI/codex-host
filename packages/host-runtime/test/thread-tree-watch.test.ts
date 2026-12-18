@@ -550,6 +550,78 @@ it("notifies Web after a late on-demand read while a Desktop watches the externa
   }
 });
 
+it("refreshes groups only when a watched seat's visible state changes", async () => {
+  vi.useFakeTimers();
+  const treeRead = Promise.withResolvers<JsonObject>();
+  const watch = new ThreadTreeWatch({
+    codexHome: path.resolve("fixture-codex-home"),
+    tree: { readWithDelegations: async () => ({ delegations: {}, parents: { child: "parent" } }) },
+    repository: { listSummaries: async () => [] },
+    events: new ClientChannelEvents(),
+    localStatus: () => undefined,
+    waiting: () => false,
+    readOfficial: async (id) =>
+      id === "child" ? treeRead.promise : { result: { thread: { id, status: { type: "idle" } } } },
+    send: async () => {},
+    diagnose: (error) => {
+      throw error;
+    },
+  });
+  const seats = new Map([["seat", harnessIdSchema.parse("codex")]]);
+  const updates: string[] = [];
+  const list = () => watch.readNodes(seats, new Map(), () => updates.push("groups-changed"));
+  const observe = (method: string, params: JsonObject = {}, id?: number) =>
+    watch.observe({ method, params: { threadId: "seat", ...params }, ...(id ? { id } : {}) }, true);
+  const expectUpdate = async (state: JsonObject) => {
+    expect(updates.splice(0)).toEqual(["groups-changed"]);
+    expect((await list()).seat).toMatchObject(state);
+  };
+  try {
+    const tree = watch.readSnapshot();
+    await vi.advanceTimersByTimeAsync(200);
+    await tree;
+    expect((await list()).seat?.status).toBe("idle");
+    treeRead.resolve({ result: { thread: { id: "child", name: "Unrelated" } } });
+    await vi.advanceTimersByTimeAsync(1);
+    observe("thread/archived", { threadId: "child" });
+    observe("thread/status/changed", { status: { type: "idle" } });
+    expect(updates).toEqual([]);
+
+    observe("thread/status/changed", { status: { type: "active" } });
+    await vi.advanceTimersByTimeAsync(1);
+    observe("thread/status/changed", { status: { type: "active" } });
+    await expectUpdate({ status: "running" });
+    observe("thread/archived");
+    observe("thread/archived");
+    await expectUpdate({ archived: true });
+    observe("thread/unarchived");
+    await expectUpdate({ archived: false });
+    observe("thread/closed");
+    await expectUpdate({ status: "unknown" });
+
+    observe("turn/started", { turn: { id: "current" } });
+    observe("turn/completed", { turn: { id: "stale" } });
+    await expectUpdate({ status: "running" });
+    observe("item/commandExecution/requestApproval", {}, 1);
+    observe("item/tool/requestUserInput", {}, 2);
+    await expectUpdate({ status: "waiting" });
+    watch.resolveOfficial(1);
+    expect(updates).toEqual([]);
+    observe("serverRequest/resolved", { requestId: 2 });
+    watch.resolveOfficial(2);
+    await expectUpdate({ status: "running" });
+    observe("mcpServer/elicitation/request", {}, 3);
+    await expectUpdate({ status: "waiting" });
+    watch.resolveOfficial(3);
+    await expectUpdate({ status: "running" });
+    observe("turn/completed", { turn: { id: "current" } });
+    await expectUpdate({ status: "idle" });
+  } finally {
+    watch.close();
+    vi.useRealTimers();
+  }
+});
+
 it("retries seat metadata after cooldown without backing off unrelated tree reads", async () => {
   vi.useFakeTimers();
   const events = new ClientChannelEvents();
@@ -605,9 +677,26 @@ it("retries seat metadata after cooldown without backing off unrelated tree read
     await list();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(changes).toEqual(["groups-changed", "groups-changed"]);
+    changes.length = 0;
+    watch.officialReady();
+    watch.officialReady();
+    expect(changes).toEqual(["groups-changed"]);
+    await list();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(changes).toEqual(["groups-changed"]);
 
     available = true;
+    watch.officialReady();
+    expect(changes).toEqual(["groups-changed", "groups-changed"]);
+    expect((await list()).seat?.title).toBe("seat title");
+    watch.resetOfficial();
+    available = false;
     await list();
+    // A ready signal before the timer fires replaces, rather than duplicates, its refresh.
+    watch.officialReady();
+    expect(vi.getTimerCount()).toBe(0);
+    available = true;
+    expect((await list()).seat?.title).toBe("seat title");
     watch.resetOfficial();
     available = false;
     await list();

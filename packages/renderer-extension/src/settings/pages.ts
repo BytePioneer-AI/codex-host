@@ -815,6 +815,9 @@ function updatesPage(
         status(status) {
           const message = statusMessage(status, messages);
           if (message) renderPendingStatus(status, message);
+          // The check path decides whether a failed record is a completed update with a
+          // warning, which needs the version the Host reports after recovery.
+          if (status?.phase === "failed") void load({ quiet: true });
           if (status?.phase === "succeeded") {
             setMetadataLoading(false);
             currentVersionValue.textContent = `v${status.version}`;
@@ -1100,14 +1103,13 @@ function updatesPage(
           statusPoll.start(() => client.readUpdateStatus());
           return;
         }
-        const actionableStatus =
-          result.status?.phase === "failed" && result.status.version === result.latestVersion
-            ? result.status
-            : null;
+        const failedStatus = result.status?.phase === "failed" ? result.status : null;
+        // A failed record whose target is already the current version is a completed update
+        // with a warning, even after a newer release appears.
         const warningStatus =
-          !result.error && actionableStatus?.version === result.currentVersion
-            ? actionableStatus
-            : null;
+          !result.error && failedStatus?.version === result.currentVersion ? failedStatus : null;
+        const actionableStatus =
+          !warningStatus && failedStatus?.version === result.latestVersion ? failedStatus : null;
         const stagedReady =
           !result.error &&
           !actionableStatus &&
@@ -1148,6 +1150,7 @@ function updatesPage(
         // Every state gets a status line; a bare button in an empty card reads as unfinished.
         const inlineUpdate =
           !result.error &&
+          !warningStatus &&
           !actionableStatus &&
           !backgroundFailed &&
           !stagedReady &&
@@ -1256,7 +1259,7 @@ function updatesPage(
             else void load();
           });
           buttons.push(retry);
-        } else if (!warningStatus && result.updateAvailable && result.installationAvailable) {
+        } else if (result.updateAvailable && result.installationAvailable) {
           const update = document.createElement("button");
           update.type = "button";
           update.className = manualDownload
@@ -1310,7 +1313,7 @@ function updatesPage(
       };
 
       let loadToken = 0;
-      const load = (): Promise<void> => {
+      const load = ({ quiet = false }: { quiet?: boolean } = {}): Promise<void> => {
         const client = getClient();
         if (!client) {
           renderUnavailable(messages.runtimeCapabilityNotInstalled);
@@ -1321,7 +1324,7 @@ function updatesPage(
         let settled = false;
         pending = true;
         setMetadataLoading(true);
-        renderPendingStatus(null, messages.updateChecking);
+        if (!quiet) renderPendingStatus(null, messages.updateChecking);
         return context
           .runLatest(
             (signal) => runBoundedRendererUpdateRequest(() => client.checkUpdate(), signal),
@@ -1336,7 +1339,8 @@ function updatesPage(
                 pending = false;
                 setMetadataLoading(false);
                 restoreMetadata();
-                renderRequestFailure(error);
+                // A quiet re-check keeps the failed status it was started from.
+                if (!quiet) renderRequestFailure(error);
               },
             },
           )

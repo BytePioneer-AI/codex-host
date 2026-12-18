@@ -2730,7 +2730,11 @@ describe("Renderer Updates page", () => {
       vi.useFakeTimers();
       const request = deferred<{ status: UpdateStatus }>();
       const client = {
-        checkUpdate: vi.fn(async () => updateCheck()),
+        // A failed terminal status is re-checked; the Host then reports the same record.
+        checkUpdate: vi
+          .fn<() => Promise<UpdateCheckResult>>()
+          .mockResolvedValueOnce(updateCheck())
+          .mockResolvedValue(updateCheck(updateStatus(terminalPhase))),
         startUpdate: vi.fn(() => request.promise),
         readUpdateStatus: vi
           .fn<() => Promise<{ status: UpdateStatus | null }>>()
@@ -3045,6 +3049,61 @@ describe("Renderer Updates page", () => {
       scope.dispose();
     },
   );
+
+  it("re-checks a recovered failure from polling and keeps the warning after a newer release", async () => {
+    const recovered: UpdateStatus = {
+      ...updateStatus("failed", "macos-dmg"),
+      version: "0.49.0",
+      error: firstRestart,
+      serviceRecovery: "succeeded",
+    };
+    const check = (status: UpdateStatus, currentVersion: string): UpdateCheckResult => ({
+      ...updateCheck(status),
+      installation: "macos-dmg",
+      currentVersion,
+      latestVersion: "0.50.0",
+    });
+    const client = {
+      checkUpdate: vi
+        .fn<() => Promise<UpdateCheckResult>>()
+        .mockResolvedValueOnce(
+          check(
+            { ...recovered, phase: "restarting", error: null, serviceRecovery: undefined },
+            "0.48.0",
+          ),
+        )
+        .mockResolvedValue(check(recovered, "0.49.0")),
+      startUpdate: vi.fn(),
+      readUpdateStatus: vi.fn(async () => ({ status: recovered })),
+    };
+    const page = createDefaultRendererSettingsPages(
+      rendererSettingsMessages("zh-CN"),
+      () => client,
+    ).find(({ id }) => id === "updates");
+    if (!page) throw new Error("Updates page is not registered");
+    const document = new FakeDocument();
+    const content = document.createElement("main");
+    const scope = new RendererSettingsPageScope();
+    const cleanup = page.mount({
+      content: content as unknown as HTMLElement,
+      signal: scope.signal,
+      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+    });
+    const panel = elementWithClass(content, "settings-update-panel");
+    await vi.waitFor(() => expect(panel.dataset.updateState).toBe("restarting"));
+    const poll = vi.mocked(document.defaultView.setTimeout).mock.calls.at(-1)?.[0];
+    if (typeof poll !== "function") throw new Error("Missing status poll callback");
+    poll();
+    await vi.waitFor(() => expect(panel.dataset.updateState).toBe("warning"));
+    expect(client.checkUpdate).toHaveBeenCalledTimes(2);
+    expect(visibleText(panel)).toContain(warningTitle);
+    expect(visibleText(panel)).toContain(restartDetail);
+    const buttons = descendants(panel).filter(({ tagName }) => tagName === "button");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]?.children).toContain("更新");
+    cleanup?.();
+    scope.dispose();
+  });
 
   it("keeps failed Host stop output visible when release check fails", async () => {
     const serviceStopOutput = "Shared Host stopped; interrupted 2 running task(s)\n";

@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use codexhost_platform::{process_executable_path, process_exists};
+use codexhost_platform::{process_executable_path, process_exists, same_observed_executable_with};
 
 use install::install;
 use request::UpdateRequest;
@@ -41,13 +41,20 @@ fn same_executable(left: &Path, right: &Path) -> bool {
     normalize(left) == normalize(right)
 }
 
+fn matches_wait_executable(
+    expected: &Path,
+    observed: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> std::io::Result<bool> {
+    same_observed_executable_with(expected, observed, allow_linux_deleted_suffix)
+}
+
 fn wait_for_launcher_exit(request: &UpdateRequest) -> Result<(), Box<dyn Error>> {
     if !process_exists(request.wait_pid) {
         return Err("Launcher exited before the background Updater started".into());
     }
-    let expected = request.wait_executable.canonicalize()?;
-    let actual = process_executable_path(request.wait_pid)?.canonicalize()?;
-    if !same_executable(&expected, &actual) {
+    let actual = process_executable_path(request.wait_pid)?;
+    if !matches_wait_executable(&request.wait_executable, &actual, cfg!(target_os = "linux"))? {
         return Err(format!(
             "refusing update because PID {} is not the expected Launcher",
             request.wait_pid
@@ -271,6 +278,44 @@ fn main() -> ExitCode {
 mod tests {
     use super::wait_for_launcher_exit;
     use crate::request::{Installation, NpmInstallation, UpdateRequest};
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_unlinked_linux_launcher_executable_and_rejects_spoofs() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::path::PathBuf;
+
+        use super::matches_wait_executable;
+
+        let directory = std::env::temp_dir().join(format!(
+            "codexhost-wait-executable-deleted-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let expected = directory.join("codexhost");
+        fs::write(&expected, b"new").unwrap();
+        let alias = directory.join("codexhost-link");
+        symlink(&expected, &alias).unwrap();
+
+        let deleted = PathBuf::from(format!("{} (deleted)", expected.display()));
+        assert!(matches_wait_executable(&expected, &deleted, true).unwrap());
+        assert!(matches_wait_executable(&alias, &deleted, true).unwrap());
+        assert!(!matches_wait_executable(&expected, &deleted, false).unwrap());
+
+        let other_deleted = directory.join("other-codexhost (deleted)");
+        assert!(!matches_wait_executable(&expected, &other_deleted, true).unwrap());
+
+        symlink(directory.join("missing"), &deleted).unwrap();
+        assert!(!matches_wait_executable(&expected, &deleted, true).unwrap());
+        fs::remove_file(&deleted).unwrap();
+
+        fs::write(&deleted, b"spoof").unwrap();
+        assert!(!matches_wait_executable(&expected, &deleted, true).unwrap());
+
+        fs::remove_dir_all(&directory).unwrap();
+    }
 
     #[test]
     fn does_not_acknowledge_handoff_before_owner_identity_is_validated() {

@@ -526,10 +526,17 @@ export interface RendererSettingsMessages {
   readonly updateRestarting: string;
   readonly updateSucceeded: string;
   readonly updateFailed: string;
+  readonly updateCompletedWithWarning: string;
+  readonly updateBackupCleanupDetail: string;
+  readonly updateRollbackSucceeded: string;
+  readonly updateRollbackFailed: string;
+  readonly updateRollbackUsable: string;
   readonly updateRecoverySucceeded: string;
   readonly updateRecoveryFailed: string;
+  readonly updateRestartRecovered: string;
   readonly updateWaitingForRegistry: string;
   readonly updateRetry: string;
+  readonly updateRetryAutomatic: string;
   readonly updateManualNpmDescription: string;
   readonly updateWindowsInstallerDescription: string;
   readonly updateManualTitle: string;
@@ -924,12 +931,21 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateRestarting: "Restarting to finish the update...",
   updateSucceeded: "Update installed successfully.",
   updateFailed: "Update failed.",
-  updateRecoverySucceeded: "The previous version was restarted and is still available.",
-  updateRecoveryFailed:
-    "The previous version could not be restarted either; update manually as described below.",
+  updateCompletedWithWarning: "Updated to {version}, but a problem occurred during the update.",
+  updateBackupCleanupDetail:
+    "The previous version’s backup could not be removed and still uses disk space. You can delete the hidden .codexhost-backup-*.app folder next to codexhost.app.",
+  updateRollbackSucceeded: "The previous version was restored.",
+  updateRollbackFailed:
+    "The previous version could not be restored. Reinstall using the instructions below.",
+  updateRollbackUsable: "The previous version was restored and is available to use.",
+  updateRecoverySucceeded: "Services are available again.",
+  updateRecoveryFailed: "The updater could not restart services automatically.",
+  updateRestartRecovered:
+    "The first restart after the update did not succeed. Services were restored after an automatic retry and are available to use.",
   updateWaitingForRegistry:
     "This version is released, but your npm registry does not have it yet. Try again later.",
   updateRetry: "Retry",
+  updateRetryAutomatic: "Retry automatic update",
   updateManualNpmDescription: "To update manually, quit codexhost and run this command:",
   updateWindowsInstallerDescription:
     "To update manually, download and run the installer for this system.",
@@ -1326,10 +1342,18 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateRestarting: "正在重启以完成更新...",
   updateSucceeded: "更新安装成功。",
   updateFailed: "更新失败。",
-  updateRecoverySucceeded: "已恢复为更新前的版本，可继续使用。",
-  updateRecoveryFailed: "更新前的版本也未能重新启动，请按下方说明手动更新。",
+  updateCompletedWithWarning: "已更新至 {version}，但更新过程中出现问题。",
+  updateBackupCleanupDetail:
+    "旧版本备份未能自动删除，仍占用磁盘空间。可手动删除 codexhost.app 同目录下隐藏的 .codexhost-backup-*.app 文件夹。",
+  updateRollbackSucceeded: "已回滚到更新前的版本。",
+  updateRollbackFailed: "未能回滚到更新前的版本，请按下方说明重新安装。",
+  updateRollbackUsable: "已回滚到更新前的版本，可继续使用。",
+  updateRecoverySucceeded: "服务已恢复，可继续使用。",
+  updateRecoveryFailed: "更新程序未能自动重启服务。",
+  updateRestartRecovered: "更新后首次重启未成功，自动重试后服务已恢复，可继续使用。",
   updateWaitingForRegistry: "新版本已发布，你使用的 npm 源还没有同步，同步后即可更新，请稍后再试。",
   updateRetry: "重试",
+  updateRetryAutomatic: "重试自动更新",
   updateManualNpmDescription:
     "如需手动更新，请在终端运行以下命令。更新完成后，请退出 Codex 并通过 codexhost 重新启动。",
   updateWindowsInstallerDescription: "如需手动更新，请下载并运行适用于当前系统的安装包。",

@@ -33,7 +33,7 @@ import { threadListTitle } from "./ch-thread-title.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
-import { localImagePath } from "./native-user-input.ts";
+import { localImagePath, nativeUserInput, type NativeUserPart } from "./native-user-input.ts";
 import {
   HOST_TRUNCATED_VERSION_PREFIX,
   TOOL_OUTPUT_LIMIT,
@@ -403,8 +403,11 @@ function nativeTime(seconds: number | null | undefined): number | undefined {
     ? seconds * 1000
     : undefined;
 }
-function finished(status: string): boolean {
+export function isFinishedTurnStatus(status: string): boolean {
   return status !== "inProgress" && status !== "running";
+}
+function finished(status: string): boolean {
+  return isFinishedTurnStatus(status);
 }
 function outcome(turn: ChTurn): TurnOutcomeShape {
   if (turn.status === "completed" && turn.codexhostTurnOutcome?.status === "unknown")
@@ -427,6 +430,28 @@ function isEligibleHandoffTurnEnd(event: WireEvent): boolean {
 
 export type ChHandoffTurnBoundary =
   { kind: "turn"; lastTurnId: string } | { kind: "deferToHost" } | { kind: "unavailable" };
+
+export interface ChRewindCapabilities {
+  readonly fork: boolean;
+  readonly rollbackLastTurn: boolean;
+}
+
+export interface ChRewindableMessage {
+  readonly seq: number;
+  readonly turnId: string;
+  readonly turnsToDrop: number;
+  readonly active: boolean;
+  readonly text: string;
+  readonly rpcId?: string | undefined;
+}
+
+function rewindTextFromContent(content: readonly unknown[]): string {
+  const parts = nativeUserInput(content);
+  return parts
+    .filter((part): part is Extract<NativeUserPart, { type: "text" }> => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
 
 export type ChItemDeltaEvent = Extract<ClientChannelEvent, { type: "item-delta" }>;
 
@@ -648,6 +673,7 @@ export class ChThreadView {
   >();
   private finishedInProgressTurn = false;
   private retired = false;
+  private rewindCapabilities: ChRewindCapabilities | null | undefined;
   get lastUpdateFinishedInProgressTurn(): boolean {
     return this.finishedInProgressTurn;
   }
@@ -822,6 +848,92 @@ export class ChThreadView {
     }
   }
 
+  /** Remember Host rewind capabilities and refresh the `messageRewind` projection immediately. */
+  setRewindCapabilities(capabilities: ChRewindCapabilities | null): void {
+    this.ensureCurrent();
+    this.rewindCapabilities = capabilities;
+    this.publishMessageRewind();
+  }
+
+  /** All displayed opening user messages eligible for in-place rewind on this Thread. */
+  rewindableMessages(capabilities: ChRewindCapabilities): ChRewindableMessage[] {
+    this.ensureCurrent();
+    if (
+      this.thread.historyMode !== "paginated" ||
+      this.thread.parentThreadId ||
+      this.thread.canAcceptDirectInput === false ||
+      this.thread.archived
+    )
+      return [];
+    if (!capabilities.rollbackLastTurn && !capabilities.fork) return [];
+    const firstUserSeqByRenderTurn = new Map<number, number>();
+    let currentRenderTurn: number | undefined;
+    for (const event of this.log.events) {
+      if (event.type === "turn/start") {
+        currentRenderTurn = (event.data as { turn: number }).turn;
+        continue;
+      }
+      if (
+        currentRenderTurn !== undefined &&
+        event.type === "user/message" &&
+        !firstUserSeqByRenderTurn.has(currentRenderTurn)
+      ) {
+        firstUserSeqByRenderTurn.set(currentRenderTurn, event.seq);
+      }
+    }
+    const turns = this.thread.turns;
+    const total = turns.length;
+    const threadActive =
+      this.thread.status.type === "active" || turns.some((item) => !finished(item.status));
+    const targets: ChRewindableMessage[] = [];
+    for (let index = 0; index < total; index += 1) {
+      const turn = turns[index]!;
+      const turnsToDrop = total - index;
+      const supported =
+        turnsToDrop === 1 ? capabilities.rollbackLastTurn || capabilities.fork : capabilities.fork;
+      if (!supported) continue;
+      const items = this.displayItems(turn);
+      const opening = items[0]?.type === "userMessage" ? items[0] : undefined;
+      if (!opening || !Array.isArray(opening.content)) continue;
+      const view = this.turns.get(turn.id);
+      if (!view) continue;
+      const seq = firstUserSeqByRenderTurn.get(view.turn);
+      if (seq === undefined) continue;
+      const text = rewindTextFromContent(opening.content);
+      const rpcId = typeof opening.clientId === "string" ? opening.clientId : undefined;
+      targets.push({
+        seq,
+        turnId: turn.id,
+        turnsToDrop,
+        active: threadActive,
+        text,
+        ...(rpcId ? { rpcId } : {}),
+      });
+    }
+    return targets;
+  }
+
+  /** Resolve one displayed opening user message coordinate for in-place rewind. */
+  rewindTargetBySeq(
+    seq: number,
+    capabilities: ChRewindCapabilities,
+  ): ChRewindableMessage | undefined {
+    return this.rewindableMessages(capabilities).find((target) => target.seq === seq);
+  }
+
+  private publishMessageRewind(): void {
+    if (this.rewindCapabilities === undefined) return;
+    const targets =
+      this.rewindCapabilities === null
+        ? []
+        : this.rewindableMessages(this.rewindCapabilities).map(({ seq, turnsToDrop, active }) => ({
+            seq,
+            turnsToDrop,
+            active,
+          }));
+    this.log.setProjection("messageRewind", { targets });
+  }
+
   /** Older native pages are projected separately, without changing the visible tail. */
   prepend(turns: ChTurn[]): void {
     this.ensureCurrent();
@@ -852,6 +964,7 @@ export class ChThreadView {
     if (this.compactToolOutputs) compactLogToolOutputs(this.log);
     this.publishMessageTimes();
     this.publishFileChanges();
+    this.publishMessageRewind();
   }
 
   /**
@@ -1140,6 +1253,7 @@ export class ChThreadView {
     this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
     this.publishMessageTimes();
     this.publishFileChanges();
+    this.publishMessageRewind();
   }
 
   private comparableItemFingerprint(

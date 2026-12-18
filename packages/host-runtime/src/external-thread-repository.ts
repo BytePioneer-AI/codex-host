@@ -20,6 +20,7 @@ import {
   type RebindSubagentSessionInput,
   type ReplaceReadySessionAfterLastTurnInput,
   type ReplaceReadySessionInput,
+  type ReplaceReadySessionPrefixInput,
   type SectionDefinitionPatch,
   type StoredDelegationRecordV1,
   type StoredSectionPlacementV1,
@@ -100,6 +101,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   replaceReadySessionAfterLastTurn(
     input: ReplaceReadySessionAfterLastTurnInput,
   ): Promise<StoredThreadRecordV1>;
+  replaceReadySessionPrefix?(input: ReplaceReadySessionPrefixInput): Promise<StoredThreadRecordV1>;
   saveUsageMeasurements?(
     hostThreadId: HostThreadId,
     expectedNativeSessionRef: NativeSessionRef,
@@ -853,6 +855,60 @@ export class ExternalThreadRepository {
       };
     });
     const replaced = await this.store.replaceReadySessionAfterLastTurn({
+      hostThreadId: current.hostThreadId,
+      expectedRevision: current.revision,
+      expectedNativeSessionRef: current.nativeSessionRef,
+      nativeSessionRef,
+      turnMappings: mappings,
+    });
+    const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
+    return this.#projectSnapshot(nextRecord, snapshot, current);
+  }
+
+  async commitTurnPrefixRollback(
+    current: StoredThreadRecordV1,
+    nativeSessionRef: NativeSessionRef,
+    snapshot: HostThreadSnapshot,
+    expectedRetainedCount: number,
+  ): Promise<AlignedExternalSnapshot> {
+    if (
+      current.state !== "ready" ||
+      !current.nativeSessionRef ||
+      nativeSessionRef.harnessId !== current.harnessId ||
+      expectedRetainedCount < 0 ||
+      expectedRetainedCount >= current.turnMappings.length ||
+      snapshot.turns.length !== expectedRetainedCount
+    ) {
+      throw new Error("Prefix rollback is not an exact ready Session replacement");
+    }
+    const mappings = snapshot.turns.map((turn, index): StoredTurnMappingV1 => {
+      const previous = current.turnMappings[index];
+      if (
+        !previous ||
+        turn.nativeTurnRef.harnessId !== current.harnessId ||
+        turn.nativeTurnRef.nativeSessionId !== nativeSessionRef.nativeSessionId ||
+        (turn.checkpoint &&
+          (turn.checkpoint.harnessId !== current.harnessId ||
+            turn.checkpoint.nativeSessionId !== nativeSessionRef.nativeSessionId))
+      ) {
+        throw new Error("Prefix rollback Snapshot identity is invalid");
+      }
+      return {
+        hostTurnId: previous.hostTurnId,
+        ...(previous.liveOutcome ? { liveOutcome: previous.liveOutcome } : {}),
+        nativeTurnRef: turn.nativeTurnRef,
+        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+      };
+    });
+    const replacePrefix = this.store.replaceReadySessionPrefix
+      ? this.store.replaceReadySessionPrefix.bind(this.store)
+      : expectedRetainedCount === current.turnMappings.length - 1
+        ? this.store.replaceReadySessionAfterLastTurn.bind(this.store)
+        : undefined;
+    if (!replacePrefix) {
+      throw new Error("Mapping store does not support multi-turn prefix Session replacement");
+    }
+    const replaced = await replacePrefix({
       hostThreadId: current.hostThreadId,
       expectedRevision: current.revision,
       expectedNativeSessionRef: current.nativeSessionRef,

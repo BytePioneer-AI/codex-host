@@ -50,6 +50,7 @@ import {
 import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
+import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
 import { SelectionActions } from "./SelectionActions.tsx";
 import { InlineFileHoverPreview } from "./InlineFileHoverPreview.tsx";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
@@ -255,6 +256,8 @@ export function ChatView({
   loadHandoffRoles,
   loadTurnDiffs,
   editMessage,
+  rewindMessage,
+  restoreRewoundPrompt,
   fileMentions,
   usePresentation,
   useHandoffRequest,
@@ -446,26 +449,6 @@ export function ChatView({
     [inbox],
   );
   const pendingSubmissions = useSession((s) => s.pendingSubmissions);
-  const editTarget = useProjection("sentMessageEdit");
-  const messageEditing = useSentMessageEditing(
-    editMessage,
-    editTarget?.seq ?? null,
-    openState !== "open" ||
-      running ||
-      pendingSubmissions.length > 0 ||
-      (inbox?.["next-turn"].length ?? 0) > 0,
-  );
-  const editNodeVisible =
-    messageEditing.draft &&
-    order.some((key) => {
-      const node = nodeStore.get(key);
-      return node?.kind === "user" && node.data.seq === messageEditing.draft?.seq;
-    });
-  // A local non-queued submission is visible immediately, before Host admission
-  // can report authoritative running state. Keep Stop tied to `running`, but do
-  // not leave the transcript looking idle during that round-trip.
-  const showRunningStatus =
-    running || pendingSubmissions.some((submission) => submission.placement !== "queued");
   // Submission echoes still awaiting their durable counterpart. `order` is the
   // recompute trigger: durable user material always arrives as an append, and
   // every append replaces the order array.
@@ -480,6 +463,43 @@ export function ChatView({
       observed.lastInputTurn,
     ] as const;
   }, [pendingSubmissions, order, nodeStore]);
+  const hasUnadmittedOrQueuedSubmissions =
+    (inbox?.["next-turn"].length ?? 0) > 0 ||
+    visibleSubmissions.length > 0 ||
+    pendingSubmissions.some((submission) => submission.placement === "queued");
+  const editTarget = useProjection("sentMessageEdit");
+  const rewindProjection = useProjection("messageRewind");
+  const [rewindPendingSeq, setRewindPendingSeq] = useState<number | null>(null);
+  const messageEditing = useSentMessageEditing(
+    editMessage,
+    editTarget?.seq ?? null,
+    openState !== "open" ||
+      running ||
+      pendingSubmissions.length > 0 ||
+      (inbox?.["next-turn"].length ?? 0) > 0 ||
+      rewindPendingSeq !== null,
+  );
+  const messageRewind = useMessageRewind({
+    sessionId,
+    rewindMessage,
+    restoreRewoundPrompt,
+    targets: rewindProjection?.targets,
+    unavailable: openState !== "open",
+    hasQueuedMessages: hasUnadmittedOrQueuedSubmissions,
+    hasActiveEdit: messageEditing.draft !== null,
+    onPendingSeqChange: setRewindPendingSeq,
+  });
+  const editNodeVisible =
+    messageEditing.draft &&
+    order.some((key) => {
+      const node = nodeStore.get(key);
+      return node?.kind === "user" && node.data.seq === messageEditing.draft?.seq;
+    });
+  // A local non-queued submission is visible immediately, before Host admission
+  // can report authoritative running state. Keep Stop tied to `running`, but do
+  // not leave the transcript looking idle during that round-trip.
+  const showRunningStatus =
+    running || pendingSubmissions.some((submission) => submission.placement !== "queued");
   const pendingInputs = useMemo(() => {
     const local = new Map(
       visibleSubmissions.map((submission) => [submission.requestId, submission]),
@@ -709,6 +729,7 @@ export function ChatView({
                 handoffAt={handoffEnabled ? openHandoffAt : undefined}
                 loadTurnDiffs={loadTurnDiffs}
                 messageEditing={messageEditing}
+                messageRewind={messageRewind}
                 loadImage={loadImage}
                 renderMessageImages={renderMessageImages}
                 fileMentions={fileMentions}
@@ -724,6 +745,7 @@ export function ChatView({
                 t={t}
               />
             )}
+            <MessageRewindErrorBanner rewind={messageRewind} t={t} />
             {showRunningStatus && (
               <RunningStatus
                 startTime={runningStartTime}

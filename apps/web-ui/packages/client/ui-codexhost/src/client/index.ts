@@ -78,6 +78,7 @@ import {
   desktopScreenshotApi,
   handoffApi,
   interruptedTurnResumeApi,
+  messageRewindApi,
   queueMessageEditApi,
   sentMessageEditApi,
   turnDiffsApi,
@@ -502,6 +503,7 @@ export function apply(ctx: ClientContext): void {
   });
   ctx.provide("interruptedTurnResume", interruptedTurnResumeApi);
   ctx.provide("chatMessageEditing", sentMessageEditApi);
+  ctx.provide("chatMessageRewind", messageRewindApi);
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);

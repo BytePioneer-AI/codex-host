@@ -1,0 +1,454 @@
+/**
+ * In-place message rewind action button and cursor-adjacent confirmation popover.
+ * Supports rewinding both idle turns and actively streaming turns, returning the
+ * withdrawn prompt back into the main composer.
+ */
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Button, Tooltip, usePortalContainer } from "@deepseek-ai/dsh-client-ui-primitives";
+import type {
+  ChatViewInjected,
+  ChatViewSlotProps,
+  MessageRewindController,
+  MessageRewindTarget,
+} from "../contract/slots.ts";
+import css from "./MessageRewindControl.module.css";
+
+const VIEWPORT_EDGE_PX = 10;
+const ANCHOR_GAP_PX = 6;
+
+function RewindIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M5.75 3.75 2.75 6.5l3 2.75"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M3.25 6.5h6a3.5 3.5 0 1 1 0 7H6.5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export interface UseMessageRewindOptions {
+  readonly sessionId: string;
+  readonly rewindMessage: ChatViewInjected["rewindMessage"];
+  readonly restoreRewoundPrompt: ChatViewInjected["restoreRewoundPrompt"];
+  readonly targets: readonly MessageRewindTarget[] | undefined;
+  readonly unavailable: boolean;
+  readonly hasQueuedMessages: boolean;
+  readonly hasActiveEdit: boolean;
+  readonly onPendingSeqChange?: ((seq: number | null) => void) | undefined;
+}
+
+/** Own rewind confirmation state above transcript nodes so Host history refreshes stay coherent. */
+export function useMessageRewind({
+  sessionId,
+  rewindMessage,
+  restoreRewoundPrompt,
+  targets,
+  unavailable,
+  hasQueuedMessages,
+  hasActiveEdit,
+  onPendingSeqChange,
+}: UseMessageRewindOptions): MessageRewindController {
+  const [openSeq, setOpenSeq] = useState<number | null>(null);
+  const [pendingSeq, setPendingSeq] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const pendingRef = useRef(false);
+  const epochRef = useRef(0);
+
+  const updatePendingSeq = useCallback(
+    (next: number | null) => {
+      setPendingSeq(next);
+      onPendingSeqChange?.(next);
+    },
+    [onPendingSeqChange],
+  );
+
+  // Reset popover and invalidate in-flight replies when switching sessions.
+  const resetKey = `${sessionId}:${Boolean(rewindMessage)}`;
+  const prevResetKeyRef = useRef(resetKey);
+  useEffect(() => {
+    if (prevResetKeyRef.current === resetKey) return;
+    prevResetKeyRef.current = resetKey;
+    epochRef.current += 1;
+    pendingRef.current = false;
+    setOpenSeq(null);
+    updatePendingSeq(null);
+    setError(null);
+    setSessionError(null);
+  }, [resetKey, updatePendingSeq]);
+
+  const targetMap = useMemo<ReadonlyMap<number, MessageRewindTarget>>(() => {
+    if (!rewindMessage || unavailable || !targets?.length) return new Map();
+    return new Map(targets.map((target) => [target.seq, target]));
+  }, [rewindMessage, unavailable, targets]);
+
+  // Close an idle confirmation popover if its target vanished from history,
+  // while keeping any session-level failure notice visible until dismissed.
+  useEffect(() => {
+    if (openSeq !== null && pendingSeq === null && !targetMap.has(openSeq)) {
+      setOpenSeq(null);
+      setError(null);
+    }
+  }, [openSeq, pendingSeq, targetMap]);
+
+  const blockedReason: MessageRewindController["blockedReason"] = hasQueuedMessages
+    ? "queue"
+    : hasActiveEdit
+      ? "editing"
+      : null;
+
+  return useMemo<MessageRewindController>(
+    () => ({
+      targets: targetMap,
+      openSeq,
+      pendingSeq,
+      blockedReason,
+      error,
+      sessionError,
+      open(seq) {
+        if (pendingRef.current || blockedReason !== null || !targetMap.has(seq)) return;
+        setError(null);
+        setSessionError(null);
+        setOpenSeq((current) => (current === seq ? null : seq));
+      },
+      close() {
+        if (pendingRef.current) return;
+        setOpenSeq(null);
+        setError(null);
+      },
+      dismissError() {
+        setSessionError(null);
+      },
+      confirm(seq, fallbackText) {
+        if (!rewindMessage || pendingRef.current || blockedReason !== null || !targetMap.has(seq))
+          return;
+        const epoch = epochRef.current;
+        pendingRef.current = true;
+        updatePendingSeq(seq);
+        setError(null);
+        setSessionError(null);
+        void rewindMessage(seq)
+          .then(
+            (receipt) => {
+              if (epoch !== epochRef.current) return;
+              if (receipt.status === "rewound") {
+                setOpenSeq(null);
+                setError(null);
+                setSessionError(null);
+                const text = receipt.text ?? fallbackText;
+                restoreRewoundPrompt?.({
+                  text,
+                  ...(receipt.rpcId === undefined ? {} : { rpcId: receipt.rpcId }),
+                });
+              } else {
+                const failureMessage = receipt.message ?? "";
+                setOpenSeq(seq);
+                setError(failureMessage);
+                setSessionError(failureMessage);
+              }
+            },
+            (err: unknown) => {
+              if (epoch !== epochRef.current) return;
+              const failureMessage = err instanceof Error ? err.message : String(err);
+              setOpenSeq(seq);
+              setError(failureMessage);
+              setSessionError(failureMessage);
+            },
+          )
+          .finally(() => {
+            if (epoch !== epochRef.current) return;
+            pendingRef.current = false;
+            updatePendingSeq(null);
+          });
+      },
+    }),
+    [
+      targetMap,
+      openSeq,
+      pendingSeq,
+      blockedReason,
+      error,
+      sessionError,
+      rewindMessage,
+      restoreRewoundPrompt,
+      updatePendingSeq,
+    ],
+  );
+}
+
+interface PopoverCoords {
+  readonly top: number;
+  readonly left: number;
+}
+
+export function computeAnchoredPosition(
+  triggerRect: DOMRect,
+  popoverRect: { width: number; height: number },
+  viewport: { width: number; height: number },
+): PopoverCoords {
+  const width = popoverRect.width || 280;
+  const height = popoverRect.height || 132;
+  // Right-align to the trigger button so the bottom-right Confirm button sits
+  // directly adjacent to the rewind icon (minimal cursor travel).
+  const rawLeft = triggerRect.right - width;
+  const maxLeft = Math.max(VIEWPORT_EDGE_PX, viewport.width - width - VIEWPORT_EDGE_PX);
+  const left = Math.min(Math.max(VIEWPORT_EDGE_PX, rawLeft), maxLeft);
+
+  const aboveTop = triggerRect.top - ANCHOR_GAP_PX - height;
+  const belowTop = triggerRect.bottom + ANCHOR_GAP_PX;
+  const maxTop = Math.max(VIEWPORT_EDGE_PX, viewport.height - height - VIEWPORT_EDGE_PX);
+  const fitsAbove = aboveTop >= VIEWPORT_EDGE_PX;
+  const fitsBelow = belowTop + height <= viewport.height - VIEWPORT_EDGE_PX;
+  let top: number;
+  if (fitsAbove) {
+    top = aboveTop;
+  } else if (fitsBelow) {
+    top = belowTop;
+  } else {
+    top = Math.min(Math.max(VIEWPORT_EDGE_PX, aboveTop), maxTop);
+  }
+  return { top, left };
+}
+
+/**
+ * Rewind icon button plus a cursor-adjacent confirmation popover rendered into the portal container.
+ */
+export function MessageRewindControl({
+  seq,
+  fallbackText,
+  rewind,
+  t,
+}: {
+  readonly seq: number;
+  readonly fallbackText: string;
+  readonly rewind: MessageRewindController;
+  readonly t: ChatViewSlotProps["t"];
+}) {
+  const target = rewind.targets.get(seq);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const portalContainer = usePortalContainer();
+  const titleId = useId();
+  const descId = useId();
+  const [coords, setCoords] = useState<PopoverCoords | null>(null);
+
+  const isOpen = rewind.openSeq === seq;
+  const isPending = rewind.pendingSeq === seq;
+  const anotherPending = rewind.pendingSeq !== null && rewind.pendingSeq !== seq;
+  const disabled = rewind.blockedReason !== null || anotherPending;
+
+  const reposition = useCallback(() => {
+    const trigger = triggerRef.current;
+    const popover = popoverRef.current;
+    if (!trigger || !popover) return;
+    const triggerRect = trigger.getBoundingClientRect();
+    const popRect = popover.getBoundingClientRect();
+    setCoords(
+      computeAnchoredPosition(
+        triggerRect,
+        {
+          width: popRect.width || popover.offsetWidth,
+          height: popRect.height || popover.offsetHeight,
+        },
+        { width: window.innerWidth, height: window.innerHeight },
+      ),
+    );
+  }, []);
+
+  const contentMeasureKey = `${rewind.error ?? ""}:${target?.turnsToDrop ?? 0}:${target?.active ? 1 : 0}`;
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      setCoords(null);
+      return;
+    }
+    if (contentMeasureKey.length >= 0) reposition();
+  }, [isOpen, contentMeasureKey, reposition]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    confirmRef.current?.focus({ preventScroll: true });
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onResize = () => {
+      reposition();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || isPending) return;
+      event.preventDefault();
+      event.stopPropagation();
+      rewind.close();
+      triggerRef.current?.focus({ preventScroll: true });
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (isPending) return;
+      const node = event.target as Node | null;
+      if (node && (popoverRef.current?.contains(node) || triggerRef.current?.contains(node))) {
+        return;
+      }
+      rewind.close();
+    };
+    const onScroll = (event: Event) => {
+      const node = event.target as Node | null;
+      if (node && popoverRef.current?.contains(node)) return;
+      const trigger = triggerRef.current;
+      if (!trigger || !trigger.isConnected) {
+        if (!isPending) rewind.close();
+        return;
+      }
+      const rect = trigger.getBoundingClientRect();
+      const visible =
+        (rect.width > 0 || rect.height > 0) &&
+        rect.bottom > 0 &&
+        rect.top < window.innerHeight &&
+        rect.right > 0 &&
+        rect.left < window.innerWidth;
+      if (!visible) {
+        if (!isPending) rewind.close();
+        return;
+      }
+      // Keep the confirmation popover anchored to its button while the chat auto-follows streaming output.
+      reposition();
+    };
+    window.addEventListener("resize", onResize);
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [isOpen, isPending, rewind, reposition]);
+
+  if (!target) return null;
+
+  const tooltipLabel =
+    rewind.blockedReason === "queue" ? t("message.rewind.queueBlocked") : t("message.rewind");
+
+  const title = target.active ? t("message.rewind.titleRunning") : t("message.rewind.title");
+  const description = target.active
+    ? target.turnsToDrop <= 1
+      ? t("message.rewind.descRunningSingle")
+      : t("message.rewind.descRunningMulti", { count: target.turnsToDrop })
+    : target.turnsToDrop <= 1
+      ? t("message.rewind.descSingle")
+      : t("message.rewind.descMulti", { count: target.turnsToDrop });
+  const confirmLabel = isPending
+    ? t("message.rewind.rewinding")
+    : target.active
+      ? t("message.rewind.confirmRunning")
+      : t("message.rewind.confirm");
+  const errorText = rewind.error === null ? null : rewind.error || t("message.rewind.failed");
+
+  const popover = isOpen
+    ? createPortal(
+        <div
+          ref={popoverRef}
+          className={css.popover}
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby={titleId}
+          aria-describedby={descId}
+          data-message-rewind-popover=""
+          style={
+            coords
+              ? { top: `${coords.top}px`, left: `${coords.left}px` }
+              : { top: "-9999px", left: "-9999px", visibility: "hidden" }
+          }
+        >
+          <p id={titleId} className={css.title}>
+            {title}
+          </p>
+          <p id={descId} className={css.description}>
+            {description}
+          </p>
+          {errorText !== null && (
+            <div role="alert" className={css.error}>
+              {errorText}
+            </div>
+          )}
+          <div className={css.footer}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isPending}
+              onClick={() => {
+                rewind.close();
+                triggerRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              {t("message.rewind.cancel")}
+            </Button>
+            <Button
+              ref={confirmRef}
+              variant="primary"
+              size="sm"
+              disabled={isPending || disabled}
+              data-message-rewind-confirm=""
+              onClick={() => rewind.confirm(seq, fallbackText)}
+            >
+              {confirmLabel}
+            </Button>
+          </div>
+        </div>,
+        portalContainer,
+      )
+    : null;
+
+  return (
+    <>
+      <Tooltip label={tooltipLabel} side="bottom" portal disabled={isOpen}>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={css.action}
+          aria-label={t("message.rewind")}
+          aria-expanded={isOpen}
+          aria-haspopup="dialog"
+          aria-disabled={disabled || undefined}
+          data-action-rewind=""
+          data-open={isOpen || undefined}
+          onClick={disabled ? undefined : () => rewind.open(seq)}
+        >
+          <RewindIcon />
+        </button>
+      </Tooltip>
+      {popover}
+    </>
+  );
+}
+
+/** Session-level error banner kept visible even if Host history reconciliation unmounts the originating message row. */
+export function MessageRewindErrorBanner({
+  rewind,
+  t,
+}: {
+  readonly rewind: MessageRewindController;
+  readonly t: ChatViewSlotProps["t"];
+}) {
+  if (rewind.sessionError === null || rewind.openSeq !== null) return null;
+  const text = rewind.sessionError || t("message.rewind.failed");
+  return (
+    <div role="alert" className={css.sessionErrorBanner} data-message-rewind-error-banner="">
+      <span className={css.sessionErrorText}>{text}</span>
+      <Button variant="outline" size="sm" onClick={rewind.dismissError}>
+        {t("message.rewind.cancel")}
+      </Button>
+    </div>
+  );
+}

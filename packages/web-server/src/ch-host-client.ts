@@ -140,6 +140,7 @@ const METHODS = new Set([
   "thread/read",
   "thread/turns/list",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/start",
   "thread/resume",
   "thread/fork",

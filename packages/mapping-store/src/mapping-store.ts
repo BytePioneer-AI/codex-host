@@ -1062,6 +1062,45 @@ export class MappingStore {
     return synced;
   }
 
+  async replaceReadySessionPrefix(
+    input: ReplaceReadySessionAfterLastTurnInput,
+  ): Promise<StoredThreadRecordV1> {
+    const replaced = await this.#replaceReadySessionPrefix(input);
+    const synced = await this.#pruneMetadataAfterTurnChangeBestEffort(replaced, {
+      clearUsageSnapshot: true,
+    });
+    await this.#recordSuperseded(input.expectedNativeSessionRef, synced);
+    return synced;
+  }
+
+  #replaceReadySessionPrefix(
+    input: ReplaceReadySessionAfterLastTurnInput,
+  ): Promise<StoredThreadRecordV1> {
+    return this.#update(input.hostThreadId, (current) => {
+      if (
+        current.state !== "ready" ||
+        !current.nativeSessionRef ||
+        current.revision !== input.expectedRevision ||
+        !sameJson(current.nativeSessionRef, input.expectedNativeSessionRef) ||
+        input.turnMappings.length >= current.turnMappings.length ||
+        input.turnMappings.some(
+          ({ hostTurnId }, index) => hostTurnId !== current.turnMappings[index]?.hostTurnId,
+        )
+      ) {
+        throw new MappingStoreError(
+          "MAPPING_CONFLICT",
+          "Prefix Session replacement must match the expected record and retain an exact shorter Host Turn prefix",
+        );
+      }
+      return {
+        ...current,
+        nativeSessionRef: input.nativeSessionRef,
+        turnMappings: input.turnMappings,
+        failedTurns: failuresBeforeRollback(current, input.turnMappings),
+      };
+    });
+  }
+
   #replaceReadySessionAfterLastTurn(
     input: ReplaceReadySessionAfterLastTurnInput,
   ): Promise<StoredThreadRecordV1> {

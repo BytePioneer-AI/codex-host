@@ -279,6 +279,54 @@ async function executeCurrentMultiTurnRollback(input: {
     } catch {
       return { ok: false, error: { code: -32076, message: "External Thread rewind failed" } };
     }
+    // Lazy-ID Harnesses (e.g. Antigravity, Claude Code) leave `nativeRef` unset until the
+    // first Turn runs. Derive a materialized 0-Turn Session via `fork(turn 0) -> rollbackLastTurn`
+    // so the persisted record stays `ready` with a distinct Native Session ID.
+    if (opened.ok && !opened.value.initialState.nativeRef) {
+      await opened.value.close().catch(() => undefined);
+      const firstCheckpoint = currentRecord.turnMappings[0]?.nativeCheckpointRef;
+      if (current.session.capabilities.history.rollbackLastTurn && firstCheckpoint) {
+        let forkedOne: Awaited<ReturnType<HarnessAdapter["open"]>>;
+        try {
+          forkedOne = await adapter.open({
+            kind: "fork",
+            cwd: current.cwd,
+            environment: env,
+            sourceRef: currentNativeRef as NativeSessionRef,
+            checkpoint: firstCheckpoint as NativeCheckpointRef,
+            ...configHints,
+          });
+        } catch {
+          return { ok: false, error: { code: -32076, message: "External Thread rewind failed" } };
+        }
+        if (!forkedOne.ok) {
+          return { ok: false, error: mapExternalThreadHarnessError(forkedOne.error, "fork") };
+        }
+        const oneTurnRef = forkedOne.value.initialState.nativeRef;
+        await forkedOne.value.close().catch(() => undefined);
+        if (
+          !oneTurnRef ||
+          oneTurnRef.harnessId !== current.harnessId ||
+          oneTurnRef.nativeSessionId === currentNativeRef.nativeSessionId
+        ) {
+          return {
+            ok: false,
+            error: { code: -32076, message: "External rewind did not create a distinct Session" },
+          };
+        }
+        try {
+          opened = await adapter.open({
+            kind: "rollbackLastTurn",
+            cwd: current.cwd,
+            environment: env,
+            sourceRef: oneTurnRef,
+            ...configHints,
+          });
+        } catch {
+          return { ok: false, error: { code: -32076, message: "External Thread rewind failed" } };
+        }
+      }
+    }
   } else {
     const boundary = currentRecord.turnMappings[retainedCount - 1];
     if (!boundary?.nativeCheckpointRef) {

@@ -318,6 +318,107 @@ describe("codexhost/thread/rewind — External Threads", () => {
       await sideChat.cleanup();
     }
   });
+
+  it("materializes a ready 0-turn session via fork + rollbackLastTurn when create returns a lazy nativeRef", async () => {
+    const ctx = await setupExternalThread({ turns: 2, fork: true, rollbackLastTurn: true });
+    try {
+      const openKinds: string[] = [];
+      const originalOpen = ctx.adapter.open.bind(ctx.adapter);
+      vi.spyOn(ctx.adapter, "open").mockImplementation(async (openInput) => {
+        openKinds.push(openInput.kind);
+        if (openInput.kind === "create") {
+          const lazy = new FakeHarnessSession(
+            harnessId,
+            ctx.adapter.catalog,
+            undefined,
+            undefined,
+            { turns: [] },
+            true,
+            "/synthetic",
+            true,
+            undefined,
+            null,
+            undefined,
+            undefined,
+            true,
+          );
+          Object.defineProperty(lazy, "initialState", {
+            value: { ...lazy.initialState, nativeRef: undefined },
+          });
+          return { ok: true, value: lazy };
+        }
+        if (openInput.kind === "fork") {
+          const forkRef = nativeSessionRefSchema.parse({
+            harnessId,
+            nativeSessionId: "ext-session-fork-1",
+            formatVersion: 1,
+          });
+          return {
+            ok: true,
+            value: new FakeHarnessSession(
+              harnessId,
+              ctx.adapter.catalog,
+              undefined,
+              forkRef,
+              makeSnapshot(forkRef.nativeSessionId, 1),
+              true,
+              "/synthetic",
+              true,
+              undefined,
+              null,
+              undefined,
+              undefined,
+              true,
+            ),
+          };
+        }
+        if (openInput.kind === "rollbackLastTurn") {
+          const zeroRef = nativeSessionRefSchema.parse({
+            harnessId,
+            nativeSessionId: "ext-session-zero",
+            formatVersion: 1,
+          });
+          return {
+            ok: true,
+            value: new FakeHarnessSession(
+              harnessId,
+              ctx.adapter.catalog,
+              undefined,
+              zeroRef,
+              makeSnapshot(zeroRef.nativeSessionId, 0),
+              true,
+              "/synthetic",
+              true,
+              undefined,
+              null,
+              undefined,
+              undefined,
+              true,
+            ),
+          };
+        }
+        return originalOpen(openInput);
+      });
+
+      const res = await executeExternalThreadRollback({
+        derived: ctx.thread,
+        rollback: { threadId: ctx.thread.id, numTurns: 1 },
+        rewindBeforeTurnId: hostTurnIdSchema.parse("t-0"),
+        adapters: ctx.adapters,
+        repository: ctx.repository,
+        runtime: ctx.runtime,
+      });
+      expect(res.ok).toBe(true);
+      expect(openKinds).toEqual(["create", "fork", "rollbackLastTurn"]);
+      const stored = await ctx.repository.find(ctx.thread.id);
+      expect(stored?.state).toBe("ready");
+      expect(stored?.nativeSessionRef?.nativeSessionId).toBeTruthy();
+      expect(stored?.nativeSessionRef?.nativeSessionId).not.toBe("ext-session-orig");
+      expect(stored?.turnMappings).toEqual([]);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
 });
 
 describe("codexhost/thread/rewind — Official Codex NativeClientChannel", () => {

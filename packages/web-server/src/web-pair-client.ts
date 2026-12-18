@@ -45,6 +45,7 @@ const pairValueSchema = z.object({
 
 const changedResultSchema = z.object({
   changed: z.boolean(),
+  restarting: z.boolean().optional(),
 });
 
 const publicUrlConfigSchema = z.object({
@@ -223,11 +224,14 @@ export async function callRelayPair(
 export async function callLanSet(
   target: LocalWebTarget,
   enabled: boolean,
-): Promise<{ changed: boolean }> {
+): Promise<{ changed: boolean; restarting?: boolean }> {
   const value = await callLocalRpc(target, "codexhost/lanSet", { enabled });
   const parsed = changedResultSchema.safeParse(value);
   if (!parsed.success) throw new Error("Invalid LAN configuration response from local Web.");
-  return parsed.data;
+  return {
+    changed: parsed.data.changed,
+    ...(parsed.data.restarting === undefined ? {} : { restarting: parsed.data.restarting }),
+  };
 }
 
 export async function callPublicUrlSet(

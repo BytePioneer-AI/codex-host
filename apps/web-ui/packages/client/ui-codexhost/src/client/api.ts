@@ -719,7 +719,8 @@ export const accessTokenApi = {
       RELAY_MIGRATE_TO_V2_METHOD,
       params as unknown as Record<string, unknown>,
     ),
-  lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
+  lan: (enabled: boolean) =>
+    call<{ changed: boolean; restarting?: boolean }>("codexhost/lanSet", { enabled }),
   autostart: async (enabled: boolean): Promise<WebBackgroundState["autostart"]> =>
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>

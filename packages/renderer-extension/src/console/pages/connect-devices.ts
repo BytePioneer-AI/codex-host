@@ -95,7 +95,9 @@ export function createConnectDevicesPage(locale: string): RendererSettingsPageDe
             if (reply.error) error.textContent = reply.error;
             else if (reply.state.status === "serving") selected = reply.state.url;
           }
-          if (method === "lanSet" && (result as { changed: boolean }).changed) {
+          const lanReply =
+            method === "lanSet" ? (result as { changed: boolean; restarting?: boolean }) : null;
+          if (lanReply !== null && lanReply.changed && lanReply.restarting !== false) {
             restarting = true;
             status.textContent = t(
               "正在重启 Web… 等待恢复连接。",
@@ -277,12 +279,12 @@ export function createConnectDevicesPage(locale: string): RendererSettingsPageDe
                   ),
                   enabled
                     ? t(
-                        "Web 将重启，并只监听这台电脑。Web 终端和其他设备会断开，Host 上的任务不受影响。",
-                        "Web restarts and listens only on this computer. Web terminals and other devices disconnect; Host tasks continue.",
+                        "将停止监听局域网并断开通过局域网连接的远程设备；正常情况下在进程内切换并保留本机当前会话（仅回退路径会重启 Web），Host 上的任务不受影响。",
+                        "Stops listening on the local network and disconnects remote LAN devices. Switches in place while keeping local sessions on this computer (Web only restarts on fallback); Host tasks continue.",
                       )
                     : t(
-                        "Web 将重启，并通过未加密的 HTTP 监听所有 IPv4 网卡。Web 终端会断开，Host 上的任务不受影响。",
-                        "Web restarts and listens on every IPv4 interface over unencrypted HTTP. Web terminals disconnect; Host tasks continue.",
+                        "将通过未加密的 HTTP 监听所有 IPv4 网卡；正常情况下在进程内切换并保留既有连接（仅回退路径会重启 Web），Host 上的任务不受影响。",
+                        "Listens on every IPv4 interface over unencrypted HTTP. Switches in place and keeps existing connections (Web only restarts on fallback); Host tasks continue.",
                       ),
                   "lanSet",
                   { enabled: !enabled },

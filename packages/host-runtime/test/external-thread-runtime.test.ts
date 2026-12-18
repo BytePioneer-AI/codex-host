@@ -804,6 +804,59 @@ describe("ExternalThreadRuntime unavailable Session recovery", () => {
     await adapter.close();
   });
 
+  it("retains and logs sanitized resume failure diagnostics instead of only the generic error", async () => {
+    const adapter = new FakeHarnessAdapter(harnessId);
+    const stored: StoredThreadRecordV1 = { ...record(), cwd: process.cwd() };
+    const open = vi.spyOn(adapter, "open").mockResolvedValue({
+      ok: false,
+      error: {
+        code: "nativeFailure",
+        message: "Doubao session/load failed: api_key=fixture-value-123",
+        stderrTail: "upstream reset /Users/alice/.doubao/doubao.log Bearer fake-bearer-token-1",
+        retryable: false,
+      },
+    });
+    const diagnostics: unknown[] = [];
+    const runtime = new ExternalThreadRuntime({
+      adapters: new Map([["pi", adapter]]),
+      repository: {
+        find: async () => stored,
+        alignSnapshot: async (current: StoredThreadRecordV1) => ({ record: current, turns: [] }),
+        sessionTreeId: async () => hostThreadId,
+        setTransportModelId: async (_threadId: string, transportModelId: string) => ({
+          ...stored,
+          transportModelId,
+        }),
+      } as unknown as ExternalThreadRepository,
+      consumeOutputs: async () => undefined,
+      diagnose: (error) => diagnostics.push(error),
+    });
+
+    const resolved = await runtime.resolve(hostThreadId);
+    expect(resolved).toMatchObject({
+      kind: "error",
+      error: { code: -32076, message: "External Thread resume failed" },
+    });
+    if (resolved.kind !== "error") return;
+    expect(resolved.error.diagnostic).toContain("message: Doubao session/load failed");
+    expect(resolved.error.diagnostic).toContain("stderr: upstream reset");
+    expect(resolved.error.diagnostic).toContain("[home]/.doubao/doubao.log");
+    expect(resolved.error.diagnostic).not.toContain("fixture-value-123");
+    expect(resolved.error.diagnostic).not.toContain("fake-bearer-token-1");
+
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(diagnostics).toHaveLength(1);
+    const logged = String(diagnostics[0]);
+    expect(logged).toContain(
+      "External Thread resume failed (threadId=thread-1, externalThreadCode=-32076)",
+    );
+    expect(logged).toContain("Doubao session/load failed");
+    expect(logged).toContain("upstream reset");
+    expect(logged).not.toContain("fixture-value-123");
+    expect(logged).not.toContain("fake-bearer-token-1");
+    await adapter.close();
+  });
+
   it("revives in place from refresh when readSnapshot returns invalidState", async () => {
     const adapter = new FakeHarnessAdapter(harnessId);
     const created = await adapter.open({ kind: "create", cwd: "/synthetic" });

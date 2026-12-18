@@ -329,8 +329,14 @@ export class RemoteRelay {
           this.v2SupportsCompactLink = features.includes("compact-link");
         }
       },
-      connecting: (reason) => {
-        this.state = { status: "connecting", protocol: "v2", ...(reason ? { reason } : {}) };
+      connecting: (reason, detail) => {
+        this.state = {
+          status: "connecting",
+          protocol: "v2",
+          ...(reason ? { reason } : {}),
+          ...(detail?.errorCode ? { errorCode: detail.errorCode } : {}),
+          ...(detail?.httpStatus !== undefined ? { httpStatus: detail.httpStatus } : {}),
+        };
       },
       registered: ({ hostId }) => {
         this.state = {
@@ -498,11 +504,13 @@ export class RemoteRelay {
           this.v2SupportsCompactLink = supports;
         }
       },
-      connecting: (reason) => {
+      connecting: (reason, detail) => {
         const nextState: WebRelayState = {
           status: "connecting",
           protocol: "v2",
           ...(reason ? { reason } : {}),
+          ...(detail?.errorCode ? { errorCode: detail.errorCode } : {}),
+          ...(detail?.httpStatus !== undefined ? { httpStatus: detail.httpStatus } : {}),
         };
         if (this.pendingV2Migration === pending) {
           pending.state = nextState;

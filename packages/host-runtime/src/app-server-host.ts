@@ -34,7 +34,7 @@ import {
   threadCatalogReadParamsSchema,
   threadArchiveConfirmParamsSchema,
 } from "@codexhost/shared-contracts";
-import { requestDesktopRemoteConnections } from "@codexhost/desktop-control";
+import { isSystemProxyVariable, requestDesktopRemoteConnections } from "@codexhost/desktop-control";
 import { CodexEngineController } from "./codex-engine.js";
 import { invalidateHarnessInstallationCache } from "./harness-installation.js";
 import type { CodexAuthChangedEvent, OfficialCodexRuntimeControl } from "./native-account-host.js";
@@ -1122,8 +1122,12 @@ export function officialEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
     "CODEXHOST_NPM_LAUNCHER_PATH",
     "CODEXHOST_NPM_PACKAGE_ROOT",
   ]);
+  // Windows launcher fallbacks are for Host's Node requests. Codex reads the
+  // system proxy itself; passing these ports to its offline sandbox triggers UAC.
   return Object.fromEntries(
-    Object.entries(source).filter(([key]) => !internal.has(key) || allowed.has(key)),
+    Object.entries(source).filter(
+      ([key]) => (!internal.has(key) || allowed.has(key)) && !isSystemProxyVariable(source, key),
+    ),
   );
 }
 
@@ -2091,6 +2095,7 @@ export class AppServerHost {
     });
     this.#groups = new GroupRoomHost({
       store: this.#repository,
+      dataDir: codexhostHome,
       roomLocks: options.remoteControlGroupRooms?.locks,
       environment: hostEnv,
       allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),
@@ -6161,6 +6166,8 @@ export class AppServerHost {
           const resolved = await this.#resolveExternalThread(threadId, {
             recreateEmptySessionOnNotFound: true,
           });
+          if (resolved.kind === "error")
+            throw externalThreadError(resolved.error, { notStarted: true });
           if (
             resolved.kind !== "external" ||
             resolved.thread.record.subagent ||

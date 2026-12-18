@@ -147,18 +147,16 @@ function fiberRow(
     matchingAttributes?: boolean;
     fiberCount?: number;
     wrapperDepth?: number;
+    hostId?: string;
   } = {},
 ): HTMLElement {
   const attributes = {
     "data-app-action-sidebar-thread-row": "",
     "data-app-action-sidebar-thread-id": "opaque-task-key",
-    "data-app-action-sidebar-thread-host-id": "local",
+    "data-app-action-sidebar-thread-host-id": options.hostId ?? "local",
   };
-  const element = {
-    getAttribute(name: string) {
-      return attributes[name as keyof typeof attributes] ?? null;
-    },
-  } as HTMLElement;
+  const element = document.createElement("div");
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
   let fiber: Record<string, unknown> | null = null;
   for (const conversationId of conversationIds.toReversed()) {
     fiber = {
@@ -379,18 +377,90 @@ describe("Renderer sidebar Agent ownership", () => {
 
   it("resolves sidebar thread identity across deeply nested popover wrapper fibers and stays fail-closed on conflicts", () => {
     expect(
-      threadIdFromSidebarRowElement(fiberRow(["thread-deep", "thread-deep"], { wrapperDepth: 28 })),
+      threadIdFromSidebarRowElement(
+        fiberRow(["thread-deep", "thread-deep"], { wrapperDepth: 128 }),
+      ),
     ).toBe("thread-deep");
     expect(
       threadIdFromSidebarRowElement(
-        fiberRow(["thread-deep-a", "thread-deep-b"], { wrapperDepth: 25 }),
+        fiberRow(["thread-deep-a", "thread-deep-b"], { wrapperDepth: 63 }),
       ),
     ).toBeNull();
     expect(
       threadIdFromSidebarRowElement(
-        fiberRow(["thread-deep"], { wrapperDepth: 25, matchingAttributes: false }),
+        fiberRow(["thread-deep"], { wrapperDepth: 128, matchingAttributes: false }),
       ),
     ).toBeNull();
+  });
+
+  it("uses the committed thread identity when a recycled sidebar row points at the alternate Fiber", () => {
+    const row = fiberRow(["old-thread"]);
+    const oldFiber = Object.getOwnPropertyDescriptor(row, "__reactFiber$test0")?.value;
+    const state: { current?: object } = {};
+    const oldRoot = { stateNode: state, child: oldFiber };
+    const currentFiber = {
+      memoizedProps: { ...oldFiber.memoizedProps, conversationId: "current-thread" },
+    };
+    const currentRoot = { stateNode: state, child: currentFiber };
+    oldFiber.return = oldRoot;
+    oldFiber.alternate = currentFiber;
+    state.current = currentRoot;
+
+    expect(threadIdFromSidebarRowElement(row)).toBe("current-thread");
+    state.current = { child: {} };
+    expect(threadIdFromSidebarRowElement(row)).toBeNull();
+  });
+
+  it("restores deep sidebar row IDs and renders the correct Agent icons for local and SSH hosts", async () => {
+    const remoteHost = "remote-ssh-discovered:test";
+    const localRow = fiberRow(["shared-thread"], { wrapperDepth: 128 });
+    const remoteRow = fiberRow(["shared-thread"], { wrapperDepth: 128, hostId: remoteHost });
+    const root = document.createElement("aside");
+    for (const row of [localRow, remoteRow]) {
+      row.innerHTML = "<div data-thread-title-trigger><span data-thread-title>Thread</span></div>";
+      root.append(row);
+    }
+    document.body.append(root);
+    const dom = new BrowserSidebarAgentIconDom(root);
+    const localClient = clientWith(async ({ threadIds }) => ({
+      threads: threadIds.map((threadId) => ({
+        threadId,
+        owner: "external",
+        harnessId: PI_HARNESS_ID,
+      })),
+    }));
+    const remoteClient = clientWith(async ({ threadIds }) => ({
+      threads: threadIds.map((threadId) => ({
+        threadId,
+        owner: "external",
+        harnessId: CLAUDE_CODE_HARNESS_ID,
+      })),
+    }));
+    const control = installRendererSidebarAgentIcons({
+      getClient: (hostId) => (hostId === remoteHost ? remoteClient : localClient),
+      dom,
+    });
+    try {
+      expect(dom.rows().map((row) => [row.hostId(), row.threadId()])).toEqual([
+        ["local", "shared-thread"],
+        [remoteHost, "shared-thread"],
+      ]);
+      await vi.waitFor(() => {
+        expect(
+          localRow
+            .querySelector(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)
+            ?.getAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE),
+        ).toBe("pi");
+        expect(
+          remoteRow
+            .querySelector(`[${SIDEBAR_AGENT_ICON_ATTRIBUTE}]`)
+            ?.getAttribute(SIDEBAR_AGENT_ICON_ATTRIBUTE),
+        ).toBe("claude-code");
+      });
+    } finally {
+      control.dispose();
+      root.remove();
+    }
   });
 
   it("uses a mounted draft Agent before querying ownership", async () => {

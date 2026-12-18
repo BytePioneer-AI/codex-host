@@ -1122,8 +1122,21 @@ export function officialEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEn
     "CODEXHOST_NPM_LAUNCHER_PATH",
     "CODEXHOST_NPM_PACKAGE_ROOT",
   ]);
+  // Windows launcher fallbacks are for Host's Node requests. Codex reads the
+  // system proxy itself; passing these ports to its offline sandbox triggers UAC.
+  const systemProxies = new Map<string, string>();
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
+    const marker = `CODEXHOST_SYSTEM_${key}`;
+    internal.add(marker);
+    const digest = source[marker];
+    if (digest) systemProxies.set(key, digest);
+  }
   return Object.fromEntries(
-    Object.entries(source).filter(([key]) => !internal.has(key) || allowed.has(key)),
+    Object.entries(source).filter(([key, value]) => {
+      if (internal.has(key) && !allowed.has(key)) return false;
+      const digest = systemProxies.get(key.toUpperCase());
+      return !digest || !value || createHash("sha256").update(value).digest("hex") !== digest;
+    }),
   );
 }
 

@@ -1094,7 +1094,13 @@ export class GroupRoomHost {
           }
         }
       }
-      result.threads = await this.options.readThreadSummaries(threads);
+      // Optional metadata must never prevent clients from receiving the membership snapshot.
+      try {
+        const summaries = await this.options.readThreadSummaries(threads);
+        if (summaries) result.threads = summaries;
+      } catch (error) {
+        this.options.diagnose(error);
+      }
     }
     return result;
   }

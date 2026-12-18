@@ -1219,6 +1219,7 @@ function sandboxResult(params: JsonObject): JsonObject {
 }
 
 const EXTERNAL_THREAD_REF_SHARED_LOOKUP_TIMEOUT_MS = 300;
+const GROUP_SUMMARY_LOOKUP_TIMEOUT_MS = 200;
 
 async function withOptionalTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1805,11 +1806,13 @@ export class AppServerHost {
         .json({ method: "codexhost/account/changed", params: jsonValueSchema.parse(snapshot) })
         .catch(() => undefined);
     });
-    this.#repository = new ExternalThreadRepository(
+    const mappingStore =
       options.mappingStore ??
-        createProductionExternalThreadStore(this.#options.environment ?? process.env, {
-          diagnose: (message) => this.#diagnose(message),
-        }),
+      createProductionExternalThreadStore(this.#options.environment ?? process.env, {
+        diagnose: (message) => this.#diagnose(message),
+      });
+    this.#repository = new ExternalThreadRepository(
+      mappingStore,
       (error) => this.#diagnose(error),
       (record) => {
         if (!record.subagent) return;
@@ -2106,6 +2109,26 @@ export class AppServerHost {
       getRole: (slug) => this.#roles.get(slug),
       getThread: (id, options) => this.#getGroupThread(id, options),
       verifyThreadSession: (id) => this.#verifyGroupThreadSession(id),
+      readThreadSummaries: async (threads) => {
+        const external = new Map<string, StoredThreadSummaryV1>();
+        if (mappingStore.getThreadSummary) {
+          for (const id of threads.keys()) {
+            const record = mappingStore.getThreadSummary(id, { readonly: true });
+            if (record) external.set(id, record);
+          }
+        } else if (threads.size) {
+          // Stores without an in-memory index get one bounded lookup, not one disk read per seat.
+          const records = await withOptionalTimeout(
+            this.#repository.listSummaries(),
+            GROUP_SUMMARY_LOOKUP_TIMEOUT_MS,
+          );
+          if (!records) return undefined;
+          for (const record of records) {
+            if (threads.has(record.hostThreadId)) external.set(record.hostThreadId, record);
+          }
+        }
+        return this.#treeWatch.readNodes(threads, external, groupsChanged);
+      },
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       discardUnstartedThread: (id) =>
         maintenanceOperation(() => this.#discardUnstartedExternalDraft(id)),

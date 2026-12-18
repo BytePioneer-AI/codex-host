@@ -1488,6 +1488,7 @@ export class NativeClientChannel {
           : undefined;
       let readRetrying = false;
       let readFailed = false;
+      const progressRevision = this.#progress.revision(threadId);
       const readPromise = this.#request(
         "thread/read",
         { threadId, includeTurns: false },
@@ -1545,7 +1546,7 @@ export class NativeClientChannel {
           ? thread.status.type
           : undefined;
       if (threadStatusType !== undefined)
-        this.#progress.observeSnapshotStatus(threadId, threadStatusType);
+        this.#progress.observeSnapshotStatus(threadId, threadStatusType, progressRevision);
       if ("error" in turnsReply)
         throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
       if (queueReply && "error" in queueReply)
@@ -1570,9 +1571,14 @@ export class NativeClientChannel {
       const activeTurnId = data.map(turnIdFromPage).find((id): id is string => id !== undefined);
       // The snapshot names the Turn that is running now; its start was not replayed.
       if (threadStatusType === "active" && activeTurnId)
-        this.#progress.observeSnapshotActiveTurn(threadId, activeTurnId);
+        this.#progress.observeSnapshotActiveTurn(threadId, activeTurnId, progressRevision);
+      const progressRevisionChanged = this.#progress.revision(threadId) !== progressRevision;
       const threadProgress =
-        threadStatusType === "active" ? (this.#progress.snapshot(threadId) ?? {}) : undefined;
+        threadStatusType === "active"
+          ? (this.#progress.snapshot(threadId) ?? {})
+          : progressRevisionChanged
+            ? this.#progress.snapshot(threadId)
+            : undefined;
       let queueSnapshot: ClientThreadSnapshot["queue"];
       if (extras?.includeQueue && queueReply && "result" in queueReply) {
         const items =

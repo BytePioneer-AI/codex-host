@@ -56,8 +56,7 @@ export const RunningStatus = memo(function RunningStatus({
               .join(""),
           });
   // `text` is stable between progress events; only `elapsed` changes every second.
-  const progressView =
-    progress == null ? undefined : runningProgressView(progress, now, t, undefined, stale);
+  const progressView = progress == null ? undefined : runningProgressView(progress, now, t, stale);
   const statusLabel = stale
     ? t("chat.statusUnconfirmed")
     : compacting

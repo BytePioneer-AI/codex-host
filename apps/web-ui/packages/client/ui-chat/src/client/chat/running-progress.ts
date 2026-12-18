@@ -8,8 +8,6 @@ import {
 } from "./message-chrome.ts";
 
 export type RunningProgressTranslate = Translate<
-  | "chat.progress.none"
-  | "chat.progress.lastPhase"
   | "chat.progress.elapsedAgo"
   | "chat.progress.sleepWakeAt"
   | "chat.progress.stage.replyStarted"
@@ -27,22 +25,15 @@ export type RunningProgressTranslateSeat = RunningProgressTranslate &
   RunDurationTranslate;
 
 export interface RunningProgressView {
-  readonly kind: "progress" | "sleep" | "none";
+  readonly kind: "progress" | "sleep";
   /** Stable wording: it changes only when a progress event arrives, so it is safe to announce. */
   readonly text: string;
   /** Age of the confirmed event. It changes every second, so it must stay outside live regions. */
   readonly elapsed?: string;
 }
 
-/** Local IANA timezone name for expected wake-up labels; UTC when unavailable. */
-export function localTimeZone(): string {
-  try {
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return zone && zone.length > 0 ? zone : "UTC";
-  } catch {
-    return "UTC";
-  }
-}
+/** Regular stages stay hidden until no progress event has arrived for this long. */
+const QUIET_PROGRESS_THRESHOLD_MS = 60_000;
 
 function stageLabel(
   stage: NativeThreadProgressStage | "sleepStarted",
@@ -81,19 +72,17 @@ const isDateMs = (value: unknown): value is number =>
  * @param progress - Last progress published by the Host.
  * @param now - Current wall-clock time in milliseconds.
  * @param t - Translate seat supplying progress, clock and duration templates.
- * @param timeZone - IANA timezone named next to the wake time.
  * @param stale - The connection is unconfirmed, so cached progress is reported as history only.
- * @returns stable wording plus the per-second age of the confirmed event.
+ * @returns stable wording plus the per-second age, or undefined when the second line stays hidden.
  */
 export function runningProgressView(
   progress: NativeThreadProgress,
   now: number,
   t: RunningProgressTranslateSeat,
-  timeZone: string = localTimeZone(),
   stale = false,
-): RunningProgressView {
+): RunningProgressView | undefined {
   const sleep = progress.sleep;
-  if (!stale && (sleep || progress.stage === "sleeping")) {
+  if (!stale && progress.stage === "sleeping") {
     const text = stageLabel("sleeping", t);
     const startedAtMs = sleep?.startedAtMs;
     const durationMs = sleep?.durationMs;
@@ -104,16 +93,22 @@ export function runningProgressView(
     const time = formatMessageClock(expectedWakeAtMs, t);
     return {
       kind: "sleep",
-      text: `${text} · ${t("chat.progress.sleepWakeAt", { time, timezone: timeZone })}`,
+      text: `${text} · ${t("chat.progress.sleepWakeAt", { time })}`,
     };
   }
-  if (progress.stage === undefined) return { kind: "none", text: t("chat.progress.none") };
+  if (progress.stage === undefined) return undefined;
   // While unconfirmed, a cached sleep only proves that the wait began, not that it continues.
-  const phase =
-    stale && progress.stage === "sleeping"
-      ? stageLabel("sleepStarted", t)
-      : stageLabel(progress.stage, t);
-  const text = t("chat.progress.lastPhase", { phase });
+  const text = stageLabel(
+    stale && progress.stage === "sleeping" ? "sleepStarted" : progress.stage,
+    t,
+  );
+  const immediate = progress.stage === "sleeping" || progress.stage === "awaitingInput";
+  if (
+    !stale &&
+    !immediate &&
+    !(isDateMs(progress.atMs) && now - progress.atMs > QUIET_PROGRESS_THRESHOLD_MS)
+  )
+    return undefined;
   if (!isDateMs(progress.atMs)) return { kind: "progress", text };
   const duration = formatRunDuration(Math.max(0, now - progress.atMs), t)
     .map((part) => part.text)

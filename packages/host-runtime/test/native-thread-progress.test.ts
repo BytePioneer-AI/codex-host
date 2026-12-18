@@ -63,7 +63,7 @@ it("records explicit item progress and ignores heartbeats, deltas and output-onl
     },
     5_000,
   );
-  progress.observeSnapshotStatus("thread", "active", 6_000);
+  progress.observeSnapshotStatus("thread", "active", progress.revision("thread"));
   progress.observe(
     {
       method: "item/commandExecution/outputDelta",
@@ -356,7 +356,7 @@ it("aligns progress ownership with the active Turn read from a restored snapshot
   progress.resetTransient();
 
   // Still the same Turn: the history fallback is kept and the read is not progress.
-  progress.observeSnapshotActiveTurn("thread", "turn-1");
+  progress.observeSnapshotActiveTurn("thread", "turn-1", progress.revision("thread"));
   expect(progress.snapshot("thread")).toEqual({
     turnId: "turn-1",
     stage: "commandCompleted",
@@ -364,7 +364,7 @@ it("aligns progress ownership with the active Turn read from a restored snapshot
   });
 
   // Another Turn runs now and its start notification was never replayed.
-  progress.observeSnapshotActiveTurn("thread", "turn-2");
+  progress.observeSnapshotActiveTurn("thread", "turn-2", progress.revision("thread"));
   expect(progress.snapshot("thread")).toEqual({ turnId: "turn-2" });
   progress.observe(itemStarted("commandExecution", {}, { turnId: "turn-2", startedAtMs: 5_000 }));
   progress.observe(
@@ -460,6 +460,35 @@ it("trusts only native sleep timing that yields a representable date", () => {
   expect(progress.snapshot("thread")?.sleep).toEqual({ itemId: "sleep-1", startedAtMs: 2_000 });
 });
 
+it("ignores snapshot results that predate live progress for the same Thread", () => {
+  const progress = new NativeThreadProgress();
+  const beforeLive = progress.revision("thread");
+  progress.observe(turnEvent("turn/started", "turn-2", "inProgress"));
+  progress.observe(itemStarted("commandExecution", {}, { turnId: "turn-2", startedAtMs: 5_000 }));
+  progress.observeSnapshotStatus("thread", "idle", beforeLive);
+  progress.observeSnapshotActiveTurn("thread", "turn-1", beforeLive);
+  expect(progress.snapshot("thread")).toEqual({
+    turnId: "turn-2",
+    stage: "toolStarted",
+    atMs: 5_000,
+  });
+
+  // Resolving a request without a Thread ID still advances the owning Thread's revision.
+  progress.observe(waitingRequest(31, "item/tool/requestUserInput", "turn-2"), 6_000);
+  const waitingRevision = progress.revision("thread");
+  progress.observe({ method: "serverRequest/resolved", params: { requestId: 31 } });
+  expect(progress.revision("thread")).not.toBe(waitingRevision);
+  expect(progress.snapshot("thread")).toEqual({
+    turnId: "turn-2",
+    stage: "toolStarted",
+    atMs: 5_000,
+  });
+
+  // A snapshot read that matches the current revision still applies.
+  progress.observeSnapshotStatus("thread", "idle", progress.revision("thread"));
+  expect(progress.snapshot("thread")).toEqual({});
+});
+
 it("publishes progress in the native snapshot only while the Thread is active", async () => {
   const events = new ClientChannelEvents();
   let status: JsonObject = { type: "active", activeFlags: [] };
@@ -525,4 +554,64 @@ it("publishes progress in the native snapshot only while the Thread is active", 
 
   status = { type: "idle" };
   expect((await channel.snapshot("thread", {})).threadProgress).toBeUndefined();
+});
+
+it("keeps progress started during a snapshot read over the stale snapshot status", async () => {
+  const events = new ClientChannelEvents();
+  let status: JsonObject = { type: "idle" };
+  let releaseTurns!: () => void;
+  const turnsGate = new Promise<void>((resolve) => {
+    releaseTurns = resolve;
+  });
+  let markTurnsRequested!: () => void;
+  const turnsRequested = new Promise<void>((resolve) => {
+    markTurnsRequested = resolve;
+  });
+  const request = vi.fn(async (method: string): Promise<NativeClientReply> => {
+    if (method === "thread/resume") return { result: {} };
+    if (method === "thread/read")
+      return {
+        result: {
+          thread: {
+            id: "thread",
+            cwd: "/tmp",
+            modelProvider: "openai",
+            createdAt: 1,
+            updatedAt: 1,
+            status,
+          },
+        },
+      };
+    if (method === "thread/turns/list") {
+      markTurnsRequested();
+      await turnsGate;
+      return { result: { data: [], nextCursor: null } };
+    }
+    throw new Error(method);
+  });
+  const channel = new NativeClientChannel({ events, request, respond: async () => {} });
+  const pending = channel.snapshot("thread", {});
+  // The read reported idle; the new Turn starts while the Turn page is still loading.
+  await turnsRequested;
+  channel.observeMessage(turnEvent("turn/started", "turn-B", "inProgress"));
+  channel.observeMessage(
+    itemStarted("commandExecution", {}, { turnId: "turn-B", startedAtMs: 9_000 }),
+  );
+  releaseTurns();
+  expect((await pending).threadProgress).toEqual({
+    turnId: "turn-B",
+    stage: "toolStarted",
+    atMs: 9_000,
+  });
+
+  // Later events of the Turn that began during the stale read are still accepted.
+  channel.observeMessage(
+    itemStarted("agentMessage", {}, { turnId: "turn-B", startedAtMs: 10_000 }),
+  );
+  status = { type: "active", activeFlags: [] };
+  expect((await channel.snapshot("thread", {})).threadProgress).toEqual({
+    turnId: "turn-B",
+    stage: "replyStarted",
+    atMs: 10_000,
+  });
 });

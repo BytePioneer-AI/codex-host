@@ -80,6 +80,13 @@ function turnIdOf(params: JsonObject): string | undefined {
 export class NativeThreadProgress {
   readonly #states = new Map<string, ThreadProgressState>();
   readonly #requestThreads = new Map<string, string>();
+  /** Per-Thread sequence of live events that changed progress state. */
+  readonly #revisions = new Map<string, number>();
+  #revisionSequence = 0;
+
+  #touch(threadId: string): void {
+    this.#revisions.set(threadId, ++this.#revisionSequence);
+  }
 
   #state(threadId: string): ThreadProgressState {
     let state = this.#states.get(threadId);
@@ -133,6 +140,7 @@ export class NativeThreadProgress {
     if (state.inactive || state.endedTurnIds.has(turnId)) return undefined;
     if (state.turnId === undefined) {
       state.turnId = turnId;
+      this.#touch(threadId);
       return state;
     }
     return state.turnId === turnId ? state : undefined;
@@ -147,6 +155,7 @@ export class NativeThreadProgress {
     if (!options?.keepSleep) delete state.sleep;
     state.stage = stage;
     state.atMs = atMs;
+    this.#touch(state.threadId);
   }
 
   /** Only the native start time is trusted for a sleep; the time the event was
@@ -168,6 +177,7 @@ export class NativeThreadProgress {
       ...(durationMs !== undefined ? { durationMs } : {}),
       ...(isDateMs(sum) ? { expectedWakeAtMs: sum } : {}),
     };
+    this.#touch(state.threadId);
   }
 
   #awaitingSince(state: ThreadProgressState, receivedAtMs: number): void {
@@ -194,7 +204,7 @@ export class NativeThreadProgress {
     this.#requestThreads.delete(key);
     const state = this.#states.get(owner);
     if (!state) return;
-    state.pendingRequests.delete(key);
+    if (state.pendingRequests.delete(key)) this.#touch(owner);
     this.#recomputeAwaiting(state);
   }
 
@@ -267,14 +277,29 @@ export class NativeThreadProgress {
     if (!isRecord(status) || typeof status.type !== "string") return;
     if (status.type !== "active") {
       const state = this.#state(threadId);
+      const changed =
+        !state.inactive ||
+        state.turnId !== undefined ||
+        state.stage !== undefined ||
+        state.atMs !== undefined ||
+        state.sleep !== undefined ||
+        state.awaitingFlags ||
+        state.awaitingSince !== undefined ||
+        state.pendingRequests.size > 0;
       if (state.turnId !== undefined) this.#rememberEnded(state, state.turnId);
       this.#clearProgress(state);
       this.#clearThreadPending(threadId);
       state.inactive = true;
+      if (changed) this.#touch(threadId);
       return;
     }
+    const existing = this.#states.get(threadId);
     const state = this.#state(threadId);
-    state.inactive = false;
+    let changed = existing === undefined;
+    if (state.inactive) {
+      state.inactive = false;
+      changed = true;
+    }
     const waiting =
       Array.isArray(flags) &&
       flags.some((flag) => flag === "waitingOnApproval" || flag === "waitingOnUserInput");
@@ -282,11 +307,14 @@ export class NativeThreadProgress {
       if (!state.awaitingFlags) {
         state.awaitingFlags = true;
         this.#awaitingSince(state, receivedAtMs);
+        changed = true;
       }
     } else if (state.awaitingFlags) {
       state.awaitingFlags = false;
       this.#recomputeAwaiting(state);
+      changed = true;
     }
+    if (changed) this.#touch(threadId);
   }
 
   observe(value: JsonValue, receivedAtMs: number = Date.now()): void {
@@ -303,6 +331,7 @@ export class NativeThreadProgress {
     const threadId = threadIdOf(params);
     if (method === "thread/closed" || method === "thread/deleted") {
       if (!threadId) return;
+      this.#touch(threadId);
       this.#states.delete(threadId);
       this.#clearThreadPending(threadId);
       return;
@@ -317,8 +346,10 @@ export class NativeThreadProgress {
       // late request from an ended or superseded Turn cannot mark the new Turn
       // as waiting.
       const turnId = turnIdOf(params);
-      if (turnId === undefined || this.#acceptTurnEvent(threadId, turnId))
+      if (turnId === undefined || this.#acceptTurnEvent(threadId, turnId)) {
         this.#observeWaitingRequest(threadId, requestId, receivedAtMs);
+        this.#touch(threadId);
+      }
       return;
     }
     if (!threadId) return;
@@ -329,10 +360,16 @@ export class NativeThreadProgress {
       if (!turnId) return;
       const state = this.#state(threadId);
       if (state.endedTurnIds.has(turnId)) return;
-      state.inactive = false;
-      if (state.turnId === turnId) return;
+      if (state.turnId === turnId) {
+        if (!state.inactive) return;
+        state.inactive = false;
+        this.#touch(threadId);
+        return;
+      }
       this.#clearProgress(state);
       state.turnId = turnId;
+      state.inactive = false;
+      this.#touch(threadId);
       return;
     }
     if (method === "turn/completed") {
@@ -345,18 +382,21 @@ export class NativeThreadProgress {
           const created = this.#state(threadId);
           this.#rememberEnded(created, turnId);
           created.inactive = true;
+          this.#touch(threadId);
         }
         return;
       }
       if (turnId && state.turnId !== undefined && state.turnId !== turnId) {
         // A late completion for an older Turn must not clear the new Turn.
         this.#rememberEnded(state, turnId);
+        this.#touch(threadId);
         return;
       }
       if (turnId) this.#rememberEnded(state, turnId);
       this.#clearProgress(state);
       state.inactive = true;
       this.#clearThreadPending(threadId);
+      this.#touch(threadId);
       return;
     }
     if (method === "thread/status/changed") {
@@ -375,17 +415,22 @@ export class NativeThreadProgress {
     }
   }
 
-  /** Keep an explicit idle/snapshot status from being reopened by late native events. */
-  observeSnapshotStatus(
-    threadId: string,
-    statusType: string,
-    receivedAtMs: number = Date.now(),
-  ): void {
+  /** Current live-event revision of a Thread; snapshot reads capture it before
+   * issuing their RPCs so stale results can be recognized afterwards. */
+  revision(threadId: string): number {
+    return this.#revisions.get(threadId) ?? 0;
+  }
+
+  /** Keep an explicit idle/snapshot status from being reopened by late native events.
+   * A non-active snapshot is skipped when live events changed this Thread's progress
+   * after the snapshot read began. */
+  observeSnapshotStatus(threadId: string, statusType: string, expectedRevision: number): void {
     if (statusType === "active") {
       const state = this.#states.get(threadId);
       if (state?.inactive) state.inactive = false;
       return;
     }
+    if (this.revision(threadId) !== expectedRevision) return;
     const state = this.#states.get(threadId);
     if (!state) return;
     if (state.turnId !== undefined) this.#rememberEnded(state, state.turnId);
@@ -397,7 +442,8 @@ export class NativeThreadProgress {
   /** Align progress ownership with the Turn that a restored snapshot reports as
    * in progress. Its start may never be replayed, so a different Turn replaces
    * the stale one; the read itself never counts as progress. */
-  observeSnapshotActiveTurn(threadId: string, turnId: string): void {
+  observeSnapshotActiveTurn(threadId: string, turnId: string, expectedRevision: number): void {
+    if (this.revision(threadId) !== expectedRevision) return;
     const state = this.#state(threadId);
     if (state.turnId === turnId || state.endedTurnIds.has(turnId)) return;
     this.#clearProgress(state);
@@ -411,10 +457,16 @@ export class NativeThreadProgress {
       threadId === undefined ? [...this.#states.values()] : [this.#states.get(threadId)];
     for (const state of states) {
       if (!state) continue;
+      const changed =
+        state.sleep !== undefined ||
+        state.awaitingFlags ||
+        state.awaitingSince !== undefined ||
+        state.pendingRequests.size > 0;
       delete state.sleep;
       state.awaitingFlags = false;
       delete state.awaitingSince;
       state.pendingRequests.clear();
+      if (changed) this.#touch(state.threadId);
     }
     if (threadId === undefined) this.#requestThreads.clear();
     else this.#clearThreadPending(threadId);
@@ -460,5 +512,6 @@ export class NativeThreadProgress {
   clear(): void {
     this.#states.clear();
     this.#requestThreads.clear();
+    this.#revisions.clear();
   }
 }

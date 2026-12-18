@@ -10,12 +10,14 @@ import {
   RELATED_THREADS_HOST_READ_METHOD,
   RELATED_THREADS_LIST_METHOD,
   RELATED_THREADS_READ_METHOD,
+  RELATED_THREADS_TURN_DIFFS_METHOD,
   RELATED_THREAD_HIDDEN_ERROR_CODE,
   type RelatedThreadBodyUnavailableReason,
   type RelatedThreadFollowFrame,
   type RelatedThreadListResponse,
   type RelatedThreadProbeResponse,
   type RelatedThreadReadResponse,
+  type RelatedThreadTurnDiffsResponse,
 } from "@codexhost/shared-contracts";
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import { createChHostClient, type ChHostClient } from "../src/ch-host-client.ts";
@@ -2360,4 +2362,245 @@ it("includeArchived=true returns both active and archived related threads across
     cursor: Buffer.from(JSON.stringify(legacyArchivedCursor)).toString("base64url"),
   });
   assert.deepEqual(legacy, page2);
+});
+
+it("reads scoped turn file diffs only through verified relations and safe read-only history paths", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-related-turn-diffs-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const diffTurn = (id: string): ChTurn => ({
+    id,
+    status: "completed",
+    startedAt: 1_700_000_010,
+    completedAt: 1_700_000_020,
+    items: [
+      { id: `${id}-u`, type: "userMessage", content: [{ type: "text", text: "Edit files" }] },
+      {
+        id: `${id}-fc`,
+        type: "fileChange",
+        status: "completed",
+        changes: [
+          {
+            path: "src/a.ts",
+            kind: { type: "update", move_path: null },
+            diff: "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n",
+          },
+          {
+            path: "src/b.ts",
+            kind: { type: "add" },
+            diff: "--- /dev/null\n+++ b/src/b.ts\n@@ -0,0 +1 @@\n+hello\n",
+          },
+        ],
+      },
+      { id: `${id}-a`, type: "agentMessage", text: "Edited", phase: "final_answer" },
+    ],
+  });
+  const mock = createMockHost();
+  mock.add("parent-1", root);
+  mock.add("other-parent", root);
+  mock.add("ordinary", root);
+  // The target Turn is on the second page of 25 paginated Turns.
+  mock.add("sub-diff", root, {
+    parentThreadId: "parent-1",
+    source: { subAgent: { thread_spawn: { parent_thread_id: "parent-1" } } },
+    threadSource: "subAgentThreadSpawn",
+    turns: [
+      diffTurn("p-1"),
+      ...Array.from({ length: 24 }, (_, i) => makeTurn(`p-${i + 2}`, `Q${i}`, `A${i}`)),
+    ],
+  });
+  mock.add("legacy-diff", root, {
+    historyMode: "legacy",
+    parentThreadId: "parent-1",
+    source: { subAgent: { thread_spawn: { parent_thread_id: "parent-1" } } },
+    turns: [diffTurn("legacy-t1")],
+  });
+  mock.add("ext-side", root, {
+    owner: "external",
+    harnessId: "claude-code",
+    attachedToThreadId: "parent-1",
+    ephemeral: false,
+    turns: [makeTurn("ext-0", "Q", "A"), diffTurn("ext-1")],
+  });
+  mock.add("ext-cold", root, {
+    owner: "external",
+    harnessId: "kimi-code",
+    attachedToThreadId: "parent-1",
+    ephemeral: false,
+    hostReadUnavailableReason: "cold-read-unsupported",
+    turns: [diffTurn("cold-1")],
+  });
+  mock.add("ext-unknown", root, {
+    owner: "external",
+    harnessId: "claude-code",
+    attachedToThreadId: "parent-1",
+    ephemeral: false,
+    hostReadUnavailableReason: "unknown-inherited-boundary",
+    turns: [diffTurn("unknown-1")],
+  });
+  const rpc = new RpcRegistry();
+  const streams = new CapturingStreams();
+  const related = new RelatedThreadsService({ host: mock.host });
+  related.register(rpc, streams);
+  t.after(() => related.close());
+  const readDiffs = (args: Record<string, unknown>) =>
+    rpc.dispatch(RELATED_THREADS_TURN_DIFFS_METHOD, { args });
+  const expectedDiffs = [
+    { path: "src/a.ts", oldText: "old", newText: "new" },
+    { path: "src/b.ts", oldText: null, newText: "hello" },
+  ];
+
+  const paginated = await readDiffs({
+    hostId: "local",
+    parentId: "parent-1",
+    childId: "sub-diff",
+    kind: "subagent",
+    turnId: "p-1",
+  });
+  assert.equal(paginated.ok, true);
+  assert.deepEqual((paginated.value as RelatedThreadTurnDiffsResponse).diffs, expectedDiffs);
+  assert.equal(
+    mock.requests.filter(
+      (r) => r.method === "thread/turns/list" && r.params.threadId === "sub-diff",
+    ).length,
+    2,
+  );
+
+  const filtered = await readDiffs({
+    hostId: "local",
+    parentId: "parent-1",
+    childId: "sub-diff",
+    kind: "subagent",
+    turnId: "p-1",
+    path: "src/b.ts",
+  });
+  assert.equal(filtered.ok, true);
+  assert.deepEqual((filtered.value as RelatedThreadTurnDiffsResponse).diffs, [
+    { path: "src/b.ts", oldText: null, newText: "hello" },
+  ]);
+
+  const legacy = await readDiffs({
+    hostId: "local",
+    parentId: "parent-1",
+    childId: "legacy-diff",
+    kind: "subagent",
+    turnId: "legacy-t1",
+  });
+  assert.equal(legacy.ok, true);
+  assert.deepEqual((legacy.value as RelatedThreadTurnDiffsResponse).diffs, expectedDiffs);
+
+  const external = await readDiffs({
+    hostId: "local",
+    parentId: "parent-1",
+    childId: "ext-side",
+    kind: "sidechat",
+    turnId: "ext-1",
+  });
+  assert.equal(external.ok, true);
+  assert.deepEqual((external.value as RelatedThreadTurnDiffsResponse).diffs, expectedDiffs);
+  assert.equal(
+    mock.requests.some((r) => r.method === "thread/turns/list" && r.params.threadId === "ext-side"),
+    false,
+  );
+  assert.equal(
+    mock.requests.some(
+      (r) =>
+        r.method === "thread/read" &&
+        r.params.includeTurns === true &&
+        r.params.threadId === "ext-side",
+    ),
+    false,
+  );
+  assert.ok(
+    mock.requests.some(
+      (r) =>
+        r.method === RELATED_THREADS_HOST_READ_METHOD &&
+        r.params.mode === "readHistory" &&
+        r.params.childId === "ext-side",
+    ),
+  );
+
+  for (const [childId, turnId] of [
+    ["ext-cold", "cold-1"],
+    ["ext-unknown", "unknown-1"],
+  ] as const) {
+    const unavailable = await readDiffs({
+      hostId: "local",
+      parentId: "parent-1",
+      childId,
+      kind: "sidechat",
+      turnId,
+    });
+    assert.equal(unavailable.ok, false, childId);
+    assert.equal(unavailable.error.code, "related-thread/body-unavailable", childId);
+  }
+
+  const missingTurn = await readDiffs({
+    hostId: "local",
+    parentId: "parent-1",
+    childId: "sub-diff",
+    kind: "subagent",
+    turnId: "missing-turn",
+  });
+  assert.equal(missingTurn.ok, false);
+  assert.equal(missingTurn.error.code, "session/diff-not-found");
+
+  for (const [label, args, expectedCode] of [
+    [
+      "wrong parent",
+      {
+        hostId: "local",
+        parentId: "other-parent",
+        childId: "sub-diff",
+        kind: "subagent",
+        turnId: "p-1",
+      },
+      "related-thread/relation-mismatch",
+    ],
+    [
+      "wrong kind",
+      {
+        hostId: "local",
+        parentId: "parent-1",
+        childId: "sub-diff",
+        kind: "sidechat",
+        turnId: "p-1",
+      },
+      "related-thread/kind-mismatch",
+    ],
+    [
+      "ordinary child",
+      {
+        hostId: "local",
+        parentId: "parent-1",
+        childId: "ordinary",
+        kind: "sidechat",
+        turnId: "p-1",
+      },
+      "related-thread/relation-mismatch",
+    ],
+    [
+      "remote host",
+      {
+        hostId: "remote-peer:p1",
+        parentId: "parent-1",
+        childId: "sub-diff",
+        kind: "subagent",
+        turnId: "p-1",
+      },
+      "related-thread/unsupported-host",
+    ],
+    [
+      "invalid request",
+      { hostId: "local", parentId: "parent-1", childId: "sub-diff", kind: "subagent" },
+      "related-thread/invalid-request",
+    ],
+  ] as const) {
+    const res = await readDiffs(args);
+    assert.equal(res.ok, false, label);
+    assert.equal(res.error.code, expectedCode, label);
+  }
+  assert.equal(
+    mock.requests.some((r) => r.method === "thread/resume" || r.method === "turn/start"),
+    false,
+  );
 });

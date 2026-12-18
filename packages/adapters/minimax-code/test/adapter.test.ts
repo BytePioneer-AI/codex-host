@@ -1001,6 +1001,34 @@ test("does not restart the idle window for non-progress updates", async () => {
   await session.close();
 }, 2_500);
 
+test("does not let a previous Turn's background Subagent updates extend the idle window", async () => {
+  await adapter.close();
+  adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {
+    promptIdleTimeoutMs: 400,
+  });
+  const session = value(await adapter.open({ kind: "create", cwd }));
+  const outputs = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute(start("spawn children")));
+  expect((await completed(outputs)).outcome).toMatchObject({ status: "succeeded" });
+  const nextTurnId = hostTurnIdSchema.parse("30000000-1111-4222-8333-444444444444");
+  value(await session.execute(start("idle old delegation", nextTurnId)));
+  const result = await completed(outputs);
+  expect(result.outcome).toMatchObject({
+    status: "failed",
+    error: { code: "unavailable", message: "MiniMax Code ACP request timed out" },
+  });
+  expect(result.items).toContainEqual(
+    expect.objectContaining({
+      kind: "event",
+      event: expect.objectContaining({
+        type: "subagent.state.changed",
+        nativeSubagentId: `mvs_${"2".repeat(32)}`,
+      }),
+    }),
+  );
+  await session.close();
+}, 3_000);
+
 test("keeps active cancellation independent of the idle timer", async () => {
   await adapter.close();
   adapter = new MiniMaxCodeAdapter({ ...process.env, MINIMAX_DATA_DIR: data }, launcher, {

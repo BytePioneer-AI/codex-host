@@ -240,9 +240,10 @@ export class MiniMaxSession implements HarnessSession {
       sessionUpdate: (params) => this.#update(params),
       extNotification: (method, params) => {
         if (method === DELEGATION_UPDATE && this.#sessionId && !this.#closing && !this.#fault) {
-          const changed = this.#subagents.observe(this.#sessionId, params);
           const turn = this.#active;
-          if (changed && turn) this.#progress(turn);
+          const activeTurnId = turn && !turn.settled ? turn.id : undefined;
+          if (this.#subagents.observe(this.#sessionId, params, activeTurnId) && turn)
+            this.#progress(turn);
         }
       },
       requestPermission: (params) => this.#permission(params),

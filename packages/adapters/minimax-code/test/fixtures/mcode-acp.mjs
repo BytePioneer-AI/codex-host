@@ -739,6 +739,17 @@ if (process.argv.includes("--version")) {
           });
           break;
         }
+        if (input === "idle old delegation") {
+          let beat = 0;
+          const progress = () => {
+            beat += 1;
+            const status = beat % 2 === 0 ? "running" : "completed";
+            delegation([member(backgroundId, sessionId, status, 400 + beat)]);
+            later(60, progress);
+          };
+          progress();
+          break;
+        }
         if (input === "idle noise") {
           journal("idle-noise", "idle-noise-output", input, undefined, "failed");
           const foreignId = `mvs_${"9".repeat(32)}`;

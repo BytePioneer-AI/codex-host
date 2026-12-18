@@ -148,9 +148,10 @@ export class MiniMaxSubagents {
     return true;
   }
 
-  observe(parent: string, params: unknown): boolean {
+  /** Updates session-wide delegation state; returns true only for a new observation on a child spawned by `activeTurnId`. */
+  observe(parent: string, params: unknown, activeTurnId?: HostTurnId): boolean {
     if (this.#closed) return false;
-    let changed = false;
+    let activeProgress = false;
     const data = record(params);
     const snapshot = record(data?.snapshot);
     if (
@@ -189,11 +190,10 @@ export class MiniMaxSubagents {
         continue;
       if (!child) {
         remember(this.#observations, id, observation);
-        changed = true;
         continue;
       }
       child.observation = observation;
-      changed = true;
+      if (activeTurnId !== undefined && child.turnId === activeTurnId) activeProgress = true;
       const status = subagentStatus(member.status);
       const resultSummary = status ? child.summary : `MiniMax Code status: ${member.status}`;
       if (
@@ -226,7 +226,7 @@ export class MiniMaxSubagents {
       }
       this.#invalidate(child);
     }
-    return changed;
+    return activeProgress;
   }
 
   finish(turnId: HostTurnId): void {

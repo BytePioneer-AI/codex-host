@@ -43,7 +43,10 @@ import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
 import { hasCompletedOfficialTurn, isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
-import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
+import {
+  isNoRolloutFoundError,
+  recoverZeroTurnOfficialHandoffArchive,
+} from "./native-handoff-zero-turn-archive.js";
 import { readThreadHandoffHistoryPage } from "./thread-handoff.js";
 import {
   ExternalThreadPrewarms,
@@ -2117,6 +2120,9 @@ export class AppServerHost {
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       discardUnstartedThread: (id) =>
         maintenanceOperation(() => this.#discardUnstartedExternalDraft(id)),
+      knownHarnesses: () => ["codex", ...this.#externalAdapters.keys()],
+      archiveThread: (id, harnessId) =>
+        maintenanceOperation(() => this.#archiveGroupMemberThread(id, harnessId)),
       getRemoteRole: (hostId, slug) => this.#remoteGroupMembers.getRole(hostId, slug),
       getRemoteThread: (hostId, id) => this.#remoteGroupMembers.getThread(hostId, id),
       createRemoteThread: (input) =>
@@ -2288,6 +2294,18 @@ export class AppServerHost {
               groups: {
                 listForThread: (threadId, callerThreadId) =>
                   this.#groups.listForThread(threadId, callerThreadId),
+                createFromCli: (input, callerThreadId) =>
+                  this.#waitForPlugins().then(() =>
+                    this.#groups.createFromCli(input, callerThreadId),
+                  ),
+                addMemberFromCli: (input, callerThreadId) =>
+                  this.#waitForPlugins().then(() =>
+                    this.#groups.addMemberFromCli(input, callerThreadId),
+                  ),
+                removeMemberFromCli: (input, callerThreadId) =>
+                  this.#groups.removeMemberFromCli(input, callerThreadId),
+                deleteFromCli: (input, callerThreadId) =>
+                  this.#groups.deleteFromCli(input, callerThreadId),
                 read: (input, callerThreadId) => this.#groups.read(input, callerThreadId),
                 readMemoryFromCli: (input, callerThreadId) =>
                   this.#groups.readMemoryFromCli(input, callerThreadId),
@@ -5243,6 +5261,66 @@ export class AppServerHost {
       .catch((error: unknown) => this.#diagnose(error));
     this.clientEvents.changed(threadId, "thread/deleted");
     return true;
+  }
+
+  async #archiveGroupMemberThread(
+    threadId: HostThreadId,
+    harnessId: HarnessId,
+  ): Promise<{
+    archived: boolean;
+    discarded?: boolean;
+    alreadyArchived?: boolean;
+  }> {
+    if (harnessId !== "codex") {
+      const existing = await this.#repository.find(threadId);
+      if (!existing || existing.archived) {
+        return { archived: false, alreadyArchived: true };
+      }
+      if (await this.#discardUnstartedExternalDraft(threadId)) {
+        return { archived: true, discarded: true };
+      }
+      const reply = await this.handleClientRequest("thread/archive", { threadId });
+      if (!("error" in reply)) {
+        return { archived: true };
+      }
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        reply.error.message || "Failed to archive Thread",
+      );
+    }
+    const reply = await this.handleClientRequest("thread/archive", { threadId });
+    if (!("error" in reply)) {
+      return { archived: true };
+    }
+    if (isNoRolloutFoundError(threadId, reply.error)) {
+      const confirmed = await this.#confirmNativeThreadArchivedState(threadId).catch(() => ({
+        confirmed: false,
+      }));
+      if (confirmed.confirmed) {
+        return { archived: false, alreadyArchived: true };
+      }
+      const recovered = await recoverZeroTurnOfficialHandoffArchive({
+        threadId,
+        archiveError: reply.error,
+        hasThreadHandoff: async () => true,
+        confirmArchived: (id) => this.#confirmNativeThreadArchivedState(id),
+        requestOfficial: (method, params) => this.#requestOfficial(method, params, false),
+        forgetDeletedThread: (id) => this.#forgetDeletedThread(id),
+        notifyDeleted: async (id) => {
+          await this.#writer
+            .json({ method: "thread/deleted", params: { threadId: id } })
+            .catch((error: unknown) => this.#diagnose(error));
+          this.clientEvents.changed(id, "thread/deleted");
+        },
+      });
+      if (recovered) {
+        return { archived: true, discarded: true };
+      }
+    }
+    throw new DelegationControlError(
+      "DELEGATION_FAILED",
+      reply.error.message || "Failed to archive Thread",
+    );
   }
 
   /** The live owners behind the explicit recycle and the read-only Account snapshot list. */

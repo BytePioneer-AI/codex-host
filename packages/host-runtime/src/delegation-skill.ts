@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const SKILL_VERSION = 17;
+const SKILL_VERSION = 18;
 export const DELEGATION_SKILL_NAME = "codexhost-delegation";
 const SKILL_RELATIVE_PATH = path.join("skills", DELEGATION_SKILL_NAME, "SKILL.md");
 const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
@@ -39,6 +39,8 @@ const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "1ff56f80948aae392c908ae87e7c3763d329c60fd305c4b1f1a29cf32b8f93a3",
   // v16, before default watch on managed delegate start and thread watch-all guidance.
   "112f34807620f49b327f32d34345c100f9bea5515602acdc71592f7021c0ebf4",
+  // v17, before group create / member add|remove / delete CLI guidance.
+  "34b5b56407818aa394d91fc3362c2e28a88bdb16242e43bf612dced6872e8c72",
 ];
 
 export const CODEXHOST_DELEGATION_SKILL = `---
@@ -117,6 +119,14 @@ the user.
 
 Report the result returned by read or a completed wait, together with the target
 agent, status, and a labeled task link. Keep internal tracking IDs in tool calls.
+
+For multi-agent Group Chats (shared room context and @mentions, as distinct from
+independent \`delegate start\` child Threads), use \`codexhost group create\` with
+\`--name\`, \`--cwd\`, and repeated \`--member\` specs (Role slug, Harness ID, or
+existing Thread) instead of automating the desktop UI, then \`group member
+add|remove\`, \`group post\`, \`group read\`, and \`group delete --archive-threads\` to
+manage or clean up the room. Run \`codexhost group --help\` and
+\`codexhost group create --help\` for exact options and syntax.
 `;
 
 const CURRENT_DIGEST = createHash("sha256").update(CODEXHOST_DELEGATION_SKILL).digest("hex");

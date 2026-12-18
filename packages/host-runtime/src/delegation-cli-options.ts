@@ -8,7 +8,10 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--message",
   "--content",
   "--note",
+  "--name",
   "--title",
+  "--description",
+  "--memory",
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
 const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);
@@ -16,6 +19,8 @@ const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--n
 const BOOLEAN_VALUE_OR_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
   "--refresh",
   "--refresh-account",
+  "--archive-threads",
+  "--include-recent-history",
 ]);
 /** Options that may be given more than once; every value is kept in order. */
 const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref"]);

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 import { GROUPS_LIST_METHOD, type GroupRoom } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
-import { WebGroups } from "../src/groups.ts";
+import { WebGroups, type WebGroupsSidebarVisibility } from "../src/groups.ts";
 import { RemoteSessions } from "../src/remote-sessions.ts";
 import {
   MAX_INDEXED_MESSAGE_BYTES,
@@ -909,6 +909,62 @@ it("preserves archived and page-2+ sessions across restarts, hydrates hidden gro
   } finally {
     checkDb.close();
   }
+});
+
+it("rechecks stale hidden sessions after hydration and purges only those still hidden", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-search-visibility-"));
+  const dbPath = join(root, SEARCH_INDEX_FILENAME);
+  const index = new SessionMessageSearchIndex(dbPath);
+  const host = new FakeChHost();
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    dbPath,
+  );
+  t.after(async () => {
+    await sessions.close();
+    index.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const ids = ["now-visible", "still-hidden"];
+  let current: WebGroupsSidebarVisibility = {
+    hiddenIds: new Set(ids),
+    visibleIds: new Set(),
+    stale: true,
+  };
+  const hydration = Promise.withResolvers<WebGroupsSidebarVisibility>();
+  sessions.setHiddenGroupVisibilityProvider(
+    () => current,
+    () => hydration.promise,
+  );
+  for (const sessionId of ids) {
+    host.add(sessionId, root);
+    index.replaceSession(sessionId, [{ seq: 1, role: "user", body: "cached", createdAt: 1 }], 1);
+    assert.ok((await rpc.dispatch("session/projections", { args: { request: { sessionId } } })).ok);
+  }
+
+  // Inspect the index directly: session/search would filter hits and trigger its own cleanup.
+  const before = index.search("cached");
+  assert.deepEqual(before.items.map((hit) => hit.sessionId).sort(), ids);
+  hydration.resolve({ hiddenIds: new Set(ids), visibleIds: new Set() });
+  // A newer update makes one session visible before the hydration continuation runs.
+  current = { hiddenIds: new Set(["still-hidden"]), visibleIds: new Set(["now-visible"]) };
+  await hydration.promise;
+  assert.deepEqual(
+    index.search("cached").items,
+    before.items.filter((hit) => hit.sessionId === "now-visible"),
+  );
 });
 
 it("does not delete or rebuild the database on non-corruption transient errors", (t) => {

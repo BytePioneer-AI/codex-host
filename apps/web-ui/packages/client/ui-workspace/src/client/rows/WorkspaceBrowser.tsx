@@ -1290,6 +1290,18 @@ function SessionTree({
     for (const root of rootGroups) visit(root, root.key);
     return roots;
   }, [childrenByParent, rootGroups]);
+  const currentGroupAncestors = useMemo(() => {
+    const keys = new Set<string>();
+    if (currentGroup === undefined || !rootKeyOf.has(currentGroup)) return keys;
+    for (
+      let parent = parents.get(currentGroup);
+      parent !== undefined;
+      parent = parents.get(parent)
+    ) {
+      keys.add(parent);
+    }
+    return keys;
+  }, [currentGroup, parents, rootKeyOf]);
   const keptWorkspaceRoots = useMemo(() => {
     const keys = new Set<string>();
     for (const key of [currentGroup, revealGroup]) {
@@ -1775,6 +1787,10 @@ function SessionTree({
             copyWorkingDirectory={copyWorkingDirectory}
             newShortcut={shortcuts.find((row) => row.id === "session.new")}
             group={group}
+            currentLocation={
+              group.key === currentGroup ||
+              (!group.expanded && currentGroupAncestors.has(group.key))
+            }
             foldedActivity={foldedActivity}
             showHost={!singleRemoteHostScoped}
             home={home}

@@ -27,11 +27,14 @@ import type { SharedThreadBridge } from "./shared-thread-bridge.js";
 import type { StoredThreadSummaryV1 } from "@codexhost/mapping-store";
 import type { ThreadTree } from "./thread-tree.js";
 
-async function waitForInitialReads(reads: Promise<void>): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const timer = setTimeout(resolve, INITIAL_REPLY_BUDGET_MS);
+/** A batch denied a read slot returns the first Thread it could not start. */
+type ReadBatch = Promise<string | undefined>;
+
+async function waitForInitialReads(reads: ReadBatch): ReadBatch {
+  const { promise, resolve } = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => resolve(undefined), INITIAL_REPLY_BUDGET_MS);
   try {
-    await Promise.race([reads, promise]);
+    return await Promise.race([reads, promise]);
   } finally {
     clearTimeout(timer);
   }
@@ -294,7 +297,7 @@ export class ThreadTreeWatch {
   #seatRetryAt = 0;
   #seatRetryTimer: NodeJS.Timeout | undefined;
   /** Read batches still in flight, and the official reads that have updated a node so far. */
-  readonly #readBatches = new Set<Promise<void>>();
+  readonly #readBatches = new Set<ReadBatch>();
   #officialUpdates = 0;
   #lastOfficialUpdate: string | undefined;
   #last: string | undefined;
@@ -439,6 +442,7 @@ export class ThreadTreeWatch {
     this.#pendingOfficialSet.clear();
     this.#cachedStructure = undefined;
     this.changed();
+    if (this.#refreshSeats()) this.#seats?.notify();
   }
 
   /** Native Codex became ready: end the read cooldown, so official Threads are read at once. */
@@ -559,22 +563,17 @@ export class ThreadTreeWatch {
       seats.nodes.set(id, undefined);
       if (!this.#read.has(id)) candidates.push(id);
     }
-    if (candidates.length && Date.now() >= this.#seatRetryAt) {
-      await waitForInitialReads(this.#startReads(candidates, "groups"));
-    }
+    const deferred =
+      candidates.length && Date.now() >= this.#seatRetryAt
+        ? await waitForInitialReads(this.#startReads(candidates, "groups"))
+        : undefined;
     const nodes = this.#buildNodes(threads.keys(), external, threads);
     for (const id of seats.nodes.keys()) seats.nodes.set(id, nodes[id]);
-    if (seats.nodes.size && this.#readBatches.size) {
-      this.#notifyAfterReads(() => {
-        if (this.#seats !== seats) return;
-        for (const id of seats.nodes.keys()) {
-          if (this.#refreshSeat(id, true)) {
-            seats.notify();
-            return;
-          }
-        }
-        // Other reads may have occupied all slots when the group list arrived.
-        if (candidates.length && Date.now() >= this.#seatRetryAt) this.#notifyUnreadSeats();
+    if (seats.nodes.size && (this.#readBatches.size || deferred)) {
+      this.#notifyAfterReads((updatedId) => {
+        if (this.#seats !== seats || (!updatedId && !deferred)) return;
+        if (updatedId && this.#refreshSeats()) seats.notify();
+        else if (candidates.length && Date.now() >= this.#seatRetryAt) this.#notifyUnreadSeats();
       });
     } else if (
       this.#seats === seats &&
@@ -598,7 +597,16 @@ export class ThreadTreeWatch {
     }
   }
 
-  #refreshSeat(id: string, fromRead = false): boolean {
+  #refreshSeats(): boolean {
+    if (!this.#seats) return false;
+    let changed = false;
+    for (const id of this.#seats.nodes.keys()) {
+      if (this.#refreshSeat(id, true)) changed = true;
+    }
+    return changed;
+  }
+
+  #refreshSeat(id: string, includeTimestamp = false): boolean {
     const seats = this.#seats;
     const before = seats?.nodes.get(id);
     if (!seats || !before) return false;
@@ -616,7 +624,7 @@ export class ThreadTreeWatch {
       before.status !== node.status ||
       before.archived !== node.archived ||
       before.title !== node.title ||
-      (fromRead && before.updatedAtMs !== node.updatedAtMs)
+      (includeTimestamp && before.updatedAtMs !== node.updatedAtMs)
     );
   }
 
@@ -731,6 +739,7 @@ export class ThreadTreeWatch {
       handoffRecords,
       projectedInitial.delegations,
     );
+    let deferred: string | undefined;
     // The externalOnly Host also answers on-demand reads for Web extensions, which need the
     // titles and states of official Threads. After a failed request, reads wait out the cooldown.
     if ((!this.options.externalOnly || onDemand) && Date.now() < this.#officialRetryAt) {
@@ -744,7 +753,7 @@ export class ThreadTreeWatch {
       );
       const reads = this.#startReads(candidates, onDemand ? "snapshot" : "watch");
       if (initial) {
-        await waitForInitialReads(reads);
+        deferred = await waitForInitialReads(reads);
         const projectedAfterReads = projectEdges();
         if (
           !onDemand &&
@@ -769,11 +778,11 @@ export class ThreadTreeWatch {
         }
       }
     }
-    // An on-demand reply leaves out reads still in flight, its own or a Desktop watch's. Pushes to
-    // Desktop subscriptions do not reach Web, so tell Web to read again once those reads finish.
-    if (onDemand && this.#readBatches.size > 0) {
-      this.#notifyAfterReads(() => {
-        const id = this.#lastOfficialUpdate;
+    // Desktop pushes do not reach Web. A full pool also leaves Web waiting for a refresh,
+    // even when none of the occupying reads produce metadata.
+    if (onDemand && (this.#readBatches.size || deferred)) {
+      this.#notifyAfterReads((updatedId) => {
+        const id = deferred && Date.now() >= this.#officialRetryAt ? deferred : updatedId;
         if (id !== undefined) this.options.events.changed(id, "codexhost/thread/tree/changed");
       });
     }
@@ -784,17 +793,20 @@ export class ThreadTreeWatch {
     return this.#buildSnapshotFromStructure(external, bounded);
   }
 
-  #startReads(ids: string[], source: ReadSource): Promise<void> {
+  #startReads(ids: string[], source: ReadSource): ReadBatch {
     const reads = this.#readInitial(ids, source);
     this.#readBatches.add(reads);
     void reads.finally(() => this.#readBatches.delete(reads)).catch(() => undefined);
     return reads;
   }
 
-  #notifyAfterReads(notify: () => void): void {
+  #notifyAfterReads(notify: (updatedId: string | undefined) => void): void {
+    const generation = this.#officialGeneration;
     const updates = this.#officialUpdates;
-    void Promise.allSettled([...this.#readBatches]).then(() => {
-      if (this.#officialUpdates !== updates && !this.#closed) notify();
+    void Promise.allSettled(this.#readBatches).then(() => {
+      if (!this.#closed && generation === this.#officialGeneration) {
+        notify(this.#officialUpdates !== updates ? this.#lastOfficialUpdate : undefined);
+      }
     });
   }
 
@@ -939,7 +951,7 @@ export class ThreadTreeWatch {
     }
   }
 
-  async #readInitial(ids: string[], source: ReadSource): Promise<void> {
+  async #readInitial(ids: string[], source: ReadSource): ReadBatch {
     const allowEmptySubscriptions = source !== "watch";
     const seats = source === "groups";
     const generation = this.#officialGeneration;
@@ -1040,7 +1052,7 @@ export class ThreadTreeWatch {
         this.#rescanOnReadSlot = false;
         this.changed();
       }
-      return;
+      return first.exhausted ? ids[0] : undefined;
     }
 
     // Drain queued remaining waves incrementally without rebuilding the entire tree or

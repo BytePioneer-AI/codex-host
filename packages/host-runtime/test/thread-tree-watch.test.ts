@@ -616,11 +616,90 @@ it("refreshes groups only when a watched seat's visible state changes", async ()
     await expectUpdate({ status: "running" });
     observe("turn/completed", { turn: { id: "current" } });
     await expectUpdate({ status: "idle" });
+
+    observe("turn/started", { turn: { id: "interrupted" } });
+    await expectUpdate({ status: "running" });
+    watch.resetOfficial();
+    watch.resetOfficial();
+    watch.officialReady();
+    await expectUpdate({ status: "idle" });
   } finally {
     watch.close();
     vi.useRealTimers();
   }
 });
+
+it.each(["missing tree", "missing seats", "failed seats", "reset", "closed"])(
+  "only wakes a live blocked reader when all four slots yield no metadata (%s)",
+  async (blocker) => {
+    vi.useFakeTimers();
+    const release = Promise.withResolvers<void>();
+    const events = new ClientChannelEvents();
+    const changes: string[] = [];
+    const stop = events.subscribe((event) => {
+      if (event.type === "groups-changed") changes.push(event.type);
+      if (event.type === "changed") changes.push(event.method);
+    });
+    const treeBusy = blocker === "missing tree";
+    const seats = new Map(["seat", "seat2", "seat3", "seat4"].map((id) => [id, undefined]));
+    const watch = new ThreadTreeWatch({
+      codexHome: path.resolve("fixture-codex-home"),
+      tree: {
+        readWithDelegations: async () => ({
+          delegations: {},
+          parents: { child: "parent", second: "parent", third: "parent" },
+        }),
+      },
+      repository: { listSummaries: async () => [] },
+      events,
+      externalOnly: true,
+      localStatus: () => undefined,
+      waiting: () => false,
+      readOfficial: async (id) => {
+        if (seats.has(id) !== treeBusy) {
+          await release.promise;
+          if (blocker === "failed seats") throw new Error("seat read failed");
+          return { error: { code: -32600, message: "Thread not found" } };
+        }
+        return { result: { thread: { id, name: `${id} title` } } };
+      },
+      send: async () => {},
+      diagnose: (error) => {
+        throw error;
+      },
+    });
+    const list = () => watch.readNodes(seats, new Map(), () => events.groupsChanged());
+    const readBlocked = async () =>
+      treeBusy ? (await list()).seat : (await watch.readSnapshot()).nodes.child;
+    try {
+      const busy = treeBusy ? watch.readSnapshot() : list();
+      await vi.advanceTimersByTimeAsync(200);
+      await busy;
+      expect((await readBlocked())?.status).toBe("unknown");
+      expect(changes).toEqual([]);
+
+      if (blocker === "reset") watch.resetOfficial();
+      if (blocker === "closed") watch.close();
+      release.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      if (blocker === "reset" || blocker === "closed") {
+        expect(changes).toEqual([]);
+        return;
+      }
+      expect(changes.splice(0)).toEqual([
+        treeBusy ? "groups-changed" : "codexhost/thread/tree/changed",
+      ]);
+      expect((await readBlocked())?.title).toBe(treeBusy ? "seat title" : "child title");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(changes).toEqual(blocker === "failed seats" ? ["groups-changed"] : []);
+    } finally {
+      release.resolve();
+      stop();
+      watch.close();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("retries seat metadata after cooldown without backing off unrelated tree reads", async () => {
   vi.useFakeTimers();
@@ -662,7 +741,7 @@ it("retries seat metadata after cooldown without backing off unrelated tree read
     expect((await list()).seat?.title).toBeUndefined();
     expect(changes).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect({ title: tree.nodes.child?.title, changes }).toEqual({
+    expect({ title: tree.nodes.child?.title, changes: changes.splice(0) }).toEqual({
       title: "child title",
       changes: ["groups-changed"],
     });
@@ -670,13 +749,14 @@ it("retries seat metadata after cooldown without backing off unrelated tree read
 
     // A persistent failure must not drive a groups-changed / groups/list loop.
     watch.resetOfficial();
+    expect(changes.splice(0)).toEqual(["groups-changed"]);
     available = false;
     await list();
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(changes).toEqual(["groups-changed", "groups-changed"]);
+    expect(changes).toEqual(["groups-changed"]);
     await list();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(changes).toEqual(["groups-changed", "groups-changed"]);
+    expect(changes).toEqual(["groups-changed"]);
     changes.length = 0;
     watch.officialReady();
     watch.officialReady();

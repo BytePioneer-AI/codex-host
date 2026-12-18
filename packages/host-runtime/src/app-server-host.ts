@@ -2091,6 +2091,7 @@ export class AppServerHost {
     });
     this.#groups = new GroupRoomHost({
       store: this.#repository,
+      dataDir: codexhostHome,
       roomLocks: options.remoteControlGroupRooms?.locks,
       environment: hostEnv,
       allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),

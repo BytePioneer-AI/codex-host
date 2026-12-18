@@ -225,7 +225,7 @@ export interface RelatedThreadsServiceOptions {
   readonly resolveAlias?: (id: string) => string;
   readonly harnessName?: (harnessId: string) => Promise<string>;
   readonly isHostOnline?: () => boolean;
-  readonly webImages?: Pick<WebImages, "idForPath">;
+  readonly webImages?: Pick<WebImages, "idForPath" | "prepare">;
   readonly readLocalImage?: (filePath: string, options?: ReadImageFileOptions) => Promise<Buffer>;
   readonly reconcileInteractions?: (threadId: string) => void;
   readonly maxInflightImageBytes?: number;
@@ -264,7 +264,7 @@ export class RelatedThreadsService {
   private readonly resolveAlias: (id: string) => string;
   private readonly harnessName: (harnessId: string) => Promise<string>;
   private readonly isHostOnline: () => boolean;
-  private readonly webImages?: Pick<WebImages, "idForPath">;
+  private readonly webImages?: Pick<WebImages, "idForPath" | "prepare">;
   private readonly readLocalImage: (
     filePath: string,
     options?: ReadImageFileOptions,
@@ -1542,6 +1542,8 @@ export class RelatedThreadsService {
       thread: verified.thread,
       text: parsed.data.text,
       ...(parsed.data.quotes !== undefined ? { quotes: parsed.data.quotes } : {}),
+      ...(parsed.data.images !== undefined ? { images: parsed.data.images } : {}),
+      ...(this.webImages ? { webImages: this.webImages } : {}),
       ...(parsed.data.model !== undefined ? { model: parsed.data.model } : {}),
       ...(parsed.data.reasoningEffort !== undefined
         ? { reasoningEffort: parsed.data.reasoningEffort }

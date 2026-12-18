@@ -156,14 +156,7 @@ impl Owner {
 
 #[cfg(any(target_os = "linux", test))]
 fn stripped_deleted_executable(observed: &Path) -> Option<PathBuf> {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    let original = observed
-        .as_os_str()
-        .as_bytes()
-        .strip_suffix(b" (deleted)")?;
-    (!observed.exists()).then(|| PathBuf::from(OsStr::from_bytes(original)))
+    codexhost_platform::strip_deleted_linux_executable(observed)
 }
 
 fn same_executable(expected: &Path, observed: &Path) -> bool {
@@ -172,14 +165,29 @@ fn same_executable(expected: &Path, observed: &Path) -> bool {
     }
     #[cfg(target_os = "linux")]
     if let Some(original) = stripped_deleted_executable(observed) {
-        return original == expected;
+        return original == expected || original.canonicalize().ok().as_deref() == Some(expected);
     }
     false
 }
 
-fn is_current_installation(executable: &Path) -> Result<bool> {
-    let current = std::env::current_exe()?.canonicalize()?;
+fn is_current_installation_for(
+    current_exe: &Path,
+    executable: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> Result<bool> {
+    let current = codexhost_platform::canonicalize_observed_executable_with(
+        current_exe,
+        allow_linux_deleted_suffix,
+    )?;
     Ok(same_executable(&current, executable))
+}
+
+fn is_current_installation(executable: &Path) -> Result<bool> {
+    is_current_installation_for(
+        &std::env::current_exe()?,
+        executable,
+        cfg!(target_os = "linux"),
+    )
 }
 
 fn check_installation(executable: &Path) -> Result<()> {

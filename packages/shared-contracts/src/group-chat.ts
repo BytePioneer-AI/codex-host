@@ -2,6 +2,7 @@ import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_MEMORY_MIN_BYTES,
@@ -34,6 +35,10 @@ import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_PREFIX,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
   GROUP_ATTACHMENT_IMAGE_MAX_PIXELS,
   GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
@@ -71,6 +76,7 @@ export {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_RESET_MEMBER_METHOD,
   GROUPS_RESET_MEMBERS_METHOD,
+  GROUPS_RPC_METHODS,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -79,6 +85,7 @@ export {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  type GroupsRpcMethod,
   groupMemberThreadKey,
   hasPrivateGroupInput,
   isGroupMessageVisibleToMember,
@@ -86,6 +93,7 @@ export {
   LEGACY_MAX_GROUP_AGENT_HOPS,
   MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
+  buildGroupFileAttachmentId,
   formatGroupMemberMentionLink,
   formerThreadIdsAfterRebind,
   groupUtf8ByteLength,
@@ -102,6 +110,7 @@ export {
   type GroupMentionSegment,
   type ParsedGroupContextEntry,
   type ParsedGroupContextMessage,
+  type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 
 export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
@@ -272,7 +281,7 @@ export const groupRoomSummarySchema = groupRoomSchema;
 
 export const groupAttachmentSchema = z.object({
   kind: z.enum(["image", "file"]),
-  attachmentId: nonblankString.max(256),
+  attachmentId: nonblankString.max(GROUP_ATTACHMENT_ID_MAX_LENGTH),
   name: nonblankString.max(256),
   path: nonblankString.max(4096),
   bytes: nonnegativeInteger,
@@ -764,7 +773,7 @@ export const groupsUploadAttachmentResultSchema = z.object({
 export const groupsReadAttachmentImageParamsSchema = z
   .strictObject({
     ...roomIdentity,
-    attachmentId: nonblankString.max(256).optional(),
+    attachmentId: nonblankString.max(GROUP_ATTACHMENT_ID_MAX_LENGTH).optional(),
     path: nonblankString.max(4096).optional(),
   })
   .refine(

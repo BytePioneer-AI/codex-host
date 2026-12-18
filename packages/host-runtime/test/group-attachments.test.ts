@@ -1,14 +1,24 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  groupsPostMessageParamsSchema,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { GroupRoomHost, type GroupRoomStore } from "../src/group-room-host.js";
@@ -317,6 +327,112 @@ describe("group attachments and controlled local file open", () => {
       path.join("web", "attachments", "files", expectedTextHash, ".._.._etc_passwd"),
     );
     expect(readFileSync(String(fileAttachment.path))).toEqual(textBytes);
+  });
+
+  it("bounds CJK web-file attachmentIds to <= 256 chars for schema validation and handles lone surrogates and Windows superscript reserved names", async () => {
+    const { room, rpc } = createFixture();
+    const payload = Buffer.from("cjk filename test", "utf8");
+
+    for (const rawName of [`${"中".repeat(21)}.txt`, `${"中".repeat(40)}.txt`]) {
+      const uploadReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+        roomId: room.roomId,
+        name: rawName,
+        mediaType: "text/plain",
+        dataBase64: payload.toString("base64"),
+      });
+      expect("result" in uploadReply).toBe(true);
+      const attachment = (
+        uploadReply as {
+          result: { attachment: { kind: string; attachmentId: string; name: string } };
+        }
+      ).result.attachment;
+      expect(attachment.kind).toBe("file");
+      expect(attachment.attachmentId.length).toBeLessThanOrEqual(GROUP_ATTACHMENT_ID_MAX_LENGTH);
+      expect(
+        groupsPostMessageParamsSchema.safeParse({
+          roomId: room.roomId,
+          content: "",
+          attachments: [attachment],
+        }).success,
+      ).toBe(true);
+    }
+
+    const surrogateReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "bad\ud800name.txt",
+      mediaType: "text/plain",
+      dataBase64: payload.toString("base64"),
+    });
+    expect("result" in surrogateReply).toBe(true);
+    const surrogateAttachment = (
+      surrogateReply as { result: { attachment: { attachmentId: string; name: string } } }
+    ).result.attachment;
+    expect(surrogateAttachment.name).toBe("bad\ufffdname.txt");
+    expect(
+      groupsPostMessageParamsSchema.safeParse({
+        roomId: room.roomId,
+        content: "",
+        attachments: [surrogateAttachment],
+      }).success,
+    ).toBe(true);
+
+    const reservedReply = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "COM¹.txt",
+      mediaType: "text/plain",
+      dataBase64: payload.toString("base64"),
+    });
+    expect("result" in reservedReply).toBe(true);
+    expect(
+      (reservedReply as { result: { attachment: { name: string } } }).result.attachment.name,
+    ).toBe("_COM¹.txt");
+  });
+
+  it("publishes raster images atomically via temp file + link without leaving temp files or downgrading storage errors", async () => {
+    const { dataDir, outsideDir, room, rpc } = createFixture();
+
+    // First upload publishes atomically and leaves no temp files in images dir
+    const first = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "atomic.png",
+      mediaType: "image/png",
+      dataBase64: PNG_1X1_BASE64,
+    });
+    expect("result" in first).toBe(true);
+    const imagesDir = path.join(dataDir, "web", "attachments", "images");
+    const leaf = `${sha256(PNG_1X1_BYTES)}.png`;
+    expect(readdirSync(imagesDir)).toEqual([leaf]);
+
+    // Second upload of identical bytes hits EEXIST, verifies existing file, and cleans temp file
+    const second = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "atomic-dup.png",
+      dataBase64: PNG_1X1_BASE64,
+    });
+    expect("result" in second).toBe(true);
+    expect(readdirSync(imagesDir)).toEqual([leaf]);
+
+    // Corrupt existing image at final destination -> EEXIST verification fails instead of overwriting
+    writeFileSync(path.join(imagesDir, leaf), "corrupted");
+    const corruptCollision = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "atomic.png",
+      mediaType: "image/png",
+      dataBase64: PNG_1X1_BASE64,
+    });
+    expect("error" in corruptCollision).toBe(true);
+    expect(readdirSync(imagesDir)).toEqual([leaf]);
+
+    // Storage failure when mediaType is omitted must propagate instead of silently downgrading to web-file
+    rmSync(imagesDir, { recursive: true, force: true });
+    symlinkSync(outsideDir, imagesDir);
+    const storageFailure = await rpc(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+      roomId: room.roomId,
+      name: "valid-but-unwritable.png",
+      dataBase64: PNG_1X1_BASE64,
+    });
+    expect("error" in storageFailure).toBe(true);
+    expect((storageFailure as { error: { code: number } }).error.code).toBe(-32000);
   });
 
   it("rejects spoofed/oversized/corrupt raster images and safely downgrades forged extensions and SVG to opaque files", async () => {

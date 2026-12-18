@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { GroupRoomHost } from "@codexhost/host-runtime";
-import { groupRoomSchema, type GroupRoom } from "@codexhost/shared-contracts";
+import {
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
+  groupAttachmentSchema,
+  groupRoomSchema,
+  groupsPostMessageParamsSchema,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
 import { defaultWebDataDirectory } from "../src/data-paths.ts";
 import { storeLocalGroupAttachment } from "../src/group-attachments-http.ts";
 import { DataDir } from "../src/store.ts";
@@ -137,6 +143,37 @@ it("interoperates bidirectionally between host-runtime RPCs and web-server WebIm
       path: webUploaded.path,
     });
     assert.equal(hostReadByPath.dataBase64, PNG);
+
+    // 5. Long CJK filenames produce identical <= 256 char attachmentIds on Host and Web and pass message schema.
+    const cjkName = `${"中".repeat(21)}.txt`;
+    const cjkBytes = Buffer.from("long cjk filename interop\n", "utf8");
+    const hostUploadedCjk = await host.uploadAttachment({
+      roomId: ROOM_ID,
+      name: cjkName,
+      mediaType: "text/plain",
+      dataBase64: cjkBytes.toString("base64"),
+    });
+    const webUploadedCjk = await storeLocalGroupAttachment(
+      webFiles,
+      ROOM_ID,
+      (async function* () {
+        yield cjkBytes;
+      })(),
+      cjkName,
+    );
+    assert.equal(hostUploadedCjk.attachment.attachmentId, webUploadedCjk.attachmentId);
+    assert.equal(hostUploadedCjk.attachment.name, webUploadedCjk.name);
+    assert.ok(hostUploadedCjk.attachment.attachmentId.length <= GROUP_ATTACHMENT_ID_MAX_LENGTH);
+    groupAttachmentSchema.parse(hostUploadedCjk.attachment);
+    groupAttachmentSchema.parse(webUploadedCjk);
+    groupsPostMessageParamsSchema.parse({
+      roomId: ROOM_ID,
+      content: "",
+      attachments: [hostUploadedCjk.attachment, webUploadedCjk],
+    });
+    const openedCjk = await webFiles.openByAttachmentId(hostUploadedCjk.attachment.attachmentId);
+    assert.ok(openedCjk, "WebFiles.openByAttachmentId must resolve Host-uploaded CJK file");
+    await openedCjk.handle.close();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

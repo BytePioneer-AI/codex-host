@@ -555,6 +555,54 @@ describe("Group Chat contracts", () => {
     ).toBe(false);
   });
 
+  it("caps sanitized file names so web-file attachmentIds stay within 256 characters and handles lone surrogates and superscript device names", () => {
+    const cjk21 = `${"中".repeat(21)}.txt`;
+    const sanitized = contracts.sanitizeGroupAttachmentFilename(cjk21, {
+      maxEncodedLength: contracts.GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+    });
+    expect(sanitized).toBe(`${"中".repeat(19)}.txt`);
+    expect(
+      contracts.sanitizeGroupAttachmentFilename(sanitized, {
+        maxEncodedLength: contracts.GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+      }),
+    ).toBe(sanitized);
+
+    const attachmentId = contracts.buildGroupFileAttachmentId("a".repeat(64), sanitized);
+    expect(attachmentId.length).toBeLessThanOrEqual(contracts.GROUP_ATTACHMENT_ID_MAX_LENGTH);
+    expect(
+      contracts.groupsPostMessageParamsSchema.parse({
+        roomId,
+        content: "",
+        attachments: [
+          {
+            kind: "file",
+            attachmentId,
+            name: sanitized,
+            path: `/data/web/attachments/files/${"a".repeat(64)}/${sanitized}`,
+            bytes: 12,
+          },
+        ],
+      }),
+    ).toBeTruthy();
+
+    const withLoneSurrogate = contracts.sanitizeGroupAttachmentFilename("bad\ud800name.txt", {
+      maxEncodedLength: contracts.GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+    });
+    expect(withLoneSurrogate).toBe("bad\ufffdname.txt");
+    expect(() =>
+      contracts.buildGroupFileAttachmentId("a".repeat(64), withLoneSurrogate),
+    ).not.toThrow();
+
+    for (const [raw, expected] of [
+      ["com¹.txt", "_com¹.txt"],
+      ["LPT².log", "_LPT².log"],
+      ["com³", "_com³"],
+    ] as const) {
+      expect(contracts.sanitizeGroupAttachmentFilename(raw)).toBe(expected);
+      expect(contracts.sanitizeGroupAttachmentFilename(expected)).toBe(expected);
+    }
+  });
+
   it("allows omitting defaultCwd on create while still rejecting blank defaultCwd", () => {
     expect(contracts.groupsCreateParamsSchema.parse({ members: [] })).toEqual({ members: [] });
     expect(

@@ -416,6 +416,8 @@ export function apply(ctx: Context): void {
                   targetThinkingOptionId,
                   targetRoleSlug,
                   rebindGroupMembers,
+                  rebindWatches,
+                  expectedGroupMember,
                 }) => {
                   const result = await chatHandoff.handoff({
                     sessionId,
@@ -425,6 +427,8 @@ export function apply(ctx: Context): void {
                     ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
                     ...(targetRoleSlug === undefined ? {} : { targetRoleSlug }),
                     ...(rebindGroupMembers === undefined ? {} : { rebindGroupMembers }),
+                    ...(rebindWatches === undefined ? {} : { rebindWatches }),
+                    ...(expectedGroupMember === undefined ? {} : { expectedGroupMember }),
                   });
                   chatHandoff.onHandoffCompleted?.(sessionId, result);
                   const targetId = result.sessionId as SessionId;

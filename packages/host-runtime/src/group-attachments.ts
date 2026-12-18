@@ -12,10 +12,14 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import {
+  GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_PREFIX,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
   GROUP_ATTACHMENT_IMAGE_MAX_PIXELS,
   GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  buildGroupFileAttachmentId,
   sanitizeGroupAttachmentFilename,
   type GroupAttachment,
   type GroupRoom,
@@ -24,7 +28,7 @@ import {
 import { DelegationControlError } from "./delegation-types.js";
 
 export const WEB_IMAGE_ATTACHMENT_PREFIX = "web-image:";
-export const WEB_FILE_ATTACHMENT_PREFIX = "web-file:";
+export const WEB_FILE_ATTACHMENT_PREFIX = GROUP_ATTACHMENT_FILE_ID_PREFIX;
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
 const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:/u;
@@ -436,17 +440,23 @@ async function storeRasterImage(
   const hash = sha256Hex(bytes);
   const leaf = `${hash}.${inspected.extension}`;
   const destination = path.join(imagesDir, leaf);
+  const tempPath = path.join(imagesDir, `.${leaf}.${randomUUID()}.tmp`);
   try {
-    await writeFile(destination, bytes, { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const existing = await readRegularFileBounded(destination, GROUP_ATTACHMENT_RPC_MAX_BYTES, {
-      requireNoSymlink: true,
-    });
-    const verified = inspectRasterImage(existing);
-    if (`${sha256Hex(existing)}.${verified.extension}` !== leaf) {
-      throw new DelegationControlError("INTERNAL_ERROR", "Existing image attachment is invalid");
+    await writeFile(tempPath, bytes, { flag: "wx", mode: 0o600 });
+    try {
+      await link(tempPath, destination);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const existing = await readRegularFileBounded(destination, GROUP_ATTACHMENT_RPC_MAX_BYTES, {
+        requireNoSymlink: true,
+      });
+      const verified = inspectRasterImage(existing);
+      if (`${sha256Hex(existing)}.${verified.extension}` !== leaf) {
+        throw new DelegationControlError("INTERNAL_ERROR", "Existing image attachment is invalid");
+      }
     }
+  } finally {
+    await rm(tempPath, { force: true });
   }
   const displayName =
     requestedName !== undefined
@@ -474,7 +484,16 @@ async function storeOpaqueFile(
     "Group file directory",
   );
   const hash = sha256Hex(bytes);
-  const filename = sanitizeGroupAttachmentFilename(requestedName);
+  const filename = sanitizeGroupAttachmentFilename(requestedName, {
+    maxEncodedLength: GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+  });
+  const attachmentId = buildGroupFileAttachmentId(hash, filename);
+  if (attachmentId.length > GROUP_ATTACHMENT_ID_MAX_LENGTH) {
+    throw new DelegationControlError(
+      "INTERNAL_ERROR",
+      "Group file attachment ID exceeds maximum length",
+    );
+  }
   const pendingDir = path.join(filesDir, randomUUID());
   await mkdir(pendingDir, { mode: 0o700 });
   const tempPath = path.join(pendingDir, "pending");
@@ -494,7 +513,7 @@ async function storeOpaqueFile(
     }
     return {
       kind: "file",
-      attachmentId: `${WEB_FILE_ATTACHMENT_PREFIX}${hash}/${encodeURIComponent(filename)}`,
+      attachmentId,
       name: filename,
       path: destination,
       bytes: bytes.byteLength,
@@ -530,9 +549,9 @@ export async function uploadGroupAttachment(
   // Omitted MIME with raster image extension: promote valid raster images, safely downgrade forged
   // extensions (e.g. text/HTML renamed to .png) to opaque `web-file:` attachments.
   if (declaredMediaType === undefined && input.name && RASTER_EXTENSION_PATTERN.test(input.name)) {
+    let inspected: InspectedRasterImage | undefined;
     try {
-      const inspected = inspectRasterImage(bytes);
-      return await storeRasterImage(input.dataDir, bytes, inspected, input.name);
+      inspected = inspectRasterImage(bytes);
     } catch (error) {
       if (
         error instanceof DelegationControlError &&
@@ -541,6 +560,9 @@ export async function uploadGroupAttachment(
       ) {
         throw error;
       }
+    }
+    if (inspected !== undefined) {
+      return storeRasterImage(input.dataDir, bytes, inspected, input.name);
     }
   }
 

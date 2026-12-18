@@ -15,6 +15,8 @@ import {
   type AgentRole,
   type HarnessPluginDescriptor,
   type HostThreadId,
+  type ThreadHandoffParams,
+  type ThreadHandoffResult,
 } from "@codexhost/shared-contracts";
 import { codexPagePath } from "./codex-schedule-navigation.js";
 import {
@@ -269,6 +271,7 @@ interface DesktopSurfacesAdapter {
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
   openRoleDraft(role: AgentRole): Promise<void>;
+  handoffThread?(input: ThreadHandoffParams): Promise<ThreadHandoffResult>;
   onOpenGroup?(roomId: string): void;
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
@@ -877,7 +880,7 @@ export function installDesktopSurfacesLifecycle(
   doc.addEventListener("click", onDocumentClickCapture, true);
 
   const onDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (activeKind !== "roles") return;
+    if (activeKind !== "roles" && activeKind !== "groups") return;
     if (
       event.key !== "Escape" ||
       event.defaultPrevented ||
@@ -1755,6 +1758,13 @@ export function installDesktopSurfacesLifecycle(
       };
     },
     openRoleDraft,
+    async handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult> {
+      const client = options.getClient();
+      if (!client?.handoffThread) {
+        throw new Error("Local Host client is unavailable");
+      }
+      return client.handoffThread(input);
+    },
     onOpenGroup(roomId) {
       open("groups", roomId);
     },

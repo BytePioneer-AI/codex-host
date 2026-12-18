@@ -1617,6 +1617,177 @@ it("keeps explicit per-member cwd across reset while unpinned seats follow room 
   expect(resetPlain.member.cwd).toBe("/room/default");
 });
 
+it("recovers a reset 0-turn external member Thread on first wake after Host restart when its unpersisted Native Session is missing", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-reset-restart-"));
+  try {
+    let { fixture, call, post, read, started, answer } = await setup();
+    await call(ROLES_SAVE_METHOD, {
+      slug: "architect",
+      name: "Architect",
+      description: "Architecture review",
+      harnessId: "pi",
+      instructions: "Inspect the system boundaries first.",
+      model: "fake-model-v1.primary",
+      thinkingOptionId: "high",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    });
+    const room = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Reset Restart Recovery",
+        defaultCwd: workspace,
+        members: [{ kind: "role", roleSlug: "architect", handle: "arch", displayName: "Arch" }],
+      }),
+    ).room;
+    const member = room.members[0]!;
+    const reset = groupsResetMemberResultSchema.parse(
+      await call(GROUPS_RESET_MEMBER_METHOD, { roomId: room.roomId, memberId: member.memberId }),
+    );
+    const resetThreadId = reset.member.threadId;
+    const beforeRestart = await fixture.mappingStore.getThread(resetThreadId);
+    expect(beforeRestart).toMatchObject({
+      state: "ready",
+      turnMappings: [],
+    });
+    const lostNativeSessionId = beforeRestart?.nativeSessionRef?.nativeSessionId;
+    expect(lostNativeSessionId).toBeTruthy();
+    expect(beforeRestart?.pendingInjectedText?.join("\n")).toContain(
+      "Inspect the system boundaries first.",
+    );
+
+    // Simulate a Host restart before the first Turn lands: the fresh Adapter has no persisted
+    // Native Session for the pre-allocated 0-turn session ID, so resume returns sessionNotFound.
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+    const restartedAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    // Advance FakeHarnessAdapter's sequential IDs past the pre-restart records (fake-session-1/2)
+    // so a recreated Session allocates a fresh Native Session ID (like a real UUID-based Harness).
+    for (let i = 0; i < 2; i += 1) {
+      const placeholder = await restartedAdapter.open({ kind: "create", cwd: workspace });
+      if (placeholder.ok) await placeholder.value.close();
+    }
+    const baseOpen = restartedAdapter.open.bind(restartedAdapter);
+    const openSpy = vi.spyOn(restartedAdapter, "open").mockImplementation(async (input) => {
+      if (input.kind === "resume" && input.nativeRef.nativeSessionId === lostNativeSessionId) {
+        return {
+          ok: false,
+          error: {
+            code: "sessionNotFound",
+            message: "Fake Native Session was not found",
+            retryable: false,
+          },
+        };
+      }
+      return baseOpen(input);
+    });
+    ({ fixture, call, post, read, started, answer } = await setup({
+      mappingStoreDirectory,
+      externalAdapters: new Map([["pi", restartedAdapter]]),
+    }));
+
+    await post(room.roomId, `${formatGroupMemberMentionLink("Arch", member.memberId)} start work`);
+    const turnId = await started(resetThreadId);
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume", "create"]);
+    const recreatedIndex = fixture.adapter.sessions.length - 1;
+    const recreatedSession = fixture.adapter.sessions[recreatedIndex]!;
+    expect(recreatedSession.cwd).toBe(workspace);
+    expect(recreatedSession.initialState.effectiveModel?.id).toBe("fake-model-v1.primary");
+    expect(recreatedSession.initialState.effectiveThinkingOptionId).toBe("high");
+
+    await answer(turnId, recreatedIndex, "Recovered after restart");
+    const recoveredSnapshot = await recreatedSession.readSnapshot();
+    if (!recoveredSnapshot.ok) throw new Error(recoveredSnapshot.error.message);
+    const deliveredText = recoveredSnapshot.value.turns[0]?.input[0]?.text ?? "";
+    expect(deliveredText).toContain("Inspect the system boundaries first.");
+    expect(deliveredText).toContain("start work");
+    await vi.waitFor(async () => {
+      expect((await read(room.roomId)).at(-1)).toMatchObject({
+        senderType: "agent",
+        senderMemberId: member.memberId,
+        senderName: "Arch",
+        senderThreadId: resetThreadId,
+        content: "Recovered after restart",
+      });
+    });
+
+    const afterWake = await fixture.mappingStore.getThread(resetThreadId);
+    expect(afterWake?.nativeSessionRef?.nativeSessionId).toBeTruthy();
+    expect(afterWake?.nativeSessionRef?.nativeSessionId).not.toBe(lostNativeSessionId);
+    expect(afterWake?.turnMappings.length).toBe(1);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+it("does not recreate a non-empty external member Thread whose Native Session vanished after restart", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-nonempty-restart-"));
+  try {
+    let { fixture, call, post, read, started, answer } = await setup();
+    const room = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Non-Empty Guard",
+        defaultCwd: workspace,
+        members: [{ kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" }],
+      }),
+    ).room;
+    const member = room.members[0]!;
+    await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} turn one`);
+    const firstTurnId = await started(member.threadId);
+    await answer(firstTurnId, 0, "First reply");
+    await vi.waitFor(async () => {
+      expect((await fixture.mappingStore.getThread(member.threadId))?.turnMappings.length).toBe(1);
+    });
+
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+    ({ fixture, call, post, read } = await setup({ mappingStoreDirectory }));
+
+    const openSpy = vi.spyOn(fixture.adapter, "open");
+    await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} turn two`);
+    await vi.waitFor(async () => {
+      expect((await read(room.roomId)).at(-1)).toMatchObject({
+        senderType: "system",
+        content: "Worker failed to reply: Member Thread is unavailable",
+      });
+    });
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume"]);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+it("does not recreate a reset 0-turn external member Thread when its workspace directory no longer exists", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-missing-cwd-restart-"));
+  let { fixture, call, post, read } = await setup();
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Missing Cwd Guard",
+      defaultCwd: workspace,
+      members: [{ kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" }],
+    }),
+  ).room;
+  const member = room.members[0]!;
+  await call(GROUPS_RESET_MEMBER_METHOD, { roomId: room.roomId, memberId: member.memberId });
+
+  const { mappingStoreDirectory } = fixture;
+  await closeFixture(fixture);
+  fixtures.splice(fixtures.indexOf(fixture), 1);
+  rmSync(workspace, { recursive: true, force: true });
+
+  ({ fixture, call, post, read } = await setup({ mappingStoreDirectory }));
+  const openSpy = vi.spyOn(fixture.adapter, "open");
+  await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} wake up`);
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).at(-1)).toMatchObject({
+      senderType: "system",
+      content: "Worker failed to reply: Member Thread is unavailable",
+    });
+  });
+  expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume"]);
+});
+
 it("preserves and pins explicit cwd for legacy room-created seats while ambiguous legacy records follow room defaultCwd", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
   const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));

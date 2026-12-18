@@ -204,6 +204,7 @@ const THEME_SCRIPT = `(() => {
   const dark = preference === 'dark' || systemDark
   const root = document.documentElement
   root.dataset.dsThemeSource = preference
+  root.classList.toggle('dark', dark)
   if (uiFont) {
     const uiStack = JSON.stringify(uiFont) + ', -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif'
     root.dataset.dshUiFont = uiFont

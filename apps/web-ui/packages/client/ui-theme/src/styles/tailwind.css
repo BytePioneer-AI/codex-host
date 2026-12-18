@@ -1,0 +1,128 @@
+/* Tailwind CSS v4 foundation for apps/web-ui.
+ * Intentionally omits tailwindcss/preflight.css so unmigrated legacy DSH CSS
+ * Modules and markdown prose keep their existing box model and element defaults. */
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+@source "../../../../apps/web/src";
+@source "../../..";
+@source not "../../../*/test";
+@source not "../../../*/lib";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #ffffff;
+  --foreground: #0f1115;
+  --surface: #f5f6f7;
+  --surface-inset: #ffffff;
+  --surface-raised: #ebeef2;
+  --card: #ffffff;
+  --card-foreground: #0f1115;
+  --popover: rgba(248, 249, 250, 0.94);
+  --popover-foreground: #0f1115;
+  --primary: #0f1115;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f3f5;
+  --secondary-foreground: #0f1115;
+  --muted: #f5f6f7;
+  --muted-foreground: #61666b;
+  --accent: #ebeef2;
+  --accent-foreground: #0f1115;
+  --destructive: #d70015;
+  --destructive-foreground: #ffffff;
+  --border: rgba(15, 17, 21, 0.1);
+  --border-strong: rgba(15, 17, 21, 0.16);
+  --input: rgba(15, 17, 21, 0.14);
+  --ring: #0071e3;
+  --brand: #0071e3;
+  --brand-foreground: #ffffff;
+  --positive: #248a3d;
+  --negative: #d70015;
+  --warning: #c93400;
+  --radius: 0.75rem;
+  --button: linear-gradient(0deg, #ffffff 0%, #e6e6e6 100%);
+  --button-hover: linear-gradient(0deg, #ffffff 0%, #eeeeee 100%);
+  --button-foreground: #111111;
+  --button-edge: rgba(0, 0, 0, 0.1);
+  --button-shadow: 0 0 #0000;
+  --button-secondary: linear-gradient(180deg, #e2e2e2 0%, #ececec 100%);
+  --button-secondary-hover: linear-gradient(180deg, #dadada 0%, #e4e4e4 100%);
+}
+
+.dark {
+  --background: #151517;
+  --foreground: #f9fafb;
+  --surface: #1b1b1c;
+  --surface-inset: #232324;
+  --surface-raised: #2c2c2e;
+  --card: #1b1b1c;
+  --card-foreground: #f9fafb;
+  --popover: rgba(48, 49, 54, 0.94);
+  --popover-foreground: #f9fafb;
+  --primary: #f9fafb;
+  --primary-foreground: #0f1115;
+  --secondary: #2c2c2e;
+  --secondary-foreground: #f9fafb;
+  --muted: #232324;
+  --muted-foreground: #adb2b8;
+  --accent: #353638;
+  --accent-foreground: #f9fafb;
+  --destructive: #ff453a;
+  --destructive-foreground: #ffffff;
+  --border: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --input: rgba(255, 255, 255, 0.16);
+  --ring: #0a84ff;
+  --brand: #0a84ff;
+  --brand-foreground: #ffffff;
+  --positive: #30d158;
+  --negative: #ff453a;
+  --warning: #ff9f0a;
+  --button: linear-gradient(0deg, #ffffff 0%, #ababab 100%);
+  --button-hover: linear-gradient(0deg, #ffffff 0%, #c2c2c2 100%);
+  --button-foreground: #111111;
+  --button-edge: rgba(255, 255, 255, 0.5);
+  --button-shadow: 0 2px 2px 0 rgba(0, 0, 0, 0.1);
+  --button-secondary: linear-gradient(180deg, #1d1d1d 0%, #262626 100%);
+  --button-secondary-hover: linear-gradient(180deg, #242424 0%, #2d2d2d 100%);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-surface-inset: var(--surface-inset);
+  --color-surface-raised: var(--surface-raised);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-positive: var(--positive);
+  --color-negative: var(--negative);
+  --color-warning: var(--warning);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --font-sans: var(--dsw-font-family);
+  --font-mono: var(--ds-font-family-code);
+}

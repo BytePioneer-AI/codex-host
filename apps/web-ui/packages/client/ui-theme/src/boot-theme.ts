@@ -68,6 +68,7 @@ function bootThemeBodyScript(
     && matchMedia('(prefers-color-scheme: dark)').matches
   const dark = preference === 'dark' || systemDark
   document.documentElement.dataset.dsThemeSource = preference
+  document.documentElement.classList.toggle('dark', dark)
   document.body.toggleAttribute('data-ds-dark-theme', dark)
   document.body.style.setProperty('--dsh-content-font-size', ${safeScriptJson(`${fontSize}px`)})
 ${fontLines.join("\n")}

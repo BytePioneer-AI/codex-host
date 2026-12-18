@@ -2730,7 +2730,11 @@ describe("Renderer Updates page", () => {
       vi.useFakeTimers();
       const request = deferred<{ status: UpdateStatus }>();
       const client = {
-        checkUpdate: vi.fn(async () => updateCheck()),
+        // A failed terminal status is re-checked; the Host then reports the same record.
+        checkUpdate: vi
+          .fn<() => Promise<UpdateCheckResult>>()
+          .mockResolvedValueOnce(updateCheck())
+          .mockResolvedValue(updateCheck(updateStatus(terminalPhase))),
         startUpdate: vi.fn(() => request.promise),
         readUpdateStatus: vi
           .fn<() => Promise<{ status: UpdateStatus | null }>>()
@@ -2868,36 +2872,260 @@ describe("Renderer Updates page", () => {
     scope.dispose();
   });
 
-  it("shows opaque Host stop output after failure, as text", async () => {
-    const serviceStopOutput =
-      "Host stopped; interrupted 7 running task(s)\n<script>not markup</script>\n";
-    const client = {
-      checkUpdate: vi.fn(async () => updateCheck({ ...updateStatus("failed"), serviceStopOutput })),
-      startUpdate: vi.fn(),
-      readUpdateStatus: vi.fn(async () => ({ status: null })),
-    };
-    const page = createDefaultRendererSettingsPages(
-      rendererSettingsMessages("zh-CN"),
-      () => client,
-    ).find(({ id }) => id === "updates");
-    if (!page) throw new Error("Updates page is not registered");
-    const document = new FakeDocument();
-    const content = document.createElement("main");
-    const scope = new RendererSettingsPageScope();
-    const cleanup = page.mount({
-      content: content as unknown as HTMLElement,
-      signal: scope.signal,
-      runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
-    });
-    await vi.waitFor(() =>
-      expect(elementWithClass(content, "settings-update-service-stop-output").textContent).toBe(
+  it.each([
+    [undefined, undefined, "settings-update-error", ["button"]],
+    ["restored", "succeeded", "settings-update-summary", ["button"]],
+    ["restored", "failed", "settings-update-error", ["button"]],
+    ["failed", undefined, "settings-update-error", ["a", "button"]],
+  ] as const)(
+    "renders update diagnostics when rollback is %s",
+    async (rollback, serviceRecovery, diagnosticClass, actionTags) => {
+      const serviceStopOutput =
+        "Host stopped; interrupted 7 running task(s)\n<script>not markup</script>\n";
+      const error = "Installer error";
+      const status: UpdateStatus = {
+        ...updateStatus("failed", "windows-installer"),
         serviceStopOutput,
-      ),
-    );
-    expect(elementWithClass(content, "settings-update-panel").dataset.inline).toBeUndefined();
-    cleanup?.();
-    scope.dispose();
-  });
+        error,
+        rollback,
+        serviceRecovery,
+      };
+      const client = {
+        checkUpdate: vi.fn(async () => ({
+          ...updateCheck(status),
+          installation: status.installation,
+        })),
+        startUpdate: vi.fn(),
+        readUpdateStatus: vi.fn(async () => ({ status: null })),
+      };
+      const page = createDefaultRendererSettingsPages(
+        rendererSettingsMessages("zh-CN"),
+        () => client,
+      ).find(({ id }) => id === "updates");
+      if (!page) throw new Error("Updates page is not registered");
+      const document = new FakeDocument("Win32");
+      const content = document.createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      });
+      await vi.waitFor(() =>
+        expect(elementWithClass(content, "settings-update-service-stop-output").textContent).toBe(
+          serviceStopOutput,
+        ),
+      );
+      const panel = elementWithClass(content, "settings-update-panel");
+      expect(panel.dataset.updateState).toBe("failed");
+      expect(panel.dataset.inline).toBeUndefined();
+      expect(elementWithClass(panel, diagnosticClass).textContent).toBe(error);
+      const actions = descendants(elementWithClass(panel, "settings-update-actions")).filter(
+        ({ tagName }) => tagName === "a" || tagName === "button",
+      );
+      expect(actions.map(({ tagName }) => tagName)).toEqual(actionTags);
+      expect(actions[0]?.className).toBe("settings-command-button");
+      if (rollback === "failed") {
+        expect(actions[0]?.href).toMatch(/releases\/download\/v1\.2\.3\/.*\.exe$/u);
+        expect(actions[1]?.className).toBe(
+          "settings-command-button settings-command-button--secondary",
+        );
+      }
+      cleanup?.();
+      scope.dispose();
+    },
+  );
+
+  const legacyCleanup = "Directory not empty (os error 66); service recovery succeeded";
+  const firstRestart = "codexhost services did not become ready after restart (2 minutes)";
+  const legacyRestart = `${firstRestart}; service recovery succeeded`;
+  const warningTitle = "已更新至 v0.49.0，但更新过程中出现问题。";
+  const restartDetail = "更新后首次重启未成功，自动重试后服务已恢复，可继续使用。";
+  it.each([
+    [
+      "legacy cleanup",
+      true,
+      { error: legacyCleanup },
+      warningTitle,
+      ".codexhost-backup-*.app",
+      false,
+    ],
+    [
+      "legacy cleanup on older version",
+      false,
+      { error: legacyCleanup },
+      "更新失败。服务已恢复，可继续使用。",
+      null,
+      true,
+    ],
+    ["legacy restart", true, { error: legacyRestart }, warningTitle, restartDetail, true],
+    [
+      "structured restart",
+      true,
+      { error: firstRestart, serviceRecovery: "succeeded" },
+      warningTitle,
+      restartDetail,
+      true,
+    ],
+    [
+      "legacy restart on older version",
+      false,
+      { error: legacyRestart },
+      "服务已恢复，可继续使用。",
+      null,
+      true,
+    ],
+    [
+      "rollback failed before manual install",
+      true,
+      { error: "Installer error", rollback: "failed" },
+      warningTitle,
+      null,
+      true,
+    ],
+  ] as const)(
+    "renders the update result for %s",
+    async (_scenario, current, outcome, title, detail, showDiagnostic) => {
+      const version = current ? "0.49.0" : "0.48.0";
+      const status: UpdateStatus = {
+        ...updateStatus("failed", "macos-dmg"),
+        ...outcome,
+        serviceStopOutput: "Shared Host stopped",
+        version: "0.49.0",
+      };
+      const client = {
+        checkUpdate: vi.fn(async () => ({
+          ...updateCheck(status),
+          currentVersion: version,
+          installation: "macos-dmg" as const,
+          latestVersion: status.version,
+          updateAvailable: version !== status.version,
+        })),
+        startUpdate: vi.fn(),
+        readUpdateStatus: vi.fn(async () => ({ status })),
+      };
+      const page = createDefaultRendererSettingsPages(
+        rendererSettingsMessages("zh-CN"),
+        () => client,
+      ).find(({ id }) => id === "updates");
+      if (!page) throw new Error("Updates page is not registered");
+
+      const document = new FakeDocument();
+      const content = document.createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      });
+      const panel = elementWithClass(content, "settings-update-panel");
+      await vi.waitFor(() =>
+        expect(panel.dataset.updateState).toBe(current ? "warning" : "failed"),
+      );
+      const text = visibleText(panel);
+      expect(text).toContain(title);
+      expect(text.includes(outcome.error)).toBe(showDiagnostic);
+      expect(text.includes("Shared Host stopped")).toBe(!current);
+      if (detail) expect(text).toContain(detail);
+      if (current) {
+        expect(text).not.toContain("重新安装");
+        expect(
+          descendants(panel).some(({ tagName }) => tagName === "a" || tagName === "button"),
+        ).toBe(false);
+        if (showDiagnostic)
+          expect(descendants(panel)).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                className: "settings-update-summary",
+                textContent: outcome.error,
+              }),
+            ]),
+          );
+      }
+      expect(elementWithClass(content, "settings-update-controls").dataset.fallback).toBe(
+        String(!current),
+      );
+      cleanup?.();
+      scope.dispose();
+    },
+  );
+
+  it.each([
+    ["the same record", {}, "warning", [warningTitle, restartDetail], null],
+    [
+      "a release check error",
+      { latestVersion: null, updateAvailable: false, error: "GitHub release check failed" },
+      "failed",
+      [firstRestart],
+      "GitHub release check failed",
+    ],
+    [
+      "a failed background download of a newer release",
+      { backgroundPhase: "failed" as const, backgroundError: "network reset" },
+      "failed",
+      ["已发现新版本 v0.50.0，后台自动下载失败", "network reset"],
+      warningTitle,
+    ],
+  ] as const)(
+    "re-checks a recovered failure from polling when the check returns %s",
+    async (_scenario, recheck, state, shown, hidden) => {
+      const recovered: UpdateStatus = {
+        ...updateStatus("failed", "macos-dmg"),
+        version: "0.49.0",
+        error: firstRestart,
+        serviceRecovery: "succeeded",
+      };
+      const check = (status: UpdateStatus, currentVersion: string): UpdateCheckResult => ({
+        ...updateCheck(status),
+        installation: "macos-dmg",
+        currentVersion,
+        latestVersion: "0.50.0",
+      });
+      const client = {
+        checkUpdate: vi
+          .fn<() => Promise<UpdateCheckResult>>()
+          .mockResolvedValueOnce(
+            check(
+              { ...recovered, phase: "restarting", error: null, serviceRecovery: undefined },
+              "0.48.0",
+            ),
+          )
+          .mockResolvedValue({ ...check(recovered, "0.49.0"), ...recheck }),
+        startUpdate: vi.fn(),
+        readUpdateStatus: vi.fn(async () => ({ status: recovered })),
+      };
+      const page = createDefaultRendererSettingsPages(
+        rendererSettingsMessages("zh-CN"),
+        () => client,
+      ).find(({ id }) => id === "updates");
+      if (!page) throw new Error("Updates page is not registered");
+      const document = new FakeDocument();
+      const content = document.createElement("main");
+      const scope = new RendererSettingsPageScope();
+      const cleanup = page.mount({
+        content: content as unknown as HTMLElement,
+        signal: scope.signal,
+        runLatest: (operation, handlers) => scope.runLatest(operation, handlers),
+      });
+      const panel = elementWithClass(content, "settings-update-panel");
+      await vi.waitFor(() => expect(panel.dataset.updateState).toBe("restarting"));
+      const poll = vi.mocked(document.defaultView.setTimeout).mock.calls.at(-1)?.[0];
+      if (typeof poll !== "function") throw new Error("Missing status poll callback");
+      poll();
+      await vi.waitFor(() => expect(client.checkUpdate).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(panel.dataset.updateState).toBe(state));
+      for (const text of shown) expect(visibleText(panel)).toContain(text);
+      if (hidden) expect(visibleText(panel)).not.toContain(hidden);
+      if (state === "warning") {
+        // The newer release stays installable from the warning.
+        const buttons = descendants(panel).filter(({ tagName }) => tagName === "button");
+        expect(buttons).toHaveLength(1);
+        expect(buttons[0]?.children).toContain("更新");
+      }
+      cleanup?.();
+      scope.dispose();
+    },
+  );
 
   it("keeps failed Host stop output visible when release check fails", async () => {
     const serviceStopOutput = "Shared Host stopped; interrupted 2 running task(s)\n";

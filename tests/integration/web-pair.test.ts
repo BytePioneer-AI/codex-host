@@ -24,6 +24,11 @@ import {
   registerRelayRpc,
 } from "../../packages/web-server/src/remote-relay/rpc.ts";
 import { OFFICIAL_RELAY_HOST } from "../../packages/web-server/src/remote-relay/settings.ts";
+import {
+  formatRelayV2AccessUrl,
+  OFFICIAL_RELAY_V2_URL,
+  OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+} from "../../packages/web-server/src/remote-relay-v2/links.ts";
 import { RemoteRelay } from "../../packages/web-server/src/remote-relay/state.ts";
 import { RequestTrust } from "../../packages/web-server/src/request-trust.ts";
 import { DataDir } from "../../packages/web-server/src/store.ts";
@@ -34,6 +39,7 @@ import type {
 } from "../../packages/web-server/src/terminal-ui.ts";
 import { RpcRegistry } from "../../packages/web-server/src/transport.ts";
 import {
+  formatPairingOutput,
   PairingCancelledError,
   pairWeb,
   runWebPair,
@@ -477,3 +483,179 @@ it("handles interactive --relay conflict menu (switch & cancel) while keeping no
   expect(ttySwitch.written()).toContain("https://switched.relay.test/");
   expect(readServiceOptions(f.data).relayHost).toBe("new.relay.test");
 }, 20_000);
+
+it("supports Relay v2 compact and legacy pairing links and rejects invalid relay pair URLs", async () => {
+  const localToken = "local-loopback-token";
+  const remoteSecret = Buffer.alloc(32, 0x42).toString("base64url");
+  const otherSecret = Buffer.alloc(32, 0x99).toString("base64url");
+  const hostId = "abcdefghijklmnopqrstuvwxya";
+  const pin = Buffer.alloc(32, 0x24).toString("base64url");
+
+  const compactUrl = formatRelayV2AccessUrl({
+    webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+    relayUrl: OFFICIAL_RELAY_V2_URL,
+    hostId,
+    key: remoteSecret,
+    compact: true,
+  });
+  expect(compactUrl).toMatch(/^https:\/\/app\.chost\.dev\/#2\.[A-Za-z0-9_-]{64}$/);
+
+  const selfHostedHttpsUrl = formatRelayV2AccessUrl({
+    webEntryUrl: "https://relay.example.test:8443/codex",
+    relayUrl: "https://relay.example.test:8443/codex",
+    hostId,
+    key: remoteSecret,
+    pin,
+    compact: false,
+  });
+  const selfHostedHttpUrl = formatRelayV2AccessUrl({
+    webEntryUrl: "http://127.0.0.1:8080",
+    relayUrl: "http://127.0.0.1:8080",
+    hostId,
+    key: remoteSecret,
+    compact: false,
+  });
+  const v2WithoutKeyUrl = formatRelayV2AccessUrl({
+    webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+    relayUrl: OFFICIAL_RELAY_V2_URL,
+    hostId,
+    compact: false,
+  });
+
+  let nextPairReply: { url: string; token: string } = { url: compactUrl, token: remoteSecret };
+  const server = createServer(async (req, res) => {
+    let body = "";
+    req.setEncoding("utf8");
+    for await (const chunk of req) body += chunk;
+    const parsed = JSON.parse(body) as { method?: string };
+    let value: unknown;
+    if (parsed.method === RELAY_PAIR_METHOD) {
+      value = nextPairReply;
+    } else if (parsed.method === "codexhost/accessTokenGet") {
+      value = {
+        secret: remoteSecret,
+        lastUsedAt: null,
+        networkUrls: [{ kind: "relay", url: v2WithoutKeyUrl }],
+        tailscale: { status: "not-installed" },
+        relay: {
+          state: {
+            status: "connected",
+            protocol: "v2",
+            url: v2WithoutKeyUrl,
+            relayUrl: OFFICIAL_RELAY_V2_URL,
+            hostId,
+          },
+          enabled: true,
+          kind: "official",
+          protocol: "v2",
+          officialHost: OFFICIAL_RELAY_HOST,
+          v2OfficialUrl: OFFICIAL_RELAY_V2_URL,
+          v2OfficialWebEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+        },
+      };
+    } else if (parsed.method === "codexhost/publicUrlGet") {
+      value = {};
+    } else {
+      res.writeHead(404).end();
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ result: { ok: true, value } }));
+  });
+  onTestFinished(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as AddressInfo;
+  const loginUrl = `http://127.0.0.1:${port}/?token=${localToken}`;
+
+  // Positive Relay v2 cases: compact official, self-hosted https+path+pin, self-hosted http, v2 fallback without key.
+  for (const validUrl of [compactUrl, selfHostedHttpsUrl, selfHostedHttpUrl, v2WithoutKeyUrl]) {
+    nextPairReply = { url: validUrl, token: remoteSecret };
+    await expect(pairWeb(loginUrl)).resolves.toEqual({ url: validUrl, token: remoteSecret });
+  }
+
+  // Negative cases: malformed v2 fragments, userinfo, query, wrong scheme, mismatched/local keys, non-v2 paths/http.
+  const invalidReplies: Array<{ url: string; token: string }> = [
+    { url: "https://app.chost.dev/#2.not-valid-blob", token: remoteSecret },
+    { url: "https://app.chost.dev/#v=2&host=invalid", token: remoteSecret },
+    {
+      url: compactUrl.replace("https://", "https://user:pass@"),
+      token: remoteSecret,
+    },
+    {
+      url: compactUrl.replace("/#", "/?evil=1#"),
+      token: remoteSecret,
+    },
+    {
+      url: compactUrl.replace("https://", "ws://"),
+      token: remoteSecret,
+    },
+    { url: compactUrl, token: otherSecret },
+    {
+      url: formatRelayV2AccessUrl({
+        webEntryUrl: OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+        relayUrl: OFFICIAL_RELAY_V2_URL,
+        hostId,
+        key: localToken,
+        compact: false,
+      }),
+      token: localToken,
+    },
+    { url: "https://saved.relay.test/unexpected", token: remoteSecret },
+    { url: "https://saved.relay.test/#token=abc", token: remoteSecret },
+    { url: "http://127.0.0.1:4400/", token: remoteSecret },
+  ];
+  for (const bad of invalidReplies) {
+    nextPairReply = bad;
+    await expect(pairWeb(loginUrl), JSON.stringify(bad)).rejects.toThrow();
+  }
+
+  // formatPairingOutput must preserve Relay v2 fragments instead of replacing them with #token=...
+  const nonTty = createMockTty({ NO_COLOR: "1" });
+  nonTty.io.output.isTTY = false;
+  const compactOut = await formatPairingOutput(
+    { url: compactUrl, token: remoteSecret, mode: "official-relay" },
+    { json: false, locale: "en", io: nonTty.io },
+  );
+  expect(compactOut).toContain(`Phone: ${compactUrl}`);
+  expect(compactOut).not.toContain("#token=");
+
+  const legacyOut = await formatPairingOutput(
+    { url: selfHostedHttpsUrl, token: remoteSecret, mode: "self-hosted-relay" },
+    { json: false, locale: "en", io: nonTty.io },
+  );
+  expect(legacyOut).toContain(`Phone: ${selfHostedHttpsUrl}`);
+  expect(legacyOut).not.toContain("#token=");
+
+  const withoutKeyOut = await formatPairingOutput(
+    { url: v2WithoutKeyUrl, token: remoteSecret, mode: "official-relay" },
+    { json: false, locale: "en", io: nonTty.io },
+  );
+  const phoneLine = withoutKeyOut.split("\n").find((line) => line.startsWith("  Phone: "));
+  expect(phoneLine).toBeDefined();
+  const parsedPhone = new URL(phoneLine!.slice("  Phone: ".length));
+  const phoneParams = new URLSearchParams(parsedPhone.hash.slice(1));
+  expect(phoneParams.get("v")).toBe("2");
+  expect(phoneParams.get("host")).toBe(hostId);
+  expect(phoneParams.get("key")).toBe(remoteSecret);
+
+  const v1Out = await formatPairingOutput(
+    { url: "https://saved.relay.test/", token: remoteSecret, mode: "official-relay" },
+    { json: false, locale: "en", io: nonTty.io },
+  );
+  expect(v1Out).toContain(`Phone: https://saved.relay.test/#token=${remoteSecret}`);
+
+  // End-to-end interactive TTY wizard with Relay v2 connected must succeed and preserve the v2 link.
+  nextPairReply = { url: compactUrl, token: remoteSecret };
+  const tty = createMockTty({ LANG: "zh_CN.UTF-8" });
+  const interactivePending = runWebPair(loginUrl, { lang: "zh", io: tty.io });
+  await vi.waitFor(() => expect(tty.written()).toContain("官方加密中转"));
+  expect(tty.written()).toContain(OFFICIAL_RELAY_V2_URL);
+  tty.input.write("\r");
+  await interactivePending;
+  expect(tty.written()).toContain(`Phone: ${compactUrl}`);
+  expect(tty.written()).not.toContain("#token=");
+});

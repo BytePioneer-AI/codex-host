@@ -1119,6 +1119,9 @@ export function apply(ctx: ClientContext): void {
           (roomId, threadId) => {
             groupStore.jumpToMemberThread(roomId, threadId);
           },
+          (roomIds) => {
+            groupStore.markGroupRoomsRead(roomIds);
+          },
         ),
       "ui-codexhost: bind group sidebar source",
     );
@@ -1545,6 +1548,8 @@ export function apply(ctx: ClientContext): void {
             searchSessions: searchLocalSessions,
             loadSessionSummary,
             loadMoreSessions,
+            archiveSession: (sessionId, options) =>
+              scope.workspaces.archiveSession(sessionId, options),
           }),
         },
         LazyGroupOverlays,
@@ -2048,7 +2053,7 @@ export function apply(ctx: ClientContext): void {
   });
 
   for (const [name, roleSize] of [
-    ["sidebar.session.row.identity", 22],
+    ["sidebar.session.row.identity", 18],
     ["workspace.recent.shortcut.identity", 22],
   ] as const) {
     ctx.slots.inject(name, () =>

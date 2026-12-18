@@ -1853,6 +1853,16 @@
   background: color-mix(in srgb, var(--settings-danger) 6%, var(--settings-surface));
 }
 
+.settings-update-panel[data-update-state="warning"] {
+  background: var(--settings-warning-bg);
+}
+
+.settings-update-panel[data-update-state="warning"]
+  .settings-update-panel__head
+  .codexhost-settings-icon {
+  color: var(--settings-warning);
+}
+
 /* Update available: status on the left, the one action on the right; wraps cleanly on narrow screens. */
 .settings-update-panel[data-inline] {
   display: flex;

@@ -40,6 +40,7 @@ import {
   useState,
 } from "react";
 import clsx from "clsx";
+import { FolderPlus, Plus, Search, SlidersHorizontal, SquarePen } from "lucide-react";
 import {
   Button,
   focusWithoutRing,
@@ -51,12 +52,7 @@ import {
   IconCloseFillRegular,
   IconFlatListOutlineRegular,
   IconFolderCloseRegular,
-  IconNewChatOutlineRegular,
-  IconPlusOutlineRegular,
-  IconProjectAddOutlineRegular,
   IconQueueOutlineRegular,
-  IconSearchOutlineRegular,
-  IconSlidersTwoOutlineRegular,
   IconWorkspaceTreeOutlineRegular,
   Menu,
   Modal,
@@ -359,7 +355,7 @@ function ViewOptionsMenu({
               setOpen((v) => !v);
             }}
           >
-            <IconSlidersTwoOutlineRegular />
+            <SlidersHorizontal size={14} strokeWidth={1.7} aria-hidden="true" />
           </button>
         </Tooltip>
       }
@@ -1290,6 +1286,18 @@ function SessionTree({
     for (const root of rootGroups) visit(root, root.key);
     return roots;
   }, [childrenByParent, rootGroups]);
+  const currentGroupAncestors = useMemo(() => {
+    const keys = new Set<string>();
+    if (currentGroup === undefined || !rootKeyOf.has(currentGroup)) return keys;
+    for (
+      let parent = parents.get(currentGroup);
+      parent !== undefined;
+      parent = parents.get(parent)
+    ) {
+      keys.add(parent);
+    }
+    return keys;
+  }, [currentGroup, parents, rootKeyOf]);
   const keptWorkspaceRoots = useMemo(() => {
     const keys = new Set<string>();
     for (const key of [currentGroup, revealGroup]) {
@@ -1760,7 +1768,7 @@ function SessionTree({
               canStartProjectless
                 ? {
                     label: t("actions.newSession"),
-                    icon: <IconNewChatOutlineRegular size={16} />,
+                    icon: <SquarePen size={14} strokeWidth={1.7} aria-hidden="true" />,
                     onActivate: () => {
                       setGroupExpanded(group.key, true);
                       phoneSidebar?.close();
@@ -1775,6 +1783,10 @@ function SessionTree({
             copyWorkingDirectory={copyWorkingDirectory}
             newShortcut={shortcuts.find((row) => row.id === "session.new")}
             group={group}
+            currentLocation={
+              group.key === currentGroup ||
+              (!group.expanded && currentGroupAncestors.has(group.key))
+            }
             foldedActivity={foldedActivity}
             showHost={!singleRemoteHostScoped}
             home={home}
@@ -2124,7 +2136,7 @@ function SessionTree({
             onAddWorkspace !== undefined
               ? {
                   label: t("workspace.add"),
-                  icon: <IconPlusOutlineRegular size={14} />,
+                  icon: <Plus size={14} strokeWidth={1.75} aria-hidden="true" />,
                   onActivate: onAddWorkspace,
                 }
               : undefined
@@ -3297,6 +3309,7 @@ function WorkspaceBrowserContent({
   open,
   openGroupMemberThread,
   markCompletionsRead,
+  markGroupRoomsRead,
   requestSessionRename,
   notifyArchivedNotOpenable,
   renameWorkspace,
@@ -4104,7 +4117,19 @@ function WorkspaceBrowserContent({
     state.pending = false;
   }, [wide, scrollKey, scrollReady, revealSessionId]);
 
+  const scrollTimer = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(scrollTimer.current);
+    };
+  }, []);
+
   const onScroll: UIEventHandler<HTMLDivElement> = ({ currentTarget: node }) => {
+    node.dataset.scrolling = "true";
+    window.clearTimeout(scrollTimer.current);
+    scrollTimer.current = window.setTimeout(() => {
+      delete node.dataset.scrolling;
+    }, 900);
     const state = scrollState.current;
     if (!wide || state?.key !== scrollKey || state.node !== node) return;
     const top = node.scrollTop;
@@ -4115,8 +4140,8 @@ function WorkspaceBrowserContent({
   };
   const scrollBinding = { scrollRef, onScroll };
   const activityProjection = useMemo(
-    () => deriveActivityView(scopedList, rowState, statuses),
-    [scopedList, rowState, statuses],
+    () => deriveActivityView(scopedList, rowState, statuses, scopedGroupRooms),
+    [scopedList, rowState, statuses, scopedGroupRooms],
   );
   const activityCurrentId = pendingSelectedId ?? (panelActive ? undefined : mainSessionId);
   const markAllActivityRead = useCallback(
@@ -4508,7 +4533,7 @@ function WorkspaceBrowserContent({
                 }}
               >
                 <span className={css.activityIconWrap}>
-                  <ActivityFilterIcon size={16} />
+                  <ActivityFilterIcon size={14} />
                   {!activityViewOpen && activityProjection.hasAttention && (
                     <span
                       className={css.activityDot}
@@ -4563,7 +4588,7 @@ function WorkspaceBrowserContent({
                     requestSearch();
                   }}
                 >
-                  <IconSearchOutlineRegular size={16} />
+                  <Search size={14} strokeWidth={1.7} aria-hidden="true" />
                 </button>
               </Tooltip>
               <input
@@ -4631,7 +4656,7 @@ function WorkspaceBrowserContent({
                 aria-label={t("section.create.title")}
                 onClick={() => manageThreadSection({ mode: "create" })}
               >
-                <IconPlusOutlineRegular size={16} />
+                <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
               </button>
             </Tooltip>
           )}
@@ -4668,7 +4693,7 @@ function WorkspaceBrowserContent({
                 aria-keyshortcuts={addShortcut?.aria}
                 onClick={openCreateWorkspace}
               >
-                <IconProjectAddOutlineRegular size={wide ? 16 : 18} />
+                <FolderPlus size={wide ? 14 : 17} strokeWidth={1.7} aria-hidden="true" />
               </button>
             </Tooltip>
           )}
@@ -4722,7 +4747,7 @@ function WorkspaceBrowserContent({
                 requestSearch();
               }}
             >
-              <IconSearchOutlineRegular size={18} />
+              <Search size={17} strokeWidth={1.7} aria-hidden="true" />
             </button>
           </Tooltip>
         </div>
@@ -4772,8 +4797,15 @@ function WorkspaceBrowserContent({
               animationResetKey={`activity/${hostScopeResetKey}`}
               singleRemoteHostScoped={singleRemoteHostScoped}
               onOpen={guardedOpen}
+              onOpenMemberThread={guardedOpenMemberThread}
               onSessionRenameRequest={requestSessionRename}
               onMarkAllRead={markAllActivityRead}
+              onMarkGroupRoomsRead={markGroupRoomsRead}
+              sectionExpansion={sectionExpansion}
+              onToggleGroup={(groupKey, expanded) => {
+                actions.setSectionExpanded(groupKey, expanded);
+              }}
+              useMovingSectionSessions={useMovingSectionSessions}
               onExit={() => {
                 setActivityViewOpen(false);
               }}

@@ -248,8 +248,13 @@ export class ChatReading {
    * @param landing - compensated position that retains the current reading policy.
    */
   preservePosition(landing: ViewportLanding): void {
+    const hadReaderMove = this.pendingMovedByReader;
     this.cancelPending();
-    this.commit(landing, this.state.followingTail, this.state.activeTurn);
+    const followingTail = hadReaderMove
+      ? !this.tailBounded && this.follow.nearBottom(landing.metrics)
+      : this.state.followingTail;
+    const activeTurn = followingTail ? this.viewport.latestTurn : this.state.activeTurn;
+    this.commit(landing, followingTail, activeTurn);
   }
 
   /**

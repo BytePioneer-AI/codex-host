@@ -40,6 +40,7 @@
   white-space: nowrap;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  letter-spacing: var(--dsw-tracking-control, -0.006em);
 }
 
 /* Trailing summary fragment kept out of .summary's ellipsis, for a count whose
@@ -230,7 +231,7 @@
   flex-direction: column;
   margin: 4px 0 4px 4px;
   border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-lg);
+  border-radius: 12px;
   background: var(--dsw-alias-markdown-code-block);
   font: var(--dsw-font-markdown-code-block-small);
 }

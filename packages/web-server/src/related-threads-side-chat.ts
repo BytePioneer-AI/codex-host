@@ -14,9 +14,11 @@ import {
 } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import type { ChItem, ChThread, ChTurn } from "./ch-thread-view.ts";
+import type { RelatedSideChatImage } from "@codexhost/shared-contracts";
 import { isRecord, nonEmptyString } from "./collab-tool-normalize.ts";
 import { readSafeRelatedHistoryPage } from "./related-threads-history.ts";
 import { RpcError } from "./transport.ts";
+import type { WebImages } from "./web-images.ts";
 
 const MAX_SUMMARY_TURNS = 6;
 const MAX_SUMMARY_CHARS = 6_000;
@@ -450,12 +452,18 @@ export async function createAttachedSideChat(input: {
   });
 }
 
-/** Send one user message (plus optional quotes & model switch) to a verified attached Side Chat. */
+/**
+ * Send one user message (plus optional quotes, inline images & model switch) to a verified
+ * attached Side Chat. Images pass through the main conversation's image gate, which validates the
+ * batch, saves the bytes, and leaves only their path references in the Turn text.
+ */
 export async function sendAttachedSideChatMessage(input: {
   host: ChHostClient;
   thread: ChThread;
   text: string;
   quotes?: readonly RelatedSideChatQuote[];
+  images?: readonly RelatedSideChatImage[];
+  webImages?: Pick<WebImages, "prepare">;
   model?: string;
   reasoningEffort?: string;
   requestId?: string;
@@ -467,8 +475,30 @@ export async function sendAttachedSideChatMessage(input: {
     );
   }
   const composedText = composeSideChatPrompt(input.text, input.quotes);
-  if (!composedText) {
+  const images = input.images ?? [];
+  if (!composedText && images.length === 0) {
     throw new RpcError("related-thread/invalid-request", "Side Chat message cannot be empty.");
+  }
+  let prompt: ReadonlyArray<{ type: "text"; text: string }> = [
+    { type: "text", text: composedText },
+  ];
+  if (images.length > 0) {
+    if (!input.webImages) {
+      throw new RpcError(
+        "session/attachment-invalid",
+        "This Web connection does not store Side Chat images.",
+        { reason: "ATTACHMENTS_UNAVAILABLE" },
+      );
+    }
+    // Validate and save every image before any model switch or Turn reaches the Host.
+    prompt = input.webImages.prepare([
+      ...prompt,
+      ...images.map((image) => ({
+        type: "image" as const,
+        data: image.data,
+        mediaType: image.mediaType,
+      })),
+    ]);
   }
   const modelRef = parseOptionalModelRef(input.model);
   const reasoningEffort = nonEmptyString(input.reasoningEffort);
@@ -477,7 +507,7 @@ export async function sendAttachedSideChatMessage(input: {
   }
   const startedRaw = await input.host.request("turn/start", {
     threadId: input.thread.id,
-    input: [{ type: "text", text: composedText, text_elements: [] }],
+    input: prompt.map((part) => ({ type: "text", text: part.text, text_elements: [] })),
     ...(input.requestId ? { clientUserMessageId: input.requestId } : {}),
   });
   let turnId: string | undefined;

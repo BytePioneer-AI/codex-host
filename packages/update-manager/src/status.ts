@@ -1,4 +1,9 @@
-import { npmDownloadProgressSchema } from "@codexhost/shared-contracts";
+import {
+  npmDownloadProgressSchema,
+  updateRollbackSchema,
+  updateServiceRecoverySchema,
+  type UpdateStatus,
+} from "@codexhost/shared-contracts";
 
 import type { NpmDownloadProgress } from "./npm-registry.js";
 
@@ -39,7 +44,7 @@ export type BackgroundUpdatePhase =
   | "succeeded"
   | "failed";
 
-export interface BackgroundUpdateStatus {
+export interface BackgroundUpdateStatus extends Pick<UpdateStatus, "rollback" | "serviceRecovery"> {
   schemaVersion: 1;
   version: string;
   installation: BackgroundUpdateInstallation;
@@ -68,7 +73,9 @@ export function parseUpdateStatus(value: unknown): BackgroundUpdateStatus {
     "installation",
     "npmDownload",
     "phase",
+    "rollback",
     "schemaVersion",
+    "serviceRecovery",
     "serviceStopOutput",
     "totalBytes",
     "updatedAt",
@@ -107,6 +114,9 @@ export function parseUpdateStatus(value: unknown): BackgroundUpdateStatus {
       status.downloadedBytes > status.totalBytes) ||
     (status.npmDownload !== undefined &&
       !npmDownloadProgressSchema.safeParse(status.npmDownload).success) ||
+    (status.rollback !== undefined && !updateRollbackSchema.safeParse(status.rollback).success) ||
+    (status.serviceRecovery !== undefined &&
+      !updateServiceRecoverySchema.safeParse(status.serviceRecovery).success) ||
     (status.error !== undefined && typeof status.error !== "string") ||
     (status.serviceStopOutput !== undefined && typeof status.serviceStopOutput !== "string")
   ) {

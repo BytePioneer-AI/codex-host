@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use codexhost_platform::atomic_replace_file;
+use codexhost_platform::{atomic_replace_file, same_observed_executable_with};
 use serde::{Deserialize, Serialize};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -86,6 +86,20 @@ fn pending_update_at(
     launcher_pid: u32,
     launcher_executable: &Path,
 ) -> io::Result<Option<(String, PendingUpdate)>> {
+    pending_update_at_with(
+        state_directory,
+        launcher_pid,
+        launcher_executable,
+        cfg!(target_os = "linux"),
+    )
+}
+
+fn pending_update_at_with(
+    state_directory: &Path,
+    launcher_pid: u32,
+    launcher_executable: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> io::Result<Option<(String, PendingUpdate)>> {
     let Some(lock_bytes) =
         read_bounded_regular_file(&state_directory.join(ACTIVE_UPDATE_LOCK_FILE))?
     else {
@@ -143,7 +157,11 @@ fn pending_update_at(
         return Err(invalid("active update request identity is invalid"));
     }
     if request.wait_pid != launcher_pid
-        || request.wait_executable.canonicalize()? != launcher_executable.canonicalize()?
+        || !same_observed_executable_with(
+            &request.wait_executable,
+            launcher_executable,
+            allow_linux_deleted_suffix,
+        )?
     {
         return Ok(None);
     }
@@ -642,6 +660,90 @@ mod tests {
         );
         assert!(pending_update_at(&root, 43, &launcher).unwrap().is_none());
         fs::remove_dir_all(fixture).expect("remove pending update fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn matches_linux_replaced_deleted_launcher_executable_without_allowing_spoof() {
+        use std::os::unix::fs::symlink;
+
+        use super::pending_update_at_with;
+
+        let fixture = fixture_directory("deleted-launcher");
+        let root = fixture.join("updates");
+        fs::create_dir(&root).expect("create update root");
+        let launcher = fixture.join("codexhost");
+        fs::write(&launcher, b"launcher").expect("write Launcher fixture");
+        let expected = write_pending_update(&root, &launcher, 42);
+        let deleted = PathBuf::from(format!("{} (deleted)", launcher.display()));
+
+        assert_eq!(
+            pending_update_at_with(&root, 42, &deleted, true)
+                .expect("deleted Linux launcher executable must match"),
+            Some(("prepared".to_owned(), expected))
+        );
+        assert_eq!(
+            pending_update_at_with(&root, 42, &deleted, false)
+                .expect("non-Linux mode must not strip deleted suffix"),
+            None
+        );
+
+        #[cfg(target_os = "linux")]
+        assert!(
+            pending_startable_update_at(&root, 42, &deleted)
+                .expect("Linux production path must match deleted launcher")
+                .is_some()
+        );
+
+        let other_deleted = fixture.join("other-codexhost (deleted)");
+        assert_eq!(
+            pending_update_at_with(&root, 42, &other_deleted, true)
+                .expect("different deleted binary must not match"),
+            None
+        );
+
+        // Dangling symlink spoof must not match.
+        symlink(fixture.join("missing"), &deleted).expect("create dangling spoof symlink");
+        assert_eq!(
+            pending_update_at_with(&root, 42, &deleted, true)
+                .expect("dangling spoof symlink must not match"),
+            None
+        );
+        fs::remove_file(&deleted).expect("remove dangling spoof symlink");
+
+        // Literal file named "... (deleted)" must not match.
+        fs::write(&deleted, b"spoof").expect("create spoof file");
+        assert_eq!(
+            pending_update_at_with(&root, 42, &deleted, true)
+                .expect("literal deleted-named file must not match"),
+            None
+        );
+        fs::remove_file(&deleted).expect("remove spoof file");
+
+        // Also works in waiting-for-exit phase.
+        let status_path = root.join("update-1.2.3-fixture/status-v1.json");
+        fs::write(
+            &status_path,
+            format!(
+                "{}\n",
+                json!({
+                    "schemaVersion": 1,
+                    "version": "1.2.3",
+                    "installation": "npm",
+                    "phase": "waiting-for-exit",
+                    "updatedAt": 2,
+                })
+            ),
+        )
+        .expect("write waiting-for-exit status fixture");
+        let waiting = pending_update_at_with(&root, 42, &deleted, true)
+            .expect("waiting-for-exit should match deleted launcher");
+        assert_eq!(
+            waiting.as_ref().map(|(phase, _)| phase.as_str()),
+            Some("waiting-for-exit")
+        );
+
+        fs::remove_dir_all(fixture).expect("remove deleted launcher fixture");
     }
 
     #[cfg(target_os = "macos")]

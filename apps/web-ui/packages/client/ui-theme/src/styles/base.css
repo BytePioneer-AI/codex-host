@@ -9,8 +9,12 @@
     "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --dsw-font-family-brand: var(--dsw-font-family);
   --ds-font-family-code:
-    "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier,
-    "PingFang SC", "Microsoft YaHei";
+    ui-monospace, "SFMono-Regular", "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas,
+    "Liberation Mono", "PingFang SC", "Microsoft YaHei";
+  --dsw-font-ui-weight: 430;
+  --dsw-tracking-ui: -0.008em;
+  --dsw-tracking-heading: -0.02em;
+  --dsw-tracking-control: -0.006em;
   --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --ds-transition-duration: 0.2s;
   --ds-transition-duration-fast: 0.1s;
@@ -30,10 +34,10 @@
   --dsw-enter-offset: 4px;
   --dsw-radius-xs: 4px;
   --dsw-radius-sm: 8px;
-  --dsw-radius-md: 12px;
-  --dsw-radius-lg: 16px;
-  --dsw-radius-xl: 20px;
-  --dsw-radius-panel: 28px;
+  --dsw-radius-md: 10px;
+  --dsw-radius-lg: 14px;
+  --dsw-radius-xl: 18px;
+  --dsw-radius-panel: 22px;
 }
 
 @media (prefers-reduced-motion: reduce) {

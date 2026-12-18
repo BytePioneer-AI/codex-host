@@ -43,6 +43,8 @@ mod linux_process_observation;
 mod linux_process_stat;
 #[cfg(target_os = "macos")]
 mod macos_aqua_process;
+#[cfg(target_os = "macos")]
+mod macos_launchd_process;
 mod macos_local_signing;
 mod macos_native_harness_broker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -50,6 +52,11 @@ mod unix_process_observation;
 #[cfg(target_os = "macos")]
 pub use macos_aqua_process::{
     AQUA_SPAWN_ARGUMENT, run_aqua_spawn_helper, spawn_in_desktop_session,
+};
+#[cfg(target_os = "macos")]
+pub use macos_launchd_process::{
+    DetachedLaunchdProcess, DetachedLaunchdSpawn, format_launchd_exit,
+    spawn_detached_in_gui_session,
 };
 #[cfg(target_os = "macos")]
 mod macos_process_events;

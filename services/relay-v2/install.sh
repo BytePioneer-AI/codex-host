@@ -2,6 +2,7 @@
 set -euo pipefail
 
 REPO="BytePioneer-AI/codex-host"
+R2_BASE_URL="https://dl.chost.dev/relay-v2"
 CNB_BASE_URL="https://cnb.cool/${REPO}/-/releases"
 GITHUB_BASE_URL="https://github.com/${REPO}/releases"
 BIN_NAME="codexhost-relay-v2"
@@ -10,6 +11,7 @@ BIN_PATH="${BIN_DIR}/${BIN_NAME}"
 SERVICE_NAME="codexhost-relay-v2"
 SERVICE_USER="codexhost-relay-v2"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+SYSTEMD_DIR="/run/systemd/system"
 
 DOMAIN=""
 PROXY_TARGET=""
@@ -18,8 +20,17 @@ PUBLIC_URL=""
 VERSION="latest"
 DATA_DIR="/var/lib/codexhost-relay-v2"
 ACME_EMAIL=""
+UNINSTALL=0
 TMP_BIN=""
 WORK_DIR=""
+
+C_RESET=""
+C_BOLD=""
+C_DIM=""
+C_GREEN=""
+C_YELLOW=""
+C_RED=""
+C_CYAN=""
 
 MODE=""
 LISTEN_ADDR=""
@@ -33,6 +44,8 @@ PRIMARY_SOURCE=""
 PRIMARY_URL=""
 FALLBACK_SOURCE=""
 FALLBACK_URL=""
+DOWNLOAD_SOURCES=()
+DOWNLOAD_URLS=()
 DOWNLOAD_SOURCE=""
 HEALTH_OK=0
 LIVE_VERSION=""
@@ -60,8 +73,33 @@ Options:
   --acme-email <email>    Optional ACME contact email (used with --domain)
   --version <tag>         Release version tag to install (default: latest)
   --data-dir <dir>        Persistent data directory (default: /var/lib/codexhost-relay-v2)
+  --uninstall             Stop service and remove binary, unit file, data directory, and user
   -h, --help              Show this help message
 EOF
+}
+
+init_colors() {
+  if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+    C_RESET=$'\033[0m'
+    C_BOLD=$'\033[1m'
+    C_DIM=$'\033[2m'
+    C_GREEN=$'\033[32m'
+    C_YELLOW=$'\033[33m'
+    C_RED=$'\033[31m'
+    C_CYAN=$'\033[36m'
+  else
+    C_RESET=""
+    C_BOLD=""
+    C_DIM=""
+    C_GREEN=""
+    C_YELLOW=""
+    C_RED=""
+    C_CYAN=""
+  fi
+}
+
+is_systemd_active() {
+  command -v systemctl >/dev/null 2>&1 && [[ -d "${SYSTEMD_DIR}" ]]
 }
 
 warn() {
@@ -307,42 +345,40 @@ stop_bg_pid() {
   fi
 }
 
-# Race CNB and GitHub release-manifest.json in parallel.
-# When resolving latest, waits up to 1s after the first winner so both mirrors can
+# Race R2, CNB, and GitHub release manifests in parallel.
+# When resolving latest, waits up to 1s after the first winner so mirrors can
 # converge to the highest semver (avoiding stale mirror lag).
 race_manifest_fetch() {
-  local cnb_url="$1"
-  local gh_url="$2"
-  local dest_manifest="$3"
+  local r2_url="$1"
+  local cnb_url="$2"
+  local gh_url="$3"
+  local dest_manifest="$4"
   local race_dir="${WORK_DIR}/manifest-race"
   rm -rf "${race_dir}"
   mkdir -p "${race_dir}"
 
-  (
-    if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
-      --connect-timeout 5 --max-time 12 "${cnb_url}" -o "${race_dir}/cnb.json" 2>/dev/null; then
-      local v
-      if v="$(extract_manifest_version "${race_dir}/cnb.json")"; then
-        printf '%s\n' "${v}" > "${race_dir}/cnb.ok"
-        exit 0
-      fi
-    fi
-    : > "${race_dir}/cnb.fail"
-  ) &
-  local cnb_pid=$!
+  local keys=("r2" "cnb" "github")
+  local labels=("R2" "CNB" "GitHub")
+  local urls=("${r2_url}" "${cnb_url}" "${gh_url}")
+  local pids=()
+  local idx
 
-  (
-    if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
-      --connect-timeout 5 --max-time 12 "${gh_url}" -o "${race_dir}/github.json" 2>/dev/null; then
-      local v
-      if v="$(extract_manifest_version "${race_dir}/github.json")"; then
-        printf '%s\n' "${v}" > "${race_dir}/github.ok"
-        exit 0
+  for idx in 0 1 2; do
+    local k="${keys[$idx]}"
+    local u="${urls[$idx]}"
+    (
+      if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
+        --connect-timeout 5 --max-time 12 "${u}" -o "${race_dir}/${k}.json" 2>/dev/null; then
+        local v
+        if v="$(extract_manifest_version "${race_dir}/${k}.json")"; then
+          printf '%s\n' "${v}" > "${race_dir}/${k}.ok"
+          exit 0
+        fi
       fi
-    fi
-    : > "${race_dir}/github.fail"
-  ) &
-  local gh_pid=$!
+      : > "${race_dir}/${k}.fail"
+    ) &
+    pids+=($!)
+  done
 
   local first_winner=""
   local freshness_ticks=0
@@ -350,21 +386,22 @@ race_manifest_fetch() {
   local tick=0
 
   while (( tick < max_ticks )); do
-    local cnb_done=0 gh_done=0
-    [[ -f "${race_dir}/cnb.ok" || -f "${race_dir}/cnb.fail" ]] && cnb_done=1
-    [[ -f "${race_dir}/github.ok" || -f "${race_dir}/github.fail" ]] && gh_done=1
+    local all_done=1
+    for idx in 0 1 2; do
+      local k="${keys[$idx]}"
+      if [[ ! -f "${race_dir}/${k}.ok" && ! -f "${race_dir}/${k}.fail" ]]; then
+        all_done=0
+      fi
+      if [[ -z "${first_winner}" && -f "${race_dir}/${k}.ok" ]]; then
+        first_winner="${labels[$idx]}"
+      fi
+    done
 
-    if (( cnb_done == 1 && gh_done == 1 )); then
+    if (( all_done == 1 )); then
       break
     fi
 
-    if [[ -z "${first_winner}" ]]; then
-      if [[ -f "${race_dir}/cnb.ok" ]]; then
-        first_winner="CNB"
-      elif [[ -f "${race_dir}/github.ok" ]]; then
-        first_winner="GitHub"
-      fi
-    else
+    if [[ -n "${first_winner}" ]]; then
       freshness_ticks=$(( freshness_ticks + 1 ))
       if (( freshness_ticks >= 10 )); then
         break
@@ -375,45 +412,34 @@ race_manifest_fetch() {
     tick=$(( tick + 1 ))
   done
 
-  stop_bg_pid "${cnb_pid}"
-  stop_bg_pid "${gh_pid}"
+  for idx in 0 1 2; do
+    stop_bg_pid "${pids[$idx]}"
+  done
 
-  local cnb_ver="" gh_ver=""
-  [[ -f "${race_dir}/cnb.ok" ]] && cnb_ver="$(cat "${race_dir}/cnb.ok")"
-  [[ -f "${race_dir}/github.ok" ]] && gh_ver="$(cat "${race_dir}/github.ok")"
-
-  if [[ -n "${cnb_ver}" && -n "${gh_ver}" ]]; then
-    if semver_gte "${gh_ver}" "${cnb_ver}" && [[ "${gh_ver}" != "${cnb_ver}" ]]; then
-      cp "${race_dir}/github.json" "${dest_manifest}"
-      RESOLVED_VERSION="${gh_ver}"
-      MANIFEST_SOURCE="GitHub"
-    elif semver_gte "${cnb_ver}" "${gh_ver}" && [[ "${cnb_ver}" != "${gh_ver}" ]]; then
-      cp "${race_dir}/cnb.json" "${dest_manifest}"
-      RESOLVED_VERSION="${cnb_ver}"
-      MANIFEST_SOURCE="CNB"
-    elif [[ "${first_winner}" == "CNB" ]]; then
-      cp "${race_dir}/cnb.json" "${dest_manifest}"
-      RESOLVED_VERSION="${cnb_ver}"
-      MANIFEST_SOURCE="CNB"
-    else
-      cp "${race_dir}/github.json" "${dest_manifest}"
-      RESOLVED_VERSION="${gh_ver}"
-      MANIFEST_SOURCE="GitHub"
+  local best_idx=-1
+  local best_ver=""
+  for idx in 0 1 2; do
+    local k="${keys[$idx]}"
+    if [[ ! -f "${race_dir}/${k}.ok" ]]; then
+      continue
     fi
-    return 0
-  fi
+    local v
+    v="$(cat "${race_dir}/${k}.ok")"
+    if (( best_idx < 0 )); then
+      best_idx="${idx}"
+      best_ver="${v}"
+    elif semver_gte "${v}" "${best_ver}" && [[ "${v}" != "${best_ver}" ]]; then
+      best_idx="${idx}"
+      best_ver="${v}"
+    elif [[ "${v}" == "${best_ver}" && "${labels[$idx]}" == "${first_winner}" ]]; then
+      best_idx="${idx}"
+    fi
+  done
 
-  if [[ -n "${cnb_ver}" ]]; then
-    cp "${race_dir}/cnb.json" "${dest_manifest}"
-    RESOLVED_VERSION="${cnb_ver}"
-    MANIFEST_SOURCE="CNB"
-    return 0
-  fi
-
-  if [[ -n "${gh_ver}" ]]; then
-    cp "${race_dir}/github.json" "${dest_manifest}"
-    RESOLVED_VERSION="${gh_ver}"
-    MANIFEST_SOURCE="GitHub"
+  if (( best_idx >= 0 )); then
+    cp "${race_dir}/${keys[$best_idx]}.json" "${dest_manifest}"
+    RESOLVED_VERSION="${best_ver}"
+    MANIFEST_SOURCE="${labels[$best_idx]}"
     return 0
   fi
 
@@ -428,10 +454,11 @@ resolve_release_metadata() {
 
   if [[ "${VERSION}" == "latest" ]]; then
     if ! race_manifest_fetch \
+      "${R2_BASE_URL}/latest.json" \
       "${CNB_BASE_URL}/latest/download/release-manifest.json" \
       "${GITHUB_BASE_URL}/latest/download/release-manifest.json" \
       "${manifest_file}"; then
-      die "Could not resolve the latest release from CNB or GitHub. Check network connectivity or pass --version <tag>."
+      die "Could not resolve the latest release from R2, CNB, or GitHub. Check network connectivity or pass --version <tag>."
     fi
     RELEASE_TAG="v${RESOLVED_VERSION}"
     return 0
@@ -446,6 +473,7 @@ resolve_release_metadata() {
 
   # Best-effort manifest fetch for SHA-256 verification on pinned versions.
   race_manifest_fetch \
+    "${R2_BASE_URL}/${RELEASE_TAG}/relay-v2-manifest.json" \
     "${CNB_BASE_URL}/download/${RELEASE_TAG}/release-manifest.json" \
     "${GITHUB_BASE_URL}/download/${RELEASE_TAG}/release-manifest.json" \
     "${manifest_file}" || true
@@ -454,78 +482,83 @@ resolve_release_metadata() {
   return 0
 }
 
-# Race Range: bytes=0-0 probes against CNB and GitHub for the resolved versioned tag.
+# Race Range: bytes=0-0 probes against R2, CNB, and GitHub for the resolved versioned tag.
 race_binary_mirrors() {
   local tag="$1"
   local asset="$2"
-  local cnb_url="${CNB_BASE_URL}/download/${tag}/${asset}"
-  local gh_url="${GITHUB_BASE_URL}/download/${tag}/${asset}"
+  local keys=("r2" "cnb" "github")
+  local labels=("R2" "CNB" "GitHub")
+  local urls=(
+    "${R2_BASE_URL}/${tag}/${asset}"
+    "${CNB_BASE_URL}/download/${tag}/${asset}"
+    "${GITHUB_BASE_URL}/download/${tag}/${asset}"
+  )
   local probe_dir="${WORK_DIR}/probe-race"
   rm -rf "${probe_dir}"
   mkdir -p "${probe_dir}"
 
-  (
-    if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
-      -r 0-0 --connect-timeout 4 --max-time 8 "${cnb_url}" -o /dev/null 2>/dev/null; then
-      : > "${probe_dir}/cnb.ok"
-    else
-      : > "${probe_dir}/cnb.fail"
-    fi
-  ) &
-  local cnb_pid=$!
+  local pids=()
+  local idx
+  for idx in 0 1 2; do
+    local k="${keys[$idx]}"
+    local u="${urls[$idx]}"
+    (
+      if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
+        -r 0-0 --connect-timeout 4 --max-time 8 "${u}" -o /dev/null 2>/dev/null; then
+        : > "${probe_dir}/${k}.ok"
+      else
+        : > "${probe_dir}/${k}.fail"
+      fi
+    ) &
+    pids+=($!)
+  done
 
-  (
-    if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
-      -r 0-0 --connect-timeout 4 --max-time 8 "${gh_url}" -o /dev/null 2>/dev/null; then
-      : > "${probe_dir}/github.ok"
-    else
-      : > "${probe_dir}/github.fail"
-    fi
-  ) &
-  local gh_pid=$!
-
-  local winner=""
+  local winner_idx=-1
   local tick=0
   while (( tick < 90 )); do
-    if [[ -f "${probe_dir}/cnb.ok" ]]; then
-      winner="CNB"
-      break
-    fi
-    if [[ -f "${probe_dir}/github.ok" ]]; then
-      winner="GitHub"
-      break
-    fi
-    if [[ -f "${probe_dir}/cnb.fail" && -f "${probe_dir}/github.fail" ]]; then
+    local all_failed=1
+    for idx in 0 1 2; do
+      local k="${keys[$idx]}"
+      if [[ -f "${probe_dir}/${k}.ok" ]]; then
+        winner_idx="${idx}"
+        break
+      fi
+      if [[ ! -f "${probe_dir}/${k}.fail" ]]; then
+        all_failed=0
+      fi
+    done
+    if (( winner_idx >= 0 || all_failed == 1 )); then
       break
     fi
     sleep 0.1
     tick=$(( tick + 1 ))
   done
 
-  stop_bg_pid "${cnb_pid}"
-  stop_bg_pid "${gh_pid}"
+  for idx in 0 1 2; do
+    stop_bg_pid "${pids[$idx]}"
+  done
 
-  if [[ "${winner}" == "CNB" ]]; then
-    PRIMARY_SOURCE="CNB"
-    PRIMARY_URL="${cnb_url}"
-    FALLBACK_SOURCE="GitHub"
-    FALLBACK_URL="${gh_url}"
-  elif [[ "${winner}" == "GitHub" ]]; then
-    PRIMARY_SOURCE="GitHub"
-    PRIMARY_URL="${gh_url}"
-    FALLBACK_SOURCE="CNB"
-    FALLBACK_URL="${cnb_url}"
-  elif [[ "${MANIFEST_SOURCE}" == "CNB" ]]; then
-    PRIMARY_SOURCE="CNB"
-    PRIMARY_URL="${cnb_url}"
-    FALLBACK_SOURCE="GitHub"
-    FALLBACK_URL="${gh_url}"
-  else
-    PRIMARY_SOURCE="GitHub"
-    PRIMARY_URL="${gh_url}"
-    FALLBACK_SOURCE="CNB"
-    FALLBACK_URL="${cnb_url}"
+  if (( winner_idx < 0 )); then
+    case "${MANIFEST_SOURCE}" in
+      R2) winner_idx=0 ;;
+      CNB) winner_idx=1 ;;
+      *) winner_idx=2 ;;
+    esac
   fi
+
+  DOWNLOAD_SOURCES=("${labels[$winner_idx]}")
+  DOWNLOAD_URLS=("${urls[$winner_idx]}")
+  for idx in 0 1 2; do
+    if (( idx != winner_idx )); then
+      DOWNLOAD_SOURCES+=("${labels[$idx]}")
+      DOWNLOAD_URLS+=("${urls[$idx]}")
+    fi
+  done
+
+  PRIMARY_SOURCE="${DOWNLOAD_SOURCES[0]}"
+  PRIMARY_URL="${DOWNLOAD_URLS[0]}"
+  FALLBACK_SOURCE="${DOWNLOAD_SOURCES[1]}"
+  FALLBACK_URL="${DOWNLOAD_URLS[1]}"
 }
 
 verify_downloaded_file() {
@@ -548,31 +581,37 @@ verify_downloaded_file() {
 download_binary_with_fallback() {
   local dest="$1"
   local expected_sha="${2:-}"
-
-  printf '[1/3] Downloading %s %s (source: %s)...\n' "${BIN_NAME}" "${RELEASE_TAG}" "${PRIMARY_SOURCE}"
-  rm -f "${dest}"
-  if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
-    --connect-timeout 8 --max-time 180 --retry 2 --retry-delay 1 \
-    "${PRIMARY_URL}" -o "${dest}" 2>/dev/null; then
-    if verify_downloaded_file "${dest}" "${expected_sha}"; then
-      DOWNLOAD_SOURCE="${PRIMARY_SOURCE}"
-      return 0
-    fi
+  local count="${#DOWNLOAD_SOURCES[@]}"
+  if (( count == 0 )); then
+    DOWNLOAD_SOURCES=("${PRIMARY_SOURCE}" "${FALLBACK_SOURCE}")
+    DOWNLOAD_URLS=("${PRIMARY_URL}" "${FALLBACK_URL}")
+    count=2
   fi
 
-  rm -f "${dest}"
-  printf '      %s unavailable, falling back to %s...\n' "${PRIMARY_SOURCE}" "${FALLBACK_SOURCE}"
-  if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
-    --connect-timeout 8 --max-time 180 --retry 2 --retry-delay 1 \
-    "${FALLBACK_URL}" -o "${dest}" 2>/dev/null; then
-    if verify_downloaded_file "${dest}" "${expected_sha}"; then
-      DOWNLOAD_SOURCE="${FALLBACK_SOURCE}"
-      return 0
+  local idx
+  for (( idx = 0; idx < count; idx++ )); do
+    local src="${DOWNLOAD_SOURCES[$idx]}"
+    local url="${DOWNLOAD_URLS[$idx]}"
+    if (( idx == 0 )); then
+      printf '[1/3] Downloading %s %s (%s)...' "${BIN_NAME}" "${RELEASE_TAG}" "${src}"
+    else
+      printf '\n      %s unavailable, falling back to %s...' "${DOWNLOAD_SOURCES[$(( idx - 1 ))]}" "${src}"
     fi
-  fi
+    rm -f "${dest}"
+    if curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
+      --connect-timeout 8 --max-time 180 --retry 2 --retry-delay 1 \
+      "${url}" -o "${dest}" 2>/dev/null; then
+      if verify_downloaded_file "${dest}" "${expected_sha}"; then
+        DOWNLOAD_SOURCE="${src}"
+        printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
+        return 0
+      fi
+    fi
+  done
 
+  printf ' %s✗%s\n' "${C_RED}" "${C_RESET}"
   rm -f "${dest}"
-  die "Failed to download ${ASSET_NAME} (${RELEASE_TAG}) from both ${PRIMARY_SOURCE} and ${FALLBACK_SOURCE}."
+  die "Failed to download ${ASSET_NAME} (${RELEASE_TAG}) from all configured mirrors (${DOWNLOAD_SOURCES[*]})."
 }
 
 detect_public_ipv4() {
@@ -732,6 +771,10 @@ parse_args() {
         DATA_DIR="${1#*=}"
         shift
         ;;
+      --uninstall)
+        UNINSTALL=1
+        shift
+        ;;
       -h|--help)
         usage
         exit 0
@@ -876,8 +919,114 @@ verify_local_health() {
   return 1
 }
 
+uninstall_relay() {
+  if [[ -z "${DATA_DIR}" || "${DATA_DIR}" == "/" ]]; then
+    die "Refusing to remove unsafe --data-dir: ${DATA_DIR:-<empty>}"
+  fi
+
+  local has_systemd=0
+  if is_systemd_active; then
+    has_systemd=1
+    local stop_err=""
+    if ! stop_err="$(systemctl stop "${SERVICE_NAME}" 2>&1)"; then
+      local active_state=""
+      local stop_err_lc=""
+      active_state="$(systemctl is-active "${SERVICE_NAME}" 2>/dev/null || true)"
+      stop_err_lc="$(printf '%s' "${stop_err}" | tr '[:upper:]' '[:lower:]')"
+      case "${active_state}" in
+        inactive|unknown|failed)
+          ;;
+        "")
+          if [[ "${stop_err_lc}" != *"not loaded"* && "${stop_err_lc}" != *"not found"* && "${stop_err_lc}" != *"does not exist"* ]]; then
+            die "Failed to stop ${SERVICE_NAME}: ${stop_err:-unable to confirm service state}"
+          fi
+          ;;
+        *)
+          die "Failed to stop ${SERVICE_NAME} (state: ${active_state}): ${stop_err}"
+          ;;
+      esac
+    fi
+    systemctl disable "${SERVICE_NAME}" 2>/dev/null || true
+  fi
+
+  rm -f "${SERVICE_FILE}" "${BIN_PATH}"
+  rm -rf "${DATA_DIR}"
+
+  if (( has_systemd == 1 )); then
+    systemctl daemon-reload 2>/dev/null || true
+  fi
+
+  if id -u "${SERVICE_USER}" >/dev/null 2>&1; then
+    if command -v userdel >/dev/null 2>&1; then
+      userdel "${SERVICE_USER}" 2>/dev/null || true
+    elif command -v deluser >/dev/null 2>&1; then
+      deluser "${SERVICE_USER}" 2>/dev/null || true
+    fi
+  fi
+
+  printf '%s✓%s Uninstalled %s\n' "${C_GREEN}" "${C_RESET}" "${SERVICE_NAME}"
+}
+
+print_summary() {
+  local has_systemd="$1"
+  local pairing_link="$2"
+  local display_ver="${LIVE_VERSION:-${RESOLVED_VERSION}}"
+  display_ver="v${display_ver#v}"
+
+  printf '\n'
+  if (( has_systemd == 1 && HEALTH_OK == 0 )); then
+    printf '%s✗%s %sRelay v2 failed health check on %s%s\n\n' "${C_RED}" "${C_RESET}" "${C_BOLD}" "${LISTEN_ADDR}" "${C_RESET}"
+    printf '  Status: systemctl status %s --no-pager\n' "${SERVICE_NAME}"
+    printf '  Logs:   journalctl -u %s -n 30 --no-pager\n' "${SERVICE_NAME}"
+    return 1
+  fi
+
+  if (( has_systemd == 1 )); then
+    if [[ -n "${HEALTH_DETAIL}" ]]; then
+      printf '%s✓%s %sRelay v2 %s is running on %s%s %s(%s)%s\n' \
+        "${C_GREEN}" "${C_RESET}" "${C_BOLD}" "${display_ver}" "${LISTEN_ADDR}" "${C_RESET}" \
+        "${C_DIM}" "${HEALTH_DETAIL}" "${C_RESET}"
+    else
+      printf '%s✓%s %sRelay v2 %s is running on %s%s\n' \
+        "${C_GREEN}" "${C_RESET}" "${C_BOLD}" "${display_ver}" "${LISTEN_ADDR}" "${C_RESET}"
+    fi
+  else
+    printf '%s✓%s %sRelay v2 %s installed%s\n' "${C_GREEN}" "${C_RESET}" "${C_BOLD}" "${display_ver}" "${C_RESET}"
+  fi
+
+  printf '\n'
+  if [[ "${MODE}" == "bare-ip" ]]; then
+    printf '  %s1.%s Open inbound TCP port %s%s%s in your cloud firewall / security group\n' \
+      "${C_YELLOW}" "${C_RESET}" "${C_BOLD}" "${PORT}" "${C_RESET}"
+    if (( PUBLIC_IP_DETECTED == 0 )); then
+      printf '     %s(replace <your-server-ip> below with your server IP)%s\n' "${C_DIM}" "${C_RESET}"
+    fi
+  elif [[ "${MODE}" == "domain" ]]; then
+    printf '  %s1.%s Point DNS for %s%s%s here and open inbound TCP ports %s80 & %s%s\n' \
+      "${C_YELLOW}" "${C_RESET}" "${C_BOLD}" "${DOMAIN}" "${C_RESET}" "${C_BOLD}" "${PORT}" "${C_RESET}"
+  else
+    printf '  %s1.%s Forward %s%s%s (with WebSocket upgrades) to http://127.0.0.1:%s\n' \
+      "${C_YELLOW}" "${C_RESET}" "${C_BOLD}" "${PUBLIC_URL}" "${C_RESET}" "${PORT}"
+  fi
+
+  printf '  %s2.%s Paste into CodexHost -> Settings -> Remote Access:\n\n' "${C_CYAN}" "${C_RESET}"
+  printf '     %s%s%s\n\n' "${C_BOLD}" "${pairing_link}" "${C_RESET}"
+
+  if (( has_systemd == 1 )); then
+    printf '  %sLogs:      journalctl -u %s -f%s\n' "${C_DIM}" "${SERVICE_NAME}" "${C_RESET}"
+  else
+    printf '  %sStart:     %s%s\n' "${C_DIM}" "$(format_exec_start)" "${C_RESET}"
+  fi
+  local escaped_data_dir
+  escaped_data_dir="$(printf '%q' "${DATA_DIR}")"
+  printf '  %sUninstall: curl -fsSL https://dl.chost.dev/install.sh | sudo bash -s -- --uninstall --data-dir %s%s\n' \
+    "${C_DIM}" "${escaped_data_dir}" "${C_RESET}"
+  return 0
+}
+
 main() {
   trap cleanup EXIT
+  init_colors
   if [[ $# -gt 0 ]]; then
     parse_args "$@"
   else
@@ -888,6 +1037,15 @@ main() {
   os_name="$(uname -s)"
   if [[ "${os_name}" != "Linux" ]]; then
     die "Unsupported OS: ${os_name}. This installer only supports Linux."
+  fi
+
+  if [[ "$(id -u)" -ne 0 ]]; then
+    die "Please run as root (e.g. pipe into 'sudo bash')."
+  fi
+
+  if (( UNINSTALL == 1 )); then
+    uninstall_relay
+    return 0
   fi
 
   raw_arch="$(uname -m)"
@@ -905,10 +1063,6 @@ main() {
 
   if ! command -v curl >/dev/null 2>&1; then
     die "curl is required. Install curl and retry."
-  fi
-
-  if [[ "$(id -u)" -ne 0 ]]; then
-    die "Please run as root (e.g. pipe into 'sudo bash')."
   fi
 
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codexhost-relay-v2.XXXXXX")"
@@ -971,7 +1125,7 @@ main() {
   fi
 
   local has_systemd=0
-  if command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]; then
+  if is_systemd_active; then
     has_systemd=1
   fi
 
@@ -982,7 +1136,7 @@ main() {
   pairing_link="$("${BIN_PATH}" link "${LINK_ARGS[@]}")"
 
   if (( has_systemd == 1 )); then
-    printf '[2/3] Configuring systemd service...\n'
+    printf '[2/3] Configuring service...'
     ensure_service_user
     chown -R "${SERVICE_USER}:${SERVICE_USER}" "${DATA_DIR}"
     chmod 0700 "${DATA_DIR}"
@@ -1020,59 +1174,22 @@ EOF
     else
       systemctl enable --now "${SERVICE_NAME}" >/dev/null 2>&1 || systemctl enable --now "${SERVICE_NAME}"
     fi
+    printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
 
-    printf '[3/3] Verifying local health...\n'
-    verify_local_health || true
-  else
-    printf '[2/3] Skipping systemd setup (systemd is not active on this host)...\n'
-    printf '[3/3] Skipping local health check (service not started automatically)...\n'
-  fi
-
-  local display_ver="${LIVE_VERSION:-${RESOLVED_VERSION}}"
-  display_ver="v${display_ver#v}"
-
-  printf '\n'
-  printf '────────────────────────────────────────────────────────────\n'
-  if (( has_systemd == 1 )); then
-    if (( HEALTH_OK == 1 )); then
-      if [[ -n "${HEALTH_DETAIL}" ]]; then
-        printf '✓ %s %s is running on %s (%s)\n' "${BIN_NAME}" "${display_ver}" "${LISTEN_ADDR}" "${HEALTH_DETAIL}"
-      else
-        printf '✓ %s %s is running on %s\n' "${BIN_NAME}" "${display_ver}" "${LISTEN_ADDR}"
-      fi
+    printf '[3/3] Verifying health...'
+    if verify_local_health; then
+      printf ' %s✓%s\n' "${C_GREEN}" "${C_RESET}"
     else
-      printf '✗ %s failed local health check on %s\n\n' "${BIN_NAME}" "${LISTEN_ADDR}"
-      printf 'Check status: systemctl status %s --no-pager\n' "${SERVICE_NAME}"
-      printf 'Check logs:   journalctl -u %s -n 30 --no-pager\n' "${SERVICE_NAME}"
-      printf '────────────────────────────────────────────────────────────\n'
-      exit 1
+      printf ' %s✗%s\n' "${C_RED}" "${C_RESET}"
     fi
   else
-    printf '✓ %s %s installed to %s\n' "${BIN_NAME}" "${display_ver}" "${BIN_PATH}"
+    printf '[2/3] Configuring service... %sskipped (no systemd)%s\n' "${C_DIM}" "${C_RESET}"
+    printf '[3/3] Verifying health... %sskipped%s\n' "${C_DIM}" "${C_RESET}"
   fi
 
-  printf '\n'
-  if [[ "${MODE}" == "bare-ip" ]]; then
-    printf '! Action required: open inbound TCP port %s in your cloud firewall / security group\n' "${PORT}"
-    if (( PUBLIC_IP_DETECTED == 0 )); then
-      printf '! Note: could not auto-detect public IPv4 — replace <your-server-ip> below with your server IP\n'
-    fi
-  elif [[ "${MODE}" == "domain" ]]; then
-    printf '! Action required: point DNS for %s to this server and open inbound TCP ports 80 & %s in your cloud firewall / security group\n' "${DOMAIN}" "${PORT}"
-  else
-    printf '! Action required: configure your reverse proxy to forward %s (including WebSocket upgrades) -> http://127.0.0.1:%s\n' "${PUBLIC_URL}" "${PORT}"
+  if ! print_summary "${has_systemd}" "${pairing_link}"; then
+    exit 1
   fi
-
-  printf '\n'
-  printf 'Paste into CodexHost -> Settings -> Remote Access:\n'
-  printf '  %s\n\n' "${pairing_link}"
-
-  if (( has_systemd == 1 )); then
-    printf 'Manage: systemctl status %s | journalctl -u %s -f\n' "${SERVICE_NAME}" "${SERVICE_NAME}"
-  else
-    printf 'Start:  %s\n' "$(format_exec_start)"
-  fi
-  printf '────────────────────────────────────────────────────────────\n'
 }
 
 if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then

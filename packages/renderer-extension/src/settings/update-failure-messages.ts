@@ -39,6 +39,7 @@ export const UPDATE_FAILURE_CHINESE: Readonly<Record<string, string>> = Object.f
   "pre-update service shutdown failed": "更新前停止 codexhost 服务失败，未进行安装。",
   "pre-update service shutdown timed out": "更新前停止 codexhost 服务超时，未进行安装。",
   // While installing.
+  "Background Updater stopped unexpectedly during": "后台更新程序意外中止，请查看更新日志后重试。",
   "npm update failed with": "npm 安装失败，请检查网络和全局 npm 目录的写入权限。",
   "npm update did not replace the platform package at":
     "npm 安装已完成，但重启要用的平台包没有被替换为新版本。",

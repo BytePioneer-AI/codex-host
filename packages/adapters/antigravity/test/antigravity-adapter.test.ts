@@ -184,6 +184,16 @@ class FakeTransport implements AntigravityAcpTransportLike {
     this.result.resolve({ stopReason: "cancelled" });
   });
 }
+const ISOLATED_TEST_AUTH_SLOTS_DIR = path.join(os.tmpdir(), "codexhost-antigravity-test-no-slots");
+const ISOLATED_TEST_AUTH_DEPENDENCIES: NonNullable<
+  ConstructorParameters<typeof AntigravityAdapter>[0]
+>["authDependencies"] = {
+  storage: {
+    platform: "linux",
+    homeDirectory: path.join(os.tmpdir(), "codexhost-antigravity-test-no-auth"),
+    isWsl: async () => true,
+  },
+};
 const adapters: AntigravityAdapter[] = [];
 const directories: string[] = [];
 function fixture(
@@ -192,6 +202,8 @@ function fixture(
 ) {
   const transports: FakeTransport[] = [];
   const adapter = new AntigravityAdapter({
+    authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+    authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
     ...options,
     createTransport: (input) => {
       const transport = new FakeTransport(input);
@@ -1170,6 +1182,8 @@ describe("Antigravity ACP Session", () => {
     const gate = deferred<InitializeResponse>();
     let transport: FakeTransport | undefined;
     const adapter = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (options) => {
         transport = new FakeTransport(options);
         transport.initialize.mockReturnValue(gate.promise);
@@ -2595,6 +2609,8 @@ describe("Antigravity ACP Session", () => {
   it("restores the original connection after a failed Skip permissions restart", async () => {
     const transports: FakeTransport[] = [];
     const adapter = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (options) => {
         const transport = new FakeTransport(options);
         transports.push(transport);
@@ -2782,6 +2798,8 @@ describe("Antigravity ACP Session", () => {
       ["thought_level", "high"],
     ]);
     const broken = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (input) => {
         const transport = new FakeTransport(input);
         transport.openSession.mockImplementation(async () => ({

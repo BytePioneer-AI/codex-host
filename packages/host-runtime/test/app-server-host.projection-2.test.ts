@@ -19,6 +19,7 @@ import {
   hostThreadIdSchema,
   jsonObjectSchema,
   hostTurnIdSchema,
+  ROLES_SAVE_METHOD,
 } from "@codexhost/shared-contracts";
 import {
   AUTOMATIC_THREAD_DELIVERY,
@@ -811,7 +812,28 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await fixture.ready;
     await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
     if (!delegationApi) throw new Error("Delegation API was not registered");
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+      description: "Check the evidence",
+      harnessId: "pi",
+      instructions: "# Review",
+    } as const;
+    expect(await fixture.host.handleClientRequest(ROLES_SAVE_METHOD, role)).toMatchObject({
+      result: { role },
+    });
     const externalThreadId = await startPiThread(fixture);
+    const roleThreadId = await startExternalThread(fixture, "codexhost/pi-native", 2, {
+      roleSlug: role.slug,
+    });
+    await fixture.mappingStore.saveOfficialRoleSnapshot(hostThreadIdSchema.parse("native-thread"), {
+      slug: role.slug,
+      name: role.name,
+      avatar: role.avatar,
+      accentColor: role.accentColor,
+    });
 
     const pending = delegationApi.list({ cwd: "/synthetic", limit: 25, sort: "created-desc" });
     const request = await readJsonLine(fixture.official.stdin);
@@ -844,17 +866,38 @@ describe("AppServerHost HarnessAdapter projection", () => {
         },
       })}\n`,
     );
-    await expect(pending).resolves.toMatchObject({
+    const listed = await pending;
+    expect(listed).toMatchObject({
       threads: expect.arrayContaining([
         expect.objectContaining({ threadId: externalThreadId, harnessId: "pi" }),
+        expect.objectContaining({
+          threadId: roleThreadId,
+          roleSlug: "reviewer",
+          roleName: "Reviewer",
+        }),
         expect.objectContaining({
           threadId: "native-thread",
           harnessId: "codex",
           status: "completed",
+          roleSlug: "reviewer",
+          roleName: "Reviewer",
         }),
         expect.objectContaining({ threadId: "native-error", harnessId: "codex", status: "failed" }),
       ]),
     });
+    for (const id of [externalThreadId, "native-error"]) {
+      const row = listed.threads.find((thread) => thread.threadId === id);
+      expect(row).toBeDefined();
+      expect(row).not.toHaveProperty("roleSlug");
+      expect(row).not.toHaveProperty("roleName");
+    }
+
+    await expect(
+      delegationApi.read({ threadId: roleThreadId, view: "result" }),
+    ).resolves.toMatchObject({ roleSlug: "reviewer", roleName: "Reviewer" });
+    const plainRead = await delegationApi.read({ threadId: externalThreadId, view: "result" });
+    expect(plainRead).not.toHaveProperty("roleSlug");
+    expect(plainRead).not.toHaveProperty("roleName");
     await stopFixture(fixture);
   });
 

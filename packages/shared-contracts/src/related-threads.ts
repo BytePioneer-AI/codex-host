@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { webFileDiffSchema } from "./web.js";
 export {
   RELATED_THREADS_CHANGED_EVENT,
   RELATED_THREADS_FOLLOW_METHOD,
@@ -8,6 +9,7 @@ export {
   RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
   RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
   RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
+  RELATED_THREADS_TURN_DIFFS_METHOD,
   RELATED_THREAD_HIDDEN_ERROR_CODE,
   RELATED_THREAD_IMAGE_PATH,
 } from "./web-constants.js";
@@ -237,6 +239,21 @@ export const relatedThreadReadResponseSchema = z.object({
   bodyUnavailableReason: relatedThreadBodyUnavailableReasonSchema.optional(),
 });
 export type RelatedThreadReadResponse = z.infer<typeof relatedThreadReadResponseSchema>;
+
+export const relatedThreadTurnDiffsRequestSchema = z.object({
+  hostId: z.string().min(1),
+  parentId: z.string().min(1),
+  childId: z.string().min(1),
+  kind: relatedThreadKindSchema,
+  turnId: z.string().min(1),
+  path: z.string().min(1).optional(),
+});
+export type RelatedThreadTurnDiffsRequest = z.infer<typeof relatedThreadTurnDiffsRequestSchema>;
+
+export const relatedThreadTurnDiffsResponseSchema = z.object({
+  diffs: z.array(webFileDiffSchema),
+});
+export type RelatedThreadTurnDiffsResponse = z.infer<typeof relatedThreadTurnDiffsResponseSchema>;
 
 export const relatedThreadProbeResponseSchema = z.union([
   z.object({

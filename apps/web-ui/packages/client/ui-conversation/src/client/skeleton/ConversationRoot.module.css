@@ -331,17 +331,6 @@ button.crumb:hover {
   padding-top: var(--dsh-phone-header-height);
 }
 
-/* Keep code-block banners in flow under the floating translucent phone header
-   instead of pinning them behind the status bar and glass controls. */
-:global([data-phone])
-  .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-  .viewArea
-  :global(.md-code-block)
-  > :has(> :global([data-code-block-banner])) {
-  position: static;
-  z-index: auto;
-}
-
 :global([data-phone])
   .root[data-phase="active"]
   > :global([data-slot="conversation.header.notice"])

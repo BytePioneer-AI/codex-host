@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="88" height="20" viewBox="0 0 88 20" role="img" aria-label="LINUX DO">
+  <title>LINUX DO</title>
+  <rect width="62" height="20" fill="#262a30"/>
+  <rect x="62" width="26" height="20" fill="#f5b000"/>
+  <clipPath id="ld-icon">
+    <circle cx="11" cy="10" r="5.5"/>
+  </clipPath>
+  <g clip-path="url(#ld-icon)">
+    <rect x="4" y="4" width="14" height="4.2" fill="#18181b"/>
+    <rect x="4" y="8.2" width="14" height="3.6" fill="#ffffff"/>
+    <rect x="4" y="11.8" width="14" height="4.2" fill="#f5b000"/>
+  </g>
+  <circle cx="11" cy="10" r="5.5" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="0.6"/>
+  <g text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="110">
+    <text x="392" y="140" transform="scale(.1)" fill="#ffffff" font-weight="600">LINUX</text>
+    <text x="750" y="140" transform="scale(.1)" fill="#18181b" font-weight="700">DO</text>
+  </g>
+</svg>

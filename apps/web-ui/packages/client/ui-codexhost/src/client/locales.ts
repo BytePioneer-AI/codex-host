@@ -154,6 +154,7 @@ export const en = {
   "settings.usage": "Usage",
   "settings.updates": "Updates",
   "settings.about": "About",
+  "settings.sponsor": "Sponsor",
   "projectlessWorkspace.title": "Default session folder",
   "projectlessWorkspace.description":
     "Used for new sessions that do not select a project. Existing sessions and files stay where they are.",
@@ -1280,6 +1281,7 @@ export const en = {
     "Starred {count}, but some didn't go through. You can star the rest from each plugin's GitHub page.",
   "extensions.starBackfill.failed":
     "Couldn't star the repositories. You can still star them from each plugin's GitHub page.",
+  "extensions.archived.title": "Archived",
   "extensions.create.button": "Create plugin",
   "extensions.create.title": "Create a codexhost plugin",
   "extensions.create.step1":
@@ -1371,6 +1373,14 @@ export const en = {
     "No test notification was sent. Check your connection and retry; if it keeps happening, turn notifications off and on again.",
   "notifications.testFailed":
     "Could not send a test notification. Check your connection and try again.",
+  "notifications.badge.style": "Alert style",
+  "notifications.badge.mode.banner": "Banner",
+  "notifications.badge.mode.badge": "Badge",
+  "notifications.badge.mode.both": "Banner + badge",
+  "notifications.badge.on":
+    "The application icon shows how many sessions finished or need you. No banners pop up.",
+  "notifications.badge.testSent":
+    "Test badge shown on the application icon. It clears in a few seconds.",
   "desktop.label": "Desktop screenshot",
   "desktop.primary": "Connected computer · Main display",
   "desktop.refresh": "Take another screenshot",
@@ -1774,6 +1784,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "settings.usage": "用量统计",
   "settings.updates": "更新",
   "settings.about": "关于",
+  "settings.sponsor": "赞助",
   "projectlessWorkspace.title": "无项目会话默认目录",
   "projectlessWorkspace.description": "用于之后新建的、未选择项目的会话。已有会话和文件不会移动。",
   "projectlessWorkspace.defaultLabel": "默认",
@@ -2431,6 +2442,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "extensions.starBackfill.partial":
     "点上了 {count} 个，还有几个没点上，可以去对应插件的 GitHub 页面手动点。",
   "extensions.starBackfill.failed": "没能点上 Star，之后可以去插件的 GitHub 页面手动点。",
+  "extensions.archived.title": "历史归档",
   "extensions.create.button": "制作插件",
   "extensions.create.title": "制作 codexhost 插件",
   "extensions.create.step1": "复制下方提示词，把【】里的需求换成你的想法，直接发给你的 AI。",
@@ -2506,6 +2518,12 @@ export const zh: Record<ImportLocaleKey, string> = {
   "notifications.testSent": "测试通知已提交到这台设备，请检查通知中心。",
   "notifications.testNotSent": "测试通知未发送。请检查连接后重试；若仍失败，请关闭再重新开启通知。",
   "notifications.testFailed": "无法发送测试通知。请检查连接后重试。",
+  "notifications.badge.style": "提醒方式",
+  "notifications.badge.mode.banner": "系统弹窗",
+  "notifications.badge.mode.badge": "数字角标",
+  "notifications.badge.mode.both": "弹窗+角标",
+  "notifications.badge.on": "一轮结束或需要处理时，在应用图标上显示未读会话数，不弹出横幅。",
+  "notifications.badge.testSent": "测试角标已显示在应用图标上，几秒后恢复。",
   "desktop.label": "桌面截图",
   "desktop.primary": "当前连接的电脑 · 主屏",
   "desktop.refresh": "重新截图",

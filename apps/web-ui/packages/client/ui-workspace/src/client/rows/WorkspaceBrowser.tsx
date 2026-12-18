@@ -3,6 +3,8 @@ import {
   computeWorkspaceParents,
   partitionRootWorkspaceGroups,
   resolveWorkspaceSectionOwners,
+  sortGroupsByActivity,
+  subtreeActivity,
 } from "./workspace-sections.ts";
 /**
  * The workspace/session browsing region filling the sidebar shell's
@@ -118,7 +120,7 @@ import {
 } from "./group-member-tree.ts";
 import { ThreadTreeRows, GroupThreadTreeBranch } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
-import { navigateSidebar, syncSidebarTabStop } from "./sidebar-keyboard.ts";
+import { navigateSidebar, scheduleSidebarTabStop, syncSidebarTabStop } from "./sidebar-keyboard.ts";
 import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
 import { SessionListError } from "./SessionListError.tsx";
 import { SessionListExpansion } from "./SessionListExpansion.tsx";
@@ -174,6 +176,7 @@ import {
   PINNED_SECTION_KEY,
   sectionExpanded,
   WORKSPACES_SECTION_KEY,
+  type ProjectOrderBy,
   type SessionGroupBy,
 } from "../stores.ts";
 import { WorkspacePickFlow } from "../WorkspacePicker.tsx";
@@ -230,17 +233,21 @@ function useNativeDragAcceptance(active: boolean): void {
 function ViewOptionsMenu({
   groupBy,
   orderBy,
+  projectOrderBy,
   archivedFilter,
   onGroupPick,
   onOrderPick,
+  onProjectOrderPick,
   onArchivedFilterPick,
   t,
 }: {
   groupBy: SessionGroupBy;
   orderBy: SessionOrderBy;
+  projectOrderBy: ProjectOrderBy;
   archivedFilter: ArchivedFilter;
   onGroupPick: (mode: SessionGroupBy) => void;
   onOrderPick: (mode: SessionOrderBy) => void;
+  onProjectOrderPick: (mode: ProjectOrderBy) => void;
   onArchivedFilterPick: (filter: ArchivedFilter) => void;
   t: WorkspaceBrowserProps["t"];
 }) {
@@ -265,6 +272,23 @@ function ViewOptionsMenu({
           icon: <IconWorkspaceTreeOutlineRegular />,
         },
         { id: "flat", label: t("groupBy.flat"), icon: <IconFlatListOutlineRegular /> },
+        // Flat lists have no project rows; the preference is kept for the next grouped view.
+        ...(groupBy === "flat"
+          ? []
+          : [
+              { type: "separator" as const, id: "project-order-by-separator" },
+              { type: "label" as const, id: "project-order-by", text: t("projectOrderBy.label") },
+              {
+                id: "project-default",
+                label: t("projectOrderBy.default"),
+                icon: <IconChevronsUpDownOutlineRegular />,
+              },
+              {
+                id: "project-activity",
+                label: t("projectOrderBy.activity"),
+                icon: <IconClockOutlineRegular />,
+              },
+            ]),
         { type: "separator" as const, id: "order-by-separator" },
         { type: "label" as const, id: "order-by", text: t("orderBy.label") },
         { id: "manual", label: t("orderBy.manual"), icon: <IconChevronsUpDownOutlineRegular /> },
@@ -294,6 +318,7 @@ function ViewOptionsMenu({
       selectedIds={[
         groupBy,
         orderBy,
+        ...(groupBy === "flat" ? [] : [`project-${projectOrderBy}`]),
         { default: "hide-archived", show: "show-archived", only: "only-archived" }[archivedFilter],
         collapseStyle,
       ]}
@@ -309,6 +334,8 @@ function ViewOptionsMenu({
         }
         if (id === "workspace" || id === "workspace-tree" || id === "flat") onGroupPick(id);
         else if (id === "manual" || id === "updated") onOrderPick(id);
+        else if (id === "project-default") onProjectOrderPick("default");
+        else if (id === "project-activity") onProjectOrderPick("activity");
         else if (id === "hide-archived") onArchivedFilterPick("default");
         else if (id === "show-archived") onArchivedFilterPick("show");
         else if (id === "only-archived") onArchivedFilterPick("only");
@@ -632,6 +659,8 @@ type SessionTreeProps = Pick<
     setAllWorkspacesShown: (shown: boolean) => void;
     /** Nest Workspaces under their nearest registered ancestors. */
     nestWorkspaces: boolean;
+    /** Project order inside each section; `activity` also locks manual project reordering. */
+    projectOrderBy: ProjectOrderBy;
     /** Explicit persisted group expansion, including descendants in tree mode. */
     groupExpansion: Readonly<Record<string, boolean>>;
     /** Persist one Workspace group's expansion. */
@@ -784,6 +813,7 @@ function SessionTree({
   insertWorkspaceBefore,
   moveWorkspaceToSection,
   nestWorkspaces,
+  projectOrderBy,
   groupExpansion,
   setGroupExpanded,
   sectionExpansion,
@@ -1042,6 +1072,7 @@ function SessionTree({
     [nativeSections, sectionProjects],
   );
   const workspaceReorderContext = { sectionOf, sectionOrders, parents: reorderParents };
+  const activityOrdered = projectOrderBy === "activity";
   const expandedGroups = useMemo(() => {
     const ancestorKeys = new Set<string | undefined>(parents.values());
     return [...workspaces.map((workspace) => workspace.workspaceId), UNGROUPED_KEY].filter(
@@ -1145,6 +1176,7 @@ function SessionTree({
       workspaceReorderContext,
     );
     if (resolved === null) return;
+    if (activityOrdered && resolved.sectionId === undefined) return;
     if (resolved.sectionId !== undefined) {
       setSectionMoveError(false);
       moveWorkspaceToSection?.(
@@ -1231,8 +1263,20 @@ function SessionTree({
       const rank = (id: string) => sectionRanks.get(id) ?? Number.MAX_SAFE_INTEGER;
       siblings.sort((a, b) => rank(a.key) - rank(b.key));
     }
+    // Nested siblings are ordered here; section roots are ordered after partitioning so each
+    // section keeps its own members.
+    if (activityOrdered) {
+      const activity = subtreeActivity(children);
+      for (const [parent, siblings] of children) {
+        if (parent !== undefined) children.set(parent, sortGroupsByActivity(siblings, activity));
+      }
+    }
     return children;
-  }, [groups, nativeSectionOf, parents, sectionOrders]);
+  }, [activityOrdered, groups, nativeSectionOf, parents, sectionOrders]);
+  const projectActivity = useMemo(
+    () => (activityOrdered ? subtreeActivity(childrenByParent) : null),
+    [activityOrdered, childrenByParent],
+  );
   const rootGroups = childrenByParent.get(undefined) ?? [];
   // Root ancestor of every rendered group: in tree mode the Workspace holding
   // the current Session may sit under folders, and revealing it must not
@@ -1254,10 +1298,25 @@ function SessionTree({
     }
     return keys;
   }, [currentGroup, revealGroup, rootKeyOf]);
-  const { pinnedGroups, sectionRoots, workspaceRoots } = useMemo(
-    () => partitionRootWorkspaceGroups(rootGroups, nativeSections, pinnedWorkspaceIds, sectionOf),
-    [nativeSections, pinnedWorkspaceIds, rootGroups, sectionOf],
-  );
+  const { pinnedGroups, sectionRoots, workspaceRoots } = useMemo(() => {
+    const parts = partitionRootWorkspaceGroups(
+      rootGroups,
+      nativeSections,
+      pinnedWorkspaceIds,
+      sectionOf,
+    );
+    if (projectActivity === null) return parts;
+    return {
+      pinnedGroups: sortGroupsByActivity(parts.pinnedGroups, projectActivity),
+      sectionRoots: new Map(
+        [...parts.sectionRoots].map(([id, roots]) => [
+          id,
+          sortGroupsByActivity(roots, projectActivity),
+        ]),
+      ),
+      workspaceRoots: sortGroupsByActivity(parts.workspaceRoots, projectActivity),
+    };
+  }, [nativeSections, pinnedWorkspaceIds, projectActivity, rootGroups, sectionOf]);
   const collapsedWorkspaces = workspaceWindow(
     workspaceRoots,
     WORKSPACE_INITIAL_ROWS,
@@ -1406,6 +1465,7 @@ function SessionTree({
     const children = childrenByParent.get(group.key) ?? [];
     const sectioned = sectionOf.has(group.key);
     const compatibleDrag =
+      !activityOrdered &&
       workspaceDrag !== null &&
       canReorderWorkspaces(
         allWorkspaces,
@@ -1522,7 +1582,7 @@ function SessionTree({
             },
             // A sectioned Workspace keeps mouse dragging for moving between
             // sections; touch dragging only reorders and has no valid drop there.
-            ...(sectioned
+            ...(sectioned || activityOrdered
               ? {}
               : {
                   touch: {
@@ -3158,7 +3218,7 @@ function SearchResults({
     : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
 
   useLayoutEffect(() => {
-    syncSidebarTabStop(treeRef.current);
+    scheduleSidebarTabStop(treeRef.current);
   }, [currentId, results, treeRef]);
 
   return (
@@ -3326,6 +3386,9 @@ function WorkspaceBrowserContent({
   const directoryFlowAvailable = useDirectoryFlow((occupied) => occupied);
   const groupBy = useStore((s) => s.groupBy);
   const orderBy = useStore((s) => s.orderBy);
+  const projectOrderBy = useStore((s): ProjectOrderBy =>
+    s.projectOrderBy === "activity" ? "activity" : "default",
+  );
   const archivedFilter = useStore((s) => s.archivedFilter ?? "default");
   const groupExpansion = useStore((s) => s.groupExpansion);
   const threadView = useThreadTreeView();
@@ -3995,7 +4058,7 @@ function WorkspaceBrowserContent({
     () => (hostScopeFiltered ? JSON.stringify(effectiveHostScopeFilter) : "all"),
     [hostScopeFiltered, effectiveHostScopeFilter],
   );
-  const animationResetKey = `${groupBy}/${orderBy}/${archivedFilter}/${hostScopeResetKey}`;
+  const animationResetKey = `${groupBy}/${orderBy}/${projectOrderBy}/${archivedFilter}/${hostScopeResetKey}`;
   const scrollKey =
     normalizedQuery !== ""
       ? `search/${animationResetKey}/${normalizedQuery}`
@@ -4576,8 +4639,10 @@ function WorkspaceBrowserContent({
             <ViewOptionsMenu
               groupBy={groupBy}
               orderBy={orderBy}
+              projectOrderBy={projectOrderBy}
               archivedFilter={archivedFilter}
               onGroupPick={actions.setGroupBy}
+              onProjectOrderPick={actions.setProjectOrderBy}
               onOrderPick={(mode) => {
                 actions.setOrderBy(mode, activeSessionOrders, orderSource);
               }}
@@ -4785,6 +4850,7 @@ function WorkspaceBrowserContent({
               canStartProjectless={scopedCanStartProjectless}
               workspaceReady={workspaceReady}
               nestWorkspaces={groupBy === "workspace-tree"}
+              projectOrderBy={projectOrderBy}
               animationResetKey={animationResetKey}
               groupExpansion={groupExpansion}
               setGroupExpanded={actions.setGroupExpanded}

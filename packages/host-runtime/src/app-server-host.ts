@@ -1,4 +1,5 @@
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
+import { formatUpdateError } from "@codexhost/update-manager";
 import { harnessInspectionChangedParamsSchema } from "@codexhost/shared-contracts";
 import { HarnessEnablement } from "./harness-enablement.js";
 import {
@@ -196,6 +197,7 @@ import {
   roleSnapshot,
   roleThreadParams,
   roleThreadStartup,
+  threadRoleFields,
 } from "./role-threads.js";
 import { managedDelegationSkillReference } from "./delegation-skill.js";
 import { AccountRateLimits } from "./codex-runtime/account-rate-limits.js";
@@ -419,7 +421,10 @@ import {
   type HarnessAccountCliListResult,
 } from "./delegation-types.js";
 import type { resolveDelegationConfiguration } from "./delegation-configuration.js";
-import { HarnessDelegationCoordinator } from "./harness-delegation-coordinator.js";
+import {
+  HarnessDelegationCoordinator,
+  externalThreadError,
+} from "./harness-delegation-coordinator.js";
 import {
   listHarnessAccounts,
   recycleSessions,
@@ -2099,15 +2104,8 @@ export class AppServerHost {
       environment: hostEnv,
       allocateDefaultCwd: (prompt) => allocateProjectlessWorkspace(hostEnv, prompt),
       getRole: (slug) => this.#roles.get(slug),
-      getThread: (id) => this.#getGroupThread(id),
-      readThreadSummaries: async (threads) => {
-        const external = new Map<string, StoredThreadSummaryV1>();
-        for (const id of threads.keys()) {
-          const record = await this.#repository.findSummary(id);
-          if (record) external.set(id, record);
-        }
-        return this.#treeWatch.readNodes(threads, external, groupsChanged);
-      },
+      getThread: (id, options) => this.#getGroupThread(id, options),
+      verifyThreadSession: (id) => this.#verifyGroupThreadSession(id),
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       discardUnstartedThread: (id) =>
         maintenanceOperation(() => this.#discardUnstartedExternalDraft(id)),
@@ -5555,7 +5553,26 @@ export class AppServerHost {
     };
   }
 
-  async #getGroupThread(threadId: HostThreadId) {
+  /** Rejects a group rebind target whose stored record is `ready` but whose native Session
+   * cannot be opened or read, reporting what `thread/read` reports for that Thread. A running
+   * Thread is not read, because its Session cannot serve history during a Turn. */
+  async #verifyGroupThreadSession(threadId: HostThreadId): Promise<void> {
+    const resolution = await this.#resolveExternalThread(threadId);
+    if (resolution.kind === "error") throw externalThreadError(resolution.error);
+    if (
+      resolution.kind === "external" &&
+      !resolution.historyFresh &&
+      !resolution.thread.running &&
+      !resolution.thread.admittingTurnId
+    ) {
+      const refreshed = await this.#refreshExternalThread(resolution.thread, {
+        preserveUpdatedAt: true,
+      });
+      if (refreshed) throw externalThreadError(refreshed);
+    }
+  }
+
+  async #getGroupThread(threadId: HostThreadId, options?: { metadataOnly?: boolean }) {
     const record = await this.#repository.find(threadId);
     if (record) {
       if (record.subagent || record.ephemeral || record.archived) return null;
@@ -5565,16 +5582,19 @@ export class AppServerHost {
         roleSnapshot: record.roleSnapshot,
       };
     }
-    const nativeThread = await this.#readLocalNativeThread(threadId);
-    if (!nativeThread) {
-      if (
-        !this.#officialRuntime.knowsThread(threadId) ||
-        (await this.#repository.getThreadHandoff(threadId)) === null
-      ) {
+    // A metadata-only check leaves the official read to the swap that follows.
+    if (!options?.metadataOnly) {
+      const nativeThread = await this.#readLocalNativeThread(threadId);
+      if (!nativeThread) {
+        if (
+          !this.#officialRuntime.knowsThread(threadId) ||
+          (await this.#repository.getThreadHandoff(threadId)) === null
+        ) {
+          return null;
+        }
+      } else if (isArchivedOfficialThread(nativeThread)) {
         return null;
       }
-    } else if (isArchivedOfficialThread(nativeThread)) {
-      return null;
     }
     return {
       threadId,
@@ -6139,7 +6159,9 @@ export class AppServerHost {
       }
       return await this.#desktopRequests.run(threadId, () =>
         this.#externalRuntime.idleRelease.runOperation(threadId, async () => {
-          const resolved = await this.#resolveExternalThread(threadId);
+          const resolved = await this.#resolveExternalThread(threadId, {
+            recreateEmptySessionOnNotFound: true,
+          });
           if (
             resolved.kind !== "external" ||
             resolved.thread.record.subagent ||
@@ -6859,9 +6881,11 @@ export class AppServerHost {
       if (history.removed > 0)
         this.clientEvents.changed(input.threadId, "codexhost/thread/questions/updated");
     }
+    const roleSnapshot = await this.#repository.getOfficialRoleSnapshot(input.threadId);
     const snapshot = projectDelegationThreadSnapshot({
       ...input,
       ...source,
+      ...(roleSnapshot ? { roleSnapshot } : {}),
     });
     const delegation = await this.#repository.getDelegationByChild(
       hostThreadIdSchema.parse(input.threadId),
@@ -7000,10 +7024,12 @@ export class AppServerHost {
     };
     const decoded = decodeThreadListRequest(request);
     if (!decoded) throw new Error("Delegation thread/list request could not be decoded");
-    const [{ records, sharedOwners, officialImportTimes }, delegations] = await Promise.all([
-      this.#localThreadCatalog(),
-      this.#repository.listDelegations(),
-    ]);
+    const [{ records, sharedOwners, officialImportTimes }, delegations, officialRoleSnapshots] =
+      await Promise.all([
+        this.#localThreadCatalog(),
+        this.#repository.listDelegations(),
+        this.#repository.listOfficialRoleSnapshots(),
+      ]);
     const shared = this.#options.sharedThreads;
     const sharedThreads = shared ? await shared.list(decoded.params) : undefined;
     const sharedIds = new Set<string>(
@@ -7023,8 +7049,15 @@ export class AppServerHost {
           ...(running ? { activeFlags: this.#activeFlagsForThread(thread) } : {}),
         };
       },
-      requestOfficialPage: async (params) =>
-        officialThreadListPageFromResponse(await this.#requestOfficial("thread/list", params)),
+      requestOfficialPage: async (params) => {
+        const page = officialThreadListPageFromResponse(
+          await this.#requestOfficial("thread/list", params),
+        );
+        return {
+          ...page,
+          data: this.#attachOfficialRoleSnapshots(page.data, officialRoleSnapshots),
+        };
+      },
     });
     const owners = new Map<string, string>(sharedOwners);
     if (shared && sharedIds.size > 0) {
@@ -7097,6 +7130,7 @@ export class AppServerHost {
                 ...listTimestamp("updatedAt", entry.updatedAt),
                 ...listTimestamp("recencyAt", entry.recencyAt),
                 ...(parentThreadId ? { parentThreadId } : {}),
+                ...threadRoleFields(record?.roleSnapshot ?? entry.roleSnapshot),
                 ...details,
               },
               // Seconds a Date cannot hold are left off the row but still order the merge.
@@ -8827,7 +8861,13 @@ export class AppServerHost {
       const result = updateStartResultSchema.parse(await coordinator.start());
       await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
     } catch (error) {
-      await this.#writer.json(rpcError(request, -32091, errorMessage(error).slice(0, 500)));
+      await this.#writer.json(
+        rpcError(
+          request,
+          -32091,
+          formatUpdateError(error, { fallback: "Update operation failed" }),
+        ),
+      );
     }
   }
 
@@ -10961,7 +11001,11 @@ export class AppServerHost {
 
   async #resolveExternalThread(
     threadId: string,
-    options?: { skipInitialSnapshot?: boolean; cwd?: string },
+    options?: {
+      skipInitialSnapshot?: boolean;
+      cwd?: string;
+      recreateEmptySessionOnNotFound?: boolean;
+    },
   ): Promise<ExternalThreadResolution> {
     const initialRestoreError = await this.#restoreSuspendedPrewarmIfNeeded(threadId);
     if (initialRestoreError) return initialRestoreError;
@@ -11289,6 +11333,16 @@ export class AppServerHost {
               },
             }
           : {}),
+        ...(shouldRebindGroups
+          ? {
+              resolveHandoffTargetContext: (source) =>
+                this.#groups.resolveHandoffTargetContext({
+                  sourceThreadId: source.sourceThreadId,
+                  sourceCwd: source.sourceCwd,
+                  expectedGroupMember: params.expectedGroupMember,
+                }),
+            }
+          : {}),
         params,
         adapters: this.#externalAdapters,
         repository: this.#repository,
@@ -11313,6 +11367,8 @@ export class AppServerHost {
             targetThread: {
               threadId: execution.result.threadId,
               harnessId: execution.result.handoff.targetHarnessId,
+              cwd: execution.targetCwd,
+              sourceCwd: execution.sourceCwd,
             },
             expectedGroupMember: params.expectedGroupMember,
           });

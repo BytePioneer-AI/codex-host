@@ -2037,6 +2037,12 @@ export class MappingStore {
     return this.#groupRooms.list();
   }
 
+  /** Like listGroupRooms, but throws when any room file exists and cannot be read or parsed. */
+  async listGroupRoomsStrict(): Promise<GroupRoom[]> {
+    this.#requireInitialized();
+    return this.#groupRooms.listStrict();
+  }
+
   async listGroupRoomIds(): Promise<string[]> {
     this.#requireInitialized();
     return this.#groupRooms.listIds();
@@ -2045,6 +2051,12 @@ export class MappingStore {
   async getGroupRoom(roomId: string): Promise<GroupRoom | null> {
     this.#requireInitialized();
     return this.#groupRooms.get(roomId);
+  }
+
+  /** Like getGroupRoom, but throws when the room file exists and cannot be read or parsed. */
+  async getGroupRoomStrict(roomId: string): Promise<GroupRoom | null> {
+    this.#requireInitialized();
+    return this.#groupRooms.getStrict(roomId);
   }
 
   async saveGroupRoom(room: GroupRoom): Promise<GroupRoom> {

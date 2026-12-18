@@ -16,6 +16,7 @@ import android.os.Message
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.animation.DecelerateInterpolator
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -99,7 +100,7 @@ internal class SessionWebActivity : NativeActivity() {
                 chromeThemeState.onThemeReported(
                     generation = themeGeneration,
                     theme = parsed,
-                    coverVisible = cover.isVisible,
+                    coverVisible = coverActive,
                 )?.let(::applyWebChromeTheme)
             }
         }
@@ -121,7 +122,7 @@ internal class SessionWebActivity : NativeActivity() {
             !isFinishing &&
             !isDestroyed &&
             !failed &&
-            !cover.isVisible &&
+            !coverActive &&
             web === owner &&
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         for (request in requests) {
@@ -178,6 +179,7 @@ internal class SessionWebActivity : NativeActivity() {
     @Volatile
     private var currentHostName = ""
     private var sessionState = SessionState.CONNECTING
+    private var coverActive = true
     private val chromeThemeState = WebChromeThemeSessionState()
     private var themeSyncScriptInstalled = false
     private lateinit var id: String
@@ -193,6 +195,7 @@ internal class SessionWebActivity : NativeActivity() {
     private lateinit var coverTitle: TextView
     private lateinit var coverMessage: TextView
     private lateinit var retry: MaterialButton
+    private lateinit var switchCoverButton: MaterialButton
     private lateinit var switcherSheet: HostSwitcherSheet
     private var origin: Origin? = null
     private var activeRelayV2: RelayV2Profile? = null
@@ -217,6 +220,7 @@ internal class SessionWebActivity : NativeActivity() {
         coverTitle = findViewById(R.id.coverTitle)
         coverMessage = findViewById(R.id.coverMessage)
         retry = findViewById(R.id.retryButton)
+        switchCoverButton = findViewById(R.id.switchCoverButton)
 
         switcherSheet = HostSwitcherSheet(
             activity = this,
@@ -234,7 +238,7 @@ internal class SessionWebActivity : NativeActivity() {
         )
 
         findViewById<View>(R.id.hostPill).setOnClickListener { switcherSheet.show() }
-        findViewById<MaterialButton>(R.id.switchCoverButton).setOnClickListener { switcherSheet.show() }
+        switchCoverButton.setOnClickListener { switcherSheet.show() }
         retry.setOnClickListener {
             if (revoked) {
                 pairAgain()
@@ -246,7 +250,7 @@ internal class SessionWebActivity : NativeActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!cover.isVisible && web?.canGoBack() == true) web?.goBack() else finish()
+                if (!coverActive && web?.canGoBack() == true) web?.goBack() else finish()
             }
         })
         connectivity?.let {
@@ -365,7 +369,8 @@ internal class SessionWebActivity : NativeActivity() {
         connection = lifecycleScope.launch {
             try {
                 if (!BrowserBoundary.supported()) return@launch showError(R.string.webview_unsupported, false)
-                val stored = store.get(id) ?: return@launch showError(R.string.storage_error, false)
+                val stored = withContext(Dispatchers.IO) { store.get(id) }
+                    ?: return@launch showError(R.string.storage_error, false)
                 currentHostName = stored.profile.name
                 pillHostName.text = stored.profile.name
                 val selected = Origin.parse(stored.profile.origin)
@@ -445,6 +450,10 @@ internal class SessionWebActivity : NativeActivity() {
         web = view
         val themeGeneration = chromeThemeState.beginSession()
         view.setBackgroundColor(ContextCompat.getColor(this, R.color.canvas_bg))
+        view.overScrollMode = View.OVER_SCROLL_NEVER
+        view.isVerticalScrollBarEnabled = false
+        view.isHorizontalScrollBarEnabled = false
+        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
         BrowserBoundary.attachProfile(view, id)
         BrowserBoundary.installCompatPolyfills(view, selected)
         themeSyncScriptInstalled = BrowserBoundary.installThemeSync(view, selected)
@@ -462,7 +471,7 @@ internal class SessionWebActivity : NativeActivity() {
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<android.net.Uri>>, params: FileChooserParams): Boolean {
-                if (failed || cover.isVisible || web !== view) callback.onReceiveValue(null) else uploads.choose(callback, params)
+                if (failed || coverActive || web !== view) callback.onReceiveValue(null) else uploads.choose(callback, params)
                 return true
             }
 
@@ -479,7 +488,7 @@ internal class SessionWebActivity : NativeActivity() {
                         requestOrigin != selected ||
                         web !== view ||
                         failed ||
-                        cover.isVisible ||
+                        coverActive ||
                         isFinishing ||
                         isDestroyed
                     ) {
@@ -525,7 +534,7 @@ internal class SessionWebActivity : NativeActivity() {
         if (bridgeMounted) return
         fallbackJob = lifecycleScope.launch {
             delay(FALLBACK_WAIT_MS)
-            if (!bridgeMounted && !cover.isVisible && !isFinishing && !isDestroyed) {
+            if (!bridgeMounted && !coverActive && !isFinishing && !isDestroyed) {
                 fallbackPillBar.isVisible = true
             }
         }
@@ -545,7 +554,7 @@ internal class SessionWebActivity : NativeActivity() {
             val target = request.url.toString()
             if (selected.allowsWebNavigation(target, request.isForMainFrame)) return false
             if (request.isForMainFrame && Origin.parse(target) != null) {
-                if (cover.isVisible) showError(R.string.web_session_error)
+                if (coverActive) showError(R.string.web_session_error)
                 openInBrowser(target)
             }
             return true
@@ -561,8 +570,9 @@ internal class SessionWebActivity : NativeActivity() {
             reconnectOnResume = false
             sessionState = SessionState.CONNECTED
             updatePillStatusDot()
+            coverActive = false
             view.isVisible = true
-            cover.isVisible = false
+            revealWebViewOverCover()
             chromeThemeState.onPageCommitVisible(themeGeneration)?.let(::applyWebChromeTheme)
             if (!themeSyncScriptInstalled || !chromeThemeState.hasAppliedTheme) {
                 BrowserBoundary.injectThemeSyncFallback(view)
@@ -571,7 +581,16 @@ internal class SessionWebActivity : NativeActivity() {
             scheduleFallbackPillIfUnmounted()
             if (!opened) {
                 opened = true
-                if (runCatching { store.markOpened(id) }.isFailure) tell(R.string.storage_error)
+                val hostId = id
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { store.markOpened(hostId) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        if (!isFinishing && !isDestroyed) tell(R.string.storage_error)
+                    }
+                }
             }
         }
 
@@ -752,12 +771,47 @@ internal class SessionWebActivity : NativeActivity() {
         )
     }
 
+    private fun revealWebViewOverCover() {
+        cover.animate().cancel()
+        retry.isEnabled = false
+        retry.isClickable = false
+        switchCoverButton.isEnabled = false
+        switchCoverButton.isClickable = false
+        if (!cover.isVisible) {
+            cover.alpha = 1f
+            return
+        }
+        cover.animate()
+            .alpha(0f)
+            .setDuration(COVER_FADE_DURATION_MS)
+            .setInterpolator(DecelerateInterpolator())
+            .withLayer()
+            .withEndAction {
+                if (!coverActive && !isDestroyed) {
+                    cover.isVisible = false
+                    cover.alpha = 1f
+                }
+            }
+            .start()
+    }
+
+    private fun showCoverImmediately() {
+        coverActive = true
+        cover.animate().cancel()
+        cover.alpha = 1f
+        cover.isVisible = true
+        retry.isEnabled = true
+        retry.isClickable = true
+        switchCoverButton.isEnabled = true
+        switchCoverButton.isClickable = true
+    }
+
     private fun showConnectingCover() {
         resetChromeThemeToNative()
         sessionState = SessionState.CONNECTING
         updatePillStatusDot()
         web?.isVisible = false
-        cover.isVisible = true
+        showCoverImmediately()
         coverIconTile.setBackgroundResource(R.drawable.bg_emblem_tile)
         coverIcon.clearColorFilter()
         coverIcon.setImageResource(R.drawable.ic_codexhost_mark)
@@ -783,7 +837,7 @@ internal class SessionWebActivity : NativeActivity() {
         closePopup()
         web?.stopLoading()
         web?.isVisible = false
-        cover.isVisible = true
+        showCoverImmediately()
         coverIconTile.setBackgroundResource(R.drawable.bg_error_tile)
         coverIcon.setImageResource(R.drawable.ic_alert)
         coverIcon.setColorFilter(ContextCompat.getColor(this, R.color.error_red))
@@ -906,6 +960,7 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     override fun onDestroy() {
+        cover.animate().cancel()
         switcherSheet.dismiss()
         fallbackJob?.cancel()
         connection?.cancel()
@@ -919,6 +974,7 @@ internal class SessionWebActivity : NativeActivity() {
         private const val EXTRA_ID = "hostId"
         private const val BRIDGE_NAME = "__codexhostAndroidHostSwitcher"
         private const val FALLBACK_WAIT_MS = 1800L
+        private const val COVER_FADE_DURATION_MS = 160L
         fun intent(context: Context, id: String) = Intent(context, SessionWebActivity::class.java).putExtra(EXTRA_ID, id)
     }
 }

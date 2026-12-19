@@ -512,8 +512,11 @@ describe("workspace-controller thread section contracts", () => {
     } as unknown as WorkspaceRemote);
     model.replacePinned([parent, loadedChild, other]);
 
-    const result = await model.archiveSession(parent, { scope: "tree" });
+    const tree = model.archiveSession(parent, { scope: "tree" });
+    const single = model.archiveSession(parent);
+    const result = await tree;
     expect(result.ok).toBe(true);
+    expect((await single).ok).toBe(true);
     expect(sent).toEqual([{ sessionId: parent }]);
     expect(model.getSnapshot().archivedSessionIds).toEqual([parent, loadedChild, unloadedChild]);
     expect(model.getSnapshot().pinnedSessionIds).toEqual([other]);
@@ -560,10 +563,81 @@ describe("workspace-controller thread section contracts", () => {
 
     const first = model.archiveSession(parent, { scope: "single" });
     const second = model.archiveSession(parent, { scope: "tree" });
+    await Promise.resolve();
+    model.replaceArchived([parent]);
     singleReply.resolve({ ok: true, value: { archivedSessionIds: [parent] } });
     await Promise.all([first, second]);
 
     expect(sent).toEqual([{ sessionId: parent, scope: "single" }, { sessionId: parent }]);
     expect(model.getSnapshot().archivedSessionIds).toEqual([parent, child]);
   });
+
+  it("keeps a confirmed single archive when the queued tree archive fails", async () => {
+    const parent = "parent" as SessionId;
+    const model = new ClientWorkspaceModel({
+      archiveSession: async ({ scope }: { scope?: "single" }) =>
+        scope === "single"
+          ? { ok: true, value: { archivedSessionIds: [parent] } }
+          : { ok: false, error: new RemoteError("gateway/internal", "Tree failed", {}) },
+    } as unknown as WorkspaceRemote);
+    model.replacePinned([parent]);
+    const single = model.archiveSession(parent);
+    const tree = model.archiveSession(parent, { scope: "tree" });
+    expect((await single).ok).toBe(true);
+    expect((await tree).ok).toBe(false);
+    expect(model.getSnapshot()).toMatchObject({
+      archivedSessionIds: [parent],
+      pinnedSessionIds: [],
+    });
+  });
+
+  it.each(["unarchiveSession", "deleteSession"] as const)(
+    "cancels a queued tree archive on %s",
+    async (action) => {
+      const parent = "parent" as SessionId;
+      const single = Promise.withResolvers<RemoteResult<{ archivedSessionIds: SessionId[] }>>();
+      const sent: unknown[] = [];
+      const model = new ClientWorkspaceModel({
+        archiveSession: (request: unknown) => {
+          sent.push(request);
+          return single.promise;
+        },
+        unarchiveSession: async () => ({ ok: true, value: { archivedSessionIds: [] } }),
+        deleteSession: async () => ({ ok: true, value: {} }),
+      } as unknown as WorkspaceRemote);
+      const first = model.archiveSession(parent);
+      const tree = model.archiveSession(parent, { scope: "tree" });
+      await Promise.resolve();
+      await model[action](parent);
+      single.resolve({ ok: true, value: { archivedSessionIds: [parent] } });
+      await first;
+      expect((await tree).ok).toBe(false);
+      expect(sent).toEqual([{ sessionId: parent, scope: "single" }]);
+      expect(model.getSnapshot().archivedSessionIds).toEqual([]);
+    },
+  );
+
+  it.each(["local", "pushed"])(
+    "preserves a newer %s child restore across a late tree reply",
+    async (source) => {
+      const parent = "parent" as SessionId;
+      const child = "child" as SessionId;
+      const sibling = "sibling" as SessionId;
+      const reply = Promise.withResolvers<RemoteResult<{ archivedSessionIds: SessionId[] }>>();
+      const model = new ClientWorkspaceModel({
+        archiveSession: () => reply.promise,
+        unarchiveSession: async () => ({ ok: true, value: { archivedSessionIds: [] } }),
+      } as unknown as WorkspaceRemote);
+      if (source === "pushed") model.replaceArchived([child]);
+      const tree = model.archiveSession(parent, { scope: "tree" });
+      await Promise.resolve();
+      if (source === "local") await model.unarchiveSession(child);
+      else model.replaceArchived([]);
+      model.replacePinned([child, sibling]);
+      reply.resolve({ ok: true, value: { archivedSessionIds: [parent, child, sibling] } });
+      await tree;
+      expect(model.getSnapshot().archivedSessionIds).toEqual([parent, sibling]);
+      expect(model.getSnapshot().pinnedSessionIds).toEqual([child]);
+    },
+  );
 });

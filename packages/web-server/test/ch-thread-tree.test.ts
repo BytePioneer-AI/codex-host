@@ -57,6 +57,7 @@ interface TreeProjections {
   values: {
     threadTreeParent?: string | null;
     threadTreeDescendantCount?: number;
+    threadTreeArchiveDescendantCount?: number;
     archiveForkParent?: string | null;
     nativeDiscovery?: boolean;
     codexhostHandoffTarget?: string | null;
@@ -542,7 +543,12 @@ for (const archived of [true, false]) {
       host.archivedIds.add("root");
       host.archivedIds.add("child");
     } else host.archivedIds.add("grandchild");
-    await list({ includeArchived: true });
+    const page = await list({ includeArchived: true });
+    if (archived) {
+      const root = page.items.find((row) => row.sessionId === "root")?.projections.values;
+      assert.equal(root?.threadTreeDescendantCount, 0);
+      assert.equal(root?.threadTreeArchiveDescendantCount, 1);
+    }
     host.failures.add("child");
     host.requests.length = 0;
     await call(archived ? "session/archive" : "session/unarchive", { sessionId: "root" });

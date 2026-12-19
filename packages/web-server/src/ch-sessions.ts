@@ -128,8 +128,9 @@ import {
 } from "./remote-session-list.ts";
 import {
   collectThreadTreeDescendants,
-  computeThreadTreeDescendantCounts,
+  computeThreadTreeCounts,
   type ThreadTreeCountNode,
+  type ThreadTreeCounts,
 } from "./thread-tree-counts.ts";
 import type { WebGroupsSidebarVisibility } from "./groups.ts";
 
@@ -536,19 +537,16 @@ export class ChSessions {
   private computeDescendantCounts(
     archivedOverride?: ReadonlySet<string>,
     sectionedOverride?: ReadonlySet<string>,
-  ): Map<string, number> {
+  ): ThreadTreeCounts {
     const visibility = this.hiddenGroupVisibilityProvider?.();
-    return computeThreadTreeDescendantCounts(
-      this.buildCountNodes(archivedOverride, sectionedOverride),
-      {
-        ...(visibility !== undefined
-          ? {
-              hiddenGroupMemberIds: visibility.hiddenIds,
-              visibleGroupMemberIds: visibility.visibleIds,
-            }
-          : {}),
-      },
-    );
+    return computeThreadTreeCounts(this.buildCountNodes(archivedOverride, sectionedOverride), {
+      ...(visibility !== undefined
+        ? {
+            hiddenGroupMemberIds: visibility.hiddenIds,
+            visibleGroupMemberIds: visibility.visibleIds,
+          }
+        : {}),
+    });
   }
 
   private id(id: string): string {
@@ -1227,7 +1225,7 @@ export class ChSessions {
    * streams. Re-emitting every row makes each browser rebuild its entire
    * catalog thousands of times and starves interactive history frames.
    */
-  private catalogKey(row: ChThread, descendantCounts?: ReadonlyMap<string, number>): string {
+  private catalogKey(row: ChThread, descendantCounts?: ThreadTreeCounts): string {
     return JSON.stringify([
       threadListTitle(row),
       this.tree.continuation(row.id),
@@ -1236,7 +1234,7 @@ export class ChSessions {
       row.status.type,
       row.parentThreadId ?? null,
       this.tree.parent(row.id),
-      descendantCounts?.get(row.id) ?? 0,
+      descendantCounts?.get(row.id),
       this.archiveForkParent(row),
       row.canAcceptDirectInput !== false,
       row.codexhostImportSource ?? null,
@@ -1248,13 +1246,12 @@ export class ChSessions {
     const parsed = threadRoleSnapshotSchema.safeParse(row.roleSnapshot);
     return parsed.success ? parsed.data : (this.roleSnapshots.get(row.id) ?? null);
   }
-  private catalogProjections(row: ChThread, descendantCounts?: ReadonlyMap<string, number>) {
+  private catalogProjections(row: ChThread, descendantCounts?: ThreadTreeCounts) {
     return {
       title: threadListTitle(row),
       codexhostHandoffTarget: this.tree.continuation(row.id),
       threadTreeParent: this.tree.parent(row.id),
-      threadTreeDescendantCount:
-        (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
+      ...(descendantCounts ?? this.computeDescendantCounts()).get(row.id),
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
       roleSnapshot: this.roleSnapshotOf(row),
@@ -1262,7 +1259,7 @@ export class ChSessions {
   }
   private publishDroppedCatalog(
     row: ChThread,
-    descendantCounts?: ReadonlyMap<string, number>,
+    descendantCounts?: ThreadTreeCounts,
   ): number | undefined {
     const seq = this.threads.reserveDroppedProjectionSeq(row.id);
     if (seq === undefined) return;
@@ -1600,10 +1597,8 @@ export class ChSessions {
       view.log.setProjection("threadReference", { hostId: "local" });
       view.log.setProjection("threadTreeParent", this.tree.parent(id));
       view.log.setProjection("codexhostHandoffTarget", this.tree.continuation(id));
-      view.log.setProjection(
-        "threadTreeDescendantCount",
-        this.computeDescendantCounts().get(id) ?? 0,
-      );
+      for (const [key, value] of Object.entries(this.computeDescendantCounts().get(id)))
+        view.log.setProjection(key, value);
       if (this.images) {
         view.log.setProjection("attachmentInput", this.files ? WEB_FILE_INPUT : WEB_IMAGE_INPUT);
         view.log.setProjection("imageLimits", WEB_IMAGE_LIMITS);
@@ -1910,7 +1905,7 @@ export class ChSessions {
   private async summary(
     row: ChThread,
     harnessId = this.threads.harnessId(row.id),
-    descendantCounts?: ReadonlyMap<string, number>,
+    descendantCounts?: ThreadTreeCounts,
   ) {
     if (!harnessId)
       throw new RpcError("session/ownership-unconfirmed", "CH did not confirm Thread ownership.");
@@ -1933,8 +1928,7 @@ export class ChSessions {
         ? { [WEB_HANDOFF_PROJECTION]: this.handoffs.get(row.id) ?? null }
         : {}),
       threadTreeParent: this.tree.parent(row.id),
-      threadTreeDescendantCount:
-        (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
+      ...(descendantCounts ?? this.computeDescendantCounts()).get(row.id),
       archiveForkParent: this.archiveForkParent(row, harnessId),
       nativeDiscovery: !row.parentThreadId && row.canAcceptDirectInput !== false,
       threadReference: { hostId: "local" },
@@ -3490,9 +3484,11 @@ export class ChSessions {
         const archived = new Set(archivedSessionIds);
         const counts = this.computeDescendantCounts(localArchives);
         if (discoveredArchived) {
-          this.threads
-            .view(canonicalParentId)
-            ?.log.setProjection("threadTreeDescendantCount", counts.get(canonicalParentId) ?? 0);
+          const log = this.threads.view(canonicalParentId)?.log;
+          if (log) {
+            for (const [key, value] of Object.entries(counts.get(canonicalParentId)))
+              log.setProjection(key, value);
+          }
         }
         const items = await timing.measure("summaries", () =>
           Promise.all(

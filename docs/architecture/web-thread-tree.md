@@ -25,9 +25,8 @@ Web 侧栏把本机 Host 与已连接 Peer 各自的 Thread 显示成可以展�
 
 - 每次刷新列表都读取完整的 `parents`。本机 CH 会话与支持 `codexhost/thread/catalog/read` 的远端 Peer 会话摘要均投影 `threadTreeParent`（同节点显示父会话 ID 或 `null`）；草稿、跨 Host 关系、旧版 Peer（仅回退 `thread/list`）与 Codex Desktop 远程会话不投影树关系。
 - 已加载行的祖先不在当前页时，Web Server（本机及远端 Peer 侧）按 ID 单独读取同节点祖先并一起返回，最多向上 64 层。遇到环或无法确认的祖先时停止，子 Thread 显示在顶层。远端 Peer 的 `tree/read` 瞬时失败时，在同一连接 epoch 下保留最近已确认的祖先并按退避重试；回退旧版 `thread/list` 时显式清除旧树投影并保持平铺。
-- Web 侧栏归档父 Thread 时，询问是否一并归档该父 Thread 下已加载且未归档的全部委派与本机 Codex Fork 后代（含已折叠或移入自定义分区的后代，仍排除已置顶隔离的子树、远程会话及原生 Subagent）。确认框固定并列出本次候选，之后新增的 Thread 不会加入。
-- Web 逐个调用原有归档路径。先等待父 Thread 写入确认，然后归档选定的后代。子 Thread 失败会显示数量并保留父 Thread 的撤销操作。撤销只恢复本次直接归档的父 Thread。
-- 兼容调用可继续使用未指定 `scope` 的归档与恢复 RPC，沿用基于完整委派树的级联。该路径在父 Thread 写入失败时停止，子 Thread 失败时返回 `session/archive-partial` 与 `details.failedSessionIds`。
+- 归档父 Thread 时，确认框列出已加载的未归档委派与本机 Codex Fork 后代，并用 `threadTreeArchiveDescendantCount` 补充未加载的委派后代数量。计数沿 Host 返回的委派关系穿过已归档的中间节点，只计未归档后代，不受侧栏分区和隐藏规则影响。侧栏展开和分页仍使用 `threadTreeDescendantCount`。
+- 只归档父 Thread 和撤销操作使用 `scope: "single"`。选择一并归档时，Web 省略 RPC 的 `scope`，由本机或 Peer 按执行时的完整委派树级联，再逐个处理树外已加载的候选。父 Thread 写入失败时停止；运行中的子 Thread 会跳过并计入 `session/archive-partial` 的 `details.failedSessionIds`。Web 显示失败数量，撤销只恢复父 Thread。
 - 恢复时，已知归档的后代直接恢复；未出现在 Web 已加载归档集合中的后代，先通过包含归档的 Host 目录确认状态，并跟随 `officialCursor.archived` 直到归档分支结束。整个级联共用一次确认，不读取官方活动分支；确认未归档的后代才会跳过。确认读取失败或游标重复时，相应后代按恢复失败报告，不把未知状态当作已恢复。
 - 原生 Codex 的归档补偿仅在所有者已确认、错误为 `-32600` 且消息精确匹配该 Thread ID 时触发，并按消息分两路：`no rollout found for thread id <id>` 调用 Host 的有界归档确认接口，确认成功才修复 Web 归档投影；`thread not loaded: <id>` 在只读确认该 Thread 确已不存在（`thread/read` 以同一形状失败，且 `live` 与 `archived` 两个官方目录分支沿游标翻到末尾都不列出该 ID）后，直接忘记该行并按删除上报，不写本地归档表。两条路径都不重试写操作；扫描未完成、游标不前进或身份已过期时保留原始错误。取消归档、外部 Harness 与其他错误不走该补偿。
 - 每次归档／恢复操作在异步工作前登记身份；同一 Thread 的后续操作、归档／恢复通知及连接失效会使旧操作失效。补偿在最后一次等待后同步检查身份并更新投影，过期确认不写入正在刷新列表的归档变更集合。该保护不提供跨 Desktop 与 Web 的原子归档事务。

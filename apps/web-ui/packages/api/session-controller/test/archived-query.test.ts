@@ -1212,6 +1212,7 @@ it("preserves sidebar identity and tree display projections as cached across rec
               remoteHost: { hostId: "peer-1", label: "Work Mac" },
               threadTreeParent: { parentSessionId: "parent-1" },
               threadTreeDescendantCount: 3,
+              threadTreeArchiveDescendantCount: 5,
               threadReference: { kind: "handoff", sourceSessionId: "src-1" },
               sessionListMetadata: { blank: false, lastPromptAt: 1000 },
               permissions: { pending: [{ id: "perm-1" }] },
@@ -1239,6 +1240,7 @@ it("preserves sidebar identity and tree display projections as cached across rec
     expect(duringReconnect.remoteHost).toEqual({ hostId: "peer-1", label: "Work Mac" });
     expect(duringReconnect.threadTreeParent).toEqual({ parentSessionId: "parent-1" });
     expect(duringReconnect.threadTreeDescendantCount).toBe(3);
+    expect(duringReconnect.threadTreeArchiveDescendantCount).toBe(5);
     expect(duringReconnect.threadReference).toEqual({
       kind: "handoff",
       sourceSessionId: "src-1",

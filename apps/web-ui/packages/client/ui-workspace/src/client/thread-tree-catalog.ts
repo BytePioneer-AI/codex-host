@@ -64,7 +64,9 @@ export function unloadedArchiveDescendantCount(
   parent: SessionId,
   archived: ReadonlySet<SessionId>,
 ): number {
-  const rawServerCount = list.byId[parent]?.projectionValues?.threadTreeDescendantCount;
+  const values = list.byId[parent]?.projectionValues;
+  const rawServerCount =
+    values?.threadTreeArchiveDescendantCount ?? values?.threadTreeDescendantCount;
   if (
     typeof rawServerCount !== "number" ||
     !Number.isFinite(rawServerCount) ||

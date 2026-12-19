@@ -19,6 +19,7 @@ function makeSession(
     parent?: string | null;
     forkParent?: string | null;
     descendantCount?: number;
+    archiveCount?: number;
     running?: boolean;
   } = {},
 ): SessionSummary {
@@ -32,6 +33,9 @@ function makeSession(
     updatedAt: 1,
     projectionValues: {
       threadTreeParent: options.parent ?? null,
+      ...(options.archiveCount !== undefined
+        ? { threadTreeArchiveDescendantCount: options.archiveCount }
+        : {}),
       ...(options.forkParent !== undefined ? { archiveForkParent: options.forkParent } : {}),
       ...(options.descendantCount !== undefined
         ? { threadTreeDescendantCount: options.descendantCount }
@@ -66,7 +70,7 @@ function makePartialArchiveError(failedSessionIds: readonly string[]): Error {
 
 describe("parent session subtree archiving", () => {
   it("counts unloaded delegation descendants even when none are in the sidebar cache", () => {
-    const parent = makeSession("parent", { descendantCount: 4 });
+    const parent = makeSession("parent", { descendantCount: 0, archiveCount: 4 });
     const list = makeList([parent]);
     expect(unloadedArchiveDescendantCount(list, sid("parent"), new Set())).toBe(4);
     const request = buildArchiveChildrenRequest(list, sid("parent"), new Set());

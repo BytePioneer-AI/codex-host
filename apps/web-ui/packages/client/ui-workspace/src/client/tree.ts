@@ -27,6 +27,7 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     threadReference: { hostId: string; threadId?: string } | null;
     threadTreeParent: string | null;
     threadTreeDescendantCount?: number | null;
+    threadTreeArchiveDescendantCount?: number | null;
     archiveForkParent: string | null;
     remoteHost: {
       hostId: string;

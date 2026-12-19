@@ -163,6 +163,7 @@ import {
 } from "./delegation-mention-rewrite.js";
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
+import { isSyntheticOrigin } from "./external-client-origin.js";
 import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
@@ -11411,6 +11412,28 @@ export class AppServerHost {
         diagnose: (error) => this.#diagnose(error),
       });
       if (!execution.ok) return execution;
+      if (
+        !isSyntheticOrigin(params.sourceThreadId) &&
+        !isSyntheticOrigin(execution.result.threadId)
+      ) {
+        try {
+          await this.#repository.reparentDelegations(
+            params.sourceThreadId,
+            execution.result.threadId,
+            {
+              onError: (error, delegationId) => {
+                this.#diagnose(
+                  new Error(
+                    `Delegation reparent failed after handoff (${delegationId}): ${errorMessage(error)}`,
+                  ),
+                );
+              },
+            },
+          );
+        } catch (error) {
+          this.#diagnose(error);
+        }
+      }
       let result = execution.result;
       if (shouldRebindGroups) {
         try {

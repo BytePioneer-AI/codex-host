@@ -12,6 +12,8 @@ import {
   THREAD_HANDOFF_HISTORY_METHOD,
   ROLES_SAVE_METHOD,
   THREAD_HANDOFF_METHOD,
+  THREAD_TREE_SNAPSHOT_METHOD,
+  THREAD_TREE_WATCH_METHOD,
   clientThreadTreeSchema,
   harnessCommandDescriptorSchema,
   harnessIdSchema,
@@ -21,6 +23,7 @@ import {
   threadHandoffHistoryPageSchema,
   threadHandoffParamsSchema,
   threadHandoffResultSchema,
+  threadTreeWatchResultSchema,
   rolesSaveResultSchema,
   threadInspectionSchema,
 } from "@codexhost/shared-contracts";
@@ -29,6 +32,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppServerHost } from "../src/app-server-host.js";
 import { ClientChannelEvents } from "../src/client-channel-events.js";
 import { ClientChannelHost } from "../src/client-channel-host.js";
+import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
 import type { DelegationControlRegistration } from "../src/delegation-types.js";
 import { withInjectedText } from "../src/external-thread-side-chat.js";
 import { SHARED_SECTIONS_WATCH_METHOD } from "../src/external-thread-sections.js";
@@ -49,6 +53,7 @@ import {
   createFixture,
   requestId,
   startExternalThread,
+  startPiTurn,
   stopFixture,
   threadStatus,
   turnEvent,
@@ -576,6 +581,13 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
           result = {};
         } else if (method === "thread/list") {
           result = { data: [], nextCursor: null };
+        } else if (method === "threadSection/list") {
+          result = {
+            data: [
+              { id: "01984de2-8f74-7c91-a3b2-5c5e937cf318", name: "Pinned", appearance: null },
+            ],
+            nextCursor: null,
+          };
         } else if (method === "thread/delete") {
           state.deleted.push(String(params.threadId));
           state.threads.delete(String(params.threadId));
@@ -2483,5 +2495,339 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
     });
     expect(await fixture.mappingStore.listThreads()).toEqual([]);
     expect(await fixture.mappingStore.listThreadHandoffs()).toEqual([]);
+  });
+
+  it("reparents direct completed and running delegated children across chained handoffs, keeps grandchildren and other projects isolated, routes rebindWatches notifications, and never migrates on failed handoff", async () => {
+    const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    const registry = new DelegationControlRegistry({ pollIntervalMs: 25 });
+    const fixture = createFixture({
+      externalAdapters: new Map([
+        ["pi", piAdapter],
+        ["claude-code", claudeAdapter],
+      ]),
+      onDelegationApi: (api) => registry.register(api),
+      watchRebindRegistry: registry,
+    });
+    cleanups.push(
+      () => stopFixture(fixture),
+      () => registry.close(),
+    );
+
+    const completeAdapterTurn = async (
+      session: FakeHarnessSession | undefined,
+      threadId: string,
+      requestIdValue: number,
+    ) => {
+      if (!session) throw new Error("Expected fake session");
+      const turnId = await startPiTurn(fixture, threadId, requestIdValue);
+      await fixture.collector.waitFor((m) => turnEvent(m, "turn/started", turnId));
+      session.appendText(`answer ${requestIdValue}`);
+      session.succeedTurn();
+      await fixture.collector.waitFor((m) => turnEvent(m, "turn/completed", turnId));
+      return turnId;
+    };
+
+    const officialState = {
+      threads: new Map<string, JsonObject>(),
+      injected: [] as Array<{ threadId: string; items: unknown }>,
+      renamed: [] as Array<{ threadId: string; name: string }>,
+      deleted: [] as string[],
+      startedParams: [] as JsonObject[],
+      counter: 0,
+    };
+    attachOfficialResponder(fixture.official, officialState);
+
+    const parentA = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+      cwd: "/project-alpha",
+    });
+    await completeAdapterTurn(piAdapter.sessions[0], parentA, 2);
+
+    const completedChild = await startExternalThread(fixture, "codexhost/pi-native", 3, {
+      cwd: "/project-alpha",
+    });
+    await completeAdapterTurn(piAdapter.sessions[1], completedChild, 4);
+
+    const runningChild = await startExternalThread(fixture, "codexhost/pi-native", 5, {
+      cwd: "/project-alpha",
+    });
+    const runningChildSession = piAdapter.sessions[2];
+    if (!runningChildSession) throw new Error("Expected running child session");
+    const runningChildTurn = await startPiTurn(fixture, runningChild, 6);
+    await fixture.collector.waitFor((m) => turnEvent(m, "turn/started", runningChildTurn));
+
+    const grandchild = await startExternalThread(fixture, "codexhost/pi-native", 7, {
+      cwd: "/project-alpha",
+    });
+    await completeAdapterTurn(piAdapter.sessions[3], grandchild, 8);
+
+    // Unrelated project tree must remain completely untouched by project-alpha handoffs.
+    const otherProjectParent = await startExternalThread(fixture, "codexhost/pi-native", 9, {
+      cwd: "/project-beta",
+    });
+    const otherProjectChild = await startExternalThread(fixture, "codexhost/pi-native", 10, {
+      cwd: "/project-beta",
+    });
+
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-completed"),
+      parentHostThreadId: hostThreadIdSchema.parse(parentA),
+      childHostThreadId: hostThreadIdSchema.parse(completedChild),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "1".repeat(64),
+    });
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-running"),
+      parentHostThreadId: hostThreadIdSchema.parse(parentA),
+      childHostThreadId: hostThreadIdSchema.parse(runningChild),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "running",
+      taskDigest: "2".repeat(64),
+    });
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-grandchild"),
+      parentHostThreadId: hostThreadIdSchema.parse(completedChild),
+      childHostThreadId: hostThreadIdSchema.parse(grandchild),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "3".repeat(64),
+    });
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-other-project"),
+      parentHostThreadId: hostThreadIdSchema.parse(otherProjectParent),
+      childHostThreadId: hostThreadIdSchema.parse(otherProjectChild),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "4".repeat(64),
+    });
+    await expect(
+      registry.watch({ threadId: runningChild, notifyThreadId: parentA, timeoutMs: 60_000 }),
+    ).resolves.toMatchObject({ state: "watching" });
+
+    // Start Desktop ThreadTreeWatch subscription to observe live tree snapshots.
+    const watchReply = await callDesktop(fixture, 11, THREAD_TREE_WATCH_METHOD, {});
+    const watched = threadTreeWatchResultSchema.parse(watchReply.result);
+    let lastRevision = watched.snapshot.revision;
+    expect(watched.snapshot.parents).toEqual({
+      [completedChild]: parentA,
+      [runningChild]: parentA,
+      [grandchild]: completedChild,
+      [otherProjectChild]: otherProjectParent,
+    });
+
+    // 1. Failed handoff MUST NOT migrate any direct children or watches.
+    vi.spyOn(fixture.mappingStore, "saveThreadHandoff").mockRejectedValueOnce(
+      new Error("handoff write failed"),
+    );
+    const failedReply = await callDesktop(fixture, 12, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: parentA,
+      targetHarnessId: "claude-code",
+      rebindWatches: true,
+    });
+    expect(failedReply).toMatchObject({ error: { code: -32081 } });
+    expect(
+      (
+        await registry.list({ parentThreadId: parentA, limit: 20, sort: "created-asc" })
+      ).threads.map((t) => t.threadId),
+    ).toEqual([completedChild, runningChild]);
+    expect((await registry.watches()).watches).toMatchObject([
+      { threadId: runningChild, notifyThreadId: parentA },
+    ]);
+
+    // 2. Successful handoff A -> B migrates A's direct children (completed + running) to B,
+    //    leaves grandchildren and other projects untouched, preserves handoff history, and rebinds watches.
+    const handoffABReply = await callDesktop(fixture, 13, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: parentA,
+      targetHarnessId: "claude-code",
+      rebindWatches: true,
+    });
+    const handoffAB = threadHandoffResultSchema.parse(handoffABReply.result);
+    const parentB = handoffAB.threadId;
+
+    // CLI thread list --parent immediately reflects B as unique parent.
+    expect(
+      (await registry.list({ parentThreadId: parentA, limit: 20, sort: "created-asc" })).threads,
+    ).toEqual([]);
+    expect(
+      (
+        await registry.list({ parentThreadId: parentB, limit: 20, sort: "created-asc" })
+      ).threads.map((t) => ({ threadId: t.threadId, status: t.status })),
+    ).toEqual([
+      { threadId: completedChild, status: "completed" },
+      { threadId: runningChild, status: "running" },
+    ]);
+    expect(
+      (
+        await registry.list({ parentThreadId: completedChild, limit: 20, sort: "created-asc" })
+      ).threads.map((t) => t.threadId),
+    ).toEqual([grandchild]);
+    expect(
+      (
+        await registry.list({ parentThreadId: otherProjectParent, limit: 20, sort: "created-asc" })
+      ).threads.map((t) => t.threadId),
+    ).toEqual([otherProjectChild]);
+
+    // Web/Client tree read (`codexhost/thread/tree/read`) reflects B and preserves handoff history.
+    const treeReadAB = await fixture.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect(treeReadAB).toEqual({
+      result: {
+        parents: {
+          [completedChild]: parentB,
+          [runningChild]: parentB,
+          [grandchild]: completedChild,
+          [otherProjectChild]: otherProjectParent,
+        },
+        handoffs: {
+          [parentB]: {
+            sourceThreadId: parentA,
+            createdAtMs: handoffAB.handoff.createdAtMs,
+          },
+        },
+      },
+    });
+
+    // Desktop ThreadTreeWatch pushes updated snapshot with migrated parents.
+    const snapshotABMessage = await fixture.collector.waitFor((message) => {
+      if (message.method !== THREAD_TREE_SNAPSHOT_METHOD) return false;
+      const parsed = threadTreeWatchResultSchema.parse(message.params);
+      return (
+        parsed.subscriptionId === watched.subscriptionId &&
+        parsed.snapshot.revision > lastRevision &&
+        parsed.snapshot.parents[hostThreadIdSchema.parse(completedChild)] === parentB &&
+        parsed.snapshot.parents[hostThreadIdSchema.parse(runningChild)] === parentB
+      );
+    }, 2_000);
+    lastRevision = threadTreeWatchResultSchema.parse(snapshotABMessage.params).snapshot.revision;
+
+    // Watch notification routes to B (not A) when runningChild finishes.
+    expect(handoffAB.reboundWatches).toMatchObject([{ threadId: runningChild, status: "rebound" }]);
+    const parentBSession = claudeAdapter.sessions.at(-1);
+    if (!parentBSession) throw new Error("Expected handoff target B session");
+    const parentASession = piAdapter.sessions[0];
+    if (!parentASession) throw new Error("Expected handoff source A session");
+    const parentATurnsBefore = parentASession.persistedSnapshot().turns.length;
+
+    runningChildSession.appendText("child work finished");
+    runningChildSession.succeedTurn();
+    await fixture.collector.waitFor((m) => turnEvent(m, "turn/completed", runningChildTurn));
+    const notifiedBStarted = await fixture.collector.waitFor(
+      (m) =>
+        m.method === "turn/started" && (m.params as JsonObject | undefined)?.threadId === parentB,
+      3_000,
+    );
+    const notifiedBTurnId = String(((notifiedBStarted.params as JsonObject).turn as JsonObject).id);
+    expect(parentASession.persistedSnapshot().turns.length).toBe(parentATurnsBefore);
+    // Complete B's notified turn so B has a completed turn for chained handoff B -> C.
+    parentBSession.appendText("acknowledged child completion");
+    parentBSession.succeedTurn();
+    await fixture.collector.waitFor((m) => turnEvent(m, "turn/completed", notifiedBTurnId));
+
+    // Unfiltered `codexhost thread list` also projects B as the current parentThreadId.
+    const allAfterAB = await registry.list({ limit: 50, sort: "created-asc" });
+    const parentByIdAB = new Map(allAfterAB.threads.map((t) => [t.threadId, t.parentThreadId]));
+    expect(parentByIdAB.get(completedChild)).toBe(parentB);
+    expect(parentByIdAB.get(runningChild)).toBe(parentB);
+    expect(parentByIdAB.get(grandchild)).toBe(completedChild);
+    expect(parentByIdAB.get(otherProjectChild)).toBe(otherProjectParent);
+
+    // Delegate a new child directly under B before chained handoff B -> C (Official Codex).
+    const childOfB = await startExternalThread(fixture, "codexhost/pi-native", 14, {
+      cwd: "/project-alpha",
+    });
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-b-child"),
+      parentHostThreadId: hostThreadIdSchema.parse(parentB),
+      childHostThreadId: hostThreadIdSchema.parse(childOfB),
+      sourceHarnessId: harnessIdSchema.parse("claude-code"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "5".repeat(64),
+    });
+
+    // 3. Chained handoff B -> C (Codex) moves all direct children of B (migrated + childOfB) to C.
+    const handoffBCReply = await callDesktop(fixture, 15, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: parentB,
+      targetHarnessId: "codex",
+    });
+    const handoffBC = threadHandoffResultSchema.parse(handoffBCReply.result);
+    const parentC = handoffBC.threadId;
+
+    expect(
+      (await registry.list({ parentThreadId: parentA, limit: 20, sort: "created-asc" })).threads,
+    ).toEqual([]);
+    expect(
+      (await registry.list({ parentThreadId: parentB, limit: 20, sort: "created-asc" })).threads,
+    ).toEqual([]);
+    expect(
+      (
+        await registry.list({ parentThreadId: parentC, limit: 20, sort: "created-asc" })
+      ).threads.map((t) => t.threadId),
+    ).toEqual([completedChild, runningChild, childOfB]);
+
+    // 4. Handoff back from Codex C -> pi D keeps following the current owner and preserves full chain.
+    const officialC = officialState.threads.get(parentC);
+    if (!officialC) throw new Error("Expected official handoff target C");
+    officialC.turns = [
+      {
+        id: "official-c-turn-1",
+        status: "completed",
+        items: [
+          { type: "userMessage", id: "u1", content: [{ type: "text", text: "continue work" }] },
+          { type: "agentMessage", id: "a1", text: "handed off checkpoint" },
+        ],
+      },
+    ];
+    const handoffCDReply = await callDesktop(fixture, 16, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: parentC,
+      targetHarnessId: "pi",
+    });
+    const handoffCD = threadHandoffResultSchema.parse(handoffCDReply.result);
+    const parentD = handoffCD.threadId;
+
+    expect(
+      (await registry.list({ parentThreadId: parentC, limit: 20, sort: "created-asc" })).threads,
+    ).toEqual([]);
+    expect(
+      (
+        await registry.list({ parentThreadId: parentD, limit: 20, sort: "created-asc" })
+      ).threads.map((t) => t.threadId),
+    ).toEqual([completedChild, runningChild, childOfB]);
+
+    // Full handoff chain history A -> B -> C -> D is preserved, grandchildren and project-beta untouched.
+    const treeReadCD = await fixture.host.handleClientRequest("codexhost/thread/tree/read", {
+      includeHandoffs: true,
+    });
+    expect(treeReadCD).toEqual({
+      result: {
+        parents: {
+          [completedChild]: parentD,
+          [runningChild]: parentD,
+          [childOfB]: parentD,
+          [grandchild]: completedChild,
+          [otherProjectChild]: otherProjectParent,
+        },
+        handoffs: {
+          [parentB]: {
+            sourceThreadId: parentA,
+            createdAtMs: handoffAB.handoff.createdAtMs,
+          },
+          [parentC]: {
+            sourceThreadId: parentB,
+            createdAtMs: handoffBC.handoff.createdAtMs,
+          },
+          [parentD]: {
+            sourceThreadId: parentC,
+            createdAtMs: handoffCD.handoff.createdAtMs,
+          },
+        },
+      },
+    });
   });
 });

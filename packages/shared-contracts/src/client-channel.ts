@@ -155,6 +155,13 @@ export type ClientThreadSectionMutationResult = z.infer<
   typeof clientThreadSectionMutationResultSchema
 >;
 
+/**
+ * Catalog invalidation for a delegated child Thread whose live activity was observed by
+ * another Host connection in the same process. Readers should refresh the list row; the
+ * Thread itself is not resynchronized by this notification.
+ */
+export const DELEGATED_THREAD_ACTIVITY_METHOD = "codexhost/thread/delegation/activity";
+
 export const CLIENT_CHANNEL_METHODS = [
   "codexhost/skills/list",
   ROLES_LIST_METHOD,

@@ -1,4 +1,5 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
+import { DELEGATED_THREAD_ACTIVITY_METHOD } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 
@@ -300,7 +301,8 @@ export class ChRealtime {
         event.method === "turn/started" ||
         event.method === "turn/completed" ||
         event.method === "codexhost/thread/pins/changed" ||
-        event.method === "codexhost/thread/tree/changed"
+        event.method === "codexhost/thread/tree/changed" ||
+        event.method === DELEGATED_THREAD_ACTIVITY_METHOD
       ) {
         this.callbacks.catalogInvalidated?.();
         this.catalogReason = "changed";

@@ -1058,4 +1058,52 @@ describe("Group Chat contracts", () => {
         .lastDeliveredPrivate,
     ).toBe(false);
   });
+
+  it("accepts opaque room avatar strings on create/update, null resets, and rejects invalid values", () => {
+    expect(contracts.groupRoomAvatarSchema.parse("🐱")).toBe("🐱");
+    expect(contracts.groupRoomAvatarSchema.parse("monogram:sage:猫")).toBe("monogram:sage:猫");
+
+    expect(
+      contracts.groupsCreateParamsSchema.parse({
+        members: [harnessInput],
+        avatar: "🐼",
+      }),
+    ).toMatchObject({ avatar: "🐼" });
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, avatar: "monogram:rose:R" })).toEqual(
+      {
+        roomId,
+        avatar: "monogram:rose:R",
+      },
+    );
+    expect(contracts.groupsUpdateParamsSchema.parse({ roomId, avatar: null })).toEqual({
+      roomId,
+      avatar: null,
+    });
+
+    for (const invalid of ["", "   ", " 🐱", "🐱 ", "x".repeat(33), "a\nb", "a\u0000b"]) {
+      expect(contracts.groupRoomAvatarSchema.safeParse(invalid).success).toBe(false);
+      expect(
+        contracts.groupsUpdateParamsSchema.safeParse({ roomId, avatar: invalid }).success,
+      ).toBe(false);
+      expect(
+        contracts.groupsCreateParamsSchema.safeParse({ members: [], avatar: invalid }).success,
+      ).toBe(false);
+    }
+
+    // Legacy icon tokens stay valid on the wire; the UI falls back to the member collage.
+    expect(contracts.groupRoomSchema.parse({ ...room, avatar: "icon:code" }).avatar).toBe(
+      "icon:code",
+    );
+    expect(contracts.groupRoomSchema.parse(room).avatar).toBeUndefined();
+    expect(contracts.groupRoomSchema.safeParse({ ...room, avatar: "" }).success).toBe(false);
+    const withRemoteAvatar = contracts.groupRoomSchema.parse({
+      ...room,
+      remote: {
+        hostId: "remote-peer:peer-1",
+        displayName: "Peer",
+        avatar: true,
+      },
+    });
+    expect(withRemoteAvatar.remote?.avatar).toBe(true);
+  });
 });

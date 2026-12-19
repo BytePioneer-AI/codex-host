@@ -27,6 +27,7 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { parseGroupMaxAgentHopsInput, type RemotePeerSummaryLike } from "./derive.ts";
+import { GroupAvatarSetting } from "./GroupAvatarSetting.tsx";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
@@ -458,6 +459,15 @@ export function GroupSettingsPopover({
                     </div>
                   )}
                 </div>
+
+                <GroupAvatarSetting
+                  open={open}
+                  room={room}
+                  members={members}
+                  groupStore={groupStore}
+                  onNotify={onNotify}
+                  t={t}
+                />
 
                 <div className={css.divider} />
 

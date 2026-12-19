@@ -725,7 +725,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     <header className={css.header} data-window-drag>
       <div className={css.headerRow1}>
         <div className={css.headerIdentity}>
-          <GroupAvatarStack members={room.members} size="md" />
+          <GroupAvatarStack members={room.members} avatar={room.avatar} size="md" />
           <div className={css.headerTitleBlock}>
             <h1 className={css.roomTitle} title={room.title}>
               {room.title}

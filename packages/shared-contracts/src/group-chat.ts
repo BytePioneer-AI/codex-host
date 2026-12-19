@@ -125,6 +125,21 @@ const positiveInteger = z.int().positive();
 const maxAgentHopsSchema = nonnegativeInteger.max(MAX_GROUP_AGENT_HOPS);
 const memoryMaxBytesSchema = z.int().min(GROUP_MEMORY_MIN_BYTES).max(GROUP_MEMORY_HARD_MAX_BYTES);
 const nonblankString = z.string().refine((value) => value.trim().length > 0);
+const groupRoomAvatarMaxLength = 32;
+const controlCharacterPattern = /[\p{Cc}]/u;
+/**
+ * Opaque lightweight room avatar: one emoji, or `monogram:<tone>:<char>` with a Morandi tone
+ * (`stone | rose | mist | sage | amber | aqua`) and one character. The UI validates the format and
+ * falls back to the default member collage for unknown values, including legacy `icon:<id>`.
+ */
+export const groupRoomAvatarSchema = z
+  .string()
+  .max(groupRoomAvatarMaxLength)
+  .refine(
+    (value) =>
+      value.trim().length > 0 && value === value.trim() && !controlCharacterPattern.test(value),
+    "Group avatar must be a trimmed, non-empty string of at most 32 characters without control characters",
+  );
 const timestamp = z.iso.datetime();
 const optionalMemberEdits = {
   handle: groupMemberHandleSchema.optional(),
@@ -206,12 +221,14 @@ export const groupRoomRemoteHostSchema = z.object({
   sharedMemory: z.boolean().optional(),
   leaderMode: z.boolean().optional(),
   sharedMemoryMaxBytes: z.boolean().optional(),
+  avatar: z.boolean().optional(),
 });
 
 const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
     title: nonblankString,
+    avatar: groupRoomAvatarSchema.optional(),
     defaultCwd: nonblankString,
     projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
@@ -363,6 +380,7 @@ export const groupsGetResultSchema = z.object({
 export const groupsCreateParamsSchema = z
   .strictObject({
     ...roomEdits,
+    avatar: groupRoomAvatarSchema.optional(),
     defaultCwd: nonblankString.optional(),
     leaderMemberIndex: nonnegativeInteger.optional(),
     members: z.array(groupCreateMemberInputSchema),
@@ -381,6 +399,7 @@ export const groupsUpdateParamsSchema = z
   .strictObject({
     ...roomIdentity,
     ...roomEdits,
+    avatar: groupRoomAvatarSchema.nullable().optional(),
     unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
     leaderMemberId: groupMemberIdSchema.nullable().optional(),
     pinned: z.boolean().optional(),

@@ -1,57 +1,133 @@
-/* Scheme B Soft Porcelain Halo Avatars & Stacked Group Avatars (single-ring, airy frosted feel). */
+/* Porcelain halo avatars, Morandi accent helpers, and rounded-square group avatars. */
 
-.stack {
+/* ==================== Rounded-Square Group Avatars (Member Collage / Monogram / Emoji) ==================== */
+
+.avatar {
+  --gav-size: 24px;
   display: inline-flex;
-  align-items: center;
   flex: none;
+  box-sizing: border-box;
+  width: var(--gav-size);
+  height: var(--gav-size);
+  padding: 1px;
+  overflow: hidden;
+  border-radius: var(--dsw-radius-xs);
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--dsw-elevation-stroke);
   line-height: 1;
 }
 
-.item {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 30%;
-  padding: 1px;
-  background: rgb(255 255 255 / 92%);
-  box-shadow:
-    0 0 0 1.5px
-      var(--dsh-group-avatar-ring, var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1))),
-    0 3px 10px -4px rgb(15 23 42 / 16%);
+:global(body[data-ds-dark-theme]) .avatar {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, var(--dsw-alias-bg-layer-1));
 }
 
-:global(body[data-ds-dark-theme]) .item {
-  background: rgb(28 32 44 / 92%);
-  box-shadow:
-    0 0 0 1.5px
-      var(--dsh-group-avatar-ring, var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1))),
-    0 3px 10px -4px rgb(0 0 0 / 48%);
+.xs {
+  --gav-size: 20px;
 }
 
-.xs .item {
+.sm {
+  --gav-size: 24px;
+}
+
+.md {
+  --gav-size: 26px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.collage {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.collageCells1 {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+/* Two equal squares on a centered row, with symmetric whitespace above and below. */
+.collageCells2 {
+  grid-template: auto / repeat(2, minmax(0, 1fr));
+  align-content: center;
+}
+
+.collageCells2 > .tile {
+  aspect-ratio: 1;
+}
+
+/* Three cells (one centered above two) and four cells both use four equal columns. */
+.collageCells3,
+.collageCells4 {
+  grid-template: repeat(2, minmax(0, 1fr)) / repeat(4, minmax(0, 1fr));
+}
+
+.collageCells3 > .tile,
+.collageCells4 > .tile {
+  grid-column: span 2;
+}
+
+.collageCells3 > .tile:nth-child(1) {
+  grid-column: 2 / span 2;
+  grid-row: 1;
+}
+
+.collageCells3 > .tile:nth-child(2) {
+  grid-column: 1 / span 2;
+  grid-row: 2;
+}
+
+.collageCells3 > .tile:nth-child(3) {
+  grid-column: 3 / span 2;
+  grid-row: 2;
+}
+
+.tile {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: calc(var(--dsw-radius-xs) / 2);
+}
+
+.monogramAvatar {
+  --gav-tone: var(--dsw-alias-label-tertiary);
+  display: grid;
+  place-content: center;
   padding: 0;
-  background: transparent;
-  box-shadow: 0 0 0 1.5px
-    var(--dsh-group-avatar-ring, var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1)));
+  background: color-mix(in srgb, var(--gav-tone) 26%, var(--dsw-alias-bg-layer-1));
+  color: color-mix(in srgb, var(--gav-tone) 58%, var(--dsw-alias-label-primary));
+  font-weight: 600;
 }
 
-:global(body[data-ds-dark-theme]) .xs .item {
-  background: transparent;
-  box-shadow: 0 0 0 1.5px
-    var(--dsh-group-avatar-ring, var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1)));
+:global(body[data-ds-dark-theme]) .monogramAvatar {
+  background: color-mix(in srgb, var(--gav-tone) 32%, var(--dsw-alias-bg-layer-1));
+  color: color-mix(in srgb, var(--gav-tone) 52%, var(--dsw-alias-label-primary));
 }
 
-.xs .item + .item {
-  margin-left: -6px;
+.emojiAvatar {
+  display: grid;
+  place-content: center;
 }
 
-.sm .item + .item {
-  margin-left: -6px;
+.glyph.xs {
+  font-size: var(--dsw-font-xxxs-11-font-size);
 }
 
-.md .item + .item {
-  margin-left: -8px;
+.glyph.sm {
+  font-size: var(--dsw-font-xxs-12-font-size);
+}
+
+.glyph.md {
+  font-size: var(--dsw-font-xs-13-font-size);
+}
+
+.emptyAvatar {
+  display: grid;
+  place-content: center;
+  flex: 1;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 /* ==================== Single-Layer Porcelain Halo Ring ==================== */
@@ -131,44 +207,4 @@
 
 .harnessSquircle {
   border-radius: 28%;
-}
-
-/* ==================== Empty Group Stack ==================== */
-
-.emptyStack {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 30%;
-  flex: none;
-  border: 1px solid color-mix(in srgb, #7d95b5 22%, rgb(15 23 42 / 6%));
-  background: linear-gradient(148deg, rgb(255 255 255 / 90%) 0%, rgb(238 244 252 / 86%) 100%);
-  color: #5b779e;
-  box-shadow:
-    0 4px 12px -5px rgb(15 23 42 / 12%),
-    inset 0 1px 0 rgb(255 255 255 / 92%);
-}
-
-:global(body[data-ds-dark-theme]) .emptyStack {
-  border-color: rgb(146 184 240 / 20%);
-  background: linear-gradient(148deg, rgb(32 40 56 / 84%) 0%, rgb(20 24 35 / 90%) 100%);
-  color: #a6c0e4;
-  box-shadow:
-    0 4px 14px -5px rgb(0 0 0 / 48%),
-    inset 0 1px 0 rgb(255 255 255 / 12%);
-}
-
-.emptyStack.xs {
-  width: 18px;
-  height: 18px;
-}
-
-.emptyStack.sm {
-  width: 22px;
-  height: 22px;
-}
-
-.emptyStack.md {
-  width: 30px;
-  height: 30px;
 }

@@ -511,9 +511,8 @@
       "inline-svg": 44
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupAvatarStack.module.css": {
-      "color": 22,
-      "radius": 4,
-      "shadow": 2
+      "color": 10,
+      "radius": 4
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupAvatarStack.tsx": {
       "inline-svg": 1

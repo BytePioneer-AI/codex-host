@@ -743,6 +743,29 @@ it("paginates local descendants stably across archived discoveries without skipp
   }
 });
 
+it("counts an unloaded live grandchild through an unloaded archived native child", async (t) => {
+  const { host, add, list } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const child = add("native-child");
+  const grandchild = add("native-grandchild");
+  host.parents = { [child.id]: parent.id, [grandchild.id]: child.id };
+  host.archivedIds.add(child.id);
+  host.pageIds = new Set([parent.id]);
+
+  const head = await list();
+  assert.deepEqual(
+    head.items.map((row) => row.sessionId),
+    [parent.id],
+  );
+  assert.equal(head.items[0]?.projections.values.threadTreeArchiveDescendantCount, 1);
+
+  host.archivedIds.delete(child.id);
+  host.changed(child.id, "thread/unarchived");
+  const restored = await list();
+  assert.equal(restored.items[0]?.projections.values.threadTreeArchiveDescendantCount, 2);
+});
+
 it("archives unloaded descendants across the full delegation tree while skipping active children", async (t) => {
   const { host, add, list, call, dispatch, mutations } = fixture(t);
   const parent = add("parent-tree");

@@ -286,6 +286,7 @@ export class ChSessions {
   private hiddenGroupVisibilityProvider?: () => WebGroupsSidebarVisibility;
   private ensureHiddenGroupVisibility?: (() => Promise<WebGroupsSidebarVisibility>) | undefined;
   private fullArchivedScanned = false;
+  private treeArchiveIds: Set<string> | undefined;
   private readonly pendingArchivedScanCursors = new Set<string>();
   constructor(
     private readonly host: ChHostClient,
@@ -416,6 +417,7 @@ export class ChSessions {
               });
           },
           reset: (epoch, full) => {
+            this.treeArchiveIds = undefined;
             this.catalogDirty = true;
             this.catalogMutationSeq += 1;
             this.fullArchivedScanned = false;
@@ -507,6 +509,28 @@ export class ChSessions {
     }
   }
 
+  /** Ordinary pages omit native archives. Keep the archive-only scan out of the paged Workspace list. */
+  private async ensureTreeArchives(
+    rows: ReadonlyMap<string, ChThread>,
+    archived: ReadonlySet<string>,
+    archiveCursor?: string | null,
+  ): Promise<void> {
+    if (this.treeArchiveIds || (this.fullArchivedScanned && !this.catalogDirty)) return;
+    // The first archived page already contributes its IDs to the Workspace.
+    if (archiveCursor === null) {
+      this.treeArchiveIds = new Set();
+      return;
+    }
+    if (!this.tree.parentEntries().some(([id]) => !rows.has(id) && !archived.has(id))) return;
+    const epoch = this.hostEpoch;
+    const revision = this.archiveRevision;
+    const ids = await this.tree.readArchivedIds(archiveCursor);
+    if (epoch !== this.hostEpoch || revision !== this.archiveRevision) {
+      return this.ensureTreeArchives(rows, archived);
+    }
+    this.treeArchiveIds = ids;
+  }
+
   private buildCountNodes(
     archivedOverride?: ReadonlySet<string>,
     sectionedOverride?: ReadonlySet<string>,
@@ -525,7 +549,10 @@ export class ChSessions {
       nodes.push({
         id,
         parentId: this.tree.parent(id),
-        archived: archived.has(id) || row?.archived === true,
+        archived:
+          archived.has(id) ||
+          row?.archived === true ||
+          (!row && this.treeArchiveIds?.has(id) === true),
         pinned: pinned.has(id),
         sectioned: sectioned.has(id),
         subagent: Boolean(row?.parentThreadId),
@@ -883,6 +910,7 @@ export class ChSessions {
     }
     for (const id of deletedIds) localArchives.delete(id);
     this.workspaces.setReferenceArchives([...localArchives].sort());
+    await this.ensureTreeArchives(this.rows, localArchives);
     const descendantCounts = this.computeDescendantCounts(localArchives);
     const workspaceItems = await timing.measure("summaries", () =>
       Promise.all(
@@ -996,6 +1024,11 @@ export class ChSessions {
       rows.set(id, row);
       ownership.set(id, harnessId);
     }
+    await this.ensureTreeArchives(
+      rows,
+      archivedIds,
+      includeArchived && cursor === undefined ? snapshot.officialCursor?.archived : undefined,
+    );
     await this.tree.supplement(rows, async (id) => {
       const { thread, harnessId } = await this.readThread(id);
       ownership.set(id, harnessId);
@@ -2803,6 +2836,8 @@ export class ChSessions {
 
   private updateArchive(id: string, archived: boolean): void {
     this.archiveRevision++;
+    if (archived) this.treeArchiveIds?.add(id);
+    else this.treeArchiveIds?.delete(id);
     if (archived) delete this.threads.get(id)?.nativeFirstHistory;
     this.refreshingArchiveChanges?.set(id, archived);
     const ids = new Set(this.workspaces.localArchivedSessionIds());
@@ -3326,6 +3361,10 @@ export class ChSessions {
           if (ancestor.thread.archived === true) this.updateArchive(ancestorId, true);
           return ancestor.thread;
         });
+        await this.ensureTreeArchives(
+          this.rows,
+          new Set(this.workspaces.localArchivedSessionIds()),
+        );
         const counts = this.computeDescendantCounts();
         // Catalog/organization refreshes reconcile project grouping for these retained rows.
         return {
@@ -3382,6 +3421,7 @@ export class ChSessions {
           REMOTE_CHILDREN_MAX_PAGE_SIZE,
         );
         const localArchives = new Set(this.workspaces.localArchivedSessionIds());
+        await this.ensureTreeArchives(this.rows, localArchives);
         const visibility = this.hiddenGroupVisibilityProvider?.();
         const descendants = collectThreadTreeDescendants(
           this.buildCountNodes(localArchives),
@@ -3569,6 +3609,7 @@ export class ChSessions {
           archivedSessionIds: this.workspaces.archivedSessionIds(),
           nextCursor: null,
         };
+      if (refresh || (!this.realtime && cursor === undefined)) this.treeArchiveIds = undefined;
       const page = await this.refresh(
         timing,
         includeArchived,
@@ -5078,6 +5119,7 @@ export class ChSessions {
     if (this.closed || this.refreshing || (this.realtime && !this.hostOnline)) return;
     this.lastPeriodicSyncAt = Date.now();
     if (!this.realtime || !this.headCatalog) {
+      this.treeArchiveIds = undefined;
       void this.refresh().catch(() => undefined);
     } else {
       this.refreshing = this.syncWorkspace()

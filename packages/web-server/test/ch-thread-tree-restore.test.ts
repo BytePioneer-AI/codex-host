@@ -92,6 +92,19 @@ function fixture(t: TestContext) {
   return { host, parents, dispatch, load, writes, confirmations, workspaces };
 }
 
+it("excludes an unloaded native child on a later archive page from the live parent's archive count", async (t) => {
+  const { host, dispatch, workspaces } = fixture(t);
+  host.archivedIds.delete("native-parent");
+  const result = await dispatch("session/list");
+  assert.ok(result.ok);
+  const { items } = result.value as {
+    items: { sessionId: string; projections: { values: Record<string, unknown> } }[];
+  };
+  const parent = items.find((item) => item.sessionId === "native-parent");
+  assert.equal(parent?.projections.values.threadTreeArchiveDescendantCount, 0);
+  assert.deepEqual(workspaces.archivedSessionIds(), []);
+});
+
 for (const method of ["workspace/unarchiveSession", "session/unarchive"]) {
   it(`${method} restores a native child on a later archive page in a fresh Web instance`, async (t) => {
     const f = fixture(t);

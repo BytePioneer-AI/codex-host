@@ -146,10 +146,10 @@ export class ChThreadTree {
     );
   }
 
-  private async readArchivedIds(): Promise<ReadonlySet<string>> {
+  async readArchivedIds(archived?: string): Promise<Set<string>> {
     const ids = new Set<string>();
     const seen = new Set<string>();
-    let archived: string | undefined;
+    if (archived !== undefined) seen.add(archived);
     for (;;) {
       const page = await this.host.request<ThreadCatalogReadResult>(THREAD_CATALOG_READ_METHOD, {
         includeArchived: true,

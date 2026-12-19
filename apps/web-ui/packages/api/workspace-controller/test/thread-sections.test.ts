@@ -617,6 +617,26 @@ describe("workspace-controller thread section contracts", () => {
     },
   );
 
+  it("preserves a pushed child restore after a tree reply and a late single reply", async () => {
+    const parent = "parent" as SessionId;
+    const child = "child" as SessionId;
+    const reply = Promise.withResolvers<RemoteResult<{ archivedSessionIds: SessionId[] }>>();
+    const model = new ClientWorkspaceModel({
+      archiveSession: ({ sessionId }: { sessionId: SessionId }) =>
+        sessionId === child
+          ? reply.promise
+          : Promise.resolve({ ok: true, value: { archivedSessionIds: [parent, child] } }),
+    } as unknown as WorkspaceRemote);
+    const single = model.archiveSession(child);
+    await model.archiveSession(parent, { scope: "tree" });
+    model.replaceArchived([parent]);
+    model.replacePinned([child]);
+    reply.resolve({ ok: true, value: { archivedSessionIds: [child] } });
+    await single;
+    expect(model.getSnapshot().archivedSessionIds).toEqual([parent]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([child]);
+  });
+
   it.each(["local", "pushed"])(
     "preserves a newer %s child restore across a late tree reply",
     async (source) => {

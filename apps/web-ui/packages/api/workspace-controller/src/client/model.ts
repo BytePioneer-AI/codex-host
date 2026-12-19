@@ -284,7 +284,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
               // A deleted root is absent from the archive set but still loses its pin.
               if ((this.unarchiveSeq.get(sessionId) ?? 0) <= started) returned.add(sessionId);
               this.installPinned(this.pinnedSessionIds.filter((id) => !returned.has(id)));
-            } else if (!request.observed) {
+            } else if (!request.observed && (this.unarchiveSeq.get(sessionId) ?? 0) <= started) {
               // Apply this write only: complete unary sets can predate other writes or frames.
               if (result.value.archivedSessionIds.includes(sessionId)) {
                 this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);

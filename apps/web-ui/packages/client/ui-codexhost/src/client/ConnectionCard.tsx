@@ -223,9 +223,10 @@ export function ConnectionCard({
     const timer = setTimeout(() => setCopied("idle"), 2_000);
     return () => clearTimeout(timer);
   }, [copied]);
+  const methodInExtras = extras.includes(method);
   useEffect(() => {
-    if (extras.includes(method)) setExtrasOpen(true);
-  }, [extras, method]);
+    if (methodInExtras) setExtrasOpen(true);
+  }, [methodInExtras]);
 
   const routeActive = (kind: Kind): boolean => {
     if (isRelay(kind)) return relay?.enabled === true && kind === relayMethod;
@@ -335,7 +336,11 @@ export function ConnectionCard({
           <div className={css.methodGrid}>{primaryMethods.map(primaryOption)}</div>
         </div>
       </div>
-      <div key={method} className={css.connectionMain} data-has-qr={link !== undefined}>
+      <div
+        key={tailscaleChosen ? "tailscale" : method}
+        className={css.connectionMain}
+        data-has-qr={link !== undefined}
+      >
         {link !== undefined && (
           <div className={css.scan}>
             <button

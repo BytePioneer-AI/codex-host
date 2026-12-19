@@ -5,11 +5,13 @@
  */
 import { createHash } from "node:crypto";
 import {
+  clientThreadSnapshotSchema,
   measureTruncatedDiffStats,
   type ClientItemTruncation,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
 } from "@codexhost/shared-contracts";
+import { copyAsJson, matchesJsonCopy } from "./client-snapshot-copy.js";
 
 /** A tool output string longer than this many characters is shortened when the client opts in. */
 export const SNAPSHOT_TOOL_OUTPUT_LIMIT = 64 * 1024;
@@ -100,6 +102,70 @@ function fingerprint(epoch: string, turn: Turn): string {
     .slice(0, 32);
 }
 
+type Projection = { turn: Turn; hash?: { epoch: string; value: string } };
+
+function serve(projection: Projection, epoch: string, known?: Map<string, string>): Turn {
+  const { turn } = projection;
+  if (!known) return turn;
+  if (projection.hash?.epoch !== epoch)
+    projection.hash = { epoch, value: fingerprint(epoch, turn) };
+  const { value } = projection.hash;
+  return known.get(turn.id) === value
+    ? { id: turn.id, status: turn.status, items: [], fingerprint: value, unchanged: true }
+    : { ...turn, fingerprint: value };
+}
+
+function truncated(turn: Turn): Projection {
+  return { turn: { ...turn, items: turn.items.map(truncateItem) } };
+}
+
+type CachedTurn = {
+  source: unknown;
+  clientId: string | undefined;
+  full: Projection;
+  preview?: Projection;
+};
+
+/** One page per loaded Thread. Neither runtime objects nor returned responses are cache storage. */
+export class ExternalSnapshotPage {
+  private turns = new Map<string, CachedTurn>();
+
+  capture(
+    data: readonly Record<string, unknown>[],
+    snapshot: ClientThreadSnapshot,
+    options: ClientSnapshotOptions,
+    receipt: (turnId: string) => string | undefined,
+  ): Turn[] {
+    const next = new Map<string, CachedTurn>();
+    const known =
+      options.knownTurns && new Map(options.knownTurns.map((t) => [t.id, t.fingerprint]));
+    const turns = data.map((raw) => {
+      const id = typeof raw.id === "string" ? raw.id : "";
+      const clientId = receipt(id);
+      let entry = this.turns.get(id);
+      if (!entry || entry.clientId !== clientId || !matchesJsonCopy(raw, entry.source)) {
+        const source = copyAsJson(raw);
+        const turn = clientThreadSnapshotSchema.shape.turnsPage.shape.data.element.parse(source);
+        const user = turn.items.find((item) => item.type === "userMessage");
+        if (clientId && user && typeof user.clientId !== "string") user.clientId = clientId;
+        entry = { source, clientId, full: { turn } };
+      }
+      const { turn } = entry.full;
+      if (!settled(turn, snapshot.activeTurnId) || (!known && !options.truncateToolOutput))
+        return turn;
+      next.set(id, entry);
+      const projection = options.truncateToolOutput
+        ? (entry.preview ??= truncated(turn))
+        : entry.full;
+      const served = serve(projection, snapshot.cursor.epoch, known);
+      // Only placeholders are entirely fresh; full replies can contain shared nested Items.
+      return served.items === projection.turn.items ? (copyAsJson(served) as Turn) : served;
+    });
+    this.turns = next;
+    return turns;
+  }
+}
+
 /**
  * Apply the request's opt-in options to an already captured snapshot. Without
  * options the snapshot is returned unchanged.
@@ -110,15 +176,10 @@ export function compactClientSnapshot(
 ): ClientThreadSnapshot {
   const { knownTurns, truncateToolOutput } = options;
   if (!knownTurns && !truncateToolOutput) return snapshot;
-  const known = new Map((knownTurns ?? []).map((turn) => [turn.id, turn.fingerprint]));
+  const known = knownTurns && new Map(knownTurns.map((turn) => [turn.id, turn.fingerprint]));
   const data = snapshot.turnsPage.data.map((turn): Turn => {
     if (!settled(turn, snapshot.activeTurnId)) return turn;
-    const served = truncateToolOutput ? { ...turn, items: turn.items.map(truncateItem) } : turn;
-    if (!knownTurns) return served;
-    const value = fingerprint(snapshot.cursor.epoch, served);
-    return known.get(turn.id) === value
-      ? { id: turn.id, status: turn.status, items: [], fingerprint: value, unchanged: true }
-      : { ...served, fingerprint: value };
+    return serve(truncateToolOutput ? truncated(turn) : { turn }, snapshot.cursor.epoch, known);
   });
   return { ...snapshot, turnsPage: { ...snapshot.turnsPage, data } };
 }

@@ -91,12 +91,19 @@ async function setup(
   };
 }
 
-it("keeps project and pin synchronization without rescanning the event catalog every ten seconds", async (t) => {
+it("skips idle workspace polls and reconciles native projects and pins after a minute", async (t) => {
   const b = await setup(t);
+  const projects = t.mock.method(b.host, "projects");
+  const pins = t.mock.method(b.host, "pins");
   b.host.projectSnapshot.projects.push({ id: "b", name: "B", rootPaths: [join(b.root, "b")] });
   b.host.projectSnapshot.assignments.thread = "b";
   b.host.pinnedIds = ["thread"];
+  for (let i = 0; i < 5; i++) await b.tick(10_000);
+  assert.equal(projects.mock.callCount(), 0);
+  assert.equal(pins.mock.callCount(), 0);
   await b.tick(10_000);
+  assert.equal(projects.mock.callCount(), 1);
+  assert.equal(pins.mock.callCount(), 1);
   assert.equal(b.directoryReads().length, 0);
   assert.equal(
     b.host.requests.some((r) => r.method === "codexhost/thread/ownership/list"),
@@ -160,14 +167,30 @@ it("refreshes on lifecycle notifications and reconnect instead of waiting for th
   }
   await b.tick(100);
   assert.equal(b.workspaces.ownerOf("thread")?.path, projectPath);
+  host.pinnedIds = ["thread"];
+  host.changed("thread", "codexhost/thread/pins/changed");
+  await b.tick(100);
+  assert.deepEqual(b.workspaces.pinnedSessionIds(), ["thread"]);
   host.connection(false);
-  await b.tick(60_000);
+  await b.tick(10_000);
   host.requests.length = 0;
   host.add("while-offline", b.root);
+  host.pinnedIds = [];
   host.connection(true);
   await b.tick(100);
   assert.equal(b.directoryReads().length, 1);
   assert.ok(b.workspaces.ownerOf("while-offline"));
+  assert.deepEqual(b.workspaces.pinnedSessionIds(), []);
+});
+
+it("syncs rows discovered by direct reads before the native fallback", async (t) => {
+  const b = await setup(t);
+  b.host.add("direct", join(b.root, "direct"));
+  assert.ok((await b.list({ sessionId: "direct" })).ok);
+  assert.equal(b.workspaces.ownerOf("direct"), undefined);
+  await b.tick(10_000);
+  assert.ok(b.workspaces.ownerOf("direct"));
+  assert.equal(b.directoryReads().length, 0);
 });
 
 it("waits for an organization read before satisfying a concurrent full refresh", async (t) => {
@@ -183,7 +206,7 @@ it("waits for an organization read before satisfying a concurrent full refresh",
       });
     return projects();
   };
-  await b.tick(10_000);
+  await b.tick(60_000);
   const full = b.list();
   await settle();
   assert.equal(b.directoryReads().length, 0);
@@ -202,7 +225,7 @@ it("retains confirmed organization on failure and ignores a read after close", a
     throw new Error("project metadata unavailable");
   };
   const owner = b.workspaces.ownerOf("thread");
-  await b.tick(10_000);
+  await b.tick(60_000);
   assert.deepEqual(b.workspaces.ownerOf("thread"), owner);
   assert.equal(b.directoryReads().length, 0);
   b.host.projects = original;
@@ -217,7 +240,7 @@ it("retains confirmed organization on failure and ignores a read after close", a
     });
     return { projects: [], assignments: {}, projectless: ["thread"] };
   };
-  await b.tick(10_000);
+  await b.tick(60_000);
   await b.sessions.close();
   release();
   await settle();

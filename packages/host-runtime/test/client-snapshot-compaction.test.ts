@@ -1,7 +1,9 @@
-import type { ClientThreadSnapshot } from "@codexhost/shared-contracts";
+import { createHash } from "node:crypto";
+import { clientThreadSnapshotSchema, type ClientThreadSnapshot } from "@codexhost/shared-contracts";
 import { describe, expect, it } from "vitest";
 
 import {
+  ExternalSnapshotPage,
   SNAPSHOT_TOOL_OUTPUT_LIMIT,
   SNAPSHOT_TOOL_OUTPUT_PREVIEW,
   compactClientSnapshot,
@@ -33,6 +35,51 @@ function snapshot(
 }
 
 describe("client snapshot compaction", () => {
+  it("matches wire bytes across page reuse, late edits, identity repair and epoch changes", () => {
+    const page = new ExternalSnapshotPage();
+    const output = command("cmd", big);
+    const change = { path: "file", diff: "+one" };
+    const raw = turn("a", [output, { id: "file", type: "fileChange", changes: [change] }]);
+    const input = snapshot([raw]);
+    let receipt = "receipt";
+    let previous = "";
+    const read = (truncateToolOutput = true) => {
+      const options = { truncateToolOutput, knownTurns: [{ id: "a", fingerprint: previous }] };
+      const [result] = page.capture([{ ...raw }], input, options, () => receipt);
+      if (!result) throw new Error("missing turn");
+      const parsed = clientThreadSnapshotSchema.shape.turnsPage.shape.data.element.parse(raw);
+      parsed.items[0]!.clientId = receipt;
+      const served = compactClientSnapshot(snapshot([parsed]), { truncateToolOutput });
+      const expected = createHash("sha256")
+        .update(input.cursor.epoch + "\0" + JSON.stringify(served.turnsPage.data[0]))
+        .digest("base64url")
+        .slice(0, 32);
+      expect(result.fingerprint).toBe(expected);
+      expect(result.unchanged === true).toBe(previous === expected);
+      previous = expected;
+      return result;
+    };
+    const first = read();
+    first.items[0]!.clientId = "edited response";
+    expect(read()).toMatchObject({ unchanged: true, items: [] });
+    expect(read(false).items[1]?.aggregatedOutput).toBe(big);
+    expect(read().unchanged).toBeUndefined();
+    output.aggregatedOutput += "late";
+    expect(read().unchanged).toBeUndefined();
+    change.diff = "+two";
+    expect(read().unchanged).toBeUndefined();
+    raw.items.push(command("late", "done"));
+    expect(read().unchanged).toBeUndefined();
+    raw.status = "failed";
+    expect(read().unchanged).toBeUndefined();
+    receipt = "repaired";
+    expect(read().items[0]?.clientId).toBe(receipt);
+    input.cursor.epoch = "next";
+    expect(read().unchanged).toBeUndefined();
+    expect(raw.items[0]?.clientId).toBeUndefined();
+    expect(output.aggregatedOutput).toBe(big + "late");
+  });
+
   it("returns the same snapshot object when the request opts into nothing", () => {
     const input = snapshot([turn("a", [command("c", big)])]);
     expect(compactClientSnapshot(input, {})).toBe(input);

@@ -1994,7 +1994,10 @@ export function apply(ctx: ClientContext): void {
         inject: (): ComputerSwitcherFace => ({
           connection: ctx.connection,
           sessionsList: ctx.sessions.list,
-          openConnectDevices: () => ctx.settingsNavigation.openSection("codexhost-connect-devices"),
+          openConnectDevices: () => {
+            setConnectDevicesTab("peers");
+            openHostSettingsSection?.("codexhost-connect-devices");
+          },
         }),
       },
       ComputerSwitcher,

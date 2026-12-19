@@ -61,6 +61,7 @@ import type {
   RemotePeerPairingReport,
   RemotePeerRemoveResult,
   RemotePeerRenameWorkspaceParams,
+  RemotePeerSetLocalNameResult,
   RemotePeerSwitchTargetResult,
   RemotePeerSyncLinksParams,
   RemotePeerSyncMeshParams,
@@ -912,6 +913,8 @@ export const remotePeersApi = {
         options?.refreshLatest ? { refreshLatest: true } : {},
       ),
     ),
+  setLocalName: async (name: string | null): Promise<RemotePeerSetLocalNameResult> =>
+    call<RemotePeerSetLocalNameResult>(REMOTE_PEERS_METHODS.setLocalName, { name }),
   switchTarget: async (peerId: string): Promise<RemotePeerSwitchTargetResult> =>
     call<RemotePeerSwitchTargetResult>(REMOTE_PEERS_METHODS.switchTarget, { peerId }),
   upgrade: async (input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult> =>

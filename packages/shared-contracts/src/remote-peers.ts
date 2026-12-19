@@ -267,6 +267,8 @@ export type RemotePeerUpgradeResult = z.infer<typeof remotePeerUpgradeResultSche
 
 export const remotePeerListResultSchema = z.object({
   localHostname: z.string().max(255).optional(),
+  localDefaultHostname: z.string().max(255).optional(),
+  localCustomName: z.string().max(120).nullable().optional(),
   localPlatform: z.string().max(64).optional(),
   localVersion: z.string().max(128).optional(),
   latestVersion: z.string().max(128).nullable().optional(),
@@ -274,6 +276,18 @@ export const remotePeerListResultSchema = z.object({
   peers: z.array(remotePeerSummarySchema),
 });
 export type RemotePeerListResult = z.infer<typeof remotePeerListResultSchema>;
+
+export const remotePeerSetLocalNameParamsSchema = z.object({
+  name: z.string().trim().max(120).nullable(),
+});
+export type RemotePeerSetLocalNameParams = z.infer<typeof remotePeerSetLocalNameParamsSchema>;
+
+export const remotePeerSetLocalNameResultSchema = z.object({
+  localHostname: z.string().max(255),
+  localDefaultHostname: z.string().max(255),
+  localCustomName: z.string().max(120).nullable(),
+});
+export type RemotePeerSetLocalNameResult = z.infer<typeof remotePeerSetLocalNameResultSchema>;
 
 export const remotePeerSwitchTargetParamsSchema = z.object({
   peerId: remotePeerIdSchema,

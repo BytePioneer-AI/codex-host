@@ -177,7 +177,7 @@ function mcpResultText(item: ChItem): string {
 
 const BROWSER_ACCESS_HOST_UNAVAILABLE = "The browser access host is unavailable";
 const BROWSER_ACCESS_DESKTOP_HINT =
-  "Browser tools require the official Codex Desktop. Open CodexHost Settings → General → Open official Codex Desktop, then retry.";
+  "Browser tools require the official Codex Desktop. In the standalone desktop app, open CodexHost Settings → General → Open official Codex Desktop (or run `codexhost launch` on the host machine to attach the official Desktop), then retry.";
 
 /** Native browser tools need an attached Codex Desktop; show that dependency beside the raw error. */
 export function withBrowserAccessHint(text: string): string {

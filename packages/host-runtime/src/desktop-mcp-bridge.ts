@@ -629,23 +629,26 @@ export async function createDesktopMcpBridge(options: {
     const parsed = desktopStdioConfig.safeParse(config);
     if (!parsed.success) return;
     const definition = parsed.data;
-    const isBrowser = trust.isTrustedBrowserServer(definition);
-    const appTools = isBrowser ? undefined : trust.resolveTrustedAppToolsServer(definition);
-    if (!isBrowser && !appTools) return;
+    const browser = trust.resolveTrustedBrowserServer(definition);
+    const appTools = browser ? undefined : trust.resolveTrustedAppToolsServer(definition);
+    if (!browser && !appTools) return;
     const { env: overrides, env_vars: inherited } = definition;
-    const command = appTools ? appTools.command : definition.command;
-    const args = appTools ? appTools.args : definition.args;
+    const command = appTools ? appTools.command : browser!.command;
+    const args = appTools ? appTools.args : browser!.args;
     const env = { ...getDefaultEnvironment() };
     for (const key of Object.keys(env)) {
       const value = options.environment[key];
       if (value !== undefined) env[key] = value;
     }
-    const bridgeContextEnv = isBrowser ? DESKTOP_BROWSER_ACCESS_ENV : [DESKTOP_APP_TOOLS_PIPE_ENV];
+    const bridgeContextEnv = browser ? DESKTOP_BROWSER_ACCESS_ENV : [DESKTOP_APP_TOOLS_PIPE_ENV];
     for (const name of [...bridgeContextEnv, ...inherited]) {
       const value = options.environment[name];
       if (value !== undefined) env[name] = value;
     }
-    const childEnv = { ...env, ...overrides };
+    const sanitizedOverrides = Object.fromEntries(
+      Object.entries(overrides).filter(([key]) => key.toLowerCase() !== "node_options"),
+    );
+    const childEnv = { ...env, ...sanitizedOverrides };
     if (appTools) {
       childEnv.CODEX_MCP_NODE_PATH =
         options.environment.CODEX_MCP_NODE_PATH?.trim() || process.execPath;

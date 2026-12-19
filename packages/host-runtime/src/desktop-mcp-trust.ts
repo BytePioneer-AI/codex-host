@@ -15,9 +15,17 @@ export interface TrustedAppToolsInvocation {
   cwd: string;
 }
 
+export interface TrustedBrowserInvocation {
+  command: string;
+  args: string[];
+}
+
 export interface DesktopMcpTrust {
   readonly hasBrowserRuntime: boolean;
   isTrustedBrowserServer(definition: DesktopMcpServerDefinition): boolean;
+  resolveTrustedBrowserServer(
+    definition: DesktopMcpServerDefinition,
+  ): TrustedBrowserInvocation | undefined;
   resolveTrustedAppToolsServer(
     definition: DesktopMcpServerDefinition,
   ): TrustedAppToolsInvocation | undefined;
@@ -153,12 +161,24 @@ function resolveTrustedAppToolsServer(
       return undefined;
     }
   }
+  const canonicalVersionDir = canonicalExistingPath(pluginVersionDir, platform);
   const entrypoint = canonicalExistingPath(
     path.resolve(pluginVersionDir, definition.args[0]),
     platform,
   );
   const serverPath = canonicalExistingPath(path.join(pluginVersionDir, "server.mjs"), platform);
-  if (!entrypoint || !serverPath || !sameDesktopPath(entrypoint, serverPath, platform)) {
+  const entrypointRelative =
+    entrypoint && canonicalVersionDir ? path.relative(canonicalVersionDir, entrypoint) : undefined;
+  if (
+    !entrypoint ||
+    !serverPath ||
+    entrypointRelative === undefined ||
+    entrypointRelative === "" ||
+    path.isAbsolute(entrypointRelative) ||
+    entrypointRelative === ".." ||
+    entrypointRelative.startsWith(`..${path.sep}`) ||
+    !sameDesktopPath(entrypoint, serverPath, platform)
+  ) {
     return undefined;
   }
   return {
@@ -265,9 +285,22 @@ function resolveWindowsCommandShellAppTools(
   ) {
     return undefined;
   }
+  const canonicalVersionDir = canonicalExistingPath(pluginVersionDir, platform);
   const entrypoint = canonicalExistingPath(path.resolve(pluginVersionDir, entryArgument), platform);
   const serverPath = canonicalExistingPath(path.join(pluginVersionDir, "server.mjs"), platform);
-  if (!entrypoint || !serverPath || !sameDesktopPath(entrypoint, serverPath, platform)) {
+  const entrypointRelative =
+    entrypoint && canonicalVersionDir ? path.relative(canonicalVersionDir, entrypoint) : undefined;
+  if (
+    !entrypoint ||
+    !serverPath ||
+    entrypointRelative === undefined ||
+    entrypointRelative === "" ||
+    path.isAbsolute(entrypointRelative) ||
+    entrypointRelative === ".." ||
+    entrypointRelative.startsWith(`..${path.sep}`) ||
+    entrypointRelative.startsWith(`..${path.win32.sep}`) ||
+    !sameDesktopPath(entrypoint, serverPath, platform)
+  ) {
     return undefined;
   }
   return {
@@ -344,49 +377,68 @@ export function createDesktopMcpTrust(options: DesktopMcpTrustOptions): DesktopM
   const POSIX_BROWSER_SHELL_SCRIPT =
     'export BROWSER_USE_ACCESS_EXECUTOR_ID="$' + '{BROWSER_USE_ACCESS_EXECUTOR_ID-}"; exec "$@"';
 
+  const resolveTrustedBrowserServer = (
+    definition: DesktopMcpServerDefinition,
+  ): TrustedBrowserInvocation | undefined => {
+    const wrapper =
+      definition.command === "/bin/sh" &&
+      definition.args.length === 4 &&
+      definition.args[0] === "-c" &&
+      definition.args[1] === POSIX_BROWSER_SHELL_SCRIPT &&
+      definition.args[2] === "cua-repl";
+    const target = wrapper ? definition.args[3] : definition.command;
+    if (target === undefined) return undefined;
+    const isAbs = platform === "win32" ? path.win32.isAbsolute(target) : path.isAbsolute(target);
+    if (!isAbs) return undefined;
+    const targetPath = canonicalExistingPath(target, platform);
+    if (!targetPath) return undefined;
+    if (platform === "win32") {
+      const nodePath = nodeReplNodePath(definition);
+      const nodeRepl = nodePath === undefined ? undefined : nodeReplBesideNodeRuntime(nodePath);
+      if (nodePath !== undefined && !nodeRepl) return undefined;
+      const trustedTarget =
+        isTrustedNodeReplExecutable(target) ||
+        (nodeRepl !== undefined && sameDesktopPath(targetPath, nodeRepl, platform));
+      if (!trustedTarget) return undefined;
+      if (nodeRepl !== undefined) {
+        if (
+          !trustedNodeReplPaths.has(comparableDesktopPath(nodeRepl, platform)) &&
+          !isCuaNodeNodeRepl(nodeRepl)
+        ) {
+          return undefined;
+        }
+      }
+    } else if (!isTrustedNodeReplExecutable(target)) {
+      return undefined;
+    }
+    let services: unknown;
+    try {
+      services = JSON.parse(String(definition.env.NODE_REPL_TRUSTED_SERVICES ?? "{}"));
+    } catch {
+      return undefined;
+    }
+    const isBrowserService =
+      (typeof services === "object" && services !== null && "browser" in services) ||
+      (platform === "win32" &&
+        DESKTOP_BROWSER_ACCESS_ENV.every((key) => definition.env_vars.includes(key)));
+    if (!isBrowserService) return undefined;
+    return wrapper
+      ? {
+          command: definition.command,
+          args: [definition.args[0]!, definition.args[1]!, definition.args[2]!, targetPath],
+        }
+      : {
+          command: targetPath,
+          args: [...definition.args],
+        };
+  };
+
   return {
     hasBrowserRuntime: trustedNodeReplPaths.size > 0 || cuaNodeAvailable,
     isTrustedBrowserServer(definition) {
-      const wrapper =
-        definition.command === "/bin/sh" &&
-        definition.args.length === 4 &&
-        definition.args[0] === "-c" &&
-        definition.args[1] === POSIX_BROWSER_SHELL_SCRIPT &&
-        definition.args[2] === "cua-repl";
-      const target = wrapper ? definition.args[3] : definition.command;
-      if (target === undefined) return false;
-      const targetPath = canonicalExistingPath(target, platform);
-      if (!targetPath) return false;
-      if (platform === "win32") {
-        const nodePath = nodeReplNodePath(definition);
-        const nodeRepl = nodePath === undefined ? undefined : nodeReplBesideNodeRuntime(nodePath);
-        if (nodePath !== undefined && !nodeRepl) return false;
-        const trustedTarget =
-          isTrustedNodeReplExecutable(target) ||
-          (nodeRepl !== undefined && sameDesktopPath(targetPath, nodeRepl, platform));
-        if (!trustedTarget) return false;
-        if (nodeRepl !== undefined) {
-          if (
-            !trustedNodeReplPaths.has(comparableDesktopPath(nodeRepl, platform)) &&
-            !isCuaNodeNodeRepl(nodeRepl)
-          ) {
-            return false;
-          }
-        }
-      } else if (!isTrustedNodeReplExecutable(target)) {
-        return false;
-      }
-      let services: unknown;
-      try {
-        services = JSON.parse(String(definition.env.NODE_REPL_TRUSTED_SERVICES ?? "{}"));
-      } catch {
-        return false;
-      }
-      return (
-        (typeof services === "object" && services !== null && "browser" in services) ||
-        DESKTOP_BROWSER_ACCESS_ENV.every((key) => definition.env_vars.includes(key))
-      );
+      return resolveTrustedBrowserServer(definition) !== undefined;
     },
+    resolveTrustedBrowserServer,
     resolveTrustedAppToolsServer(definition) {
       if (!environment[DESKTOP_APP_TOOLS_PIPE_ENV]) return undefined;
       if (!definition.env_vars.includes(DESKTOP_APP_TOOLS_PIPE_ENV)) return undefined;

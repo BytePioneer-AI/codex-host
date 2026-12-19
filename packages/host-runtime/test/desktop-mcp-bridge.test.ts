@@ -877,7 +877,12 @@ it("bridges Windows Desktop browser and app-tools definitions from trusted runti
     env: { CODEX_APP_TOOLS_DEFERRED: "1" },
     env_vars: ["CODEX_APP_TOOLS_PIPE_PATH", "CODEX_MCP_NODE_PATH"],
   };
-  for (const command of ["cmd.exe", "C:\\Windows\\System32\\cmd.exe"]) {
+  const expectedSystemCmd = path.win32.join(
+    f.environment.SystemRoot ?? process.env.SystemRoot ?? "C:\\Windows",
+    "System32",
+    "cmd.exe",
+  );
+  for (const command of ["cmd.exe", expectedSystemCmd]) {
     const rewritten = await rewriteServerConfig(bridge, { ...appToolsBase, command });
     expect(rewritten.command).toBe(process.execPath);
     expect((rewritten.args as string[])[1]).toBe("--codexhost-desktop-mcp-client");
@@ -1000,7 +1005,7 @@ it("resolves Windows browser and app-tools servers through desktopNativeMcpOverr
     runtimePath: f.runtimePath,
     environment: {
       ...f.environment,
-      NODE_OPTIONS: `--require ${fixture}`,
+      NODE_OPTIONS: `--require ${JSON.stringify(fixture)}`,
     },
     platform: "win32",
     native: { executable: process.execPath, arguments: ["app-server"] },

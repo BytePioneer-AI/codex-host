@@ -472,7 +472,7 @@ it("forwards Windows Desktop browser MCP arguments through the local bridge", as
         BROWSER_USE_ACCESS_EXECUTOR_ID: "fixture-executor",
         BROWSER_USE_ACCESS_PIPE_PATH: "fixture-browser-pipe",
         BROWSER_USE_ACCESS_VERIFYING_IDENTITY: "fixture-identity",
-        NODE_OPTIONS: `--require ${fixture}`,
+        NODE_OPTIONS: `--require ${JSON.stringify(fixture)}`,
       },
       path.join(f.root, "app", "host-runtime.mjs"),
       process.execPath,

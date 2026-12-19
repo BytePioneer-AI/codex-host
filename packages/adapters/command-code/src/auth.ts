@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import {
   createAuthSlotStore,
@@ -18,6 +18,8 @@ import {
 import { COMMAND_CODE_HARNESS_ID, commandCodeHome } from "./command.js";
 
 export const COMMAND_CODE_API_KEY_METHOD_ID = "command-code-api-key";
+const MAX_AUTH_ACCOUNTS = 64;
+const MAX_ACCOUNT_SLOTS = MAX_AUTH_ACCOUNTS - 1; // Reserve space for a later native CLI account.
 
 interface CommandCodeSlotSecretPayload {
   apiKey: string;
@@ -183,8 +185,10 @@ export function createCommandCodeAuth(options: CommandCodeAuthOptions): CommandC
     const native = await commandCodeNativeCredential(options.environment ?? {});
     const accounts = [
       ...index.slots.map((slot) => slotToAccount(slot, activeSlot?.id)),
-      ...(native ? [nativeAccount(native, !activeSlot)] : []),
-    ];
+      ...(native && index.slots.length < MAX_AUTH_ACCOUNTS
+        ? [nativeAccount(native, !activeSlot)]
+        : []),
+    ].slice(0, MAX_AUTH_ACCOUNTS);
     const activeAccountId = activeSlot?.id ?? (native ? nativeAccount(native, true).id : undefined);
     return harnessAuthStatusSchema.parse({
       harnessId: COMMAND_CODE_HARNESS_ID,
@@ -203,21 +207,36 @@ export function createCommandCodeAuth(options: CommandCodeAuthOptions): CommandC
     const merged: NodeJS.ProcessEnv = overrideEnvironment
       ? { ...baseEnvironment, ...overrideEnvironment }
       : { ...baseEnvironment };
-    if (!store) return merged;
-    if (environmentValue(overrideEnvironment ?? {}, "COMMAND_CODE_API_KEY")?.trim()) return merged;
+    for (const key of Object.keys(merged)) {
+      if (key.toLowerCase() === "command_code_api_key") delete merged[key];
+    }
+    const explicitKey = environmentValue(overrideEnvironment ?? {}, "COMMAND_CODE_API_KEY")?.trim();
+    if (explicitKey) {
+      merged.COMMAND_CODE_API_KEY = explicitKey;
+      return merged;
+    }
+    const baseKey = environmentValue(baseEnvironment, "COMMAND_CODE_API_KEY")?.trim();
+    if (!store) {
+      if (baseKey) merged.COMMAND_CODE_API_KEY = baseKey;
+      return merged;
+    }
     return store.withLock(async () => {
       const index = await store.readIndex();
       const activeSlot = index.activeSlotId
         ? index.slots.find((slot) => slot.id === index.activeSlotId)
         : undefined;
-      if (!activeSlot) return merged;
+      if (!activeSlot) {
+        if (baseKey) merged.COMMAND_CODE_API_KEY = baseKey;
+        return merged;
+      }
       let payload: CommandCodeSlotSecretPayload;
       try {
         payload = await store.readSlotJson<CommandCodeSlotSecretPayload>(activeSlot.id);
       } catch {
         throw new Error("Command Code active Account slot could not be read");
       }
-      if (payload.apiKey?.trim()) merged.COMMAND_CODE_API_KEY = payload.apiKey.trim();
+      const key = payload.apiKey?.trim() || baseKey;
+      if (key) merged.COMMAND_CODE_API_KEY = key;
       return merged;
     });
   };
@@ -239,14 +258,51 @@ export function createCommandCodeAuth(options: CommandCodeAuthOptions): CommandC
     creatingNewSlot: boolean,
   ): Promise<void> => {
     if (!creatingNewSlot) return;
-    const native = await commandCodeNativeCredential(options.environment ?? {});
-    const maxSlots = 64 - (native ? 1 : 0);
     const index = await activeStore.readIndex();
-    if (index.slots.length >= maxSlots) {
+    if (index.slots.length >= MAX_ACCOUNT_SLOTS) {
       throw new Error(
-        "Command Code account limit reached (64 accounts including the native account)",
+        "Command Code account limit reached (64 accounts including a native account)",
       );
     }
+  };
+
+  const deleteSlotSafely = async (activeStore: AuthSlotStore, slotId: string) => {
+    await activeStore.withLock(async () => {
+      const slotsDirectory = path.join(activeStore.rootDir, "slots");
+      const slotDirectory = path.resolve(slotsDirectory, slotId);
+      const relative = path.relative(slotsDirectory, slotDirectory);
+      if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+        throw new Error("Command Code Account slot path is invalid");
+      }
+      const staged = path.join(slotsDirectory, `.deleting-${slotId}-${randomUUID().slice(0, 8)}`);
+      let stagedDirectory = false;
+      try {
+        await rename(slotDirectory, staged);
+        stagedDirectory = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      try {
+        const index = await activeStore.readIndex();
+        if (!index.slots.some((slot) => slot.id === slotId)) {
+          if (stagedDirectory)
+            await rm(staged, { recursive: true, force: true }).catch(() => undefined);
+          return;
+        }
+        await activeStore.writeIndex({
+          schemaVersion: 1,
+          ...(index.activeSlotId && index.activeSlotId !== slotId
+            ? { activeSlotId: index.activeSlotId }
+            : {}),
+          slots: index.slots.filter((slot) => slot.id !== slotId),
+        });
+      } catch (error) {
+        if (stagedDirectory) await rename(staged, slotDirectory).catch(() => undefined);
+        throw error;
+      }
+      if (stagedDirectory)
+        await rm(staged, { recursive: true, force: true }).catch(() => undefined);
+    });
   };
 
   const preflightMutation = async (params: HarnessAuthParams): Promise<void> => {
@@ -362,19 +418,7 @@ export function createCommandCodeAuth(options: CommandCodeAuthOptions): CommandC
         const index = await activeStore.readIndex();
         const targetId = params.accountId ?? index.activeSlotId;
         if (targetId && index.slots.some((slot) => slot.id === targetId)) {
-          let files: Record<string, Buffer> | undefined;
-          try {
-            files = await activeStore.readSlotFiles(targetId);
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") files = undefined;
-            else throw error;
-          }
-          try {
-            await activeStore.deleteSlot(targetId);
-          } catch (error) {
-            if (files) await activeStore.writeSlotFiles(targetId, files).catch(() => undefined);
-            throw error;
-          }
+          await deleteSlotSafely(activeStore, targetId);
         } else if (!params.accountId && index.activeSlotId) {
           await activeStore.setActiveSlot(undefined);
         } else if (params.accountId === "native" || params.accountId === "env") {

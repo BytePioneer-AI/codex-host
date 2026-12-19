@@ -80,6 +80,13 @@ describe("Command Code auth capability", () => {
     ).resolves.toMatchObject({
       COMMAND_CODE_API_KEY: "override-key",
     });
+    const lowerOverride = await adapter.auth.resolveEnvironment(base, {
+      command_code_api_key: "lower-override",
+    });
+    expect(lowerOverride.COMMAND_CODE_API_KEY).toBe("lower-override");
+    expect(
+      Object.keys(lowerOverride).filter((key) => key.toLowerCase() === "command_code_api_key"),
+    ).toEqual(["COMMAND_CODE_API_KEY"]);
 
     await expect(
       adapter.inspect({ cwd: cli.project, purpose: "availability" }),
@@ -244,9 +251,8 @@ describe("Command Code auth capability", () => {
       accountId: "native",
     });
     expect(backToNative).toMatchObject({ activeAccountId: "native", authenticated: true });
-    await expect(adapter.auth.resolveEnvironment(cli.environment())).resolves.toMatchObject({
-      COMMAND_CODE_API_KEY: "",
-    });
+    const nativeEnvironment = await adapter.auth.resolveEnvironment(cli.environment());
+    expect(nativeEnvironment.COMMAND_CODE_API_KEY).toBeFalsy();
     await expect(
       adapter.auth.handle({
         harnessId: "command-code",

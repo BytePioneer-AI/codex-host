@@ -468,10 +468,15 @@ async function handlePrompt(id, params) {
   }
   if (scenario === "late-transcript") {
     response(id, { stopReason: "end_turn" });
-    setTimeout(() => {
+    const signalFile = process.env.COMMAND_CODE_FIXTURE_SIGNAL_FILE;
+    if (!signalFile) return;
+    const timer = setInterval(() => {
+      if (!existsSync(signalFile)) return;
+      clearInterval(timer);
       transcriptEntries = loadTranscript();
       writeSimpleTranscript(text);
-    }, 2700);
+      writeFileSync(`${signalFile}.done`, "done");
+    }, 20);
     return;
   }
   if (scenario === "error") {

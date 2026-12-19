@@ -134,6 +134,7 @@ export class CommandCodeAdapter implements HarnessAdapter {
         }
         return this.#available();
       }
+      this.#checkOpen();
       connection = new CommandCodeConnection({
         cwd,
         environment,
@@ -143,6 +144,7 @@ export class CommandCodeAdapter implements HarnessAdapter {
       this.#connections.add(connection);
       await connection.initialize(version);
       await connection.authenticate();
+      this.#checkOpen();
       await connection.newSession(cwd);
       const catalog = commandCodeCatalog(connection.info);
       if (!catalog.models.length || !catalog.defaultModel) {
@@ -276,6 +278,7 @@ export class CommandCodeAdapter implements HarnessAdapter {
           );
         }
       }
+      this.#checkOpen();
       connection = new CommandCodeConnection({
         cwd,
         environment,
@@ -285,6 +288,7 @@ export class CommandCodeAdapter implements HarnessAdapter {
       this.#connections.add(connection);
       await connection.initialize(version);
       await connection.authenticate();
+      this.#checkOpen();
       if (input.kind === "create") await connection.newSession(cwd);
       else {
         await connection.resumeSession(input.nativeRef.nativeSessionId, cwd);

@@ -541,11 +541,22 @@ export async function locateCommandCodeTranscriptFile(
       "Command Code transcript directory could not be read",
     );
   }
+  let failure: CommandCodeError | undefined;
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const file = path.join(projects, entry.name, `${sessionId}.jsonl`);
-    if (await transcriptHeaderMatches(file, sessionId, cwd)) return file;
+    try {
+      if (await transcriptHeaderMatches(file, sessionId, cwd)) return file;
+    } catch (error) {
+      if (error instanceof CommandCodeError) failure ??= error;
+      else
+        failure ??= new CommandCodeError(
+          "unavailable",
+          "Command Code transcript could not be read",
+        );
+    }
   }
+  if (failure) throw failure;
   return undefined;
 }
 
@@ -636,9 +647,11 @@ export class CommandCodeTranscriptReader {
   #offset = 0;
   #pending = Buffer.alloc(0);
   #keys = new Set<string>();
+  #turns: Array<{ key: string; text: string }> = [];
   #usedKeys = new Set<string>();
   #turnIndex = 0;
   #sawHeader = false;
+  #queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     readonly environment: NodeJS.ProcessEnv,
@@ -650,6 +663,7 @@ export class CommandCodeTranscriptReader {
     this.#offset = 0;
     this.#pending = Buffer.alloc(0);
     this.#keys = new Set();
+    this.#turns = [];
     this.#usedKeys = new Set();
     this.#turnIndex = 0;
     this.#sawHeader = false;
@@ -679,6 +693,7 @@ export class CommandCodeTranscriptReader {
     if (this.#usedKeys.has(key)) key = `${key}:${this.#turnIndex}`;
     this.#usedKeys.add(key);
     this.#keys.add(key);
+    this.#turns.push({ key, text: textBlocks(message.content).join("\n") });
     this.#turnIndex += 1;
   }
 
@@ -725,15 +740,39 @@ export class CommandCodeTranscriptReader {
     }
   }
 
-  async currentKeys(): Promise<Set<string>> {
-    await this.#scan();
-    return new Set(this.#keys);
+  #serialized<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.#queue.then(task, task);
+    this.#queue = run.catch(() => undefined);
+    return run;
   }
 
-  async findNewKey(baseline: ReadonlySet<string>): Promise<string | undefined> {
-    await this.#scan();
-    for (const key of this.#keys) if (!baseline.has(key)) return key;
-    return undefined;
+  currentKeys(): Promise<Set<string>> {
+    return this.#serialized(async () => {
+      await this.#scan();
+      return new Set(this.#keys);
+    });
+  }
+
+  currentTurns(): Promise<Array<{ key: string; text: string }>> {
+    return this.#serialized(async () => {
+      await this.#scan();
+      return this.#turns.map((turn) => ({ ...turn }));
+    });
+  }
+
+  findNewKey(excluded: ReadonlySet<string>): Promise<string | undefined> {
+    return this.#serialized(async () => {
+      await this.#scan();
+      for (const key of this.#keys) if (!excluded.has(key)) return key;
+      return undefined;
+    });
+  }
+
+  findNewKeyForText(text: string, excluded: ReadonlySet<string>): Promise<string | undefined> {
+    return this.#serialized(async () => {
+      await this.#scan();
+      return this.#turns.find((turn) => turn.text === text && !excluded.has(turn.key))?.key;
+    });
   }
 
   async waitForNewKey(

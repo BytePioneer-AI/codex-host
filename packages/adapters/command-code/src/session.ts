@@ -259,33 +259,38 @@ export class CommandCodeSession implements HarnessSession {
   }
 
   async #resolvePendingTurns(): Promise<void> {
-    if (!this.#pendingTurns.length || this.#active || this.#configuring) return;
-    let keys: Set<string>;
+    if (!this.#pendingTurns.length || this.#configuring) return;
+    let turns: Array<{ key: string; text: string }>;
     try {
-      keys = await this.#transcript.currentKeys();
+      turns = await this.#transcript.currentTurns();
     } catch {
       return;
     }
-    const fresh = [...keys].filter((key) => !this.#knownTurnKeys.has(key));
-    if (!fresh.length) return;
-    const count = Math.min(fresh.length, this.#pendingTurns.length);
-    for (let index = 0; index < count; index += 1) {
-      const key = fresh[index]!;
-      const pending = this.#pendingTurns[index]!;
+    let resolved = 0;
+    for (const pending of this.#pendingTurns) {
+      const text = pending.input.map((part) => part.text).join("\n");
+      const match = turns.find(
+        (turn) =>
+          turn.text === text &&
+          !this.#knownTurnKeys.has(turn.key) &&
+          !this.#history.some((entry) => entry.nativeTurnRef.nativeTurnKey === turn.key),
+      );
+      if (!match) break;
       this.#history.push({
         nativeTurnRef: nativeTurnRefSchema.parse({
           harnessId: COMMAND_CODE_HARNESS_ID,
           nativeSessionId: this.connection.sessionId,
-          nativeTurnKey: key,
+          nativeTurnKey: match.key,
           formatVersion: 1,
         }),
         input: structuredClone(pending.input),
         items: structuredClone(pending.items),
         outcome: structuredClone(pending.outcome),
       });
-      this.#knownTurnKeys.add(key);
+      this.#knownTurnKeys.add(match.key);
+      resolved += 1;
     }
-    this.#pendingTurns.splice(0, count);
+    if (resolved) this.#pendingTurns.splice(0, resolved);
   }
 
   async readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>> {
@@ -366,14 +371,41 @@ export class CommandCodeSession implements HarnessSession {
   async #readBaseline(): Promise<ReadonlySet<string> | undefined> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const keys = await this.#transcript.currentKeys();
-        for (const key of keys) this.#knownTurnKeys.add(key);
-        return keys;
+        return await this.#transcript.currentKeys();
       } catch {
         if (attempt < 2) await delay(50);
       }
     }
     return undefined;
+  }
+
+  async #waitForTurnKey(
+    text: string,
+    baseline: ReadonlySet<string> | undefined,
+    timeoutMs: number,
+  ): Promise<string | undefined> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (this.#closing || this.#fault) return undefined;
+      try {
+        await this.#resolvePendingTurns();
+        if (baseline) {
+          const excluded = new Set<string>(baseline);
+          for (const key of this.#knownTurnKeys) excluded.add(key);
+          const matched = await this.#transcript.findNewKeyForText(text, excluded);
+          if (matched) return matched;
+          if (!this.#pendingTurns.length) {
+            const fallback = await this.#transcript.findNewKey(excluded);
+            if (fallback) return fallback;
+          }
+        }
+      } catch {
+        // Transcript may be between writes; keep polling until the deadline.
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return undefined;
+      await delay(Math.min(50, remaining));
+    }
   }
 
   async #run(active: ActiveTurn): Promise<void> {
@@ -421,24 +453,19 @@ export class CommandCodeSession implements HarnessSession {
               },
             };
           }
-          const interrupted = () => this.#closing !== undefined || this.#fault !== undefined;
           if (outcome.status === "succeeded") {
             if (baseline) {
-              identityKey = await this.#transcript.waitForNewKey(
+              identityKey = await this.#waitForTurnKey(
+                text,
                 baseline,
                 isSlashCommandText(text) ? SLASH_IDENTITY_WAIT_MS : IDENTITY_WAIT_MS,
-                interrupted,
               );
               if (!identityKey && isSlashCommandText(text)) ephemeral = true;
             } else if (isSlashCommandText(text)) {
               ephemeral = true;
             }
-          } else if (baseline) {
-            identityKey = await this.#transcript.waitForNewKey(
-              baseline,
-              FAILED_IDENTITY_WAIT_MS,
-              interrupted,
-            );
+          } else {
+            identityKey = await this.#waitForTurnKey(text, baseline, FAILED_IDENTITY_WAIT_MS);
           }
         }
       }
@@ -446,14 +473,12 @@ export class CommandCodeSession implements HarnessSession {
       const failure = commandCodeError(error);
       if (this.connection.acp.isClosedOrFaulted && !this.#closing) fault = failure;
       outcome = active.cancelled ? { status: "cancelled" } : { status: "failed", error: failure };
-      if (promptStarted && baseline) {
-        identityKey = await this.#transcript
-          .waitForNewKey(
-            baseline,
-            FAILED_IDENTITY_WAIT_MS,
-            () => this.#closing !== undefined || this.#fault !== undefined,
-          )
-          .catch(() => undefined);
+      if (promptStarted) {
+        identityKey = await this.#waitForTurnKey(
+          input.map((part) => part.text).join("\n"),
+          baseline,
+          FAILED_IDENTITY_WAIT_MS,
+        ).catch(() => undefined);
       }
     }
     this.#interactions.cancelAll();

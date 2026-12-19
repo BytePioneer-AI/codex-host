@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { HarnessSession } from "@codexhost/harness-adapter";
@@ -18,9 +20,12 @@ afterEach(async () => {
   await cli.remove();
 });
 
-function createAdapter(scenario = "ready"): CommandCodeAdapter {
+function createAdapter(
+  scenario = "ready",
+  extraEnvironment: NodeJS.ProcessEnv = {},
+): CommandCodeAdapter {
   const adapter = new CommandCodeAdapter({
-    environment: cli.environment(scenario),
+    environment: { ...cli.environment(scenario), ...extraEnvironment },
     authSlotsDir: path.join(cli.root, "auth-slots"),
   });
   adapters.push(adapter);
@@ -361,7 +366,10 @@ describe("Command Code Session execution", () => {
     ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
     await faultSession.close();
 
-    const lateAdapter = createAdapter("late-transcript");
+    const signal = path.join(cli.root, "late.signal");
+    const lateAdapter = createAdapter("late-transcript", {
+      COMMAND_CODE_FIXTURE_SIGNAL_FILE: signal,
+    });
     const lateSession = await opened(lateAdapter, { kind: "create", cwd: cli.project });
     const lateRec = record(lateSession);
     const lateTurn = turn("00000000-0000-4000-8000-000000000017");
@@ -376,7 +384,12 @@ describe("Command Code Session execution", () => {
     const before = await lateSession.readSnapshot();
     if (!before.ok) throw new Error(before.error.message);
     expect(before.value.turns).toHaveLength(0);
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await writeFile(signal, "go");
+    const deadline = Date.now() + 2_000;
+    while (!existsSync(`${signal}.done`) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(existsSync(`${signal}.done`)).toBe(true);
     const after = await lateSession.readSnapshot();
     if (!after.ok) throw new Error(after.error.message);
     expect(after.value.turns).toHaveLength(1);

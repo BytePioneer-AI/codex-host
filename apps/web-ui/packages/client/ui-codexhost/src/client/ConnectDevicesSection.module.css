@@ -1495,7 +1495,8 @@
   .disclosureHeader,
   .moreMethodsRow,
   .v2ManualRow,
-  .v2CmdCopyBtn {
+  .v2CmdCopyBtn,
+  .quietDangerButton {
     min-height: 44px;
   }
 }

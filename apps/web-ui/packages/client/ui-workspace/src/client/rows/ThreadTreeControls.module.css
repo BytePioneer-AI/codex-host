@@ -157,22 +157,6 @@
     color 140ms ease;
 }
 
-.summaryRole {
-  display: inline;
-}
-
-.summaryRole :global([data-role-badge]) {
-  display: inline;
-  font-size: inherit;
-  line-height: inherit;
-  color: inherit;
-}
-
-.summaryRole:has([data-role-badge])::after {
-  content: " · ";
-  color: inherit;
-}
-
 .summary [data-thread-tree-activity="running"] {
   color: color-mix(
     in srgb,

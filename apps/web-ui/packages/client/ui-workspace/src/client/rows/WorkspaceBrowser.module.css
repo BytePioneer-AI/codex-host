@@ -130,7 +130,7 @@
 /* View-options dropdown card: labels are short, so a content-sized card reads
    cramped and its width shifts with the locale — hold a stable floor. */
 .viewOptionsMenu {
-  min-width: 200px;
+  min-width: 224px;
 }
 
 /* Section header: title, an inline search control, and the two trailing
@@ -581,8 +581,6 @@
 }
 
 .flatList > * + *,
-.flatUnsectioned > * + *,
-.flatRows > * + *,
 .searchTree > [role="treeitem"] + [role="treeitem"],
 .groupSection > * + *,
 .groupSessions > * + * {

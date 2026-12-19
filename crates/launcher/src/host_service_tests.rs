@@ -103,6 +103,38 @@ fn restart_existing_leaves_an_absent_owner_and_other_installation_untouched() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn service_clean_drops_only_unchanged_system_proxies() {
+    use sha2::{Digest, Sha256};
+    const TEST: &str = "host_service::tests::service_clean_drops_only_unchanged_system_proxies";
+    const CHILD: &str = "CODEXHOST_TEST_PROXY_CLEAN";
+    if env::var_os(CHILD).is_some() {
+        let mut command = Command::new("unused");
+        super::clean(&mut command);
+        let removed = |name: &str| command.get_envs().any(|(k, v)| k == name && v.is_none());
+        assert!(removed("HTTP_PROXY"));
+        assert!(removed("CODEXHOST_SYSTEM_HTTP_PROXY"));
+        assert!(!removed("HTTPS_PROXY"));
+        assert!(!removed("ALL_PROXY"));
+        return;
+    }
+    let url = "http://127.0.0.1:3128";
+    let marker = format!("{:x}", Sha256::digest(url));
+    let status = Command::new(env::current_exe().unwrap())
+        .args(["--exact", TEST])
+        .env(CHILD, "1")
+        .env("HTTP_PROXY", url)
+        .env("CODEXHOST_SYSTEM_HTTP_PROXY", &marker)
+        .env("HTTPS_PROXY", url)
+        .env_remove("CODEXHOST_SYSTEM_HTTPS_PROXY")
+        .env("ALL_PROXY", "http://localhost:9000")
+        .env("CODEXHOST_SYSTEM_ALL_PROXY", marker)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[test]
 fn service_environment_preserves_opt_in_settings() {
     const TEST: &str = "host_service::tests::service_environment_preserves_opt_in_settings";

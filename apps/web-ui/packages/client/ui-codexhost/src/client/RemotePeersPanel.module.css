@@ -803,6 +803,24 @@
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  animation: modalTabPanelEnter var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+@keyframes modalTabPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dsw-enter-offset));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modalTabPanel {
+    animation: none;
+  }
 }
 
 .sshInlineGrid {

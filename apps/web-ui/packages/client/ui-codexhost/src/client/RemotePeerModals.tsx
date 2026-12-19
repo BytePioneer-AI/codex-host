@@ -139,7 +139,7 @@ export function AddPeerModal({
   const [origin, setOrigin] = useState("");
   const [token, setToken] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const [color, setColor] = useState<RemotePeerColor>(suggestedColor ?? REMOTE_PEER_COLORS[0]);
+  const color: RemotePeerColor = suggestedColor ?? REMOTE_PEER_COLORS[0];
   const [testing, setTesting] = useState(false);
   const [adding, setAdding] = useState(false);
   const [testResult, setTestResult] = useState<RemotePeerTestResult | null>(null);
@@ -1003,11 +1003,6 @@ export function AddPeerModal({
               }
               onChange={(event) => setDisplayName(event.target.value)}
             />
-          </div>
-
-          <div className={css.field}>
-            <span className={css.label}>{t("remotePeers.field.color")}</span>
-            <PeerColorPicker value={color} onChange={setColor} disabled={modalBusy} t={t} />
           </div>
 
           {!isSshTab && testResult !== null && testSummary !== null && (

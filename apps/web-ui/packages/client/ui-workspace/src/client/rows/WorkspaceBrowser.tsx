@@ -716,6 +716,8 @@ type SessionTreeProps = Pick<
     onResetHostScope?: () => void;
     /** Open the unified Create Workspace dialog preselected for the active host tab. */
     onAddWorkspace?: () => void;
+    /** Optional ref attached to the Workspaces heading "+" action for fallback picker anchoring. */
+    addWorkspaceButtonRef?: RefObject<HTMLButtonElement | null>;
   };
 
 /** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
@@ -831,7 +833,9 @@ function SessionTree({
   singleRemoteHostScoped = false,
   onResetHostScope,
   onAddWorkspace,
+  addWorkspaceButtonRef,
 }: SessionTreeProps) {
+  const addWorkspaceShortcut = shortcuts.find((row) => row.id === "workspace.add");
   const threadView = useThreadTreeView();
   const phoneSidebar = usePhoneSidebar();
   const panelActive = usePanelInfo((info) => info.activePanelId !== null);
@@ -1993,7 +1997,10 @@ function SessionTree({
   const showFilterEmptyHint =
     hostScopeFiltered && workspaceRoots.length === 0 && pinnedGroups.length === 0;
   const showWorkspacesSection =
-    workspaceRoots.length > 0 || showFilterEmptyHint || !!defaultSectionDrop;
+    workspaceRoots.length > 0 ||
+    showFilterEmptyHint ||
+    !!defaultSectionDrop ||
+    (onAddWorkspace !== undefined && rowState.archivedFilter !== "only");
   const workspacesKeys: string[] = [];
   const workspaceRows: ReactNode[] = [];
   if (showWorkspacesSection) workspacesKeys.push(`section:${WORKSPACES_SECTION_KEY}`);
@@ -2136,8 +2143,11 @@ function SessionTree({
             onAddWorkspace !== undefined
               ? {
                   label: t("workspace.add"),
-                  icon: <Plus size={14} strokeWidth={1.75} aria-hidden="true" />,
+                  icon: <Plus size={14} strokeWidth={1.7} aria-hidden="true" />,
                   onActivate: onAddWorkspace,
+                  shortcutKeys: addWorkspaceShortcut?.keys,
+                  ariaKeyShortcuts: addWorkspaceShortcut?.aria,
+                  buttonRef: addWorkspaceButtonRef,
                 }
               : undefined
           }
@@ -4689,7 +4699,7 @@ function WorkspaceBrowserContent({
               t={t}
             />
           )}
-          {(directoryFlowAvailable || hasRemotePeers) && (
+          {!wide && (directoryFlowAvailable || hasRemotePeers) && (
             <Tooltip
               label={t("workspace.add")}
               shortcutKeys={addShortcut?.keys}
@@ -4704,7 +4714,7 @@ function WorkspaceBrowserContent({
                 aria-keyshortcuts={addShortcut?.aria}
                 onClick={openCreateWorkspace}
               >
-                <FolderPlus size={wide ? 14 : 17} strokeWidth={1.7} aria-hidden="true" />
+                <FolderPlus size={17} strokeWidth={1.7} aria-hidden="true" />
               </button>
             </Tooltip>
           )}
@@ -4935,6 +4945,7 @@ function WorkspaceBrowserContent({
               onAddWorkspace={
                 directoryFlowAvailable || hasRemotePeers ? openCreateWorkspace : undefined
               }
+              addWorkspaceButtonRef={wsPlusRef}
               home={home}
               t={t}
               onRenameRequest={(workspaceId, displayTitle) => {

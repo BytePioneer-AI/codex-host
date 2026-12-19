@@ -2,7 +2,7 @@
 
 import { notifySubscribers } from "@deepseek-ai/dsh-client-store";
 import type {} from "@deepseek-ai/dsh-api-workspace-controller/remote";
-import { isRemoteFailure } from "@deepseek-ai/dsh-api-gateway/client";
+import { cancelledFailure, isRemoteFailure } from "@deepseek-ai/dsh-api-gateway/client";
 import type {
   RemoteFailure,
   RemoteResult,
@@ -46,6 +46,14 @@ import type {
 
 /** Complete generated `ctx.remote.workspace` namespace. */
 export type WorkspaceRemote = TypertClientRemote["workspace"];
+
+type ArchiveSessionId = WorkspaceArchiveSessionRequest["sessionId"];
+interface PendingArchive {
+  scope: "single" | "tree";
+  observed: boolean;
+  promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
+  queuedTree?: PendingArchive;
+}
 
 /** Monotone Workspace-list arrival lifecycle. */
 export type WorkspaceListPhase = "pending" | "ready";
@@ -117,10 +125,8 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   /** Guards complete unarchive echoes against later writes and pushed sets. */
   private archiveRequestSeq = 0;
   /** In-flight archives overlay Host state until their writes settle. */
-  private readonly pendingArchives = new Map<
-    WorkspaceArchiveSessionRequest["sessionId"],
-    { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> }
-  >();
+  private readonly pendingArchives = new Map<ArchiveSessionId, PendingArchive>();
+  private readonly unarchiveSeq = new Map<ArchiveSessionId, number>();
   /** Latest pin-set request; a later request or a pushed set supersedes it. */
   private pinRequestSeq = 0;
   /** Latest pinned-workspace request; a later request or a pushed set supersedes it. */
@@ -241,37 +247,64 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    */
   archiveSession(
     sessionId: WorkspaceArchiveSessionRequest["sessionId"],
-    options: Pick<WorkspaceArchiveSessionRequest, "stopActivity"> = {},
+    options: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" } = {},
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
+    const scope = options.scope ?? "single";
     const pending = this.pendingArchives.get(sessionId);
-    if (pending !== undefined) return pending.promise;
-    this.archiveRequestSeq++;
-    const request: { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> } = {
+    if (pending) {
+      // An in-flight tree already writes the root. Only the reverse needs a second write.
+      if (scope === "single" || pending.scope === "tree") return pending.promise;
+      if (pending.queuedTree) return pending.queuedTree.promise;
+    }
+    const requestSeq = pending ? undefined : ++this.archiveRequestSeq;
+    const request: PendingArchive = {
+      scope,
       observed: false,
       promise: Promise.resolve().then(async () => {
         try {
+          if (pending) await pending.promise.catch(() => undefined);
+          if (this.pendingArchives.get(sessionId) !== request) {
+            return cancelledFailure("workspace/archiveSession", "Archive superseded");
+          }
+          const started = requestSeq ?? ++this.archiveRequestSeq;
           const result = await this.remote.archiveSession({
             sessionId,
-            scope: "single",
+            ...(scope === "single" ? { scope: "single" } : {}),
             ...(options.stopActivity === true ? { stopActivity: true } : {}),
           });
-          if (result.ok && this.pendingArchives.get(sessionId) === request && !request.observed) {
-            // Apply this write only: complete unary sets can predate other writes or frames.
-            if (result.value.archivedSessionIds.includes(sessionId)) {
-              this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+          if (result.ok && this.pendingArchives.get(sessionId) === request) {
+            if (scope === "tree") {
+              // Observing the root alone does not confirm the descendants.
+              const returned = new Set(
+                result.value.archivedSessionIds.filter(
+                  (id) => (this.unarchiveSeq.get(id) ?? 0) <= started,
+                ),
+              );
+              this.installArchived([...new Set([...this.archivedSessionIds, ...returned])]);
+              // A deleted root is absent from the archive set but still loses its pin.
+              if ((this.unarchiveSeq.get(sessionId) ?? 0) <= started) returned.add(sessionId);
+              this.installPinned(this.pinnedSessionIds.filter((id) => !returned.has(id)));
+            } else if (!request.observed && (this.unarchiveSeq.get(sessionId) ?? 0) <= started) {
+              // Apply this write only: complete unary sets can predate other writes or frames.
+              if (result.value.archivedSessionIds.includes(sessionId)) {
+                this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+              }
+              this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
             }
-            this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
           }
           return result;
         } finally {
           if (this.pendingArchives.get(sessionId) === request) {
-            this.pendingArchives.delete(sessionId);
+            if (request.queuedTree) this.pendingArchives.set(sessionId, request.queuedTree);
+            else this.pendingArchives.delete(sessionId);
+            if (!this.pendingArchives.size) this.unarchiveSeq.clear();
             this.invalidate();
           }
         }
       }),
     };
-    this.pendingArchives.set(sessionId, request);
+    if (pending) pending.queuedTree = request;
+    else this.pendingArchives.set(sessionId, request);
     this.invalidate();
     return request.promise;
   }
@@ -285,9 +318,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   async unarchiveSession(
     sessionId: WorkspaceUnarchiveSessionRequest["sessionId"],
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
-    const requestSeq = ++this.archiveRequestSeq;
-    this.pendingArchives.delete(sessionId);
-    this.invalidate();
+    const requestSeq = this.cancelArchive(sessionId);
     const result = await this.remote.unarchiveSession({ sessionId, scope: "single" });
     if (result.ok && requestSeq === this.archiveRequestSeq) {
       this.installArchived(result.value.archivedSessionIds);
@@ -299,9 +330,9 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   async deleteSession(
     sessionId: WorkspaceDeleteSessionRequest["sessionId"],
   ): Promise<RemoteResult<WorkspaceDeleteSessionValue>> {
+    this.cancelArchive(sessionId);
     const result = await this.remote.deleteSession({ sessionId });
     if (result.ok) {
-      this.pendingArchives.delete(sessionId);
       if (this.archivedSessionIds.includes(sessionId)) {
         this.installArchived(this.archivedSessionIds.filter((id) => id !== sessionId));
       }
@@ -310,6 +341,14 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       }
     }
     return result;
+  }
+
+  private cancelArchive(sessionId: ArchiveSessionId): number {
+    const seq = ++this.archiveRequestSeq;
+    if (this.pendingArchives.delete(sessionId)) this.invalidate();
+    if (this.pendingArchives.size) this.unarchiveSeq.set(sessionId, seq);
+    else this.unarchiveSeq.clear();
+    return seq;
   }
 
   /**
@@ -363,12 +402,11 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    */
   replaceBaseline(baseline: WorkspaceBaseline): void {
     this.orderFrameGeneration++;
-    this.archiveRequestSeq++;
     this.pinRequestSeq++;
     this.pinnedWorkspaceRequestSeq++;
     this.canStartProjectless = baseline.canStartProjectless === true;
     this.installViews(baseline.items);
-    this.installArchived(baseline.archivedSessionIds);
+    this.replaceArchived(baseline.archivedSessionIds);
     this.installPinned(baseline.pinnedSessionIds);
     this.installPinnedWorkspaces(baseline.pinnedWorkspaceIds ?? []);
     this.threadSections = baseline.threadSections ?? [];
@@ -452,7 +490,16 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    * @param archivedSessionIds - complete Host-confirmed archive set.
    */
   replaceArchived(archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"]): void {
-    this.archiveRequestSeq++;
+    const seq = ++this.archiveRequestSeq;
+    if (this.pendingArchives.size) {
+      const archived = new Set(archivedSessionIds);
+      for (const id of this.archivedSessionIds) {
+        if (!archived.has(id)) this.unarchiveSeq.set(id, seq);
+      }
+      for (const [id, request] of this.pendingArchives) {
+        if (archived.has(id)) request.observed = true;
+      }
+    }
     this.installArchived(archivedSessionIds);
   }
 
@@ -548,10 +595,6 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   }
 
   private installArchived(archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"]): void {
-    for (const id of archivedSessionIds) {
-      const pending = this.pendingArchives.get(id);
-      if (pending !== undefined) pending.observed = true;
-    }
     if (
       archivedSessionIds.length === this.archivedSessionIds.length &&
       archivedSessionIds.every((id, index) => id === this.archivedSessionIds[index])

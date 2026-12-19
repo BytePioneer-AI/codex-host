@@ -465,6 +465,8 @@ it("keeps remote head page bounded with 220 subsessions, reports authoritative t
   const parentSummary = head.value.items.find((item) => item.sessionId === parentSessionId);
   assert.ok(parentSummary);
   assert.equal(parentSummary.projections?.values.threadTreeDescendantCount, childCount);
+  // The peer still supplies delegation edges for two pinned and two hidden descendants.
+  assert.equal(parentSummary.projections?.values.threadTreeArchiveDescendantCount, childCount + 4);
 
   // 2. Paginate descendants via parentSessionId until exhausted; verify complete coverage and ancestor chain backfill.
   const collectedDescendants = new Set<string>();

@@ -16,6 +16,8 @@ function ArchiveChoice({
   dismiss,
   t,
 }: Omit<Props, "useArchiveChildrenRequest"> & { request: ArchiveChildrenRequest }) {
+  const unloadedCount = request.unloadedCount ?? 0;
+  const totalCount = request.children.length + unloadedCount;
   return (
     <Modal
       phoneSidebar
@@ -34,7 +36,7 @@ function ArchiveChoice({
             className={css.deleteAction}
             onClick={() => choose(request, true)}
           >
-            {t("archive.children.include", { n: request.children.length })}
+            {t("archive.children.include", { n: totalCount })}
           </Button>
         </>
       }
@@ -43,6 +45,16 @@ function ArchiveChoice({
         {request.children.map(({ id, title }) => (
           <li key={id}>{title}</li>
         ))}
+        {unloadedCount > 0 && (
+          <li key="__unloaded__">
+            {t(
+              request.children.length > 0
+                ? "archive.children.unloadedMore"
+                : "archive.children.unloadedOnly",
+              { n: unloadedCount },
+            )}
+          </li>
+        )}
       </ul>
     </Modal>
   );

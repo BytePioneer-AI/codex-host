@@ -123,8 +123,9 @@ import {
 } from "./remote-session-list.ts";
 import {
   collectThreadTreeDescendants,
-  computeThreadTreeDescendantCounts,
+  computeThreadTreeCounts,
   type ThreadTreeCountNode,
+  type ThreadTreeCounts,
 } from "./thread-tree-counts.ts";
 import type { WebGroupsSidebarVisibility } from "./groups.ts";
 
@@ -1395,7 +1396,7 @@ export class RemoteSessions {
       }
     }
     if (metadataChangedHostIds.size > 0) {
-      let descendantCounts: ReadonlyMap<string, number> | undefined;
+      let descendantCounts: ThreadTreeCounts | undefined;
       for (const [id, entry] of this.entries) {
         if (!metadataChangedHostIds.has(entry.identity.hostId)) continue;
         if (descendantCounts === undefined && entry.peerOwnershipAvailable) {
@@ -1630,11 +1631,9 @@ export class RemoteSessions {
     } else if (entry.hadPeerTreeParent) {
       entries.push(["threadTreeParent", null]);
     }
-    if ("threadTreeDescendantCount" in nextSummary.projections.values) {
-      entries.push([
-        "threadTreeDescendantCount",
-        nextSummary.projections.values.threadTreeDescendantCount,
-      ]);
+    for (const key of ["threadTreeDescendantCount", "threadTreeArchiveDescendantCount"] as const) {
+      const value = nextSummary.projections.values[key];
+      if (value !== undefined) entries.push([key, value]);
     }
     return entries;
   }
@@ -1650,6 +1649,7 @@ export class RemoteSessions {
       "imageLimits",
       "threadTreeParent",
       "threadTreeDescendantCount",
+      "threadTreeArchiveDescendantCount",
     ]) {
       if (Object.hasOwn(projections, key)) {
         fingerprints.set(key, JSON.stringify(projections[key]) ?? "undefined");
@@ -1696,7 +1696,7 @@ export class RemoteSessions {
     }
   }
   private replayPeerControlProjections(sink: StreamSink): void {
-    let descendantCounts: ReadonlyMap<string, number> | undefined;
+    let descendantCounts: ThreadTreeCounts | undefined;
     for (const [id, entry] of this.entries) {
       if (sink.closed) break;
       if (!entry.identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) continue;
@@ -1779,7 +1779,7 @@ export class RemoteSessions {
         const names = new Map<string, string>(
           currentPlugins.map((plugin) => [plugin.id, plugin.name]),
         );
-        let descendantCounts: ReadonlyMap<string, number> | undefined;
+        let descendantCounts: ThreadTreeCounts | undefined;
         for (const [id, entry] of this.entries) {
           if (entry.identity.hostId !== host.hostId || !entry.peerHarnessIdentity) continue;
           const resolvedName = names.get(entry.peerHarnessIdentity.id);
@@ -1804,7 +1804,7 @@ export class RemoteSessions {
           const cachedNames = new Map<string, string>(
             cachedPlugins?.map((plugin) => [plugin.id, plugin.name]),
           );
-          let beforeCounts: ReadonlyMap<string, number> | undefined;
+          let beforeCounts: ThreadTreeCounts | undefined;
           const beforeById = new Map<string, string | undefined>();
           const updatedEntries: Array<[string, Entry]> = [];
           let treeEdgesChanged = false;
@@ -2498,9 +2498,9 @@ export class RemoteSessions {
     }
     return nodes;
   }
-  private computeDescendantCounts(): Map<string, number> {
+  private computeDescendantCounts(): ThreadTreeCounts {
     const visibility = this.hiddenGroupVisibilityProvider?.();
-    return computeThreadTreeDescendantCounts(this.buildCountNodes(), {
+    return computeThreadTreeCounts(this.buildCountNodes(), {
       ...(visibility !== undefined
         ? {
             hiddenGroupMemberIds: visibility.hiddenIds,
@@ -2974,7 +2974,7 @@ export class RemoteSessions {
     this.peerPinnedIds.set(hostId, next);
     return true;
   }
-  private summary(id: string, entry: Entry, descendantCounts?: ReadonlyMap<string, number>) {
+  private summary(id: string, entry: Entry, descendantCounts?: ThreadTreeCounts) {
     const attachmentsSupported =
       entry.online && this.peerAttachmentsSupported(entry.identity.hostId);
     const workspaceFilesSupported =
@@ -2990,8 +2990,8 @@ export class RemoteSessions {
       (entry.row.modelProvider !== "codexhost" ? { id: "codex", name: "Codex" } : undefined);
     const host = this.hosts.get(entry.identity.hostId);
     const role = threadRoleSnapshotSchema.safeParse(entry.row.roleSnapshot);
-    const threadTreeDescendantCount = entry.peerOwnershipAvailable
-      ? ((descendantCounts ?? this.computeDescendantCounts()).get(id) ?? 0)
+    const counts = entry.peerOwnershipAvailable
+      ? (descendantCounts ?? this.computeDescendantCounts()).get(id)
       : undefined;
     return {
       sessionId: id,
@@ -3021,7 +3021,7 @@ export class RemoteSessions {
             : entry.hadPeerTreeParent
               ? { threadTreeParent: null }
               : {}),
-          ...(threadTreeDescendantCount !== undefined ? { threadTreeDescendantCount } : {}),
+          ...counts,
           threadReference: this.reference(entry),
           nativeConnection: { state: entry.online ? "connected" : "reconnecting" },
           nativeDiscovery,
@@ -3034,7 +3034,7 @@ export class RemoteSessions {
     };
   }
   private offlineEntries(predicate: (entry: Entry) => boolean): void {
-    let descendantCounts: ReadonlyMap<string, number> | undefined;
+    let descendantCounts: ThreadTreeCounts | undefined;
     for (const entry of this.entries.values()) {
       if (!predicate(entry)) continue;
       if (
@@ -3047,7 +3047,7 @@ export class RemoteSessions {
       this.offline(entry, descendantCounts);
     }
   }
-  private offline(entry: Entry, descendantCounts?: ReadonlyMap<string, number>): void {
+  private offline(entry: Entry, descendantCounts?: ThreadTreeCounts): void {
     const changed = entry.online;
     entry.online = false;
     if (entry.identity.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX)) {
@@ -3562,6 +3562,7 @@ export class RemoteSessions {
               "threadReference",
               "threadTreeParent",
               "threadTreeDescendantCount",
+              "threadTreeArchiveDescendantCount",
               "title",
               "nativeConnection",
               "nativeDiscovery",
@@ -3763,6 +3764,15 @@ export class RemoteSessions {
     const updated: string[] = [];
     const deleted: string[] = [];
     const setMemberArchived = async (memberId: string) => {
+      const memberEntry = this.entries.get(remoteSessionId(hostId, memberId));
+      if (
+        archived &&
+        memberId !== threadId &&
+        (memberEntry?.row.status.type === "active" ||
+          memberEntry?.view?.thread.status.type === "active")
+      ) {
+        throw new RpcError("workspace/session-active", "Child Session is active.");
+      }
       const reply = await this.invoke({
         kind: "archive",
         hostId,
@@ -3781,6 +3791,15 @@ export class RemoteSessions {
     } catch (error) {
       if (updated.length === 0 && deleted.length === 0 && isMethodUnavailableError(error)) {
         await setMemberArchived(threadId);
+      } else if (
+        error instanceof RpcError &&
+        error.code === "session/archive-partial" &&
+        Array.isArray((error.details as { failedSessionIds?: unknown }).failedSessionIds)
+      ) {
+        const failedSessionIds = (
+          error.details as { failedSessionIds: unknown[] }
+        ).failedSessionIds.map((id) => (typeof id === "string" ? remoteSessionId(hostId, id) : id));
+        throw new RpcError(error.code, error.message, { ...error.details, failedSessionIds });
       } else {
         throw error;
       }

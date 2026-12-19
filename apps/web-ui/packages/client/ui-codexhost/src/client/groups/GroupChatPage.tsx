@@ -1660,6 +1660,7 @@ export function GroupChatPage({
     const listError = state.listStatus === "error" ? state.listError : null;
     return (
       <div className={css.page} data-group-chat-page="">
+        <div className={css.emptyDragBar} data-window-drag aria-hidden="true" />
         <div className={css.centerState} role={listError === null ? undefined : "alert"}>
           {listError !== null ? (
             <>

@@ -86,6 +86,7 @@
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  -webkit-app-region: no-drag;
 }
 
 :global(body[data-ds-dark-theme]) .count {
@@ -114,6 +115,7 @@
   flex-wrap: wrap;
   flex: none;
   margin-left: 16px;
+  -webkit-app-region: no-drag;
 }
 
 .closeSlot {
@@ -123,6 +125,7 @@
   align-items: center;
   height: 36px;
   margin-left: 8px;
+  -webkit-app-region: no-drag;
 }
 
 .promptCopyButton {

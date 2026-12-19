@@ -160,14 +160,21 @@
   z-index: 4;
 }
 
+.emptyDragBar {
+  flex: none;
+  width: 100%;
+  height: max(36px, var(--dsh-frame-titlebar-height, 0px));
+}
+
 .headerRow1 {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
-  min-height: 30px;
+  min-height: max(30px, calc(var(--dsh-frame-titlebar-height, 0px) - 14px));
   padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
+  padding-inline-end: max(0px, calc(var(--dsh-frame-trailing-clearance, 0px) - 24px));
 }
 
 .headerIdentity {
@@ -213,6 +220,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  -webkit-app-region: no-drag;
 }
 
 .workspacePillBtn {
@@ -252,6 +260,7 @@
   font-size: 11px;
   font-weight: 500;
   line-height: 1;
+  -webkit-app-region: no-drag;
 }
 
 .remoteHostPill[data-color="blue"] {
@@ -362,6 +371,7 @@
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
+  -webkit-app-region: no-drag;
 }
 
 .headerActions {
@@ -369,6 +379,7 @@
   align-items: center;
   gap: 4px;
   flex: none;
+  -webkit-app-region: no-drag;
 }
 
 .headerActionBtn {
@@ -540,6 +551,7 @@
   border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
   background: var(--dsw-alias-bg-layer-2);
   box-sizing: border-box;
+  -webkit-app-region: no-drag;
   transition:
     background-color 140ms ease,
     border-color 140ms ease,
@@ -732,6 +744,7 @@
   background: var(--dsw-alias-bg-layer-2);
   flex: none;
   box-sizing: border-box;
+  -webkit-app-region: no-drag;
   transition:
     background-color 140ms ease,
     border-color 140ms ease,
@@ -3365,6 +3378,7 @@
 
   .headerRow1 {
     padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 56px));
+    padding-inline-end: max(0px, calc(var(--dsh-frame-trailing-clearance, 0px) - 12px));
   }
 
   .headerIdentity {

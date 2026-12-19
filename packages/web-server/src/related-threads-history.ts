@@ -27,6 +27,7 @@ import {
   imageViewProjectionKey,
   selectTurnDiffs,
   turnFileDiffs,
+  withBrowserAccessHint,
   type ChItem,
   type ChThread,
   type ChTurn,
@@ -684,13 +685,17 @@ export async function projectReadOnlyTurn(
           }
         }
         const outputText = extractToolOutputText(item);
+        const projectedOutput =
+          item.type === "mcpToolCall"
+            ? withBrowserAccessHint(truncateText(outputText))
+            : truncateText(outputText);
         items.push({
           type: "toolExecution",
           itemId,
           toolName,
           ...(namespace ? { namespace } : {}),
           ...(argumentsSummary ? { argumentsSummary } : {}),
-          ...(outputText ? { outputText: truncateText(outputText) } : {}),
+          ...(projectedOutput ? { outputText: projectedOutput } : {}),
           status: nonEmptyString(item.status) ?? "completed",
         });
         break;

@@ -1848,6 +1848,7 @@ export function GroupChatPage({
               <GroupTimeline
                 room={room}
                 messages={messages}
+                steerReceiptsBySeq={state.steerReceiptsByRoom[room.roomId]}
                 hasMore={hasMore}
                 loadingOlder={loadingOlder}
                 liveObserver={liveObserver}

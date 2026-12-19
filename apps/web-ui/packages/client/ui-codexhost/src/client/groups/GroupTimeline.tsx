@@ -62,7 +62,12 @@ import {
   GroupTimelineRow,
   type GroupTimelineMemberVisual,
 } from "./GroupTimelineRow.tsx";
-import { formatGroupSystemNotice } from "./group-system-notice.ts";
+import {
+  collectInlineSteerReceipts,
+  extractInlineSteerReceipt,
+  formatGroupSystemNotice,
+  type GroupSteerReceiptRecord,
+} from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
 import {
   groupAnnotationLabels,
@@ -112,6 +117,8 @@ export interface GroupRevealAnnotationRequest {
 export interface GroupTimelineProps {
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
+  readonly steerReceiptsBySeq?:
+    Readonly<Record<number, readonly GroupSteerReceiptRecord[]>> | undefined;
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
@@ -332,6 +339,7 @@ function sameRoleSnapshotVisual(
 export const GroupTimeline = memo(function GroupTimeline({
   room,
   messages,
+  steerReceiptsBySeq,
   hasMore,
   loadingOlder,
   liveEntries,
@@ -1012,6 +1020,21 @@ export const GroupTimeline = memo(function GroupTimeline({
   }, [room, isRemoteRoom, workspacesSnapshot, peersByHostId]);
 
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
+  const inlineSteerReceipts = useMemo(
+    () =>
+      collectInlineSteerReceipts({
+        messages,
+        room,
+        recordedReceiptsBySeq: steerReceiptsBySeq,
+        t,
+      }),
+    [messages, room, steerReceiptsBySeq, t],
+  );
+  const foldableTargetSeqs = useMemo(
+    () =>
+      new Set(visibleMessages.filter((row) => row.senderType !== "system").map((row) => row.seq)),
+    [visibleMessages],
+  );
 
   useLayoutEffect(() => {
     if (!isFilterActive) return;
@@ -2193,6 +2216,10 @@ export const GroupTimeline = memo(function GroupTimeline({
             )}
 
             {visibleMessages.map((msg) => {
+              const inlineReceipt = extractInlineSteerReceipt(msg, t);
+              if (inlineReceipt !== null && foldableTargetSeqs.has(inlineReceipt.targetSeq)) {
+                return null;
+              }
               const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
               const memberVisual = msg.senderMemberId
                 ? memberVisualById.get(msg.senderMemberId)
@@ -2279,6 +2306,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                 <GroupTimelineRow
                   key={msg.messageId}
                   msg={msg}
+                  deliveryReceipt={inlineSteerReceipts.get(msg.seq)}
                   privateVisibilityLabel={privateVisibilityLabel}
                   systemNotice={systemNotice}
                   memberVisual={memberVisual}

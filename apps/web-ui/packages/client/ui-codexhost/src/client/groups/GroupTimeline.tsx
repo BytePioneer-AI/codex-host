@@ -69,6 +69,7 @@ import {
   collectInlineSteerReceipts,
   extractInlineSteerReceipt,
   formatGroupSystemNotice,
+  type GroupSteerReceiptRecord,
 } from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
 import {
@@ -116,6 +117,8 @@ export interface GroupTimelineProps {
   readonly preview?: MemberPreviewControl | undefined;
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
+  readonly steerReceiptsBySeq?:
+    Readonly<Record<number, readonly GroupSteerReceiptRecord[]>> | undefined;
   readonly hasMore: boolean;
   readonly loadingOlder: boolean;
   readonly liveEntries?: readonly GroupLiveMemberEntry[] | undefined;
@@ -189,6 +192,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   preview,
   room,
   messages,
+  steerReceiptsBySeq,
   hasMore,
   loadingOlder,
   liveEntries,
@@ -224,12 +228,14 @@ export const GroupTimeline = memo(function GroupTimeline({
     [messages, activeFilterIds],
   );
   const displayMessages = useMemo(() => {
-    const visibleSeqSet = new Set(filteredMessages.map((row) => row.seq));
+    const foldableTargetSeqs = new Set(
+      filteredMessages.filter((row) => row.senderType !== "system").map((row) => row.seq),
+    );
     return filteredMessages.filter((msg) => {
-      const inlineReceipt = extractInlineSteerReceipt(msg);
-      return !(inlineReceipt !== null && visibleSeqSet.has(inlineReceipt.targetSeq));
+      const inlineReceipt = extractInlineSteerReceipt(msg, t);
+      return !(inlineReceipt !== null && foldableTargetSeqs.has(inlineReceipt.targetSeq));
     });
-  }, [filteredMessages]);
+  }, [filteredMessages, t]);
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -644,7 +650,16 @@ export const GroupTimeline = memo(function GroupTimeline({
   }, [room, isRemoteRoom, workspacesSnapshot, peersByHostId]);
 
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
-  const inlineSteerReceipts = useMemo(() => collectInlineSteerReceipts(messages), [messages]);
+  const inlineSteerReceipts = useMemo(
+    () =>
+      collectInlineSteerReceipts({
+        messages,
+        room,
+        recordedReceiptsBySeq: steerReceiptsBySeq,
+        t,
+      }),
+    [messages, room, steerReceiptsBySeq, t],
+  );
 
   useLayoutEffect(() => {
     if (!isFilterActive) return;

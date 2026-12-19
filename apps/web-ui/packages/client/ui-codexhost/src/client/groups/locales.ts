@@ -452,6 +452,9 @@ export const en = {
   "timeline.nameSeparator": ", ",
   "timeline.steerUnconfirmed":
     "Delivery of #{seq} to {name} is unconfirmed. Check the member’s turn before resending.",
+  "timeline.steerReceiptInserted": "Steered {name}",
+  "timeline.steerReceiptQueued": "Queued for {name}",
+  "timeline.steerReceiptUnconfirmed": "Steer unconfirmed ({name})",
   "timeline.hopLimitReached":
     "Automatic relay reached the {hops}-hop limit. Waiting for human input.",
   "composer.all": "@all",
@@ -1226,6 +1229,9 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "timeline.attachmentFile": "[文件]",
   "timeline.nameSeparator": "、",
   "timeline.steerUnconfirmed": "无法确认第 {seq} 条消息是否已送达 {name}，重发前请先查看成员会话。",
+  "timeline.steerReceiptInserted": "已插话 {name}",
+  "timeline.steerReceiptQueued": "已排队 {name}",
+  "timeline.steerReceiptUnconfirmed": "插话未确认（{name}）",
   "timeline.hopLimitReached": "自动接力已达 {hops} 跳上限，等待你发言后继续。",
   "composer.all": "@所有人",
   "composer.replyPrefix": "回复:",

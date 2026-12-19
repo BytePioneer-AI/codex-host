@@ -40,6 +40,7 @@ import type {
 } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "./api.ts";
 import type { GroupComposerDraftStore, GroupDraftAnnotationInput } from "./composer-drafts.ts";
+import { mergeSteerReceiptsForSeq, type GroupSteerReceiptRecord } from "./group-system-notice.ts";
 import {
   deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
@@ -143,6 +144,9 @@ export interface GroupStoreState {
   readonly activeRoomId: string | null;
   readonly lastReadSeqByRoom: Readonly<Record<string, number>>;
   readonly messagesByRoom: Readonly<Record<string, readonly GroupMessage[]>>;
+  readonly steerReceiptsByRoom: Readonly<
+    Record<string, Readonly<Record<number, readonly GroupSteerReceiptRecord[]>>>
+  >;
   readonly hasMoreByRoom: Readonly<Record<string, boolean>>;
   readonly loadingRoomId: string | null;
   readonly loadingOlderRoomId: string | null;
@@ -336,6 +340,7 @@ export class GroupStoreCore {
     activeRoomId: null,
     lastReadSeqByRoom: readPersistedLastReadSeq(),
     messagesByRoom: {},
+    steerReceiptsByRoom: {},
     hasMoreByRoom: {},
     loadingRoomId: null,
     loadingOlderRoomId: null,
@@ -881,6 +886,21 @@ export class GroupStoreCore {
   async steerWake(params: GroupsSteerWakeParams): Promise<GroupsSteerWakeResult> {
     const result = await groupsApi.steerWake(params);
     this.upsertRoom(result.room);
+    if (result.status !== undefined) {
+      const status = result.status;
+      this.store.update((draft) => {
+        const roomReceipts = draft.steerReceiptsByRoom[params.roomId] ?? {};
+        draft.steerReceiptsByRoom = {
+          ...draft.steerReceiptsByRoom,
+          [params.roomId]: {
+            ...roomReceipts,
+            [params.triggerSeq]: mergeSteerReceiptsForSeq(roomReceipts[params.triggerSeq], [
+              { memberId: params.memberId, status },
+            ]),
+          },
+        };
+      });
+    }
     return result;
   }
 
@@ -1255,6 +1275,16 @@ export class GroupStoreCore {
         } else if (trimmed.hasMore !== draft.hasMoreByRoom[room.roomId]) {
           draft.hasMoreByRoom = { ...draft.hasMoreByRoom, [room.roomId]: trimmed.hasMore };
         }
+      }
+      if (result.steerResults && result.steerResults.length > 0) {
+        const roomReceipts = draft.steerReceiptsByRoom[room.roomId] ?? {};
+        draft.steerReceiptsByRoom = {
+          ...draft.steerReceiptsByRoom,
+          [room.roomId]: {
+            ...roomReceipts,
+            [message.seq]: mergeSteerReceiptsForSeq(roomReceipts[message.seq], result.steerResults),
+          },
+        };
       }
       this.evictExcessInactiveRoomMessages(draft, draft.activeRoomId);
     });
@@ -1851,9 +1881,11 @@ export class GroupStoreCore {
       if (draft.renameRoomId === roomId) draft.renameRoomId = null;
       if (draft.deleteRoomId === roomId) draft.deleteRoomId = null;
       const { [roomId]: _removedMsgs, ...restMsgs } = draft.messagesByRoom;
+      const { [roomId]: _removedReceipts, ...restReceipts } = draft.steerReceiptsByRoom;
       const { [roomId]: _removedMore, ...restMore } = draft.hasMoreByRoom;
       const { [roomId]: _removedStopError, ...restStopError } = draft.stopErrorByRoom;
       draft.messagesByRoom = restMsgs;
+      draft.steerReceiptsByRoom = restReceipts;
       draft.hasMoreByRoom = restMore;
       draft.stopErrorByRoom = restStopError;
     });

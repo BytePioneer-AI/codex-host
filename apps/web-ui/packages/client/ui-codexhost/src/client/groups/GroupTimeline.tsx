@@ -767,11 +767,31 @@ export const GroupTimeline = memo(function GroupTimeline({
     },
     [showToast, t],
   );
+  const isRemoteFileContext = useCallback(
+    (threadId?: string): boolean => {
+      if (isRemoteRoom) return true;
+      if (threadId === undefined) return false;
+      if (remoteSessionHostIdOf(threadId) !== undefined) return true;
+      const matchedMember = room.members.find((m) => m.threadId === threadId);
+      return (
+        matchedMember !== undefined &&
+        resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId).isRemote
+      );
+    },
+    [isRemoteRoom, room, workspacesSnapshot, peersByHostId],
+  );
   const openImageLightbox = useCallback(
     (path: string, effectiveCwd: string, threadId?: string): boolean => {
       if (!isInlinePreviewableImagePath(path)) return false;
+      const matchedMember =
+        threadId !== undefined ? room.members.find((m) => m.threadId === threadId) : undefined;
+      const matchedMemberHost =
+        matchedMember !== undefined
+          ? resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId)
+          : undefined;
       const threadRemoteHostId = threadId ? remoteSessionHostIdOf(threadId) : undefined;
-      const isRemoteContext = isRemoteRoom || threadRemoteHostId !== undefined;
+      const isRemoteContext =
+        isRemoteRoom || threadRemoteHostId !== undefined || matchedMemberHost?.isRemote === true;
       if (hasCustomGroupRpcTransport() && !isRemoteContext) {
         const resolvedPath = resolveWorkspacePath(effectiveCwd || room.defaultCwd, path);
         if (!isSafeGroupFilePath(resolvedPath)) return false;
@@ -784,14 +804,9 @@ export const GroupTimeline = memo(function GroupTimeline({
         });
         return true;
       }
-      const matchedMember =
-        threadId !== undefined ? room.members.find((m) => m.threadId === threadId) : undefined;
       const effectiveRemoteFilePreview = isRemoteRoom
         ? remoteFilePreview
-        : matchedMember !== undefined
-          ? resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId)
-              .filePreview === true
-          : false;
+        : matchedMemberHost?.filePreview === true;
       const imageUrl = resolveGroupFileImageUrl({
         baseUri: typeof document === "undefined" ? undefined : document.baseURI,
         room: {
@@ -836,7 +851,9 @@ export const GroupTimeline = memo(function GroupTimeline({
       const effectiveCwd = options?.cwd ?? room.defaultCwd;
       const effectiveExternal = effectiveHideLocalFileActions ? false : options?.external === true;
       const effectiveReveal = effectiveHideLocalFileActions ? false : options?.reveal === true;
-      if (canOpenFiles && onOpenFile !== undefined) {
+      const bypassHostLocalOpen =
+        hasCustomGroupRpcTransport() && isRemoteFileContext(options?.threadId);
+      if (canOpenFiles && onOpenFile !== undefined && !bypassHostLocalOpen) {
         void Promise.resolve(
           onOpenFile(path, {
             ...(options?.line === undefined ? {} : { line: options.line }),
@@ -874,6 +891,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       canOpenFiles,
       onOpenFile,
       openImageLightbox,
+      isRemoteFileContext,
       copyText,
       defaultMemberThreadId,
       reportOpenFileFailure,
@@ -888,7 +906,10 @@ export const GroupTimeline = memo(function GroupTimeline({
         return;
       }
       if (!canOpenFiles) return;
-      if (onOpenFile === undefined) {
+      if (
+        onOpenFile === undefined ||
+        (hasCustomGroupRpcTransport() && isRemoteFileContext(options?.threadId))
+      ) {
         copyText(path, t("markdown.fileOpen.copiedFallback"));
         return;
       }
@@ -910,6 +931,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       room.defaultCwd,
       effectiveHideLocalFileActions,
       onOpenFile,
+      isRemoteFileContext,
       copyText,
       defaultMemberThreadId,
       reportOpenFileFailure,
@@ -939,15 +961,14 @@ export const GroupTimeline = memo(function GroupTimeline({
               : undefined
           : undefined;
       const previewImageUrl =
-        previewImageSource !== undefined
-          ? peekGroupAttachmentImage(previewImageSource)
-          : !useCustomRpc &&
-              item.kind === "image" &&
-              isGroupAttachmentsEnabled() &&
-              item.attachmentId.startsWith("web-image:") &&
-              (!isRemoteRoom || remoteAttachments)
-            ? groupAttachmentImageUrl(item.attachmentId, isRemoteRoom ? room.roomId : undefined)
-            : undefined;
+        previewImageSource === undefined &&
+        !useCustomRpc &&
+        item.kind === "image" &&
+        isGroupAttachmentsEnabled() &&
+        item.attachmentId.startsWith("web-image:") &&
+        (!isRemoteRoom || remoteAttachments)
+          ? groupAttachmentImageUrl(item.attachmentId, isRemoteRoom ? room.roomId : undefined)
+          : undefined;
       const canOpenAttachment =
         canOpenFiles &&
         isSafeGroupFilePath(item.path) &&
@@ -2433,7 +2454,7 @@ export const GroupTimeline = memo(function GroupTimeline({
           remoteProxySessionId={remoteProxySessionId}
           canOpenFiles={canOpenFiles}
           hideLocalFileActions={effectiveHideLocalFileActions}
-          onOpenFile={onOpenFile}
+          onOpenFile={hasCustomGroupRpcTransport() && isRemoteRoom ? undefined : onOpenFile}
           onClose={closeLinkMenu}
           onPreviewImage={setPreviewImage}
           onOpenFileBypassLightbox={invokeOpenFileBypassLightbox}

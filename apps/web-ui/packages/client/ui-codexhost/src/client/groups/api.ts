@@ -437,7 +437,8 @@ export async function uploadGroupAttachment(
   signal?.throwIfAborted();
   const { file, mime } = await prepareImageForUpload(rawFile);
   signal?.throwIfAborted();
-  if (customTransport !== undefined) {
+  const uploadTransport = customTransport;
+  if (uploadTransport !== undefined) {
     const maxMiB = Math.round(GROUP_ATTACHMENT_RPC_MAX_BYTES / (1024 * 1024));
     if (file.size > GROUP_ATTACHMENT_RPC_MAX_BYTES) {
       throw new GroupRequestError(
@@ -465,7 +466,7 @@ export async function uploadGroupAttachment(
     const declaredMime = resolveDeclaredImageMime(file);
     try {
       const result = await withAbortSignal(
-        customTransport<GroupsUploadAttachmentResult>(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+        uploadTransport<GroupsUploadAttachmentResult>(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
           roomId,
           ...(safeName !== undefined ? { name: safeName } : {}),
           ...(declaredMime !== undefined ? { mediaType: declaredMime } : {}),

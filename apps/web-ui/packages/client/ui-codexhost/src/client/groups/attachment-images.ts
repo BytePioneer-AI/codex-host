@@ -379,7 +379,7 @@ export function useGroupMarkdownRpcImages(
   roomId: string | undefined,
   enabled: boolean,
 ): (absolutePath: string) => string | undefined {
-  const [, setVersion] = useState(0);
+  const [version, setVersion] = useState(0);
   const trackedRef = useRef(
     new Map<string, { readonly release: () => void; readonly unsub: () => void }>(),
   );
@@ -414,6 +414,6 @@ export function useGroupMarkdownRpcImages(
       }
       return undefined;
     },
-    [roomId, enabled],
+    [roomId, enabled, version],
   );
 }

@@ -25,11 +25,7 @@ import {
 import { resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import { hasCustomGroupRpcTransport } from "./api.ts";
-import {
-  peekGroupAttachmentImage,
-  useGroupAttachmentImage,
-  type GroupAttachmentImageSource,
-} from "./attachment-images.ts";
+import { useGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
 import {
   fileNameOfPath,
   isInlinePreviewableImagePath,
@@ -228,23 +224,24 @@ export function GroupLinkMenu({
         })()
       : undefined);
   const menuImagePreviewUrl =
-    linkMenu?.previewImageUrl ??
-    (menuImageRpcSource !== undefined
-      ? peekGroupAttachmentImage(menuImageRpcSource)
-      : linkMenu?.target.kind === "file" && isInlinePreviewableImagePath(linkMenu.target.path)
-        ? resolveGroupFileImageUrl({
-            baseUri: typeof document === "undefined" ? undefined : document.baseURI,
-            room,
-            senderThreadId: linkMenu.threadId,
-            remoteProxySessionId,
-            cwd: linkMenu.cwd,
-            rawPath: linkMenu.target.path,
-          })
-        : undefined);
+    menuImageRpcSource !== undefined
+      ? undefined
+      : (linkMenu?.previewImageUrl ??
+        (linkMenu?.target.kind === "file" && isInlinePreviewableImagePath(linkMenu.target.path)
+          ? resolveGroupFileImageUrl({
+              baseUri: typeof document === "undefined" ? undefined : document.baseURI,
+              room,
+              senderThreadId: linkMenu.threadId,
+              remoteProxySessionId,
+              cwd: linkMenu.cwd,
+              rawPath: linkMenu.target.path,
+            })
+          : undefined));
   const allowOpenFileInApp =
     canOpenFiles &&
     onOpenFile !== undefined &&
     fileTargetSafe &&
+    (!useCustomRpc || room.remote === undefined) &&
     (room.remote === undefined || (linkMenu.threadId ?? remoteProxySessionId) !== undefined);
   const showOpenInCodexhost = allowOpenFileInApp && !useCustomRpc;
   const allowLocalFileActions = !hideLocalFileActions && allowOpenFileInApp;
@@ -287,7 +284,9 @@ export function GroupLinkMenu({
                   const returnFocusTarget = linkMenu.target.trigger;
                   onClose();
                   onPreviewImage({
-                    ...(menuImagePreviewUrl !== undefined ? { url: menuImagePreviewUrl } : {}),
+                    ...(menuImageRpcSource === undefined && menuImagePreviewUrl !== undefined
+                      ? { url: menuImagePreviewUrl }
+                      : {}),
                     ...(menuImageRpcSource !== undefined ? { rpcSource: menuImageRpcSource } : {}),
                     name: fileNameOfPath(targetPath),
                     ...(returnFocusTarget === undefined ? {} : { returnFocusTarget }),

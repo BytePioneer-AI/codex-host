@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
@@ -27,6 +29,7 @@ import {
   peekGroupAttachmentImage,
   retainGroupAttachmentImage,
 } from "../src/client/groups/attachment-images.ts";
+import { AgentMessageMarkdown } from "../src/client/groups/GroupMessageMarkdown.tsx";
 import { resolveHarnessDefaultModelLabel } from "../src/client/groups/GroupEditorModal.tsx";
 import { isRoleAvatarUploadEnabled } from "../src/client/roles/api.ts";
 import type {
@@ -669,6 +672,42 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
         name: "GroupRequestError",
         code: "method_unavailable",
       });
+
+      // Remote member files in a local room must never hit the local Host open RPC.
+      const callsBeforeRemote = vi.mocked(rpc).mock.calls.length;
+      const remoteMemberThreadId = `web-remote:${btoa('["remote-peer:p1","sess-1"]')
+        .replace(/\+/gu, "-")
+        .replace(/\//gu, "_")
+        .replace(/=+$/u, "")}`;
+      stores.groupStore.store.update((draft) => {
+        draft.rooms = [
+          {
+            ...room,
+            members: [
+              {
+                memberId: "m-remote",
+                threadId: "member-remote-thread",
+                hostId: "remote-peer:p1",
+                handle: "remote",
+                displayName: "Remote",
+                harnessId: "codex",
+                status: "active",
+                joinedAtSeq: 0,
+                lastDeliveredSeq: 0,
+                lastRosterVersion: 1,
+                createdAt: "2026-06-01T10:00:00.000Z",
+              },
+            ],
+          },
+        ];
+      });
+      await expect(
+        stores.openFile("/remote/app.ts", { threadId: remoteMemberThreadId }),
+      ).rejects.toThrow(/local member/u);
+      await expect(
+        stores.openFile("/remote/app.ts", { threadId: "member-remote-thread" }),
+      ).rejects.toThrow(/local member/u);
+      expect(vi.mocked(rpc).mock.calls.length).toBe(callsBeforeRemote);
     } finally {
       stores.dispose();
     }
@@ -760,6 +799,29 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       name: "GroupRequestError",
       code: "method_unavailable",
     });
+
+    // Transport swapped while reading bytes still invokes the transport captured at upload start.
+    const readStarted = Promise.withResolvers<void>();
+    const allowReadFinish = Promise.withResolvers<ArrayBuffer>();
+    const slowFile = new File([pngBytes], "slow.png", { type: "image/png" });
+    vi.spyOn(slowFile, "arrayBuffer").mockImplementation(() => {
+      readStarted.resolve();
+      return allowReadFinish.promise;
+    });
+    const originalTransport = vi.fn(
+      async <TResult>() => ({ attachment: expectedAttachment }) as TResult,
+    );
+    const replacementTransport = vi.fn(
+      async <TResult>() => ({ attachment: expectedAttachment }) as TResult,
+    );
+    setGroupRpcTransport(originalTransport);
+    const slowUpload = uploadGroupAttachment(roomId, slowFile);
+    await readStarted.promise;
+    setGroupRpcTransport(replacementTransport);
+    allowReadFinish.resolve(pngBytes.buffer.slice(0));
+    await expect(slowUpload).resolves.toEqual(expectedAttachment);
+    expect(originalTransport).toHaveBeenCalledTimes(1);
+    expect(replacementTransport).not.toHaveBeenCalled();
 
     // Clearing the custom transport restores the Web HTTP streaming upload path untouched.
     setGroupRpcTransport(undefined);
@@ -856,5 +918,99 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       loadGroupAttachmentImage({ roomId, attachmentId: "web-image:legacy-2.png" }),
     ).rejects.toThrow();
     expect(unsupportedRpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-renders memoized AgentMessageMarkdown images when an uncached RPC read resolves and renders immediately on cache hits", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    let objectUrlSeq = 0;
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: vi.fn(() => `blob:md-rpc-img-${String(++objectUrlSeq)}`),
+      revokeObjectURL: vi.fn(),
+    });
+
+    const deferred = Promise.withResolvers<{
+      mediaType: string;
+      dataBase64: string;
+      bytes: number;
+    }>();
+    const rpc = vi.fn((method: string, args: Record<string, unknown>) => {
+      expect(method).toBe(GROUPS_READ_ATTACHMENT_IMAGE_METHOD);
+      expect(args).toEqual({ roomId, path: "/workspace/default/shot.png" });
+      return deferred.promise;
+    });
+    setGroupRpcTransport(rpc as never);
+
+    const mdLabels = {
+      copy: "Copy",
+      copied: "Copied",
+      linkWarning: "External link",
+      openLink: "Open",
+      cancel: "Cancel",
+      tableScrollLeft: "Scroll left",
+      tableScrollRight: "Scroll right",
+      mathCopyTex: "Copy TeX",
+      mathCopiedTex: "Copied TeX",
+    };
+    const imageLabels = {
+      open: "Open image",
+      loading: "Loading image",
+      failed: "Failed to load image",
+      dialog: "Image preview",
+      close: "Close",
+    };
+    const makeMarkdown = () =>
+      createElement(AgentMessageMarkdown, {
+        content: "![shot](/workspace/default/shot.png)",
+        roomId,
+        defaultCwd: "/workspace/default",
+        isRemoteRoom: false,
+        remoteFilePreview: false,
+        remoteProxySessionId: undefined,
+        threadId: "thread-1",
+        cwd: "/workspace/default",
+        canOpenFiles: true,
+        hideLocalFileActions: false,
+        mdLabels: mdLabels as never,
+        imageLabels,
+        expandCodeLabel: (count: number) => `Expand ${String(count)}`,
+        collapseCodeLabel: "Collapse",
+        onOpenExternalLink: () => {},
+        onOpenFileLink: () => {},
+        onOpenContextMenu: () => {},
+      });
+
+    const container1 = document.createElement("div");
+    const root1 = createRoot(container1);
+    const container2 = document.createElement("div");
+    const root2 = createRoot(container2);
+    try {
+      await act(async () => {
+        root1.render(makeMarkdown());
+      });
+      expect(rpc).toHaveBeenCalledTimes(1);
+      expect(container1.querySelector("img")).toBeNull();
+
+      await act(async () => {
+        deferred.resolve({ mediaType: "image/png", dataBase64: "iVBORw==", bytes: 4 });
+        await deferred.promise;
+      });
+      await vi.waitFor(() => {
+        expect(container1.querySelector("img")?.getAttribute("src")).toBe("blob:md-rpc-img-1");
+      });
+
+      // A second mount hits the cache synchronously on first render with no extra RPC.
+      await act(async () => {
+        root2.render(makeMarkdown());
+      });
+      expect(container2.querySelector("img")?.getAttribute("src")).toBe("blob:md-rpc-img-1");
+      expect(rpc).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => {
+        root1.unmount();
+        root2.unmount();
+      });
+    }
   });
 });

@@ -42,6 +42,7 @@ import {
   workspaceTitleOf,
 } from "@deepseek-ai/dsh-util-workspace-path";
 import { groupsApi, setGroupAttachmentsEnabled, setGroupRpcTransport } from "../groups/api.ts";
+import { memberRemoteHostIdOf, remoteSessionHostIdOf } from "../groups/derive.ts";
 import { isSafeGroupFilePath, type GroupOpenFileHandler } from "../groups/GroupMessageMarkdown.tsx";
 import type {
   GroupMemberHandoffSubmitInput,
@@ -832,6 +833,15 @@ export function createDesktopStores(
     }
     if (room.remote !== undefined) {
       throw new Error("Opening Host files requires a local room.");
+    }
+    if (openOptions?.threadId !== undefined) {
+      if (remoteSessionHostIdOf(openOptions.threadId) !== undefined) {
+        throw new Error("Opening Host files requires a local member.");
+      }
+      const member = room.members.find((m) => m.threadId === openOptions.threadId);
+      if (member !== undefined && memberRemoteHostIdOf(member, room) !== undefined) {
+        throw new Error("Opening Host files requires a local member.");
+      }
     }
     const sessionCwd =
       openOptions?.threadId !== undefined

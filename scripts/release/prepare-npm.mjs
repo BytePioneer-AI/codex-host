@@ -15,6 +15,7 @@ import {
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { isHostChunk, validateHostChunks } from "./host-chunks.mjs";
 import { writeDistributionMetadata } from "./distribution-metadata.mjs";
 import {
   buildPreinstalledHarnessPlugins,
@@ -1124,6 +1125,7 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
     (relative) =>
       !expected.includes(relative) &&
       !isWebResource(relative, target) &&
+      !isHostChunk(relative) &&
       !isPreinstalledHarnessPluginSharedChunk(relative),
   );
   if (missing.length > 0) {
@@ -1132,6 +1134,7 @@ export async function validateNpmPackage({ packageRoot, target, root }) {
   if (extra.length > 0) {
     throw new Error(`npm package contains non-allowlist files: ${extra.join(", ")}`);
   }
+  await validateHostChunks(packageRoot, actual);
   await validatePreinstalledHarnessPluginSharedChunks({
     rootDirectory: packageRoot,
     actualFiles: actual,

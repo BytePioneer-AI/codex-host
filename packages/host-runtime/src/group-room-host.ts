@@ -209,6 +209,8 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
     archived: boolean;
     discarded?: boolean;
     alreadyArchived?: boolean;
+    busy?: boolean;
+    shared?: boolean;
   }>;
   /** Opens a local Thread's underlying Session to confirm a seat can run Turns on it before the
    * seat is rebound to that Thread, and rejects when it cannot. */
@@ -495,6 +497,7 @@ export class GroupRoomHost {
     { readonly roomId: string; readonly silent: boolean }
   >();
   readonly #pendingNotifyRooms = new Set<string>();
+  readonly #threadBindingLocks = new Map<string, Promise<void>>();
   #pendingNotifyScheduled = false;
   #nextBindingGeneration = 0;
   #nextRoomIndexRevision = 0;
@@ -1804,7 +1807,11 @@ export class GroupRoomHost {
         }
       }
       validateGroupRoster(room);
-      return { room: this.#withRuntimeState(await this.#save(room)) };
+      const localThreadIds = room.members
+        .filter((member) => member.hostId === undefined && member.status !== "removed")
+        .map((member) => member.threadId);
+      const saved = await this.#withThreadBindingLock(localThreadIds, () => this.#save(room));
+      return { room: this.#withRuntimeState(saved) };
     } catch (error) {
       if (createdThreads.length > 0) {
         const code = error instanceof DelegationControlError ? error.code : "DELEGATION_FAILED";
@@ -2278,7 +2285,15 @@ export class GroupRoomHost {
     const settled = await Promise.allSettled(
       toArchive.map(async (member) => ({
         member,
-        result: await this.options.archiveThread!(member.threadId, member.harnessId),
+        result: await this.#withThreadBindingLock([member.threadId], async () => {
+          if (await this.#threadStillBoundElsewhere(memberThreadKey(member), true)) {
+            return { archived: false, shared: true };
+          }
+          if (this.#seatBusy(member)) {
+            return { archived: false, busy: true };
+          }
+          return this.options.archiveThread!(member.threadId, member.harnessId);
+        }),
       })),
     );
     for (const [index, entry] of settled.entries()) {
@@ -2296,6 +2311,18 @@ export class GroupRoomHost {
         discardedThreadIds.push(member.threadId);
       } else if (result.archived) {
         archivedThreadIds.push(member.threadId);
+      } else if (result.shared) {
+        skippedThreads.push({
+          threadId: member.threadId,
+          displayName: member.displayName,
+          reason: "shared",
+        });
+      } else if (result.busy) {
+        skippedThreads.push({
+          threadId: member.threadId,
+          displayName: member.displayName,
+          reason: "busy",
+        });
       } else if (result.alreadyArchived) {
         skippedThreads.push({
           threadId: member.threadId,
@@ -2321,36 +2348,56 @@ export class GroupRoomHost {
     room.members.push(member);
     room.rosterVersion++;
     validateGroupRoster(room);
-    if (start) {
-      const created = await start();
-      if (created.harnessId !== undefined && created.harnessId !== member.harnessId) {
-        throw new DelegationControlError(
-          "DELEGATION_FAILED",
-          `Remote Thread creation returned Harness '${created.harnessId}' instead of '${member.harnessId}'.`,
-          {
-            createdThreads: [
-              {
-                memberIndex: room.members.indexOf(member),
-                displayName: member.displayName,
-                threadId: created.threadId,
-                ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
-              },
-            ],
-          },
-        );
+    let createdThread:
+      | {
+          memberIndex: number;
+          displayName: string;
+          threadId: HostThreadId;
+          hostId?: RemotePeerHostId;
+        }
+      | undefined;
+    try {
+      if (start) {
+        const created = await start();
+        createdThread = {
+          memberIndex: room.members.indexOf(member),
+          displayName: member.displayName,
+          threadId: created.threadId,
+          ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+        };
+        if (created.harnessId !== undefined && created.harnessId !== member.harnessId) {
+          throw new DelegationControlError(
+            "DELEGATION_FAILED",
+            `Remote Thread creation returned Harness '${created.harnessId}' instead of '${member.harnessId}'.`,
+          );
+        }
+        member.threadId = created.threadId;
+        if (created.cwd !== undefined) member.cwd = created.cwd;
+        if (created.projectless !== undefined) member.projectless = created.projectless;
+        if (created.roleSnapshot !== undefined) {
+          member.roleSlug = created.roleSnapshot.slug;
+          member.roleSnapshot = created.roleSnapshot;
+        }
+        validateGroupRoster(room);
       }
-      member.threadId = created.threadId;
-      if (created.cwd !== undefined) member.cwd = created.cwd;
-      if (created.projectless !== undefined) member.projectless = created.projectless;
-      if (created.roleSnapshot !== undefined) {
-        member.roleSlug = created.roleSnapshot.slug;
-        member.roleSnapshot = created.roleSnapshot;
+      const saved =
+        member.hostId === undefined
+          ? await this.#withThreadBindingLock([member.threadId], () => this.#save(room))
+          : await this.#save(room);
+      this.#excludeUnresolvedCompaction(roomId, memberThreadKey(member));
+      return { room: this.#withRuntimeState(saved), member };
+    } catch (error) {
+      if (createdThread !== undefined) {
+        const code = error instanceof DelegationControlError ? error.code : "DELEGATION_FAILED";
+        const message = error instanceof Error ? error.message : String(error);
+        const existingDetails = error instanceof DelegationControlError ? error.details : undefined;
+        throw new DelegationControlError(code, message, {
+          ...existingDetails,
+          createdThreads: [createdThread],
+        });
       }
-      validateGroupRoster(room);
+      throw error;
     }
-    const saved = await this.#save(room);
-    this.#excludeUnresolvedCompaction(roomId, memberThreadKey(member));
-    return { room: this.#withRuntimeState(saved), member };
   }
 
   addMember({ roomId, member: input }: GroupsAddMemberParams) {
@@ -2431,14 +2478,16 @@ export class GroupRoomHost {
         // Only a Thread this room created itself is a release candidate; a member added from
         // an existing (possibly user-created) draft keeps its Thread. Rooms written before the
         // flag have no marker and keep their Threads.
-        member.threadCreatedByRoom === true &&
-        !(await this.#threadStillBoundElsewhere(key))
+        member.threadCreatedByRoom === true
       ) {
-        // A member that never ran leaves a draft Thread behind; releasing it here keeps a
-        // removed seat from leaving an empty Thread.
-        await this.options
-          .discardUnstartedThread(member.threadId)
-          .catch((error: unknown) => this.options.diagnose(error));
+        await this.#withThreadBindingLock([member.threadId], async () => {
+          if (await this.#threadStillBoundElsewhere(key)) return;
+          // A member that never ran leaves a draft Thread behind; releasing it here keeps a
+          // removed seat from leaving an empty Thread.
+          await this.options.discardUnstartedThread!(member.threadId).catch((error: unknown) =>
+            this.options.diagnose(error),
+          );
+        });
       }
     }
     if (member.status !== "active") {
@@ -4905,14 +4954,47 @@ export class GroupRoomHost {
   }
 
   /**
-   * Authoritative cross-room binding check: reads every persisted room, so a Thread still
-   * bound by another room's active member stays kept even when that room lives in a shared
-   * MappingStore behind a different GroupRoomHost instance. A read failure keeps the Thread.
+   * Serializes local Thread binding writes (create/addMember) against cross-room shared checks
+   * and archive/discard cleanup. Always acquired after any single room lock, in sorted Thread ID
+   * order, so lock acquisition is acyclic.
    */
-  async #threadStillBoundElsewhere(threadKey: string): Promise<boolean> {
+  #withThreadBindingLock<T>(threadIds: readonly string[], work: () => Promise<T>): Promise<T> {
+    const sorted = [...new Set(threadIds)].sort();
+    const acquire = (index: number): Promise<T> => {
+      const threadId = sorted[index];
+      if (threadId === undefined) return work();
+      const previous = this.#threadBindingLocks.get(threadId) ?? Promise.resolve();
+      let release!: () => void;
+      const current = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const tail = previous.then(() => current);
+      this.#threadBindingLocks.set(threadId, tail);
+      return previous
+        .then(() => acquire(index + 1))
+        .finally(() => {
+          release();
+          if (this.#threadBindingLocks.get(threadId) === tail) {
+            this.#threadBindingLocks.delete(threadId);
+          }
+        });
+    };
+    return acquire(0);
+  }
+
+  /**
+   * Authoritative cross-room binding check: reads every persisted room strictly when supported,
+   * so a Thread still bound by another room's active member stays kept even when that room lives
+   * in a shared MappingStore behind a different GroupRoomHost instance. A read failure keeps the
+   * Thread.
+   */
+  async #threadStillBoundElsewhere(threadKey: string, strict = false): Promise<boolean> {
     let rooms: GroupRoom[];
     try {
-      rooms = await this.options.store.listGroupRooms();
+      rooms =
+        strict && this.options.store.listGroupRoomsStrict
+          ? await this.options.store.listGroupRoomsStrict()
+          : await this.options.store.listGroupRooms();
     } catch (error) {
       this.options.diagnose(error);
       return true;

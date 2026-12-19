@@ -676,7 +676,7 @@ export async function runGroupCli(input: {
   }
 
   if (input.command === "create") {
-    const { positionals, options, repeated } = parseDelegationArguments(input.arguments, [
+    const { positionals, options, repeatedEntries } = parseDelegationArguments(input.arguments, [
       "--member",
       "--member-json",
       "--thread",
@@ -715,14 +715,19 @@ export async function runGroupCli(input: {
       throw invalid("--cwd must be a non-empty path");
     }
     const defaultCwd = rawCwd !== undefined ? path.resolve(baseCwd, rawCwd) : undefined;
-    const members: GroupCliMemberInput[] = [
-      ...(repeated.get("--member") ?? []).map(parseMemberSpec),
-      ...(repeated.get("--member-json") ?? []).map(parseMemberJson),
-      ...(repeated.get("--thread") ?? []).map((rawThread): GroupCliMemberInput => ({
-        kind: "existing",
-        threadId: normalizeGroupThreadId(rawThread),
-      })),
-    ];
+    const members: GroupCliMemberInput[] = [];
+    for (const entry of repeatedEntries) {
+      if (entry.name === "--member") {
+        members.push(parseMemberSpec(entry.value));
+      } else if (entry.name === "--member-json") {
+        members.push(parseMemberJson(entry.value));
+      } else if (entry.name === "--thread") {
+        members.push({
+          kind: "existing",
+          threadId: normalizeGroupThreadId(entry.value),
+        });
+      }
+    }
     if (members.length === 0) {
       throw invalid("group create requires at least one --member, --member-json, or --thread");
     }
@@ -942,6 +947,7 @@ export async function runGroupCli(input: {
           if (!check.success) throw invalid(`Invalid --permission-mode '${permissionMode}'`);
           parsedPermissionMode = check.data;
         }
+        const isRemoteMember = "hostId" in baseMember && baseMember.hostId !== undefined;
         baseMember = {
           ...baseMember,
           ...(rawHandle !== undefined
@@ -949,7 +955,9 @@ export async function runGroupCli(input: {
             : {}),
           ...(rawDisplayName !== undefined ? { displayName: rawDisplayName.trim() } : {}),
           ...(note !== undefined ? { note } : {}),
-          ...(rawCwd !== undefined ? { cwd: path.resolve(baseCwd, rawCwd) } : {}),
+          ...(rawCwd !== undefined
+            ? { cwd: isRemoteMember ? rawCwd.trim() : path.resolve(baseCwd, rawCwd) }
+            : {}),
           ...(model !== undefined ? { model } : {}),
           ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),
           ...(parsedPermissionMode !== undefined ? { permissionModeId: parsedPermissionMode } : {}),

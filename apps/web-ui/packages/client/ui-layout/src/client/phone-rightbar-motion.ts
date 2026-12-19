@@ -1,13 +1,11 @@
-/** Phone-only right-panel push/reveal motion. The panel owner paints only its docked surface. */
+/** Phone-only right-panel iOS Navigation Push motion. The panel owner paints only its docked surface. */
 import type { RightbarOwnerProps } from "./index.ts";
 import { PHONE_BREAKPOINT } from "./columns.ts";
 import { isPhoneSidebarGestureTarget } from "./phone-sidebar-swipe.ts";
 import {
   computePhoneDrawerDuration,
-  PHONE_DRAWER_CLOSED_OPACITY,
   PHONE_DRAWER_EASING,
   PHONE_DRAWER_PARALLAX,
-  PHONE_STAGE_OPEN_SCALE,
   type PhoneStageCoordinator,
 } from "./phone-stage-coordinator.ts";
 
@@ -61,34 +59,36 @@ export function bindPhoneRightbarMotion(
     width > 0 ? Math.max(0, Math.min(1, 1 - pos / width)) : openFallback ? 1 : 0;
 
   const stageTransformFor = (p: number): string => {
-    const sx = Math.round(-p * width * 100) / 100;
-    const scale = Math.round((1 - (1 - PHONE_STAGE_OPEN_SCALE) * p) * 10000) / 10000;
-    return `translate3d(${sx}px, 0, 0) scale(${scale})`;
+    const sx = Math.round(-p * width * PHONE_DRAWER_PARALLAX * 100) / 100;
+    return `translate3d(${sx}px, 0, 0)`;
   };
 
   const rightbarTransformFor = (p: number): string => {
-    const dx = Math.round((1 - p) * width * PHONE_DRAWER_PARALLAX * 100) / 100;
+    const dx = Math.round((1 - p) * width * 100) / 100;
     return `translate3d(${dx}px, 0, 0)`;
   };
 
-  const rightbarOpacityFor = (p: number): number =>
-    Math.round((PHONE_DRAWER_CLOSED_OPACITY + (1 - PHONE_DRAWER_CLOSED_OPACITY) * p) * 1000) / 1000;
-
   const readVisualX = (): number => {
-    if (
-      stage === null ||
-      stageAnim === null ||
-      width <= 0 ||
-      typeof getComputedStyle !== "function"
-    )
-      return x;
+    if (width <= 0 || typeof getComputedStyle !== "function") return x;
     try {
-      const transform = getComputedStyle(stage).transform;
-      if (transform && transform !== "none" && typeof DOMMatrixReadOnly !== "undefined") {
-        const m = new DOMMatrixReadOnly(transform);
-        if (Number.isFinite(m.m41)) {
-          const p = Math.max(0, Math.min(1, -m.m41 / width));
-          return (1 - p) * width;
+      if (targetAnims.length > 0 && typeof DOMMatrixReadOnly !== "undefined") {
+        const targetNode = element.querySelector<HTMLElement>("[data-sidebar-right-motion-target]");
+        const targetTransform = targetNode ? getComputedStyle(targetNode).transform : "";
+        if (targetTransform && targetTransform !== "none") {
+          const m = new DOMMatrixReadOnly(targetTransform);
+          if (Number.isFinite(m.m41)) {
+            return Math.max(0, Math.min(width, m.m41));
+          }
+        }
+      }
+      if (stage !== null && stageAnim !== null && typeof DOMMatrixReadOnly !== "undefined") {
+        const transform = getComputedStyle(stage).transform;
+        if (transform && transform !== "none") {
+          const m = new DOMMatrixReadOnly(transform);
+          if (Number.isFinite(m.m41)) {
+            const p = Math.max(0, Math.min(1, -m.m41 / (width * PHONE_DRAWER_PARALLAX)));
+            return (1 - p) * width;
+          }
         }
       }
     } catch {
@@ -283,8 +283,8 @@ export function bindPhoneRightbarMotion(
         targetAnims.push(
           node.animate(
             [
-              { transform: rightbarTransformFor(startP), opacity: rightbarOpacityFor(startP) },
-              { transform: rightbarTransformFor(endP), opacity: rightbarOpacityFor(endP) },
+              { transform: rightbarTransformFor(startP) },
+              { transform: rightbarTransformFor(endP) },
             ],
             { duration, easing: PHONE_DRAWER_EASING },
           ),

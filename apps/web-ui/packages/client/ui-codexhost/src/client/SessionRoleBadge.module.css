@@ -3,8 +3,7 @@
   min-width: 0;
   max-width: 76px;
   padding: 1px 6px;
-  border-radius: var(--dsw-radius-pill);
-  corner-shape: round;
+  border-radius: var(--dsw-radius-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

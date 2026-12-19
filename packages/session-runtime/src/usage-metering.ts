@@ -430,6 +430,7 @@ export class UsageMeter {
       ),
     ) as HostUsage;
     const sessionCacheUsage = usage.sessionCacheUsage;
+    delete usage.tokenUsageUnknown;
     delete usage.sessionCacheUsage;
     if (!this.#metered && sessionCacheUsage) {
       try {

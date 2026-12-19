@@ -11,6 +11,13 @@ it("preserves and validates declarative Composer countdowns", () => {
 });
 
 describe("Harness Usage", () => {
+  it("accepts explicit unknown tokens alongside independent telemetry but rejects contradictory totals", () => {
+    const usage = { tokenUsageUnknown: true, cacheHitRatePercent: 25 };
+    expect(parseHostUsage(usage)).toEqual(usage);
+    expect(parseHostUsage({ tokenUsageUnknown: true })).toEqual({ tokenUsageUnknown: true });
+    expect(() => parseHostUsage({ tokenUsageUnknown: false })).toThrow();
+    expect(() => parseHostUsage({ tokenUsageUnknown: true, inputTokens: 0 })).toThrow();
+  });
   it("accepts complete normalized session cache totals independently of billing", () => {
     const sessionCacheUsage = { inputTokens: 100, cachedInputTokens: 40 };
     expect(parseHostUsage({ sessionCacheUsage })).toEqual({ sessionCacheUsage });

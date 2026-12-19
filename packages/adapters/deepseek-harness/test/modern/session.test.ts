@@ -2511,7 +2511,7 @@ describe("DeepSeek Harness Modern Session", () => {
   it("publishes native cumulative replacements independently of journal arrival", async () => {
     const test = setup([]);
     const outputs = lifecycleOutputs(test.session);
-    expect(test.session.initialUsage).toBeNull();
+    expect(test.session.initialUsage).toEqual({ tokenUsageUnknown: true });
     test.control.update(
       "tokenUsage",
       {
@@ -2553,7 +2553,10 @@ describe("DeepSeek Harness Modern Session", () => {
       expect(cleared.usage).not.toHaveProperty("contextUsedTokens");
     }
     test.control.remove("tokenUsage");
-    expect(await nextEvent(outputs)).toEqual({ type: "session.usage.changed", usage: null });
+    expect(await nextEvent(outputs)).toEqual({
+      type: "session.usage.changed",
+      usage: { tokenUsageUnknown: true },
+    });
     await test.session.close();
   });
 

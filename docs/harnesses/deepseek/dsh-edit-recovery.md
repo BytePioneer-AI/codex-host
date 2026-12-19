@@ -22,11 +22,11 @@ Session 累计消费直接读取 DSH 的 `tokenUsage`，四个独立桶 `uncache
 
 冷恢复时 control baseline 可能暂时没有目标 Session，但 journal opening snapshot 的投影 seed 已覆盖其 `cursor`。Adapter 先将 seed 按 `asOfSeq` 协调进 control store，再初始化用量；更晚的 control 行不被旧 seed 覆盖，同序号冲突仍是协议错误。control 更新可先于对应 journal 事件到达，只更新 Session 用量，不强行绑定当时的活动 Turn。journal replacement 只处理新增后缀，不把 seed 四桶和历史消费相加。
 
-投影缺失表示累计值未知；明确的四桶全零才表示零消费。首次非法投影也视为未知；已有有效投影时，非法桶值保留最后确认的累计值，后续有效值可恢复。每个桶必须为非负安全整数，不夹紧、不补零；投影被权威 baseline 删除时清除累计值。没有 `tokenUsage` 的自定义 profile 不回退到 Host 全历史累计，独立上下文与请求计量仍可使用。上下文始终读取当前 `contextPressure`，缺失、无有效窗口或窗口被清除时不保留旧占用。
+投影缺失表示累计值未知；明确的四桶全零才表示零消费。首次非法投影也视为未知；已有有效投影时，非法桶值保留最后确认的累计值，后续有效值可恢复。每个桶必须为非负安全整数，不夹紧、不补零；投影被权威 baseline 删除时清除累计值。Adapter 用 `tokenUsageUnknown: true` 明确通知 Host 累计未知，即使仍有上下文或最近缓存率，Host 也不能补回保存的旧累计值；该标记不进入 UI 或快照文件。没有 `tokenUsage` 的自定义 profile 不回退到 Host 全历史累计，独立上下文与请求计量仍可使用。Adapter 的上下文取当前 `contextPressure`；独立上下文的 Host 恢复规则不受累计 Token 未知标记影响。
 
 最近请求缓存命中率仍从 journal 的有效 durable settlement 读取，初始化扫描一次，实时只处理新事件；非法样本及 surface replacement 不覆盖此前有效比例。该比例不是累计缓存比例。`usage.request` 和 `usage.history` 保持原有请求身份、模型、缓存、reasoning、时间与完整性语义，由 Host 继续派生价格、平均缓存率和速度。原生四桶没有独立 reasoning 累计值，Adapter 不再报告 Session 的 `reasoningOutputTokens`，也不额外合成 `totalTokens`；逐请求 reasoning 保留。历史转录投影不再计算累计消费，usage 发布不触发完整历史重投影。
 
-control transport 的一次可恢复断流允许立即打开一个 replacement。只有完整接纳 baseline 后连续存活至少 10 秒，才在下一次断流时重新获得恢复机会；使用单调时钟计算，不要求安静的 control 流产生 projection，也不因收到 baseline 或短时间内的 projection 更新提前续期。replacement 在该稳定窗口内再次断流，或在 opening 阶段失败，均显式 fault，避免 baseline 后反复断流造成无限重连。健康判断不创建额外定时器或等待，关闭仍取消当前流和 opening baseline 等待。同序号冲突、落后 watermark、缺少已附着 Session 和资源超限仍终止恢复，不因稳定时间满足而放宽。此规则不改变 journal 或交互事件流各自的恢复预算。
+control transport 的一次可恢复断流允许立即打开一个 replacement。只有完整接纳 baseline 后连续存活至少 10 秒，才在下一次断流时重新获得恢复机会；使用单调时钟计算，不要求安静的 control 流产生 projection，也不因收到 baseline 或短时间内的 projection 更新提前续期。Remote 在逻辑流终止、开始 socket 清理前通知 control store 记录结束时间，关闭握手和超时清理不计入健康窗口，但仍等待原有有界清理结束才完成迭代器。replacement 在该稳定窗口内再次断流，或在 opening 阶段失败，均显式 fault，避免 baseline 后反复断流造成无限重连。健康判断不创建额外定时器或等待，关闭仍取消当前流和 opening baseline 等待。同序号冲突、落后 watermark、缺少已附着 Session 和资源超限仍终止恢复，不因稳定时间满足而放宽。此规则不改变 journal 或交互事件流各自的恢复预算。
 
 ## 工具调用恢复
 

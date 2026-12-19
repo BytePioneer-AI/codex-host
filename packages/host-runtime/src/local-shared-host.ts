@@ -125,17 +125,22 @@ export async function runLocalDesktopBridge(
   runtime: string,
   stockCodex: string,
   arguments_: string[],
+  platform: NodeJS.Platform = process.platform,
 ): Promise<number> {
   const launcher = environment.CODEXHOST_LAUNCHER_EXECUTABLE;
   if (!launcher || !path.isAbsolute(launcher))
     throw new Error("Independent Host requires the native Launcher");
   const mcp =
-    process.platform === "darwin"
+    platform === "darwin" || platform === "win32"
       ? await createDesktopMcpBridge({
           runtimePath: runtime,
           native: { executable: stockCodex, arguments: arguments_ },
-          nodeReplPath: path.join(path.dirname(process.execPath), "node_repl"),
+          nodeReplPath: path.join(
+            path.dirname(process.execPath),
+            platform === "win32" ? "node_repl.exe" : "node_repl",
+          ),
           environment,
+          platform,
         })
       : undefined;
   let stream: Duplex | undefined;

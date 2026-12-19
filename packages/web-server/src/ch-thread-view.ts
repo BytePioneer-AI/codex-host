@@ -175,6 +175,21 @@ function mcpResultText(item: ChItem): string {
     .join("\n");
 }
 
+const BROWSER_ACCESS_HOST_UNAVAILABLE = "The browser access host is unavailable";
+const BROWSER_ACCESS_DESKTOP_HINT =
+  "Browser tools require the official Codex Desktop. Open CodexHost Settings → General → Open official Codex Desktop, then retry.";
+
+/** Native browser tools need an attached Codex Desktop; show that dependency beside the raw error. */
+export function withBrowserAccessHint(text: string): string {
+  if (
+    !text.includes(BROWSER_ACCESS_HOST_UNAVAILABLE) ||
+    text.includes(BROWSER_ACCESS_DESKTOP_HINT)
+  ) {
+    return text;
+  }
+  return `${text}\n\n${BROWSER_ACCESS_DESKTOP_HINT}`;
+}
+
 /** Stable identity for one native imageView observation within a Thread. */
 export function imageViewProjectionKey(turnId: string, itemId: string): string {
   return JSON.stringify([turnId, itemId]);
@@ -325,7 +340,7 @@ function itemOf(
         toolName: String(item.tool ?? ""),
         namespace: String(item.server ?? ""),
         arguments: item.arguments ?? {},
-        output: { content: [{ type: "text", text: mcpResultText(item) }] },
+        output: { content: [{ type: "text", text: withBrowserAccessHint(mcpResultText(item)) }] },
       };
     case "webSearch":
       return {

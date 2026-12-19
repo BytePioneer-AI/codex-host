@@ -65,7 +65,11 @@ import {
   GroupTimelineRow,
   type GroupTimelineMemberVisual,
 } from "./GroupTimelineRow.tsx";
-import { formatGroupSystemNotice } from "./group-system-notice.ts";
+import {
+  collectInlineSteerReceipts,
+  extractInlineSteerReceipt,
+  formatGroupSystemNotice,
+} from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
 import {
   groupAnnotationLabels,
@@ -219,6 +223,13 @@ export const GroupTimeline = memo(function GroupTimeline({
     () => filterGroupMessages(messages, activeFilterIds),
     [messages, activeFilterIds],
   );
+  const displayMessages = useMemo(() => {
+    const visibleSeqSet = new Set(filteredMessages.map((row) => row.seq));
+    return filteredMessages.filter((msg) => {
+      const inlineReceipt = extractInlineSteerReceipt(msg);
+      return !(inlineReceipt !== null && visibleSeqSet.has(inlineReceipt.targetSeq));
+    });
+  }, [filteredMessages]);
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -227,7 +238,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     roomId: room.roomId,
     viewKey,
     isFilterActive,
-    messages: filteredMessages,
+    messages: displayMessages,
     allMessages: messages,
     activeFilterIds,
     matchesFilter: matchesSenderFilter,
@@ -633,6 +644,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   }, [room, isRemoteRoom, workspacesSnapshot, peersByHostId]);
 
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
+  const inlineSteerReceipts = useMemo(() => collectInlineSteerReceipts(messages), [messages]);
 
   useLayoutEffect(() => {
     if (!isFilterActive) return;
@@ -851,6 +863,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     return (
       <GroupTimelineRow
         msg={msg}
+        deliveryReceiptLabel={inlineSteerReceipts.get(msg.seq)}
         privateVisibilityLabel={privateVisibilityLabel}
         interactionAnswerMemberName={interactionAnswerMemberName}
         systemNotice={systemNotice}
@@ -965,13 +978,13 @@ export const GroupTimeline = memo(function GroupTimeline({
               </div>
             )}
 
-            {filteredMessages.length > 0 && (
+            {displayMessages.length > 0 && (
               <>
                 {beforeSpacerHeight > 0 && (
                   <div style={{ height: beforeSpacerHeight }} aria-hidden="true" />
                 )}
                 {virtualItems.map((virtualItem, i) => {
-                  const msg = filteredMessages[virtualItem.index];
+                  const msg = displayMessages[virtualItem.index];
                   if (msg === undefined) return null;
                   return (
                     <div

@@ -293,6 +293,15 @@
   overflow: hidden;
 }
 
+/* Touch: the expanded row grows to 44px so its clip keeps Back/Forward's
+   44px hit areas (HistoryNavigation.module.css) whole. */
+@media (pointer: coarse) {
+  :global(html:not([data-windows-titlebar])) .root:not(.collapsed) .logoRow:has(.logoRowHistory) {
+    height: 44px;
+    padding-block: 0;
+  }
+}
+
 .collapsed .logoRow {
   height: 36px;
   padding: 0;

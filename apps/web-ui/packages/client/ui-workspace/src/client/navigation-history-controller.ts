@@ -48,8 +48,11 @@ export interface NavigationHistoryPort {
     readonly sessionId?: SessionId;
     readonly subagentAddress?: SubagentAddress;
   }>;
-  /** Session ID resolution; an error ends a traversal waiting for that Session. */
-  readonly opening: ObservableSnapshot<{ readonly state: string }>;
+  /**
+   * Session ID resolution; an error ends a traversal waiting for that Session,
+   * and retrying that error resumes it.
+   */
+  readonly opening: ObservableSnapshot<{ readonly state: string; readonly sessionId?: SessionId }>;
   /** New Session creation; the empty view it shows first is not an entry of its own. */
   readonly creating: ObservableSnapshot<{ readonly state: string }>;
   /** True while startup restoration or the layout, not the user, changes the view. */
@@ -86,6 +89,8 @@ export class NavigationHistoryController {
    * Like the view shown while creating, it is not a location until real navigation replaces it.
    */
   private creationLeftover = false;
+  /** Target of a traversal whose Session failed to open, while that error is shown. */
+  private failedTarget: NavigationLocation | undefined;
 
   constructor(private readonly port: NavigationHistoryPort) {}
 
@@ -109,8 +114,11 @@ export class NavigationHistoryController {
         onChange();
       }),
       this.port.opening.subscribe(() => {
-        if (this.port.opening.getSnapshot().state !== "error") return;
-        this.history?.cancelPending();
+        if (this.port.opening.getSnapshot().state !== "error") {
+          this.failedTarget = undefined;
+          return;
+        }
+        this.failedTarget = this.history?.cancelPending();
         this.publish();
       }),
     ];
@@ -118,6 +126,7 @@ export class NavigationHistoryController {
     return () => {
       for (const stop of stops) stop();
       this.history = undefined;
+      this.failedTarget = undefined;
       this.scheduled = false;
       this.batch = undefined;
     };
@@ -131,6 +140,41 @@ export class NavigationHistoryController {
   /** Show the next valid location. */
   goForward(): void {
     this.go(1);
+  }
+
+  /**
+   * Retry the open that failed during a traversal as that traversal, so
+   * landing on it moves the cursor instead of dropping Forward entries.
+   * @returns false when the shown error does not belong to a traversal that can resume.
+   */
+  retryFailedTraversal(): boolean {
+    const history = this.history;
+    const target = this.failedTarget;
+    const opening = this.port.opening.getSnapshot();
+    if (
+      history === undefined ||
+      target?.kind !== "session" ||
+      opening.state !== "error" ||
+      target.target !== opening.sessionId ||
+      !history.resume(target)
+    )
+      return false;
+    this.failedTarget = undefined;
+    this.publish();
+    this.openTraversal(history, target);
+    return true;
+  }
+
+  /** Whether an entry shows this Session as a subagent conversation, which outlives its live Agent. */
+  holdsSubagent(sessionId: SessionId): boolean {
+    return (
+      this.history?.list.some(
+        (location) =>
+          location.kind === "session" &&
+          typeof location.target !== "string" &&
+          location.target.childSessionId === sessionId,
+      ) === true
+    );
   }
 
   /**
@@ -179,28 +223,20 @@ export class NavigationHistoryController {
     if (history === undefined) return;
     // Commit anything observed but not yet flushed so the step starts from the shown entry.
     this.flush();
+    this.failedTarget = undefined;
     let strayed = false;
     for (let attempt = 0; attempt < NAVIGATION_HISTORY_LIMIT; attempt += 1) {
       const target = history.traverse(direction, (location) => this.isValid(location));
       this.publish();
       if (target === undefined) break;
-      const traversal = ++this.traversal;
       if (target.kind === "session") {
-        // Sessions may open asynchronously; the traversal stays pending until one
-        // appears, and ends if a later navigation cancels the open.
-        const signal = this.port.openSession(target.target);
-        signal?.addEventListener(
-          "abort",
-          () => {
-            if (traversal !== this.traversal || history.pendingTarget === undefined) return;
-            history.cancelPending();
-            this.publish();
-          },
-          { once: true },
-        );
-        this.flush();
+        // Skipping a sub view may have changed the view; show the current entry
+        // again so a slow or failed open leaves it on screen.
+        if (strayed) this.restoreCurrent(history);
+        this.openTraversal(history, target);
         return;
       }
+      ++this.traversal;
       // Panel and empty-view targets apply synchronously.
       this.apply(target);
       if (navigationLocationKey(this.observe()) === navigationLocationKey(target)) {
@@ -215,10 +251,40 @@ export class NavigationHistoryController {
       this.publish();
     }
     // Nothing further could be shown: return the view to the shown entry.
-    if (strayed) {
-      this.apply(history.current);
-      this.batch = undefined;
-    }
+    if (strayed) this.restoreCurrent(history);
+  }
+
+  /**
+   * Open a traversal's Session. Sessions may open asynchronously; the
+   * traversal stays pending until one appears, and ends if a later navigation
+   * cancels the open.
+   */
+  private openTraversal(
+    history: NavigationHistory,
+    target: Extract<NavigationLocation, { kind: "session" }>,
+  ): void {
+    const traversal = ++this.traversal;
+    const signal = this.port.openSession(target.target);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        if (traversal !== this.traversal || history.pendingTarget === undefined) return;
+        history.cancelPending();
+        this.publish();
+      },
+      { once: true },
+    );
+    this.flush();
+  }
+
+  /** Show the current entry again after skipped targets changed the view, without recording it. */
+  private restoreCurrent(history: NavigationHistory): void {
+    const current = history.current;
+    // Skipping only changes the panel and its sub view; a shown Session or
+    // empty view is still selected underneath, so leaving the panel suffices.
+    if (current.kind === "panel") this.apply(current);
+    else this.port.selectPanel(null);
+    this.batch = undefined;
   }
 
   private apply(location: NavigationLocation): void {

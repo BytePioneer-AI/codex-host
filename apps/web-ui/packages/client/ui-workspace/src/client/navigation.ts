@@ -399,6 +399,14 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         this.workspaces.list.subscribe(prune),
         ctx.get("slots")?.subscribe("main", prune),
         remote?.$on("api-session/removed", (sessionId: SessionId) => {
+          // Withdrawing a subagent's live Agent is not deleting its readable
+          // history (SessionManager.handleSessionRemoved, RecentVisits).
+          if (
+            this.sessions.subagentAddress(sessionId) !== undefined ||
+            this.sessions.list.getSnapshot().byId[sessionId]?.origin === "subagent" ||
+            this.history.holdsSubagent(sessionId)
+          )
+            return;
           this.removedSessionIds.add(sessionId);
           prune();
         }),
@@ -853,6 +861,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   retryOpening(): void {
+    // A failed Back/Forward retries as that traversal, keeping Forward entries.
+    if (this.retryOpen !== undefined && this.history.retryFailedTraversal()) return;
     this.retryOpen?.();
   }
 
@@ -1635,7 +1645,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.recentVisits.visit(reference.sessionId, target);
     }
     previous?.release();
-    if (panel === "reveal") this.ctx.layout.selectPanel(null);
+    // Pass the open's own signal: revealing its result must not abort it as if superseded.
+    if (panel === "reveal") this.ctx.layout.selectPanel(null, signal);
   }
 }
 

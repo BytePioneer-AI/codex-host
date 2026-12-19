@@ -99,7 +99,7 @@ describe("NavigationHistory", () => {
 function createHarness(options: { reconciling?: () => boolean } = {}) {
   const panelInfo = createSnapshotStore<PanelInfo>({ activePanelId: null });
   const selection = createSnapshotStore<{ sessionId?: SessionId }>({ sessionId: SessionId("a") });
-  const opening = createSnapshotStore<{ state: string }>({ state: "idle" });
+  const opening = createSnapshotStore<{ state: string; sessionId?: SessionId }>({ state: "idle" });
   const creating = createSnapshotStore<{ state: string }>({ state: "idle" });
   const panels = new Set(["plugins", "roles", "group"]);
   const archived = new Set<string>();
@@ -270,6 +270,38 @@ describe("NavigationHistoryController", () => {
     expect(h.controller.state.getSnapshot()).toEqual({ canGoBack: true, canGoForward: false });
   });
 
+  it("retries a failed Back as that traversal, keeping Forward entries", async () => {
+    const h = createHarness();
+    for (const id of ["b", "c"]) {
+      h.userOpen(id);
+      await flush();
+    }
+    h.controller.goBack();
+    expect(h.shown()).toBe("b");
+    h.slow.add("a");
+    h.controller.goBack();
+    h.opening.set({ state: "error", sessionId: SessionId("a") });
+    expect(h.controller.state.getSnapshot()).toEqual({ canGoBack: true, canGoForward: true });
+
+    expect(h.controller.retryFailedTraversal()).toBe(true);
+    h.pendingOpens[0]!.land();
+    await flush();
+    expect(h.shown()).toBe("a");
+    h.slow.clear();
+    h.controller.goForward();
+    expect(h.shown()).toBe("b");
+    h.controller.goForward();
+    expect(h.shown()).toBe("c");
+  });
+
+  it("leaves a plain open's retry to the caller", async () => {
+    const h = createHarness();
+    h.userOpen("b");
+    await flush();
+    h.opening.set({ state: "error", sessionId: SessionId("z") });
+    expect(h.controller.retryFailedTraversal()).toBe(false);
+  });
+
   it("ends a traversal when its own open is aborted, but not when a superseded one is", async () => {
     const h = createHarness();
     for (const id of ["b", "c"]) {
@@ -437,6 +469,36 @@ describe("NavigationHistoryController", () => {
     await flush();
     h.controller.goBack();
     expect(h.shown()).toBe("a");
+  });
+
+  it("shows the current entry while a Back past a skipped sub view is still opening", async () => {
+    const h = createHarness();
+    const room = createSnapshotStore<string | null>(null);
+    h.controller.registerSubView("group" as MainPanelId, {
+      getKey: () => room.getSnapshot(),
+      subscribe: (listener) => room.subscribe(listener),
+      restore: (key) => {
+        if (key !== null) room.set(key);
+      },
+    });
+    h.userPanel("group");
+    await flush();
+    h.userOpen("b");
+    await flush();
+    // The room list loads while the page is hidden; the landing entry can no longer be shown.
+    room.set("r1");
+    await flush();
+    h.slow.add("a");
+
+    h.controller.goBack();
+    await flush();
+    expect(h.shown()).toBe("b");
+    h.pendingOpens[0]!.land();
+    await flush();
+    expect(h.shown()).toBe("a");
+    h.slow.clear();
+    h.controller.goForward();
+    expect(h.shown()).toBe("b");
   });
 
   it("shows the current entry again when no candidate can be shown", async () => {

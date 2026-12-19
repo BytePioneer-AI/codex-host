@@ -1063,12 +1063,21 @@ export function apply(ctx: ClientContext): void {
     // the history entry.
     let seenActiveRoomId = groupStore.store.getSnapshot().activeRoomId;
     let roomListReconciling = false;
+    // Host of each room seen, so a room missing only because its Host failed
+    // to list stays revisitable instead of being treated as deleted.
+    const roomHosts = new Map<string, string>();
+    const noteRoomHosts = (): void => {
+      for (const room of groupStore.store.getSnapshot().rooms)
+        roomHosts.set(room.roomId, room.remote?.hostId ?? "local");
+    };
+    noteRoomHosts();
     scope.effect(
       () =>
         scope.uiWorkspace.registerPanelSubView?.(GROUP_CHAT_PANEL_ID, {
           getKey: shownRoomId,
           subscribe: (listener) =>
             groupStore.store.subscribe(() => {
+              noteRoomHosts();
               const { activeRoomId } = groupStore.store.getSnapshot();
               roomListReconciling = activeRoomId === seenActiveRoomId;
               seenActiveRoomId = activeRoomId;
@@ -1084,7 +1093,13 @@ export function apply(ctx: ClientContext): void {
           },
           isValid: (roomId) => {
             const snap = groupStore.store.getSnapshot();
-            return snap.listStatus !== "ready" || snap.rooms.some((room) => room.roomId === roomId);
+            if (snap.listStatus !== "ready" || snap.rooms.some((room) => room.roomId === roomId))
+              return true;
+            // Absent from a partial list is unverified, not deleted.
+            const hostId = roomHosts.get(roomId);
+            return hostId === undefined
+              ? snap.failedHostIds.length > 0
+              : snap.failedHostIds.includes(hostId);
           },
         }) ?? (() => {}),
       "ui-codexhost: group room history",

@@ -432,6 +432,18 @@
   --dsh-frame-leading-clearance: 156px;
 }
 
+/* Touch: Back/Forward sit 16px apart with hit areas 8px past each edge
+   (ui-sidebar HistoryNavigation), so the band grows by 8px + 8px. */
+@media (pointer: coarse) {
+  :global([data-platform="darwin"]) .frame[data-sidebar-hidden] {
+    --dsh-frame-leading-clearance: calc(var(--dsh-mac-lights-end, 76px) + 180px);
+  }
+
+  :global([data-platform="darwin"][data-fullscreen]) .frame[data-sidebar-hidden] {
+    --dsh-frame-leading-clearance: 172px;
+  }
+}
+
 :global([data-platform="darwin"][data-fullscreen]) .leadingSeat {
   left: 12px;
 }

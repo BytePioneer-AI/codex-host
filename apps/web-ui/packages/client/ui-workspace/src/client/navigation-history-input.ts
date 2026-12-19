@@ -53,10 +53,14 @@ export function registerNavigationHistoryInput(
           // Desktop bindings skip the registry's modal filter, so the command
           // blocks under a modal itself. Either way the key is consumed, so
           // the WebView never treats it as its own Back, even with no target.
+          // Where the system gesture owns Back (mobile Web), a user binding
+          // passes the key through instead of navigating.
           resolve: (context) =>
-            context.modal === null
-              ? { status: "handled", run }
-              : { status: "blocked", reason: "modal" },
+            !enabled()
+              ? { status: "pass" }
+              : context.modal === null
+                ? { status: "handled", run }
+                : { status: "blocked", reason: "modal" },
         }),
       `ui-workspace: ${id}`,
     );

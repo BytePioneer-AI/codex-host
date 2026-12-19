@@ -165,9 +165,26 @@ export class NavigationHistory {
     }
   }
 
-  /** Abandon an unfinished traversal; the shown entry stays current. */
-  cancelPending(): void {
+  /**
+   * Abandon an unfinished traversal; the shown entry stays current.
+   * @returns the abandoned target, if any.
+   */
+  cancelPending(): NavigationLocation | undefined {
+    const target = this.pendingTarget;
     this.pending = undefined;
+    return target;
+  }
+
+  /**
+   * Restart a traversal toward an entry still in the history, such as one whose
+   * Session failed to open.
+   * @returns false when the entry is gone or is the shown entry.
+   */
+  resume(target: NavigationLocation): boolean {
+    const index = this.entries.indexOf(target);
+    if (index < 0 || index === this.cursor) return false;
+    this.pending = index;
+    return true;
   }
 
   /** Remove the target of an unfinished traversal that turned out not to be showable. */

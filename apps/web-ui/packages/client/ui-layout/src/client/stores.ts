@@ -87,6 +87,7 @@ type LayoutActions = {
   ) => void;
   setSidebar: (draft: LayoutState, px: number) => void;
   toggleSidebar: (draft: LayoutState) => void;
+  setNarrowExpanded: (draft: LayoutState, expanded: boolean) => void;
   setViewportWidth: (draft: LayoutState, width: number) => void;
   setRightbar: (draft: LayoutState, px: number, expectedSlot?: MainPanelId | null) => void;
   openRightbar: (draft: LayoutState, track: boolean, fullscreen: boolean) => void;
@@ -194,6 +195,14 @@ export function createLayoutStore(): EngineStoreHandle<LayoutState, LayoutAction
         if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE)
           d.layoutInfo.narrowExpanded = !d.layoutInfo.narrowExpanded;
         else d.layoutInfo.sidebar = d.layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : 0;
+      },
+      // Idempotent narrow-drawer setter: avoids stale-closure double-toggles when
+      // a child effect (e.g. openRightbar) already collapsed the drawer in the same commit.
+      setNarrowExpanded: (d, expanded: boolean) => {
+        if (d.layoutInfo.viewportWidth < SIDEBAR_AUTO_COLLAPSE) {
+          d.layoutInfo.rightbarInstant = false;
+          d.layoutInfo.narrowExpanded = expanded;
+        }
       },
       // Crossing the breakpoint in either direction drops the override: the
       // narrow default is auto-collapsed, the wide state is the preference.

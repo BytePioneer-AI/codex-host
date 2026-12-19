@@ -292,7 +292,7 @@
 .panel[data-sidebar-right-phone-motion] :global([data-dockkit-divider]) {
   visibility: var(--dsh-rightbar-phone-visibility);
   transition: none;
-  will-change: transform;
+  will-change: transform, opacity;
 }
 
 /* Collapsed content stays inert; its moving dock background can still be grabbed. */
@@ -357,6 +357,53 @@
   .panel[data-sidebar-right-panel="fullscreen"]
   :global([data-dockkit-pane-header][data-dockkit-column="0"]),
 :global([data-platform="darwin"][data-fullscreen])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-empty][data-dockkit-column="0"]) {
+  --dsh-dockkit-strip-inline-start: 10px;
+}
+
+/* Phone push / reveal drawer: sit below the elevated .phoneStage (z-index 30)
+   while keeping floating panes (60) above everything. Uses the same flat tray
+   surface and 8px edge breathing room as the left phone drawer, with zero
+   backdrop-filter or floating left shadow. */
+:global([data-phone]) .panel,
+:global([data-phone]) .panel[data-sidebar-right-panel="fullscreen"] {
+  --dsh-dockkit-dock-layer: 25;
+  --dsh-dockkit-float-layer: 60;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-right: env(safe-area-inset-right);
+  padding-left: 8px;
+}
+
+:global([data-phone]) .panel :global([data-dockkit-pane-header]),
+:global([data-phone]) .panel :global([data-dockkit-host="dock"]) > :global([data-dockkit-pane]),
+:global([data-phone]) .panel :global([data-dockkit-empty]) {
+  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
+  border-left: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:global([data-phone]) .panel :global([data-dockkit-pane-header]),
+:global([data-phone]) .panel :global([data-dockkit-host="dock"]),
+:global([data-phone]) .panel :global([data-dockkit-pane-frame]),
+:global([data-phone]) .panel :global([data-dockkit-empty]) {
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:global([data-phone]) .panel :global([data-dockkit-pane-frame])::after,
+:global([data-phone]) .panel :global([data-dockkit-empty])::after {
+  display: none;
+}
+
+:global([data-platform="darwin"])
+  :global([data-phone])
+  .panel[data-sidebar-right-panel="fullscreen"]
+  :global([data-dockkit-pane-header][data-dockkit-column="0"]),
+:global([data-platform="darwin"])
+  :global([data-phone])
   .panel[data-sidebar-right-panel="fullscreen"]
   :global([data-dockkit-empty][data-dockkit-column="0"]) {
   --dsh-dockkit-strip-inline-start: 10px;

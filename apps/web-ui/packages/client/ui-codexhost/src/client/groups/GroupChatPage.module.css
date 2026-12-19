@@ -54,6 +54,7 @@
     clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
   );
   --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
+  --dsh-composer-card-max-width: min(calc(var(--dsh-chat-content-width) - 16px), 780px);
   --dsh-composer-side-clearance: 16px;
 }
 
@@ -2291,7 +2292,6 @@
 /* ==================== Bottom Composer (Mirrors Native InputBar) ==================== */
 
 .composerDock {
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -3362,9 +3362,6 @@
 @media (max-width: 720px) {
   .pageMain {
     --dsh-chat-content-width: 100%;
-  }
-
-  .composerDock {
     --dsh-composer-card-max-width: 100%;
   }
 

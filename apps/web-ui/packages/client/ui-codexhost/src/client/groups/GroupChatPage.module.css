@@ -2278,7 +2278,7 @@
 /* ==================== Bottom Composer (Mirrors Native InputBar) ==================== */
 
 .composerDock {
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
+  --dsh-composer-card-max-width: min(calc(var(--dsh-chat-content-width) - 16px), 780px);
   flex: none;
   display: flex;
   flex-direction: column;

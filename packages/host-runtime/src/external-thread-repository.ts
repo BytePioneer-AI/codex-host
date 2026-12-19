@@ -854,18 +854,6 @@ export class ExternalThreadRepository {
         ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
       };
     });
-    const provisionalRecord: StoredThreadRecordV1 = {
-      ...current,
-      nativeSessionRef,
-      turnMappings: mappings,
-    };
-    const projection = await projectExternalSnapshot(
-      this.store,
-      provisionalRecord,
-      snapshot,
-      current,
-      this.onSubagentChanged,
-    );
     const replaced = await this.store.replaceReadySessionAfterLastTurn({
       hostThreadId: current.hostThreadId,
       expectedRevision: current.revision,
@@ -874,6 +862,13 @@ export class ExternalThreadRepository {
       turnMappings: mappings,
     });
     const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
+    const projection = await projectExternalSnapshot(
+      this.store,
+      nextRecord,
+      snapshot,
+      current,
+      this.onSubagentChanged,
+    );
     return {
       record: await this.#updatePreviewBestEffort(
         nextRecord,
@@ -928,18 +923,6 @@ export class ExternalThreadRepository {
     if (!replacePrefix) {
       throw new Error("Mapping store does not support multi-turn prefix Session replacement");
     }
-    const provisionalRecord: StoredThreadRecordV1 = {
-      ...current,
-      nativeSessionRef,
-      turnMappings: mappings,
-    };
-    const projection = await projectExternalSnapshot(
-      this.store,
-      provisionalRecord,
-      snapshot,
-      current,
-      this.onSubagentChanged,
-    );
     const replaced = await replacePrefix({
       hostThreadId: current.hostThreadId,
       expectedRevision: current.revision,
@@ -948,6 +931,13 @@ export class ExternalThreadRepository {
       turnMappings: mappings,
     });
     const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
+    const projection = await projectExternalSnapshot(
+      this.store,
+      nextRecord,
+      snapshot,
+      current,
+      this.onSubagentChanged,
+    );
     return {
       record: await this.#updatePreviewBestEffort(
         nextRecord,

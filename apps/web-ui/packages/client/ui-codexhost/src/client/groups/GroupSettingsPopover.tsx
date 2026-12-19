@@ -424,11 +424,7 @@ export function GroupSettingsPopover({
                 <div className={css.field}>
                   <div className={css.labelRow}>
                     <label className={css.label} htmlFor={nameInputId}>
-                      {t(
-                        canConfigureGroupRoomAvatar(room)
-                          ? "settings.avatar.identityLabel"
-                          : "settings.name",
-                      )}
+                      {t("settings.name")}
                     </label>
                     <div className={css.labelActions}>
                       {nameSavedFlash && (

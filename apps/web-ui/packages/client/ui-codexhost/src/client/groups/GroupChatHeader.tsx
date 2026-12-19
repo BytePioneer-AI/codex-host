@@ -866,22 +866,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </Tooltip>
           )}
 
-          <Tooltip label={addMemberDisabledReason ?? t("header.addMember")} side="bottom">
-            <span className={css.headerActionTooltipWrap}>
-              <button
-                type="button"
-                className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
-                aria-label={t("header.addMember")}
-                disabled={addMemberDisabled}
-                data-group-header-add-member=""
-                onClick={onOpenAddMember}
-              >
-                <IconPlusOutlineRegular size={13} />
-                <span className={css.actionBtnLabel}>{t("header.addMember")}</span>
-              </button>
-            </span>
-          </Tooltip>
-
           <GroupSettingsPopover
             open={settingsOpen}
             room={room}
@@ -921,16 +905,23 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               <Tooltip label={t("header.settings")} side="bottom" align="end">
                 <button
                   type="button"
-                  className={clsx(css.headerActionBtn, css.headerIconOnlyBtn)}
+                  className={clsx(css.headerActionBtn, settingsOpen && css.headerMemoryOpenBtn)}
                   aria-label={t("header.settings")}
                   aria-expanded={settingsOpen}
+                  data-group-header-settings=""
                   onClick={() => setSettingsOpen((prev) => !prev)}
                 >
-                  <IconSettingsOutlineRegular size={16} />
+                  <IconSettingsOutlineRegular size={14} />
+                  <span className={css.actionBtnLabel}>{t("header.settingsShort")}</span>
                 </button>
               </Tooltip>
             }
           />
+
+          {((showSummaryIslandToggle && onToggleSummaryIsland !== undefined) ||
+            canOpenWorkspaceSidebar) && (
+            <span className={css.headerActionsDivider} aria-hidden="true" />
+          )}
 
           {showSummaryIslandToggle && onToggleSummaryIsland !== undefined && (
             <SummaryIslandToggleButton
@@ -1413,6 +1404,21 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               </div>
             );
           })}
+
+          <Tooltip label={addMemberDisabledReason ?? t("header.addMember")} side="bottom">
+            <span className={css.memberAddTooltipWrap}>
+              <button
+                type="button"
+                className={css.memberAddBtn}
+                aria-label={t("header.addMember")}
+                disabled={addMemberDisabled}
+                data-group-header-add-member=""
+                onClick={onOpenAddMember}
+              >
+                <IconPlusOutlineRegular size={13} />
+              </button>
+            </span>
+          </Tooltip>
         </div>
       </div>
 

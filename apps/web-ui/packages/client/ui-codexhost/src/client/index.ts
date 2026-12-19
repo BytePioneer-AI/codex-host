@@ -2005,7 +2005,7 @@ export function apply(ctx: ClientContext): void {
         order: 10,
         locale: NS,
         inject: (): ComputerSwitcherFace => ({
-          connection: ctx.connection,
+          connection: ctx.get("connection") as ConnectionHandle,
           openConnectDevices: () => {
             setConnectDevicesTab("peers");
             openHostSettingsSection?.("codexhost-connect-devices");

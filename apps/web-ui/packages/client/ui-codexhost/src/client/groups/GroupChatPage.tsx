@@ -17,6 +17,7 @@ import {
 import type {
   AgentRole,
   GroupCreateMemberInput,
+  GroupMember,
   GroupMessage,
   GroupRoom,
   GroupSteerTarget,
@@ -1013,7 +1014,7 @@ export function GroupChatPage({
       const currentRoom = roomRef.current;
       if (currentRoom === undefined) return;
       const host = resolveMemberHost(member, currentRoom, workspacesSnapshot, remotePeersByHostId);
-      const sid = member.threadId as SessionId;
+      const sid = SessionId(member.threadId);
       const isUnindexedRemote =
         host.isRemote &&
         member.harnessId === "codex" &&

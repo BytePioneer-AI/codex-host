@@ -151,14 +151,26 @@ export function parseSubagentTranscript(
   return { turns };
 }
 
-export async function readSubagentTranscript(input: {
+interface TranscriptInput {
   parentId: string;
   childId: string;
   status: HostSubagentStatus;
   cwd: string;
   outputLimit: number;
   home?: string;
-}): Promise<HarnessResult<HostThreadSnapshot>> {
+}
+
+export async function readSubagentTranscript(
+  input: TranscriptInput,
+): Promise<HarnessResult<HostThreadSnapshot>> {
+  return readTranscriptIfChanged(input, undefined, (snapshot) => snapshot);
+}
+
+export async function readTranscriptIfChanged<T>(
+  input: TranscriptInput,
+  previous: (T & { fingerprint: string }) | undefined,
+  project: (snapshot: HostThreadSnapshot, fingerprint: string) => T,
+): Promise<HarnessResult<T>> {
   if (!nativeSubagentIdSchema.safeParse(input.childId).success) {
     return {
       ok: false,
@@ -188,26 +200,30 @@ export async function readSubagentTranscript(input: {
       throw new Error("Subagent log redirects outside its native location");
     const handle = await open(resolved, "r");
     let text: string;
+    let fingerprint: string;
     try {
-      const size = (await handle.stat()).size;
-      if (size > MAX_TRANSCRIPT_BYTES) throw new Error("Subagent transcript too large");
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isFile() || stat.size > MAX_TRANSCRIPT_BYTES)
+        throw new Error("Invalid Subagent transcript file");
+      fingerprint = `${input.parentId}:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+      if (previous?.fingerprint === fingerprint) return { ok: true, value: previous };
+      const size = Number(stat.size);
       const buffer = Buffer.alloc(size);
       const { bytesRead } = await handle.read(buffer, 0, size, 0);
-      text = buffer.subarray(0, bytesRead).toString("utf8");
+      if (bytesRead !== size) throw new Error("Short Subagent transcript read");
+      text = buffer.toString("utf8");
     } finally {
       await handle.close();
     }
-    return {
-      ok: true,
-      value: parseSubagentTranscript(
-        text,
-        input.parentId,
-        input.childId,
-        input.status,
-        input.cwd,
-        input.outputLimit,
-      ),
-    };
+    const snapshot = parseSubagentTranscript(
+      text,
+      input.parentId,
+      input.childId,
+      input.status,
+      input.cwd,
+      input.outputLimit,
+    );
+    return { ok: true, value: project(snapshot, fingerprint) };
   } catch {
     return {
       ok: false,

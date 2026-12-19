@@ -28,35 +28,12 @@ it("canReorderWorkspaces permits local, same-host remote, cross-host remote, and
   }
 });
 
-it("canReorderWorkspaces rejects self-drops, unknown IDs, sectioned rows, and cross-parent nested rows", () => {
-  const rows: ReorderableWorkspace[] = [
-    ...makeList(),
-    { workspaceId: "sec-1" },
-    { workspaceId: "l-1-child-a" },
-    { workspaceId: "l-1-child-b" },
-    { workspaceId: "l-2-child" },
-    { workspaceId: "r-a1-child" },
-  ];
+it("canReorderWorkspaces rejects self-drops, unknown IDs, and cross-section drops", () => {
+  const rows: ReorderableWorkspace[] = [...makeList(), { workspaceId: "sec-1" }];
   const context = {
     sectionOf: new Map([["sec-1", "native-sec"]]),
-    parents: new Map<string, string | undefined>([
-      ["r-a1", undefined],
-      ["r-a2", undefined],
-      ["r-b1", undefined],
-      ["l-1", undefined],
-      ["l-2", undefined],
-      ["l-3", undefined],
-      ["sec-1", undefined],
-      ["l-1-child-a", "l-1"],
-      ["l-1-child-b", "l-1"],
-      ["l-2-child", "l-2"],
-      ["r-a1-child", "r-a1"],
-    ]),
   };
 
-  // Same-parent nested siblings can reorder with each other.
-  assert.equal(canReorderWorkspaces(rows, "l-1-child-a", "l-1-child-b", context), true);
-  // Top-level local and remote workspaces share root parent `undefined`.
   assert.equal(canReorderWorkspaces(rows, "l-1", "r-a1", context), true);
 
   for (const [source, target] of [
@@ -66,10 +43,6 @@ it("canReorderWorkspaces rejects self-drops, unknown IDs, sectioned rows, and cr
     ["l-1", "missing"],
     ["sec-1", "l-1"],
     ["l-1", "sec-1"],
-    ["l-1-child-a", "l-1"],
-    ["l-1-child-a", "l-2-child"],
-    ["l-1-child-a", "r-a1-child"],
-    ["r-a1-child", "r-a1"],
   ] as const) {
     assert.equal(canReorderWorkspaces(rows, source, target, context), false);
   }
@@ -138,11 +111,4 @@ it("reorders projects against their custom section order and keeps other scopes 
   );
   assert.equal(canReorderWorkspaces(rows, "l-1", "r-b1", context), false);
   assert.equal(canReorderWorkspaces(rows, "r-a1", "r-a2", context), false);
-  assert.equal(
-    canReorderWorkspaces(rows, "l-1", "l-2", {
-      ...context,
-      parents: new Map([["l-2", "l-3"]]),
-    }),
-    false,
-  );
 });

@@ -1,5 +1,9 @@
 import {
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_RPC_METHODS,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
   HARNESS_INSTALLATION_START_METHOD,
   HARNESS_LAUNCH_SETTINGS_GET_METHOD,
   HARNESS_LAUNCH_SETTINGS_SET_METHOD,
@@ -1692,5 +1696,72 @@ describe("Renderer fixed Model request client", () => {
     for (const method of ["thread/read", "thread/turns/list", "turn/interrupt"]) {
       await expect(client.sendDesktopSurfaceRequest?.(method, {})).resolves.toEqual({ ok: true });
     }
+  });
+
+  it("allows Desktop group attachment/file RPCs up to 10 MiB base64 and guards oversized uploads", async () => {
+    const sendRequest = vi
+      .fn()
+      .mockResolvedValueOnce({
+        attachment: {
+          kind: "file",
+          attachmentId: "web-file:abc/demo.bin",
+          name: "demo.bin",
+          path: "/tmp/demo.bin",
+          bytes: 10 * 1024 * 1024,
+        },
+      })
+      .mockResolvedValueOnce({
+        mediaType: "image/png",
+        dataBase64: "AAAA",
+        bytes: 3,
+      })
+      .mockResolvedValueOnce({ opened: true })
+      .mockRejectedValueOnce(Object.assign(new Error("Method not found"), { code: -32601 }));
+    const client = createRendererModelClient([{ sendRequest }]);
+    if (!client) throw new Error("Synthetic Desktop surface client was not created");
+
+    const maxBase64 = "A".repeat(GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH);
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        name: "demo.bin",
+        dataBase64: maxBase64,
+      }),
+    ).resolves.toMatchObject({ attachment: { name: "demo.bin" } });
+
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_UPLOAD_ATTACHMENT_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        name: "too-big.bin",
+        dataBase64: `${maxBase64}AAAA`,
+      }),
+    ).rejects.toThrow(/10 MiB/u);
+    expect(sendRequest).toHaveBeenCalledTimes(1);
+
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_READ_ATTACHMENT_IMAGE_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        attachmentId: "web-image:deadbeef.png",
+      }),
+    ).resolves.toMatchObject({ mediaType: "image/png" });
+
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        path: "/workspace/demo.txt",
+        mode: "reveal",
+      }),
+    ).resolves.toEqual({ opened: true });
+
+    await expect(
+      client.sendDesktopSurfaceRequest?.(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: "11111111-1111-4111-8111-111111111111",
+        path: "/workspace/demo.txt",
+        mode: "open",
+      }),
+    ).rejects.toMatchObject({
+      name: "RendererMethodUnavailableError",
+      code: -32601,
+    });
   });
 });

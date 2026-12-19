@@ -172,10 +172,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       newSubmission &&
       !current.running &&
       current.submissionId !== suppressedSubmissionIdRef.current;
-    const currentMetrics =
-      activeIdleSubmission || reading.pending ? (viewport.readScroll()?.metrics ?? null) : null;
+    const currentMetrics = activeIdleSubmission ? viewport.readScroll()?.metrics : undefined;
     const preSubmitDistance = activeIdleSubmission
-      ? computePreSubmitDistanceFromBottom(baselineMetricsRef.current, currentMetrics)
+      ? computePreSubmitDistanceFromBottom(baselineMetricsRef.current, currentMetrics ?? null)
       : null;
     const shouldFollowOwnInput =
       activeIdleSubmission &&
@@ -209,7 +208,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       }
     };
     if (reading.pending && !shouldFollowOwnInput && !historyPrepended && !tailBatchPrepended) {
-      if (!activeIdleSubmission) recordBaseline(currentMetrics);
+      if (!activeIdleSubmission) recordBaseline();
       return;
     }
     content.current.applied = current;
@@ -238,8 +237,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       }
       const landing = reading.restore();
       syncHydrationPriority();
-      navigation.reconcile();
-      recordBaseline(landing?.metrics ?? null);
+      recordBaseline((navigation.reconcile() ?? landing)?.metrics ?? null);
       return;
     }
     if (tailBatchPrepended && reading.followingTail && !viewport.preserving) {
@@ -248,22 +246,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       recordBaseline(landing?.metrics ?? null);
       return;
     }
-    if (navigation.contentCommitted(historyPrepended || tailBatchPrepended)) {
-      if (tailBatchPrepended && tailPrependPreservingRef.current && !current.loadingOlder) {
-        tailPrependPreservingRef.current = false;
-        viewport.stopPreserving();
-      }
-      navigation.reconcile();
-      recordBaseline();
-      return;
-    }
+    const preserved = navigation.contentCommitted(historyPrepended || tailBatchPrepended);
     if (tailBatchPrepended && tailPrependPreservingRef.current && !current.loadingOlder) {
       tailPrependPreservingRef.current = false;
       viewport.stopPreserving();
     }
-    if (tailBatchAppended && !historyPrepended && !tailBatchPrepended) {
-      navigation.reconcile();
-      recordBaseline();
+    if (preserved !== null || (tailBatchAppended && !historyPrepended && !tailBatchPrepended)) {
+      recordBaseline((navigation.reconcile() ?? preserved)?.metrics ?? currentMetrics);
       return;
     }
     const tipChanged =
@@ -281,8 +270,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollState {
       const landing = reading.followTail();
       recordBaseline(landing?.metrics ?? null);
     } else {
-      navigation.reconcile();
-      recordBaseline();
+      recordBaseline(navigation.reconcile()?.metrics ?? currentMetrics);
     }
   }, [reading, navigation, viewport, recordBaseline]);
 

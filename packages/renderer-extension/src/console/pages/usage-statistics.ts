@@ -133,6 +133,7 @@ function sameNameMap(
 /** Console Host method that names the installed Harness plugins. */
 const HARNESS_PLUGIN_LIST_METHOD = "codexhost/harness/plugins/list";
 const POLL_MS = 2_000;
+const FOLLOW_UP_DELAY_MS = 50;
 /** Per-machine wait budget for usage reads; leaves model-price write timeouts untouched. */
 const USAGE_READ_TIMEOUT_MS = 20_000;
 /** Wait budget for one background host-list discovery check during polling. */
@@ -1968,14 +1969,37 @@ export function createUsageStatisticsPage(
         };
 
         const runHost = async (hostId: string): Promise<void> => {
+          // Keep the browser's connection pool available when polling several remote peers.
+          let canWait = hostId === LOCAL_USAGE_HOST_ID || session.hostIds.length === 1;
+          let waitForRefresh = false;
           while (!signal.aborted && !mountController.signal.aborted && activeSession === session) {
             let raw: unknown;
+            const started = performance.now();
             try {
-              raw = await readHostOnce(hostId, session.requested, signal);
+              raw = await readHostOnce(
+                hostId,
+                waitForRefresh ? { ...session.requested, waitForRefresh: true } : session.requested,
+                signal,
+              );
             } catch (err) {
               // Exit silently only when this query generation was superseded or the page unmounted.
               if (signal.aborted || mountController.signal.aborted || activeSession !== session) {
                 return;
+              }
+              // Older Hosts strictly validate the query. Only drop the optional wait flag.
+              if (
+                waitForRefresh &&
+                ((typeof err === "object" &&
+                  err !== null &&
+                  "code" in err &&
+                  err.code === -32602) ||
+                  (err instanceof Error &&
+                    err.message.includes("Invalid usage statistics request")))
+              ) {
+                canWait = false;
+                waitForRefresh = false;
+                if (!(await sleepAbortable(POLL_MS, signal))) return;
+                continue;
               }
               session.slots.set(hostId, {
                 status: "error",
@@ -1997,7 +2021,15 @@ export function createUsageStatisticsPage(
             session.slots.set(hostId, { status: "ready", result: parsed.data });
             publishSession(session);
             if (parsed.data.reading.complete) return;
-            const shouldContinue = await sleepAbortable(POLL_MS, signal);
+            // The Host spends the poll interval awaiting completion. Keep polling bounded even
+            // if a proxy ignores the wait flag and returns partial snapshots immediately.
+            const delay = waitForRefresh
+              ? Math.max(FOLLOW_UP_DELAY_MS, POLL_MS - (performance.now() - started))
+              : canWait
+                ? FOLLOW_UP_DELAY_MS
+                : POLL_MS;
+            waitForRefresh = canWait;
+            const shouldContinue = await sleepAbortable(delay, signal);
             if (!shouldContinue) return;
           }
         };

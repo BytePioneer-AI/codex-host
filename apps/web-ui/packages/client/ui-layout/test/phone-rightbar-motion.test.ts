@@ -57,7 +57,7 @@ function makeTouchEvent(
   return event;
 }
 
-describe("bindPhoneRightbarMotion (symmetric push / reveal)", () => {
+describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
   let reducedMotion = false;
   let container: HTMLDivElement;
 
@@ -98,7 +98,7 @@ describe("bindPhoneRightbarMotion (symmetric push / reveal)", () => {
     stage.append(chat, backdrop);
 
     const panel = document.createElement("div");
-    Object.defineProperty(panel, "offsetWidth", { configurable: true, value: 332 });
+    Object.defineProperty(panel, "offsetWidth", { configurable: true, value: 390 });
     const header = document.createElement("div");
     header.setAttribute("data-sidebar-right-motion-target", "");
     const dockBody = document.createElement("div");
@@ -158,26 +158,26 @@ describe("bindPhoneRightbarMotion (symmetric push / reveal)", () => {
     expect(f.stage.style.transform).toBe("");
     expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
     expect(f.backdrop.style.visibility).toBe("hidden");
-    expect(f.paintCalls.at(-1)).toEqual({ offset: 332, visible: false });
+    expect(f.paintCalls.at(-1)).toEqual({ offset: 390, visible: false });
     f.binding.dispose();
   });
 
-  it("pushes stage left, animates rightbar targets with pure parallax + opacity, and clears stage on close", () => {
+  it("slides fullscreen rightbar 1:1 over a parallax-receding stage and clears stage on close", () => {
     const f = createFixture(false);
 
     f.binding.setExpanded(true);
     expect(f.stage.getAttribute("data-phone-stage-active")).toBe("right");
-    expect(f.stage.style.transform).toBe("translate3d(-332px, 0, 0) scale(0.955)");
+    expect(f.stage.style.transform).toBe("translate3d(-93.6px, 0, 0)");
     expect(f.backdrop.style.visibility).toBe("visible");
     expect(f.backdrop.style.opacity).toBe("1");
     expect(f.stageAnimate.created).toHaveLength(1);
     expect(f.backdropAnimate.created).toHaveLength(1);
     expect(f.headerAnimate.created).toHaveLength(1);
     expect(f.dockAnimate.created).toHaveLength(1);
-    // Header and dock body animate identically without per-element scale (zero seam).
+    // Header and dock body slide 1:1 identically without per-element scale (zero seam).
     expect(f.headerAnimate.created[0]!.keyframes).toEqual([
-      { transform: "translate3d(79.68px, 0, 0)", opacity: 0.25 },
-      { transform: "translate3d(0px, 0, 0)", opacity: 1 },
+      { transform: "translate3d(390px, 0, 0)" },
+      { transform: "translate3d(0px, 0, 0)" },
     ]);
     expect(f.dockAnimate.created[0]!.keyframes).toEqual(f.headerAnimate.created[0]!.keyframes);
 
@@ -194,7 +194,7 @@ describe("bindPhoneRightbarMotion (symmetric push / reveal)", () => {
     expect(f.stage.style.transform).toBe("");
     expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
     expect(f.backdrop.style.visibility).toBe("hidden");
-    expect(f.paintCalls.at(-1)).toEqual({ offset: 332, visible: false });
+    expect(f.paintCalls.at(-1)).toEqual({ offset: 390, visible: false });
     f.binding.dispose();
   });
 
@@ -259,7 +259,7 @@ describe("bindPhoneRightbarMotion (symmetric push / reveal)", () => {
     f.binding.setExpanded(true);
     expect(f.stageAnimate.created).toHaveLength(0);
     expect(f.stage.getAttribute("data-phone-stage-active")).toBe("right");
-    expect(f.stage.style.transform).toBe("translate3d(-332px, 0, 0) scale(0.955)");
+    expect(f.stage.style.transform).toBe("translate3d(-93.6px, 0, 0)");
 
     f.binding.setExpanded(false);
     expect(f.stage.style.transform).toBe("");
@@ -282,7 +282,7 @@ describe("bindPhoneRightbarMotion (symmetric push / reveal)", () => {
     expect(leftYield).toHaveBeenCalledTimes(1);
     expect(coordinator.owner()).toBe("right");
     expect(f.stage.getAttribute("data-phone-stage-active")).toBe("right");
-    expect(f.stage.style.transform).toBe("translate3d(-332px, 0, 0) scale(0.955)");
+    expect(f.stage.style.transform).toBe("translate3d(-93.6px, 0, 0)");
 
     // Claiming stage back for left yields rightbar and notifies onExpandedChange(false).
     const nextLeftYield = vi.fn();

@@ -666,6 +666,46 @@ describe("local Codex read-only identity startup", () => {
     expect(saved.arguments).toEqual(["app-server"]);
   });
 
+  it("drops Desktop browser MCP arguments and access context after the last disconnect", async () => {
+    nativeFixture();
+    const local = await startLocal(true);
+    const attachment = new AbortController();
+    const overrides = ["-c", 'mcp_servers.node_repl.args=["fixture"]'];
+    await configureStartup(
+      local,
+      {
+        stockCodexPath: "/synthetic/codex",
+        arguments: ["app-server"],
+        environment: {
+          CODEXHOST_DESKTOP_BROWSER_MCP_ARGUMENTS: JSON.stringify(overrides),
+          BROWSER_USE_ACCESS_EXECUTOR_ID: "executor",
+          BROWSER_USE_ACCESS_PIPE_PATH: "pipe",
+          BROWSER_USE_ACCESS_VERIFYING_IDENTITY: "identity",
+        },
+      },
+      attachment.signal,
+    );
+    await local.officialRuntimeScope.start();
+    expect(createOwnedLoopbackBackend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        arguments: ["app-server", ...overrides],
+        environment: expect.objectContaining({
+          BROWSER_USE_ACCESS_EXECUTOR_ID: "executor",
+          BROWSER_USE_ACCESS_PIPE_PATH: "pipe",
+          BROWSER_USE_ACCESS_VERIFYING_IDENTITY: "identity",
+        }),
+      }),
+    );
+    attachment.abort();
+    nativeFixture();
+    await local.officialRuntimeScope.refreshBeforeRequest();
+    const invocation = vi.mocked(createOwnedLoopbackBackend).mock.calls.at(-1)?.[0];
+    expect(invocation?.arguments).toEqual(["app-server"]);
+    expect(invocation?.environment).not.toHaveProperty("BROWSER_USE_ACCESS_EXECUTOR_ID");
+    expect(invocation?.environment).not.toHaveProperty("BROWSER_USE_ACCESS_PIPE_PATH");
+    expect(invocation?.environment).not.toHaveProperty("BROWSER_USE_ACCESS_VERIFYING_IDENTITY");
+  });
+
   it.each(desktopConnectionVariables)("refreshes idle backend on %s", async (key) => {
     const first = nativeFixture();
     const local = await startLocal(true);

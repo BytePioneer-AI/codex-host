@@ -583,6 +583,7 @@ export class PeerHostManager {
       sharedMemory: client.manifest?.capabilities?.groupSharedMemory === 1,
       leaderMode: client.manifest?.capabilities?.groupLeaderMode === 1,
       sharedMemoryMaxBytes: client.manifest?.capabilities?.groupSharedMemoryMaxBytes === 1,
+      roomAvatar: client.manifest?.capabilities?.groupRoomAvatar === 1,
       host,
     };
   }

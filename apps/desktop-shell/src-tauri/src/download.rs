@@ -116,6 +116,11 @@ impl DownloadManager {
         Ok((cancel, stream))
     }
 
+    pub(crate) fn has_active_downloads(&self) -> bool {
+        !self.active.lock().unwrap().is_empty()
+            || !self.fallback_inflight.lock().unwrap().is_empty()
+    }
+
     fn remove_active(&self, id: &str) {
         self.active.lock().unwrap().remove(id);
     }
@@ -1772,6 +1777,7 @@ mod tests {
             LoopbackEndpoint::from_login_url(&url(&format!("http://127.0.0.1:{port}/?token=tok")))
                 .unwrap();
         let (cancel, slot) = downloads.register_active("dl-cancel").unwrap();
+        assert!(downloads.has_active_downloads());
         let cancel_trigger = downloads.clone();
         let canceller = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
@@ -1791,6 +1797,7 @@ mod tests {
             &|_| {},
         );
         downloads.remove_active("dl-cancel");
+        assert!(!downloads.has_active_downloads());
         canceller.join().unwrap();
         assert_eq!(result.err(), Some(DownloadFailure::Cancelled));
         // Zero leftover `.part` or final files on disk.

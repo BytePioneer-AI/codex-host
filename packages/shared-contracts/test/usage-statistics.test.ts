@@ -23,5 +23,10 @@ describe("usage statistics query timezone", () => {
 
   it("retains the legacy query without a timezone", () => {
     expect(usageStatisticsParamsSchema.parse({ range: "today" })).toEqual({ range: "today" });
+    const poll = { range: "today", waitForRefresh: true };
+    expect(usageStatisticsParamsSchema.parse(poll)).toEqual(poll);
+    expect(usageStatisticsParamsSchema.safeParse({ ...poll, waitForRefresh: 1000 }).success).toBe(
+      false,
+    );
   });
 });

@@ -22,6 +22,11 @@
   animation: hover-card-in var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
+.card:not(.preview)[data-closing] {
+  pointer-events: none;
+  animation: hover-card-out var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
 .copyable {
   cursor: pointer;
   transition: transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
@@ -101,6 +106,17 @@
   }
 }
 
+@keyframes hover-card-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(var(--dsw-enter-offset)) scale(var(--dsw-enter-scale));
+  }
+}
+
 @keyframes hover-card-copied {
   from {
     opacity: 0;
@@ -114,6 +130,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .card:not(.preview),
+  .card:not(.preview)[data-closing],
   .copied {
     animation: none;
   }

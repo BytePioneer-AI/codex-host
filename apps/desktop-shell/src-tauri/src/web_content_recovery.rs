@@ -54,7 +54,7 @@ impl WebContentRecovery {
         current_url: Option<&Url>,
         now: Instant,
     ) -> RecoveryAction {
-        if matches!(page, Page::Dormant) {
+        if matches!(page, Page::Dormant | Page::Hibernated) {
             return RecoveryAction::Ignore;
         }
         if self.circuit_tripped {
@@ -77,7 +77,7 @@ impl WebContentRecovery {
         self.recent_terminations.push_back(now);
 
         match page {
-            Page::Dormant => RecoveryAction::Ignore,
+            Page::Dormant | Page::Hibernated => RecoveryAction::Ignore,
             Page::Web => {
                 if current_url
                     .is_some_and(|url| classify(url, home_login, active_origin) == Navigation::Web)
@@ -255,23 +255,25 @@ mod tests {
     }
 
     #[test]
-    fn dormant_page_is_ignored_without_consuming_crash_budget() {
+    fn inactive_pages_are_ignored_without_consuming_crash_budget() {
         let mut recovery = WebContentRecovery::new();
         let login = login_url();
         let live_session = Url::parse("http://127.0.0.1:4400/?session=abc").unwrap();
         let start = Instant::now();
 
         for i in 0..(MAX_AUTO_RECOVERIES_IN_WINDOW + 2) {
-            assert_eq!(
-                recovery.decide(
-                    &Page::Dormant,
-                    Some(&login),
-                    None,
-                    Some(&live_session),
-                    start + Duration::from_secs(i as u64),
-                ),
-                RecoveryAction::Ignore
-            );
+            for page in [Page::Dormant, Page::Hibernated] {
+                assert_eq!(
+                    recovery.decide(
+                        &page,
+                        Some(&login),
+                        None,
+                        Some(&live_session),
+                        start + Duration::from_secs(i as u64),
+                    ),
+                    RecoveryAction::Ignore
+                );
+            }
         }
 
         // Switching back to active Web page still has full auto-recovery budget.

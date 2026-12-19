@@ -1091,3 +1091,24 @@
     min-height: 36px;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .closeButton,
+  .nameInputBox,
+  .hostTrigger,
+  .addFolderPill,
+  .changeBtn,
+  .cardLinkBtn,
+  .clearFolderBtn,
+  .pathIconBtn,
+  .crumbBtn,
+  .dirRowWrap,
+  .dirEnterBtn,
+  .hiddenToggle {
+    transition: none;
+  }
+
+  .spinner {
+    animation: none;
+  }
+}

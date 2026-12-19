@@ -107,7 +107,6 @@ for (const v of variants)
   describe(v.id, () => {
     function setup(environment: Record<string, string> = {}) {
       const query = new Query();
-      // Only the native SDK calls are mocked; auth helpers retain each published package's defaults.
       vi.mocked(v.sdk.query).mockReturnValue(query as unknown as ReturnType<typeof v.sdk.query>);
       vi.mocked(v.sdk.getSessionMessages).mockResolvedValue(history());
       vi.mocked(v.sdk.getSessionInfo).mockResolvedValue(undefined);
@@ -190,9 +189,7 @@ for (const v of variants)
         expect.objectContaining({ command: v.variant === "cn" ? "cn-command" : "global-command" }),
       );
       expect(v.sdk.startDaemon).toHaveBeenCalledWith(
-        expect.objectContaining({
-          auth: { type: "accessToken", accessToken: { envVar: v.token } },
-        }),
+        expect.objectContaining({ auth: v.sdk.accessTokenFromEnv() }),
       );
       vi.mocked(v.sdk.query).mockReturnValue(
         new Query() as unknown as ReturnType<typeof v.sdk.query>,
@@ -224,7 +221,7 @@ for (const v of variants)
       });
       await adapter.inspect();
       expect(v.sdk.startDaemon).toHaveBeenCalledWith(
-        expect.objectContaining({ auth: { type: "qodercli" } }),
+        expect.objectContaining({ auth: v.sdk.qodercliAuth() }),
       );
     });
 

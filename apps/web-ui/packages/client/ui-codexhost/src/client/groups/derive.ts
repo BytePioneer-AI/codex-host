@@ -256,6 +256,11 @@ export function isMixedHostRoom(room: Pick<GroupRoom, "remote" | "members">): bo
   );
 }
 
+/** Copy only when the source room and its active members are on this host. */
+export function canCopyGroupConfiguration(room: Pick<GroupRoom, "remote" | "members">): boolean {
+  return room.remote === undefined && !isMixedHostRoom(room);
+}
+
 /** Resolve a member's owning host metadata and live connectivity across room, peer list, and workspaces. */
 export function resolveMemberHost(
   member: Pick<GroupMember, "hostId" | "remote" | "threadId">,

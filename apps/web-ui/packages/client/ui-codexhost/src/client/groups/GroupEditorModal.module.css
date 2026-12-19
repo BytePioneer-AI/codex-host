@@ -1273,6 +1273,15 @@
   white-space: nowrap;
 }
 
+.draftDirectory {
+  padding-left: 32px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .worktreeControl {
   display: inline-flex;
   align-items: center;
@@ -1347,6 +1356,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.footerReview .footerNote {
+  display: block;
+  white-space: normal;
+  color: var(--dsw-alias-label-secondary);
 }
 
 .footerActions {
@@ -1565,6 +1580,11 @@
     display: none;
   }
 
+  .footerReview {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
   .footerActions {
     width: 100%;
   }
@@ -1757,6 +1777,19 @@
   min-width: 0;
 }
 
+.remoteWorkspaceNotice {
+  flex: 1 1 160px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+@media (pointer: coarse) {
+  .modal .remoteWorkspaceApply {
+    min-height: 44px;
+  }
+}
+
 .hostOfflineBanner {
   display: flex;
   align-items: center;
@@ -1813,7 +1846,8 @@
     row-gap: 6px;
   }
 
-  .selectedMetaRow {
+  .selectedMetaRow,
+  .draftDirectory {
     padding-left: 0;
   }
 }

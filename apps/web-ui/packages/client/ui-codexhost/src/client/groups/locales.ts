@@ -551,6 +551,10 @@ export const en = {
     "This Git repository has no commits yet: an empty initial commit will be created automatically without touching existing files.",
   "editor.worktreeHeadUnresolved":
     "Current HEAD cannot be resolved (for example, on an unborn orphan branch in a repository with existing commits). An initial commit is only created automatically when the repository has no commits at all—switch to a committed branch or create a commit first.",
+  "editor.worktreeSubmitChecking":
+    "Git status is still being checked for {name}’s directory. Wait for the check to finish, choose a directory that supports worktrees, or turn off Isolated Worktree for this member.",
+  "editor.worktreeSubmitUnsupported":
+    "The directory for {name} does not support Isolated Worktree. Choose a directory that supports worktrees, or turn off Isolated Worktree for this member.",
   "editor.removeSelected": "Remove {name}",
   "editor.footerAutoName": "Auto-named from members if left blank",
   "editor.footerSelectedCount": "{count} selected",
@@ -704,6 +708,12 @@ export const en = {
   "editor.remoteWorkspace": "Workspace on {host}",
   "editor.remoteWorkspaceAuto": "Auto-allocate on {host}",
   "editor.remoteWorkspaceAutoDesc": "Creates an isolated directory on {host}",
+  "editor.remoteWorkspacePending": "Drafts using a different directory on this host: {count}",
+  "editor.remoteWorkspaceApply": "Apply to these drafts",
+  "editor.remoteDraftAutoDirectory": "Automatically allocated isolated directory",
+  "editor.remoteDraftWorktreeDirectory": "Worktree base directory: {path}",
+  "editor.remoteWorkspaceReview": "Review each new remote member’s directory before continuing.",
+  "editor.remoteWorkspaceReviewButton": "Review directories",
   "editor.existingAllEmpty": "No existing Threads found across connected hosts.",
   "editor.existingAllNoMatch": "No matching Threads found across hosts.",
   "editor.draftHostOffline":
@@ -1263,6 +1273,10 @@ export const zh: Record<GroupsLocaleKey, string> = {
     "当前 Git 仓库尚无提交：将自动创建空初始提交（不修改或提交已有文件）以创建 Worktree。",
   "editor.worktreeHeadUnresolved":
     "当前 HEAD 无法解析（例如已有提交历史的仓库正处于无提交的 orphan 分支）。仅当整个仓库没有任何提交时才会自动创建初始提交，请先切换分支或提交后再使用独立 Worktree。",
+  "editor.worktreeSubmitChecking":
+    "正在检查「{name}」目标目录的 Git 状态。请等待检查完成、改用支持 Worktree 的目录，或明确关闭该成员的独立 Worktree。",
+  "editor.worktreeSubmitUnsupported":
+    "「{name}」的目标目录不支持独立 Worktree。请改用支持 Worktree 的目录，或明确关闭该成员的独立 Worktree。",
   "editor.removeSelected": "移除 {name}",
   "editor.footerAutoName": "未填群名时将自动按成员生成",
   "editor.footerSelectedCount": "已选 {count} 位成员",
@@ -1411,6 +1425,12 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "editor.remoteWorkspace": "「{host}」工作区",
   "editor.remoteWorkspaceAuto": "在「{host}」上自动分配",
   "editor.remoteWorkspaceAutoDesc": "在该远程主机上自动创建独立目录",
+  "editor.remoteWorkspacePending": "此主机有 {count} 位待添加成员使用其他目录",
+  "editor.remoteWorkspaceApply": "应用到这些成员",
+  "editor.remoteDraftAutoDirectory": "自动分配独立目录",
+  "editor.remoteDraftWorktreeDirectory": "Worktree 基础目录：{path}",
+  "editor.remoteWorkspaceReview": "继续前，请核对每位远端待添加成员的目录。",
+  "editor.remoteWorkspaceReviewButton": "核对目录",
   "editor.existingAllEmpty": "各主机暂未找到可用的已有会话。",
   "editor.existingAllNoMatch": "所有主机中未找到匹配的会话。",
   "editor.draftHostOffline": "成员「{name}」所在的远程主机「{host}」已离线，请先重连或移除该成员。",

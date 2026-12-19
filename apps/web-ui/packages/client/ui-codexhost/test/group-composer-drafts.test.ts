@@ -204,6 +204,129 @@ describe("GroupComposerDraftStore", () => {
     store.dispose();
   });
 
+  it("preserves original ready attachment when replaceAttachment upload fails and swaps atomically on success", async () => {
+    const initialUpload = deferred<GroupAttachment>();
+    const failedReplacement = deferred<GroupAttachment>();
+    const okReplacement = deferred<GroupAttachment>();
+    const queue = [initialUpload, failedReplacement, okReplacement];
+    const uploadAttachment = vi.fn(() => queue.shift()!.promise);
+
+    const store = new GroupComposerDraftStore({ persist: false, uploadAttachment });
+    store.enqueueFiles("room-a", [
+      new File([new Uint8Array([1, 2])], "orig.png", { type: "image/png" }),
+    ]);
+    initialUpload.resolve(makeUploadedAttachment("img-orig", "image", "orig.png"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const original = store.getSnapshot("room-a").attachments[0]!;
+    expect(original.status).toBe("ready");
+    expect(original.previewUrl).toBe("blob:test-preview-1");
+
+    // Failed replacement must block sending while uploading, then restore the original ready
+    // attachment & preview URL completely intact.
+    const failPromise = store.replaceAttachment(
+      "room-a",
+      original.id,
+      new File([new Uint8Array([3, 4])], "bad-annotated.png", { type: "image/png" }),
+    );
+    expect(store.getSnapshot("room-a").attachments[0]?.replacing).toBe(true);
+    expect(store.beginSend("room-a")).toBe(false);
+    // Duplicate concurrent replacement of the same attachment must be refused.
+    expect(
+      await store.replaceAttachment(
+        "room-a",
+        original.id,
+        new File([new Uint8Array([9, 9])], "dup.png", { type: "image/png" }),
+      ),
+    ).toBe(false);
+    failedReplacement.reject(new Error("upload timeout"));
+    expect(await failPromise).toBe(false);
+    expect(store.getSnapshot("room-a").attachments).toHaveLength(1);
+    expect(store.getSnapshot("room-a").attachments[0]).toMatchObject({
+      id: original.id,
+      status: "ready",
+      previewUrl: "blob:test-preview-1",
+      uploaded: makeUploadedAttachment("img-orig", "image", "orig.png"),
+      replaceError: expect.stringContaining("upload timeout"),
+    });
+    expect(store.getSnapshot("room-a").attachments[0]?.replacing).toBeUndefined();
+    // Failed replacement must keep a visible error and continue blocking send so the
+    // unredacted original cannot be sent silently after closing the lightbox.
+    expect(store.getSnapshot("room-a").sendError).toContain("upload timeout");
+    expect(store.beginSend("room-a")).toBe(false);
+    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
+
+    // Successful replacement clears replaceError, swaps in place, and revokes old preview only after upload resolves.
+    const okPromise = store.replaceAttachment(
+      "room-a",
+      original.id,
+      new File([new Uint8Array([5, 6])], "annotated.png", { type: "image/png" }),
+    );
+    expect(store.getSnapshot("room-a").attachments[0]?.id).toBe(original.id);
+    expect(store.getSnapshot("room-a").attachments[0]?.replaceError).toBeUndefined();
+    expect(store.getSnapshot("room-a").sendError).toBeNull();
+    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
+    okReplacement.resolve(makeUploadedAttachment("img-new", "image", "annotated.png"));
+    expect(await okPromise).toBe(true);
+    expect(store.getSnapshot("room-a").attachments[0]).toMatchObject({
+      name: "annotated.png",
+      status: "ready",
+      previewUrl: "blob:test-preview-2",
+      uploaded: makeUploadedAttachment("img-new", "image", "annotated.png"),
+    });
+    expect(store.getSnapshot("room-a").attachments[0]?.replaceError).toBeUndefined();
+    expect(store.beginSend("room-a")).toBe(true);
+    expect(revokeObjectURLSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:test-preview-1");
+
+    store.dispose();
+  });
+
+  it("reconciles sendError across multiple failed attachment replacements when removed in reverse order", async () => {
+    const upA = deferred<GroupAttachment>();
+    const upB = deferred<GroupAttachment>();
+    const failA = deferred<GroupAttachment>();
+    const failB = deferred<GroupAttachment>();
+    const queue = [upA, upB, failA, failB];
+    const store = new GroupComposerDraftStore({
+      persist: false,
+      uploadAttachment: vi.fn(() => queue.shift()!.promise),
+    });
+    store.updateDraft("room-m", { text: "keep text", spans: [] });
+    store.enqueueFiles("room-m", [
+      new File([new Uint8Array([1])], "a.png", { type: "image/png" }),
+      new File([new Uint8Array([2])], "b.png", { type: "image/png" }),
+    ]);
+    upA.resolve(makeUploadedAttachment("id-a", "image", "a.png"));
+    upB.resolve(makeUploadedAttachment("id-b", "image", "b.png"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const [attA, attB] = store.getSnapshot("room-m").attachments;
+    const pA = store.replaceAttachment(
+      "room-m",
+      attA!.id,
+      new File([new Uint8Array([3])], "a2.png", { type: "image/png" }),
+    );
+    failA.reject(new Error("err-A"));
+    await pA;
+    const pB = store.replaceAttachment(
+      "room-m",
+      attB!.id,
+      new File([new Uint8Array([4])], "b2.png", { type: "image/png" }),
+    );
+    failB.reject(new Error("err-B"));
+    await pB;
+
+    expect(store.getSnapshot("room-m").sendError).toContain("err-B");
+    store.removeAttachment("room-m", attB!.id);
+    expect(store.getSnapshot("room-m").sendError).toContain("err-A");
+    store.removeAttachment("room-m", attA!.id);
+    expect(store.getSnapshot("room-m").sendError).toBeNull();
+    store.dispose();
+  });
+
   it("persists non-empty text + mention spans with debounce, flushes on unload/send, and removes empty records", async () => {
     vi.useFakeTimers();
     const store = new GroupComposerDraftStore({ persist: true });

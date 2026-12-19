@@ -29,6 +29,7 @@ export function ComposerAttachments({
   attachments,
   canAcceptDrop,
   onAddFiles,
+  onReplaceAttachment,
   onRemoveAttachment,
   uploads,
   onRetryFile,
@@ -39,6 +40,8 @@ export function ComposerAttachments({
   const [dragActive, setDragActive] = useState(false);
   const dragDepth = useRef(0);
   const dropRoot = useRef<HTMLSpanElement | null>(null);
+  const canAcceptDropRef = useRef(canAcceptDrop);
+  canAcceptDropRef.current = canAcceptDrop;
   const closePreview = useCallback(() => {
     setPreview(null);
   }, []);
@@ -172,6 +175,18 @@ export function ComposerAttachments({
           alt={preview.file.name || t("image.original")}
           labels={lightboxLabels(t)}
           onClose={closePreview}
+          annotate={{
+            fileName: preview.file.name || t("image.original"),
+            onInsert: async (file) =>
+              canAcceptDropRef.current ? (await onAddFiles([file])) === true : false,
+            onReplace:
+              onReplaceAttachment === undefined
+                ? undefined
+                : async (file) =>
+                    canAcceptDropRef.current
+                      ? (await onReplaceAttachment(preview.id, file)) === true
+                      : false,
+          }}
         />
       )}
     </>

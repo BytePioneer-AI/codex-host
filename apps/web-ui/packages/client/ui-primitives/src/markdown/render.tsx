@@ -44,6 +44,7 @@ import { responseAnnotationIndex } from "@codexhost/shared-contracts/annotations
 import { ResponseAnnotationLabel } from "../ResponseAnnotation.tsx";
 import type { ResponseAnnotationLabels, ResponseAnnotationView } from "../ResponseAnnotation.tsx";
 import { ImageLightbox } from "../ImageLightbox.tsx";
+import { routeAnnotatedFileToComposer } from "../image-annotator-core.ts";
 import { ImagePreview } from "../ImagePreview.tsx";
 import { IconLoadingOutlineRegular } from "../icons/index.tsx";
 import type { PositionedBlock } from "./incremental.ts";
@@ -1166,7 +1167,20 @@ function LoadedMarkdownImage({
         {img}
       </button>
       {open && (
-        <ImageLightbox src={effectiveSrc} alt={alt} labels={preview.labels} onClose={close} />
+        <ImageLightbox
+          src={effectiveSrc}
+          alt={alt}
+          labels={preview.labels}
+          onClose={close}
+          annotate={{
+            fileName: alt || destination,
+            onInsert:
+              preview.onInsertAnnotatedImage === null
+                ? undefined
+                : (preview.onInsertAnnotatedImage ??
+                  ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
+          }}
+        />
       )}
     </>
   );

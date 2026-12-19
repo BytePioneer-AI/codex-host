@@ -81,6 +81,7 @@ export const InputBar = memo(function InputBar({
   registerFileIntake,
   addFiles,
   removeAttachment,
+  replaceAttachment: replaceDraftAttachment,
   resolveDraftAttachments,
   retryFileUpload,
   revealResponseAnnotation,
@@ -117,6 +118,14 @@ export const InputBar = memo(function InputBar({
   const inputStartsWithSlash = useInput((s) => s.draft.trimStart().startsWith("/")) ?? false;
   const inputPhase = useInput((s) => s.phase);
   const inputAttachmentIds = useInput((s) => s.attachmentIds);
+  const replacingAttachments =
+    useInput((s) => (s.replacingAttachmentIds?.length ?? 0) > 0) ?? false;
+  const failedReplacementAttachments = useInput((s) => s.failedReplacementAttachments);
+  const attachmentReplaceError =
+    failedReplacementAttachments === undefined
+      ? undefined
+      : Object.values(failedReplacementAttachments)[0];
+  const attachmentReplaceBlocked = replacingAttachments || attachmentReplaceError !== undefined;
   const responseAnnotations = useInput((s) => s.responseAnnotations) ?? EMPTY_ANNOTATIONS;
   const hoveredAnnotationId = useInput((s) => s.hoveredResponseAnnotationId);
   const primaryAction = useInput((s) => s.primaryAction);
@@ -445,7 +454,12 @@ export const InputBar = memo(function InputBar({
     const countChanged = prev.count !== attachments.length;
     prev.count = attachments.length;
 
-    const shouldRestoreFocus = (added || intakeTriggered) && shouldAutoFocusTextInput();
+    const annotatorLightboxOpen =
+      typeof document !== "undefined" &&
+      document.querySelector('[role="dialog"][aria-modal="true"][data-image-annotator-native]') !==
+        null;
+    const shouldRestoreFocus =
+      !annotatorLightboxOpen && (added || intakeTriggered) && shouldAutoFocusTextInput();
     if (!shouldRestoreFocus && !countChanged && !added && !intakeTriggered) return;
     if (editor === null || !editable || locked) return;
 
@@ -480,11 +494,11 @@ export const InputBar = memo(function InputBar({
   const shownSessionRef = useRef(sessionId);
   shownSessionRef.current = sessionId;
   const intakeFiles = useCallback(
-    (files: readonly File[], directories?: DroppedDirectories): void => {
-      if (subagent !== null || addFiles === undefined || files.length === 0) return;
+    (files: readonly File[], directories?: DroppedDirectories): boolean | Promise<boolean> => {
+      if (subagent !== null || addFiles === undefined || files.length === 0) return false;
       if (!attachmentsEnabled) {
         showToast(t("attachment.unavailable"));
-        return;
+        return false;
       }
       const rejected = ((): string | null | Promise<string | null | undefined> => {
         if (
@@ -520,27 +534,33 @@ export const InputBar = memo(function InputBar({
         // Folders located on the Host land later; report what they settle to,
         // and refocus only if the Session they were dropped on is still shown.
         const dropSession = sessionId;
-        void rejected.then(
+        return rejected.then(
           (message) => {
             // A Session shown since the drop is not told about another Session's folders.
             // undefined: the draft was sent or replaced meanwhile; nothing landed.
-            if (message === undefined || shownSessionRef.current !== dropSession) return;
-            if (message !== null) showToast(message);
+            if (message === undefined || shownSessionRef.current !== dropSession) return false;
+            if (message !== null) {
+              showToast(message);
+              return false;
+            }
             // In a split view, refocus only while this pane still holds focus.
-            else if (splitFocusedRef.current) setIntakeFocusSeq((seq) => seq + 1);
+            if (splitFocusedRef.current) setIntakeFocusSeq((seq) => seq + 1);
+            return true;
           },
           (error: unknown) => {
-            if (shownSessionRef.current !== dropSession) return;
-            showToast(error instanceof Error ? error.message : String(error));
+            if (shownSessionRef.current === dropSession) {
+              showToast(error instanceof Error ? error.message : String(error));
+            }
+            return false;
           },
         );
-        return;
       }
       if (rejected !== null) {
         showToast(rejected);
-        return;
+        return false;
       }
       setIntakeFocusSeq((seq) => seq + 1);
+      return true;
     },
     [
       subagent,
@@ -557,6 +577,68 @@ export const InputBar = memo(function InputBar({
 
   const canAcceptDrop =
     attachmentsEnabled && subagent === null && !locked && !machineBusy && addFiles !== undefined;
+
+  const replaceAttachment = useCallback(
+    async (id: DraftAttachmentId, file: File): Promise<boolean> => {
+      if (
+        !canAcceptDrop ||
+        replaceDraftAttachment === undefined ||
+        !attachments.some((attachment) => attachment.id === id)
+      ) {
+        return false;
+      }
+      if (
+        imagesOnly &&
+        !(imageLimits?.mediaTypes as readonly string[] | undefined)?.includes(file.type)
+      ) {
+        showToast(t("image.unsupportedType"));
+        return false;
+      }
+      if (imageLimits !== undefined) {
+        const mediaTypes = imageLimits.mediaTypes as readonly string[];
+        if (mediaTypes.includes(file.type)) {
+          // Exclude the attachment being replaced when computing projected count and total bytes.
+          const remainingImages = attachments.filter(
+            (attachment) => attachment.kind === "image" && attachment.id !== id,
+          );
+          if (remainingImages.length + 1 > imageLimits.maxImagesPerMessage) {
+            showToast(t("image.tooMany", { count: imageLimits.maxImagesPerMessage }));
+            return false;
+          }
+          if (file.size > imageLimits.maxImageBytes) {
+            showToast(t("image.fileTooLarge", { size: imageSizeText(imageLimits.maxImageBytes) }));
+            return false;
+          }
+          const total =
+            remainingImages.reduce((sum, attachment) => sum + attachment.file.size, 0) + file.size;
+          if (total > imageLimits.maxMessageImageBytes) {
+            showToast(
+              t("image.totalTooLarge", { size: imageSizeText(imageLimits.maxMessageImageBytes) }),
+            );
+            return false;
+          }
+        }
+      }
+      const dropSession = sessionId;
+      const error = await replaceDraftAttachment(id, file, imageLimits);
+      if (error !== null) {
+        if (shownSessionRef.current === dropSession) showToast(error);
+        return false;
+      }
+      return true;
+    },
+    [
+      canAcceptDrop,
+      replaceDraftAttachment,
+      imagesOnly,
+      attachments,
+      imageLimits,
+      showToast,
+      t,
+      sessionId,
+    ],
+  );
+
   const commandMenuLabel = t(
     !attachmentsEnabled
       ? "input.commandsOnly"
@@ -585,6 +667,8 @@ export const InputBar = memo(function InputBar({
     busyEnter,
     intakeFiles,
     uploadsFailed,
+    attachmentReplaceBlocked,
+    attachmentReplaceError,
     showToast,
     t,
     canAcceptDrop,
@@ -600,6 +684,8 @@ export const InputBar = memo(function InputBar({
     busyEnter,
     intakeFiles,
     uploadsFailed,
+    attachmentReplaceBlocked,
+    attachmentReplaceError,
     showToast,
     t,
     canAcceptDrop,
@@ -616,9 +702,7 @@ export const InputBar = memo(function InputBar({
       card,
       occurrence,
       accepts: () => gate.current.canAcceptDrop,
-      add: (files, directories) => {
-        gate.current.intakeFiles(files, directories);
-      },
+      add: (files, directories) => gate.current.intakeFiles(files, directories),
     });
   }, [registerFileIntake]);
 
@@ -844,6 +928,7 @@ export const InputBar = memo(function InputBar({
     : (primaryAction === undefined ? empty && !primaryResumes : primaryAction.disabled) ||
       disabled ||
       machineBusy ||
+      attachmentReplaceBlocked ||
       (primaryResumes && resumePending);
   const interruptible = running && continuable;
   const primarySubmitMode = resolveSubmitMode(busyEnter, running, "enter", steeringAvailable);
@@ -894,6 +979,10 @@ export const InputBar = memo(function InputBar({
       showToast(t("file.retryOrRemove"));
       return;
     }
+    if (attachmentReplaceBlocked) {
+      if (attachmentReplaceError !== undefined) showToast(attachmentReplaceError);
+      return;
+    }
     if (primaryAction !== undefined) {
       if (!primaryDisabled) {
         dismissTouchDraftFocus();
@@ -902,7 +991,7 @@ export const InputBar = memo(function InputBar({
       return;
     }
     if (keyboard === undefined) return; // absent machine: the button is disabled
-    if (!empty && !disabled && !machineBusy) {
+    if (!empty && !disabled && !machineBusy && !attachmentReplaceBlocked) {
       dismissTouchDraftFocus();
       keyboard.submit(primarySubmitMode, "click");
     }
@@ -949,6 +1038,11 @@ export const InputBar = memo(function InputBar({
       {notice?.level === "info" && (
         <div className={css.notice} role="status">
           {notice.text}
+        </div>
+      )}
+      {attachmentReplaceError !== undefined && (
+        <div className={css.notice} role="alert">
+          {attachmentReplaceError}
         </div>
       )}
       {/* Trigger clicks land on the card, not the editor: the toolbar row's
@@ -1059,6 +1153,7 @@ export const InputBar = memo(function InputBar({
             attachments,
             canAcceptDrop,
             onAddFiles: intakeFiles,
+            onReplaceAttachment: replaceAttachment,
             onRemoveAttachment: (id) => {
               removeAttachment?.(id);
             },
@@ -1180,7 +1275,7 @@ export const InputBar = memo(function InputBar({
                 {!hasInput || sessionId === undefined ? null : (
                   <div className={activity ? css.activityExpanded : css.activity}>
                     {renderSlot("conversation.input.activity", {
-                      locked,
+                      locked: locked || attachmentReplaceBlocked,
                       onActiveChange: setActivity,
                     })}
                   </div>

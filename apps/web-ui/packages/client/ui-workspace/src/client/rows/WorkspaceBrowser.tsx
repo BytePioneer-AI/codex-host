@@ -3521,6 +3521,17 @@ function WorkspaceBrowserContent({
       }
       deps.threadView.selectSidebarRow(sessionId);
       deps.acknowledgeCompletionsRead([sessionId]);
+      // On phone, close the drawer and open the session in ONE React 19 batch so
+      // Frame 0 commits both the new session and the compositor drawer slide-out
+      // without paying for two separate commits + an extra rAF frame.
+      if (phoneSidebar !== null && options?.split !== true) {
+        cancelPendingOpen();
+        lastDispatchedOpenIdRef.current = undefined;
+        setPendingSelected(undefined);
+        phoneSidebar.close();
+        deps.open(sessionId, options);
+        return;
+      }
       if (
         options?.split === true ||
         typeof requestAnimationFrame !== "function" ||
@@ -3541,7 +3552,7 @@ function WorkspaceBrowserContent({
         guardedOpenDepsRef.current.open(sessionId, options);
       });
     },
-    [cancelPendingOpen],
+    [cancelPendingOpen, phoneSidebar],
   );
   const guardedOpenMemberThread = useCallback(
     (roomId: string, sessionId: SessionId, options?: SessionOpenOptions): void => {

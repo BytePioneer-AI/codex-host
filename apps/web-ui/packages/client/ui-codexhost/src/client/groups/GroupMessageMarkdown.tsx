@@ -7,12 +7,19 @@ import {
   classifyLinkPath,
   MarkdownDelegateProvider,
   MarkdownText,
+  type ImageLightboxLabels,
   type MarkdownFileMentions,
   type MarkdownLabels,
   type MarkdownLinkMenuTarget,
   type MarkdownPathImages,
   type MarkdownResponseAnnotations,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+
+export interface GroupMarkdownImageLabels extends ImageLightboxLabels {
+  readonly open: string;
+  readonly loading: string;
+  readonly failed: string;
+}
 import { isGroupAttachmentsEnabled } from "./api.ts";
 
 export interface GroupOpenFileOptions {
@@ -119,6 +126,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   hideLocalFileActions,
   mdLabels,
   imageLabels,
+  onInsertAnnotatedImage,
   responseAnnotations,
   expandCodeLabel,
   collapseCodeLabel,
@@ -137,13 +145,8 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   readonly canOpenFiles: boolean;
   readonly hideLocalFileActions: boolean;
   readonly mdLabels: MarkdownLabels;
-  readonly imageLabels: {
-    readonly open: string;
-    readonly loading: string;
-    readonly failed: string;
-    readonly dialog: string;
-    readonly close: string;
-  };
+  readonly imageLabels: GroupMarkdownImageLabels;
+  readonly onInsertAnnotatedImage?: ((file: File) => boolean | void) | undefined;
   readonly responseAnnotations?: MarkdownResponseAnnotations | undefined;
   readonly expandCodeLabel: (count: number) => string;
   readonly collapseCodeLabel: string;
@@ -183,8 +186,18 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
           rawPath,
         }),
       labels: imageLabels,
+      onInsertAnnotatedImage: onInsertAnnotatedImage ?? null,
     }),
-    [defaultCwd, isRemoteRoom, remoteFilePreview, threadId, remoteProxySessionId, cwd, imageLabels],
+    [
+      defaultCwd,
+      isRemoteRoom,
+      remoteFilePreview,
+      threadId,
+      remoteProxySessionId,
+      cwd,
+      imageLabels,
+      onInsertAnnotatedImage,
+    ],
   );
   const pathImages = useMemo<MarkdownPathImages>(
     () => ({

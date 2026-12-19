@@ -76,6 +76,7 @@ import { ChNativeGoals, goalCommand, goalReceipt, parseGoalArguments } from "./c
 import { WebSkills } from "./skills.ts";
 import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import { ChThreadEditing } from "./ch-thread-edit.ts";
+import { ChThreadRewind } from "./ch-thread-rewind.ts";
 import { canEditQueuedInput, takeQueuedItemForEdit } from "./ch-queue-edit.ts";
 import {
   editedNativeInput,
@@ -218,7 +219,9 @@ export class ChSessions {
   private readonly fileReferences: WebFileReferences;
   private readonly messageSearch: SessionMessageSearchIndex;
   readonly catalog: ChHarnessCatalog;
-  private readonly editing = new ChThreadEditing();
+  private readonly historyMutationBusy = new Set<string>();
+  private readonly editing = new ChThreadEditing(this.historyMutationBusy);
+  private readonly rewinding = new ChThreadRewind(this.historyMutationBusy);
   private readonly pins: ChPinnedThreads;
   private readonly tree: ChThreadTree;
   private readonly attachments: ChAttachments | undefined;
@@ -1880,6 +1883,14 @@ export class ChSessions {
                 ? target.seq
                 : null,
           });
+          view.setRewindCapabilities(
+            inspection.status === "ready"
+              ? {
+                  fork: inspection.capabilities.history.fork,
+                  rollbackLastTurn: inspection.capabilities.history.rollbackLastTurn,
+                }
+              : null,
+          );
           view.log.setProjection(
             "nativePermissions",
             nativePermissionView(harnessId, inspection as Inspection, true),
@@ -3088,6 +3099,45 @@ export class ChSessions {
         },
       });
     });
+    rpc.register("codexhost/rewindMessage", async (args) => {
+      const request = requestOf<{ sessionId: string; atSeq: number } | null>(args);
+      if (
+        typeof request !== "object" ||
+        request === null ||
+        typeof request.sessionId !== "string" ||
+        !request.sessionId ||
+        !Number.isSafeInteger(request.atSeq) ||
+        request.atSeq < 0
+      )
+        throw new RpcError("session/rewind-invalid", "Invalid message rewind request.");
+      const id = this.id(request.sessionId);
+      if (this.drafts.has(id))
+        throw new RpcError("session/not-started", "This message has not been sent.");
+      return this.rewinding.rewind({
+        host: this.host,
+        threadId: id,
+        seq: request.atSeq,
+        displayed: this.threads.view(id),
+        read: () => this.view(id),
+        reconcile: async (confirmedRewind) => {
+          // Reopen from Host even after a rejected/unknown write; never synthesize a truncated log.
+          const old = this.threads.view(id);
+          const previousTurnIds = old ? old.thread.turns.map((turn) => turn.id) : [];
+          if (old) {
+            this.threads.discardView(id, old);
+            old.log.reconnectFollowers();
+          }
+          const reopened = await this.view(id);
+          const currentTurnIds = new Set(reopened.thread.turns.map((turn) => turn.id));
+          const historyShortened =
+            confirmedRewind || previousTurnIds.some((turnId) => !currentTurnIds.has(turnId));
+          if (historyShortened && reopened.hasMoreHistory) {
+            this.messageSearch.deleteSession(id);
+            this.syncMessageSearch(reopened);
+          }
+        },
+      });
+    });
     rpc.register("workspace/reorderPinnedSession", async (args) => {
       const local = new Set(this.workspaces.localPinnedSessionIds());
       const move = pinnedMove(requestOf(args), (id) => (local.has(id) ? id : undefined));
@@ -3675,16 +3725,25 @@ export class ChSessions {
       const request = requestOf<
         { sessionId?: string; refresh?: true; harnessId?: string } | undefined
       >(args);
+      const refresh = request?.refresh === true;
       if (typeof request?.sessionId === "string" && request.sessionId.length > 0) {
         const draft = this.drafts.get(request.sessionId);
         if (!draft || draft.canonicalId) {
           const owner = await this.owner(request.sessionId).catch(() => undefined);
+          const targetHarnessId = request?.harnessId ?? (refresh ? owner?.harnessId : undefined);
           if (owner?.owner === "external" && owner.catalog && owner.catalog.models.length > 0) {
-            return this.catalog.sessionModels(owner.harnessId, owner.catalog, owner.effectiveModel);
+            return this.catalog.sessionModels(
+              owner.harnessId,
+              owner.catalog,
+              owner.effectiveModel,
+              refresh,
+              targetHarnessId,
+            );
           }
+          return this.catalog.models(refresh, targetHarnessId);
         }
       }
-      return this.catalog.models(request?.refresh === true, request?.harnessId);
+      return this.catalog.models(refresh, request?.harnessId);
     });
     rpc.register("session/selectModel", async (args) => {
       const { roleSlug: rawRoleSlug, ...request } = requestOf<

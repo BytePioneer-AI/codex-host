@@ -480,6 +480,7 @@ function ReadOnlyChatViewInner({
                     handoffAt={undefined}
                     loadTurnDiffs={loadTurnDiffs}
                     messageEditing={undefined}
+                    messageRewind={undefined}
                     loadImage={loadImage}
                     renderMessageImages={renderMessageImages}
                     fileMentions={EMPTY_MENTIONS}

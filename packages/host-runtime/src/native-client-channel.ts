@@ -447,6 +447,7 @@ const RESUME_BEFORE = new Set([
   "turn/steer",
   "turn/interrupt",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/queue/add",
   "thread/queue/update",
   "thread/queue/delete",
@@ -919,6 +920,31 @@ export class NativeClientChannel {
         this.#reverts.delete(threadId);
       }
     }
+    if (method === "codexhost/thread/rewind") {
+      const beforeTurnId = stringValue(params.beforeTurnId);
+      if (!threadId || !beforeTurnId) {
+        return { error: { code: -32602, message: "threadId and beforeTurnId are required" } };
+      }
+      if (this.#reverts.has(threadId)) {
+        return { error: { code: -32078, message: "A Codex rewind is already in progress" } };
+      }
+      if (this.#changingMode.has(threadId)) {
+        return {
+          error: { code: -32078, message: "Wait for Codex to confirm plan mode before rewinding" },
+        };
+      }
+      if (this.#sending.has(threadId)) {
+        return {
+          error: { code: -32078, message: "Wait for Codex to finish sending before rewinding" },
+        };
+      }
+      this.#reverts.add(threadId);
+      try {
+        return await this.#rewindThread(threadId, beforeTurnId, this.#generationToken);
+      } finally {
+        this.#reverts.delete(threadId);
+      }
+    }
     const sending =
       threadId &&
       (method === "turn/start" ||
@@ -1263,6 +1289,145 @@ export class NativeClientChannel {
       }
     }
     if (this.#asyncQuestions.revertLastTurn(threadId, beforeTurnId)) {
+      this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
+    }
+    this.#host.events.changed(threadId, "thread/reverted");
+    return reply;
+  }
+
+  async #rewindThread(
+    threadId: string,
+    beforeTurnId: string,
+    generation: number,
+  ): Promise<NativeClientReply> {
+    const stale = (): NativeClientReply => ({
+      error: {
+        code: -32094,
+        message: "Codex connection restarted during request; Do not retry automatically",
+      },
+    });
+    if (!this.#resumedThreads.has(threadId)) {
+      const resumed = await this.#host.request("thread/resume", { threadId, excludeTurns: true });
+      if (generation !== this.#generationToken) return stale();
+      this.observeResponse("thread/resume", { threadId }, resumed);
+      if ("error" in resumed) return resumed;
+    }
+    const read = await this.#host.request("thread/read", { threadId, includeTurns: false });
+    if (generation !== this.#generationToken) return stale();
+    if ("error" in read) return read;
+    const thread = resultThread(read);
+    if (
+      thread?.id !== threadId ||
+      thread.parentThreadId ||
+      thread.canAcceptDirectInput === false ||
+      !isRecord(thread.status) ||
+      thread.status.type !== "idle"
+    ) {
+      return {
+        error: { code: -32081, message: "Cannot rewind a non-idle or read-only Codex Thread" },
+      };
+    }
+    const queue = await this.#host.request("thread/queue/list", { threadId, limit: 1 });
+    if (generation !== this.#generationToken) return stale();
+    if ("error" in queue) return queue;
+    const queued = resultObject(queue)?.data;
+    if (!Array.isArray(queued) || queued.length > 0) {
+      return {
+        error: { code: -32081, message: "Clear pending queued messages before rewinding history" },
+      };
+    }
+
+    const removedTurnIds: string[] = [];
+    let found = false;
+    let cursor: string | null = null;
+    const seenCursors = new Set<string>();
+    while (!found) {
+      const listed = await this.#host.request("thread/turns/list", {
+        threadId,
+        limit: 50,
+        sortDirection: "desc",
+        itemsView: "summary",
+        ...(cursor ? { cursor } : {}),
+      });
+      if (generation !== this.#generationToken) return stale();
+      if ("error" in listed) {
+        if (listed.error.code === -32601 && listed.error.message === LIST_TURNS_UNSUPPORTED_ERROR) {
+          const full = await this.#host.request("thread/read", { threadId, includeTurns: true });
+          if (generation !== this.#generationToken) return stale();
+          if ("error" in full) return full;
+          const fullThread = resultThread(full);
+          const turns = Array.isArray(fullThread?.turns) ? fullThread.turns : [];
+          for (let i = turns.length - 1; i >= 0; i -= 1) {
+            const turn = turns[i];
+            if (!isRecord(turn) || typeof turn.id !== "string") continue;
+            if (turn.status === "inProgress") {
+              return { error: { code: -32081, message: "Cannot rewind an in-progress Turn" } };
+            }
+            removedTurnIds.push(turn.id);
+            if (turn.id === beforeTurnId) {
+              found = true;
+              break;
+            }
+          }
+          break;
+        }
+        return listed;
+      }
+      const listedObj = resultObject(listed);
+      const data = Array.isArray(listedObj?.data) ? listedObj.data : [];
+      for (const turn of data) {
+        if (!isRecord(turn) || typeof turn.id !== "string") continue;
+        if (turn.status === "inProgress") {
+          return { error: { code: -32081, message: "Cannot rewind an in-progress Turn" } };
+        }
+        removedTurnIds.push(turn.id);
+        if (turn.id === beforeTurnId) {
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+      const nextCursor = typeof listedObj?.nextCursor === "string" ? listedObj.nextCursor : null;
+      if (!nextCursor || seenCursors.has(nextCursor)) break;
+      seenCursors.add(nextCursor);
+      cursor = nextCursor;
+    }
+
+    if (!found || removedTurnIds.length === 0) {
+      return {
+        error: {
+          code: -32081,
+          message: "Rewind boundary changed; target Turn was not found",
+        },
+      };
+    }
+
+    const numTurns = removedTurnIds.length;
+    let reply = await this.#host.request("thread/revert", { threadId, beforeTurnId });
+    if ("error" in reply && reply.error.code === -32601 && generation === this.#generationToken) {
+      // Fall back to thread/rollback only for legacy Codex runtimes lacking thread/revert.
+      reply = await this.#host.request("thread/rollback", { threadId, numTurns });
+    }
+    if (generation !== this.#generationToken) return stale();
+    if ("error" in reply) return reply;
+
+    const removedSet = new Set(removedTurnIds);
+    for (const pending of this.#pending.values()) {
+      if (
+        pending.threadId === threadId &&
+        typeof pending.params.turnId === "string" &&
+        removedSet.has(pending.params.turnId)
+      ) {
+        this.#deletePending(pending.requestId);
+      }
+    }
+    let questionsChanged = false;
+    for (const removedId of removedTurnIds) {
+      if (this.#asyncQuestions.revertLastTurn(threadId, removedId)) {
+        questionsChanged = true;
+      }
+    }
+    if (questionsChanged) {
       this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
     }
     this.#host.events.changed(threadId, "thread/reverted");

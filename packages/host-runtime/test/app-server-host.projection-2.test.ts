@@ -1595,6 +1595,82 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await stopFixture(fixture);
   });
 
+  it("returns the existing child on a ~fast replay after logout hides the catalog", async () => {
+    let delegationApi: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (api) => {
+        delegationApi = api;
+        return undefined;
+      },
+    });
+    await fixture.ready;
+    await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+    if (!delegationApi) throw new Error("Delegation API was not registered");
+    const start = {
+      harnessId: "codex" as const,
+      task: "review auth",
+      cwd: "/synthetic",
+      parentThreadId: "parent-thread",
+      requestId: "fast-replay-request",
+      model: "gpt-5~fast",
+    };
+    const answerModelList = async () => {
+      const modelList = await readJsonLine(fixture.official.stdin);
+      expect(modelList).toMatchObject({ method: "model/list", params: {} });
+      fixture.official.stdout.write(
+        `${JSON.stringify({
+          id: modelList.id,
+          result: {
+            data: [
+              {
+                model: "gpt-5",
+                displayName: "GPT-5",
+                isDefault: true,
+                serviceTiers: [{ id: "priority" }],
+              },
+            ],
+          },
+        })}\n`,
+      );
+    };
+
+    const pending = delegationApi.start(start);
+    await answerModelList();
+    await answerOfficialAccountRead(fixture, {
+      type: "chatgpt",
+      email: "a@example.com",
+      accountId: "account-a",
+    });
+    const inspectConfig = await readJsonLine(fixture.official.stdin);
+    expect(inspectConfig).toMatchObject({ method: "config/read" });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: inspectConfig.id, result: { config: {}, origins: {} } })}\n`,
+    );
+    await answerOfficialParentCwd(fixture);
+    const threadStart = await readJsonLine(fixture.official.stdin);
+    expect(threadStart).toMatchObject({
+      method: "thread/start",
+      params: { model: "gpt-5", serviceTier: "priority" },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: threadStart.id, result: { thread: { id: "fast-child" } } })}\n`,
+    );
+    await answerOfficialChildName(fixture);
+    const turnStart = await readJsonLine(fixture.official.stdin);
+    expect(turnStart).toMatchObject({ method: "turn/start" });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: turnStart.id, result: { turn: { id: "fast-turn" } } })}\n`,
+    );
+    await expect(pending).resolves.toMatchObject({ threadId: "fast-child", turnId: "fast-turn" });
+
+    const replay = delegationApi.start(start);
+    await answerModelList();
+    await answerOfficialAccountRead(fixture, null);
+    await expect(replay).resolves.toMatchObject({ threadId: "fast-child", turnId: "fast-turn" });
+    expect(fixture.official.stdin.readableLength).toBe(0);
+    await stopFixture(fixture);
+  });
+
   it.each([
     { cwd: "/synthetic", expected: "project-a", otherProjectRoot: undefined },
     { cwd: "/synthetic/", expected: "project-a", otherProjectRoot: undefined },

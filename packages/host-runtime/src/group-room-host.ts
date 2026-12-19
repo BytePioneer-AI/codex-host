@@ -1513,7 +1513,6 @@ export class GroupRoomHost {
       defaultCwd: input.defaultCwd ?? "projectless",
       unmentionedPolicy: input.unmentionedPolicy ?? "none",
       allowAgentMentions: input.allowAgentMentions ?? true,
-      allowLeaderDirectPost: input.allowLeaderDirectPost ?? false,
       ...encodeGroupMaxAgentHops(input.maxAgentHops ?? DEFAULT_GROUP_MAX_AGENT_HOPS),
       lastSeq: 0,
       rosterVersion: 1,
@@ -1709,8 +1708,6 @@ export class GroupRoomHost {
       }
       if (patch.allowAgentMentions !== undefined)
         room.allowAgentMentions = patch.allowAgentMentions;
-      if (patch.allowLeaderDirectPost !== undefined)
-        room.allowLeaderDirectPost = patch.allowLeaderDirectPost;
       if (patch.maxAgentHops !== undefined) {
         const encoded = encodeGroupMaxAgentHops(patch.maxAgentHops);
         room.maxAgentHops = encoded.maxAgentHops;
@@ -3372,14 +3369,6 @@ export class GroupRoomHost {
     });
   }
 
-  async settingsFromCli(roomId: string, enabled?: boolean) {
-    const room =
-      enabled === undefined
-        ? await this.#lock(roomId, () => this.#room(roomId))
-        : (await this.update({ roomId, allowLeaderDirectPost: enabled })).room;
-    return { roomId, allowLeaderDirectPost: room.allowLeaderDirectPost === true };
-  }
-
   postFromCli(input: GroupsPostMessageParams, handles: readonly string[], threadId?: string) {
     return this.#lock(input.roomId, async () => {
       const room = await this.#room(input.roomId);
@@ -3414,10 +3403,10 @@ export class GroupRoomHost {
       if (directTurn) {
         // A 1:1 steer on a group Turn does not grant a new public dispatch.
         if (
-          room.allowLeaderDirectPost !== true ||
           member?.status !== "active" ||
           member.memberId !== room.leaderMemberId ||
           flight ||
+          this.#handoffPausedThreads.has(threadKey) ||
           !this.options.activeTurn(threadKey)
         ) {
           throw new DelegationControlError(

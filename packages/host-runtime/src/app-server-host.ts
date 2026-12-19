@@ -2276,7 +2276,6 @@ export class AppServerHost {
                   this.#groups.updateMemoryFromCli(input, callerThreadId),
                 postFromCli: (input, handles, threadId) =>
                   this.#groups.postFromCli(input, handles, threadId),
-                settingsFromCli: (roomId, enabled) => this.#groups.settingsFromCli(roomId, enabled),
                 rebindMemberFromCli: (input) => this.#groups.rebindMemberFromCli(input),
                 resetMemberFromCli: (input, callerThreadId) =>
                   this.#groups.resetMemberFromCli(input, callerThreadId),

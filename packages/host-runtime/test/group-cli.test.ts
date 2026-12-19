@@ -65,7 +65,6 @@ it("keeps thread send and watch private when the leader posts through the manage
     const created = await fixture.host.handleClientRequest(GROUPS_CREATE_METHOD, {
       defaultCwd: "/synthetic",
       leaderMemberIndex: 0,
-      allowLeaderDirectPost: true,
       members: [
         { kind: "harness", harnessId: "pi", handle: "lead" },
         { kind: "harness", harnessId: "pi", handle: "reviewer" },
@@ -467,15 +466,6 @@ it("supports group list, member rebind, session reset, and system notices with r
       CODEXHOST_RUNTIME_TOKEN: boundDelegationToken(token, alice!.threadId),
       CODEXHOST_THREAD_ID: carol.threadId,
     };
-
-    const settings = ["group", "settings", room1.roomId];
-    const enable = [...settings, "--allow-leader-direct-post", "true"];
-    for (const denied of [readEnv, aliceAgentEnv]) {
-      expect((await cli(denied, enable)).error).toContain("FORBIDDEN");
-    }
-    expect(JSON.parse((await cli(dispatchEnv, settings)).output).allowLeaderDirectPost).toBe(false);
-    expect((await cli(dispatchEnv, enable)).code).toBe(0);
-    expect(JSON.parse((await cli(dispatchEnv, settings)).output).allowLeaderDirectPost).toBe(true);
 
     // Read-scope external client can list all rooms (without message bodies) and filter by --thread.
     const allRooms = await cli(readEnv, ["group", "list"]);
@@ -1236,7 +1226,6 @@ it("rejects unbound shared runtime token posting when multiple native Codex Thre
     readMemoryFromCli: vi.fn(),
     updateMemoryFromCli: vi.fn(),
     postFromCli: vi.fn(),
-    settingsFromCli: vi.fn(),
     rebindMemberFromCli: vi.fn(),
     resetMemberFromCli: vi.fn(),
     resetMembers: vi.fn(),

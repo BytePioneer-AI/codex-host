@@ -1494,7 +1494,7 @@ it("still auto-posts turn.autonomous.completed when a concurrent history read al
   expect(await read(room.roomId)).toHaveLength(3);
 });
 
-it("allows only an opted-in active leader to dispatch from a direct Turn and charges the room relay budget", async () => {
+it("allows only the active room leader to dispatch from a direct Turn and charges the room relay budget", async () => {
   const fixture = createFixture();
   fixtures.push(fixture);
   await fixture.ready;
@@ -1515,7 +1515,6 @@ it("allows only an opted-in active leader to dispatch from a direct Turn and cha
     const [lead, peer] = room.members;
     const { room: other } = await host.create({
       defaultCwd: "/synthetic",
-      allowLeaderDirectPost: true,
       leaderMemberIndex: 1,
       members: room.members.map(({ threadId, handle }) => ({
         kind: "existing" as const,
@@ -1523,19 +1522,23 @@ it("allows only an opted-in active leader to dispatch from a direct Turn and cha
         handle,
       })),
     });
+    const post = (id = roomId, sender = lead!) =>
+      host.postFromCli({ roomId: id, content: "review" }, ["peer"], sender.threadId);
+    const release = await host.beginGroupHandoffGuard({
+      sourceThreadId: lead!.threadId,
+      rebindGroupMembers: true,
+    });
     for (const member of room.members) {
       host.clearStickyReply(member.threadId);
       activeTurns.set(member.threadId, "direct");
     }
-    const post = (id = roomId, sender = lead!) =>
-      host.postFromCli({ roomId: id, content: "review" }, ["peer"], sender.threadId);
-    await expect(post()).rejects.toMatchObject({
-      code: "FORBIDDEN",
-      message: expect.stringMatching(/1:1 direct chat/),
-    });
-    await host.update({ roomId, allowLeaderDirectPost: true });
+    await expect(post()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    release();
     await expect(post(roomId, peer!)).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(post(other.roomId)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await host.update({ roomId, leaderMemberId: null });
+    await expect(post()).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await host.update({ roomId, leaderMemberId: lead!.memberId });
     await host.update({ roomId, relayPaused: true });
     await expect(post()).rejects.toMatchObject({
       code: "FORBIDDEN",
@@ -2388,7 +2391,8 @@ it("suppresses steered group Flights, blocks postFromCli during steered turns, i
     });
     const [alpha] = room.members;
 
-    // 1. Active group Flight steered from 1:1 DM -> postFromCli is blocked AND turnCompleted stays silent!
+    // A direct steer must not grant the leader a new public dispatch.
+    await host.update({ roomId: room.roomId, leaderMemberId: alpha!.memberId });
     await host.post({
       roomId: room.roomId,
       content: `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} start steered flight`,

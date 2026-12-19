@@ -263,6 +263,11 @@ export class ChRealtime {
           this.timers.delete(event.threadId);
         }
         this.callbacks.deleted?.(event.threadId);
+      } else if (event.method === DELEGATED_THREAD_ACTIVITY_METHOD) {
+        this.callbacks.catalogInvalidated?.();
+        this.catalogReason = "changed";
+        this.schedule("", DEFAULT_DEBOUNCE_MS);
+        return;
       } else if (this.watched.has(event.threadId)) {
         if (event.method === "turn/started") {
           this.mergeTrigger(event.threadId, { turnStarted: true });
@@ -301,8 +306,7 @@ export class ChRealtime {
         event.method === "turn/started" ||
         event.method === "turn/completed" ||
         event.method === "codexhost/thread/pins/changed" ||
-        event.method === "codexhost/thread/tree/changed" ||
-        event.method === DELEGATED_THREAD_ACTIVITY_METHOD
+        event.method === "codexhost/thread/tree/changed"
       ) {
         this.callbacks.catalogInvalidated?.();
         this.catalogReason = "changed";

@@ -10453,6 +10453,37 @@ it("wakes the replied active agent via replyToSeq under unmentionedPolicy=none, 
   expect(quoteOnly.awakenedMemberIds).toEqual([]);
   expect(quoteOnly.message.replyToSeq).toBe(alphaMsg.seq);
 
+  // 4c. Context-only quote also skips default room policies (all, fixed_member, last_speaker),
+  // while explicit @mentions still wake the mentioned member.
+  for (const policyPatch of [
+    { unmentionedPolicy: "all" },
+    { unmentionedPolicy: "none", unmentionedMemberId: beta!.memberId },
+    { unmentionedPolicy: "last_speaker" },
+  ] as const) {
+    await call(GROUPS_UPDATE_METHOD, { roomId: room.roomId, ...policyPatch });
+    const policyQuoteOnly = await post(room.roomId, "quote only under non-none policy", {
+      replyToSeq: alphaMsg.seq,
+      replyWake: false,
+    });
+    expect(policyQuoteOnly.awakenedMemberIds).toEqual([]);
+    expect(policyQuoteOnly.message.replyToSeq).toBe(alphaMsg.seq);
+  }
+  const quoteWithExplicit = await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Beta", beta!.memberId)} check quoted context`,
+    {
+      replyToSeq: alphaMsg.seq,
+      replyWake: false,
+    },
+  );
+  expect(quoteWithExplicit.awakenedMemberIds).toEqual([beta!.memberId]);
+  const tBetaQuote = await started(beta!.threadId, tBeta1);
+  await answer(tBetaQuote, 1, "Beta checked quote");
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).some((m) => m.content === "Beta checked quote")).toBe(true);
+  });
+  await call(GROUPS_UPDATE_METHOD, { roomId: room.roomId, unmentionedPolicy: "none" });
+
   // 5. Private reply using replyToSeq without explicit @mention -> routes privately to Alpha only.
   const privateReply = await post(room.roomId, "private follow up via reply", {
     replyToSeq: alphaMsg.seq,

@@ -45,7 +45,7 @@ import {
 import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
 import { ClientCommandReceipts } from "./client-command-receipts.js";
-import { compactClientSnapshot } from "./client-snapshot-compaction.js";
+import { compactClientSnapshot, ExternalSnapshotPage } from "./client-snapshot-compaction.js";
 import { copyAsJson } from "./client-snapshot-copy.js";
 import { listExternalTurns } from "./external-thread-history.js";
 import type { ExternalThreadQueueSnapshot } from "./external-thread-queue.js";
@@ -198,6 +198,7 @@ export class ClientChannelHost {
   readonly #titles: NativeThreadTitles | undefined;
   readonly #clientOwnedThreads = new Set<string>();
   readonly #clientReceipts = new ClientCommandReceipts();
+  readonly #snapshotPages = new WeakMap<ExternalThread, ExternalSnapshotPage>();
   readonly #deltaTracker = new ItemDeltaOffsetTracker();
 
   constructor(host: ClientChannelHostDependencies) {
@@ -707,6 +708,11 @@ export class ClientChannelHost {
       state.effectiveThinkingOptionId ??
       (sameHarnessModelRef(effectiveModel, saved?.model) ? saved?.thinkingOptionId : undefined);
     const effectivePermissionModeId = state.effectivePermissionModeId ?? saved?.permissionModeId;
+    const page = listExternalTurns(this.#host.clientHistoryTurns(thread), {
+      limit: 5,
+      sortDirection: "desc",
+      itemsView: "full",
+    });
     const snapshot = clientThreadSnapshotSchema.parse(
       copyAsJson({
         cursor,
@@ -728,11 +734,7 @@ export class ClientChannelHost {
           sectionEnteredAt: sectionFields?.sectionEnteredAt,
           turns: [],
         },
-        turnsPage: listExternalTurns(this.#host.clientHistoryTurns(thread), {
-          limit: 5,
-          sortDirection: "desc",
-          itemsView: "full",
-        }),
+        turnsPage: { nextCursor: page.nextCursor, data: [] },
         configuration: {
           effectiveModel,
           effectiveThinkingOptionId,
@@ -743,20 +745,18 @@ export class ClientChannelHost {
         ...(handoff ? { handoff } : {}),
       }),
     );
-    // Native history may be refreshed after terminal output. Preserve this
-    // process's submission receipt, without persisting a second message index.
-    for (const turn of snapshot.turnsPage.data) {
-      if (typeof turn.id !== "string" || !Array.isArray(turn.items)) continue;
-      const clientId = this.#clientReceipts.clientIdForTurn(threadId, turn.id);
-      const user = turn.items.find(
-        (item: unknown) => isRecord(item) && item.type === "userMessage",
-      ) as Record<string, unknown> | undefined;
-      if (clientId && user && typeof user.clientId !== "string") user.clientId = clientId;
+    let cache = this.#snapshotPages.get(thread);
+    if (!cache) {
+      cache = new ExternalSnapshotPage();
+      this.#snapshotPages.set(thread, cache);
     }
+    snapshot.turnsPage.data = cache.capture(page.data, snapshot, options, (id) =>
+      this.#clientReceipts.clientIdForTurn(threadId, id),
+    );
     if (options.acknowledgeHistory) {
       this.#host.markExternalHistoryRead?.(thread.id, snapshot.turnsPage.data);
     }
-    return compactClientSnapshot(snapshot, options);
+    return snapshot;
   }
 
   async respondClient(input: ClientChannelResponse): Promise<{ resolved: boolean }> {

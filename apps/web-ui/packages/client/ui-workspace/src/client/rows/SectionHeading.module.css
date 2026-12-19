@@ -67,6 +67,7 @@
 .trailing {
   display: inline-flex;
   align-items: center;
+  gap: 2px;
   margin-inline-start: auto;
   min-width: 0;
 }
@@ -80,28 +81,29 @@
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
-  color: inherit;
+  color: var(--dsw-alias-label-secondary);
   background: transparent;
   cursor: pointer;
   transition:
-    background-color 130ms ease,
-    color 130ms ease,
-    opacity 130ms ease,
-    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+    background-color var(--dsw-duration-fast) ease,
+    color var(--dsw-duration-fast) ease,
+    opacity var(--dsw-duration-fast) ease,
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.trailing .action {
+  margin-inline-start: 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .heading .action {
-    opacity: 0.24;
+    opacity: 0;
+    pointer-events: none;
   }
 
-  .heading:is(:hover, :focus-within) .action {
-    opacity: 0.86;
-  }
-
-  .heading .action:hover,
-  .heading .action:focus-visible {
+  .heading:is(:hover, :focus-within, :has(button[aria-expanded="true"])) .action {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -109,7 +111,8 @@
   margin-inline-start: 0;
 }
 
-.action:hover {
+.action:hover,
+.action:focus-visible {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
@@ -128,6 +131,8 @@
     height: 44px;
     min-width: 44px;
     min-height: 44px;
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -140,6 +145,8 @@
   height: 44px;
   min-width: 44px;
   min-height: 44px;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

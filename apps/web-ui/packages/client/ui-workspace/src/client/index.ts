@@ -65,6 +65,7 @@ import {
 } from "./contract/slots.ts";
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./shortcuts.ts";
 import { UiWorkspaceService } from "./navigation.ts";
+import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
 import { registerRecentNavigation } from "./recent-navigation.ts";
 import { registerWorkspacePreferences } from "./workspace-preferences.ts";
 import { createWorkspaceViewStore } from "./stores.ts";
@@ -253,6 +254,28 @@ export function apply(ctx: Context): void {
     ctx.remote.session,
   );
   const workspacePreferences = registerWorkspacePreferences(ctx);
+  ctx.effect(() => {
+    const uiSession = ctx.get("uiSession");
+    if (!uiSession?.onMainSessionVisible || !uiSession?.markAutomaticCompletionsRead) {
+      return () => {};
+    }
+    return registerDelegatedCompletionAutoAck(
+      {
+        sessions,
+        archivedSessionIds: () => workspaces.list.getSnapshot().archivedSessionIds,
+        unreadSessionIds: () => {
+          const unread = new Set<SessionId>();
+          for (const [id, status] of uiSession.sessionStatus.getSnapshot()) {
+            if (status.completionUnread) unread.add(id);
+          }
+          return unread;
+        },
+        markAutomaticCompletionsRead: (sessionIds) =>
+          uiSession.markAutomaticCompletionsRead(sessionIds),
+      },
+      (listener) => uiSession.onMainSessionVisible(listener),
+    );
+  }, "ui-workspace: acknowledge completed delegated children");
   registerRecentNavigation(ctx, uiWorkspace, workspacePreferences);
   ctx.slots.provideRoot({ hooks: { workspaces: workspaces.list } });
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-workspace: dictionaries");
@@ -300,6 +323,8 @@ export function apply(ctx: Context): void {
       }
     }
     uiWorkspace.openSession(sessionId);
+    const opening = uiWorkspace.opening.getSnapshot();
+    if (opening.state === "loading" && opening.sessionId === sessionId) return "pending";
   };
   // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
   const pinnedSet = derive(

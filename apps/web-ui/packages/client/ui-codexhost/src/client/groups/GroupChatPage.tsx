@@ -1076,6 +1076,7 @@ export function GroupChatPage({
         sendingItem.replyToMemberId,
         sendingItem.replyWake,
       ),
+      replyWake: sendingItem.replyWake,
       sessionList,
       sessionStatuses,
     });
@@ -1112,6 +1113,7 @@ export function GroupChatPage({
         head.replyToMemberId,
         head.replyWake,
       ),
+      replyWake: head.replyWake,
       sessionList,
       sessionStatuses,
       recentlyAwakenedMemberIds,
@@ -1160,6 +1162,7 @@ export function GroupChatPage({
           room: targetRoom,
           content: payload.content,
           replyToMemberId,
+          replyWake: payload.replyWake,
           sessionList: sessionListRef.current,
           sessionStatuses: sessionStatusesRef.current,
           recentlyAwakenedMemberIds:
@@ -1703,6 +1706,7 @@ export function GroupChatPage({
     const listError = state.listStatus === "error" ? state.listError : null;
     return (
       <div className={css.page} data-group-chat-page="">
+        <div className={css.emptyDragBar} data-window-drag aria-hidden="true" />
         <div className={css.centerState} role={listError === null ? undefined : "alert"}>
           {listError !== null ? (
             <>

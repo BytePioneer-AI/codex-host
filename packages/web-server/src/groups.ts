@@ -333,6 +333,23 @@ function isUnsupportedGroupMethodError(error: unknown): boolean {
   );
 }
 
+function isLegacyReplyWakeRejectedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  let isInvalidParams = false;
+  if (typeof error === "object" && error !== null) {
+    const record = error as { code?: unknown; details?: unknown };
+    if (record.code === -32602 || record.code === "-32602") {
+      isInvalidParams = true;
+    } else if (typeof record.details === "object" && record.details !== null) {
+      const details = record.details as { hostCode?: unknown };
+      if (details.hostCode === -32602 || details.hostCode === "-32602") {
+        isInvalidParams = true;
+      }
+    }
+  }
+  return isInvalidParams && /replyWake|unrecognized key|invalid group/iu.test(message);
+}
+
 /**
  * Session reset is a newer group method: an outdated Peer or local Host answers with a raw
  * method-not-found. Replace that with the same actionable upgrade hint the other new group
@@ -1236,10 +1253,23 @@ export class WebGroups {
         );
       }
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_POST_MESSAGE_METHOD, {
-        ...parsed,
-        roomId: nativeRoomId,
-      });
+      const { replyWake, ...rest } = parsed;
+      const forwardParams =
+        peer !== undefined && replyWake === true
+          ? { ...rest, roomId: nativeRoomId }
+          : { ...parsed, roomId: nativeRoomId };
+      let raw: unknown;
+      try {
+        raw = await (peer?.host ?? this.host).request(GROUPS_POST_MESSAGE_METHOD, forwardParams);
+      } catch (error) {
+        if (peer !== undefined && replyWake === false && isLegacyReplyWakeRejectedError(error)) {
+          throw new RpcError(
+            "groups/unsupported",
+            `Remote peer “${peer.displayName}” does not support quote-only reply (replyWake: false); update the remote host.`,
+          );
+        }
+        throw error;
+      }
       const result = groupsPostMessageResultSchema.parse(raw);
       const projected =
         peer === undefined

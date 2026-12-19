@@ -641,7 +641,9 @@ describe("ChatView Layer 2 CSS & content-visibility boundaries (#2443)", () => {
   interface MockFlowElement {
     attrs: Map<string, string>;
     firstChild: unknown;
+    parentElement: Element | null;
     nextElementSibling: MockFlowElement | null;
+    compareDocumentPosition: (other: unknown) => number;
     hasAttribute: (name: string) => boolean;
     setAttribute: (name: string, value: string) => void;
     removeAttribute: (name: string) => void;
@@ -657,10 +659,17 @@ describe("ChatView Layer 2 CSS & content-visibility boundaries (#2443)", () => {
     if (opts.hidden) attrs.set("hidden", "until-found");
     if (opts.empty) attrs.set("data-chat-empty", "");
     if (opts.flowKey !== undefined) attrs.set("data-chat-flow-key", opts.flowKey);
-    return {
+    const node: MockFlowElement = {
       attrs,
       firstChild: opts.hasContent === false ? null : {},
+      parentElement: null,
       nextElementSibling: null,
+      compareDocumentPosition: (other) => {
+        for (let cur = node.nextElementSibling; cur !== null; cur = cur.nextElementSibling) {
+          if (cur === other) return 4;
+        }
+        return other === node ? 0 : 2;
+      },
       hasAttribute: (name) => attrs.has(name),
       setAttribute: (name, value) => {
         attrs.set(name, value);
@@ -669,13 +678,16 @@ describe("ChatView Layer 2 CSS & content-visibility boundaries (#2443)", () => {
         attrs.delete(name);
       },
     };
+    return node;
   }
 
   function linkColumn(children: MockFlowElement[]): Element {
+    const column = { firstElementChild: children[0] ?? null } as unknown as Element;
     for (let i = 0; i < children.length; i += 1) {
+      children[i]!.parentElement = column;
       children[i]!.nextElementSibling = children[i + 1] ?? null;
     }
-    return { firstElementChild: children[0] ?? null } as unknown as Element;
+    return column;
   }
 
   it("marks the first visible column child when leading siblings are hidden or empty and clears when child 0 becomes visible", () => {
@@ -693,11 +705,37 @@ describe("ChatView Layer 2 CSS & content-visibility boundaries (#2443)", () => {
     expect(c3.hasAttribute("data-chat-first-visible")).toBe(true);
     expect(c4.hasAttribute("data-chat-first-visible")).toBe(false);
 
+    // Trailing seat toggling empty/non-empty short-circuits without scanning leading siblings.
+    let c0Checks = 0;
+    const origC0Has = c0.hasAttribute;
+    c0.hasAttribute = (name) => {
+      c0Checks += 1;
+      return origC0Has(name);
+    };
+    c4.setAttribute("data-chat-empty", "");
+    syncFirstVisibleColumnChild(column, c4 as unknown as Element);
+    c4.removeAttribute("data-chat-empty");
+    syncFirstVisibleColumnChild(column, c4 as unknown as Element);
+    expect(c0Checks).toBe(0);
+    expect(c3.hasAttribute("data-chat-first-visible")).toBe(true);
+
+    // Marked row itself becoming empty rescans and advances the marker to c4.
+    c3.setAttribute("data-chat-empty", "");
+    syncFirstVisibleColumnChild(column, c3 as unknown as Element);
+    expect(c3.hasAttribute("data-chat-first-visible")).toBe(false);
+    expect(c4.hasAttribute("data-chat-first-visible")).toBe(true);
+
+    // Preceding empty sibling becoming visible moves the marker forward to c1.
+    c1.removeAttribute("data-chat-empty");
+    syncFirstVisibleColumnChild(column, c1 as unknown as Element);
+    expect(c1.hasAttribute("data-chat-first-visible")).toBe(true);
+    expect(c4.hasAttribute("data-chat-first-visible")).toBe(false);
+
     // Leading hidden item becomes visible -> :first-child handles spacing; attribute clears.
     c0.removeAttribute("hidden");
-    syncFirstVisibleColumnChild(column);
+    syncFirstVisibleColumnChild(column, c0 as unknown as Element);
     expect(c0.hasAttribute("data-chat-first-visible")).toBe(false);
-    expect(c3.hasAttribute("data-chat-first-visible")).toBe(false);
+    expect(c1.hasAttribute("data-chat-first-visible")).toBe(false);
   });
 
   it("re-aligns restored semantic anchors after content-visibility: auto neighbors settle, keeps readVisibleTurn exact, and expands on Cmd/Ctrl+F", () => {
@@ -1281,7 +1319,7 @@ describe("ChatViewport & ChatNavigation mobile upward-scroll prepend stability",
         loadOlder,
         loadThrough: async () => {},
       });
-      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(navigation.contentCommitted(true)?.metrics.top).toBe(1604);
       expect(h.list.scrollTop).toBe(1604);
       expect(h.getAnchorTop()).toBe(preCommitAnchorTop);
       expect(h.reading.pending).toBe(false);
@@ -1342,7 +1380,7 @@ describe("ChatViewport & ChatNavigation mobile upward-scroll prepend stability",
         scrollTop: h.list.scrollTop,
       });
       h.prependPixels(800);
-      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(navigation.contentCommitted(true)?.metrics.top).toBe(h.list.scrollTop);
       expect(h.reading.pending).toBe(false);
       expect(h.reading.followingTail).toBe(true);
       expect(h.viewport.preserving).toBe(false);
@@ -1360,7 +1398,7 @@ describe("ChatViewport & ChatNavigation mobile upward-scroll prepend stability",
         scrollTop: h.list.scrollTop,
       });
       h.prependPixels(400);
-      expect(navigation.contentCommitted(true)).toBe(true);
+      expect(navigation.contentCommitted(true)?.metrics.top).toBe(h.list.scrollTop);
       expect(h.reading.followingTail).toBe(false);
     } finally {
       navigation.dispose();

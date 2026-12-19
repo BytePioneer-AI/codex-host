@@ -78,7 +78,7 @@ export type GroupReplyTargetResolution =
     }
   | {
       readonly kind: "none";
-      readonly source: "explicit" | "default";
+      readonly source: "explicit" | "reply" | "default";
       readonly members: readonly [];
       readonly reason?:
         | "no_last_speaker"
@@ -487,10 +487,12 @@ export function deriveGroupComposerReplyTarget({
   room,
   content,
   replyToMemberId,
+  replyWake,
 }: {
   readonly room: ReplyTargetRoom;
   readonly content: string;
   readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
 }): GroupReplyTargetResolution {
   const activeMembers = room.members.filter((member) => member.status === "active");
   const addressed = new Set<string>();
@@ -540,6 +542,9 @@ export function deriveGroupComposerReplyTarget({
           members: [],
           reason: hasRemovedMention && !hasMutedMention ? "removed_mention" : "muted_mention",
         };
+  }
+  if (replyWake === false) {
+    return { kind: "none", source: "reply", members: [] };
   }
   if (replyToMemberId !== undefined) {
     const replyMember = activeMembers.find((member) => member.memberId === replyToMemberId);

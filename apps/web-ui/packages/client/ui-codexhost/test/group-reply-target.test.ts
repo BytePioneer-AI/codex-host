@@ -316,6 +316,37 @@ describe("deriveGroupComposerReplyTarget", () => {
       source: "default",
       members: [],
     });
+
+    // replyWake: false suppresses default policy fallback (all, fixed member, last_speaker)
+    // while explicit @mentions still win.
+    for (const targetRoom of [
+      withPolicy("all"),
+      withPinnedMember(bob.memberId),
+      withPolicy("last_speaker", bob.memberId),
+    ]) {
+      expect(
+        deriveGroupComposerReplyTarget({
+          room: targetRoom,
+          content: "quote only",
+          replyWake: false,
+        }),
+      ).toEqual({
+        kind: "none",
+        source: "reply",
+        members: [],
+      });
+    }
+    expect(
+      deriveGroupComposerReplyTarget({
+        room: withPolicy("all"),
+        content: `${formatGroupMemberMentionLink("架构师 Bob", bob.memberId)} check quote`,
+        replyWake: false,
+      }),
+    ).toEqual({
+      kind: "members",
+      source: "explicit",
+      members: [bob],
+    });
   });
 });
 

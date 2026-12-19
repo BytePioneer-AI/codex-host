@@ -1,3 +1,15 @@
+function createMemoryDraftReporter(invoke) {
+  const sources = new Set();
+  return (source, active) => {
+    const wasActive = sources.size > 0;
+    if (active) sources.add(source);
+    else sources.delete(source);
+    if (wasActive !== sources.size > 0) {
+      invoke("window_set_memory_draft", { active: sources.size > 0 })?.catch(() => {});
+    }
+  };
+}
+
 function __codexhostDesktopShellInit(config) {
   if (window.top !== window) return;
 
@@ -188,6 +200,8 @@ function __codexhostDesktopShellInit(config) {
   };
 
   if (!isEmbeddedPage) {
+    window.__codexhostSetDraftInMemory = createMemoryDraftReporter(invoke);
+
     const notificationClickListeners = new Set();
     let pendingNotificationClick = null;
 
@@ -225,6 +239,14 @@ function __codexhostDesktopShellInit(config) {
     };
 
     window.__codexhostDispatchNotificationClick = dispatchNotificationClick;
+    const takeNotificationClick = async () => {
+      if (notificationClickListeners.size === 0) return;
+      try {
+        const payload = await invoke("notification_take_click");
+        if (payload) dispatchNotificationClick(payload);
+      } catch {}
+    };
+    window.__codexhostTakeNotificationClick = takeNotificationClick;
     window.__codexhostNotifications = Object.freeze({
       getState: async () => {
         const raw = await invoke("notification_get_state");
@@ -265,6 +287,7 @@ function __codexhostDesktopShellInit(config) {
       onClick: (listener) => {
         if (typeof listener !== "function") return () => {};
         notificationClickListeners.add(listener);
+        void takeNotificationClick();
         if (pendingNotificationClick !== null) {
           const queued = pendingNotificationClick;
           pendingNotificationClick = null;

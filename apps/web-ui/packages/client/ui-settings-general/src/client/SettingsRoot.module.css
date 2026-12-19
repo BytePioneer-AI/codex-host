@@ -93,12 +93,21 @@
   justify-content: center;
 }
 
+.overlay[data-leaving="true"] {
+  pointer-events: none;
+}
+
 /* The full-viewport overlay blocks background clicks above the painted mask too. */
 .mask {
   position: absolute;
   inset: var(--dsh-frame-chrome-top, 0px) 0 0;
   background: var(--dsw-alias-bg-mask-1);
   backdrop-filter: var(--dsw-mask-blur);
+  animation: settingsMaskEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.overlay[data-leaving="true"] .mask {
+  animation: settingsMaskExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 
 /* Preserve slider geometry and the main UI; the opacity row restores its own visibility. */
@@ -121,6 +130,7 @@
   overflow: hidden;
   background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-prominent);
+  animation: settingsPanelEnter var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
   /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens.
      Declared on the panel rather than the scrolling `.options` child so the
      elevation choice sits with the surface; the custom properties inherit
@@ -136,6 +146,10 @@
 
 .panel:focus {
   outline: none;
+}
+
+.overlay[data-leaving="true"] .panel {
+  animation: settingsPanelExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 
 /* Nav rail: 196px wide on a soft secondary neutral surface separated by a 1px hairline. */
@@ -175,6 +189,10 @@
   overscroll-behavior: contain;
 }
 
+.navHighlight {
+  border-radius: var(--dsw-radius-sm);
+}
+
 .navGroup {
   display: flex;
   flex-direction: column;
@@ -200,6 +218,8 @@
 }
 
 .navCell {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -207,7 +227,7 @@
   padding: 0 10px;
   box-sizing: border-box;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
   cursor: pointer;
   font-family: inherit;
@@ -219,9 +239,7 @@
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
+  transition: color var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .navCell:active {
@@ -318,12 +336,14 @@
   user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
 .close:active {
   background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .options {
@@ -334,13 +354,60 @@
   overscroll-behavior: contain;
 }
 
+.sectionStage {
+  animation: settingsSectionEnter 180ms var(--dsw-ease-out) both;
+}
+
+@keyframes settingsMaskEnter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes settingsMaskExit {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes settingsPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes settingsPanelExit {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes settingsSectionEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 @media (hover: hover) and (pointer: fine) {
   .trigger:hover:not(:active) {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
   .navCell:hover:not(.active):not(:active) {
-    background: var(--dsw-alias-interactive-bg-hover);
     color: var(--dsw-alias-label-primary);
   }
 
@@ -434,6 +501,10 @@
     display: none;
   }
 
+  .navHighlight {
+    display: none;
+  }
+
   .navCell {
     flex: none;
     height: 44px;
@@ -503,9 +574,21 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .mask,
+  .panel,
+  .overlay[data-leaving="true"] .mask,
+  .overlay[data-leaving="true"] .panel,
+  .sectionStage {
+    animation: none;
+  }
+
   .navCell,
   .close {
     transition: none;
+  }
+
+  .close:active {
+    transform: none;
   }
 }
 

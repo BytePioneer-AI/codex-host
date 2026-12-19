@@ -3893,15 +3893,17 @@ export class GroupRoomHost {
     }
     if (!sender && !isPrivateUserMessage && !hasExplicitTarget) {
       targets =
-        replyTargetMember !== undefined
-          ? [replyTargetMember]
-          : room.unmentionedMemberId !== undefined
-            ? active.filter((m) => m.memberId === room.unmentionedMemberId)
-            : room.unmentionedPolicy === "all"
-              ? active
-              : room.unmentionedPolicy === "last_speaker"
-                ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
-                : [];
+        input.replyToSeq !== undefined && input.replyWake === false
+          ? []
+          : replyTargetMember !== undefined
+            ? [replyTargetMember]
+            : room.unmentionedMemberId !== undefined
+              ? active.filter((m) => m.memberId === room.unmentionedMemberId)
+              : room.unmentionedPolicy === "all"
+                ? active
+                : room.unmentionedPolicy === "last_speaker"
+                  ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
+                  : [];
     }
     if (sender && !isPrivateAgentReply) {
       if (hasGroupNoReplyDirective(content)) {

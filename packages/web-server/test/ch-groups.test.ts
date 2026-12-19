@@ -933,6 +933,96 @@ it("blocks showInSidebar updates to legacy v0.34.0 remote peers without capabili
   groups.close();
 });
 
+it("handles legacy remote peer strictObject rejection for replyWake: false and omits replyWake: true", async () => {
+  const REMOTE_HOST_ID = "remote-peer:peer-v50";
+  const REMOTE_ROOM_ID = "55555555-5555-4555-8555-555555555555";
+  const REMOTE_THREAD_ID = "66666666-6666-4666-8666-666666666666";
+  const PROJECTED_ROOM_ID = remoteGroupRoomId(REMOTE_HOST_ID, REMOTE_ROOM_ID);
+
+  const remoteRoom: GroupRoom = {
+    ...ROOM,
+    roomId: REMOTE_ROOM_ID,
+    members: [{ ...MEMBER, threadId: REMOTE_THREAD_ID }],
+  };
+  const remoteCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const legacyPeer = {
+    hostId: REMOTE_HOST_ID,
+    displayName: "legacy-v50",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        remoteCalls.push({ method, params });
+        if (method === GROUPS_POST_MESSAGE_METHOD) {
+          if (Object.hasOwn(params, "replyWake")) {
+            throw new RpcError(
+              "host/rejected",
+              'Invalid Group Room request: Unrecognized key: "replyWake"',
+              { hostCode: -32602 },
+            );
+          }
+          return {
+            room: remoteRoom,
+            message: {
+              ...MESSAGE,
+              roomId: REMOTE_ROOM_ID,
+              seq: 2,
+              messageId: "msg-2",
+              content: String(params.content ?? ""),
+              mentionedMemberIds: [],
+              replyToSeq: typeof params.replyToSeq === "number" ? params.replyToSeq : undefined,
+            },
+            awakenedMemberIds: [],
+          } as T;
+        }
+        throw new Error(`unexpected remote method ${method}`);
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>() => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [legacyPeer],
+      peer: (hostId) => (hostId === REMOTE_HOST_ID ? legacyPeer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const rejectedFalse = await rpc.dispatch(GROUPS_POST_MESSAGE_METHOD, {
+    args: {
+      roomId: PROJECTED_ROOM_ID,
+      content: "quote only",
+      replyToSeq: 1,
+      replyWake: false,
+    },
+  });
+  assert.equal(rejectedFalse.ok, false);
+  if (!rejectedFalse.ok) {
+    assert.equal(rejectedFalse.error.code, "groups/unsupported");
+    assert.match(rejectedFalse.error.message, /legacy-v50.*replyWake/iu);
+  }
+
+  const allowedTrue = await rpc.dispatch(GROUPS_POST_MESSAGE_METHOD, {
+    args: {
+      roomId: PROJECTED_ROOM_ID,
+      content: "wake normally",
+      replyToSeq: 1,
+      replyWake: true,
+    },
+  });
+  assert.ok(allowedTrue.ok);
+  assert.equal(Object.hasOwn(remoteCalls.at(-1)?.params ?? {}, "replyWake"), false);
+
+  groups.close();
+});
+
 it("blocks memoryMaxBytes updates to v0.35.0/v0.35.1 remote peers advertising sharedMemory without groupSharedMemoryMaxBytes", async () => {
   const REMOTE_HOST_ID = "remote-peer:peer-v35";
   const REMOTE_ROOM_ID = "77777777-7777-4777-8777-777777777777";

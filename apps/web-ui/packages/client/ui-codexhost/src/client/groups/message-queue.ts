@@ -125,6 +125,7 @@ export function evaluateGroupMessageWaitState(input: {
   readonly room: WaitRoom;
   readonly content: string;
   readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
   readonly recentlyAwakenedMemberIds?: ReadonlySet<string> | undefined;
@@ -133,11 +134,12 @@ export function evaluateGroupMessageWaitState(input: {
     room,
     content,
     replyToMemberId,
+    replyWake,
     sessionList,
     sessionStatuses,
     recentlyAwakenedMemberIds,
   } = input;
-  const target = deriveGroupComposerReplyTarget({ room, content, replyToMemberId });
+  const target = deriveGroupComposerReplyTarget({ room, content, replyToMemberId, replyWake });
   if (target.members.length === 0) {
     return { target, waitingMembers: [], readyMembers: [], shouldQueue: false };
   }

@@ -488,14 +488,17 @@ export const GroupComposer = memo(function GroupComposer({
       ? replyTargetActiveMember.memberId
       : undefined;
   const content = useMemo(() => serializeMentionDraft(draft, room.members), [draft, room.members]);
+  const effectiveReplyWake =
+    effectiveReplyTarget !== null && replyTargetActiveMember !== undefined ? replyWake : undefined;
   const effectiveReply = useMemo(
     () =>
       deriveGroupComposerReplyTarget({
         room: displayRoom,
         content,
         replyToMemberId: effectiveReplyToMemberId,
+        replyWake: effectiveReplyWake,
       }),
-    [displayRoom, content, effectiveReplyToMemberId],
+    [displayRoom, content, effectiveReplyToMemberId, effectiveReplyWake],
   );
   const defaultReply = useMemo(
     () => deriveGroupComposerReplyTarget({ room: displayRoom, content: "" }),
@@ -882,6 +885,7 @@ export const GroupComposer = memo(function GroupComposer({
           room: targetRoom,
           content: bodyContent,
           replyToMemberId: currentReplyToMemberId,
+          replyWake: currentReplyTarget !== null ? currentReplyWake : undefined,
         });
         if (!isValidPrivateReplyTarget(replyCheck)) {
           if (mountedRef.current && activeRoomRef.current === targetRoomId) {

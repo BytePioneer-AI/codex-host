@@ -24,10 +24,14 @@ import {
   type GitHubStarPromptActionParams,
   type GitHubStarPromptState,
   type GitHubStarState,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUPS_CHANGED_EVENT,
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_RPC_METHODS,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
   HOST_EXTENSIONS_RPC,
   THREAD_QUESTIONS_UPDATED_METHOD,
   ROLES_AVATAR_METHOD,
@@ -1506,6 +1510,13 @@ export function createRendererModelClient(
       if (!ALLOWED_DESKTOP_SURFACE_METHODS.has(method)) {
         throw new Error(`Unsupported Desktop surface method: ${method}`);
       }
+      if (
+        method === GROUPS_UPLOAD_ATTACHMENT_METHOD &&
+        typeof params.dataBase64 === "string" &&
+        params.dataBase64.length > GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH
+      ) {
+        throw new Error("Group attachment payload exceeds the 10 MiB RPC limit");
+      }
       return (await manager.sendRequest(method, params)) as T;
     },
     subscribeGroupsChanged(listener: (params: { roomId?: string }) => void): () => void {
@@ -1564,6 +1575,9 @@ const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
   ...GROUPS_RPC_METHODS,
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
   HARNESS_INSPECT_METHOD,
   ROLES_LIST_METHOD,
   ROLES_GET_METHOD,

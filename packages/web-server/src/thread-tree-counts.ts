@@ -159,6 +159,28 @@ export function computeThreadTreeDescendantCounts(
   return counts;
 }
 
+/** Archive follows every Host edge, even through archived or sidebar-detached rows. */
+export function computeThreadTreeCounts(
+  nodes: readonly ThreadTreeCountNode[],
+  options?: Omit<ThreadTreeVisibilityOptions, "includeArchived">,
+) {
+  const visible = computeThreadTreeDescendantCounts(nodes, options);
+  // Archived nodes contribute zero but keep their children connected to the parent.
+  const archive = computeThreadTreeDescendantCounts(
+    nodes.map(({ id, parentId, archived }) => ({ id, parentId, hidden: archived === true })),
+  );
+  return {
+    get(id: string) {
+      return {
+        threadTreeDescendantCount: visible.get(id) ?? 0,
+        threadTreeArchiveDescendantCount: archive.get(id) ?? 0,
+      };
+    },
+  };
+}
+
+export type ThreadTreeCounts = ReturnType<typeof computeThreadTreeCounts>;
+
 /**
  * Collect all visible recursive descendant IDs of `parentId` under the same tree visibility
  * rules used by `computeThreadTreeDescendantCounts`.

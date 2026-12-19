@@ -57,6 +57,7 @@ interface TreeProjections {
   values: {
     threadTreeParent?: string | null;
     threadTreeDescendantCount?: number;
+    threadTreeArchiveDescendantCount?: number;
     archiveForkParent?: string | null;
     nativeDiscovery?: boolean;
     codexhostHandoffTarget?: string | null;
@@ -542,7 +543,12 @@ for (const archived of [true, false]) {
       host.archivedIds.add("root");
       host.archivedIds.add("child");
     } else host.archivedIds.add("grandchild");
-    await list({ includeArchived: true });
+    const page = await list({ includeArchived: true });
+    if (archived) {
+      const root = page.items.find((row) => row.sessionId === "root")?.projections.values;
+      assert.equal(root?.threadTreeDescendantCount, 0);
+      assert.equal(root?.threadTreeArchiveDescendantCount, 1);
+    }
     host.failures.add("child");
     host.requests.length = 0;
     await call(archived ? "session/archive" : "session/unarchive", { sessionId: "root" });
@@ -735,4 +741,63 @@ it("paginates local descendants stably across archived discoveries without skipp
   if (!failed.ok) {
     assert.equal(failed.error.code, "host/disconnected");
   }
+});
+
+it("archives unloaded descendants across the full delegation tree while skipping active children", async (t) => {
+  const { host, add, list, call, dispatch, mutations } = fixture(t);
+  const parent = add("parent-tree");
+  const loadedChild = add("loaded-child");
+  const unloadedIdle = add("unloaded-idle");
+  const unloadedDeep = add("unloaded-deep");
+  const unloadedActive = add("unloaded-active");
+  unloadedActive.status = { type: "active" };
+  host.parents = {
+    [loadedChild.id]: parent.id,
+    [unloadedIdle.id]: parent.id,
+    [unloadedDeep.id]: unloadedIdle.id,
+    [unloadedActive.id]: parent.id,
+  };
+  // Only the parent and one child are on the first sidebar page.
+  host.pageIds = new Set([parent.id, loadedChild.id]);
+  const head = await list();
+  assert.equal(
+    head.items.find((row) => row.sessionId === parent.id)?.projections.values
+      .threadTreeDescendantCount,
+    4,
+  );
+
+  // Tree archive must archive all idle loaded and unloaded descendants while reporting the active child.
+  host.requests.length = 0;
+  const partial = await dispatch("workspace/archiveSession", {
+    sessionId: parent.id,
+    scope: "tree",
+  });
+  assert.equal(partial.ok, false);
+  if (!partial.ok) {
+    assert.equal(partial.error.code, "session/archive-partial");
+    assert.deepEqual(partial.error.details, { failedSessionIds: [unloadedActive.id] });
+  }
+  assert.deepEqual(
+    mutations()
+      .map((request) => request.params.threadId)
+      .sort(),
+    [loadedChild.id, parent.id, unloadedDeep.id, unloadedIdle.id].sort(),
+  );
+  assert.equal(host.archivedIds.has(parent.id), true);
+  assert.equal(host.archivedIds.has(loadedChild.id), true);
+  assert.equal(host.archivedIds.has(unloadedIdle.id), true);
+  assert.equal(host.archivedIds.has(unloadedDeep.id), true);
+  assert.equal(host.archivedIds.has(unloadedActive.id), false);
+
+  // Restore everything and verify omitted scope archives the full tree once all children are idle.
+  await call("workspace/unarchiveSession", { sessionId: parent.id });
+  unloadedActive.status = { type: "idle" };
+  host.requests.length = 0;
+  const full = await call<{ archivedSessionIds: string[] }>("workspace/archiveSession", {
+    sessionId: parent.id,
+  });
+  assert.deepEqual(
+    full.archivedSessionIds.sort(),
+    [loadedChild.id, parent.id, unloadedActive.id, unloadedDeep.id, unloadedIdle.id].sort(),
+  );
 });

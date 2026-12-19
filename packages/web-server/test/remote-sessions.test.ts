@@ -2011,6 +2011,17 @@ it("uses PeerThreadSource for event-driven follow, incremental paging, harness i
   assert.ok(unarchiveReply.ok);
   assert.equal(archivedIds.has(parentRow.id), false);
   assert.equal(archivedIds.has(childRow.id), false);
+
+  // Only the parent was opened. The child's active status comes from the peer catalog.
+  childRow.status = { type: "active" };
+  await remote.refresh();
+  const partial = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: parentSessionId } },
+  });
+  assert.ok(!partial.ok);
+  assert.equal(partial.error.code, "session/archive-partial");
+  assert.deepEqual(partial.error.details, { failedSessionIds: [childSessionId] });
+  assert.deepEqual([...archivedIds], [parentRow.id]);
 });
 
 it("derives remote list titles via threadListTitle without leaking cwd and generates titles on peer firstTurn", async (t) => {

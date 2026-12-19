@@ -137,6 +137,7 @@ const RECONNECT_DISPLAY_KEYS: ReadonlySet<string> = new Set([
   "remoteHost",
   "threadTreeParent",
   "threadTreeDescendantCount",
+  "threadTreeArchiveDescendantCount",
   "threadReference",
   "sessionListMetadata",
 ]);

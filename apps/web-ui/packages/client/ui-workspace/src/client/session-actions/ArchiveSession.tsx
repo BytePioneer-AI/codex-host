@@ -155,7 +155,7 @@ function ArchiveConfirmForm({
   const confirm = () => {
     setArchiving(true);
     setError(null);
-    stopAndArchiveSession(request.sessionId, request.children)
+    stopAndArchiveSession(request.sessionId, request.children, request.includeChildren)
       .then(() => {
         setArchiving(false);
         onSettle();

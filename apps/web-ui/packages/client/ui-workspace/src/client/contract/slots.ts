@@ -599,6 +599,8 @@ export interface ArchiveChildrenRequest {
   sessionId: SessionId;
   title: string;
   children: readonly { id: SessionId; title: string }[];
+  /** Unarchived delegation-tree descendants reported by the server beyond `children`. */
+  unloadedCount?: number;
 }
 
 export interface ArchiveChildrenInjected {
@@ -641,6 +643,8 @@ export interface SessionArchiveConfirmRequest {
   /** Running display-tree members, including the selected parent when active. */
   runningThreads?: readonly { id: string; title: string }[];
   children?: readonly SessionId[];
+  /** When true, archive the entire server-side delegation subtree even if descendants are unloaded. */
+  includeChildren?: boolean;
 }
 
 /**
@@ -659,7 +663,11 @@ export interface SessionArchiveConfirmInjected {
    * the archive set is durable (the stops settle in the background) and
    * raises the stopped-and-archived notice.
    */
-  stopAndArchiveSession: (sessionId: SessionId, children?: readonly SessionId[]) => Promise<void>;
+  stopAndArchiveSession: (
+    sessionId: SessionId,
+    children?: readonly SessionId[],
+    includeChildren?: boolean,
+  ) => Promise<void>;
 }
 
 /** Clipboard action uses list metadata only. */

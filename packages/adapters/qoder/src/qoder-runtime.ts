@@ -1,5 +1,8 @@
-let globalSdk: Promise<typeof import("@qoder-ai/qoder-agent-sdk")> | undefined;
-let cnSdk: Promise<typeof import("@qodercn-ai/qodercn-agent-sdk")> | undefined;
+import type * as QoderAgentSdk from "@qoder-ai/qoder-agent-sdk";
+import type * as QoderCnAgentSdk from "@qodercn-ai/qodercn-agent-sdk";
+
+let globalSdk: Promise<typeof QoderAgentSdk> | undefined;
+let cnSdk: Promise<typeof QoderCnAgentSdk> | undefined;
 
 export type QoderVariant = "global" | "cn";
 

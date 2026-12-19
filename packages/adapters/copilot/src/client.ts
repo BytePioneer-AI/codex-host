@@ -1,8 +1,9 @@
+import type * as CopilotSdk from "@microsoft/copilot-sdk";
 import type { CopilotClient } from "@microsoft/copilot-sdk";
 import { withNodeRuntimeOnPath } from "@codexhost/harness-discovery";
 import { resolveCopilotExecutable } from "./command.js";
 
-let sdk: Promise<typeof import("@microsoft/copilot-sdk")> | undefined;
+let sdk: Promise<typeof CopilotSdk> | undefined;
 
 export interface CopilotClientInput {
   cwd: string;

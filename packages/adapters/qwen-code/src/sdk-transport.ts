@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import type * as QwenSdkModule from "@qwen-code/sdk";
 import type {
   query,
   CanUseTool,
@@ -15,7 +16,7 @@ import { decodeQwenCodePermissionModeId } from "./permission-modes.js";
 import { resolveQwenCodeExecutable } from "./command.js";
 import { qwenCodeToolKind } from "./qwen-tool-output.js";
 
-type QwenSdk = typeof import("@qwen-code/sdk");
+type QwenSdk = typeof QwenSdkModule;
 let sdk: Promise<QwenSdk> | undefined;
 
 export type QwenCodeTransportFaultKind =

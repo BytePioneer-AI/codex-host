@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
+import type * as OpencodeV2ClientSdk from "@opencode-ai/sdk/v2/client";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
@@ -35,7 +36,7 @@ interface SpawnOptions {
   cwd?: string;
 }
 
-let sdk: Promise<typeof import("@opencode-ai/sdk/v2/client")> | undefined;
+let sdk: Promise<typeof OpencodeV2ClientSdk> | undefined;
 
 export interface OpenCodeServerDependencies {
   createClient(options: {

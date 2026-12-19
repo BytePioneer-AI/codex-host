@@ -1,11 +1,12 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import type * as OpenCodeClientSdk from "@opencode/client";
 import type { OpenCodeClient } from "@opencode/client";
 import { sanitizeDiagnosticTail } from "@codexhost/harness-adapter";
 import { openCodeServerInvocation, resolveOpenCodeExecutable } from "../command.js";
 import type { OpenCodeServerOptions } from "../server-connection.js";
 
-let sdk: Promise<typeof import("@opencode/client")> | undefined;
+let sdk: Promise<typeof OpenCodeClientSdk> | undefined;
 
 /** One foreground server per Session; never attach to the user's shared v2 service. */
 export class V2Connection {

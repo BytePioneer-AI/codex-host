@@ -169,7 +169,6 @@ interface PanelProps {
   readonly useStore: Store["useStore"];
   readonly occurrence: SidebarRightInjected["occurrence"];
   readonly fullscreen: boolean;
-  readonly autoFullscreen: boolean;
   readonly overlay: boolean;
   readonly active: boolean;
   readonly retainTab: RightbarSeatProps["retainTab"];

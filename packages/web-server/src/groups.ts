@@ -118,6 +118,7 @@ export interface RemoteGroupPeer {
   readonly sharedMemory?: boolean | undefined;
   readonly leaderMode?: boolean | undefined;
   readonly sharedMemoryMaxBytes?: boolean | undefined;
+  readonly avatar?: boolean | undefined;
   readonly host: GroupHostClient;
 }
 
@@ -197,6 +198,7 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       ...(peer.sharedMemory === true ? { sharedMemory: true } : {}),
       ...(peer.leaderMode === true ? { leaderMode: true } : {}),
       ...(peer.sharedMemoryMaxBytes === true ? { sharedMemoryMaxBytes: true } : {}),
+      ...(peer.avatar === true ? { avatar: true } : {}),
     },
   };
 }
@@ -791,6 +793,12 @@ export class WebGroups {
         throw new RpcError(
           "groups/unsupported",
           "Remote peer does not support configurable shared room memory limits; update the remote host.",
+        );
+      }
+      if (parsed.avatar !== undefined && peer !== undefined && peer.avatar !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support custom group avatars; update the remote host.",
         );
       }
       const watermark = this.captureRealtimeWatermark(parsed.roomId);

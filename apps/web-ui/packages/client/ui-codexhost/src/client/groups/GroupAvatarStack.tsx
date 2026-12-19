@@ -1,4 +1,4 @@
-/** Single-layer porcelain halo avatars, Morandi accent helpers, and stacked group avatars. */
+/** Porcelain halo avatars, Morandi accent helpers, and rounded-square group avatars. */
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import clsx from "clsx";
 import type {
@@ -15,6 +15,11 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { remoteSessionHostIdOf } from "./derive.ts";
+import {
+  resolveGroupAvatar,
+  type GroupAvatarTone,
+  type ResolvedGroupAvatar,
+} from "./group-avatar.ts";
 import css from "./GroupAvatarStack.module.css";
 
 /** Warm cool-mist blue used for plain Harness members without a Role accent. */
@@ -162,7 +167,7 @@ export function MemberAvatar({
       <RoleHarnessIcon
         harnessId={member.harnessId}
         hostId={resolvedHostId}
-        size={Math.max(10, Math.round(size * (framed ? 0.58 : 0.62)))}
+        size={Math.max(size < 16 ? 8 : 10, Math.round(size * (framed ? 0.58 : 0.62)))}
       />
     </span>
   );
@@ -193,73 +198,112 @@ export function MemberAvatar({
   return innerNode;
 }
 
+export type GroupAvatarSize = "xs" | "sm" | "md";
+
 export interface GroupAvatarStackProps {
   readonly members: readonly GroupMember[];
-  readonly size?: "xs" | "sm" | "md";
+  /** Optional custom room avatar: one emoji, or a `monogram:<tone>:<char>` token. */
+  readonly avatar?: string | undefined;
+  readonly size?: GroupAvatarSize;
   readonly className?: string | undefined;
 }
 
-const ITEM_PIXEL_SIZE = {
-  xs: 18,
-  sm: 22,
-  md: 24,
-} as const;
+const TILE_PIXEL_SIZE: Record<GroupAvatarSize, number> = { xs: 20, sm: 24, md: 26 };
+const TILE_INSET = 1;
+const TILE_GAP = 2;
+const COLLAGE_LAYOUT: Record<number, string | undefined> = {
+  1: css.collageCells1,
+  2: css.collageCells2,
+  3: css.collageCells3,
+  4: css.collageCells4,
+};
 
-/** Compact 2–3 overlapping squircle member avatars distinguishing Group Chats from single Threads. */
+function renderResolvedAvatar(
+  resolved: ResolvedGroupAvatar,
+  size: GroupAvatarSize,
+  className: string | undefined,
+): ReactNode {
+  if (resolved.kind === "emoji") {
+    return (
+      <span
+        className={clsx(css.avatar, css.emojiAvatar, css.glyph, css[size], className)}
+        aria-hidden="true"
+      >
+        {resolved.value}
+      </span>
+    );
+  }
+  return (
+    <span
+      className={clsx(css.avatar, css.monogramAvatar, css.glyph, css[size], className)}
+      style={{ ["--gav-tone" as string]: ROLE_ACCENT_SWATCHES[resolved.tone] } as CSSProperties}
+      aria-hidden="true"
+    >
+      {resolved.value}
+    </span>
+  );
+}
+
+/** Swatch color of a monogram tone, shared by the avatar tile and the settings tone picker. */
+export function groupAvatarToneStyle(tone: GroupAvatarTone): CSSProperties {
+  return { ["--gav-tone" as string]: ROLE_ACCENT_SWATCHES[tone] } as CSSProperties;
+}
+
+/**
+ * Fixed rounded-square group avatar: a 1–4 cell collage of the first active members, or the
+ * room's custom monogram / emoji. Empty, unset, and unknown avatars keep the collage.
+ */
 export function GroupAvatarStack({
   members,
+  avatar,
   size = "xs",
   className,
 }: GroupAvatarStackProps): ReactNode {
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion, roleAvatarsVersion);
-  const active = members.filter((m) => m.status !== "removed");
-  const shown = active.slice(0, 3);
-  const px = ITEM_PIXEL_SIZE[size];
+  const customAvatar = resolveGroupAvatar(avatar);
+  if (customAvatar !== undefined) return renderResolvedAvatar(customAvatar, size, className);
 
-  if (shown.length === 0) {
-    return (
-      <span className={clsx(css.emptyStack, css[size], className)} aria-hidden="true">
-        <svg
-          viewBox="0 0 16 16"
-          width={Math.round(px * 0.85)}
-          height={Math.round(px * 0.85)}
-          fill="none"
-        >
-          <circle cx="5.5" cy="6" r="2.2" stroke="currentColor" strokeWidth="1.25" />
-          <circle cx="10.8" cy="6.6" r="1.9" stroke="currentColor" strokeWidth="1.25" />
-          <path
-            d="M2.2 12.6c.4-2 1.7-3.1 3.3-3.1s2.9 1.1 3.3 3.1"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeLinecap="round"
-          />
-          <path
-            d="M9.4 12.6c.3-1.4 1.2-2.2 2.4-2.2 1.1 0 1.9.8 2.2 2.2"
-            stroke="currentColor"
-            strokeWidth="1.25"
-            strokeLinecap="round"
-          />
-        </svg>
-      </span>
-    );
-  }
+  const px = TILE_PIXEL_SIZE[size];
+  const shown = members.filter((m) => m.status !== "removed").slice(0, 4);
+  // One member fills the tile; two to four members share equally sized cells around the gap.
+  const memberSize =
+    shown.length === 1 ? px - TILE_INSET * 2 : (px - TILE_INSET * 2 - TILE_GAP) / 2;
 
   return (
-    <span className={clsx(css.stack, css[size], className)} aria-hidden="true">
-      {shown.map((member, index) => (
-        <span
-          key={member.memberId}
-          className={css.item}
-          style={
-            {
-              zIndex: shown.length - index,
-              ["--group-accent" as string]: resolveMemberAccent(member),
-            } as CSSProperties
-          }
-        >
-          <MemberAvatar member={member} size={px} shape="squircle" />
+    <span className={clsx(css.avatar, css[size], className)} aria-hidden="true">
+      {shown.length === 0 ? (
+        <span className={css.emptyAvatar}>
+          <svg
+            viewBox="0 0 16 16"
+            width={Math.round(px * 0.85)}
+            height={Math.round(px * 0.85)}
+            fill="none"
+          >
+            <circle cx="5.5" cy="6" r="2.2" stroke="currentColor" strokeWidth="1.25" />
+            <circle cx="10.8" cy="6.6" r="1.9" stroke="currentColor" strokeWidth="1.25" />
+            <path
+              d="M2.2 12.6c.4-2 1.7-3.1 3.3-3.1s2.9 1.1 3.3 3.1"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+            />
+            <path
+              d="M9.4 12.6c.3-1.4 1.2-2.2 2.4-2.2 1.1 0 1.9.8 2.2 2.2"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+            />
+          </svg>
         </span>
-      ))}
+      ) : (
+        <span className={clsx(css.collage, COLLAGE_LAYOUT[shown.length])}>
+          {shown.map((member) => (
+            <span key={member.memberId} className={css.tile}>
+              <MemberAvatar member={member} size={memberSize} shape="squircle" />
+            </span>
+          ))}
+        </span>
+      )}
     </span>
   );
 }

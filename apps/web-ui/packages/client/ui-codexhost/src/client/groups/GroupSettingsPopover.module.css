@@ -232,6 +232,238 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+/* ==================== Group Avatar Picker ==================== */
+
+.avatarRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.avatarPreview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.avatarChooseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-family: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.avatarChooseBtn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.avatarChooseBtn[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.avatarChooseBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.avatarChooseBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.avatarPicker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(260px, 40dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--gsp-divider);
+}
+
+.avatarPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.avatarPanel[hidden] {
+  display: none;
+}
+
+.avatarToneRow {
+  display: flex;
+  gap: 6px;
+}
+
+/* Each tone button previews the current monogram character in that Morandi tone. */
+.avatarTone {
+  --gav-tone: var(--dsw-alias-label-tertiary);
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--gav-tone) 36%, transparent);
+  background: color-mix(in srgb, var(--gav-tone) 26%, var(--dsw-alias-bg-layer-1));
+  color: color-mix(in srgb, var(--gav-tone) 58%, var(--dsw-alias-label-primary));
+  font-size: var(--dsw-font-base-16-font-size);
+  font-family: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+:global(body[data-ds-dark-theme]) .avatarTone {
+  background: color-mix(in srgb, var(--gav-tone) 32%, var(--dsw-alias-bg-layer-1));
+  color: color-mix(in srgb, var(--gav-tone) 52%, var(--dsw-alias-label-primary));
+}
+
+.avatarTone:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--gav-tone) 70%, transparent);
+}
+
+.avatarTone:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.avatarToneActive {
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent);
+}
+
+.avatarGrid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 2px;
+}
+
+.avatarOptionEmoji {
+  font-size: var(--dsw-font-base-16-font-size);
+  line-height: 1;
+}
+
+.avatarInputRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.avatarInputRow .textInput {
+  min-width: 0;
+}
+
+.avatarInputRow .avatarChooseBtn {
+  height: 32px;
+}
+
+.avatarCharInput {
+  width: 44px;
+  text-align: center;
+  font-size: var(--dsw-font-base-16-font-size);
+}
+
+.avatarOption {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  min-width: 0;
+  padding: 0;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.avatarOption:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.avatarOption:focus-visible,
+.avatarDefaultOption:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.avatarDefaultOption {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.avatarDefaultOption:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.avatarOption:disabled,
+.avatarDefaultOption:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.avatarOptionActive {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 10%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.avatarOptionActive:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 16%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
 /* ==================== Collapsible Advanced Routing ==================== */
 
 .disclosureBox {
@@ -544,6 +776,11 @@
     min-height: 36px;
   }
 
+  /* The avatar picker tabs are touch targets on their own, not section navigation. */
+  .avatarModeTabs [role="tab"] {
+    min-height: 44px;
+  }
+
   .textInput,
   .numberInput {
     min-height: 44px;
@@ -557,9 +794,25 @@
   .pinBtn,
   .dangerGhostBtn,
   .addMemberBtn,
-  .resetMembersBtn {
+  .resetMembersBtn,
+  .avatarChooseBtn,
+  .avatarDefaultOption {
     min-height: 44px;
     padding-inline: 12px;
+  }
+
+  .avatarTone {
+    width: 44px;
+    height: 44px;
+  }
+
+  .avatarGrid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .avatarOption {
+    aspect-ratio: auto;
+    min-height: 44px;
   }
 }
 
@@ -572,7 +825,11 @@
   .pinBtn,
   .dangerGhostBtn,
   .addMemberBtn,
-  .resetMembersBtn {
+  .resetMembersBtn,
+  .avatarChooseBtn,
+  .avatarTone,
+  .avatarOption,
+  .avatarDefaultOption {
     transition: none;
   }
 }

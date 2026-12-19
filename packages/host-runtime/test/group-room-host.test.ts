@@ -2637,6 +2637,41 @@ it("enforces configurable per-room memoryMaxBytes on create, update, and memory 
   }
 });
 
+it("persists custom room avatars on create and update, keeps them across unrelated edits, and clears them with null", async () => {
+  const { fixture, call, create } = await setup();
+  const created = await create([{ kind: "harness", harnessId: "pi", handle: "a" }], {
+    avatar: "🐱",
+  });
+  expect(created.avatar).toBe("🐱");
+  expect((await fixture.mappingStore.getGroupRoom(created.roomId))?.avatar).toBe("🐱");
+
+  const changed = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, avatar: "monogram:sage:猫" }),
+  );
+  expect(changed.room.avatar).toBe("monogram:sage:猫");
+
+  const renamed = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, title: "Still decorated" }),
+  );
+  expect(renamed.room.avatar).toBe("monogram:sage:猫");
+  expect((await fixture.mappingStore.getGroupRoom(created.roomId))?.avatar).toBe(
+    "monogram:sage:猫",
+  );
+
+  const cleared = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, avatar: null }),
+  );
+  expect(cleared.room.avatar).toBeUndefined();
+  expect("avatar" in cleared.room).toBe(false);
+  expect((await fixture.mappingStore.getGroupRoom(created.roomId))?.avatar).toBeUndefined();
+
+  const rejected = await fixture.host.handleClientRequest(GROUPS_UPDATE_METHOD, {
+    roomId: created.roomId,
+    avatar: "x".repeat(33),
+  });
+  expect("error" in rejected).toBe(true);
+});
+
 it("defers advancing lastMemoryVersion when a near-full roster omits <memory>, then delivers on next wake", async () => {
   const { fixture, call, create, post, read, started, answer } = await setup();
   const room = await create(

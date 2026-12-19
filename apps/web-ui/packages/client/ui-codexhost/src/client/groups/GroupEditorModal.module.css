@@ -1318,7 +1318,7 @@
 .draftDirectory {
   padding-left: 32px;
   color: var(--dsw-alias-label-secondary);
-  font-size: 11.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -1827,7 +1827,7 @@
 .remoteWorkspaceNotice {
   flex: 1 1 160px;
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 16px;
 }
 

@@ -5,6 +5,7 @@ import {
 } from "@codexhost/shared-contracts";
 import {
   hostDerivedUsageFields,
+  nativeUsageForPublication,
   parseHostUsage,
   parseHostUsageRequest,
   type HostUsage,
@@ -476,7 +477,7 @@ export class UsageMeter {
     try {
       return parseHostUsage(usage);
     } catch {
-      return native;
+      return nativeUsageForPublication(native);
     }
   }
 

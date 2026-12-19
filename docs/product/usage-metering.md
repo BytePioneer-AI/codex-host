@@ -31,6 +31,10 @@ Pi、OMP、OpenCode v2、Claude Code、DeepSeek Harness（dsh）、CodeBuddy、W
 
 Adapter 可以在初始或实时 `HostUsage` 中声明 `tokenUsageUnknown: true`，表示当前累计 Token 权威未知，禁止用同一会话已保存的累计桶补齐；该标记不能与累计桶同时提供。它允许保留独立的上下文、最近缓存率、请求计量费用和速度，不等同于整个 `usage: null`。Host 在冷恢复、实时派生及快照持久化中撤销旧累计值，即使请求历史回放不完整也不恢复这些旧桶；没有其他可保存值时清除旧快照。标记只用于 Adapter/Host 之间的契约，不进入 UI 或持久化字段。未声明标记的普通部分更新、初始 `usage: null` 和其他 Harness 的既有恢复规则不变。
 
+价格读取或派生结果校验失败时，Host 仅回退到经过 `nativeUsageForPublication` 清理、校验的原生字段；异常出口同样移除 `tokenUsageUnknown`、内部 `sessionCacheUsage` 及 Adapter 无权提供的 Host 派生字段。合法的独立上下文、最近缓存率、Credits 和原生费用保留；清理后为空或仍不合法则不发布 usage，不把内部标记送入严格的公开 inspect schema。
+
+外部 Harness 的 `thread/tokenUsage/updated` 兼容载体沿用既有行为：没有 `totalTokens` 时，`total` 使用零值占位，`last` 和 `modelContextWindow` 仍承载可信上下文。载体不改写规范 usage，也不代表确认累计消费为零；用量浮窗和持久化仍以规范 usage 的字段有无表示未知。
+
 ## 官方 Codex 会话
 
 `codex-usage` 通过可选 `sessionUsage` 能力接入，不创建 `HarnessSession`、不启动进程、不接管官方会话操作。它与 Pi 一样向公共计量器提供完整性声明和逐请求事实；区别是 Pi 随 Session 回放事件，Codex 插件只读已有 rollout，并观察现有官方连接。Token 与轮次事件的私有解析位于插件，Host 只处理归一后的快照、生命周期与历史。

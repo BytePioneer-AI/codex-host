@@ -46,6 +46,45 @@ async function expectedBundledCost(
 
 describe("external thread persisted usage snapshot", () => {
   it.each([false, true])(
+    "sanitizes inspection fallback when price lookup fails: context=%s",
+    async (withContext) => {
+      const prices = new ModelPriceCatalog();
+      const f = createFixture({ modelPrices: prices });
+      try {
+        const threadId = await startPiThread(f);
+        const turnId = await startPiTurn(f, threadId, 8_000);
+        await f.collector.waitFor((m) => turnEvent(m, "turn/started", turnId));
+        vi.spyOn(prices, "lookup").mockRejectedValue(new Error("fixture price lookup unavailable"));
+        f.adapter.sessions[0]!.publishUsage({
+          tokenUsageUnknown: true,
+          cacheHitRatePercent: 25,
+          ...(withContext ? { contextUsedTokens: 5, contextWindowTokens: 200 } : {}),
+        });
+        let nextId = 8_001;
+        await vi.waitFor(async () => {
+          const id = nextId++;
+          writeRequest(f.desktopInput, {
+            id,
+            method: "codexhost/thread/usage/inspect",
+            params: { threadId },
+          });
+          const reply = await f.collector.waitFor((m) => m.id === id);
+          expect(reply).not.toHaveProperty("error");
+          const usage = threadUsageInspectionSchema.parse(reply.result).usage;
+          expect(usage?.cacheHitRatePercent).toBe(25);
+          expect(usage?.inputTokens).toBeUndefined();
+          expect(usage).not.toHaveProperty("tokenUsageUnknown");
+          if (withContext) {
+            expect(usage?.contextUsedTokens).toBe(5);
+          }
+        });
+      } finally {
+        await stopFixture(f);
+      }
+    },
+  );
+
+  it.each([false, true])(
     "persists explicit unknown token totals across cold recovery and live clears: context=%s",
     async (withContext) => {
       const first = createFixture();

@@ -255,6 +255,29 @@ export function parseHostUsage(value: unknown): HostUsage {
   return { ...value, ...indicators } as HostUsage;
 }
 
+/** A validated native fallback for publication, excluding Adapter-only and Host-derived facts. */
+export function nativeUsageForPublication(native: HostUsage | null): HostUsage | null {
+  if (native === null) {
+    return null;
+  }
+  const usage = Object.fromEntries(
+    Object.entries(native).filter(
+      ([field]) =>
+        field !== "tokenUsageUnknown" &&
+        field !== "sessionCacheUsage" &&
+        !(hostDerivedUsageFields as readonly string[]).includes(field),
+    ),
+  );
+  if (Object.keys(usage).length === 0) {
+    return null;
+  }
+  try {
+    return parseHostUsage(usage);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * One native model request in the unified convention: `inputTokens` includes uncached input,
  * cache reads and cache writes; `outputTokens` includes reasoning. A known-zero cache field is

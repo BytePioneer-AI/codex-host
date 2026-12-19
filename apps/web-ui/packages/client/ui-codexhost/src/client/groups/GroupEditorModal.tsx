@@ -42,7 +42,9 @@ import {
   Modal,
   PermissionIconFullAccessRegular,
   RoleBadgeGlyph,
+  SlidingTabs,
   Switch,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -332,6 +334,14 @@ function GroupEditorModalContent({
     Readonly<Record<string, GroupEditorCwdInspection>>
   >({});
   const [tab, setTab] = useState<PickerTab>("roles");
+  const pickerTabOptions = useMemo<SlidingTabOption<PickerTab>[]>(
+    () =>
+      (["roles", "harnesses", "existing"] as const).map((key) => ({
+        value: key,
+        label: t(`editor.tab.${key}`),
+      })),
+    [t],
+  );
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
   const [remoteCatalogByHost, setRemoteCatalogByHost] = useState<
@@ -1805,23 +1815,20 @@ function GroupEditorModalContent({
             ) : null)}
 
           <div className={css.pickerToolbar}>
-            <div className={css.tabs} role="tablist">
-              {(["roles", "harnesses", "existing"] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === key}
-                  className={clsx(css.tab, tab === key && css.tabActive)}
-                  onClick={() => {
-                    userTouchedTabRef.current = true;
-                    setTab(key);
-                  }}
-                >
-                  {t(`editor.tab.${key}`)}
-                </button>
-              ))}
-            </div>
+            <SlidingTabs
+              className={css.tabs}
+              variant="tray"
+              size="sm"
+              kind="tabs"
+              fullWidth
+              aria-label={t("editor.tab.roles")}
+              value={tab}
+              options={pickerTabOptions}
+              onChange={(key) => {
+                userTouchedTabRef.current = true;
+                setTab(key);
+              }}
+            />
             <div className={css.searchBox}>
               <IconSearchOutlineRegular size={13} className={css.searchIcon} />
               <input

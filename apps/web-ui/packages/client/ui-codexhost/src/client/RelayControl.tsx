@@ -237,12 +237,28 @@ export function RelayControl({
         {showOfficialV2OffSummary && (
           <p className={css.notice}>{t("connectDevices.relay.v2Off")}</p>
         )}
-        {showStatusLine && (
-          <p className={usable ? css.ready : css.notice} role="status">
-            {usable && <CheckCircle2 size={15} strokeWidth={1.7} />}
-            <span>{message}</span>
-          </p>
-        )}
+        {showStatusLine &&
+          (state.status !== "off" && usable ? (
+            <div className={css.relayStatusRow}>
+              <p className={css.ready} role="status">
+                <CheckCircle2 size={15} strokeWidth={1.7} />
+                <span>{message}</span>
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => onChange(false, { kind })}
+              >
+                {t("connectDevices.relay.disable")}
+              </Button>
+            </div>
+          ) : (
+            <p className={usable ? css.ready : css.notice} role="status">
+              {usable && <CheckCircle2 size={15} strokeWidth={1.7} />}
+              <span>{message}</span>
+            </p>
+          ))}
         {quotaUntil !== undefined && (
           <p className={css.meta}>
             {t("connectDevices.relay.quotaUntil", { date: new Date(quotaUntil).toLocaleString() })}
@@ -608,16 +624,16 @@ export function RelayControl({
           </form>
         ) : (
           <>
-            <div className={css.actions}>
-              {!usable && (
+            {!usable && (
+              <div className={css.actions}>
                 <Button variant="outline" disabled={busy} onClick={onRefresh}>
                   {t("connectDevices.refresh")}
                 </Button>
-              )}
-              <Button variant="outline" disabled={busy} onClick={() => onChange(false, { kind })}>
-                {t("connectDevices.relay.disable")}
-              </Button>
-            </div>
+                <Button variant="outline" disabled={busy} onClick={() => onChange(false, { kind })}>
+                  {t("connectDevices.relay.disable")}
+                </Button>
+              </div>
+            )}
             {current &&
               relay.enabled &&
               !isV2 &&

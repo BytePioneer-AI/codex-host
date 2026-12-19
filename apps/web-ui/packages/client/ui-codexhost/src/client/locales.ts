@@ -393,10 +393,6 @@ export const en = {
   "connectDevices.desktopPeersScopeHint":
     'Remote hosts and SSH configured here are for CH Web, CH Desktop, and mobile access. To use remote computers directly inside Codex Desktop, open "Other computers (SSH)" in the left sidebar.',
   "connectDevices.connectVia": "Connect through",
-  "connectDevices.methodTab.relay": "Official relay",
-  "connectDevices.methodTab.lan": "Same Wi-Fi",
-  "connectDevices.methodTab.tailscale": "Tailscale",
-  "connectDevices.methodTab.selfRelay": "Self-hosted",
   "connectDevices.enableLan": "Enable local network access",
   "connectDevices.enableTailscale": "Enable Tailscale HTTPS",
   "connectDevices.relay.enableOfficial": "Enable official relay",
@@ -2027,10 +2023,6 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.desktopPeersScopeHint":
     "此处配置的远程主机与 SSH 仅用于 CH Web、CH Desktop 与手机端跨设备访问；若要在 Codex Desktop 中直接使用远程电脑，请前往左侧「其他电脑 (SSH)」。",
   "connectDevices.connectVia": "连接方式",
-  "connectDevices.methodTab.relay": "官方中转",
-  "connectDevices.methodTab.lan": "局域网",
-  "connectDevices.methodTab.tailscale": "Tailscale",
-  "connectDevices.methodTab.selfRelay": "自建中转",
   "connectDevices.enableLan": "开启局域网访问",
   "connectDevices.enableTailscale": "开启 Tailscale HTTPS",
   "connectDevices.relay.enableOfficial": "开启官方中转",

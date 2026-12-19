@@ -171,33 +171,111 @@
   overflow: hidden;
 }
 .methodBar {
-  padding: 14px 20px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
-.methodBarRow {
+.routes {
+  min-width: 0;
+}
+.methodHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 12px;
+  gap: 8px 12px;
   flex-wrap: wrap;
-  min-width: 0;
+  margin-bottom: 10px;
 }
-.methodBarRow .methodTabs {
-  width: min(390px, 100%);
-  max-width: 100%;
-  flex: 0 1 390px;
+.fieldTitle {
+  font-size: var(--dsw-font-xxs-strong-12-font-size);
+  line-height: var(--dsw-font-xxs-strong-12-line-height);
+  font-weight: 600;
+  color: var(--dsw-alias-label-secondary);
 }
-.methodTabLabel {
+.methodGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.methodCard {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+.methodCard:hover {
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.methodCard[data-selected="true"] {
+  border-color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-interactive-bg-hover);
+  box-shadow: var(--dsw-shadow-lv1);
+}
+.methodCard:active:not(:has(input:disabled)) {
+  transform: scale(var(--dsw-press-scale));
+}
+.methodCard:has(input:focus-visible) {
+  outline: 2px solid var(--dsw-alias-label-primary);
+  outline-offset: 2px;
+}
+.methodCard:has(input:disabled) {
+  cursor: default;
+  opacity: 0.7;
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.methodIcon {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
-.methodActiveDot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--dsw-radius-pill);
-  background: var(--dsw-alias-state-success-primary);
+.methodCard[data-selected="true"] .methodIcon {
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+}
+.relayStatusRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.relayStatusRow .ready {
+  flex: 1 1 200px;
+  min-width: 0;
 }
 .connectionMain {
   display: flex;
@@ -1315,9 +1393,8 @@
   .methodBar {
     padding: 12px 14px;
   }
-  .methodBarRow .methodTabs {
-    width: 100%;
-    flex-basis: 100%;
+  .methodGrid {
+    grid-template-columns: 1fr;
   }
   .connectionMain {
     flex-direction: column;
@@ -1386,7 +1463,9 @@
   .qrCover,
   .chevron,
   .chevronOpen,
-  .relayAccessLink {
+  .relayAccessLink,
+  .methodCard,
+  .methodIcon {
     transition: none;
   }
 }

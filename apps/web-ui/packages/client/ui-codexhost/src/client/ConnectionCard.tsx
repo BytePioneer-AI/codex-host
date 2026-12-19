@@ -6,16 +6,13 @@ import {
   ChevronDown,
   Copy,
   ExternalLink,
+  Globe,
+  Server,
   Shield,
   SlidersHorizontal,
+  Wifi,
 } from "lucide-react";
-import {
-  Button,
-  DisclosureRow,
-  Menu,
-  SlidingTabs,
-  type SlidingTabOption,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, DisclosureRow, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
   WebAccessState,
@@ -45,11 +42,17 @@ const LABEL = {
   lan: "connectDevices.kindLan",
   virtual: "connectDevices.kindVirtual",
 } as const;
-const TAB_LABEL: Partial<Record<Kind, Parameters<Translate>[0]>> = {
-  relay: "connectDevices.methodTab.relay",
-  lan: "connectDevices.methodTab.lan",
-  "tailscale-https": "connectDevices.methodTab.tailscale",
-  "self-hosted-relay": "connectDevices.methodTab.selfRelay",
+const SUMMARY = {
+  "tailscale-https": "connectDevices.httpsSummary",
+  relay: "connectDevices.relay.summary",
+  "self-hosted-relay": "connectDevices.selfRelay.summary",
+  lan: "connectDevices.lanSummary",
+} as const;
+const METHOD_ICON: Partial<Record<Kind, typeof Globe>> = {
+  relay: Globe,
+  lan: Wifi,
+  "tailscale-https": Shield,
+  "self-hosted-relay": Server,
 };
 const HINT: Partial<Record<Kind, Parameters<Translate>[0]>> = {
   public: "connectDevices.kindPublicHint",
@@ -143,6 +146,7 @@ export function ConnectionCard({
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
   const [extrasOpen, setExtrasOpen] = useState(false);
   const group = useId();
+  const methodHeadingId = useId();
   const choices = addresses.filter((entry) =>
     entry.kind === "relay" ? method === relayMethod : entry.kind === method,
   );
@@ -252,29 +256,44 @@ export function ConnectionCard({
     return shown === undefined ? undefined : new URL(shown.url).host;
   };
 
-  const normalizedPrimary: Kind = tailscaleChosen ? "tailscale-https" : method;
-  const selectedPrimaryValue: Kind = primaryMethods.includes(normalizedPrimary)
-    ? normalizedPrimary
-    : ("" as Kind);
-
-  const primaryOptions: readonly SlidingTabOption<Kind>[] = primaryMethods.map((kind) => {
+  const primaryOption = (kind: Kind): ReactNode => {
+    const checked = kind === "tailscale-https" ? tailscaleChosen : method === kind;
     const active = routeActive(kind);
-    return {
-      value: kind,
-      label: (
-        <span className={css.methodTabLabel} data-connect-route={kind}>
-          <span>{t(TAB_LABEL[kind] ?? LABEL[kind])}</span>
-          {active && (
-            <span
-              className={css.methodActiveDot}
-              title={t("connectDevices.relay.inUse")}
-              aria-label={t("connectDevices.relay.inUse")}
-            />
-          )}
+    const Icon = METHOD_ICON[kind];
+    return (
+      <label
+        key={kind}
+        className={css.methodCard}
+        data-connect-route={kind}
+        data-selected={checked}
+        data-active={active}
+      >
+        <input
+          type="radio"
+          name={group}
+          checked={checked}
+          disabled={busy}
+          className={css.srOnly}
+          onChange={() => choose(kind)}
+        />
+        {Icon !== undefined && (
+          <span className={css.methodIcon} aria-hidden="true">
+            <Icon size={15} strokeWidth={1.7} />
+          </span>
+        )}
+        <span className={css.routeText}>
+          <span className={css.routeTitle}>
+            <span>{t(LABEL[kind])}</span>
+            {active && <span className={css.activeBadge}>{t("connectDevices.relay.inUse")}</span>}
+          </span>
+          {(kind === "lan" ||
+            kind === "tailscale-https" ||
+            kind === "relay" ||
+            kind === "self-hosted-relay") && <span className={css.meta}>{t(SUMMARY[kind])}</span>}
         </span>
-      ),
-    };
-  });
+      </label>
+    );
+  };
 
   const advancedOption = (kind: Kind): ReactNode => {
     const checked = method === kind;
@@ -302,24 +321,18 @@ export function ConnectionCard({
   return (
     <section className={css.connectionCard}>
       <div className={css.methodBar}>
-        <div className={css.methodBarRow}>
-          <SlidingTabs<Kind>
-            aria-label={t("connectDevices.connectVia")}
-            variant="tray"
-            size="md"
-            kind="tabs"
-            fullWidth
-            value={selectedPrimaryValue}
-            disabled={busy}
-            className={css.methodTabs}
-            options={primaryOptions}
-            onChange={choose}
-          />
-          {statusLabel !== undefined && (
-            <span className={css.status} data-active={statusActive === true}>
-              {statusLabel}
+        <div className={css.routes} role="radiogroup" aria-labelledby={methodHeadingId}>
+          <div className={css.methodHeader}>
+            <span id={methodHeadingId} className={css.fieldTitle}>
+              {t("connectDevices.connectVia")}
             </span>
-          )}
+            {statusLabel !== undefined && (
+              <span className={css.status} data-active={statusActive === true}>
+                {statusLabel}
+              </span>
+            )}
+          </div>
+          <div className={css.methodGrid}>{primaryMethods.map(primaryOption)}</div>
         </div>
       </div>
       <div key={method} className={css.connectionMain} data-has-qr={link !== undefined}>

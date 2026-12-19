@@ -559,7 +559,10 @@ import type { HarnessAvailabilityCache } from "./availability-cache.js";
 import { errorMessage, rpcEnvelope, rpcError, type HostRequestOrigin } from "./desktop-rpc.js";
 import { formatHostDiagnostic } from "./host-diagnostic.js";
 import { ThreadListTiming } from "./thread-list-timing.js";
-import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
+import {
+  allocateProjectlessWorkspace,
+  projectlessWorkspaceAllocationError,
+} from "./projectless-workspace.js";
 import {
   canSelectCodexApproveForMe,
   CODEX_APPROVE_FOR_ME_MODE,
@@ -10851,13 +10854,7 @@ export class AppServerHost {
         };
       } catch (error) {
         this.#routeObservationTracker.rejectCreate(request.id);
-        await write(
-          rpcError(
-            request,
-            -32081,
-            `Projectless workspace could not be allocated: ${errorMessage(error)}`,
-          ),
-        );
+        await write(rpcEnvelope(request, { error: projectlessWorkspaceAllocationError(error) }));
         return;
       }
     }

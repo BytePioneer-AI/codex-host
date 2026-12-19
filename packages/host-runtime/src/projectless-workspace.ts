@@ -3,6 +3,8 @@ import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from "n
 import { homedir } from "node:os";
 import path from "node:path";
 import {
+  PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE,
+  PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX,
   projectlessWorkspacePreferenceSchema,
   projectlessWorkspaceSettingsSchema,
   type ProjectlessWorkspaceSettings,
@@ -162,4 +164,12 @@ export async function allocateProjectlessWorkspace(
     }
   }
   throw new Error("Unable to allocate a unique projectless workspace");
+}
+
+/** The `thread/start` error every Harness returns when allocation fails before Thread creation. */
+export function projectlessWorkspaceAllocationError(error: unknown) {
+  return {
+    code: PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_CODE,
+    message: `${PROJECTLESS_WORKSPACE_ALLOCATION_ERROR_PREFIX}: ${error instanceof Error ? error.message : String(error)}`,
+  };
 }

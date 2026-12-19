@@ -1249,6 +1249,7 @@ const server = createWebServer((request, response) => {
             groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
             selfUpdate: Boolean(chHost.realtime),
+            projectlessWorkspaces: true,
             portForward: auth !== undefined,
             nodeId: peerManager.selfNodeId(),
             peerNodes: peerManager.peerNodes(),

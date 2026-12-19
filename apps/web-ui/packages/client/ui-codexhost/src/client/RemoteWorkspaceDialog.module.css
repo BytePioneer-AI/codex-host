@@ -317,6 +317,29 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+.projectlessOption {
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  padding: 2px 6px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.projectlessOption:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.projectlessOption:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* Peer dot + menu row styling */
 .peerDot {
   --ch-peer-dot-color: #3b76cc;
@@ -978,6 +1001,7 @@
 .addFolderPill:focus-visible,
 .changeBtn:focus-visible,
 .cardLinkBtn:focus-visible,
+.projectlessOption:focus-visible,
 .clearFolderBtn:focus-visible,
 .dirRow:focus-visible,
 .dirEnterBtn:focus-visible,
@@ -1086,8 +1110,17 @@
     min-height: 44px;
   }
 
+  .projectlessOption {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
   .changeBtn,
   .cardLinkBtn {
     min-height: 36px;
+  }
+
+  .cardLinkBtn.chooseFolderBtn {
+    min-height: 44px;
   }
 }

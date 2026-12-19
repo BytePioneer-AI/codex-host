@@ -101,6 +101,7 @@ describe("parseRemotePeerSummaryWithSsh and parseRemotePeerListResultWithSsh", (
       supportsPeerPairing: true,
       supportsSshPeerPairing: true,
       supportsSelfUpdate: true,
+      supportsProjectlessWorkspaces: true,
       supportsRelayV2: true,
       pairedBack: true,
       linkedPeerIds: ["peer-relay-v2", "peer-ssh-prod"],

@@ -550,6 +550,7 @@ export function parseRemotePeerSummaryWithSsh(value: unknown): RemotePeerSummary
   copyOptional(result, raw, "supportsPeerPairing", isBoolean, fail);
   copyOptional(result, raw, "supportsSshPeerPairing", isBoolean, fail);
   copyOptional(result, raw, "supportsSelfUpdate", isBoolean, fail);
+  copyOptional(result, raw, "supportsProjectlessWorkspaces", isBoolean, fail);
   copyOptional(result, raw, "supportsRelayV2", isBoolean, fail);
   copyOptional(result, raw, "pairedBack", isBoolean, fail);
   if (raw.linkedPeerIds !== undefined) {

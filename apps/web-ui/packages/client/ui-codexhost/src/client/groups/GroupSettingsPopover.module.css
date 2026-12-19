@@ -320,6 +320,31 @@
   color: var(--dsw-alias-state-warn-primary);
 }
 
+.disclosureCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.disclosureCollapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.disclosureCollapseInner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.disclosureCollapse[data-open="true"] .disclosureCollapseInner {
+  transform: translateY(0);
+}
+
 .disclosureBody {
   display: flex;
   flex-direction: column;
@@ -569,6 +594,8 @@
   .disclosureBox,
   .disclosureTrigger,
   .disclosureChevron,
+  .disclosureCollapse,
+  .disclosureCollapseInner,
   .pinBtn,
   .dangerGhostBtn,
   .addMemberBtn,

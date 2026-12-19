@@ -11,6 +11,14 @@ import css from "./HoverCard.module.css";
 
 /** Preview opacity transition and retained lifetime during dismissal. */
 const PREVIEW_FADE_MS = 140;
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 const PREVIEW_MAX_HEIGHT = 420;
 const PREVIEW_INSET = 24;
 const INLINE_PREVIEW_WIDTH = 300;
@@ -95,8 +103,11 @@ export function HoverCard({
   const close = useCallback(() => {
     copyEpochRef.current += 1;
     clearCopied();
-    setPhase((current) => (variant === "preview" && current !== "closed" ? "closing" : "closed"));
-  }, [clearCopied, variant]);
+    setPhase((current) => {
+      if (current === "closed") return "closed";
+      return prefersReducedMotion() ? "closed" : "closing";
+    });
+  }, [clearCopied]);
 
   const { arm: armClose, cancel: cancelClose } = usePointerGrace(close);
 

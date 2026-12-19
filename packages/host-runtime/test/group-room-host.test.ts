@@ -10737,6 +10737,12 @@ it("formats multi-question writeback in plain text, skips all-empty answers, and
   const remoteThreadId = hostThreadIdSchema.parse("remote-t-1");
   const remoteHostId = "remote-peer:alpha";
   let remoteActiveTurn: string | null = null;
+  let remoteTurnIndex = 0;
+  let pendingPublicTurnStarted: (() => void) | null = null;
+  let releasePendingPublicTurn: (() => void) | null = null;
+  const pendingPublicTurnStart = new Promise<void>((resolve) => {
+    pendingPublicTurnStarted = resolve;
+  });
   const host = new GroupRoomHost({
     store: fixture.mappingStore,
     getRole: async () => null,
@@ -10751,7 +10757,20 @@ it("formats multi-question writeback in plain text, skips all-empty answers, and
     startTurn: async () => null,
     startRemoteTurn: async ({ claimWake }) => {
       if (!claimWake()) return null;
-      remoteActiveTurn = "remote-turn-1";
+      remoteTurnIndex += 1;
+      if (remoteTurnIndex === 1) {
+        remoteActiveTurn = "remote-turn-1";
+        return remoteActiveTurn;
+      }
+      if (remoteTurnIndex === 2) {
+        remoteActiveTurn = "remote-private-turn-1";
+        return remoteActiveTurn;
+      }
+      pendingPublicTurnStarted?.();
+      await new Promise<void>((resolve) => {
+        releasePendingPublicTurn = resolve;
+      });
+      remoteActiveTurn = "remote-public-turn-2";
       return remoteActiveTurn;
     },
     activeTurn: () => remoteActiveTurn,
@@ -10789,6 +10808,15 @@ it("formats multi-question writeback in plain text, skips all-empty answers, and
       );
       expect(first.recorded).toBe(true);
     });
+    const missingTurnId = groupsRecordInteractionAnswerResultSchema.parse(
+      await host.recordInteractionAnswer({
+        hostId: remoteHostId,
+        threadId: remoteThreadId,
+        requestId: "req-remote-without-turn",
+        items: [{ prompt: "Private question?", answers: ["Must not be recorded"] }],
+      }),
+    );
+    expect(missingTurnId.recorded).toBe(false);
     // Second call with the same requestId is deduplicated.
     const dup = groupsRecordInteractionAnswerResultSchema.parse(
       await host.recordInteractionAnswer({
@@ -10802,6 +10830,47 @@ it("formats multi-question writeback in plain text, skips all-empty answers, and
     expect(dup.recorded).toBe(false);
     const msgs = (await host.read({ roomId: room.roomId })).messages;
     expect(msgs.filter((m) => m.content === "已回答 Remote 的提问：Deploy? → Yes")).toHaveLength(1);
+
+    // Complete public turn, run and complete a private turn so it becomes the sticky target,
+    // then trigger a new public wake whose flight.turnId is still undefined. Answering the
+    // earlier private turn's async question during that window must preserve privacy isolation.
+    const remoteThreadKey = `${remoteHostId}\0${remoteThreadId}`;
+    remoteActiveTurn = null;
+    host.turnCompleted(remoteThreadKey, "remote-turn-1", async () => "done");
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Remote", remoteMember.memberId)} secret`,
+      private: true,
+    });
+    await vi.waitFor(() => {
+      expect(remoteActiveTurn).toBe("remote-private-turn-1");
+    });
+    remoteActiveTurn = null;
+    host.turnCompleted(remoteThreadKey, "remote-private-turn-1", async () => "private done");
+
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Remote", remoteMember.memberId)} public again`,
+    });
+    await pendingPublicTurnStart;
+
+    const privateDuringPublicStart = groupsRecordInteractionAnswerResultSchema.parse(
+      await host.recordInteractionAnswer({
+        hostId: remoteHostId,
+        threadId: remoteThreadId,
+        requestId: "req-private-during-public-start",
+        turnId: "remote-private-turn-1",
+        items: [{ prompt: "Secret?", answers: ["Keep private"] }],
+      }),
+    );
+    expect(privateDuringPublicStart.recorded).toBe(true);
+    const afterPrivateWriteback = (await host.read({ roomId: room.roomId })).messages;
+    const secretMsg = afterPrivateWriteback.find(
+      (m) => m.content === "已回答 Remote 的提问：Secret? → Keep private",
+    );
+    expect(secretMsg?.visibleToMemberIds).toEqual([remoteMember.memberId]);
+
+    releasePendingPublicTurn?.();
   } finally {
     host.close();
   }

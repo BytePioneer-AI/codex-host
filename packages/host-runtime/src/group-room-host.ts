@@ -1445,6 +1445,7 @@ export class GroupRoomHost {
     readonly turnId?: string | undefined;
     readonly isPrivate: boolean;
   } | null {
+    if (allowSticky && turnId === undefined) return null;
     const flight = this.#flights.get(threadKey);
     if (flight) {
       if (
@@ -1458,17 +1459,17 @@ export class GroupRoomHost {
       ) {
         return null;
       }
-      if (turnId !== undefined && flight.turnId !== undefined && flight.turnId !== turnId) {
-        return null;
+      if (turnId === undefined || flight.turnId === turnId) {
+        return {
+          roomId: flight.wake.roomId,
+          memberId: flight.wake.memberId,
+          bindingGeneration: flight.bindingGeneration,
+          stopGeneration: flight.stopGeneration,
+          ...(flight.turnId !== undefined ? { turnId: flight.turnId } : {}),
+          isPrivate: flight.isPrivate === true,
+        };
       }
-      return {
-        roomId: flight.wake.roomId,
-        memberId: flight.wake.memberId,
-        bindingGeneration: flight.bindingGeneration,
-        stopGeneration: flight.stopGeneration,
-        ...(flight.turnId !== undefined ? { turnId: flight.turnId } : {}),
-        isPrivate: flight.isPrivate === true,
-      };
+      if (!allowSticky) return null;
     }
     if (!allowSticky || !turnId || this.#detachedStickyThreads.has(threadKey)) {
       return null;
@@ -1521,7 +1522,9 @@ export class GroupRoomHost {
         verified.roomId !== match.roomId ||
         verified.memberId !== match.memberId ||
         verified.bindingGeneration !== match.bindingGeneration ||
-        verified.stopGeneration !== match.stopGeneration
+        verified.stopGeneration !== match.stopGeneration ||
+        verified.isPrivate !== match.isPrivate ||
+        verified.turnId !== match.turnId
       ) {
         return false;
       }

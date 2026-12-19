@@ -4,6 +4,7 @@ import type {
   SessionInfo,
   SessionMessageInfo,
   SessionMessageAssistant,
+  SessionMessageIdle,
   FileDiffInfo,
 } from "@opencode/client";
 import type {
@@ -93,6 +94,13 @@ export function assistantItems(
             : { status: "cancelled", reason: "Native Tool did not complete" },
     };
   });
+}
+
+function idleFailure(message: SessionMessageIdle) {
+  // OpenCode 2.5 includes the terminal error on the wire; the pinned SDK only types the outcome.
+  const error = "error" in message ? message.error : undefined;
+  const text = error && typeof error === "object" && "message" in error ? error.message : undefined;
+  return failure(typeof text === "string" && text.trim() ? text : "OpenCode v2 execution failed");
 }
 
 export function projectHistory(
@@ -187,7 +195,7 @@ export function projectHistory(
         message.outcome === "interrupted"
           ? { status: "cancelled" }
           : message.outcome === "failed"
-            ? { status: "failed", error: failure("OpenCode v2 execution failed") }
+            ? { status: "failed", error: idleFailure(message) }
             : { status: "succeeded" };
       turn.completedAtMs = message.time.created;
       turn.checkpoint = nativeCheckpointRefSchema.parse({

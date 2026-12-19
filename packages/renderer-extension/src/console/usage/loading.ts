@@ -126,7 +126,7 @@ function createProgressBar(
         return;
       }
       const clamped = Math.min(Math.max(ratio, 0), 1);
-      const pct = Math.round(clamped * 100);
+      const pct = formatPercent(clamped);
       track.classList.remove("is-indeterminate");
       track.setAttribute("aria-valuenow", String(pct));
       track.setAttribute("aria-valuetext", valueText ?? `${pct}%`);
@@ -323,7 +323,6 @@ export function createUsageColdLoadingView(
     {
       className: "console-usage-loading",
       role: "status",
-      "aria-busy": "true",
       "aria-label": messages.loading,
     },
     card,

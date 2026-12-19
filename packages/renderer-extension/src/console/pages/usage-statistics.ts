@@ -1822,8 +1822,9 @@ export function createUsageStatisticsPage(
           if (noticesChanged) renderNotices(merged);
           if (merged.totals.requests === 0) {
             if (
+              prevResult.reading.complete !== merged.reading.complete ||
               (prevResult.reading.complete && prevPending.length === 0) !==
-              (merged.reading.complete && pending.length === 0)
+                (merged.reading.complete && pending.length === 0)
             ) {
               renderBody(merged);
             } else if (

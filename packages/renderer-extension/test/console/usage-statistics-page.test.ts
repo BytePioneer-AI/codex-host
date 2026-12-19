@@ -1143,7 +1143,7 @@ describe("usage statistics page performance & lifecycle", () => {
       if (call === 3) {
         return Promise.resolve(
           makeResult({
-            reading: { complete: false, sources: 20, read: 18 },
+            reading: { complete: false, sources: 200, read: 199 },
             totals: totals(3, 4.5, 600),
           }),
         );
@@ -1162,6 +1162,7 @@ describe("usage statistics page performance & lifecycle", () => {
       const initialLoading = content.querySelector(".console-usage-loading");
       const initialCard = content.querySelector(".console-usage-index-card");
       expect(initialLoading?.classList.contains("is-delayed")).toBe(true);
+      expect(initialLoading?.hasAttribute("aria-busy")).toBe(false);
       expect(initialCard).not.toBeNull();
       expect(content.querySelector(".console-usage-index-card__pct")?.hasAttribute("hidden")).toBe(
         true,
@@ -1198,21 +1199,92 @@ describe("usage statistics page performance & lifecycle", () => {
         content.querySelectorAll('.console-usage-matrix__dot[data-state="done"]').length,
       ).toBeGreaterThan(0);
 
-      // Call 3 returns real totals while still syncing (18/20 = 90%) -> dashboard + warm sync bar.
+      // Call 3 returns real totals while still syncing (199/200 = 99.5% -> clamped to 99%).
       await vi.advanceTimersByTimeAsync(2_000);
       expect(content.querySelector(".console-usage-index-card")).toBeNull();
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$4.50");
       const syncBar = content.querySelector(".console-usage-notices .console-usage-sync");
       expect(syncBar).not.toBeNull();
-      expect(syncBar?.textContent).toContain("18/20");
+      expect(syncBar?.textContent).toContain("199/200");
+      expect(syncBar?.textContent).toContain("99%");
       expect(syncBar?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(
-        "90",
+        "99",
       );
 
       // Call 4 completes reading -> sync bar disappears and dashboard remains intact.
       await vi.advanceTimersByTimeAsync(2_000);
       expect(content.querySelector(".console-usage-notices .console-usage-sync")).toBeNull();
       expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$6.00");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("switches the cold indexing card to indeterminate when local finishes empty while a remote host is still pending", async () => {
+    vi.useFakeTimers();
+    window.localStorage.setItem(
+      "codexhost.console.usageStatistics.view.v2",
+      JSON.stringify({ hostId: ALL_USAGE_HOSTS, range: "30d" }),
+    );
+    let localCall = 0;
+    const remoteReply = deferred<UsageStatisticsResult>();
+    const request = vi.fn<RendererUsageStatisticsRequest>((method, _params, hostId) => {
+      if (method === "codexhost/harness/plugins/list") {
+        return Promise.resolve({ plugins: [] });
+      }
+      if (hostId === "remote-peer:slow") return remoteReply.promise;
+      localCall += 1;
+      const complete = localCall >= 2;
+      return Promise.resolve(
+        makeResult({
+          reading: { complete, sources: 10, read: complete ? 10 : 7 },
+          totals: emptyTotals(),
+          daily: [],
+          hourly: [],
+          byHarness: [],
+          byModel: [],
+          byProject: [],
+          sessions: [],
+          recentSessions: [],
+        }),
+      );
+    });
+    const hosts = vi.fn(async () => [{ hostId: "remote-peer:slow", label: "Slow Box" }]);
+
+    const { content, dispose } = mountPage(request, hosts);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(content.querySelector(".console-usage-index-card__pct-value")?.textContent).toBe("70");
+
+      // Local poll finishes empty while Slow Box is still pending -> clear stale 70%.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(content.querySelector(".console-usage-index-card")).not.toBeNull();
+      expect(content.querySelector(".console-usage-index-card__pct")?.hasAttribute("hidden")).toBe(
+        true,
+      );
+      expect(
+        content
+          .querySelector(".console-usage-index-card .console-usage-progress")
+          ?.classList.contains("is-indeterminate"),
+      ).toBe(true);
+
+      // Slow Box finishes empty -> switch to empty state.
+      remoteReply.resolve(
+        makeResult({
+          reading: { complete: true, sources: 5, read: 5 },
+          totals: emptyTotals(),
+          daily: [],
+          hourly: [],
+          byHarness: [],
+          byModel: [],
+          byProject: [],
+          sessions: [],
+          recentSessions: [],
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(content.querySelector(".console-usage-index-card")).toBeNull();
+      expect(content.querySelector(".console-muted")).not.toBeNull();
     } finally {
       dispose();
     }

@@ -35,6 +35,7 @@ import {
 import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation-cli-options.js";
 import { resolveCliTextInput } from "./delegation-cli-text-input.js";
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
+import { LOCAL_CLI_CLIENT_NAME } from "./external-clients.js";
 import type { GroupRoomHost } from "./group-room-host.js";
 
 export const GROUP_CLI_LIST = "/v1/group/list";
@@ -223,6 +224,12 @@ export function routeGroupCliRequest(
   }
   if (route !== GROUP_CLI_POST) {
     throw invalid("Unknown group route");
+  }
+  if (auth?.kind === "external-client" && auth.client === LOCAL_CLI_CLIENT_NAME) {
+    throw new DelegationControlError(
+      "FORBIDDEN",
+      "Local CLI credentials cannot post group messages. Post as the human user in the UI, or register an explicit dispatch client for scripts and integrations. Managed sessions must keep CODEXHOST_RUNTIME_ENDPOINT, CODEXHOST_RUNTIME_TOKEN and CODEXHOST_THREAD_ID instead of clearing them.",
+    );
   }
   const { handles = [], callerThreadId, ...post } = body;
   if (auth?.kind === "agent" && post.notice === true) {

@@ -81,6 +81,10 @@ Antigravity 通过官方 `agy acp`（要求 `agy >= 1.5.8`，已用本机 `1.5.9
 - **历史派生（Fork / Rollback）**：`agy acp` 1.5.9 未提供 `session/fork` RPC。Adapter 克隆原生 SQLite，按用户输入或已结算的独立唤醒边界裁剪并同步 `conversation_summaries.db`，再经 `session/resume` 打开派生会话。若迟到的独立唤醒在原生步序上夹在应保留的用户 Turn 中间，Adapter 拒绝会切掉该用户 Turn 续段的切点，不修改源会话。Rollback 只在空闲态可用；运行中 Fork 仅支持当前会话已确认、严格早于活动 Turn 的用户检查点，要求源库为 WAL 且无正在运行的子代理。
 - **压缩与实时命令**：命令目录保留内置 `antigravity.compact`（`/compact`）并通过 ACP `available_commands_update` 合并原生实时命令。在 ACP 模式下，`/compact` 作为原生斜杠命令随 `session/prompt` 发送给 `agy acp` 执行；ACP 流本身不推送旧 PrintMode 专有的“进行中” `checkpoint` 通知，但 Adapter 会从原生 SQLite 已提交的 `step_type = 23`（`DONE` / `ERROR`）记录中投影已结算的 `contextCompaction` Item（包括被动自动压缩与 `/compact`，覆盖实时轮内/轮末、前台 Plan 续接、同轮插话、prompt 在途唤醒运行及历史回放），不以用量回落或文本内容猜测进行中状态。
 
+## Command Code 原生接入
+
+Command Code（`command-code`，`command-code acp`）通过 ACP v1 接入，每个 Session 一个子进程；可用性检查只运行 `--version` 与 `status --json`，完整检查打开临时原生 Session 读取 Model、Effort 与权限模式。Model/Effort 通过 `session/set_config_option` 写入并以回执确认，权限模式通过 `session/set_mode`，`unattended-full-access` 新建后选择并核对 `bypass`。Taste 由原生 `~/.commandcode/taste/taste.md`、项目 `.commandcode/taste/taste.md` 与 `tasteLearning` 设置自动生效，ACP 没有逐 Session Taste 选择器，插件不改写配置也不传 `--skip-onboarding`。Turn 身份取原生 V3 转录中首条可见用户消息的 `meta.messageId`（`u:<id>`），历史直接解析 `~/.commandcode/projects/<project>/<sessionId>.jsonl`；`ask_user_question` 通过 `session/request_permission` 的 `option_<n>` 选项映射为单选 Question。没有 Fork/回滚、会话导入、Subagent 转写、自主 Turn、请求级计量或账号额度；站内登录仅支持 API Key 槽位。详见 [Command Code 接入](command-code/command-code-harness-integration.md)。
+
 ## Copilot 原生接入
 
 Copilot 使用官方 SDK 连接实际安装的 headless CLI，保留目标 Host 的原生认证和配置。本机验证为 SDK 1.0.25 / CLI 1.0.102 / macOS arm64 / gh-cli；目录为空时仍保留原生 auto，不编造 Model 或 Thinking 选项。原生会话、历史派生和公共接收委派已有实测，Desktop 及剩余自主/后台矩阵尚未完成。详见 [Copilot 接入与验证边界](copilot/copilot-harness-integration.md)。

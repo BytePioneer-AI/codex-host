@@ -243,9 +243,6 @@ export function GroupMemberManagement({
   const [editingNameId, setEditingNameId] = useState<string | null>(null);
   const [nameDrafts, setNameDrafts] = useState<Record<string, string>>({});
   const [savingNameId, setSavingNameId] = useState<string | null>(null);
-  const [togglingVisibilityIds, setTogglingVisibilityIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   const [configsByMemberId, setConfigsByMemberId] = useState<
     Readonly<Record<string, GroupMemberConfigSnapshot>>
   >(() => memberConfigCache.getSnapshot(room.roomId).snapshots);
@@ -381,7 +378,7 @@ export function GroupMemberManagement({
       cancelInlineEdit(member.memberId);
       return;
     }
-    if (savingNameId !== null || togglingVisibilityIds.has(member.memberId)) {
+    if (savingNameId !== null) {
       return;
     }
     setSavingNameId(member.memberId);
@@ -406,14 +403,9 @@ export function GroupMemberManagement({
   };
 
   const toggleMemberSidebarVisibility = async (member: GroupMember): Promise<void> => {
-    if (
-      !memberSidebarVisibilitySupported ||
-      savingNameId === member.memberId ||
-      togglingVisibilityIds.has(member.memberId)
-    ) {
+    if (!memberSidebarVisibilitySupported || savingNameId === member.memberId) {
       return;
     }
-    setTogglingVisibilityIds((prev) => new Set(prev).add(member.memberId));
     setMemberErrors((prev) => {
       const { [member.memberId]: _cleared, ...rest } = prev;
       return rest;
@@ -427,13 +419,6 @@ export function GroupMemberManagement({
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       setMemberErrors((prev) => ({ ...prev, [member.memberId]: message }));
-    } finally {
-      setTogglingVisibilityIds((prev) => {
-        if (!prev.has(member.memberId)) return prev;
-        const next = new Set(prev);
-        next.delete(member.memberId);
-        return next;
-      });
     }
   };
 
@@ -563,8 +548,7 @@ export function GroupMemberManagement({
               runtime.status === "running" ||
               runtime.status === "needs-you" ||
               snapshot?.running === true;
-            const nameBusy =
-              savingNameId === member.memberId || togglingVisibilityIds.has(member.memberId);
+            const nameBusy = savingNameId === member.memberId;
             const configBusy = savingConfigByMember.has(member.memberId);
             const configDisabled = isBusy || configBusy || isMemberOffline;
             const justSaved = savedMemberIds.has(member.memberId);

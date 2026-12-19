@@ -244,6 +244,10 @@ function ModelRetryItem({
 
 /** Persistent, turn-positioned feedback for a terminal failure. */
 function TurnErrorItem({ node, t }: { node: TurnErrorNode; t: ChatViewSlotProps["t"] }) {
+  // Native Codex reports this as a failed turn, possibly without any saved answer.
+  const outputLimit =
+    node.code === "nativeFailed" &&
+    node.message === "Incomplete response returned, reason: max_output_tokens";
   return (
     <div className={css.turnErrorRow} role="status">
       <StateDot state="error" className={css.turnErrorDot} />
@@ -253,9 +257,23 @@ function TurnErrorItem({ node, t }: { node: TurnErrorNode; t: ChatViewSlotProps[
             ? t("message.accountStopped")
             : t("message.turnError")}
         </span>
-        <span className={css.turnErrorMessage}>{failureMessage(node.message, node.code, t)}</span>
+        <span className={css.turnErrorMessage}>
+          {outputLimit
+            ? t("message.failure.outputLimit")
+            : failureMessage(node.message, node.code, t)}
+        </span>
+        {outputLimit && (
+          <details className={css.retryRow}>
+            <summary className={css.retrySummary}>{t("message.failure.details")}</summary>
+            <div className={css.turnErrorMessage}>
+              <code>{node.code}</code> · {node.message}
+            </div>
+          </details>
+        )}
       </div>
-      {node.code !== undefined && <code className={css.turnErrorCode}>{node.code}</code>}
+      {!outputLimit && node.code !== undefined && (
+        <code className={css.turnErrorCode}>{node.code}</code>
+      )}
     </div>
   );
 }

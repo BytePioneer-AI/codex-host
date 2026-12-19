@@ -564,12 +564,18 @@ export function HeroLocationWorkspacePicker({
     setLocationHighlight((prev) =>
       filteredLocations.length === 0 ? -1 : prev >= filteredLocations.length ? 0 : prev,
     );
+    if (hoveredLocationIndexRef.current >= filteredLocations.length) {
+      hoveredLocationIndexRef.current = -1;
+    }
   }, [filteredLocations.length]);
 
   useEffect(() => {
     setProjectHighlight((prev) =>
       projectRows.length === 0 ? -1 : prev >= projectRows.length ? 0 : prev,
     );
+    if (hoveredProjectIndexRef.current >= projectRows.length) {
+      hoveredProjectIndexRef.current = -1;
+    }
   }, [projectRows.length]);
 
   const hasRemoteLocations = locations.length > 1;
@@ -714,7 +720,7 @@ export function HeroLocationWorkspacePicker({
           : hoveredLocationIndexRef.current >= 0
             ? hoveredLocationIndexRef.current
             : 0;
-      const target = filteredLocations[idx];
+      const target = filteredLocations[idx] ?? filteredLocations[0];
       if (target !== undefined) handleSelectLocation(target);
     }
   };
@@ -741,7 +747,7 @@ export function HeroLocationWorkspacePicker({
           : hoveredProjectIndexRef.current >= 0
             ? hoveredProjectIndexRef.current
             : 0;
-      const target = projectRows[idx];
+      const target = projectRows[idx] ?? projectRows[0];
       if (target !== undefined) handleSelectProject(target.id);
     }
   };

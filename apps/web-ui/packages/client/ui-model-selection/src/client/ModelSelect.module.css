@@ -386,9 +386,9 @@
   transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
-.groups[data-highlight-disabled] .modelRow:has(.optionActive),
-.groups[data-highlight-disabled] .modelRow:has(.modelOption:focus-visible),
-.groups[data-highlight-disabled] .modelRow:has(.favorite:focus-visible) {
+.groups:not([data-highlight-active]) .modelRow:has(.optionActive),
+.groups:not([data-highlight-active]) .modelRow:has(.modelOption:focus-visible),
+.groups:not([data-highlight-active]) .modelRow:has(.favorite:focus-visible) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -459,8 +459,8 @@
   transition: background-color var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
-.thinkingOptions[data-highlight-disabled] .option:not(.modelOption):focus-visible,
-.thinkingOptions[data-highlight-disabled] .optionActive:not(.modelOption):not(:disabled) {
+.thinkingOptions:not([data-highlight-active]) .option:not(.modelOption):focus-visible,
+.thinkingOptions:not([data-highlight-active]) .optionActive:not(.modelOption):not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 

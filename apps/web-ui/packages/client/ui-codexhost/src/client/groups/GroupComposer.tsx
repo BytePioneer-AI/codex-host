@@ -1243,8 +1243,20 @@ export const GroupComposer = memo(function GroupComposer({
               disabled={mentionLeaving || mentionKeyboardNav}
               role="listbox"
               onPointerMove={(event) => {
-                if (event.pointerType !== "touch" && mentionKeyboardNav) {
+                if (mentionLeaving || event.pointerType === "touch") return;
+                if (mentionKeyboardNav) {
                   setMentionKeyboardNav(false);
+                }
+                const rawIndex =
+                  event.target instanceof Element
+                    ? event.target.closest<HTMLElement>("[data-mention-index]")?.dataset
+                        .mentionIndex
+                    : undefined;
+                if (rawIndex !== undefined) {
+                  const idx = Number(rawIndex);
+                  if (Number.isInteger(idx) && idx >= 0 && idx < mentionCandidates.length) {
+                    setMentionIndex((prev) => (prev === idx ? prev : idx));
+                  }
                 }
               }}
               onPointerLeave={() => {
@@ -1275,6 +1287,7 @@ export const GroupComposer = memo(function GroupComposer({
                         role="option"
                         aria-selected={idx === renderedMention.activeIndex}
                         data-slide-item=""
+                        data-mention-index={idx}
                         style={
                           item.kind === "member"
                             ? ({

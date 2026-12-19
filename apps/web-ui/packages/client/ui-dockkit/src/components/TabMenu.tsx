@@ -49,6 +49,8 @@ export interface TabMenuProps {
     readonly disabled: boolean;
     readonly onSelect: () => void;
   }[];
+  /** Fired as soon as dismissal begins, before the exit animation finishes. */
+  readonly onCloseStart?: (() => void) | undefined;
   /** Dismiss without acting. */
   readonly onDismiss: () => void;
   /** Embedder items, rendered after the kit's own; absent means none. */
@@ -89,6 +91,7 @@ export function TabMenu({
   onFloat,
   onClose,
   bulkActions,
+  onCloseStart,
   onDismiss,
   extras,
 }: TabMenuProps): ReactNode {
@@ -150,8 +153,9 @@ export function TabMenu({
         focusWithoutRing(anchor);
       }
       setClosing(true);
+      onCloseStart?.();
     },
-    [anchor],
+    [anchor, onCloseStart],
   );
 
   const dismissMenu = useCallback(() => {

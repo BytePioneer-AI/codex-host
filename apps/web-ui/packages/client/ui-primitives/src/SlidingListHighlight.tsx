@@ -74,6 +74,7 @@ export const SlidingListHighlight = forwardRef<HTMLDivElement, SlidingListHighli
       visibleRef.current = false;
       activeRowRef.current = null;
       lastGeomRef.current = null;
+      containerRef.current?.removeAttribute("data-highlight-active");
       const indicator = indicatorRef.current;
       if (indicator) indicator.style.opacity = "0";
     }, []);
@@ -115,6 +116,7 @@ export const SlidingListHighlight = forwardRef<HTMLDivElement, SlidingListHighli
         indicator.style.height = `${height}px`;
         indicator.style.opacity = "1";
       }
+      container.setAttribute("data-highlight-active", "");
       activeRowRef.current = row;
       lastGeomRef.current = { top, height };
     }, []);

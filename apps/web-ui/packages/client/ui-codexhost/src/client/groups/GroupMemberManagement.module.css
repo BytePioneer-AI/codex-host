@@ -812,3 +812,20 @@
     padding: 0 8px;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .addMemberBtn,
+  .card,
+  .nameTrigger,
+  .editNameIcon,
+  .nameInput,
+  .saveNameBtn,
+  .actionIconBtn {
+    transition: none;
+  }
+
+  .dotRunning,
+  .skeletonBar {
+    animation: none;
+  }
+}

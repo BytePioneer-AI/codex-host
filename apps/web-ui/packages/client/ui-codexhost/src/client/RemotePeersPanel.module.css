@@ -803,6 +803,24 @@
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  animation: modalTabPanelEnter var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+@keyframes modalTabPanelEnter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--dsw-enter-offset));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modalTabPanel {
+    animation: none;
+  }
 }
 
 .sshInlineGrid {
@@ -865,14 +883,36 @@
   font-weight: 400;
 }
 
+.sshAdvancedCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.sshAdvancedCollapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.sshAdvancedCollapseInner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.sshAdvancedCollapse[data-open="true"] .sshAdvancedCollapseInner {
+  transform: translateY(0);
+}
+
 .sshAdvancedPanel {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 9px;
-  background: var(--dsw-alias-bg-layer-1);
+  padding: 4px 0 2px;
   min-width: 0;
 }
 
@@ -882,6 +922,10 @@
   gap: 8px;
   cursor: pointer;
   min-width: 0;
+}
+
+.sshCheckboxRow > :first-child {
+  margin-top: 1px;
 }
 
 .sshCheckboxLabel {
@@ -1503,6 +1547,15 @@
   transition: background-color 120ms ease;
 }
 
+.projectRow > :first-child {
+  margin-top: 2px;
+}
+
+.projectRow > :last-child {
+  flex: 1;
+  min-width: 0;
+}
+
 .projectRow:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
@@ -1581,10 +1634,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 11px 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 9px;
-  background: var(--dsw-alias-bg-layer-1);
+  padding: 12px 0 0;
+  border-top: 1px solid var(--dsw-alias-border-l2);
   min-width: 0;
 }
 
@@ -1814,6 +1865,18 @@
   cursor: default;
 }
 
+.meshHostRow > :last-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.meshHostLabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .meshHostRow .projectCheckbox {
   margin: 0;
   accent-color: var(--dsw-alias-label-primary);
@@ -1969,6 +2032,31 @@
 .reportDismissButton:hover {
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
+}
+
+.pairingDetailsCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.pairingDetailsCollapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.pairingDetailsCollapseInner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.pairingDetailsCollapse[data-open="true"] .pairingDetailsCollapseInner {
+  transform: translateY(0);
 }
 
 .pairingStepList {
@@ -3428,7 +3516,11 @@
   .syncEdgeGroup,
   .syncEdgeRail,
   .syncEdgeChevron,
-  .syncResultChevron {
+  .syncResultChevron,
+  .sshAdvancedCollapse,
+  .sshAdvancedCollapseInner,
+  .pairingDetailsCollapse,
+  .pairingDetailsCollapseInner {
     transition: none;
   }
 }

@@ -262,7 +262,7 @@ export const zh = {
   "toast.stoppedAndArchived": "已停止并归档，可",
   "archive.confirm.title": "停止并归档此会话？",
   "archive.confirm.desc":
-    "“{title}”仍有正在进行的工作。归档会先停止这些工作；之后可在侧栏筛选“全部对话（显示已归档）”中恢复会话，被停止的工作不会自动继续。",
+    "“{title}”仍有正在进行的工作。归档会先停止这些工作；之后可在侧栏“视图选项 → 归档 → 全部”中恢复会话，被停止的工作不会自动继续。",
   "archive.confirm.activity": "将被停止的工作",
   "archive.confirm.turn": "进行中的回合",
   "archive.confirm.subagents.one": "{n} 个运行中的子智能体：{names}",
@@ -604,7 +604,7 @@ export const en = {
   "toast.stoppedAndArchived": "Session stopped and archived. You can ",
   "archive.confirm.title": "Stop and archive this session?",
   "archive.confirm.desc":
-    "“{title}” still has work in progress. Archiving stops it first; you can restore the session later from the “All conversations (show archived)” filter in the sidebar, and the stopped work will not resume on its own.",
+    "“{title}” still has work in progress. Archiving stops it first; you can restore the session later from “View options → Archived → All” in the sidebar, and the stopped work will not resume on its own.",
   "archive.confirm.activity": "Work that will be stopped",
   "archive.confirm.turn": "The turn in progress",
   "archive.confirm.subagents.one": "{n} running subagent: {names}",

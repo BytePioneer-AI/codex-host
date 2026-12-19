@@ -3503,6 +3503,12 @@ function WorkspaceBrowserContent({
         ? undefined
         : nativeSections.find(({ workspaceIds }) => workspaceIds?.includes(workspaceId) === true));
     if (section) actions.setSectionExpanded(`native-section:${section.id}`, true);
+    if (workspaceId !== undefined) {
+      actions.setGroupExpanded(workspaceId, true);
+      if (!section && !pinnedWorkspaceIds.includes(workspaceId)) {
+        actions.setSectionExpanded(WORKSPACES_SECTION_KEY, true);
+      }
+    }
     setActivityViewOpen(false);
     setRevealSessionId(sessionId);
     setQuery("");
@@ -3917,7 +3923,7 @@ function WorkspaceBrowserContent({
               t={t}
             />
           )}
-          {!wide && (directoryFlowAvailable || hasRemotePeers) && (
+          {(!wide || activityViewOpen) && (directoryFlowAvailable || hasRemotePeers) && (
             <Tooltip
               label={t("workspace.add")}
               shortcutKeys={addShortcut?.keys}
@@ -3932,7 +3938,7 @@ function WorkspaceBrowserContent({
                 aria-keyshortcuts={addShortcut?.aria}
                 onClick={openCreateWorkspace}
               >
-                <FolderPlus size={17} strokeWidth={1.7} aria-hidden="true" />
+                <FolderPlus size={wide ? 14 : 17} strokeWidth={1.7} aria-hidden="true" />
               </button>
             </Tooltip>
           )}

@@ -3066,7 +3066,7 @@ function WorkspaceBrowserContent({
     workspaceStreamState,
   ]);
   const resetHostScope = (): void => {
-    updateHostScopeFilter(resetHostScopeFilter());
+    updateHostScopeFilter(resetHostScopeFilter(hostScopeFilter));
   };
   const hasRemote = useMemo(() => hasRemoteWorkspaces(orderedWorkspaces), [orderedWorkspaces]);
   const hasRemotePeers = useMemo(

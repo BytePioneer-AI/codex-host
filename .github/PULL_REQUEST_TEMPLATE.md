@@ -8,7 +8,7 @@
 
 ## UI Demo
 
-<!-- 涉及可见 UI 改动（Web / Desktop / Android / Renderer / Console）时，请附带脱敏后的演示图（截图、GIF 或短录屏），展示关键界面与交互状态或前后对比。
+<!-- 涉及可见 UI 改动（Web / Desktop / Android / Renderer / Console）时，请附带脱敏后的改动前后对比图（截图、GIF 或短录屏），覆盖亮色与暗色，手机端可达的界面附 390px 宽度；样式规范见 DESIGN.md。
 无可见视觉变化时请填写“无 / N/A”或 `No visual changes: <原因>`。请勿上传 Token、Cookie 或未脱敏隐私信息。 -->
 
 ## Test plan

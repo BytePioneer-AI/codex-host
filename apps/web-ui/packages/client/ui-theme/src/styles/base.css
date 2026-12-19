@@ -38,6 +38,7 @@
   --dsw-radius-lg: 14px;
   --dsw-radius-xl: 18px;
   --dsw-radius-panel: 22px;
+  --dsw-radius-pill: 999px;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -6229,6 +6229,30 @@ export class AppServerHost {
       );
     }
     const result = isRecord(response.result) ? response.result : null;
+    // Ask the official runtime whether an account is present instead of
+    // reading auth.json: credentials may live in a keyring, the
+    // environment, or a provider that needs no OpenAI auth. Only a
+    // server that requires OpenAI auth and reports no account counts as
+    // not logged in; an unimplemented or failing account/read leaves
+    // the previous ready behaviour in place.
+    const accountResponse = await this.#requestOfficial("account/read", {
+      refreshToken: false,
+    }).catch(() => undefined);
+    const account =
+      isRecord(accountResponse) && isRecord(accountResponse.result) ? accountResponse.result : null;
+    if (account?.requiresOpenaiAuth === true && account.account === null) {
+      return {
+        harnessId: input.harnessId,
+        inspection: {
+          status: "unavailable",
+          error: {
+            code: "authenticationRequired",
+            message: "Official Codex is not logged in. Run `codex login`, then try again.",
+            retryable: false,
+          },
+        },
+      };
+    }
     const data = result && Array.isArray(result.data) ? result.data : [];
     const thinkingById = new Map<ReturnType<typeof harnessThinkingOptionIdSchema.parse>, string>();
     const models = data.flatMap((candidate) => {
@@ -6495,29 +6519,57 @@ export class AppServerHost {
               : undefined;
           })
         : undefined;
-    const digest = createHash("sha256")
-      .update(
-        JSON.stringify({
-          task: input.task,
-          ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
-          cwd: input.cwd,
-          model: explicitModel ? [explicitModel.id, explicitModel.serviceTier ?? null] : null,
-          thinkingOptionId: input.thinkingOptionId ?? null,
-        }),
-      )
-      .digest("hex");
-    const existing = input.requestId
+    const digestFor = (model: HarnessModelRef | undefined) =>
+      createHash("sha256")
+        .update(
+          JSON.stringify({
+            task: input.task,
+            ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
+            cwd: input.cwd,
+            model: model ? [model.id, model.serviceTier ?? null] : null,
+            thinkingOptionId: input.thinkingOptionId ?? null,
+          }),
+        )
+        .digest("hex");
+    const digest = digestFor(explicitModel);
+    // A ~fast/~ultrafast string only splits into model + tier while the
+    // catalog advertises that tier. After logout the catalog is withheld
+    // and the same string parses as a literal model ID, so a replay must
+    // also match the digest stored under the other reading.
+    const replayDigests = new Set([digest]);
+    if (typeof requestedModel === "string") {
+      const suffix = /~(fast|ultrafast)$/u.exec(requestedModel);
+      if (suffix) {
+        for (const candidate of [
+          { id: requestedModel },
+          {
+            id: requestedModel.slice(0, suffix.index),
+            serviceTier: suffix[1] === "fast" ? "priority" : "ultrafast",
+          },
+        ]) {
+          const parsed = harnessModelRefSchema.safeParse(candidate);
+          if (parsed.success) replayDigests.add(digestFor(parsed.data));
+        }
+      }
+    }
+    let existing = input.requestId
       ? await this.#repository.findDelegationByRequest(input.requestId)
-      : await this.#repository.findRecentDelegation({
+      : null;
+    if (!existing && !input.requestId) {
+      for (const taskDigest of replayDigests) {
+        existing = await this.#repository.findRecentDelegation({
           parentHostThreadId: hostThreadIdSchema.parse(input.parentThreadId),
           targetHarnessId: harnessIdSchema.parse("codex"),
-          taskDigest: digest,
+          taskDigest,
           since: new Date(Date.now() - 30_000),
         });
+        if (existing) break;
+      }
+    }
     if (
       existing &&
       input.requestId &&
-      (existing.targetHarnessId !== "codex" || existing.taskDigest !== digest)
+      (existing.targetHarnessId !== "codex" || !replayDigests.has(existing.taskDigest))
     ) {
       throw new DelegationControlError(
         "INVALID_ARGUMENT",

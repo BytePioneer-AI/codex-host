@@ -73,6 +73,18 @@ async function answerOfficialChildName(
   fixture.official.stdout.write(`${JSON.stringify({ id: request.id, result: {} })}\n`);
 }
 
+async function answerOfficialAccountRead(
+  fixture: ReturnType<typeof createFixture>,
+  account: unknown,
+  requiresOpenaiAuth = true,
+): Promise<void> {
+  const request = await readJsonLine(fixture.official.stdin);
+  expect(request).toMatchObject({ method: "account/read", params: { refreshToken: false } });
+  fixture.official.stdout.write(
+    `${JSON.stringify({ id: request.id, result: { requiresOpenaiAuth, account } })}\n`,
+  );
+}
+
 async function nativeSendFixture(): Promise<{
   fixture: ReturnType<typeof createFixture>;
   api: DelegationControlApi;
@@ -1457,6 +1469,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
         },
       })}\n`,
     );
+    await answerOfficialAccountRead(fixture, {
+      type: "chatgpt",
+      email: "a@example.com",
+      accountId: "account-a",
+    });
     const inspectConfig = await readJsonLine(fixture.official.stdin);
     expect(inspectConfig).toMatchObject({
       method: "config/read",
@@ -1513,6 +1530,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
         },
       })}\n`,
     );
+    await answerOfficialAccountRead(fixture, {
+      type: "chatgpt",
+      email: "a@example.com",
+      accountId: "account-a",
+    });
     const validationConfig = await readJsonLine(fixture.official.stdin);
     expect(validationConfig).toMatchObject({
       method: "config/read",
@@ -1585,6 +1607,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
         result: { data: [{ model: "gpt-5.6-luna", isDefault: true }] },
       })}\n`,
     );
+    await answerOfficialAccountRead(fixture, {
+      type: "chatgpt",
+      email: "a@example.com",
+      accountId: "account-a",
+    });
     const configRead = await readJsonLine(fixture.official.stdin);
     expect(configRead).toMatchObject({
       method: "config/read",
@@ -1623,6 +1650,152 @@ describe("AppServerHost HarnessAdapter projection", () => {
         effective: { effectiveModel: canonicalModel },
       },
     });
+    await stopFixture(fixture);
+  });
+
+  it("reports official Codex unavailable when account/read reports no account", async () => {
+    let delegationApi: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (api) => {
+        delegationApi = api;
+        return undefined;
+      },
+    });
+    await fixture.ready;
+    await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+    if (!delegationApi) throw new Error("Delegation API was not registered");
+
+    const inspection = delegationApi.inspect({ harnessId: "codex" });
+    const modelList = await readJsonLine(fixture.official.stdin);
+    expect(modelList).toMatchObject({ method: "model/list", params: {} });
+    fixture.official.stdout.write(
+      `${JSON.stringify({
+        id: modelList.id,
+        result: { data: [{ model: "gpt-5", displayName: "GPT-5" }] },
+      })}\n`,
+    );
+    await answerOfficialAccountRead(fixture, null);
+    await expect(inspection).resolves.toMatchObject({
+      harnessId: "codex",
+      inspection: {
+        status: "unavailable",
+        error: { code: "authenticationRequired", retryable: false },
+      },
+    });
+    await expect(readJsonLine(fixture.official.stdin)).rejects.toThrow();
+    await stopFixture(fixture);
+  });
+
+  it("stays ready when account/read needs no OpenAI auth and reports no account", async () => {
+    let delegationApi: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (api) => {
+        delegationApi = api;
+        return undefined;
+      },
+    });
+    await fixture.ready;
+    await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+    if (!delegationApi) throw new Error("Delegation API was not registered");
+
+    const inspection = delegationApi.inspect({ harnessId: "codex" });
+    const modelList = await readJsonLine(fixture.official.stdin);
+    expect(modelList).toMatchObject({ method: "model/list", params: {} });
+    fixture.official.stdout.write(
+      `${JSON.stringify({
+        id: modelList.id,
+        result: { data: [{ model: "gpt-5", displayName: "GPT-5", isDefault: true }] },
+      })}\n`,
+    );
+    await answerOfficialAccountRead(fixture, null, false);
+    const inspectConfig = await readJsonLine(fixture.official.stdin);
+    expect(inspectConfig).toMatchObject({
+      method: "config/read",
+      params: { includeLayers: false },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: inspectConfig.id, result: { config: {}, origins: {} } })}\n`,
+    );
+    await expect(inspection).resolves.toMatchObject({
+      harnessId: "codex",
+      inspection: { status: "ready" },
+    });
+    await stopFixture(fixture);
+  });
+
+  it("returns the existing child on a ~fast replay after logout hides the catalog", async () => {
+    let delegationApi: DelegationControlApi | undefined;
+    const fixture = createFixture({
+      onDelegationApi: (api) => {
+        delegationApi = api;
+        return undefined;
+      },
+    });
+    await fixture.ready;
+    await vi.waitFor(async () => expect(await fixture.mappingStore.listThreads()).toEqual([]));
+    if (!delegationApi) throw new Error("Delegation API was not registered");
+    const start = {
+      harnessId: "codex" as const,
+      task: "review auth",
+      cwd: "/synthetic",
+      parentThreadId: "parent-thread",
+      requestId: "fast-replay-request",
+      model: "gpt-5~fast",
+    };
+    const answerModelList = async () => {
+      const modelList = await readJsonLine(fixture.official.stdin);
+      expect(modelList).toMatchObject({ method: "model/list", params: {} });
+      fixture.official.stdout.write(
+        `${JSON.stringify({
+          id: modelList.id,
+          result: {
+            data: [
+              {
+                model: "gpt-5",
+                displayName: "GPT-5",
+                isDefault: true,
+                serviceTiers: [{ id: "priority" }],
+              },
+            ],
+          },
+        })}\n`,
+      );
+    };
+
+    const pending = delegationApi.start(start);
+    await answerModelList();
+    await answerOfficialAccountRead(fixture, {
+      type: "chatgpt",
+      email: "a@example.com",
+      accountId: "account-a",
+    });
+    const inspectConfig = await readJsonLine(fixture.official.stdin);
+    expect(inspectConfig).toMatchObject({ method: "config/read" });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: inspectConfig.id, result: { config: {}, origins: {} } })}\n`,
+    );
+    await answerOfficialParentCwd(fixture);
+    const threadStart = await readJsonLine(fixture.official.stdin);
+    expect(threadStart).toMatchObject({
+      method: "thread/start",
+      params: { model: "gpt-5", serviceTier: "priority" },
+    });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: threadStart.id, result: { thread: { id: "fast-child" } } })}\n`,
+    );
+    await answerOfficialChildName(fixture);
+    const turnStart = await readJsonLine(fixture.official.stdin);
+    expect(turnStart).toMatchObject({ method: "turn/start" });
+    fixture.official.stdout.write(
+      `${JSON.stringify({ id: turnStart.id, result: { turn: { id: "fast-turn" } } })}\n`,
+    );
+    await expect(pending).resolves.toMatchObject({ threadId: "fast-child", turnId: "fast-turn" });
+
+    const replay = delegationApi.start(start);
+    await answerModelList();
+    await answerOfficialAccountRead(fixture, null);
+    await expect(replay).resolves.toMatchObject({ threadId: "fast-child", turnId: "fast-turn" });
+    expect(fixture.official.stdin.readableLength).toBe(0);
     await stopFixture(fixture);
   });
 
@@ -2612,6 +2785,18 @@ describe("AppServerHost HarnessAdapter projection", () => {
       for (const line of chunk.toString("utf8").split("\n")) {
         if (!line) continue;
         const message = JSON.parse(line) as JsonObject;
+        if (message.method === "account/read") {
+          fixture.official.stdout.write(
+            `${JSON.stringify({
+              id: message.id,
+              result: {
+                requiresOpenaiAuth: true,
+                account: { type: "chatgpt", email: "a@example.com", accountId: "account-a" },
+              },
+            })}\n`,
+          );
+          continue;
+        }
         if (message.method !== "account/rateLimits/read") continue;
         fixture.official.stdout.write(
           `${JSON.stringify({
@@ -2774,6 +2959,22 @@ describe("AppServerHost HarnessAdapter projection", () => {
           accounts: [],
         }),
       },
+    });
+    fixture.official.stdin.on("data", (chunk: Buffer) => {
+      for (const line of chunk.toString("utf8").split("\n")) {
+        if (!line) continue;
+        const message = JSON.parse(line) as JsonObject;
+        if (message.method !== "account/read") continue;
+        fixture.official.stdout.write(
+          `${JSON.stringify({
+            id: message.id,
+            result: {
+              requiresOpenaiAuth: true,
+              account: { type: "chatgpt", email: "a@example.com", accountId: "account-a" },
+            },
+          })}\n`,
+        );
+      }
     });
     fixture.official.stdout.write(
       `${JSON.stringify({

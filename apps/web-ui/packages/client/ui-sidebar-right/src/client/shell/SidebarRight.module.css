@@ -411,6 +411,7 @@
 
 :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global([data-phone]) .panel :global([data-dockkit-empty]) {
+  /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
   box-shadow:
     -8px 0 24px rgb(15 17 21 / 0.14),
     -1px 0 0 rgb(15 17 21 / 0.06);
@@ -418,6 +419,7 @@
 
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-pane-frame]),
 :global(body[data-ds-dark-theme]) :global([data-phone]) .panel :global([data-dockkit-empty]) {
+  /* ui-style-allow: directional left-edge push shadow; no horizontal --dsw-elevation-* token exists */
   box-shadow:
     -12px 0 32px rgb(0 0 0 / 0.45),
     -1px 0 0 rgb(255 255 255 / 0.08);

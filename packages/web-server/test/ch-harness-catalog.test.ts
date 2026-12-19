@@ -868,3 +868,88 @@ it("gives explicit refresh a longer inspection timeout than normal reads", async
   );
   assert.deepEqual(refreshed.failures, []);
 });
+
+it("keeps full sessionCatalog on normal reads and preserves session-confirmed thinking capabilities on refresh", async (t) => {
+  const { host, catalog } = fixture();
+  t.after(() => catalog.close());
+  nativeCodex(host);
+
+  const request = host.request.bind(host);
+  let includeC = false;
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.harnessId === "fake") {
+      return {
+        status: "ready",
+        catalog: {
+          models: [
+            {
+              ref: { id: "model-a" },
+              label: "Model A",
+              supportedThinkingOptionIds: ["low"],
+            },
+            ...(includeC
+              ? [
+                  { ref: { id: "model-b" }, label: "Model B" },
+                  { ref: { id: "model-c" }, label: "Model C" },
+                ]
+              : []),
+          ],
+          defaultModel: { id: "model-a" },
+          thinkingOptions: [{ id: "low", label: "Low" }],
+          defaultThinkingOptionId: "low",
+          thinkingOptionsScope: "activeModel",
+        },
+        permissionModes: host.inspection.permissionModes,
+        capabilities: host.inspection.capabilities,
+      } as T;
+    }
+    return request<T>(method, params);
+  };
+
+  await catalog.models();
+  const sessionCatalog = {
+    models: [
+      { ref: { id: "model-a" }, label: "Model A" },
+      {
+        ref: { id: "model-b" },
+        label: "Model B",
+        supportedThinkingOptionIds: ["high"],
+      },
+    ],
+    defaultModel: { id: "model-b" },
+    thinkingOptions: [{ id: "high", label: "High" }],
+    defaultThinkingOptionId: "high",
+    thinkingOptionsScope: "activeModel" as const,
+  };
+
+  // Normal read must keep the full session list even when the cached global list only has model-a.
+  const normalRead = await catalog.sessionModels("fake", sessionCatalog, { id: "model-a" });
+  const normalFakeGroup = normalRead.groups.find((group) => group.id === "fake");
+  assert.deepEqual(
+    normalFakeGroup?.models.map((model) => model.id),
+    ["model-a", "model-b"],
+  );
+
+  // Explicit refresh adds model-c while keeping session-confirmed thinking on model-b and global-confirmed on model-a.
+  includeC = true;
+  const refreshed = await catalog.sessionModels(
+    "fake",
+    sessionCatalog,
+    { id: "model-b" },
+    true,
+    "fake",
+  );
+  const refreshedFakeGroup = refreshed.groups.find((group) => group.id === "fake");
+  assert.deepEqual(
+    refreshedFakeGroup?.models.map((model) => model.id),
+    ["model-a", "model-b", "model-c"],
+  );
+  assert.deepEqual(refreshedFakeGroup?.models.find((m) => m.id === "model-a")?.reasoning, {
+    efforts: [{ id: "low", name: "Low" }],
+    defaultEffort: "low",
+  });
+  assert.deepEqual(refreshedFakeGroup?.models.find((m) => m.id === "model-b")?.reasoning, {
+    efforts: [{ id: "high", name: "High" }],
+    defaultEffort: "high",
+  });
+});

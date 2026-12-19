@@ -951,10 +951,38 @@ function hasUsableModelCatalog(
   return catalog !== undefined && catalog.models.length > 0;
 }
 
+function appendCatalogModel(
+  models: HarnessModelCatalog["models"],
+  thinkingOptions: HarnessModelCatalog["thinkingOptions"],
+  thinkingById: Map<string, HarnessModelCatalog["thinkingOptions"][number]>,
+  source: HarnessModelCatalog,
+  entry: HarnessModelCatalog["models"][number],
+): void {
+  for (const id of entry.supportedThinkingOptionIds ?? []) {
+    if (thinkingById.has(id)) continue;
+    const opt = source.thinkingOptions.find((candidate) => candidate.id === id);
+    if (opt) {
+      thinkingOptions.push(opt);
+      thinkingById.set(id, opt);
+    }
+  }
+  models.push({
+    ...entry,
+    ...(entry.supportedThinkingOptionIds
+      ? {
+          supportedThinkingOptionIds: entry.supportedThinkingOptionIds.filter((id) =>
+            thinkingById.has(id),
+          ),
+        }
+      : {}),
+  });
+}
+
 function mergeInspectedAndSessionCatalog(
   inspected: HarnessModelCatalog | undefined,
   session: HarnessModelCatalog | undefined,
   activeModel?: HarnessModelRef,
+  preserveExtraFromSession?: (entry: HarnessModelCatalog["models"][number]) => boolean,
 ): HarnessModelCatalog | undefined {
   if (!hasUsableModelCatalog(inspected)) {
     return hasUsableModelCatalog(session) ? session : undefined;
@@ -991,24 +1019,17 @@ function mergeInspectedAndSessionCatalog(
   if (activeModel && !catalogModelForRef({ ...inspected, models, thinkingOptions }, activeModel)) {
     const activeEntry = catalogModelForRef(session, activeModel);
     if (activeEntry) {
-      for (const id of activeEntry.supportedThinkingOptionIds ?? []) {
-        if (thinkingById.has(id)) continue;
-        const opt = session.thinkingOptions.find((candidate) => candidate.id === id);
-        if (opt) {
-          thinkingOptions.push(opt);
-          thinkingById.set(id, opt);
-        }
+      appendCatalogModel(models, thinkingOptions, thinkingById, session, activeEntry);
+    }
+  }
+  if (preserveExtraFromSession) {
+    for (const entry of session.models) {
+      if (
+        preserveExtraFromSession(entry) &&
+        !catalogModelForRef({ ...inspected, models, thinkingOptions }, entry.ref)
+      ) {
+        appendCatalogModel(models, thinkingOptions, thinkingById, session, entry);
       }
-      models.push({
-        ...activeEntry,
-        ...(activeEntry.supportedThinkingOptionIds
-          ? {
-              supportedThinkingOptionIds: activeEntry.supportedThinkingOptionIds.filter((id) =>
-                thinkingById.has(id),
-              ),
-            }
-          : {}),
-      });
     }
   }
   return {
@@ -2559,11 +2580,11 @@ export function installRendererBindingProbe(
       const modelCatalog =
         !refresh && current.phase === "locked" && mounted.sessionCatalog
           ? mounted.sessionCatalog
-          : mergeInspectedAndSessionCatalog(
+          : (mergeInspectedAndSessionCatalog(
               readyInspection?.catalog,
               current.phase === "locked" ? mounted.sessionCatalog : undefined,
               previousModel,
-            )!;
+            ) ?? readyInspection!.catalog);
       const previousModelAvailable =
         previousModel !== undefined &&
         catalogModelForRef(modelCatalog, previousModel) !== undefined;
@@ -3170,11 +3191,17 @@ export function installRendererBindingProbe(
           throw new Error("External Harness did not confirm an effective Model");
         }
         effectiveModel = state.effectiveModel;
+        const previousSessionCatalog = mounted.sessionCatalog;
         const sessionCatalog = await inspectThreadModelCatalog(client, threadId, agent);
         if (!isCurrent()) return;
         mounted.sessionCatalog = sessionCatalog;
         confirmedCatalog =
-          mergeInspectedAndSessionCatalog(sessionCatalog, catalog, effectiveModel) ?? catalog;
+          mergeInspectedAndSessionCatalog(
+            sessionCatalog,
+            catalog,
+            effectiveModel,
+            (entry) => !catalogModelForRef(previousSessionCatalog, entry.ref),
+          ) ?? catalog;
         if (!catalogModelForRef(confirmedCatalog, effectiveModel)) {
           throw new Error("External Harness activated a Model outside the current catalog");
         }

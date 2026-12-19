@@ -30,10 +30,18 @@ function mergeSessionModelGroup(
   inspectedGroup: ModelGroup,
   sessionGroup: ModelGroup,
   preferredModelKey?: string,
+  confirmedSessionThinkingIds?: ReadonlySet<string>,
 ): ModelGroup {
   const sessionById = new Map(sessionGroup.models.map((model) => [model.id, model]));
   const models = inspectedGroup.models.map((model) => {
     const sessionModel = sessionById.get(model.id);
+    if (confirmedSessionThinkingIds?.has(model.id)) {
+      if (sessionModel?.reasoning !== undefined) {
+        return { ...model, reasoning: sessionModel.reasoning };
+      }
+      const { reasoning: _projected, ...rest } = model;
+      return rest;
+    }
     if (model.reasoning === undefined && sessionModel?.reasoning !== undefined) {
       return { ...model, reasoning: sessionModel.reasoning };
     }
@@ -312,11 +320,28 @@ export class ChHarnessCatalog {
         ? this.preferences.decorate({ ...catalog, default: sessionSelection })
         : catalog;
     }
+    const refreshedThisHarness =
+      refresh && (refreshHarnessId === undefined || refreshHarnessId === harnessId);
+    const confirmedSessionThinkingIds = new Set(
+      sessionCatalog.models
+        .filter(
+          (model) =>
+            model.supportedThinkingOptionIds !== undefined ||
+            (sessionCatalog.thinkingOptionsScope !== "activeModel" &&
+              sessionCatalog.thinkingOptions.length > 0),
+        )
+        .map((model) => harnessModelRefKey(model.ref)),
+    );
     const existingIndex = base.groups.findIndex((group) => group.id === harnessId);
     const existingGroup = existingIndex >= 0 ? base.groups[existingIndex] : undefined;
     const resolvedGroup =
-      existingGroup && existingGroup.models.length > 0
-        ? mergeSessionModelGroup(existingGroup, sessionGroup, preferredModelKey)
+      refreshedThisHarness && existingGroup && existingGroup.models.length > 0
+        ? mergeSessionModelGroup(
+            existingGroup,
+            sessionGroup,
+            preferredModelKey,
+            confirmedSessionThinkingIds,
+          )
         : sessionGroup;
     const groups =
       existingIndex >= 0

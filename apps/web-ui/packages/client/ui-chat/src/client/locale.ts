@@ -238,6 +238,23 @@ export const zh = {
   "message.edit.send": "发送",
   "message.edit.sending": "正在回退并重跑…",
   "message.edit.checkHistory": "请核对当前历史后再继续；编辑文本已保留，不会自动重发。",
+  "message.rewind": "撤回到此处",
+  "message.rewind.title": "撤回到这条消息？",
+  "message.rewind.titleRunning": "停止回答并撤回到此处？",
+  "message.rewind.descSingle": "将撤回本轮对话，并将此消息退回输入框（不还原文件）。",
+  "message.rewind.descMulti":
+    "将撤回从此处起的 {count} 轮对话，并将此消息退回输入框（不还原文件）。",
+  "message.rewind.descRunningSingle":
+    "将中断当前回复、撤回本轮对话，并将此消息退回输入框（不还原文件）。",
+  "message.rewind.descRunningMulti":
+    "将中断当前回复、撤回从此处起的 {count} 轮对话，并将此消息退回输入框（不还原文件）。",
+  "message.rewind.confirm": "确认撤回",
+  "message.rewind.confirmRunning": "停止并撤回",
+  "message.rewind.rewinding": "正在撤回…",
+  "message.rewind.cancel": "取消",
+  "message.rewind.dismiss": "关闭",
+  "message.rewind.queueBlocked": "请先清空待发队列再撤回",
+  "message.rewind.failed": "撤回未完成，请核对当前历史后重试。",
   "message.branch": "在新对话中分支",
   "message.branchFailed": "分叉未完成：{message}",
   "message.branchUnavailable": "仅可从已完成轮次的最后一条消息分支",
@@ -551,6 +568,24 @@ export const en = {
   "message.edit.sending": "Reverting and rerunning…",
   "message.edit.checkHistory":
     "Check current history before continuing. Your edit is retained and will not be resent automatically.",
+  "message.rewind": "Rewind to here",
+  "message.rewind.title": "Rewind to this message?",
+  "message.rewind.titleRunning": "Stop reply and rewind here?",
+  "message.rewind.descSingle":
+    "Removes this turn and restores the message to the input (files are not reverted).",
+  "message.rewind.descMulti":
+    "Removes {count} turns from here and restores the message to the input (files are not reverted).",
+  "message.rewind.descRunningSingle":
+    "Stops the active reply, removes this turn, and restores the message to the input (files are not reverted).",
+  "message.rewind.descRunningMulti":
+    "Stops the active reply, removes {count} turns from here, and restores the message to the input (files are not reverted).",
+  "message.rewind.confirm": "Rewind",
+  "message.rewind.confirmRunning": "Stop & rewind",
+  "message.rewind.rewinding": "Rewinding…",
+  "message.rewind.cancel": "Cancel",
+  "message.rewind.dismiss": "Dismiss",
+  "message.rewind.queueBlocked": "Clear queued messages before rewinding",
+  "message.rewind.failed": "Rewind did not complete. Check current history and try again.",
   "message.branch": "Branch into a new conversation",
   "message.branchFailed": "Fork did not complete: {message}",
   "message.branchUnavailable": "Available only on the last message of a completed turn",

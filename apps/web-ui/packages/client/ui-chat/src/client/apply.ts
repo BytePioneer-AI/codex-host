@@ -253,12 +253,18 @@ export function apply(ctx: Context): void {
           const chat = chatSource(binding);
           const conversation = ctx.uiConversation.binding(binding);
           const messageEditing = ctx.get("chatMessageEditing");
+          const messageRewind = ctx.get("chatMessageRewind");
+          const composerRestore = ctx.get("chatComposerRestore");
           const turnDiffs = ctx.get("chatTurnDiffs");
           const chatHandoff = ctx.get("chatHandoff");
           const isRemoteSession =
             String(sessionId).startsWith("web-remote:") ||
             ctx.sessions.list.getSnapshot().byId[sessionId]?.projectionValues?.remoteHost != null;
           const canFork = !isRemoteSession;
+          const canRewind =
+            messageRewind !== undefined &&
+            !isRemoteSession &&
+            ctx.sessions.subagentAddress(sessionId) === undefined;
           const saveAs = ctx.get("chatLinks")?.saveAs;
           const canHandoff =
             chatHandoff !== undefined &&
@@ -356,6 +362,11 @@ export function apply(ctx: Context): void {
             editMessage: messageEditing
               ? (seq, text) => messageEditing.send(sessionId, seq, text)
               : undefined,
+            rewindMessage: canRewind ? (seq) => messageRewind.rewind(sessionId, seq) : undefined,
+            restoreRewoundPrompt:
+              canRewind && composerRestore !== undefined
+                ? (input) => composerRestore.restoreRewoundPrompt(sessionId, input)
+                : undefined,
             forkAt: canFork
               ? (seq) => {
                   const turn = [...chat.getSnapshot().timeline.turns.values()].find(

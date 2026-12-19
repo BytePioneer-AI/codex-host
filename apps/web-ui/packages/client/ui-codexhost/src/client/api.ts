@@ -803,6 +803,19 @@ export const sentMessageEditApi = {
     ),
 };
 
+/** In-place rewind withdraws the target Turn (and later Turns) and returns its text for composer refill. */
+export const messageRewindApi = {
+  rewind: (sessionId: string, atSeq: number) =>
+    call<{
+      status: "rewound" | "rejected" | "unconfirmed";
+      text?: string;
+      rpcId?: string;
+      interrupted?: boolean;
+      turnsRemoved?: number;
+      message?: string;
+    }>("codexhost/rewindMessage", { request: { sessionId, atSeq } }),
+};
+
 /** Cross-Harness context handoff: creates a new target Thread with packaged context. */
 export const handoffApi = {
   history: (sessionId: string, beforeTurn?: number) =>

@@ -306,6 +306,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     };
   }, "ui-conversation: pending new-session draft");
   const inputHub = new InputHub(ctx, t, pendingDraft);
+  ctx.provide("chatComposerRestore", {
+    restoreRewoundPrompt: (sessionId, input) => {
+      inputHub.restoreRewoundPrompt(sessionId, input);
+    },
+  });
   ctx.effect(
     () => () => {
       inputHub.dispose();

@@ -84,6 +84,7 @@
     <string name="drawer_all_hosts">全部电脑列表</string>
     <string name="notify_stop">停止后台通知</string>
     <string name="notify_permission">请在系统设置中允许通知。</string>
+    <string name="notify_network_confirm">网络已变化。HTTP 会明文传输 %1$s 的凭据，请仅在可信网络中重新开启。</string>
     <string name="notify_network_lost">网络已变化，请重新开启后台通知。</string>
     <string name="notify_failed">请检查配对、电脑地址及通知权限。</string>
     <string name="notify_ongoing">显示常驻通知</string>

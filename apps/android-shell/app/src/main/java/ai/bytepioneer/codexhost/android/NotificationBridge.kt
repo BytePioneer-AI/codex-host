@@ -13,6 +13,8 @@ internal class NotificationBridge(
     private val activity: NativeActivity,
     private val pageVisible: () -> Boolean,
 ) {
+    var supportsReceipt = false
+        private set
     private var port: JavaScriptReplyProxy? = null
     private var host: String? = null
     private var target: String? = null
@@ -36,22 +38,25 @@ internal class NotificationBridge(
 
     fun reset() {
         port = null
+        supportsReceipt = false
         target = null
         refresh()
     }
 
     // Older pages use the existing URL deep link when no click listener is registered.
+    fun destination(intent: Intent) = NotificationPolicy.destination(
+        intent.getStringExtra(DirectNotificationService.SESSION),
+        intent.getStringExtra(DirectNotificationService.ROOM),
+    )
+
     fun open(intent: Intent): Boolean {
-        val destination = NotificationPolicy.destination(
-            intent.getStringExtra(DirectNotificationService.SESSION),
-            intent.getStringExtra(DirectNotificationService.ROOM),
-        ) ?: return true
+        val destination = destination(intent) ?: return false
         val listener = port ?: return false
         if (!pageVisible() || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
         return runCatching { listener.postMessage(destination) }.isSuccess
     }
 
-    fun install(view: WebView, origin: Origin, current: () -> Boolean) {
+    fun install(view: WebView, origin: Origin, current: () -> Boolean, received: (String) -> Unit) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         WebViewCompat.addWebMessageListener(
             view, "__codexhostAndroidNotifications", setOf(origin.address),
@@ -60,10 +65,15 @@ internal class NotificationBridge(
                 message.type != WebMessageCompat.TYPE_STRING
             ) return@addWebMessageListener
             when (val data = message.data.orEmpty()) {
+                "receipts" -> supportsReceipt = true
                 "listen" -> port = proxy
                 "unlisten" -> port = null
                 "settings" -> if (view.hasWindowFocus() && pageVisible()) activity.showNotificationSettings()
                 else -> {
+                    if (data.startsWith("received:")) {
+                        received(data.removePrefix("received:"))
+                        return@addWebMessageListener
+                    }
                     target = data.takeIf { it.length <= 4096 && (it.startsWith("session:") || it.startsWith("room:")) }
                     refresh()
                 }

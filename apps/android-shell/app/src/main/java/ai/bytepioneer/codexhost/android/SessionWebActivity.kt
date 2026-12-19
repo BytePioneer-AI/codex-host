@@ -136,7 +136,11 @@ internal class SessionWebActivity : NativeActivity() {
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val networkListener = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = runOnUiThread {
-            if (!isFinishing && !isDestroyed) maybeAutoReconnectOnNetwork()
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (origin?.secure == true && sessionState == SessionState.CONNECTED && !failed && !revoked) {
+                followConnectedHost()
+            }
+            maybeAutoReconnectOnNetwork()
         }
 
         override fun onLost(network: Network) = runOnUiThread {
@@ -173,6 +177,7 @@ internal class SessionWebActivity : NativeActivity() {
     private var revoked = false
     private var opened = false
     private var deleting = false
+    private var deferredClick: Intent? = null
     private var checkingUpdate = false
     @Volatile
     private var bridgeMounted = false
@@ -264,8 +269,16 @@ internal class SessionWebActivity : NativeActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (deleting) {
+            if (intent.data?.scheme == "codexhost") deferredClick = intent
+            return
+        }
+        handleHostIntent(intent)
+    }
+
+    private fun handleHostIntent(intent: Intent) {
         val targetId = intent.getStringExtra(EXTRA_ID).orEmpty()
-        if (targetId.isBlank() || deleting) return
+        if (targetId.isBlank() || runCatching { store.get(targetId) }.getOrNull() == null) return
         setIntent(intent)
         switchToHost(targetId)
     }
@@ -356,10 +369,7 @@ internal class SessionWebActivity : NativeActivity() {
         switcherSheet.dismiss()
         if (targetId == id && !revoked && !failed) {
             if (intent.data?.scheme != "codexhost") return
-            if (notifications.open(intent)) {
-                clearNotificationTarget()
-                return
-            }
+            if (notifications.open(intent)) return
         }
         if (targetId != id && intent.getStringExtra(EXTRA_ID) != targetId) clearNotificationTarget()
         if (notifications.resumed) notifications.resume(targetId)
@@ -419,6 +429,9 @@ internal class SessionWebActivity : NativeActivity() {
                 if (relayV2 != null && relayOrigin == null) {
                     return@launch showError(R.string.storage_error, false)
                 }
+                if (!selected.secure && relayV2 == null) {
+                    TaskNotifications.httpNetworks.remember(id, connectivity?.activeNetwork)
+                }
                 origin = selected
                 activeRelayV2 = relayV2
                 activeRelayOrigin = relayOrigin
@@ -476,7 +489,6 @@ internal class SessionWebActivity : NativeActivity() {
                         intent.getStringExtra(DirectNotificationService.ROOM),
                     ).toString()
                 browser.loadUrl(targetUrl)
-                clearNotificationTarget()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -511,7 +523,9 @@ internal class SessionWebActivity : NativeActivity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
         }
-        notifications.install(view, selected) { web === view }
+        notifications.install(view, selected, { web === view }) { target ->
+            if (target == notifications.destination(intent)) clearNotificationTarget()
+        }
         view.addJavascriptInterface(AndroidHostSwitcherBridge(view, themeGeneration), BRIDGE_NAME)
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {
@@ -650,6 +664,8 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun onPageFinished(view: WebView, url: String) {
             if (web !== view || failed || !opened || Origin.parse(url) != selected) return
+            // Legacy pages only acknowledge delivery by finishing the target URL.
+            if (!notifications.supportsReceipt && intent.data?.scheme == "codexhost") clearNotificationTarget()
             if (pageFinishedAtMillis == null) {
                 pageFinishedAtMillis = SystemClock.elapsedRealtime()
             }
@@ -976,6 +992,9 @@ internal class SessionWebActivity : NativeActivity() {
                         tell(R.string.storage_error)
                     } finally {
                         deleting = false
+                        val pending = deferredClick
+                        deferredClick = null
+                        if (pending != null && !isFinishing && !isDestroyed) handleHostIntent(pending)
                     }
                 }
             }

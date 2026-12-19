@@ -2,6 +2,8 @@ package ai.bytepioneer.codexhost.android
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import ai.bytepioneer.codexhost.android.core.NotificationPolicy
 import ai.bytepioneer.codexhost.android.core.DirectEvent
 import android.view.accessibility.AccessibilityEvent
@@ -31,19 +33,26 @@ internal object TaskNotifications {
     @Volatile var current: String? = null
         private set
 
+    val httpNetworks = ai.bytepioneer.codexhost.android.core.HttpNetworkPins<Network>()
+
+    private fun network(context: Context) = context.getSystemService(ConnectivityManager::class.java)?.activeNetwork
+    fun needsConfirmation(context: Context) = current?.let { httpNetworks.needsConfirmation(it, network(context)) } == true
+
     fun enable(context: Context, value: Boolean) {
+        if (value) current?.let { httpNetworks.confirm(it, network(context)) }
         prefs(context).edit().putBoolean("enabled", value).apply()
         follow(context, current)
     }
 
     fun forget(id: String) {
+        httpNetworks.forget(id)
         if (current == id) current = null
     }
 
     fun follow(context: Context, id: String?) {
         current = id
         val target = NotificationPolicy.target(id, enabled(context), NotificationManagerCompat.from(context).areNotificationsEnabled())
-        if (target == null) {
+        if (target == null || needsConfirmation(context)) {
             context.stopService(android.content.Intent(context, DirectNotificationService::class.java))
         } else if (DirectNotificationService.listening != target) {
             DirectNotificationService.start(context, target)

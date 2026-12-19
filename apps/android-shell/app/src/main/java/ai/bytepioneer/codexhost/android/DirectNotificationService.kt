@@ -44,6 +44,10 @@ internal class DirectNotificationService : Service() {
         fun stop(context: Context, id: String) {
             TaskNotifications.forget(id)
             if (id == listening) context.stopService(Intent(context, DirectNotificationService::class.java))
+            clearAlerts(context, id)
+        }
+
+        private fun clearAlerts(context: Context, id: String) {
             val manager = context.getSystemService(NotificationManager::class.java)!!
             for (item in manager.activeNotifications) {
                 if (item.id != TASK_ID) continue
@@ -63,9 +67,13 @@ internal class DirectNotificationService : Service() {
     private var attempt = 0
     private var hostName = ""
     private var client: OkHttpClient? = null
-    private val lost = object : ConnectivityManager.NetworkCallback() {
+    private val networks = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(old: Network) {
-            main.post { if (old == network) finishListening(R.string.notify_network_lost) }
+            main.post { if (old == network) changeNetwork() }
+        }
+
+        override fun onAvailable(available: Network) {
+            main.post { if (network != available && available == connectivity.activeNetwork) changeNetwork() }
         }
     }
 
@@ -74,7 +82,7 @@ internal class DirectNotificationService : Service() {
     override fun onCreate() {
         super.onCreate()
         statusChannel(this)
-        connectivity.registerDefaultNetworkCallback(lost)
+        connectivity.registerDefaultNetworkCallback(networks)
     }
 
     private fun status(message: Int) {
@@ -101,11 +109,20 @@ internal class DirectNotificationService : Service() {
         attempt = 0
         hostName = ""
         status(R.string.notify_connecting)
+        changeNetwork()
+        return START_NOT_STICKY
+    }
+
+    private fun changeNetwork() {
+        val id = listening ?: return
+        disconnect()
         val current = connectivity.activeNetwork
-        if (current == null) {
-            finishListening(R.string.notify_network_lost)
-            return START_NOT_STICKY
+        val profile = runCatching { HostStore.getInstance(this).get(id)?.profile }.getOrNull()
+        val origin = profile?.let { Origin.parse(it.origin) } ?: return finishListening(R.string.notify_failed)
+        if (!origin.secure && !TaskNotifications.httpNetworks.permits(id, current)) {
+            return finishListening(R.string.notify_network_lost)
         }
+        if (current == null) return status(R.string.notify_retry)
         network = current
         client = OkHttpClient.Builder()
             .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
@@ -114,7 +131,6 @@ internal class DirectNotificationService : Service() {
             })
             .pingInterval(30, TimeUnit.SECONDS).build()
         connect()
-        return START_NOT_STICKY
     }
 
     private fun finishListening(message: Int) {
@@ -125,11 +141,16 @@ internal class DirectNotificationService : Service() {
 
     private fun reset() {
         listening = null
+        disconnect()
+    }
+
+    private fun disconnect() {
         network = null
         main.removeCallbacks(reconnect)
         main.removeCallbacks(timeout)
         socket?.cancel()
         socket = null
+        client?.dispatcher?.cancelAll()
         client = null
     }
 
@@ -148,12 +169,15 @@ internal class DirectNotificationService : Service() {
 
     private fun connect() {
         val id = listening ?: return
-        if (network != connectivity.activeNetwork) return finishListening(R.string.notify_network_lost)
+        if (id != TaskNotifications.current || !TaskNotifications.enabled(this)) return stopSelf()
+        if (network != connectivity.activeNetwork) return changeNetwork()
         val request = runCatching {
             val host = requireNotNull(HostStore.getInstance(this).get(id))
             require(!host.profile.isRelayV2)
             hostName = host.profile.name
-            DirectEvents.request(requireNotNull(Origin.parse(host.profile.origin)), requireNotNull(host.token))
+            val origin = requireNotNull(Origin.parse(host.profile.origin))
+            require(origin.secure || TaskNotifications.httpNetworks.permits(id, network))
+            DirectEvents.request(origin, requireNotNull(host.token))
         }.getOrNull() ?: return finishListening(R.string.notify_failed)
         status(R.string.notify_connecting)
         socket = client?.newWebSocket(request, object : WebSocketListener() {
@@ -186,7 +210,25 @@ internal class DirectNotificationService : Service() {
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 main.post {
                     if (socket !== webSocket) return@post
-                    if (response?.code in listOf(301, 302, 303, 307, 308, 401, 403, 404) || t is javax.net.ssl.SSLException) {
+                    if (response?.code == 401 || response?.code == 403) {
+                        main.removeCallbacks(timeout)
+                        // A rejected upgrade can also mean a peer or Origin check failed.
+                        val status = request.newBuilder().url(request.url.newBuilder().encodedPath("/api/auth/status").build()).build()
+                        client?.newCall(status)?.enqueue(object : Callback {
+                            override fun onFailure(call: Call, e: java.io.IOException) = finish(false)
+                            override fun onResponse(call: Call, response: Response) {
+                                response.use { finish(it.code == 401) }
+                            }
+
+                            private fun finish(invalid: Boolean) {
+                                main.post verified@{
+                                    if (socket !== webSocket) return@verified
+                                    if (invalid) clearAlerts(this@DirectNotificationService, id)
+                                    finishListening(R.string.notify_failed)
+                                }
+                            }
+                        })
+                    } else if (response?.code in listOf(301, 302, 303, 307, 308, 404) || t is javax.net.ssl.SSLException) {
                         finishListening(R.string.notify_failed)
                     } else retry(webSocket)
                 }
@@ -220,7 +262,7 @@ internal class DirectNotificationService : Service() {
 
     override fun onDestroy() {
         reset()
-        connectivity.unregisterNetworkCallback(lost)
+        connectivity.unregisterNetworkCallback(networks)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

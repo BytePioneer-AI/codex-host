@@ -764,8 +764,12 @@ export function apply(ctx: ClientContext): void {
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
     onUnavailable?: (offline?: { message: string }) => void,
+    receipt?: () => void,
+    retryOffline = true,
   ): void => {
-    void navigateRelatedLink(input, AbortSignal.any([navigation, relatedLifetime.signal]), {
+    const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
+    let retrying = false;
+    void navigateRelatedLink(input, signal, {
       openSession: (id) => face.openSession(id),
       openRelated,
       showUnavailable: (offline) => {
@@ -786,6 +790,25 @@ export function apply(ctx: ClientContext): void {
             return;
           }
         }
+        if (offline && retryOffline && receipt && typeof input === "string") {
+          // Keep one retry with the original navigation. A newer selection wins.
+          const state = (ctx.get("connection") as ConnectionHandle).state;
+          retrying = true;
+          const finish = () => {
+            unsubscribe();
+            window.clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            if (signal.aborted) receipt();
+            else navigateRelated(input, navigation, undefined, receipt, false);
+          };
+          const retry = () => {
+            if (state.getSnapshot() === "connected") finish();
+          };
+          const timer = window.setTimeout(retry, 1500);
+          const unsubscribe = state.subscribe(retry);
+          signal.addEventListener("abort", finish, { once: true });
+          return;
+        }
         onUnavailable?.(
           offline
             ? { message: ctx.locale.bind(RELATED_THREADS_LOCALE_NS)("deeplink.offline") }
@@ -793,6 +816,8 @@ export function apply(ctx: ClientContext): void {
         );
         showRelatedUnavailable(offline);
       },
+    }).then(() => {
+      if (!retrying) receipt?.();
     });
   };
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
@@ -1227,7 +1252,9 @@ export function apply(ctx: ClientContext): void {
           const room = getActiveGroupRoom();
           if (room && groupStore.isViewingRoom(room.roomId)) {
             target = `room:${room.roomId}`;
-          } else if (!isMainViewCoveredByPanel(scope.layout.panelInfo.getSnapshot().activePanelId)) {
+          } else if (
+            !isMainViewCoveredByPanel(scope.layout.panelInfo.getSnapshot().activePanelId)
+          ) {
             const session = mainSessionId(scope.sessions.list.getSnapshot());
             if (session) target = `session:${session}`;
           }
@@ -2367,6 +2394,17 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: release announcement",
   );
+  const androidPort = getAndroidNotificationPort();
+  androidPort?.postMessage("receipts");
+  const openAndroidTarget = (target: string): void => {
+    const receipt = () => androidPort?.postMessage("received:" + target);
+    if (target.startsWith("room:") && target.length > 5) {
+      openNotification({ roomId: target.slice(5) });
+      receipt();
+    } else if (target.startsWith("session:") && target.length > 8) {
+      navigateRelated(target.slice(8), ctx.layout.beginNavigation(), undefined, receipt);
+    }
+  };
   const openFromUrl = (): void => {
     const url = new URL(window.location.href);
     const parsed = parseRelatedDeepLink(url, isNativeShell());
@@ -2406,7 +2444,8 @@ export function apply(ctx: ClientContext): void {
     }
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
     if (parsed.kind === "room") {
-      openGroupRoom(parsed.roomId);
+      if (androidPort) openAndroidTarget("room:" + parsed.roomId);
+      else openGroupRoom(parsed.roomId);
       return;
     }
     if (parsed.kind === "explicit-related") {
@@ -2417,16 +2456,14 @@ export function apply(ctx: ClientContext): void {
       showRelatedUnavailable(false);
       return;
     }
-    navigateRelated(parsed.sessionId);
+    if (androidPort) openAndroidTarget("session:" + parsed.sessionId);
+    else navigateRelated(parsed.sessionId);
   };
   openFromUrl();
   ctx.effect(() => {
-    const port = getAndroidNotificationPort();
+    const port = androidPort;
     if (!port) return () => {};
-    port.onmessage = ({ data }) => {
-      if (data.startsWith("room:")) openNotification({ roomId: data.slice(5) });
-      else if (data.startsWith("session:")) openNotification({ sessionId: data.slice(8) });
-    };
+    port.onmessage = ({ data }) => openAndroidTarget(data);
     port.postMessage("listen");
     return () => {
       port.postMessage("unlisten");

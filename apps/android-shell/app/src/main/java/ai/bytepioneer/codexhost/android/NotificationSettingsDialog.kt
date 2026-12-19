@@ -19,6 +19,14 @@ internal class NotificationSettingsDialog(private val activity: NativeActivity) 
 
     private var panel: android.app.Dialog? = null
     private var refreshPanel: (() -> Unit)? = null
+    private val notificationAccess = activity.registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (androidx.core.app.NotificationManagerCompat.from(activity).areNotificationsEnabled()) {
+            TaskNotifications.enable(activity, true)
+        }
+        refreshPanel?.invoke()
+    }
     private val permission = activity.registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -148,14 +156,18 @@ internal class NotificationSettingsDialog(private val activity: NativeActivity) 
                 minHeight = dp(50)
                 minWidth = dp(80)
                 setPaddingRelative(dp(16), dp(10), dp(16), dp(10))
+                contentDescription = getString(title)
                 isFocusable = true
                 setOnClickListener { click() }
                 row.addView(this)
             }
         }
-        fun settings(intent: Intent) {
-            try { startActivity(intent) } catch (_: ActivityNotFoundException) {
-                startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+        fun settings(intent: Intent, requestAccess: Boolean = false) {
+            fun launch(target: Intent) {
+                if (requestAccess) notificationAccess.launch(target) else startActivity(target)
+            }
+            try { launch(intent) } catch (_: ActivityNotFoundException) {
+                launch(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
             }
         }
         val master = toggle(R.string.notify_master)
@@ -187,12 +199,16 @@ internal class NotificationSettingsDialog(private val activity: NativeActivity) 
         var updating = false
         refreshPanel = {
             updating = true
-            master.isChecked = TaskNotifications.enabled(this) && manager.areNotificationsEnabled()
+            val confirm = TaskNotifications.needsConfirmation(this)
+            master.isChecked = TaskNotifications.enabled(this) && manager.areNotificationsEnabled() && !confirm
             ongoing.isChecked = DirectNotificationService.statusChannel(this).importance !=
                 android.app.NotificationManager.IMPORTANCE_NONE
             categories.forEach { it.isEnabled = master.isChecked; it.alpha = if (master.isChecked) 1f else 0.5f }
             val name = TaskNotifications.current?.let { runCatching { HostStore.getInstance(this).get(it)?.profile?.name }.getOrNull() }
-            detail.text = getString(R.string.notify_follow, name ?: getString(R.string.notify_no_host))
+            detail.text = getString(
+                if (confirm) R.string.notify_network_confirm else R.string.notify_follow,
+                name ?: getString(R.string.notify_no_host),
+            )
             battery.setText(if (power.isIgnoringBatteryOptimizations(packageName)) R.string.notify_allowed else R.string.notify_apply)
             binding.setText(if (NotificationBinding.bound) R.string.notify_allowed else R.string.notify_apply)
             updating = false
@@ -214,8 +230,11 @@ internal class NotificationSettingsDialog(private val activity: NativeActivity) 
                         prefs.edit().putBoolean("requested", true).apply()
                         permission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                     }
-                    !manager.areNotificationsEnabled() -> settings(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
+                    !manager.areNotificationsEnabled() -> settings(
+                        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName),
+                        requestAccess = true,
+                    )
                     else -> TaskNotifications.enable(this, true)
                 }
                 refreshPanel?.invoke()

@@ -84,6 +84,7 @@
     <string name="drawer_all_hosts">All computers</string>
     <string name="notify_stop">Stop background notifications</string>
     <string name="notify_permission">Allow notifications in system settings.</string>
+    <string name="notify_network_confirm">Network changed. Enable again only if you trust this network. HTTP sends credentials for %1$s in cleartext.</string>
     <string name="notify_network_lost">Network changed. Enable notifications again to reconnect.</string>
     <string name="notify_failed">Check pairing, address and notification permissions.</string>
     <string name="notify_ongoing">Show persistent notification</string>

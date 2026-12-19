@@ -2,6 +2,8 @@
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
   AgentRole,
+  GroupsListInteractionsResult,
+  GroupsRespondInteractionResult,
   HarnessId,
   HarnessPluginDescriptor,
   HostThreadId,
@@ -10,6 +12,10 @@ import type {
   RolesListResult,
   SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
+import {
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+} from "@codexhost/shared-contracts/group-chat";
 import {
   ROLES_CATALOG_METHOD,
   ROLES_DELETE_METHOD,
@@ -46,6 +52,12 @@ import type { GroupStopMemberTurnInput } from "../groups/GroupChatPage.tsx";
 import { GroupStore } from "../groups/store.ts";
 import { setRoleAvatarUploadEnabled } from "../roles/api.ts";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
+import type { PendingQuestionLike } from "../shared/PendingInteractionBody.tsx";
+import {
+  desktopInteractionKey,
+  isUnsupportedGroupInteractionsError,
+  toDesktopPendingInteraction,
+} from "./interactions.ts";
 import type {
   DesktopHarnessIcon,
   DesktopHarnessOption,
@@ -80,26 +92,37 @@ export interface DesktopStores {
   dispose(): void;
 }
 
-function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
+type DesktopStatusEntry = {
+  running: boolean;
+  completed: boolean;
+  pendingInteraction?:
+    | PendingQuestionLike
+    | {
+        readonly key: string;
+        readonly kind: "approval" | "plan-review" | "question";
+        readonly sessionId: SessionId;
+      }
+    | undefined;
+};
+
+type DesktopStubSuppressionMode = "all" | "question-only";
+
+function buildSessionSnapshots(
+  threads: readonly DesktopThreadSummary[],
+  options?: {
+    readonly interactionsByThread?: ReadonlyMap<string, PendingQuestionLike> | undefined;
+    readonly authoritativeStubSuppression?:
+      ReadonlyMap<string, DesktopStubSuppressionMode> | undefined;
+  },
+): {
   readonly list: SessionListState;
   readonly status: SessionStatusSnapshot;
 } {
+  const interactionsByThread = options?.interactionsByThread;
+  const authoritativeStubSuppression = options?.authoritativeStubSuppression;
   const ids: SessionId[] = [];
   const byId: Record<string, SessionSummary> = {};
-  const statusMap = new Map<
-    SessionId,
-    {
-      running: boolean;
-      completed: boolean;
-      pendingInteraction?:
-        | {
-            readonly key: string;
-            readonly kind: "approval" | "plan-review" | "question";
-            readonly sessionId: SessionId;
-          }
-        | undefined;
-    }
-  >();
+  const statusMap = new Map<SessionId, DesktopStatusEntry>();
   for (const thread of threads) {
     const id = thread.id as SessionId;
     ids.push(id);
@@ -117,19 +140,39 @@ function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
         ...(thread.failed ? { threadFailed: true } : {}),
       },
     } as unknown as SessionSummary;
-    if (thread.running || thread.pendingInteractionKind !== undefined) {
+    const realPending = interactionsByThread?.get(thread.id);
+    const suppression = authoritativeStubSuppression?.get(thread.id);
+    const suppressStub =
+      suppression === "all" ||
+      (suppression === "question-only" && thread.pendingInteractionKind === "question");
+    const stubKind =
+      realPending === undefined && !suppressStub ? thread.pendingInteractionKind : undefined;
+    if (thread.running || realPending !== undefined || stubKind !== undefined) {
       statusMap.set(id, {
         running: thread.running,
         completed: false,
-        ...(thread.pendingInteractionKind !== undefined
-          ? {
-              pendingInteraction: {
-                key: `desktop:${id}:${thread.pendingInteractionKind}`,
-                kind: thread.pendingInteractionKind,
-                sessionId: id,
-              },
-            }
-          : {}),
+        ...(realPending !== undefined
+          ? { pendingInteraction: realPending }
+          : stubKind !== undefined
+            ? {
+                pendingInteraction: {
+                  key: `desktop:${id}:${stubKind}`,
+                  kind: stubKind,
+                  sessionId: id,
+                },
+              }
+            : {}),
+      });
+    }
+  }
+  if (interactionsByThread !== undefined) {
+    for (const [threadId, pendingInteraction] of interactionsByThread) {
+      const id = threadId as SessionId;
+      if (statusMap.has(id)) continue;
+      statusMap.set(id, {
+        running: false,
+        completed: false,
+        pendingInteraction,
       });
     }
   }
@@ -368,6 +411,11 @@ export function createDesktopStores(
     if (groupPanelActive === active) return;
     groupPanelActive = active;
     groupStore.handleGroupPanelActive(active);
+    if (active) {
+      void refreshRoomInteractions();
+    } else if (interactiveSurfaceCount === 0) {
+      clearRoomInteractions();
+    }
   };
   if (typeof adapter.showGroupsInSidebar === "boolean") {
     groupStore.setShowInSidebar(adapter.showGroupsInSidebar, { fromSync: true });
@@ -451,6 +499,151 @@ export function createDesktopStores(
   let interactiveSurfaceCount = 0;
   let inFlightThreadRefresh: Promise<void> | null = null;
   let pollTimer: number | null = null;
+  let latestThreads: readonly DesktopThreadSummary[] = [];
+  let interactionsRoomId: string | null = null;
+  let interactionsLoadedRoomId: string | null = null;
+  let interactionsByThread = new Map<string, PendingQuestionLike>();
+  let interactionsUnsupported = false;
+  let interactionsRequestSeq = 0;
+  let inFlightInteractions: { readonly roomId: string; readonly promise: Promise<void> } | null =
+    null;
+
+  const isInteractionsActive = (): boolean => groupPanelActive || interactiveSurfaceCount > 0;
+
+  const currentInteractionRoomId = (): string | null =>
+    isInteractionsActive() ? groupStore.store.getSnapshot().activeRoomId : null;
+
+  const authoritativeStubSuppression = ():
+    ReadonlyMap<string, DesktopStubSuppressionMode> | undefined => {
+    if (interactionsUnsupported || interactionsLoadedRoomId === null) return undefined;
+    const snap = groupStore.store.getSnapshot();
+    if (snap.activeRoomId !== interactionsLoadedRoomId) return undefined;
+    const room = snap.rooms.find((item) => item.roomId === interactionsLoadedRoomId);
+    if (room === undefined) return undefined;
+    const modes = new Map<string, DesktopStubSuppressionMode>();
+    for (const member of room.members) {
+      if (
+        member.status === "removed" ||
+        member.hostId !== undefined ||
+        member.remote !== undefined
+      ) {
+        continue;
+      }
+      const mode: DesktopStubSuppressionMode =
+        member.harnessId === "codex" ? "question-only" : "all";
+      const existing = modes.get(member.threadId);
+      if (existing === undefined || (existing === "all" && mode === "question-only")) {
+        modes.set(member.threadId, mode);
+      }
+    }
+    return modes;
+  };
+
+  const publishSessionSnapshots = (threads: readonly DesktopThreadSummary[]): void => {
+    const { list, status } = buildSessionSnapshots(threads, {
+      interactionsByThread: interactionsByThread.size > 0 ? interactionsByThread : undefined,
+      authoritativeStubSuppression: authoritativeStubSuppression(),
+    });
+    sessionsList.set(list);
+    sessionStatus.set(status);
+    groupStore.reconcileSessionList(list);
+  };
+
+  const clearRoomInteractions = (republish = true): void => {
+    interactionsRequestSeq += 1;
+    inFlightInteractions = null;
+    const hadState = interactionsByThread.size > 0 || interactionsLoadedRoomId !== null;
+    interactionsRoomId = null;
+    interactionsLoadedRoomId = null;
+    interactionsByThread = new Map();
+    if (republish && hadState && !disposed) {
+      publishSessionSnapshots(latestThreads);
+    }
+  };
+
+  const refreshRoomInteractions = (force = false): Promise<void> => {
+    if (disposed || interactionsUnsupported) return Promise.resolve();
+    const roomId = currentInteractionRoomId();
+    if (roomId === null) {
+      clearRoomInteractions();
+      return Promise.resolve();
+    }
+    if (!force && inFlightInteractions !== null && inFlightInteractions.roomId === roomId) {
+      return inFlightInteractions.promise;
+    }
+    if (interactionsRoomId !== null && interactionsRoomId !== roomId) {
+      interactionsByThread = new Map();
+      interactionsLoadedRoomId = null;
+      publishSessionSnapshots(latestThreads);
+    }
+    interactionsRoomId = roomId;
+    const requestSeq = ++interactionsRequestSeq;
+    const work = (async (): Promise<void> => {
+      let result: GroupsListInteractionsResult | undefined;
+      try {
+        result = await adapter.rpc<GroupsListInteractionsResult>(GROUPS_LIST_INTERACTIONS_METHOD, {
+          roomId,
+        });
+      } catch (error: unknown) {
+        if (disposed || requestSeq !== interactionsRequestSeq) return;
+        if (isUnsupportedGroupInteractionsError(error)) {
+          interactionsUnsupported = true;
+          clearRoomInteractions();
+        }
+        return;
+      }
+      if (
+        disposed ||
+        requestSeq !== interactionsRequestSeq ||
+        currentInteractionRoomId() !== roomId
+      ) {
+        return;
+      }
+      if (!result || !Array.isArray(result.interactions)) return;
+
+      const nextByThread = new Map<string, PendingQuestionLike>();
+      for (const entry of result.interactions) {
+        if (nextByThread.has(entry.threadId)) continue;
+        const pendingKey = desktopInteractionKey(entry);
+        nextByThread.set(
+          entry.threadId,
+          toDesktopPendingInteraction(entry, async (encodedResult) => {
+            await adapter.rpc<GroupsRespondInteractionResult>(GROUPS_RESPOND_INTERACTION_METHOD, {
+              roomId,
+              memberId: entry.memberId,
+              requestId: entry.interaction.requestId,
+              epoch: entry.epoch,
+              result: encodedResult,
+            });
+            if (disposed) return;
+            interactionsRequestSeq += 1;
+            inFlightInteractions = null;
+            if (interactionsByThread.get(entry.threadId)?.key === pendingKey) {
+              const updated = new Map(interactionsByThread);
+              updated.delete(entry.threadId);
+              interactionsByThread = updated;
+            }
+            latestThreads = latestThreads.map((thread) =>
+              thread.id === entry.threadId && thread.pendingInteractionKind !== undefined
+                ? { ...thread, pendingInteractionKind: undefined }
+                : thread,
+            );
+            publishSessionSnapshots(latestThreads);
+            void refreshRoomInteractions(true);
+            void refreshThreadsAndWorkspaces();
+          }),
+        );
+      }
+      interactionsRoomId = roomId;
+      interactionsLoadedRoomId = roomId;
+      interactionsByThread = nextByThread;
+      publishSessionSnapshots(latestThreads);
+    })().finally(() => {
+      if (inFlightInteractions?.promise === work) inFlightInteractions = null;
+    });
+    inFlightInteractions = { roomId, promise: work };
+    return work;
+  };
 
   const refreshThreadsAndWorkspaces = (): Promise<void> => {
     if (disposed) return Promise.resolve();
@@ -459,13 +652,14 @@ export function createDesktopStores(
       try {
         const threads = await adapter.listThreads();
         if (disposed) return;
-        const { list, status } = buildSessionSnapshots(threads);
-        sessionsList.set(list);
-        sessionStatus.set(status);
-        groupStore.reconcileSessionList(list);
+        latestThreads = threads;
+        publishSessionSnapshots(threads);
         workspacesList.set(buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), threads));
       } catch {
         // Keep prior snapshot when thread/list is momentarily busy.
+      }
+      if (!disposed && currentInteractionRoomId() !== null) {
+        void refreshRoomInteractions();
       }
     })().finally(() => {
       if (inFlightThreadRefresh === work) inFlightThreadRefresh = null;
@@ -604,6 +798,7 @@ export function createDesktopStores(
   };
 
   let hadRooms = groupStore.store.getSnapshot().rooms.length > 0;
+  let prevActiveRoomId = groupStore.store.getSnapshot().activeRoomId;
   const unsubPollState = groupStore.store.subscribe(() => {
     const snap = groupStore.store.getSnapshot();
     const hasRooms = snap.rooms.length > 0;
@@ -611,6 +806,12 @@ export function createDesktopStores(
       void refreshThreadsAndWorkspaces();
     }
     hadRooms = hasRooms;
+    if (snap.activeRoomId !== prevActiveRoomId) {
+      prevActiveRoomId = snap.activeRoomId;
+      if (isInteractionsActive()) {
+        void refreshRoomInteractions();
+      }
+    }
     reschedulePoll();
   });
   const onVisibilityChange = (): void => {
@@ -651,12 +852,16 @@ export function createDesktopStores(
   const enterInteractiveSurface = (): (() => void) => {
     interactiveSurfaceCount += 1;
     void refreshThreadsAndWorkspaces();
+    void refreshRoomInteractions();
     reschedulePoll();
     let exited = false;
     return () => {
       if (exited) return;
       exited = true;
       interactiveSurfaceCount = Math.max(0, interactiveSurfaceCount - 1);
+      if (!isInteractionsActive()) {
+        clearRoomInteractions();
+      }
       reschedulePoll();
     };
   };
@@ -839,6 +1044,11 @@ export function createDesktopStores(
     retainHarnessCatalog,
     dispose(): void {
       disposed = true;
+      interactionsRequestSeq += 1;
+      inFlightInteractions = null;
+      interactionsByThread = new Map();
+      interactionsRoomId = null;
+      interactionsLoadedRoomId = null;
       clearPollTimer();
       scheduledIntervalMs = null;
       unsubPollState();

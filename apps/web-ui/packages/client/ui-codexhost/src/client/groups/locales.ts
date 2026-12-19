@@ -426,6 +426,7 @@ export const en = {
   "composer.replyMultiple": "{name} +{others}",
   "composer.replyTooltipAll": "Will wake all {count} active members",
   "composer.replyTooltipMembers": "Will wake: {names}",
+  "composer.replyTooltipReplyingMember": "Will wake {name} (replied message)",
   "composer.replyTooltipNone": "Saved as shared context without waking any member",
   "composer.replyTooltipNoLastSpeaker":
     "Room default continues the last speaker, but no active speaker is available — saved as context only",
@@ -1140,6 +1141,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "composer.replyMultiple": "{name} 等 {count} 人",
   "composer.replyTooltipAll": "本条将唤醒全部 {count} 位活跃成员",
   "composer.replyTooltipMembers": "本条将唤醒：{names}",
+  "composer.replyTooltipReplyingMember": "本条将自动唤醒被回复成员：{name}",
   "composer.replyTooltipNone": "本条仅写入群聊背景上下文，不唤醒成员",
   "composer.replyTooltipNoLastSpeaker":
     "群默认续聊上一位，但当前无活跃的最近发言者，本条仅记录作背景",

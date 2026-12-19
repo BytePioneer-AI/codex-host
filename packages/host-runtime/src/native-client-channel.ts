@@ -9,9 +9,11 @@ import {
   type ClientInteraction,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
+  type GroupInteractionQuestionAnswer,
   type ThreadHandoffMetadata,
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
+import { extractClientQuestionAnswerItems } from "./group-interactions.js";
 
 import { ItemDeltaOffsetTracker, type ClientChannelEvents } from "./client-channel-events.js";
 import { ClientChannelRequestError } from "./client-channel-error.js";
@@ -88,6 +90,13 @@ export interface NativeClientChannelDependencies {
     operation: () => Promise<T>,
     options?: { touch?: boolean },
   ): Promise<T>;
+  onQuestionAnswered?(event: {
+    readonly threadId: string;
+    readonly requestId: string | number;
+    readonly turnId?: string | undefined;
+    readonly allowSticky: boolean;
+    readonly items: readonly GroupInteractionQuestionAnswer[];
+  }): void;
 }
 
 interface PendingNativeInteraction {
@@ -1802,8 +1811,10 @@ export class NativeClientChannel {
     const generation = this.#generationToken;
     const prefix = `${NATIVE_REQUEST_PREFIX}${generation}:`;
     if (typeof requestId === "string" && requestId.startsWith(`${prefix}async:`)) {
+      const pendingAsync = this.#asyncQuestions.find(requestId, prefix);
+      let resolved = false;
       try {
-        return await this.#asyncQuestions.respond(
+        resolved = await this.#asyncQuestions.respond(
           requestId,
           threadId,
           result,
@@ -1818,6 +1829,22 @@ export class NativeClientChannel {
       } finally {
         this.#host.events.changed(threadId, "codexhost/thread/questions/updated");
       }
+      if (resolved && pendingAsync) {
+        const items = extractClientQuestionAnswerItems(
+          { type: "question", questions: [pendingAsync.question] },
+          result,
+        );
+        if (items.some((item) => item.answers.length > 0)) {
+          this.#host.onQuestionAnswered?.({
+            threadId,
+            requestId,
+            ...(pendingAsync.turnId !== undefined ? { turnId: pendingAsync.turnId } : {}),
+            allowSticky: true,
+            items,
+          });
+        }
+      }
+      return resolved;
     }
     if (typeof requestId === "string" && this.#unconfirmedResponses.has(requestId))
       throw new Error("Native interaction delivery outcome is unknown; do not resend the response");
@@ -1833,6 +1860,19 @@ export class NativeClientChannel {
     await this.#host.respond(pending.nativeRequestId, response);
     this.#unconfirmedResponses.delete(pending.requestId);
     this.#host.events.changed(pending.threadId, "serverRequest/resolved");
+    if (pending.kind === "question" && pending.interaction.type === "question") {
+      const items = extractClientQuestionAnswerItems(pending.interaction, response);
+      if (items.some((item) => item.answers.length > 0)) {
+        const turnId = stringValue(pending.params.turnId);
+        this.#host.onQuestionAnswered?.({
+          threadId: pending.threadId,
+          requestId: pending.requestId,
+          ...(turnId !== undefined ? { turnId } : {}),
+          allowSticky: false,
+          items,
+        });
+      }
+    }
     return true;
   }
 

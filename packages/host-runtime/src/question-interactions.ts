@@ -80,6 +80,27 @@ export class QuestionInteractions {
     );
   }
 
+  nativeQuestionRequests(threadId: string): readonly {
+    readonly requestId: string | number;
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly request: JsonObject;
+  }[] {
+    return [...this.#pending.values()]
+      .filter((request) => !request.client && request.threadId === threadId)
+      .map(({ requestId, threadId: id, turnId, request }) => ({
+        requestId,
+        threadId: id,
+        turnId,
+        request,
+      }));
+  }
+
+  hasPending(requestId: string | number, threadId: string): boolean {
+    const pending = this.#pending.get(requestId);
+    return pending !== undefined && pending.threadId === threadId;
+  }
+
   async answer(input: ThreadAnswerInput): Promise<ThreadAnswerResult> {
     if (typeof input.threadId !== "string" || !input.threadId.trim()) {
       throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");

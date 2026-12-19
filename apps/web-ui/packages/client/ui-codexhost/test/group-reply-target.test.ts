@@ -8,6 +8,7 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { en, zh } from "../src/client/groups/locales.ts";
 import { formatGroupPrivateVisibilityLabel } from "../src/client/groups/GroupTimelineRow.tsx";
 import {
+  applyAutoReplyMentionDraft,
   applyPendingReplyPolicy,
   createLatestLeaderQueue,
   createLatestPolicyQueue,
@@ -262,6 +263,125 @@ describe("deriveGroupComposerReplyTarget", () => {
       members: [],
       reason: "removed_mention",
     });
+  });
+
+  it("wakes an active replied-to member when unmentioned, while explicit @ wins and inactive targets fall back", () => {
+    expect(
+      deriveGroupComposerReplyTarget({
+        room,
+        content: "follow-up without @",
+        replyToMemberId: alice.memberId,
+      }),
+    ).toEqual({
+      kind: "members",
+      source: "reply",
+      members: [alice],
+    });
+
+    // Explicit @ overrides replyToMemberId.
+    expect(
+      deriveGroupComposerReplyTarget({
+        room,
+        content: `${formatGroupMemberMentionLink("架构师 Bob", bob.memberId)} take a look`,
+        replyToMemberId: alice.memberId,
+      }),
+    ).toEqual({
+      kind: "members",
+      source: "explicit",
+      members: [bob],
+    });
+
+    // Muted or removed replied-to member falls back cleanly to the room default policy.
+    expect(
+      deriveGroupComposerReplyTarget({
+        room: withPinnedMember(bob.memberId),
+        content: "follow-up",
+        replyToMemberId: muted.memberId,
+      }),
+    ).toEqual({
+      kind: "members",
+      source: "default",
+      members: [bob],
+    });
+    expect(
+      deriveGroupComposerReplyTarget({
+        room,
+        content: "follow-up",
+        replyToMemberId: removed.memberId,
+      }),
+    ).toEqual({
+      kind: "none",
+      source: "default",
+      members: [],
+    });
+  });
+});
+
+describe("applyAutoReplyMentionDraft", () => {
+  it("only auto-prepends for active members, deduplicates typed @mentions, and replaces prior auto-prefix when switching targets", () => {
+    // 1. Muted / removed / non-agent targets are never auto-prepended.
+    expect(
+      applyAutoReplyMentionDraft({
+        draft: plainDraft("hello"),
+        members: room.members,
+        targetMember: muted,
+        prevAutoMention: null,
+      }),
+    ).toEqual({ draft: plainDraft("hello"), nextAutoMention: null });
+    expect(
+      applyAutoReplyMentionDraft({
+        draft: plainDraft("hello"),
+        members: room.members,
+        targetMember: removed,
+        prevAutoMention: null,
+      }),
+    ).toEqual({ draft: plainDraft("hello"), nextAutoMention: null });
+
+    // 2. Hand-typed @displayName or @handle is detected and never duplicated.
+    expect(
+      applyAutoReplyMentionDraft({
+        draft: plainDraft("请 @bob-dev 看下"),
+        members: room.members,
+        targetMember: bob,
+        prevAutoMention: null,
+      }),
+    ).toEqual({ draft: plainDraft("请 @bob-dev 看下"), nextAutoMention: null });
+
+    // 3. Switching reply target A -> B replaces the leading auto-inserted @A without stacking @B @A.
+    const first = applyAutoReplyMentionDraft({
+      draft: plainDraft("检查这个边界"),
+      members: room.members,
+      targetMember: alice,
+      prevAutoMention: null,
+    });
+    expect(first.draft.text).toBe("@Alice 检查这个边界");
+    expect(first.nextAutoMention).toEqual({ target: alice.memberId, token: "@Alice" });
+
+    const switched = applyAutoReplyMentionDraft({
+      draft: first.draft,
+      members: room.members,
+      targetMember: bob,
+      prevAutoMention: first.nextAutoMention,
+    });
+    expect(switched.draft.text).toBe("@架构师 Bob 检查这个边界");
+    expect(switched.draft.spans).toEqual([
+      {
+        start: 0,
+        end: "@架构师 Bob".length,
+        token: "@架构师 Bob",
+        label: "架构师 Bob",
+        target: bob.memberId,
+      },
+    ]);
+
+    // Switching from an active target to a muted/non-agent target strips the untouched auto-prefix.
+    const cleared = applyAutoReplyMentionDraft({
+      draft: switched.draft,
+      members: room.members,
+      targetMember: null,
+      prevAutoMention: switched.nextAutoMention,
+    });
+    expect(cleared).toEqual({ draft: plainDraft("检查这个边界"), nextAutoMention: null });
   });
 });
 
@@ -565,8 +685,15 @@ describe("isValidPrivateReplyTarget", () => {
       content: `${formatGroupMemberMentionLink("Muted Bot", muted.memberId)} hi`,
     });
 
+    const replyTargetActive = deriveGroupComposerReplyTarget({
+      room,
+      content: "replying without @",
+      replyToMemberId: alice.memberId,
+    });
+
     expect(isValidPrivateReplyTarget(explicitOne)).toBe(true);
     expect(isValidPrivateReplyTarget(explicitTwo)).toBe(true);
+    expect(isValidPrivateReplyTarget(replyTargetActive)).toBe(true);
     expect(isValidPrivateReplyTarget(defaultPinned)).toBe(false);
     expect(isValidPrivateReplyTarget(defaultLastSpeaker)).toBe(false);
     expect(isValidPrivateReplyTarget(explicitAll)).toBe(false);

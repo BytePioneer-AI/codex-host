@@ -378,7 +378,10 @@ export class NativeAsyncQuestions {
         interaction: { type: "question", questions: [pending.question] },
         request: {
           method: "request_user_input_async",
-          params: { questionItemId: pending.question.id },
+          params: {
+            questionItemId: pending.question.id,
+            ...(pending.turnId !== undefined ? { turnId: pending.turnId } : {}),
+          },
         },
       }));
   }

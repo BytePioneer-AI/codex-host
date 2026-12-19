@@ -150,6 +150,8 @@ import {
   groupMemberThreadKey,
   peerWatchNudgeParamsSchema,
   sessionsRecycleParamsSchema,
+  type ClientInteraction,
+  type GroupInteractionQuestionAnswer,
   type RemotePeerHostId,
 } from "@codexhost/shared-contracts";
 import {
@@ -165,7 +167,16 @@ import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
 import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
-import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
+import {
+  GroupRoomHost,
+  extractGroupTurnCompletion,
+  type GroupMemberInteractionsAccess,
+} from "./group-room-host.js";
+import {
+  extractClientQuestionAnswerItems,
+  extractHostQuestionAnswerItems,
+  projectNativeRequestUserInputToClientInteraction,
+} from "./group-interactions.js";
 import {
   GROUP_WAKE_MESSAGE_PREFIX,
   RemoteGroupMemberCoordinator,
@@ -1691,6 +1702,9 @@ export class AppServerHost {
                 this.#nativeIdleRelease
                   ? this.#nativeIdleRelease.runOperation(threadId, operation, options)
                   : operation(),
+              onQuestionAnswered: (event) => {
+                this.#recordLocalGroupQuestionAnswer(event);
+              },
             },
           }
         : {}),
@@ -2156,6 +2170,7 @@ export class AppServerHost {
             this.#pendingDelegationQuestions(id).length > 0,
       memberConfig: this.#groupMemberConfigAccess(),
       memberUsage: this.#groupMemberUsageAccess(),
+      memberInteractions: this.#groupMemberInteractionsAccess(),
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
         void this.#writer
@@ -5143,7 +5158,28 @@ export class AppServerHost {
           this.#officialBlockingRequests.delete(requestId);
         },
         respond: async (reply) => {
-          if (await this.#replyToOfficialServerRequest(requestId, reply)) return;
+          if (await this.#replyToOfficialServerRequest(requestId, reply)) {
+            if (!("error" in reply)) {
+              const projected = projectNativeRequestUserInputToClientInteraction({
+                requestId,
+                threadId: params.threadId as string,
+                params: params as JsonObject,
+              });
+              if (projected?.interaction.type === "question") {
+                const items = extractClientQuestionAnswerItems(projected.interaction, reply.result);
+                if (items.some((item) => item.answers.length > 0)) {
+                  this.#recordLocalGroupQuestionAnswer({
+                    threadId: params.threadId as string,
+                    requestId,
+                    turnId: params.turnId as string,
+                    allowSticky: false,
+                    items,
+                  });
+                }
+              }
+            }
+            return;
+          }
           throw new DelegationControlError(
             "QUESTION_NOT_PENDING",
             "Native Question reply route is no longer available",
@@ -5835,6 +5871,181 @@ export class AppServerHost {
           (value) => harnessConfigurationStateSchema.parse(value),
           "Unable to update member permission mode",
         );
+      },
+    };
+  }
+
+  #recordLocalGroupQuestionAnswer(event: {
+    readonly threadId: string;
+    readonly requestId: string | number;
+    readonly turnId?: string | undefined;
+    readonly allowSticky: boolean;
+    readonly items: readonly GroupInteractionQuestionAnswer[];
+  }): void {
+    if (!event.items.some((item) => item.answers.length > 0)) return;
+    void this.#groups
+      .recordQuestionAnswer({
+        threadKey: event.threadId,
+        requestId: event.requestId,
+        ...(event.turnId !== undefined ? { turnId: event.turnId } : {}),
+        allowSticky: event.allowSticky,
+        items: event.items,
+      })
+      .catch((error) => this.#diagnose(error));
+  }
+
+  #listLocalMemberInteractions(threadId: HostThreadId): ClientInteraction[] {
+    const interactions: ClientInteraction[] = [];
+    for (const [requestId, pending] of this.#pendingDesktopApprovals) {
+      if (pending.thread.id !== threadId) continue;
+      interactions.push({
+        requestId,
+        threadId,
+        kind: "approval",
+        interaction: pending.interaction,
+        request: pending.projection.request,
+      });
+    }
+    const now = Date.now();
+    for (const [requestId, pending] of this.#pendingDesktopQuestions) {
+      if (pending.thread.id !== threadId) continue;
+      if (pending.shared) {
+        if (pending.responding) continue;
+        const expiresAt = Date.parse(pending.interaction.expiresAt ?? "");
+        if (Number.isFinite(expiresAt) && expiresAt <= now) continue;
+      }
+      interactions.push({
+        requestId,
+        threadId,
+        kind: "question",
+        interaction: pending.interaction,
+        request: pending.projection.request,
+      });
+    }
+    for (const [requestId, pending] of this.#questions.clientQuestions()) {
+      if (pending.thread.id !== threadId) continue;
+      interactions.push({
+        requestId,
+        threadId,
+        kind: "question",
+        interaction: pending.interaction,
+        request: pending.projection.request,
+      });
+    }
+    if (this.#options.externalOnly) {
+      interactions.push(...this.#client.nativeInteractions(threadId));
+    } else {
+      for (const pending of this.#questions.nativeQuestionRequests(threadId)) {
+        const projected = projectNativeRequestUserInputToClientInteraction({
+          requestId: pending.requestId,
+          threadId,
+          params: pending.request,
+        });
+        if (projected) interactions.push(projected);
+      }
+      interactions.push(
+        ...this.#asyncQuestions.interactions(threadId, this.#asyncQuestionPrefix()),
+      );
+    }
+    return interactions;
+  }
+
+  #groupMemberInteractionsAccess(): GroupMemberInteractionsAccess {
+    return {
+      epoch: () => this.clientEvents.epoch,
+      listForThread: (threadId) => this.#listLocalMemberInteractions(threadId),
+      respondForThread: async ({ threadId, requestId, epoch, result }) => {
+        if (epoch !== this.clientEvents.epoch) {
+          throw new DelegationControlError(
+            "INVALID_ARGUMENT",
+            "Host generation changed; refresh the pending interaction",
+          );
+        }
+        const parsedResult = jsonValueSchema.parse(result ?? {});
+        if (!isRecord(parsedResult)) {
+          throw new DelegationControlError(
+            "INVALID_ARGUMENT",
+            "Interaction response result must be an object",
+          );
+        }
+        if (
+          this.#options.externalOnly ||
+          isHostApprovalRequestId(requestId) ||
+          isHostQuestionRequestId(requestId)
+        ) {
+          try {
+            return await this.#client.respondClient({
+              threadId,
+              requestId,
+              epoch,
+              result: parsedResult as Record<string, unknown>,
+            });
+          } catch (error) {
+            if (error instanceof DelegationControlError) throw error;
+            throw new DelegationControlError("INVALID_ARGUMENT", errorMessage(error));
+          }
+        }
+        if (this.#questions.hasPending(requestId, threadId)) {
+          const handled = await this.#questions.handleDesktopResponse(
+            jsonValueSchema.parse({ id: requestId, result: parsedResult }),
+            true,
+          );
+          return { resolved: handled };
+        }
+        const prefix = this.#asyncQuestionPrefix();
+        if (typeof requestId === "string" && requestId.startsWith(`${prefix}async:`)) {
+          const pendingAsync = this.#asyncQuestions.find(requestId, prefix);
+          const generation = this.#officialRuntimeScope.owner.generation;
+          let accepted = false;
+          try {
+            accepted = await this.#asyncQuestions.respond(
+              requestId,
+              threadId,
+              parsedResult,
+              prefix,
+              async (method, params) => {
+                if (method === "turn/start") {
+                  const resumed = await this.#requestClientNative("thread/resume", {
+                    threadId,
+                    excludeTurns: true,
+                  });
+                  if ("error" in resumed) return resumed;
+                }
+                const reply = await this.#requestClientNative(method, params);
+                return generation === this.#officialRuntimeScope.owner.generation
+                  ? reply
+                  : {
+                      error: {
+                        code: -32094,
+                        message: "Host generation changed; refresh the Thread",
+                      },
+                    };
+              },
+            );
+          } catch (error) {
+            if (error instanceof DelegationControlError) throw error;
+            throw new DelegationControlError("INVALID_ARGUMENT", errorMessage(error));
+          } finally {
+            this.clientEvents.changed(threadId, "codexhost/thread/questions/updated");
+          }
+          if (accepted && pendingAsync) {
+            const items = extractClientQuestionAnswerItems(
+              { type: "question", questions: [pendingAsync.question] },
+              parsedResult,
+            );
+            if (items.some((item) => item.answers.length > 0)) {
+              this.#recordLocalGroupQuestionAnswer({
+                threadId,
+                requestId,
+                ...(pendingAsync.turnId !== undefined ? { turnId: pendingAsync.turnId } : {}),
+                allowSticky: true,
+                items,
+              });
+            }
+          }
+          return { resolved: accepted };
+        }
+        return { resolved: true };
       },
     };
   }
@@ -7054,6 +7265,17 @@ export class AppServerHost {
     }
     if (!accepted)
       throw new DelegationControlError("QUESTION_NOT_PENDING", "Question is no longer pending");
+    const answeredItems = extractClientQuestionAnswerItems(
+      { type: "question", questions: [pending.question] },
+      { answers: { [pending.question.id]: { answers: [answer] } } },
+    );
+    this.#recordLocalGroupQuestionAnswer({
+      threadId: input.threadId,
+      requestId: input.interactionId,
+      turnId: pending.turnId,
+      allowSticky: true,
+      items: answeredItems,
+    });
     return {
       threadId: input.threadId,
       interactionId: input.interactionId,
@@ -14520,53 +14742,75 @@ export class AppServerHost {
     }
     const params = threadQuestionRespondParamsSchema.parse(parsed.data);
     try {
-      await this.#externalRuntime.idleRelease.runOperation(threadId, async () => {
-        const pending = pendingQuestions().find(
-          ({ interaction }) =>
-            interaction.interactionId === params.interactionId &&
-            interaction.turnId === params.turnId,
-        );
-        if (
-          !thread ||
-          this.#externalRuntime.get(threadId) !== thread ||
-          thread.sessionUnavailable ||
-          this.#externalRuntime.idleRelease.failure(thread) ||
-          !pending ||
-          pending.responding
-        ) {
-          throw new Error("Question is no longer pending on this Thread and Turn");
-        }
-        const response = {
-          type: "question" as const,
-          answers: params.answers,
-          cancelled: params.cancelled,
-        };
-        validateSharedQuestionResponse(pending.interaction, response);
-        pending.responding = true;
-        let result;
-        try {
-          result = await thread.session.execute({
-            type: "interaction.respond",
-            interactionId: pending.interaction.interactionId,
-            response,
-          });
-        } catch (error) {
-          // Delivery is ambiguous; never permit a second write of the same answer.
-          await this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
-          throw error;
-        }
-        if (!result.ok) {
-          pending.responding = false;
-          if (result.error.code === "invalidState")
-            await this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
-          throw new Error(result.error.message);
-        }
-        await this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
-        await this.#writer.json(rpcEnvelope(request, { result: { accepted: true } }));
-      });
+      await this.#respondSharedQuestion(params);
+      await this.#writer.json(rpcEnvelope(request, { result: { accepted: true } }));
     } catch (error) {
       await this.#writer.json(rpcError(request, -32602, errorMessage(error)));
     }
+  }
+
+  async #respondSharedQuestion(params: {
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly interactionId: string;
+    readonly answers: Record<string, string[]>;
+    readonly cancelled: boolean;
+  }): Promise<void> {
+    const { threadId } = params;
+    const thread = this.#externalRuntime.get(threadId);
+    const pendingQuestions = () => (thread ? this.#pendingSharedQuestionsForThread(thread) : []);
+    await this.#externalRuntime.idleRelease.runOperation(threadId, async () => {
+      const pending = pendingQuestions().find(
+        ({ interaction }) =>
+          interaction.interactionId === params.interactionId &&
+          interaction.turnId === params.turnId,
+      );
+      if (
+        !thread ||
+        this.#externalRuntime.get(threadId) !== thread ||
+        thread.sessionUnavailable ||
+        this.#externalRuntime.idleRelease.failure(thread) ||
+        !pending ||
+        pending.responding
+      ) {
+        throw new Error("Question is no longer pending on this Thread and Turn");
+      }
+      const response = {
+        type: "question" as const,
+        answers: params.answers,
+        cancelled: params.cancelled,
+      };
+      validateSharedQuestionResponse(pending.interaction, response);
+      pending.responding = true;
+      let result;
+      try {
+        result = await thread.session.execute({
+          type: "interaction.respond",
+          interactionId: pending.interaction.interactionId,
+          response,
+        });
+      } catch (error) {
+        // Delivery is ambiguous; never permit a second write of the same answer.
+        await this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
+        throw error;
+      }
+      if (!result.ok) {
+        pending.responding = false;
+        if (result.error.code === "invalidState")
+          await this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
+        throw new Error(result.error.message);
+      }
+      await this.#retireDesktopQuestion(pending.interaction.interactionId, thread);
+      if (!response.cancelled) {
+        this.#recordLocalGroupQuestionAnswer({
+          threadId: thread.id,
+          requestId: pending.interaction.interactionId,
+          turnId: pending.interaction.turnId,
+          allowSticky: false,
+          items: extractHostQuestionAnswerItems(pending.interaction, response),
+        });
+      }
+    });
   }
 
   async #projectQuestion(
@@ -14655,7 +14899,18 @@ export class AppServerHost {
           interactionId: interaction.interactionId,
           response,
         });
-        if (submitted.ok) return;
+        if (submitted.ok) {
+          if (!response.cancelled) {
+            this.#recordLocalGroupQuestionAnswer({
+              threadId: thread.id,
+              requestId,
+              turnId: interaction.turnId,
+              allowSticky: false,
+              items: extractHostQuestionAnswerItems(interaction, response),
+            });
+          }
+          return;
+        }
         const code =
           submitted.error.code === "invalidState"
             ? "QUESTION_NOT_PENDING"
@@ -14688,19 +14943,13 @@ export class AppServerHost {
     if (pending.shared) {
       if (!fromClient) return true;
       const response = pending.projection.parseResponse(value.result);
-      const reply = await this.#handleControlRequest(
-        THREAD_QUESTION_RESPOND_METHOD,
-        jsonValueSchema.parse({
-          threadId: pending.thread.id,
-          turnId: pending.interaction.turnId,
-          interactionId: pending.interaction.interactionId,
-          answers: response.answers,
-          ...(response.cancelled ? { cancelled: true } : {}),
-        }) as JsonObject,
-        CONSOLE_REQUEST_TIMEOUT_MS,
-        "client",
-      );
-      if ("error" in reply) throw new Error(reply.error.message);
+      await this.#respondSharedQuestion({
+        threadId: pending.thread.id,
+        turnId: pending.interaction.turnId,
+        interactionId: pending.interaction.interactionId,
+        answers: response.answers,
+        cancelled: response.cancelled === true,
+      });
       return true;
     }
     return this.#externalRuntime.idleRelease.runOperation(pending.thread.id, async () => {

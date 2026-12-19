@@ -290,6 +290,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
           evaluateGroupMessageWaitState({
             room,
             content: item.content,
+            replyToMemberId: item.replyToMemberId,
             sessionList,
             sessionStatuses,
             recentlyAwakenedMemberIds,
@@ -305,6 +306,7 @@ export const GroupQueueDock = memo(function GroupQueueDock({
     return evaluateGroupMessageWaitState({
       room,
       content: rebuilt.content,
+      replyToMemberId: editingItem.replyToMemberId,
       sessionList,
       sessionStatuses,
       recentlyAwakenedMemberIds,

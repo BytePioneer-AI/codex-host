@@ -497,11 +497,13 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
                 .filter((line): line is string => typeof line === "string" && line.length > 0)
                 .join("\n")
             : "";
+        const lockHeld = compact.lock_held === true;
         const explanation =
           previewLines ||
           [summary.headline, summary.token_line, summary.note, compact.message]
             .filter((value): value is string => typeof value === "string" && !!value)
-            .join("\n");
+            .join("\n") ||
+          (lockHeld ? "Compression skipped: could not acquire the lock" : "");
         if (explanation) emit({ type: "agent.text", text: explanation });
         if (compact.status === "pending") {
           this.#fault(
@@ -512,25 +514,29 @@ export class HermesGatewaySessionTransport implements HermesSessionTransport {
           return await result;
         }
         const isAborted = compact.status === "aborted" || summary.aborted === true;
-        const isNoopOrPreview =
+        const isSkipped =
+          lockHeld ||
           compact.status === "noop" ||
           compact.status === "preview" ||
-          summary.noop === true ||
-          compact.lock_held === true;
+          summary.noop === true;
         const isCommittedCanonical =
           typeof compact.target_session_id === "string" ||
           typeof compact.message_count === "number";
         const isCompressed =
-          !isAborted &&
-          !isNoopOrPreview &&
-          (compact.status === "compressed" || isCommittedCanonical);
-        if (!isAborted && !isNoopOrPreview && !isCompressed)
+          !isAborted && !isSkipped && (compact.status === "compressed" || isCommittedCanonical);
+        if (!isAborted && !isSkipped && !isCompressed)
           throw new Error("Hermes returned an unrecognized compression outcome");
         if (Object.keys(gatewayRecord(compact.usage)).length > 0) {
           this.#usage(gatewayRecord(compact.usage));
         }
         active.resolve({
           stopReason: "end_turn",
+          // Keep the native lock explanation as the card summary, not a no-op label.
+          ...(!focus &&
+            !lockHeld &&
+            compact.status !== "preview" && {
+              compactionResult: isAborted ? "failed" : isCompressed ? "committed" : "noop",
+            }),
           compactionOutcome: isAborted
             ? {
                 status: "failed",

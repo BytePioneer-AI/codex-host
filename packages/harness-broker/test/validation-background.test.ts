@@ -10,6 +10,23 @@ it("accepts native Session title and quota updates without accepting unknown fie
   expect(valid({ type: "session.accountCredits.changed", credits: {} })).toBe(false);
 });
 
+it("validates explicit compaction receipts", () => {
+  const valid = (compactionResult: string) =>
+    harnessOutputSchema.safeParse({
+      kind: "event",
+      event: {
+        type: "item.completed",
+        turnId: "turn",
+        snapshot: {
+          item: { type: "contextCompaction", itemId: "item", compactionResult },
+          outcome: { status: "succeeded" },
+        },
+      },
+    }).success;
+  expect(valid("committed")).toBe(true);
+  expect(valid("invalid")).toBe(false);
+});
+
 describe("background output validation", () => {
   const item = { type: "agentMessage", itemId: "item-1", text: "hello" };
   const output = (turnId: unknown, value: unknown) => ({

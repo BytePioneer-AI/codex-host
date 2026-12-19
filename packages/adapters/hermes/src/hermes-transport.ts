@@ -1,5 +1,6 @@
 import type {
   HostApprovalInteraction,
+  HostContextCompactionItem,
   HostItemOutcome,
   HostQuestion,
   HostQuestionResponse,
@@ -105,6 +106,7 @@ export interface HermesPromptResponse {
   persistedTurn?: { userRowId: number; complete: boolean };
   usage?: HostUsage;
   compactionOutcome?: HostItemOutcome;
+  compactionResult?: HostContextCompactionItem["compactionResult"];
 }
 /** A terminal native error, not a bridge failure: the user row may already exist. */
 export class HermesNativeTurnError extends Error {

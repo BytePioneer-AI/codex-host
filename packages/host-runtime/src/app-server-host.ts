@@ -9998,6 +9998,7 @@ export class AppServerHost {
     sourceHostId?: unknown,
     assertActive?: () => void,
     preserveGroupSticky = false,
+    clientUserMessageId?: string,
   ): Promise<{ turnId: HostTurnId; turn: JsonObject; gate: TurnProjectionGate }> {
     if (!this.#externalAdapters.has(thread.harnessId)) {
       throw new ExternalCommandError(-32070, "Harness is unavailable");
@@ -10097,6 +10098,9 @@ export class AppServerHost {
       thread.activeTurnId = turnId;
       thread.clientCommand = {
         name: descriptor.invocation.slice(1),
+        ...(manualCompaction && !argumentText && clientUserMessageId
+          ? { clientUserMessageId }
+          : {}),
         turn: projection.projector.snapshotTurn(),
       };
       return { turnId, turn: projection.projector.pendingTurn(), gate };
@@ -13183,6 +13187,7 @@ export class AppServerHost {
         sourceHostId,
         assertActive,
         preserveGroupSticky,
+        clientUserMessageId,
       );
     } catch (error) {
       busyRefusal = isUnacceptedSessionBusyError(error);

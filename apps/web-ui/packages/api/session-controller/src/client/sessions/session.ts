@@ -1148,6 +1148,15 @@ export class Session implements SessionFace {
       this.promptError?.requestId === undefined
     )
       return;
+    if (event.type === "command/run") {
+      const source = event.data.source;
+      if (source.kind === "user" && typeof source.rpcId === "string") {
+        const requestId = source.rpcId as SessionRequestId;
+        this.confirmPrompt(requestId);
+        this.scheduleObservedRetirement(requestId, []);
+      }
+      return;
+    }
     if (event.type === "agent/inbox/spliced") {
       const { target, start, removedCount = 0, inserted, outcome } = event.data;
       for (const [requestId, settlement] of this.submissionSettlements) {

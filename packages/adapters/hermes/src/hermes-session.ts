@@ -137,6 +137,7 @@ class ActiveTurn {
     this.#emittedTerminalItemIds.add(snapshot.item.itemId);
   }
   nativeCompactionOutcome: HostItemOutcome | undefined;
+  compactionResult: HostContextCompactionItem["compactionResult"];
   nativeTurnSnapshot: HostTurnSnapshot | undefined;
   persistedNativeTurnKey: string | undefined;
   submissionId: string | undefined;
@@ -310,7 +311,11 @@ class ActiveTurn {
               "Hermes Gateway did not return a compression outcome",
             ),
           });
-    this.#finishedItems.push({ item: this.compactionItem, outcome: itemOutcome });
+    const item =
+      this.compactionResult === undefined
+        ? this.compactionItem
+        : { ...this.compactionItem, compactionResult: this.compactionResult };
+    this.#finishedItems.push({ item, outcome: itemOutcome });
     return itemOutcome;
   }
 
@@ -652,6 +657,9 @@ export class HermesSession implements HarnessSession {
       !isNativeCommand,
       isNativeCommand && nativeCommand === "compress",
     );
+    // A fault may finish the Turn before runTurn returns a native receipt.
+    if (active.compactionItem && text.trim().toLowerCase() === "/compress")
+      active.compactionResult = "unconfirmed";
     this.#activeTurn = active;
     this.#activeTurnId = active.turnId;
     void this.#runTurn(active, text);
@@ -702,6 +710,8 @@ export class HermesSession implements HarnessSession {
     }
 
     active.nativeCompactionOutcome = promptResponse?.compactionOutcome;
+    if (promptResponse?.compactionOutcome)
+      active.compactionResult = promptResponse.compactionResult;
     const completion = promptResponse ?? nativeFailure?.completion;
     active.submissionId = completion?.submissionId;
     const receipt = completion?.persistedTurn;

@@ -951,6 +951,23 @@ describe("Codex UI projector", () => {
     );
   });
 
+  it("keeps a compaction receipt in the client snapshot, not on the Desktop wire", () => {
+    const value = projector();
+    const item = { type: "contextCompaction" as const, itemId: itemId("manual") };
+    value.project({ type: "turn.started", turnId });
+    value.project({ type: "item.started", turnId, item });
+    const { messages } = value.project({
+      type: "item.completed",
+      turnId,
+      snapshot: {
+        item: { ...item, compactionResult: "committed" },
+        outcome: { status: "succeeded" },
+      },
+    });
+    expect(value.snapshotTurn().items).toMatchObject([{ compactionResult: "committed" }]);
+    expect(JSON.stringify(messages)).not.toContain("compactionResult");
+  });
+
   it("projects native context compaction before the continued Agent reply", () => {
     const value = projector();
     const compactionId = itemId("compaction-1");

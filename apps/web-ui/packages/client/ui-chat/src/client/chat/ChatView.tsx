@@ -28,7 +28,8 @@ import {
   useSustainedRecovery,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps, OpenFileOptions } from "../contract/slots.ts";
-import type { ChatSnapshot } from "../contract/snapshot.ts";
+import type { ChatSnapshot, CommandNode } from "../contract/snapshot.ts";
+import type { ManualCompactionChatData } from "../contract/chat-nodes.ts";
 import {
   PendingSteeringBubble,
   PendingSubmissionBubble,
@@ -118,6 +119,15 @@ function observedInputs(
   let lastInputTurn: number | undefined;
   for (const key of order) {
     const node = nodes.get(key);
+    if (node?.kind === "command" || node?.kind === "manual-compaction") {
+      const command =
+        node.kind === "command"
+          ? (node.data as CommandNode)
+          : (node.data as ManualCompactionChatData).command;
+      if (command.source?.kind === "user" && command.source.rpcId)
+        observed.add(command.source.rpcId);
+      continue;
+    }
     if (
       node === undefined ||
       (node.kind !== "user" && node.kind !== "steering" && node.kind !== "turn-trigger")

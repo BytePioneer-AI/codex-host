@@ -442,7 +442,7 @@ export class ChThreadHistory extends ChThreadView {
           },
         };
       }
-      this.commands.update(snapshot?.command, this.thread.turns);
+      this.commands.update(snapshot, this.thread.turns);
       this.lastHeadReadAt = Date.now();
     })().finally(() => {
       if (this.refreshing === run) this.refreshing = undefined;

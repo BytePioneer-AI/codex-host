@@ -369,6 +369,8 @@ export interface HostReasoningItem {
 export interface HostContextCompactionItem {
   type: "contextCompaction";
   itemId: HostItemId;
+  /** Manual result, independent of the command Turn's execution status. */
+  compactionResult?: "committed" | "noop" | "failed" | "unconfirmed";
 }
 
 export interface HostCommandExecutionItem {

@@ -398,7 +398,11 @@ const snapshotItemSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ ...itemBase, type: z.literal("userMessage"), input: z.array(textInputSchema) }),
   z.strictObject({ ...itemBase, type: z.literal("reasoning"), text: z.string() }),
-  z.strictObject({ ...itemBase, type: z.literal("contextCompaction") }),
+  z.strictObject({
+    ...itemBase,
+    type: z.literal("contextCompaction"),
+    compactionResult: z.enum(["committed", "noop", "failed", "unconfirmed"]).optional(),
+  }),
   z.strictObject({
     ...itemBase,
     type: z.literal("commandExecution"),
@@ -503,6 +507,10 @@ export const harnessOutputSchema = z.custom<HarnessOutput>((value) => {
     if (event.type === "session.state.changed")
       return harnessSessionStateSchema.safeParse(event.state).success;
     if (event.type === "session.title.changed") return typeof event.title === "string";
+    if (event.type === "item.completed") {
+      const item = (event.snapshot as { item?: { type?: unknown } } | undefined)?.item;
+      if (item?.type === "contextCompaction") return snapshotItemSchema.safeParse(item).success;
+    }
     if (event.type === "item.background.started")
       return (
         hostTurnIdSchema.safeParse(event.turnId).success &&

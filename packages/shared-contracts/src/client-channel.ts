@@ -752,6 +752,8 @@ export const clientThreadSnapshotSchema = z.object({
     .object({
       name: z.string().min(1),
       turn: clientTurnSchema,
+      /** Correlates a typed command with its optimistic input, absent for menu actions. */
+      clientUserMessageId: z.string().min(1).optional(),
       /** First ordinary Turn started after this command; its retained result is not a new event. */
       subsequentTurnId: z.string().min(1).optional(),
     })

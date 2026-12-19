@@ -137,7 +137,12 @@ export interface ExternalThread {
   /** Succeeded live Turns whose nativeTurnRef lagged behind completion, awaiting history alignment. */
   pendingIdentityTurns: PendingIdentityTurn[];
   /** Latest explicit command, retained only for client lifecycle presentation. */
-  clientCommand?: { name: string; turn: JsonObject; subsequentTurnId?: HostTurnId };
+  clientCommand?: {
+    name: string;
+    turn: JsonObject;
+    subsequentTurnId?: HostTurnId;
+    clientUserMessageId?: string;
+  };
   persistenceError: Error | null;
   ignoredInteractionIds: Set<HostInteractionId>;
   /** Native Session faulted or closed; idle Threads should restore instead of reuse. */

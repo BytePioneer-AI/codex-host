@@ -878,7 +878,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     return (
       <GroupTimelineRow
         msg={msg}
-        deliveryReceiptLabel={inlineSteerReceipts.get(msg.seq)}
+        deliveryReceipt={inlineSteerReceipts.get(msg.seq)}
         privateVisibilityLabel={privateVisibilityLabel}
         interactionAnswerMemberName={interactionAnswerMemberName}
         systemNotice={systemNotice}

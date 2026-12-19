@@ -1907,6 +1907,11 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.deliveryReceiptError {
+  color: var(--dsw-alias-state-error-primary, var(--dsw-alias-label-primary));
+  font-weight: 500;
+}
+
 .msgWorkMeta {
   display: inline-flex;
   align-items: center;

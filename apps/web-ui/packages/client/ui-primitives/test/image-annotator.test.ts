@@ -7,6 +7,7 @@ import {
   ANNOTATED_IMAGE_INSERT_EVENT,
   DEFAULT_IMAGE_ANNOTATOR_LABELS,
   ImageLightbox,
+  PortalContainerProvider,
   buildAnnotatedFilename,
   constrainDragPoint,
   interpolateMosaicPoints,
@@ -236,6 +237,95 @@ describe("ImageLightbox inline annotation integration", () => {
     expect(document.querySelector('[role="toolbar"]')).toBeNull();
   });
 
+  it("supports controlled open exit retention, gallery navigation, and explicit returnFocusTarget", async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }) as unknown as typeof window.matchMedia;
+
+    const opener = document.createElement("button");
+    opener.textContent = "Opener";
+    document.body.appendChild(opener);
+
+    try {
+      const onClose = vi.fn();
+      const onPrevious = vi.fn();
+      const onNext = vi.fn();
+
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: true,
+            src: "data:image/png;base64,iVBORw0KGgo=",
+            alt: "slide-1.png",
+            labels: { dialog: "Gallery", close: "Close" },
+            navigation: {
+              previousLabel: "Previous",
+              nextLabel: "Next",
+              counter: "1 / 3",
+              onPrevious,
+              onNext,
+            },
+            returnFocusTarget: opener,
+            onClose,
+          }),
+        );
+      });
+
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      expect(dialog?.getAttribute("data-leaving")).toBeNull();
+      expect(dialog?.textContent).toContain("1 / 3");
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      });
+      expect(onNext).toHaveBeenCalledTimes(1);
+      expect(onPrevious).toHaveBeenCalledTimes(1);
+
+      // Closing keeps the cached last frame mounted with data-leaving="true" for 160ms
+      // and restores focus to returnFocusTarget immediately.
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: false,
+            src: "",
+            alt: "",
+            labels: { dialog: "Gallery", close: "Close" },
+            returnFocusTarget: opener,
+            onClose,
+          }),
+        );
+      });
+
+      const leavingDialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      expect(leavingDialog).not.toBeNull();
+      expect(leavingDialog?.getAttribute("data-leaving")).toBe("true");
+      expect(leavingDialog?.querySelector("img")?.getAttribute("src")).toBe(
+        "data:image/png;base64,iVBORw0KGgo=",
+      );
+      expect(document.activeElement).toBe(opener);
+
+      await act(async () => {
+        vi.advanceTimersByTime(170);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      opener.remove();
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
+    }
+  });
+
   it("mounts the lazy annotator dock, handles tool shortcuts, and scopes Escape to popovers first", async () => {
     const onClose = vi.fn();
     const onInsert = vi.fn(() => true);
@@ -381,6 +471,228 @@ describe("ImageLightbox inline annotation integration", () => {
     } finally {
       content.remove();
       fakeDialog.remove();
+    }
+  });
+
+  it("handles Shadow DOM Tab trapping, blurs active text editor on mask mousedown without closing, and wraps fallback above mask", async () => {
+    const shadowHost = document.createElement("div");
+    const shadowRoot = shadowHost.attachShadow({ mode: "open" });
+    const portalTarget = document.createElement("div");
+    shadowRoot.appendChild(portalTarget);
+    document.body.appendChild(shadowHost);
+
+    try {
+      const onClose = vi.fn();
+      const onPrev = vi.fn();
+      const onNext = vi.fn();
+
+      await act(async () => {
+        root.render(
+          createElement(
+            PortalContainerProvider,
+            { container: portalTarget },
+            createElement(ImageLightbox, {
+              open: true,
+              src: "data:image/png;base64,iVBORw0KGgo=",
+              alt: "shadow.png",
+              labels: { dialog: "Shadow preview", close: "Close" },
+              navigation: {
+                previousLabel: "Previous",
+                nextLabel: "Next",
+                onPrevious: onPrev,
+                onNext,
+              },
+              onClose,
+            }),
+          ),
+        );
+      });
+
+      const dialog = shadowRoot.querySelector<HTMLElement>('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      const buttons = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button"));
+      expect(buttons.length).toBe(3);
+      // Focus the middle button inside Shadow DOM: Tab must NOT wrap back to first button.
+      buttons[1]!.focus();
+      expect(shadowRoot.activeElement).toBe(buttons[1]);
+      const tabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(tabEvent);
+      });
+      expect(tabEvent.defaultPrevented).toBe(false);
+      // Shift+Tab from first button wraps to last button inside Shadow DOM.
+      buttons[0]!.focus();
+      const shiftTabEvent = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(shiftTabEvent);
+      });
+      expect(shiftTabEvent.defaultPrevented).toBe(true);
+      expect(shadowRoot.activeElement).toBe(buttons[2]);
+
+      // Focusing a text annotator editor inside Shadow DOM prevents mask mousedown from closing.
+      const editor = document.createElement("textarea");
+      editor.setAttribute("data-image-annotator-text-editor", "");
+      dialog!.appendChild(editor);
+      editor.focus();
+      expect(shadowRoot.activeElement).toBe(editor);
+      const mask = dialog!.querySelector<HTMLElement>('[aria-hidden="true"]');
+      expect(mask).not.toBeNull();
+      await act(async () => {
+        mask!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      });
+      expect(onClose).not.toHaveBeenCalled();
+      expect(shadowRoot.activeElement).not.toBe(editor);
+
+      // Arrow keys while editing text inside Shadow DOM must not trigger navigation.
+      editor.focus();
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      });
+      expect(onNext).not.toHaveBeenCalled();
+
+      // Fallback card is wrapped inside its own container element above the mask.
+      await act(async () => {
+        root.render(
+          createElement(
+            PortalContainerProvider,
+            { container: portalTarget },
+            createElement(ImageLightbox, {
+              open: true,
+              src: "",
+              alt: "pending.png",
+              labels: { dialog: "Pending preview", close: "Close" },
+              fallback: createElement("div", { role: "status" }, "Loading..."),
+              onClose,
+            }),
+          ),
+        );
+      });
+      const fallbackStatus = shadowRoot.querySelector<HTMLElement>('[role="status"]');
+      expect(fallbackStatus).not.toBeNull();
+      expect(fallbackStatus!.parentElement).not.toBe(dialog);
+      expect(fallbackStatus!.parentElement?.className).toContain("fallback");
+    } finally {
+      shadowHost.remove();
+    }
+  });
+
+  it("does not steal focus on close when another control already claimed focus", async () => {
+    const opener = document.createElement("button");
+    const other = document.createElement("button");
+    document.body.append(opener, other);
+
+    try {
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: true,
+            src: "data:image/png;base64,iVBORw0KGgo=",
+            alt: "sample.png",
+            labels: { dialog: "Preview", close: "Close" },
+            returnFocusTarget: opener,
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      other.focus();
+      expect(document.activeElement).toBe(other);
+
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: false,
+            src: "",
+            alt: "",
+            labels: { dialog: "Preview", close: "Close" },
+            returnFocusTarget: opener,
+            onClose: vi.fn(),
+          }),
+        );
+      });
+
+      expect(document.activeElement).toBe(other);
+    } finally {
+      opener.remove();
+      other.remove();
+    }
+  });
+
+  it("isolates annotator sessions when closed and reopened within the exit window", async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }) as unknown as typeof window.matchMedia;
+
+    try {
+      const onClose = vi.fn();
+      await import("../src/ImageAnnotator.tsx");
+      const renderLightbox = (open: boolean) =>
+        createElement(ImageLightbox, {
+          open,
+          src: open ? "data:image/png;base64,iVBORw0KGgo=" : "",
+          alt: "ui-shot.png",
+          labels: { dialog: "Image preview", close: "Close preview" },
+          onClose,
+          annotate: {
+            fileName: "ui-shot.png",
+            onInsert: () => true,
+          },
+        });
+
+      await act(async () => {
+        root.render(renderLightbox(true));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Switch tool to arrow in session 1.
+      await act(async () => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.querySelector('[data-tool-btn="arrow"]')?.getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+
+      // Close and reopen before the 160ms exit timer expires: annotator must remount cleanly.
+      await act(async () => {
+        root.render(renderLightbox(false));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(50);
+        root.render(renderLightbox(true));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(document.querySelector('[data-tool-btn="rect"]')?.getAttribute("aria-pressed")).toBe(
+        "true",
+      );
+      expect(document.querySelector('[data-tool-btn="arrow"]')?.getAttribute("aria-pressed")).toBe(
+        "false",
+      );
+    } finally {
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
     }
   });
 });

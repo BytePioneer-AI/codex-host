@@ -411,62 +411,18 @@
 }
 
 .tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  align-items: center;
-  gap: 2px;
   width: 100%;
-  box-sizing: border-box;
-  padding: 3px;
-  border-radius: 9px;
-  background: var(--ge-track-bg);
+  --dsh-st-h: 32px;
+  --dsh-st-px: 6px;
+  --dsh-st-pad: 3px;
+  --dsh-st-track: var(--ge-track-bg);
+  --dsh-st-card: var(--ge-card-bg);
 }
 
-.tab {
-  height: 26px;
-  padding: 0 6px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  font-family: inherit;
-  text-align: center;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    box-shadow 140ms ease;
-}
-
-.tab:hover {
-  color: var(--dsw-alias-label-primary);
-}
-
-.tab:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
-  outline-offset: -1px;
-}
-
-.tabActive {
-  background: #ffffff;
-  color: var(--dsw-alias-label-primary);
-  font-weight: 580;
-  box-shadow:
-    0 1px 3px rgb(15 23 42 / 8%),
-    0 0 0 0.5px rgb(15 23 42 / 5%);
-}
-
-:global(body[data-ds-dark-theme]) .tabActive {
-  background: rgb(255 255 255 / 11%);
-  color: #f8fafc;
-  box-shadow:
-    0 1px 3px rgb(0 0 0 / 28%),
-    inset 0 1px 0 rgb(255 255 255 / 9%);
+@media (pointer: coarse) {
+  .pickerToolbar .tabs[data-variant="tray"][data-size] {
+    --dsh-st-h: 50px;
+  }
 }
 
 .searchBox {
@@ -1821,7 +1777,6 @@
 @media (prefers-reduced-motion: reduce) {
   .closeButton,
   .textInput,
-  .tab,
   .searchInput,
   .pickerRow,
   .plusBtn,

@@ -430,18 +430,17 @@ export function MessageImage({
           />
         )}
       </button>
-      {open && src !== null && (
-        <ImageLightbox
-          src={preview !== undefined ? preview.url : (originalSrc ?? src)}
-          alt={label}
-          labels={labels.lightbox}
-          onClose={close}
-          annotate={{
-            fileName: label,
-            onInsert: (file) => routeAnnotatedFileToComposer(file, frameRef.current),
-          }}
-        />
-      )}
+      <ImageLightbox
+        open={open && src !== null}
+        src={src === null ? "" : preview !== undefined ? preview.url : (originalSrc ?? src)}
+        alt={label}
+        labels={labels.lightbox}
+        onClose={close}
+        annotate={{
+          fileName: label,
+          onInsert: (file) => routeAnnotatedFileToComposer(file, frameRef.current),
+        }}
+      />
     </>
   );
 }

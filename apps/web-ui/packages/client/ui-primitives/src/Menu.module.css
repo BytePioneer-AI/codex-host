@@ -103,6 +103,19 @@
   min-height: 0;
 }
 
+.submenuRows {
+  display: flex;
+  flex-direction: column;
+}
+
+.slideIndicator {
+  border-radius: var(--dsw-radius-md);
+}
+
+.compactList .slideIndicator {
+  border-radius: var(--dsw-radius-sm);
+}
+
 .scrollable .viewport {
   overflow-y: auto;
 }
@@ -162,6 +175,7 @@
 
 /* Menu cell: compact text, icon, and selection spacing. */
 .item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -187,17 +201,19 @@
   transform: scale(0.988);
 }
 
-.item:hover:not(:disabled),
-.item[aria-expanded="true"]:not(:disabled) {
+/* When SlidingListHighlight is disabled (e.g. phone sidebar), fall back to static row fills. */
+[data-highlight-disabled] .item:hover:not(:disabled),
+[data-highlight-disabled] .item:focus-visible:not(:disabled),
+.phoneList .item[aria-expanded="true"]:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* Arrow navigation moves real focus, so the row the keyboard is on carries the
-   same fill the pointer gets: the fill is the row's focus indication, and the
-   browser's default ring would double it. */
+/* Keep an independent keyboard focus ring so focus remains visible even if the pointer
+   leaves the list or crosses a separator and hides SlidingListHighlight. */
 .item:focus-visible:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover);
-  outline: none;
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
 
 .denseList .item {
@@ -317,7 +333,7 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* Destructive row: error text/icon, danger hover fill. */
+/* Destructive row: error text/icon, danger hover fill (via SlidingListHighlight or static fallback). */
 .danger {
   color: var(--dsw-alias-state-error-primary);
 }
@@ -326,13 +342,15 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
-.danger:hover:not(:disabled) {
+[data-highlight-disabled] .danger:hover:not(:disabled),
+[data-highlight-disabled] .danger:focus-visible:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover-danger);
 }
 
 .danger:focus-visible:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover-danger);
-  outline: none;
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
 
 /* Heading row: non-interactive small grey text, padding aligned with items. */
@@ -360,7 +378,8 @@
 }
 
 /* Submenus open beside the parent row; downward menus align to the parent's top edge,
- * while upward menus align to the parent's bottom edge. The hit bridge covers the gap. */
+ * while upward menus align to the parent's bottom edge. Directional enter/exit motion is
+ * handled by MenuSurface (`animateSide="right"` + `leaving`), and the hit bridge covers the gap. */
 .submenu {
   position: absolute;
   top: -4px;
@@ -368,16 +387,11 @@
   left: calc(100% + 10px);
   z-index: 101;
   min-width: 163px;
-  --dsh-menu-enter-x: calc(-1 * var(--dsw-enter-offset));
-  --dsh-menu-enter-y: 0px;
-  transform-origin: left top;
-  animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
 .list[data-side="top"] .submenu {
   top: auto;
   bottom: -4px;
-  transform-origin: left bottom;
 }
 
 .submenu::before {

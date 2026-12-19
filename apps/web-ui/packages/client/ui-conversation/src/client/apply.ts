@@ -23,6 +23,7 @@ import type {
 import { UiConversation } from "./conversation/assembly.ts";
 import type { ViewTab } from "./contract/views.ts";
 import type {
+  ComposerAttachment,
   ComposerBarInjected,
   ConversationInjected,
   ConversationSessionHeaderInjected,
@@ -34,6 +35,7 @@ import type { InputNotice } from "./contract/input.ts";
 import type { ReferenceInsert } from "./contract/draft-editor.ts";
 import { createConversationStore, readConversationViewPreference } from "./stores.ts";
 import { describeDroppedFolder, hostPathReferenceInsert } from "./host-path-reference.ts";
+import { imageSizeText } from "./image-labels.ts";
 import { ConversationController, isImageMediaType } from "./service.ts";
 import type { IConversation } from "./service.ts";
 import { ComposerBlockRegistry } from "./input/blocks.ts";
@@ -306,6 +308,11 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     };
   }, "ui-conversation: pending new-session draft");
   const inputHub = new InputHub(ctx, t, pendingDraft);
+  ctx.provide("chatComposerRestore", {
+    restoreRewoundPrompt: (sessionId, input) => {
+      inputHub.restoreRewoundPrompt(sessionId, input);
+    },
+  });
   ctx.effect(
     () => () => {
       inputHub.dispose();
@@ -745,6 +752,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
               registerFileIntake,
               addFiles: undefined,
               removeAttachment: undefined,
+              replaceAttachment: undefined,
               resolveDraftAttachments: undefined,
               retryFileUpload: undefined,
               revealResponseAnnotation: undefined,
@@ -859,6 +867,69 @@ export function apply(ctx: Context, config: Config = Config({})): void {
             },
             removeAttachment: (id) => {
               if (shell.removeAttachment(id)) conversation.releaseDraftAttachment(id);
+            },
+            replaceAttachment: async (oldId, file, limits) => {
+              if (sessions.binding(sessionId) === undefined) return t("file.sessionUnavailable");
+              if (!shell.beginAttachmentReplacement(oldId)) return t("attachment.dropBlocked");
+              let replacementDraft: ComposerAttachment | undefined;
+              try {
+                const staged = await conversation.stageAndUploadReplacement(sessionId, file);
+                if (!staged.ok) {
+                  const message = staged.message ?? t("attachment.dropBlocked");
+                  shell.finishAttachmentReplacement(oldId, null, message);
+                  return message;
+                }
+                replacementDraft = staged.draft;
+                if (replacementDraft.kind === "image") {
+                  // Re-validate image count and total bytes against the latest draft right before
+                  // atomic commit so concurrent additions while uploading cannot exceed the cap.
+                  const latestAttachments = conversation.resolveDraftAttachments(
+                    shell.snapshot.attachmentIds,
+                  );
+                  const remainingImages = latestAttachments.filter(
+                    (attachment) => attachment.kind === "image" && attachment.id !== oldId,
+                  );
+                  const maxMessageBytes = limits?.maxMessageImageBytes ?? 50 * 1024 * 1024;
+                  if (
+                    limits !== undefined &&
+                    remainingImages.length + 1 > limits.maxImagesPerMessage
+                  ) {
+                    const message = t("image.tooMany", { count: limits.maxImagesPerMessage });
+                    shell.finishAttachmentReplacement(oldId, null, message);
+                    conversation.releaseDraftAttachments([replacementDraft]);
+                    return message;
+                  }
+                  const totalBytes =
+                    remainingImages.reduce((sum, attachment) => sum + attachment.file.size, 0) +
+                    replacementDraft.file.size;
+                  if (totalBytes > maxMessageBytes) {
+                    const message = t("image.totalTooLarge", {
+                      size: imageSizeText(maxMessageBytes),
+                    });
+                    shell.finishAttachmentReplacement(oldId, null, message);
+                    conversation.releaseDraftAttachments([replacementDraft]);
+                    return message;
+                  }
+                }
+                if (
+                  sessions.binding(sessionId) === undefined ||
+                  !shell.finishAttachmentReplacement(oldId, replacementDraft.id)
+                ) {
+                  const message = t("attachment.dropBlocked");
+                  shell.finishAttachmentReplacement(oldId, null, message);
+                  conversation.releaseDraftAttachments([replacementDraft]);
+                  return message;
+                }
+                conversation.releaseDraftAttachment(oldId);
+                return null;
+              } catch (error: unknown) {
+                const message = error instanceof Error ? error.message : String(error);
+                shell.finishAttachmentReplacement(oldId, null, message);
+                if (replacementDraft !== undefined) {
+                  conversation.releaseDraftAttachments([replacementDraft]);
+                }
+                return message;
+              }
             },
             resolveDraftAttachments: (ids) => conversation.resolveDraftAttachments(ids),
             retryFileUpload: (id) => {

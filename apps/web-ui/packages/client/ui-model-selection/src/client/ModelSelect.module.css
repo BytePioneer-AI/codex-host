@@ -10,23 +10,21 @@
 .trigger {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
-  /* Legacy fallback, then a row-relative cap that grants long names more
-     room without letting this trailing control consume the composer. */
   max-width: 220px;
   max-width: min(360px, 45cqw);
   height: 28px;
-  padding: 0 4px 0 8px;
+  padding: 0 6px 0 8px;
   border: none;
-  /* Rounded chip chrome, matching the sibling permission trigger. */
   border-radius: var(--dsw-radius-sm);
   outline: none;
   background: transparent;
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
-  line-height: 20px;
-  font-weight: 400;
+  line-height: 18px;
+  font-weight: 450;
+  letter-spacing: var(--dsw-tracking-control, -0.006em);
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -36,6 +34,7 @@
 
 .trigger:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 .trigger:active:not(:disabled) {

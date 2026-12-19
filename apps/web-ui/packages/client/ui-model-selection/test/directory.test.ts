@@ -290,6 +290,63 @@ describe("ModelDirectory non-blank projection handling", () => {
 
     directory.dispose();
   });
+
+  it("refreshes the session catalog after switching models on a non-blank session, but not on effort-only changes or blank drafts", async () => {
+    const refreshBound = vi.fn();
+    const boundCatalog = Object.assign(makeCatalog(), { refresh: refreshBound });
+    const boundProjection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+      next: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+    });
+    const boundDir = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: undefined }) },
+      SessionId("thread-bound-refresh"),
+      () => true,
+      boundCatalog,
+      boundProjection,
+      () => false,
+    );
+
+    // Effort-only update on the same model must not trigger a catalog refresh.
+    await boundDir.select({
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "high",
+    });
+    expect(refreshBound).not.toHaveBeenCalled();
+
+    // Switching to another model on a non-blank session refreshes the session catalog.
+    await boundDir.select({
+      provider: "codex",
+      model: "gpt-6.3-pro",
+      reasoningEffort: "high",
+    });
+    expect(refreshBound).toHaveBeenCalledTimes(1);
+    boundDir.dispose();
+
+    // Switching models on a blank draft must not trigger a catalog refresh.
+    const refreshDraft = vi.fn();
+    const draftCatalog = Object.assign(makeCatalog(), { refresh: refreshDraft });
+    const draftProjection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: null,
+      next: null,
+    });
+    const draftDir = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: undefined }) },
+      SessionId("draft-refresh"),
+      () => true,
+      draftCatalog,
+      draftProjection,
+      () => true,
+    );
+    await draftDir.select({
+      provider: "antigravity-cli",
+      model: "gemini-4-neon",
+      reasoningEffort: "xhigh",
+    });
+    expect(refreshDraft).not.toHaveBeenCalled();
+    draftDir.dispose();
+  });
 });
 
 describe("ModelDirectoryResolver per-session catalog isolation", () => {
@@ -432,6 +489,109 @@ describe("ModelDirectoryResolver per-session catalog isolation", () => {
         avatar: "builtin:coder",
       }),
     ).rejects.toThrow();
+
+    for (const dispose of disposers) dispose();
+  });
+
+  it("forwards refresh: true and harnessId when refreshing an existing non-blank session catalog", async () => {
+    const existingId = SessionId("thread-ag-refresh");
+    const initialCatalog: ModelCatalog = {
+      default: { provider: "antigravity", model: "gemini-3.1-pro" },
+      groups: [
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          models: [{ id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" }],
+        },
+      ],
+      routableProviders: ["antigravity"],
+      failures: [],
+      notInstalled: [],
+    };
+    const refreshedCatalog: ModelCatalog = {
+      ...initialCatalog,
+      groups: [
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          models: [
+            { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
+            { id: "gemini-4-neon", name: "Gemini 4 Neon" },
+          ],
+        },
+      ],
+    };
+
+    let refreshed = false;
+    const modelCatalog = vi.fn(
+      async (request?: { sessionId?: SessionId; refresh?: true; harnessId?: string }) => {
+        if (request?.refresh === true) refreshed = true;
+        return {
+          ok: true as const,
+          value: refreshed ? refreshedCatalog : initialCatalog,
+        };
+      },
+    );
+
+    const projection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: { provider: "antigravity", model: "gemini-3.1-pro" },
+      next: { provider: "antigravity", model: "gemini-3.1-pro" },
+    });
+    const disposers: Array<() => void> = [];
+    const binding = {
+      session: {
+        getSnapshot: () => ({ blank: false }),
+        projections: { faceOf: () => projection },
+      },
+    };
+    const ctx = new Context();
+    Object.assign(ctx, {
+      sessions: {
+        scope: (id: SessionId) =>
+          id === existingId
+            ? {
+                effect: (fn: () => () => void) => {
+                  disposers.push(fn());
+                },
+              }
+            : undefined,
+        binding: (id: SessionId) => (id === existingId ? binding : undefined),
+        subagentAddress: () => undefined,
+      },
+      remote: {
+        $on: () => () => {},
+        session: {
+          modelCatalog,
+          selectModel: vi.fn(async () => ({ ok: true as const, value: undefined })),
+        },
+      },
+      effect: () => () => {},
+    });
+
+    const resolver = new ModelDirectoryResolver(ctx);
+    const existingDir = resolver.directoryFor(existingId);
+    await existingDir.load();
+    expect(
+      existingDir.store
+        .getSnapshot()
+        .groups.find((g) => g.id === "antigravity")
+        ?.models.map((m) => m.id),
+    ).toEqual(["gemini-3.1-pro"]);
+
+    modelCatalog.mockClear();
+    await resolver.refreshModels("antigravity", existingId);
+
+    expect(modelCatalog).toHaveBeenCalledWith({
+      sessionId: existingId,
+      refresh: true,
+      harnessId: "antigravity",
+    });
+    expect(
+      existingDir.store
+        .getSnapshot()
+        .groups.find((g) => g.id === "antigravity")
+        ?.models.map((m) => m.id),
+    ).toEqual(["gemini-3.1-pro", "gemini-4-neon"]);
 
     for (const dispose of disposers) dispose();
   });

@@ -245,7 +245,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
     snapshotToken: object,
     query: string,
     revalidateError?: unknown,
-  ): InputTriggerCandidate[] => {
+  ): { rows: InputTriggerCandidate[]; matchCount: number } => {
     const { catalog, reserved } = snapshot;
     const codex = harnessIdOf(sessionId) === "codex";
     const rows: InputTriggerCandidate[] = catalog.commands
@@ -271,6 +271,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
         selected.set(row, { command, token: snapshotToken });
         return row;
       });
+    const matchCount = rows.length;
     if (revalidateError !== undefined)
       rows.push({
         name: t("discovery.retry"),
@@ -297,13 +298,16 @@ export function registerHarnessDiscovery(ctx: Context): void {
         disabledReason: t("discovery.empty"),
         section: t("discovery.commands"),
       });
-    return codex
-      ? rows.toSorted(
-          (a, b) =>
-            Number(a.section === t("discovery.skills")) -
-            Number(b.section === t("discovery.skills")),
-        )
-      : rows;
+    return {
+      rows: codex
+        ? rows.toSorted(
+            (a, b) =>
+              Number(a.section === t("discovery.skills")) -
+              Number(b.section === t("discovery.skills")),
+          )
+        : rows,
+      matchCount,
+    };
   };
 
   ctx.effect(
@@ -336,16 +340,16 @@ export function registerHarnessDiscovery(ctx: Context): void {
           const entry = cache.ensure(sessionId, req.menuEpoch);
           const shouldRevalidate = cache.needsRevalidation(entry, req.menuEpoch);
           if (entry.resolved !== undefined && entry.snapshotToken !== undefined) {
-            const rows = buildCommandRows(
+            const { rows, matchCount } = buildCommandRows(
               sessionId,
               entry.resolved,
               entry.snapshotToken,
               query,
-              shouldRevalidate ? undefined : entry.lastError?.error,
+              shouldRevalidate || entry.inFlight !== undefined ? undefined : entry.lastError?.error,
             );
             if (
               query.length > 0 &&
-              rows.length === 0 &&
+              matchCount === 0 &&
               (shouldRevalidate || entry.inFlight !== undefined)
             ) {
               try {
@@ -357,7 +361,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
                   entry.snapshotToken ?? {},
                   query,
                   entry.lastError?.error,
-                );
+                ).rows;
               } catch (error) {
                 if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
                 return buildCommandRows(
@@ -366,11 +370,13 @@ export function registerHarnessDiscovery(ctx: Context): void {
                   entry.snapshotToken,
                   query,
                   error,
-                );
+                ).rows;
               }
             }
             if (shouldRevalidate) {
               void cache.fetch(sessionId, entry, req.menuEpoch, true).catch(() => undefined);
+            } else if (entry.inFlight !== undefined) {
+              cache.notifyOnSettle(entry);
             }
             return rows;
           }
@@ -385,7 +391,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
             }
             const fresh = await cache.fetch(sessionId, entry, req.menuEpoch);
             if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
-            return buildCommandRows(sessionId, fresh, entry.snapshotToken ?? {}, query);
+            return buildCommandRows(sessionId, fresh, entry.snapshotToken ?? {}, query).rows;
           } catch (error) {
             if (cache.get(sessionId) !== entry) return [];
             return [

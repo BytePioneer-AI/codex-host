@@ -39,7 +39,7 @@ function findScrollContainer(element: HTMLElement): HTMLElement | null {
 
 interface SharedBubbleResizeCoordinator {
   readonly observer: ResizeObserver;
-  readonly listeners: WeakMap<Element, () => void>;
+  readonly listeners: WeakMap<Element, (entry: ResizeObserverEntry) => void>;
 }
 
 const bubbleResizeCoordinators = new WeakMap<Document, SharedBubbleResizeCoordinator>();
@@ -47,10 +47,11 @@ const bubbleResizeCoordinators = new WeakMap<Document, SharedBubbleResizeCoordin
 function sharedBubbleResizeCoordinator(doc: Document): SharedBubbleResizeCoordinator {
   const existing = bubbleResizeCoordinators.get(doc);
   if (existing !== undefined) return existing;
-  const listeners = new WeakMap<Element, () => void>();
+  const listeners = new WeakMap<Element, (entry: ResizeObserverEntry) => void>();
   const observer = new ResizeObserver((entries) => {
     for (const entry of entries) {
-      listeners.get(entry.target)?.();
+      if (!entry.target.isConnected) continue;
+      listeners.get(entry.target)?.(entry);
     }
   });
   const created: SharedBubbleResizeCoordinator = { observer, listeners };
@@ -86,16 +87,33 @@ export function useUserBubbleCollapse(
   // null until the first measurement decides.
   const [collapsible, setCollapsible] = useState<boolean | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const measuredRef = useRef<{ key: string; width: number; height: number } | null>(null);
 
   useEffect(() => {
     if (!enabled) {
+      measuredRef.current = null;
       setCollapsible(false);
       return;
     }
     const contentEl = contentRef.current;
     if (contentEl === null) return;
 
-    const measure = () => {
+    const measure = (entry?: ResizeObserverEntry) => {
+      if (entry !== undefined) {
+        const inlineSize = entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+        const blockSize = entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+        if (inlineSize <= 0 && blockSize <= 0) return;
+        const prev = measuredRef.current;
+        if (
+          prev !== null &&
+          prev.key === contentKey &&
+          Math.abs(inlineSize - prev.width) < 0.5 &&
+          Math.abs(blockSize - prev.height) < 0.5
+        ) {
+          return;
+        }
+        measuredRef.current = { key: contentKey, width: inlineSize, height: blockSize };
+      }
       const height = contentEl.scrollHeight;
       setCollapsible((current) => {
         const next = nextUserBubbleCollapsible(height, current === true);

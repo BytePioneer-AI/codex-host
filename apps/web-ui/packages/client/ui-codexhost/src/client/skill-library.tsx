@@ -109,7 +109,7 @@ export function registerSkillLibrary(ctx: Context): void {
     snapshotToken: object,
     query: string,
     revalidateError?: unknown,
-  ): InputTriggerCandidate[] => {
+  ): { rows: InputTriggerCandidate[]; matchCount: number } => {
     const rows: InputTriggerCandidate[] = result.skills
       .filter((skill) =>
         `${skill.name} ${skill.description ?? ""}`.toLocaleLowerCase().includes(query),
@@ -125,6 +125,7 @@ export function registerSkillLibrary(ctx: Context): void {
         selected.set(row, { skill, token: snapshotToken });
         return row;
       });
+    const matchCount = rows.length;
     if (revalidateError !== undefined)
       rows.push({
         name: t("skills.retry"),
@@ -145,7 +146,7 @@ export function registerSkillLibrary(ctx: Context): void {
         description: result.warnings.join("\n"),
         section: t("discovery.skills"),
       });
-    return rows;
+    return { rows, matchCount };
   };
   ctx.effect(() =>
     ctx.inputTriggers.registerSource({
@@ -175,33 +176,31 @@ export function registerSkillLibrary(ctx: Context): void {
         const entry = cache.ensure(sessionId, req.menuEpoch);
         const shouldRevalidate = cache.needsRevalidation(entry, req.menuEpoch);
         if (entry.resolved !== undefined && entry.snapshotToken !== undefined) {
-          const rows = buildSkillRows(
+          const { rows, matchCount } = buildSkillRows(
             entry.resolved,
             entry.snapshotToken,
             query,
-            shouldRevalidate ? undefined : entry.lastError?.error,
+            shouldRevalidate || entry.inFlight !== undefined ? undefined : entry.lastError?.error,
           );
           if (
             query.length > 0 &&
-            rows.length === 0 &&
+            matchCount === 0 &&
             (shouldRevalidate || entry.inFlight !== undefined)
           ) {
             try {
               const fresh = await cache.fetch(sessionId, entry, req.menuEpoch);
               if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
-              return buildSkillRows(
-                fresh,
-                entry.snapshotToken ?? {},
-                query,
-                entry.lastError?.error,
-              );
+              return buildSkillRows(fresh, entry.snapshotToken ?? {}, query, entry.lastError?.error)
+                .rows;
             } catch (error) {
               if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
-              return buildSkillRows(entry.resolved, entry.snapshotToken, query, error);
+              return buildSkillRows(entry.resolved, entry.snapshotToken, query, error).rows;
             }
           }
           if (shouldRevalidate) {
             void cache.fetch(sessionId, entry, req.menuEpoch, true).catch(() => undefined);
+          } else if (entry.inFlight !== undefined) {
+            cache.notifyOnSettle(entry);
           }
           return rows;
         }
@@ -216,7 +215,7 @@ export function registerSkillLibrary(ctx: Context): void {
           }
           const fresh = await cache.fetch(sessionId, entry, req.menuEpoch);
           if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
-          return buildSkillRows(fresh, entry.snapshotToken ?? {}, query);
+          return buildSkillRows(fresh, entry.snapshotToken ?? {}, query).rows;
         } catch (error) {
           if (cache.get(sessionId) !== entry) return [];
           return [

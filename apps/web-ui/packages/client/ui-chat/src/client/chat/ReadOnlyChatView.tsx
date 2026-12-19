@@ -119,6 +119,7 @@ function ReadOnlyChatViewInner({
   cwd,
   turnTimes,
   turnChanges,
+  loadTurnDiffs,
   loadImage,
   topBanner,
   hasOlder,
@@ -477,8 +478,9 @@ function ReadOnlyChatViewInner({
                     inspectCall={undefined}
                     forkAt={undefined}
                     handoffAt={undefined}
-                    loadTurnDiffs={undefined}
+                    loadTurnDiffs={loadTurnDiffs}
                     messageEditing={undefined}
+                    messageRewind={undefined}
                     loadImage={loadImage}
                     renderMessageImages={renderMessageImages}
                     fileMentions={EMPTY_MENTIONS}

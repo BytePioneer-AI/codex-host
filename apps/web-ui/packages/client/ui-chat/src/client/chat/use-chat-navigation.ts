@@ -25,11 +25,14 @@ interface TurnJump {
   repageHead: ChatNavigationInput["firstSeq"];
 }
 
+const PREPEND_COOLDOWN_MS = 300;
+
 /** Owns one replaceable turn jump and the anchor retained while history loads. */
 export class ChatNavigation {
   private jump: TurnJump | null = null;
   private settleFrame: number | null = null;
   private prependCooldownFrame: number | null = null;
+  private prependCooldownUntil = 0;
   private requestedHead: ChatNavigationInput["firstSeq"] | undefined;
 
   constructor(
@@ -106,7 +109,7 @@ export class ChatNavigation {
   readonly autoLoadEarlier = (): void => {
     if (
       this.jump !== null ||
-      this.prependCooldownFrame !== null ||
+      this.isPrependCooldownActive() ||
       this.input.olderFailed ||
       this.requestedHead === this.input.firstSeq
     )
@@ -155,9 +158,8 @@ export class ChatNavigation {
     const landing = this.viewport.preserve(historyPrepended);
     if (landing === null) return false;
     if (historyPrepended) this.startPrependCooldown();
-    if (!historyPrepended || !this.reading.pending) {
-      this.reading.preservePosition(landing);
-    }
+    this.reading.preservePosition(landing);
+    if (this.reading.followingTail) this.viewport.stopPreserving();
     return true;
   }
 
@@ -238,8 +240,17 @@ export class ChatNavigation {
     this.settleFrame = null;
   }
 
+  private now(): number {
+    return typeof performance !== "undefined" ? performance.now() : Date.now();
+  }
+
+  private isPrependCooldownActive(): boolean {
+    return this.prependCooldownFrame !== null || this.now() < this.prependCooldownUntil;
+  }
+
   private startPrependCooldown(): void {
     this.cancelPrependCooldown();
+    this.prependCooldownUntil = this.now() + PREPEND_COOLDOWN_MS;
     if (typeof requestAnimationFrame !== "function") return;
     this.prependCooldownFrame = requestAnimationFrame(() => {
       this.prependCooldownFrame = requestAnimationFrame(() => {
@@ -252,6 +263,7 @@ export class ChatNavigation {
     if (this.prependCooldownFrame !== null && typeof cancelAnimationFrame === "function")
       cancelAnimationFrame(this.prependCooldownFrame);
     this.prependCooldownFrame = null;
+    this.prependCooldownUntil = 0;
   }
 }
 

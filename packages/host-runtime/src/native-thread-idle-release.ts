@@ -51,6 +51,7 @@ const NATIVE_ACTIVITY_METHODS = new Set([
   "thread/compact/start",
   "thread/rollback",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/shellCommand",
   "thread/inject_items",
   "thread/queue/add",

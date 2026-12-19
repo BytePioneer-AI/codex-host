@@ -387,6 +387,23 @@ const TOOLS: Tool[] = [
     call: (args) => ({ route: "/v1/thread/cancel", body: threadTarget(args) }),
   },
   {
+    name: "thread_rename",
+    description:
+      "Rename a writable local Thread (official Codex or external Harness) and notify connected Desktop/Web clients.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        thread,
+        title: string("New non-empty Thread title"),
+      },
+      required: ["thread", "title"],
+    },
+    call: (args) => ({
+      route: "/v1/thread/rename",
+      body: { ...threadTarget(args), title: text(args, "title", true)! },
+    }),
+  },
+  {
     name: "thread_watch_all",
     description:
       "Watch a fixed list of Threads. Return a settled summary immediately if ready, otherwise append one summary event when all complete or a member needs attention.",

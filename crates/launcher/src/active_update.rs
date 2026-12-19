@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use codexhost_platform::atomic_replace_file;
+use codexhost_platform::{atomic_replace_file, same_observed_executable_with};
 use serde::{Deserialize, Serialize};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +14,8 @@ const ACTIVE_UPDATE_LOCK_FILE: &str = "active-update-v1.lock";
 const STATUS_FILE: &str = "status-v1.json";
 const REQUEST_FILE: &str = "request-v1.json";
 const UPDATER_LOG_FILE: &str = "updater.log";
+#[cfg(target_os = "macos")]
+const UPDATER_LAUNCHD_LABEL_PREFIX: &str = "ai.bytepioneer.codexhost.updater";
 #[cfg(not(target_os = "windows"))]
 const UPDATER_FILE: &str = "codexhost-updater";
 #[cfg(target_os = "windows")]
@@ -84,6 +86,20 @@ fn pending_update_at(
     launcher_pid: u32,
     launcher_executable: &Path,
 ) -> io::Result<Option<(String, PendingUpdate)>> {
+    pending_update_at_with(
+        state_directory,
+        launcher_pid,
+        launcher_executable,
+        cfg!(target_os = "linux"),
+    )
+}
+
+fn pending_update_at_with(
+    state_directory: &Path,
+    launcher_pid: u32,
+    launcher_executable: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> io::Result<Option<(String, PendingUpdate)>> {
     let Some(lock_bytes) =
         read_bounded_regular_file(&state_directory.join(ACTIVE_UPDATE_LOCK_FILE))?
     else {
@@ -141,7 +157,11 @@ fn pending_update_at(
         return Err(invalid("active update request identity is invalid"));
     }
     if request.wait_pid != launcher_pid
-        || request.wait_executable.canonicalize()? != launcher_executable.canonicalize()?
+        || !same_observed_executable_with(
+            &request.wait_executable,
+            launcher_executable,
+            allow_linux_deleted_suffix,
+        )?
     {
         return Ok(None);
     }
@@ -251,13 +271,56 @@ fn evaluate_updater_status(status: Option<UpdateStatusProbe>, service: bool) -> 
     }
 }
 
-fn wait_for_updater_ready(child: &mut Child, status_path: &Path, service: bool) -> io::Result<()> {
+enum SpawnedUpdater {
+    Direct(Child),
+    #[cfg(target_os = "macos")]
+    Launchd(codexhost_platform::DetachedLaunchdProcess),
+}
+
+impl SpawnedUpdater {
+    fn pid(&self) -> u32 {
+        match self {
+            Self::Direct(child) => child.id(),
+            #[cfg(target_os = "macos")]
+            Self::Launchd(process) => process.pid(),
+        }
+    }
+
+    fn try_exit_status(&mut self) -> io::Result<Option<String>> {
+        match self {
+            Self::Direct(child) => Ok(child.try_wait()?.map(|status| status.to_string())),
+            #[cfg(target_os = "macos")]
+            Self::Launchd(process) => process
+                .try_exit_status()
+                .map_err(|error| io::Error::other(error.to_string())),
+        }
+    }
+
+    fn terminate(&mut self) {
+        match self {
+            Self::Direct(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            #[cfg(target_os = "macos")]
+            Self::Launchd(process) => {
+                process.terminate_and_unload();
+            }
+        }
+    }
+}
+
+fn wait_for_updater_ready(
+    updater: &mut SpawnedUpdater,
+    status_path: &Path,
+    service: bool,
+) -> io::Result<()> {
     let started = Instant::now();
     loop {
         if evaluate_updater_status(read_update_status(status_path)?, service)? {
             return Ok(());
         }
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = updater.try_exit_status()? {
             if evaluate_updater_status(read_update_status(status_path)?, service)? {
                 return Ok(());
             }
@@ -356,6 +419,73 @@ fn configure_updater_stdio(command: &mut Command, status_path: &Path) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn evaluate_early_exited_updater_status(
+    status: Option<UpdateStatusProbe>,
+    service: bool,
+    summary: &str,
+) -> io::Result<()> {
+    if let Some(status) = status {
+        match status.phase.as_str() {
+            "succeeded" if service => return Ok(()),
+            "failed" => {
+                let message = status
+                    .error
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or("background Updater failed before waiting for Launcher exit");
+                return Err(invalid(message));
+            }
+            _ => {}
+        }
+    }
+    Err(invalid(format!(
+        "background Updater exited before waiting for Launcher exit: {summary}"
+    )))
+}
+
+fn spawn_detached_updater(
+    command: &mut Command,
+    status_path: &Path,
+    service: bool,
+) -> io::Result<Option<SpawnedUpdater>> {
+    #[cfg(target_os = "macos")]
+    {
+        let log_path = updater_log_path(status_path);
+        match codexhost_platform::spawn_detached_in_gui_session(
+            command,
+            Some(&log_path),
+            UPDATER_LAUNCHD_LABEL_PREFIX,
+        ) {
+            Ok(codexhost_platform::DetachedLaunchdSpawn::Running(process)) => {
+                return Ok(Some(SpawnedUpdater::Launchd(process)));
+            }
+            Ok(codexhost_platform::DetachedLaunchdSpawn::Exited {
+                exit_code,
+                exit_reason,
+            }) => {
+                let summary =
+                    codexhost_platform::format_launchd_exit(exit_code, exit_reason.as_deref());
+                evaluate_early_exited_updater_status(
+                    read_update_status(status_path)?,
+                    service,
+                    &summary,
+                )?;
+                return Ok(None);
+            }
+            Err(codexhost_platform::PlatformError::Unsupported(_)) => {
+                // Headless / non-GUI macOS session: fall back to setsid() detachment.
+            }
+            Err(error) => return Err(io::Error::other(error.to_string())),
+        }
+    }
+    let _ = service;
+    detach_updater(command)?;
+    configure_updater_stdio(command, status_path);
+    Ok(Some(SpawnedUpdater::Direct(command.spawn()?)))
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn start_pending_update(started_request: &mut Option<PathBuf>) -> io::Result<()> {
     start_pending_update_for(started_request, None)
@@ -397,20 +527,20 @@ fn start_pending_update_for(
             .arg(&pending.request_path)
             // npm downloads the update package and needs the same proxy as the Host.
             .envs(codexhost_platform::proxy_environment());
-        detach_updater(&mut command)?;
-        configure_updater_stdio(&mut command, &pending.status_path);
-        let mut child = command.spawn()?;
-        if let Err(error) = transfer_lock_to_updater(&pending, child.id()) {
-            let _ = child.kill();
-            let _ = child.wait();
+        let Some(mut updater) =
+            spawn_detached_updater(&mut command, &pending.status_path, service_data.is_some())?
+        else {
+            return Ok(());
+        };
+        if let Err(error) = transfer_lock_to_updater(&pending, updater.pid()) {
+            updater.terminate();
             return Err(error);
         }
         // Keep the old Launcher alive until the Updater has taken its wait position.
         if let Err(error) =
-            wait_for_updater_ready(&mut child, &pending.status_path, service_data.is_some())
+            wait_for_updater_ready(&mut updater, &pending.status_path, service_data.is_some())
         {
-            let _ = child.kill();
-            let _ = child.wait();
+            updater.terminate();
             return Err(error);
         }
         Ok(())
@@ -439,9 +569,14 @@ mod tests {
     use super::atomic_replace_file;
     #[cfg(unix)]
     use super::detach_updater;
+    #[cfg(target_os = "macos")]
+    use super::spawn_detached_updater;
     use super::{ACTIVE_UPDATE_LOCK_FILE, PendingUpdate, waiting_for_launcher_exit_at};
     #[cfg(unix)]
-    use super::{STATUS_FILE, UPDATER_LOG_FILE, configure_updater_stdio, wait_for_updater_ready};
+    use super::{
+        STATUS_FILE, SpawnedUpdater, UPDATER_LOG_FILE, configure_updater_stdio,
+        wait_for_updater_ready,
+    };
     use super::{pending_startable_update_at, pending_update_at, transfer_lock_to_updater};
 
     fn fixture_directory(label: &str) -> PathBuf {
@@ -527,6 +662,90 @@ mod tests {
         fs::remove_dir_all(fixture).expect("remove pending update fixture");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn matches_linux_replaced_deleted_launcher_executable_without_allowing_spoof() {
+        use std::os::unix::fs::symlink;
+
+        use super::pending_update_at_with;
+
+        let fixture = fixture_directory("deleted-launcher");
+        let root = fixture.join("updates");
+        fs::create_dir(&root).expect("create update root");
+        let launcher = fixture.join("codexhost");
+        fs::write(&launcher, b"launcher").expect("write Launcher fixture");
+        let expected = write_pending_update(&root, &launcher, 42);
+        let deleted = PathBuf::from(format!("{} (deleted)", launcher.display()));
+
+        assert_eq!(
+            pending_update_at_with(&root, 42, &deleted, true)
+                .expect("deleted Linux launcher executable must match"),
+            Some(("prepared".to_owned(), expected))
+        );
+        assert_eq!(
+            pending_update_at_with(&root, 42, &deleted, false)
+                .expect("non-Linux mode must not strip deleted suffix"),
+            None
+        );
+
+        #[cfg(target_os = "linux")]
+        assert!(
+            pending_startable_update_at(&root, 42, &deleted)
+                .expect("Linux production path must match deleted launcher")
+                .is_some()
+        );
+
+        let other_deleted = fixture.join("other-codexhost (deleted)");
+        assert_eq!(
+            pending_update_at_with(&root, 42, &other_deleted, true)
+                .expect("different deleted binary must not match"),
+            None
+        );
+
+        // Dangling symlink spoof must not match.
+        symlink(fixture.join("missing"), &deleted).expect("create dangling spoof symlink");
+        assert_eq!(
+            pending_update_at_with(&root, 42, &deleted, true)
+                .expect("dangling spoof symlink must not match"),
+            None
+        );
+        fs::remove_file(&deleted).expect("remove dangling spoof symlink");
+
+        // Literal file named "... (deleted)" must not match.
+        fs::write(&deleted, b"spoof").expect("create spoof file");
+        assert_eq!(
+            pending_update_at_with(&root, 42, &deleted, true)
+                .expect("literal deleted-named file must not match"),
+            None
+        );
+        fs::remove_file(&deleted).expect("remove spoof file");
+
+        // Also works in waiting-for-exit phase.
+        let status_path = root.join("update-1.2.3-fixture/status-v1.json");
+        fs::write(
+            &status_path,
+            format!(
+                "{}\n",
+                json!({
+                    "schemaVersion": 1,
+                    "version": "1.2.3",
+                    "installation": "npm",
+                    "phase": "waiting-for-exit",
+                    "updatedAt": 2,
+                })
+            ),
+        )
+        .expect("write waiting-for-exit status fixture");
+        let waiting = pending_update_at_with(&root, 42, &deleted, true)
+            .expect("waiting-for-exit should match deleted launcher");
+        assert_eq!(
+            waiting.as_ref().map(|(phase, _)| phase.as_str()),
+            Some("waiting-for-exit")
+        );
+
+        fs::remove_dir_all(fixture).expect("remove deleted launcher fixture");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn waits_for_the_updater_ready_handshake_before_returning() {
@@ -546,7 +765,7 @@ mod tests {
             ),
         )
         .expect("write prepared status fixture");
-        let mut child = std::process::Command::new("/bin/sleep")
+        let child = std::process::Command::new("/bin/sleep")
             .arg("2")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -575,13 +794,13 @@ mod tests {
             atomic_replace_file(&temporary_status_path, &ready_status_path)
                 .expect("publish waiting status fixture");
         });
+        let mut updater = SpawnedUpdater::Direct(child);
         let started = std::time::Instant::now();
-        wait_for_updater_ready(&mut child, &status_path, false)
+        wait_for_updater_ready(&mut updater, &status_path, false)
             .expect("wait for updater readiness");
         assert!(started.elapsed() >= std::time::Duration::from_millis(40));
         writer.join().expect("join status writer");
-        child.kill().expect("stop updater fixture");
-        let _ = child.wait().expect("reap updater fixture");
+        updater.terminate();
         fs::remove_dir_all(fixture).expect("remove updater ready fixture");
     }
 
@@ -686,7 +905,7 @@ mod tests {
             }),
             status_path.display(),
         );
-        let mut child = std::process::Command::new("/bin/sh")
+        let child = std::process::Command::new("/bin/sh")
             .args(["-c", &script])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -694,9 +913,10 @@ mod tests {
             .spawn()
             .expect("spawn failing updater fixture");
 
-        let error = wait_for_updater_ready(&mut child, &status_path, true)
+        let mut updater = SpawnedUpdater::Direct(child);
+        let error = wait_for_updater_ready(&mut updater, &status_path, true)
             .expect_err("preflight failure must error");
-        let _ = child.wait();
+        updater.terminate();
         assert_eq!(error.to_string(), original_error);
 
         crate::service_update::record_failure(
@@ -800,5 +1020,92 @@ mod tests {
         assert_eq!(parts[3], "false", "CODEX_SERVICE_OWNER must be removed");
 
         fs::remove_dir_all(fixture).expect("remove detach updater fixture");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_spawn_detached_updater_preserves_preflight_failure_and_logs() {
+        let fixture = fixture_directory("macos-launchd-updater");
+        let status_path = fixture.join(STATUS_FILE);
+        let log_path = fixture.join(UPDATER_LOG_FILE);
+        let original_error = "macOS application directory is not writable (/Applications): EACCES";
+        fs::write(
+            &status_path,
+            format!(
+                "{}\n",
+                json!({
+                    "schemaVersion": 1,
+                    "version": "1.2.3",
+                    "installation": "macos-dmg",
+                    "phase": "prepared",
+                    "updatedAt": 1,
+                })
+            ),
+        )
+        .expect("write prepared status fixture");
+        let script = format!(
+            "echo 'codexhost updater: preflight probe'; \
+             tmp=\"{}.tmp\"; \
+             printf '%s\\n' '{}' > \"$tmp\"; \
+             mv \"$tmp\" \"{}\"; \
+             exit 1",
+            status_path.display(),
+            json!({
+                "schemaVersion": 1,
+                "version": "1.2.3",
+                "installation": "macos-dmg",
+                "phase": "failed",
+                "updatedAt": 2,
+                "error": original_error,
+            }),
+            status_path.display(),
+        );
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", &script]);
+
+        let error = match spawn_detached_updater(&mut command, &status_path, true) {
+            Ok(Some(mut updater)) => {
+                let err = wait_for_updater_ready(&mut updater, &status_path, true)
+                    .expect_err("preflight failure must surface");
+                updater.terminate();
+                err
+            }
+            Ok(None) => panic!("preflight failure must not report readiness"),
+            Err(err) => err,
+        };
+        assert_eq!(error.to_string(), original_error);
+
+        let log = fs::read_to_string(&log_path).expect("read updater.log");
+        assert!(
+            log.contains("codexhost updater: preflight probe"),
+            "missing updater output in log: {log}"
+        );
+        fs::remove_dir_all(fixture).expect("remove macOS detached updater fixture");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn early_exited_launchd_updater_rejects_nonterminal_phases() {
+        for phase in ["prepared", "waiting-for-exit", "installing", "restarting"] {
+            let probe = super::UpdateStatusProbe {
+                schema_version: 1,
+                phase: phase.to_owned(),
+                error: None,
+            };
+            let error =
+                super::evaluate_early_exited_updater_status(Some(probe), true, "exit status: 143")
+                    .expect_err("exited updater with nonterminal phase must fail");
+            assert!(
+                error.to_string().contains("exit status: 143"),
+                "unexpected error for {phase}: {error}"
+            );
+        }
+        let succeeded = super::UpdateStatusProbe {
+            schema_version: 1,
+            phase: "succeeded".to_owned(),
+            error: None,
+        };
+        super::evaluate_early_exited_updater_status(Some(succeeded), true, "exit status: 0")
+            .expect("service update with confirmed succeeded terminal phase should succeed");
     }
 }

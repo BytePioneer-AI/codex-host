@@ -13,7 +13,7 @@ import { relayHost } from "./remote-relay/settings.ts";
 export const SETTINGS_CHANGED_EXIT_CODE = 42;
 
 const serviceSchema = z.object({
-  host: z.string().min(1).default("127.0.0.1"),
+  host: z.string().trim().min(1).default("127.0.0.1"),
   port: z.number().int().min(1).max(65535).default(4400),
   publicUrl: z
     .string()

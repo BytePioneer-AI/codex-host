@@ -20,6 +20,7 @@ import {
   collectHiddenGroupThreadIds,
   collectHiddenGroupThreadIdsByRoom,
   deriveRoomDelegatedThreads,
+  deriveRoomFormerSeatThreadActivity,
   findRoomForThreadOrDescendant,
   resolveThreadGroupOrigin,
   type GroupDelegatedThreadItem,
@@ -60,9 +61,9 @@ export interface GroupNeedsYouItem {
 
 export interface GroupRoomActivitySummary {
   readonly activeCount: number;
-  /** Combined running count across members and delegated subsessions. */
+  /** Combined running count across members, earlier seat threads, and delegated subsessions. */
   readonly runningCount: number;
-  /** Combined needs-you count across members and delegated subsessions. */
+  /** Combined needs-you count across members, earlier seat threads, and delegated subsessions. */
   readonly needsYouCount: number;
   /** Direct non-removed members currently running. */
   readonly memberRunningCount: number;
@@ -152,10 +153,11 @@ export function deriveRoomActivity(
     }
   }
   const delegated = deriveRoomDelegatedThreads(room, sessionList, sessionStatuses);
+  const formerSeats = deriveRoomFormerSeatThreadActivity(room, sessionList, sessionStatuses);
   return {
     activeCount,
-    runningCount: memberRunningCount + delegated.runningCount,
-    needsYouCount: memberNeedsYouCount + delegated.needsYouCount,
+    runningCount: memberRunningCount + delegated.runningCount + formerSeats.runningCount,
+    needsYouCount: memberNeedsYouCount + delegated.needsYouCount + formerSeats.needsYouCount,
     memberRunningCount,
     memberNeedsYouCount,
     subsessionRunningCount: delegated.runningCount,
@@ -452,15 +454,30 @@ export function deriveSessionGroupPrefixes(
   return prefixes;
 }
 
+/** Read-cursor inputs deciding whether a room shows unread group messages. */
+export interface GroupSidebarReadCursor {
+  readonly lastReadSeqByRoom: Readonly<Record<string, number>>;
+  /** Room selected in the active Group Chat panel, or `null` when none is selected. */
+  readonly selectedRoomId: string | null;
+}
+
 /** Project GroupRoom list into lightweight sidebar ordering metadata. */
 export function deriveSidebarGroupRooms(
   rooms: readonly GroupRoom[],
   sessionList?: SessionListState,
+  readCursor?: GroupSidebarReadCursor,
 ): SidebarGroupRoomItem[] {
   const hiddenByRoom =
     sessionList !== undefined ? collectHiddenGroupThreadIdsByRoom(rooms, sessionList) : undefined;
   return rooms.map((room) => {
     const activeMembers = room.members.filter((member) => member.status !== "removed");
+    const lastReadSeq = readCursor?.lastReadSeqByRoom[room.roomId];
+    // Same rule as the sidebar row: unselected rooms with a recorded cursor behind the latest message.
+    const hasUnreadMessages =
+      readCursor !== undefined &&
+      readCursor.selectedRoomId !== room.roomId &&
+      lastReadSeq !== undefined &&
+      room.lastSeq > lastReadSeq;
     const directHidden = activeMembers
       .filter((member) => !isGroupMemberVisibleInSidebar(member))
       .map((member) => member.threadId as SessionId);
@@ -474,11 +491,15 @@ export function deriveSidebarGroupRooms(
       memberThreadIds: activeMembers.map((member) => member.threadId as SessionId),
       hiddenMemberThreadIds,
       members: activeMembers.map((member) => {
+        const formerThreadIds = [...new Set(member.formerThreadIds ?? [])]
+          .filter((threadId) => threadId !== member.threadId)
+          .map((threadId) => threadId as SessionId);
         const remoteHostId = memberRemoteHostIdOf(member, room);
         if (remoteHostId === undefined) {
           return {
             memberId: member.memberId,
             threadId: member.threadId as SessionId,
+            ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
             displayName: member.displayName,
             openable: true,
           };
@@ -487,6 +508,7 @@ export function deriveSidebarGroupRooms(
         return {
           memberId: member.memberId,
           threadId: member.threadId as SessionId,
+          ...(formerThreadIds.length > 0 ? { formerThreadIds } : {}),
           displayName: member.displayName,
           openable: false,
           remote: {
@@ -499,6 +521,7 @@ export function deriveSidebarGroupRooms(
         };
       }),
       ...(room.remote !== undefined ? { remote: room.remote } : {}),
+      ...(readCursor === undefined ? {} : { hasUnreadMessages }),
     };
   });
 }

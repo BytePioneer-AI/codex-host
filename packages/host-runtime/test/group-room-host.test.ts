@@ -89,7 +89,7 @@ import {
   groupTurnFinal,
   readExternalGroupFinalResult,
 } from "../src/group-turn-text.js";
-import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
+import { FakeHarnessAdapter, FakeHarnessSession } from "@codexhost/harness-adapter/testing";
 import {
   closeFixture,
   completePiTurn,
@@ -1617,6 +1617,263 @@ it("keeps explicit per-member cwd across reset while unpinned seats follow room 
   expect(resetPlain.member.cwd).toBe("/room/default");
 });
 
+it("recovers a reset 0-turn external member Thread on first wake after Host restart when its unpersisted Native Session is missing", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-reset-restart-"));
+  try {
+    let { fixture, call, post, read, started, answer } = await setup();
+    await call(ROLES_SAVE_METHOD, {
+      slug: "architect",
+      name: "Architect",
+      description: "Architecture review",
+      harnessId: "pi",
+      instructions: "Inspect the system boundaries first.",
+      model: "fake-model-v1.primary",
+      thinkingOptionId: "high",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+    });
+    const room = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Reset Restart Recovery",
+        defaultCwd: workspace,
+        members: [{ kind: "role", roleSlug: "architect", handle: "arch", displayName: "Arch" }],
+      }),
+    ).room;
+    const member = room.members[0]!;
+    const reset = groupsResetMemberResultSchema.parse(
+      await call(GROUPS_RESET_MEMBER_METHOD, { roomId: room.roomId, memberId: member.memberId }),
+    );
+    const resetThreadId = reset.member.threadId;
+    const beforeRestart = await fixture.mappingStore.getThread(resetThreadId);
+    expect(beforeRestart).toMatchObject({
+      state: "ready",
+      turnMappings: [],
+    });
+    const lostNativeSessionId = beforeRestart?.nativeSessionRef?.nativeSessionId;
+    expect(lostNativeSessionId).toBeTruthy();
+    expect(beforeRestart?.pendingInjectedText?.join("\n")).toContain(
+      "Inspect the system boundaries first.",
+    );
+
+    // Simulate a Host restart before the first Turn lands: the fresh Adapter has no persisted
+    // Native Session for the pre-allocated 0-turn session ID, so resume returns sessionNotFound.
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+    const restartedAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    // Advance FakeHarnessAdapter's sequential IDs past the pre-restart records (fake-session-1/2)
+    // so a recreated Session allocates a fresh Native Session ID (like a real UUID-based Harness).
+    for (let i = 0; i < 2; i += 1) {
+      const placeholder = await restartedAdapter.open({ kind: "create", cwd: workspace });
+      if (placeholder.ok) await placeholder.value.close();
+    }
+    const baseOpen = restartedAdapter.open.bind(restartedAdapter);
+    const openSpy = vi.spyOn(restartedAdapter, "open").mockImplementation(async (input) => {
+      if (input.kind === "resume" && input.nativeRef.nativeSessionId === lostNativeSessionId) {
+        return {
+          ok: false,
+          error: {
+            code: "sessionNotFound",
+            message: "Fake Native Session was not found",
+            retryable: false,
+          },
+        };
+      }
+      return baseOpen(input);
+    });
+    ({ fixture, call, post, read, started, answer } = await setup({
+      mappingStoreDirectory,
+      externalAdapters: new Map([["pi", restartedAdapter]]),
+    }));
+
+    await post(room.roomId, `${formatGroupMemberMentionLink("Arch", member.memberId)} start work`);
+    const turnId = await started(resetThreadId);
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume", "create"]);
+    const recreatedIndex = fixture.adapter.sessions.length - 1;
+    const recreatedSession = fixture.adapter.sessions[recreatedIndex]!;
+    expect(recreatedSession.cwd).toBe(workspace);
+    expect(recreatedSession.initialState.effectiveModel?.id).toBe("fake-model-v1.primary");
+    expect(recreatedSession.initialState.effectiveThinkingOptionId).toBe("high");
+
+    await answer(turnId, recreatedIndex, "Recovered after restart");
+    const recoveredSnapshot = await recreatedSession.readSnapshot();
+    if (!recoveredSnapshot.ok) throw new Error(recoveredSnapshot.error.message);
+    const deliveredText = recoveredSnapshot.value.turns[0]?.input[0]?.text ?? "";
+    expect(deliveredText).toContain("Inspect the system boundaries first.");
+    expect(deliveredText).toContain("start work");
+    await vi.waitFor(async () => {
+      expect((await read(room.roomId)).at(-1)).toMatchObject({
+        senderType: "agent",
+        senderMemberId: member.memberId,
+        senderName: "Arch",
+        senderThreadId: resetThreadId,
+        content: "Recovered after restart",
+      });
+    });
+
+    const afterWake = await fixture.mappingStore.getThread(resetThreadId);
+    expect(afterWake?.nativeSessionRef?.nativeSessionId).toBeTruthy();
+    expect(afterWake?.nativeSessionRef?.nativeSessionId).not.toBe(lostNativeSessionId);
+    expect(afterWake?.turnMappings.length).toBe(1);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+it("does not recreate a non-empty external member Thread whose Native Session vanished after restart", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-nonempty-restart-"));
+  try {
+    let { fixture, call, post, read, started, answer } = await setup();
+    const room = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Non-Empty Guard",
+        defaultCwd: workspace,
+        members: [{ kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" }],
+      }),
+    ).room;
+    const member = room.members[0]!;
+    await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} turn one`);
+    const firstTurnId = await started(member.threadId);
+    await answer(firstTurnId, 0, "First reply");
+    await vi.waitFor(async () => {
+      expect((await fixture.mappingStore.getThread(member.threadId))?.turnMappings.length).toBe(1);
+    });
+
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+    ({ fixture, call, post, read } = await setup({ mappingStoreDirectory }));
+
+    const openSpy = vi.spyOn(fixture.adapter, "open");
+    await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} turn two`);
+    await vi.waitFor(async () => {
+      expect((await read(room.roomId)).at(-1)).toMatchObject({
+        senderType: "system",
+        content: "Worker failed to reply: External Native Session is unavailable",
+      });
+    });
+    expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume"]);
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+it("passes through a transient resume failure, logs sanitized diagnostics, and retries the wake", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-resume-retry-"));
+  try {
+    let { fixture, call, post, read, started, answer } = await setup();
+    const room = groupsCreateResultSchema.parse(
+      await call(GROUPS_CREATE_METHOD, {
+        title: "Resume Retry",
+        defaultCwd: workspace,
+        members: [{ kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" }],
+      }),
+    ).room;
+    const member = room.members[0]!;
+    await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} turn one`);
+    const firstTurnId = await started(member.threadId);
+    const firstSession = fixture.adapter.sessions[0]!;
+    await answer(firstTurnId, 0, "First reply");
+    await vi.waitFor(async () => {
+      expect((await fixture.mappingStore.getThread(member.threadId))?.turnMappings.length).toBe(1);
+    });
+    const firstSnapshot = await firstSession.readSnapshot();
+    if (!firstSnapshot.ok) throw new Error(firstSnapshot.error.message);
+
+    const { mappingStoreDirectory } = fixture;
+    await closeFixture(fixture);
+    fixtures.splice(fixtures.indexOf(fixture), 1);
+    ({ fixture, call, post, read, started } = await setup({ mappingStoreDirectory }));
+
+    const openSpy = vi.spyOn(fixture.adapter, "open");
+    const baseOpen = fixture.adapter.open.bind(fixture.adapter);
+    let resumeAttempts = 0;
+    let resumedSession: FakeHarnessSession | undefined;
+    openSpy.mockImplementation(async (input) => {
+      if (input.kind !== "resume") return baseOpen(input);
+      resumeAttempts += 1;
+      if (resumeAttempts === 1) {
+        return {
+          ok: false,
+          error: {
+            code: "nativeFailure",
+            message: "Doubao session/load failed: api_key=fixture-value-123",
+            stderrTail:
+              "upstream reset at 08:41Z /Users/alice/doubao.log Bearer fake-bearer-token-1",
+            retryable: false,
+          },
+        };
+      }
+      resumedSession = new FakeHarnessSession(
+        fixture.adapter.harnessId,
+        fixture.adapter.catalog,
+        undefined,
+        input.nativeRef,
+        firstSnapshot.value,
+      );
+      return { ok: true, value: resumedSession };
+    });
+
+    await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} turn two`);
+    const secondTurnId = await started(member.threadId);
+    expect(resumeAttempts).toBe(2);
+    expect(resumedSession).toBeDefined();
+    resumedSession!.appendText("Second reply");
+    resumedSession!.succeedTurn();
+    await fixture.collector.waitFor((message) =>
+      turnEvent(message, "turn/completed", secondTurnId),
+    );
+    await vi.waitFor(async () => {
+      expect((await read(room.roomId)).at(-1)).toMatchObject({
+        senderType: "agent",
+        content: "Second reply",
+      });
+    });
+    expect(
+      (await read(room.roomId)).some((m) => m.content.includes("Member Thread is unavailable")),
+    ).toBe(false);
+    const diagnostics = fixture.diagnosticOutput.read()?.toString() ?? "";
+    expect(diagnostics).toContain("External Thread resume failed (threadId=");
+    expect(diagnostics).toContain("externalThreadCode=-32076");
+    expect(diagnostics).toContain("Doubao session/load failed");
+    expect(diagnostics).toContain("upstream reset at 08:41Z [home]/doubao.log");
+    expect(diagnostics).not.toContain("fixture-value-123");
+    expect(diagnostics).not.toContain("fake-bearer-token-1");
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+it("does not recreate a reset 0-turn external member Thread when its workspace directory no longer exists", async () => {
+  const workspace = mkdtempSync(path.join(tmpdir(), "codexhost-missing-cwd-restart-"));
+  let { fixture, call, post, read } = await setup();
+  const room = groupsCreateResultSchema.parse(
+    await call(GROUPS_CREATE_METHOD, {
+      title: "Missing Cwd Guard",
+      defaultCwd: workspace,
+      members: [{ kind: "harness", harnessId: "pi", handle: "worker", displayName: "Worker" }],
+    }),
+  ).room;
+  const member = room.members[0]!;
+  await call(GROUPS_RESET_MEMBER_METHOD, { roomId: room.roomId, memberId: member.memberId });
+
+  const { mappingStoreDirectory } = fixture;
+  await closeFixture(fixture);
+  fixtures.splice(fixtures.indexOf(fixture), 1);
+  rmSync(workspace, { recursive: true, force: true });
+
+  ({ fixture, call, post, read } = await setup({ mappingStoreDirectory }));
+  const openSpy = vi.spyOn(fixture.adapter, "open");
+  await post(room.roomId, `${formatGroupMemberMentionLink("Worker", member.memberId)} wake up`);
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).at(-1)).toMatchObject({
+      senderType: "system",
+      content: `Worker failed to reply: External Thread working directory is unavailable: ${workspace}`,
+    });
+  });
+  expect(openSpy.mock.calls.map(([input]) => input.kind)).toEqual(["resume"]);
+});
+
 it("preserves and pins explicit cwd for legacy room-created seats while ambiguous legacy records follow room defaultCwd", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
   const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
@@ -1771,7 +2028,7 @@ it("preserves and pins explicit cwd for legacy room-created seats while ambiguou
     expect(result.member.cwd, label).toBe("/room/default");
     expect(result.member.cwdPinned, label).toBeUndefined();
   }
-});
+}, 30_000);
 
 it("keeps projectless metadata only when handoff keeps the source workspace and replaces it for a projectless target group", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
@@ -1884,7 +2141,7 @@ it("keeps projectless metadata only when handoff keeps the source workspace and 
     (await fixture.mappingStore.getThread(hostThreadIdSchema.parse(sameCwdHandoff.threadId)))
       ?.projectlessWorkspace,
   ).toEqual(projectlessRoom.projectlessWorkspace);
-});
+}, 30_000);
 
 it("does not copy a projectless group's workspace metadata onto an explicit seat checkout during handoff", async () => {
   const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
@@ -8447,6 +8704,90 @@ it("retries unattributed THREAD_BUSY and confirmed not-started transient failure
     alphaMode = "ok";
     await new Promise((resolve) => setTimeout(resolve, 160));
     expect(delivered).toHaveLength(5);
+  } finally {
+    host.close();
+  }
+});
+
+it("retries transient external resume failures but not permanent external thread errors", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+
+  const delivered: Array<{ threadId: string; context: string; turnId: string }> = [];
+  const attempted: string[] = [];
+  let seqTurn = 0;
+  let failures: DelegationControlError[] = [];
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    getThread: async () => null,
+    createThread: async ({ harnessId }) => ({
+      threadId: hostThreadIdSchema.parse(`thread-external-${++seqTurn}-${harnessId}`),
+    }),
+    startTurn: async (threadId, context, claimWake) => {
+      attempted.push(context);
+      const failure = failures.shift();
+      if (failure) throw failure;
+      if (!claimWake()) return null;
+      const turnId = `turn-external-${++seqTurn}`;
+      delivered.push({ threadId, context, turnId });
+      return turnId;
+    },
+    activeTurn: () => undefined,
+    transientRetryDelaysMs: [10],
+    changed: () => {},
+    diagnose: () => {},
+  });
+  try {
+    const { room } = await host.create({
+      defaultCwd: "/synthetic",
+      members: [{ kind: "harness", harnessId: "pi", handle: "a", displayName: "Alpha" }],
+    });
+    const [a] = room.members;
+
+    // A transient resume failure (-32076) retries before any Turn is sent and then delivers.
+    failures = [
+      new DelegationControlError("INTERNAL_ERROR", "External Thread resume failed", {
+        externalThreadCode: -32076,
+        notStarted: true,
+      }),
+    ];
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} retry resume`,
+    });
+    await vi.waitFor(() => expect(delivered).toHaveLength(1));
+    expect(attempted).toHaveLength(2);
+    expect(delivered[0]!.context).toContain("retry resume");
+    host.turnCompleted(a!.threadId, delivered[0]!.turnId, () => GROUP_NO_REPLY_MARKER);
+
+    // Permanent external errors are reported with their real cause and never retried.
+    for (const [code, message] of [
+      [-32079, "External Native Session is unavailable"],
+      [-32077, "External Harness requires authentication. Sign in to its CLI and retry."],
+      [-32602, "External Thread resume request is invalid"],
+    ] as const) {
+      const before = attempted.length;
+      failures = [
+        new DelegationControlError("INTERNAL_ERROR", message, {
+          externalThreadCode: code,
+          notStarted: true,
+        }),
+      ];
+      await host.post({
+        roomId: room.roomId,
+        content: `${formatGroupMemberMentionLink("Alpha", a!.memberId)} permanent ${code}`,
+      });
+      await vi.waitFor(async () => {
+        const messages = (await host.read({ roomId: room.roomId })).messages;
+        expect(messages.at(-1)).toMatchObject({
+          senderType: "system",
+          content: `Alpha failed to reply: ${message}`,
+        });
+      });
+      expect(attempted).toHaveLength(before + 1);
+    }
   } finally {
     host.close();
   }

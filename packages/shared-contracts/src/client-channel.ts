@@ -47,6 +47,9 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
 } from "./group-chat.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
 import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
@@ -182,6 +185,9 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_INSPECT_USAGE_METHOD,
   GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_CREATE_MEMBER_THREAD_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
@@ -203,6 +209,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/fork",
   "thread/turns/list",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/items/list",
   "thread/start",
   "thread/inject_items",

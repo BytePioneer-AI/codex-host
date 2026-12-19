@@ -647,3 +647,465 @@ it("watches authoritative parent and child unread state, reports unknown, follow
   expect(readUnread).toHaveBeenCalledTimes(callsAtRelease);
   expect(received).toHaveLength(framesAtRelease);
 });
+
+it("streams deduplicated notification metadata with redaction and listener isolation", async () => {
+  const events = new ClientChannelEvents();
+  let current = Object.assign(snapshot(false, "completed"), {
+    thread: {
+      ...snapshot().thread,
+      // A prompt-derived session title stays in the activity summary only.
+      name: "SECRET PROMPT",
+      preview: "SECRET PROMPT",
+      cwd: "/Users/alice/private-project",
+    },
+  }) as unknown as ClientThreadSnapshot;
+  const diagnose = vi.fn();
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: async () => current,
+    diagnose,
+  });
+  activity.start();
+  cleanup.push(() => activity.close());
+
+  const received: Array<Record<string, unknown>> = [];
+  const throwing = activity.watchNotifications(() => {
+    throw new Error("listener failed");
+  });
+  const stop = activity.watchNotifications((event) => {
+    received.push(event as unknown as Record<string, unknown>);
+  });
+  events.changed("thread", "turn/completed");
+  await expect.poll(() => received.length).toBe(1);
+  expect(received[0]).toEqual({
+    epoch: events.epoch,
+    threadId: "thread",
+    kind: "completed",
+    key: JSON.stringify(["thread", "turn-1"]),
+    revision: expect.any(Number),
+    timestamp: expect.any(Number),
+    turnId: "turn-1",
+  });
+  expect(received[0]).not.toHaveProperty("title");
+  expect(Object.keys(received[0]!).sort()).toEqual([
+    "epoch",
+    "key",
+    "kind",
+    "revision",
+    "threadId",
+    "timestamp",
+    "turnId",
+  ]);
+  expect(JSON.stringify(received)).not.toContain("private-project");
+  expect(JSON.stringify(received)).not.toContain("SECRET PROMPT");
+  expect(activity.read().sessions[0]?.title).toBe("SECRET PROMPT");
+  expect(diagnose).toHaveBeenCalledTimes(1);
+  throwing();
+
+  // The same turn never re-dispatches, and activity notifications stay deduplicated.
+  events.changed("thread", "turn/completed");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(received).toHaveLength(1);
+  expect(activity.read().notifications).toMatchObject([
+    { threadId: "thread", kind: "completed", key: JSON.stringify(["thread", "turn-1"]) },
+  ]);
+
+  // Waiting interactions emit once per request id with stable request metadata.
+  current = snapshot(false, "completed", true);
+  events.changed("thread", "item/commandExecution/requestApproval");
+  await expect.poll(() => received.length).toBe(2);
+  expect(received[1]).toMatchObject({
+    threadId: "thread",
+    kind: "approval",
+    key: JSON.stringify(["thread", 42]),
+    requestId: 42,
+  });
+  events.changed("thread", "item/commandExecution/requestApproval");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(received).toHaveLength(2);
+
+  // Unsubscribing stops delivery without affecting activity notifications.
+  stop();
+  current = {
+    ...snapshot(false, "failed"),
+    turnsPage: { data: [{ id: "turn-2", status: "failed" }] },
+  } as unknown as ClientThreadSnapshot;
+  events.changed("thread", "turn/completed");
+  await expect.poll(() => activity.read().notifications[0]?.kind).toBe("failed");
+  expect(received).toHaveLength(2);
+});
+
+it.each(["resolves", "rejects"] as const)(
+  "keeps a final visible group decision when the earlier pending-group read %s late",
+  async (settle) => {
+    const events = new ClientChannelEvents();
+    const reads: Array<PromiseWithResolvers<ClientThreadSnapshot>> = [];
+    const activity = new ExtensionActivity({
+      events,
+      snapshot: () => {
+        const read = Promise.withResolvers<ClientThreadSnapshot>();
+        reads.push(read);
+        return read.promise;
+      },
+    });
+    activity.start();
+    cleanup.push(() => activity.close());
+    const received: Array<Record<string, unknown>> = [];
+    activity.watchNotifications((event) => {
+      received.push(event as unknown as Record<string, unknown>);
+    });
+
+    // The same turn is first held as group-pending while its snapshot read is in flight.
+    events.setTurnNotificationClassifier(() => ({ kind: "pending" }));
+    events.changed("thread", "turn/completed", "turn-1", "completed");
+    events.setTurnNotificationClassifier(undefined);
+    await expect.poll(() => reads.length).toBe(1);
+
+    // The group's final visible decision for that turn arrives before the read settles.
+    events.groupTurnNotification({
+      threadId: "thread",
+      turnId: "turn-1",
+      roomId: "room-1",
+      silent: false,
+    });
+    if (settle === "resolves") reads[0]!.resolve(snapshot(false, "completed"));
+    else reads[0]!.reject(new Error("stale read failed"));
+    await expect.poll(() => reads.length).toBe(2);
+    reads[1]!.resolve(snapshot(false, "completed"));
+    await expect.poll(() => received.length).toBe(1);
+    expect(received[0]).toMatchObject({
+      kind: "completed",
+      key: JSON.stringify(["thread", "turn-1"]),
+      turnId: "turn-1",
+      roomId: "room-1",
+    });
+  },
+);
+
+it.each(["delegation", "pending-group", "silent-group"] as const)(
+  "never revives a %s-suppressed completion once subagents finish",
+  async (mode) => {
+    const events = new ClientChannelEvents();
+    let current = snapshot(true, "inProgress", false, "active");
+    const activity = new ExtensionActivity({ events, snapshot: async () => current });
+    activity.start();
+    cleanup.push(() => activity.close());
+    const received: Array<Record<string, unknown>> = [];
+    activity.watchNotifications((event) => {
+      received.push(event as unknown as Record<string, unknown>);
+    });
+    events.changed("parent", "turn/started");
+    await expect.poll(() => activity.read().running).toBe(1);
+
+    // The parent Turn ends while a Subagent keeps the Thread active; the Host suppresses it.
+    current = snapshot(false, "completed", false, "active");
+    if (mode === "silent-group") {
+      events.groupTurnNotification({ threadId: "parent", turnId: "turn-1", silent: true });
+    } else {
+      events.setTurnNotificationClassifier(() =>
+        mode === "delegation" ? { kind: "delegation-suppressed" } : { kind: "pending" },
+      );
+      events.changed("parent", "turn/completed", "turn-1", "completed");
+      events.setTurnNotificationClassifier(undefined);
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(activity.read()).toMatchObject({
+      running: 1,
+      sessions: [{ threadId: "parent", state: "running" }],
+    });
+    expect(received).toEqual([]);
+
+    // The last Subagent finishes; a plain status refresh must not publish the suppressed Turn.
+    current = snapshot(false, "completed", false, "idle");
+    events.changed("parent", "thread/status/changed");
+    await expect.poll(() => activity.read().running).toBe(0);
+    expect(activity.read()).toMatchObject({
+      sessions: [{ threadId: "parent", state: "completed" }],
+      notifications: [],
+    });
+    expect(received).toEqual([]);
+  },
+);
+
+it("does not replay seeded interactions and still delivers later live interactions", async () => {
+  const events = new ClientChannelEvents();
+  let current = snapshot(false, "completed", true);
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: async () => current,
+    seedActiveThreadIds: () => ["thread"],
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  const received: Array<Record<string, unknown>> = [];
+  // The watcher registers before the asynchronous seed read settles.
+  activity.watchNotifications((event) => {
+    received.push(event as unknown as Record<string, unknown>);
+  });
+  await activity.whenSeeded();
+  expect(activity.read()).toMatchObject({
+    waiting: 1,
+    notifications: [{ threadId: "thread", kind: "approval", key: JSON.stringify(["thread", 42]) }],
+  });
+  expect(received).toEqual([]);
+
+  // Only the interaction that really arrived afterwards is delivered.
+  current = {
+    ...snapshot(false, "completed", true),
+    interactions: [
+      { requestId: 42, kind: "approval" },
+      { requestId: 43, kind: "approval" },
+    ],
+  } as unknown as ClientThreadSnapshot;
+  events.changed("thread", "item/commandExecution/requestApproval");
+  await expect.poll(() => received.length).toBe(1);
+  expect(received[0]).toMatchObject({ kind: "approval", requestId: 43 });
+});
+
+it("delivers a live interaction that arrives during an in-flight seed read without replaying older ones", async () => {
+  const events = new ClientChannelEvents();
+  const reads: Array<PromiseWithResolvers<ClientThreadSnapshot>> = [];
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: () => {
+      const read = Promise.withResolvers<ClientThreadSnapshot>();
+      reads.push(read);
+      return read.promise;
+    },
+    seedActiveThreadIds: () => ["thread"],
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  const received: Array<Record<string, unknown>> = [];
+  activity.watchNotifications((event) => {
+    received.push(event as unknown as Record<string, unknown>);
+  });
+  await expect.poll(() => reads.length).toBe(1);
+
+  // The live event replaces the seed request while the seed read is still in flight.
+  events.changed("thread", "item/commandExecution/requestApproval");
+  reads[0]!.resolve(snapshot(false, "completed", true));
+  await expect.poll(() => reads.length).toBe(2);
+  reads[1]!.resolve({
+    ...snapshot(false, "completed", true),
+    interactions: [
+      { requestId: 42, kind: "approval" },
+      { requestId: 43, kind: "approval" },
+    ],
+  } as unknown as ClientThreadSnapshot);
+  await expect.poll(() => received.length).toBe(1);
+  expect(received[0]).toMatchObject({ kind: "approval", requestId: 43 });
+  expect(activity.read().notifications).toMatchObject([
+    { key: JSON.stringify(["thread", 42]) },
+    { key: JSON.stringify(["thread", 43]) },
+  ]);
+});
+
+const approvals = (...requestIds: number[]) =>
+  requestIds.map((requestId) => ({ requestId, kind: "approval" as const }));
+
+it("publishes a live interaction that the in-flight seed read already observed", async () => {
+  const events = new ClientChannelEvents();
+  const reads: Array<PromiseWithResolvers<ClientThreadSnapshot>> = [];
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: () => {
+      const read = Promise.withResolvers<ClientThreadSnapshot>();
+      reads.push(read);
+      return read.promise;
+    },
+    seedActiveThreadIds: () => ["thread"],
+  });
+  cleanup.push(() => activity.close());
+  activity.start();
+  const received: Array<Record<string, unknown>> = [];
+  activity.watchNotifications((event) => {
+    received.push(event as unknown as Record<string, unknown>);
+  });
+  await expect.poll(() => reads.length).toBe(1);
+
+  // The seed snapshot is taken after the live approval arrived, so it already holds both.
+  events.changed("thread", "item/commandExecution/requestApproval");
+  reads[0]!.resolve({
+    ...snapshot(false, "completed", true),
+    interactions: approvals(42, 43),
+  } as unknown as ClientThreadSnapshot);
+  await expect.poll(() => reads.length).toBe(2);
+  reads[1]!.resolve({
+    ...snapshot(false, "completed", true),
+    interactions: approvals(42, 43),
+  } as unknown as ClientThreadSnapshot);
+  await expect.poll(() => received.length).toBe(1);
+  expect(received[0]).toMatchObject({ kind: "approval", requestId: 43 });
+  expect(activity.read().notifications).toHaveLength(2);
+});
+
+it.each(["resolves", "rejects"] as const)(
+  "keeps the seed baseline when the live request is replaced again before its read %s",
+  async (settle) => {
+    const events = new ClientChannelEvents();
+    const reads: Array<PromiseWithResolvers<ClientThreadSnapshot>> = [];
+    const activity = new ExtensionActivity({
+      events,
+      snapshot: () => {
+        const read = Promise.withResolvers<ClientThreadSnapshot>();
+        reads.push(read);
+        return read.promise;
+      },
+      seedActiveThreadIds: () => ["thread"],
+    });
+    cleanup.push(() => activity.close());
+    activity.start();
+    const received: Array<Record<string, unknown>> = [];
+    activity.watchNotifications((event) => {
+      received.push(event as unknown as Record<string, unknown>);
+    });
+    await expect.poll(() => reads.length).toBe(1);
+
+    // Seed read in flight, then a live approval creates the first live request.
+    events.changed("thread", "item/commandExecution/requestApproval");
+    reads[0]!.resolve({
+      ...snapshot(false, "completed", true),
+      interactions: approvals(42),
+    } as unknown as ClientThreadSnapshot);
+    await expect.poll(() => reads.length).toBe(2);
+
+    // A plain status refresh replaces that live request while its read is still in flight.
+    events.changed("thread", "thread/status/changed");
+    if (settle === "resolves") {
+      reads[1]!.resolve({
+        ...snapshot(false, "completed", true),
+        interactions: approvals(42, 43),
+      } as unknown as ClientThreadSnapshot);
+    } else reads[1]!.reject(new Error("superseded live read failed"));
+    await expect.poll(() => reads.length).toBe(3);
+    reads[2]!.resolve({
+      ...snapshot(false, "completed", true),
+      interactions: approvals(42, 43),
+    } as unknown as ClientThreadSnapshot);
+    await expect.poll(() => received.length).toBe(1);
+    expect(received[0]).toMatchObject({ kind: "approval", requestId: 43 });
+    expect(activity.read().notifications).toHaveLength(2);
+  },
+);
+
+it("skips manual interruptions and follows host delegation and group filters", async () => {
+  const events = new ClientChannelEvents();
+  let current = snapshot(false, "interrupted");
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: async () => current,
+  });
+  activity.start();
+  cleanup.push(() => activity.close());
+  const received: Array<Record<string, unknown>> = [];
+  activity.watchNotifications((event) => {
+    received.push(event as unknown as Record<string, unknown>);
+  });
+
+  // Stopped, cancelled, and steered turns settle as interrupted and do not notify.
+  events.changed("thread", "turn/completed");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(received).toEqual([]);
+  expect(activity.read().notifications).toEqual([]);
+
+  // Delegation-suppressed completions stay silent.
+  current = snapshot(false, "completed");
+  events.setTurnNotificationClassifier(() => ({ kind: "delegation-suppressed" }));
+  events.changed("thread", "turn/completed", "turn-delegated", "completed");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(received).toEqual([]);
+  expect(activity.read().notifications).toEqual([]);
+
+  // Group-pending and group-suppressed completions wait for the group decision.
+  events.setTurnNotificationClassifier(() => ({ kind: "pending" }));
+  events.changed("thread", "turn/completed", "turn-group-pending", "completed");
+  events.setTurnNotificationClassifier(() => ({
+    kind: "resolved",
+    roomId: "room-1",
+    silent: true,
+  }));
+  events.changed("thread", "turn/completed", "turn-group-suppressed", "failed");
+  events.setTurnNotificationClassifier(undefined);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(received).toEqual([]);
+
+  // A silent group completion still updates activity without emitting a notification.
+  events.groupTurnNotification({
+    threadId: "thread",
+    turnId: "turn-silent",
+    roomId: "room-1",
+    silent: true,
+    failed: true,
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(received).toEqual([]);
+
+  // A visible group notification emits once with the group room id.
+  current = snapshot(false, "failed");
+  events.groupTurnNotification({
+    threadId: "thread",
+    turnId: "turn-group",
+    roomId: "room-1",
+    silent: false,
+    failed: true,
+  });
+  await expect.poll(() => received.length).toBe(1);
+  expect(received[0]).toMatchObject({
+    kind: "failed",
+    key: JSON.stringify(["thread", "turn-group"]),
+    roomId: "room-1",
+    turnId: "turn-group",
+  });
+  events.groupTurnNotification({
+    threadId: "thread",
+    turnId: "turn-group",
+    roomId: "room-1",
+    silent: false,
+    failed: true,
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(received).toHaveLength(1);
+});
+
+it("honors event suppression flags and restored turn notification events", async () => {
+  const events = new ClientChannelEvents();
+  let current = snapshot(false, "completed");
+  const activity = new ExtensionActivity({
+    events,
+    snapshot: async () => current,
+  });
+  activity.start();
+  cleanup.push(() => activity.close());
+  const received: Array<Record<string, unknown>> = [];
+  activity.watchNotifications((event) => {
+    received.push(event as unknown as Record<string, unknown>);
+  });
+
+  // A restored turn notification only fires with a completedTurn payload.
+  events.changed("thread", "codexhost/turn/notification");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(received).toEqual([]);
+
+  events.setTurnNotificationClassifier(() => ({ kind: "delegation-suppressed" }));
+  events.changed("thread", "turn/completed", "turn-suppressed", "completed");
+  events.setTurnNotificationClassifier(undefined);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(received).toEqual([]);
+
+  events.changed("thread", "codexhost/turn/notification", "turn-restored", "completed");
+  await expect.poll(() => received.length).toBe(1);
+  expect(received[0]).toMatchObject({
+    kind: "completed",
+    key: JSON.stringify(["thread", "turn-restored"]),
+    turnId: "turn-restored",
+  });
+
+  // Pending interactions remain deliverable on suppressed completions.
+  current = snapshot(false, "failed", true);
+  events.setTurnNotificationClassifier(() => ({ kind: "delegation-suppressed" }));
+  events.changed("thread", "turn/completed", "turn-failed", "failed");
+  events.setTurnNotificationClassifier(undefined);
+  await expect.poll(() => received.length).toBe(2);
+  expect(received[1]).toMatchObject({ kind: "approval", requestId: 42 });
+});

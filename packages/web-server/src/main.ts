@@ -31,6 +31,7 @@ import { WorkspaceFileSearchCache } from "./workspace-file-search.ts";
 import { resolvePeerHarnessIcon } from "./peer-thread-source.ts";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -38,6 +39,7 @@ import { parseArgs } from "node:util";
 import qrcode from "qrcode-terminal";
 import { serveWorkspaceMedia } from "./workspace-video.ts";
 import { createBrowserWebSocketServer } from "./browser-websocket.ts";
+import { HotSwapListener, isBindConflictError } from "./hot-swap-listener.ts";
 import { createWebServer } from "./http-server.ts";
 import { compressResponse } from "./compression.ts";
 import { IMMUTABLE_CACHE, sendAsset as send, sendShellIndex } from "./static-response.ts";
@@ -47,6 +49,7 @@ import {
   autostartState,
   registerBackgroundControls,
   takeNpmEntrypoint,
+  type LanHostSwitchOutcome,
 } from "./background-controls.ts";
 import { registerUiExtensionRpc } from "./ui-extension-rpc.ts";
 import { isHostExtensionHttpPath, serveHostExtensionHttp } from "./host-extension-http.ts";
@@ -340,10 +343,17 @@ const trustedProxies = background
 const publicUrls: WebNetworkAccessUrl[] =
   publicUrl === undefined ? [] : [{ kind: "public", url: publicAccessUrl(publicUrl) }];
 const trust = new RequestTrust(trustedProxies, { internetPeers: publicUrl !== undefined });
+let listenHost = values.host as string;
 // Peers in 100.64.0.0/10 are admitted only over this computer's own Tailscale addresses; keep them
 // current even when no page asks. A loopback-only listener never sees such peers.
 let stopTailscaleAddressRefresh: (() => void) | undefined;
-if (!isLoopbackHost(values.host)) {
+function syncTailscaleAddressRefresh(host: string): void {
+  if (isLoopbackHost(host)) {
+    stopTailscaleAddressRefresh?.();
+    stopTailscaleAddressRefresh = undefined;
+    return;
+  }
+  if (stopTailscaleAddressRefresh !== undefined) return;
   const refreshTailscaleAddresses = async (forceRefresh = false): Promise<void> => {
     trust.tailscaleAddresses = new Set(await tailscaleAddresses(undefined, { forceRefresh }));
   };
@@ -352,6 +362,7 @@ if (!isLoopbackHost(values.host)) {
   addressTimer.unref();
   stopTailscaleAddressRefresh = () => clearInterval(addressTimer);
 }
+syncTailscaleAddressRefresh(listenHost);
 const accessTokens =
   values["no-auth"] === true
     ? undefined
@@ -553,7 +564,7 @@ if (!values["safe-mode"]) {
       builtins: builtInAssets!.clientSources(),
       watchBundles: devWebUi !== undefined,
       diskBackedBuiltins: devWebUi === undefined,
-      address: () => ({ host: values.host as string, port: listeningPort }),
+      address: () => ({ host: listenHost, port: listeningPort }),
       reserved: [
         ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars"].map((path) => ({
           kind: "prefix" as const,
@@ -875,9 +886,9 @@ const webTelemetry = new WebProductTelemetry({
   send: (signal) =>
     chHost.realtime?.request(PRODUCT_TELEMETRY_SIGNAL_METHOD, signal as Record<string, unknown>),
 });
-async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
-  const host = values.host as string;
+async function readNetworkAccessSnapshot(options?: { forceRefresh?: boolean }) {
   const { state: tailscale, addresses } = await tailscaleStatus(listeningPort, undefined, options);
+  const host = listenHost;
   trust.trustLoopback = tailscale.status === "serving";
   trust.tailscaleAddresses = new Set(addresses);
   const serve: WebNetworkAccessUrl[] = [];
@@ -888,27 +899,33 @@ async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
     });
   }
   return {
-    tailscale,
-    relay: relay.access,
-    networkUrls: [
-      ...publicUrls,
-      ...(relay.state.status === "connected"
-        ? [{ kind: "relay" as const, url: relay.state.url }]
-        : []),
-      ...serve,
-      ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
-    ],
-    ...(background
-      ? {
-          directCandidates: networkAccessUrls(
-            "0.0.0.0",
-            listeningPort,
-            undefined,
-            trust.tailscaleAddresses,
-          ),
-        }
-      : {}),
+    host,
+    access: {
+      tailscale,
+      relay: relay.access,
+      networkUrls: [
+        ...publicUrls,
+        ...(relay.state.status === "connected"
+          ? [{ kind: "relay" as const, url: relay.state.url }]
+          : []),
+        ...serve,
+        ...networkAccessUrls(host, listeningPort, undefined, trust.tailscaleAddresses),
+      ],
+      ...(background
+        ? {
+            directCandidates: networkAccessUrls(
+              "0.0.0.0",
+              listeningPort,
+              undefined,
+              trust.tailscaleAddresses,
+            ),
+          }
+        : {}),
+    },
   };
+}
+async function readNetworkAccess(options?: { forceRefresh?: boolean }) {
+  return (await readNetworkAccessSnapshot(options)).access;
 }
 registerAccessTokenRpc(rpc, accessTokens, {
   port: () => listeningPort,
@@ -916,8 +933,8 @@ registerAccessTokenRpc(rpc, accessTokens, {
     trust.trustLoopback = state.status === "serving";
   },
   access: async () => {
-    const [access, autostart] = await Promise.all([
-      readNetworkAccess({ forceRefresh: true }),
+    const [{ host, access }, autostart] = await Promise.all([
+      readNetworkAccessSnapshot({ forceRefresh: true }),
       background ? autostartState(launcher) : undefined,
     ]);
     return {
@@ -925,17 +942,10 @@ registerAccessTokenRpc(rpc, accessTokens, {
       ...(autostart === undefined
         ? {}
         : {
-            background: { lan: isWildcardHost(values.host as string), autostart },
+            background: { lan: isWildcardHost(host), autostart },
           }),
     };
   },
-});
-registerBackgroundControls(rpc, accessTokens, {
-  background: background !== undefined,
-  data,
-  launcher,
-  npmEntrypoint,
-  shutdown,
 });
 registerMisc(rpc, { events });
 registerUiExtensionRpc(rpc, extensions);
@@ -1336,14 +1346,33 @@ const server = createWebServer((request, response) => {
         if (!response.writableEnded) rpcAbort.abort();
       };
       response.once("close", abortRpc);
+      const afterResponse = (callback: () => void): void => {
+        if (
+          rpcAbort.signal.aborted ||
+          response.destroyed ||
+          response.closed ||
+          response.writableFinished
+        ) {
+          queueMicrotask(callback);
+          return;
+        }
+        let ran = false;
+        const run = () => {
+          if (ran) return;
+          ran = true;
+          response.off("finish", run);
+          response.off("close", run);
+          callback();
+        };
+        response.once("finish", run);
+        response.once("close", run);
+      };
       let reply: string;
       try {
         reply = await rpc.handleHttp(
           body,
           requestAuth,
-          (callback) => {
-            response.once("finish", callback);
-          },
+          afterResponse,
           trust.isRelay(request),
           (timing, ok) => {
             listTiming = timing;
@@ -1605,95 +1634,80 @@ server.on("upgrade", (request, socket, head) => {
   }
 });
 
-if (background) {
-  server.once("error", (error: NodeJS.ErrnoException) => {
-    console.error(
-      error.code === "EADDRINUSE"
-        ? `Web port ${values.port} is in use; use --port to select another port`
-        : error.message,
-    );
-    process.exit(1);
-  });
-}
-server.listen(Number(values.port), values.host, async () => {
-  const port = (server.address() as { port: number }).port;
-  listeningPort = port;
-  const host = values.host as string;
-  const wildcard = isWildcardHost(host);
-  // The local token works only on a local address, so a specific interface's link carries none.
-  const local = wildcard || isLoopbackHost(host);
-  const query = accessTokens !== undefined && local ? `?token=${accessTokens.localToken}` : "";
-  const urlHost = wildcard ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
-  const localUrl = `http://${urlHost}:${String(port)}/${query}`;
-  if (background) {
-    const readyFile = values["ready-file"];
-    if (readyFile !== undefined) {
-      new DataDir(dirname(readyFile)).writeJson(
-        basename(readyFile),
-        {
-          address: localUrl.split("?")[0],
-          loginUrl: localUrl,
-        },
-        { mode: 0o600 },
-      );
+const activeSockets = new Set<Socket>();
+server.on("connection", (socket) => {
+  activeSockets.add(socket);
+  socket.once("close", () => activeSockets.delete(socket));
+});
+const listener = new HotSwapListener(server);
+const switchLanHost = async (targetHost: string): Promise<LanHostSwitchOutcome> => {
+  const result = await listener.switchHost(targetHost);
+  if (result.status === "switched" || result.status === "unchanged") {
+    listenHost = result.host;
+    values.host = result.host;
+    syncTailscaleAddressRefresh(listenHost);
+    const revokeRemoteSockets =
+      result.status === "switched" &&
+      isLoopbackHost(result.host) &&
+      !isLoopbackHost(result.previousHost)
+        ? () => {
+            for (const socket of activeSockets) {
+              if (trust.isDirectRemoteSocket(socket)) socket.destroy();
+            }
+          }
+        : undefined;
+    return {
+      status: "applied",
+      ...(revokeRemoteSockets === undefined ? {} : { afterResponse: revokeRemoteSockets }),
+    };
+  }
+  if (result.status === "rolled-back") {
+    listenHost = result.host;
+    values.host = result.host;
+    syncTailscaleAddressRefresh(listenHost);
+    if (process.platform === "win32" && isBindConflictError(result.error)) {
+      return { status: "restart-required" };
     }
+    return {
+      status: "rolled-back",
+      message:
+        result.error.code === "EADDRINUSE"
+          ? `Web port ${String(result.port)} is already in use on ${targetHost}`
+          : result.error.message,
+    };
   }
-  console.log(`codexhost web: ${localUrl}`);
-  const initialAccess = accessTokens !== undefined && local ? await readNetworkAccess() : undefined;
-  const urls = reachableNetworkUrls(
-    initialAccess !== undefined
-      ? initialAccess.networkUrls
-      : [
-          ...publicUrls,
-          ...networkAccessUrls(host, port, undefined, new Set(await tailscaleAddresses())),
-        ],
-  );
-  stopTailscaleRefresh =
-    accessTokens !== undefined && local
-      ? startTailscaleTrustRefresh({
-          port,
-          ...(tailscaleRefreshMs !== undefined ? { intervalMs: tailscaleRefreshMs } : {}),
-          onTrustLoopback: (trusted) => {
-            trust.trustLoopback = trusted;
-          },
-        })
-      : () => undefined;
-  const printStartup = (qrCode?: string) =>
-    console.log(
-      formatWebStartup({
-        networkUrls: urls,
-        ...(qrCode === undefined ? {} : { qrCode }),
-        ...(accessTokens !== undefined && !local ? { localManagementUnavailable: true } : {}),
-      }),
-    );
-  if (devWebUi !== undefined)
-    console.log(`  dev Web UI: ${devWebUi} (rebuilt bundles reload live)`);
-  const preferred = urls[0];
-  if (preferred !== undefined && process.stdout.isTTY) {
-    qrcode.generate(preferred.url, { small: true }, printStartup);
-  } else {
-    printStartup();
+  listenHost = result.host;
+  values.host = result.host;
+  syncTailscaleAddressRefresh(listenHost);
+  if (process.platform === "win32" && isBindConflictError(result.error)) {
+    return { status: "restart-required" };
   }
-  // Warm Harness inspection so the first composer render already has models.
-  if (values["import-recent"] !== undefined) {
-    void sessions.importRecent(Number(values["import-recent"])).then((count) => {
-      if (count > 0) console.log(`  imported ${String(count)} native session(s)`);
-    });
-  }
-  // Shared mode asks the canonical owner; even inspection must not construct a
-  // second set of Adapters inside the Web gateway.
-  void sessions.catalog.models().catch((error: unknown) => {
-    console.log(`  catalog unavailable: ${error instanceof Error ? error.message : String(error)}`);
-  });
+  const bindReason =
+    result.error.code === "EADDRINUSE"
+      ? `Web port ${String(result.port)} is already in use on ${targetHost}`
+      : result.error.message;
+  return {
+    status: "failed",
+    message: `${bindReason}; failed to restore listener on ${result.host}: ${result.rollbackError.message}`,
+  };
+};
+registerBackgroundControls(rpc, accessTokens, {
+  background: background !== undefined,
+  data,
+  launcher,
+  npmEntrypoint,
+  shutdown,
+  currentLanHost: () => listenHost,
+  switchLanHost,
 });
 
-let stopTailscaleRefresh: (() => void) | undefined;
+let stopTailscaleRefresh: () => void = () => undefined;
 let shuttingDown: Promise<void> | undefined;
 function shutdown(exitCode = 0): Promise<void> {
   return (shuttingDown ??= (async () => {
     try {
       stopTailscaleAddressRefresh?.();
-      stopTailscaleRefresh?.();
+      stopTailscaleRefresh();
       stopEpoch?.();
       stopHarnessAccountsChanged?.();
       stopStateVectorRealtime?.();
@@ -1706,7 +1720,7 @@ function shutdown(exitCode = 0): Promise<void> {
       relay.close();
       shellReload?.close();
       accessTokens?.close();
-      server.close();
+      listener.close();
       desktopScreenshots.close();
       await sidebarBrowser.close();
       await dsh?.close();
@@ -1731,3 +1745,87 @@ function shutdown(exitCode = 0): Promise<void> {
 }
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+
+let bound: { host: string; port: number };
+try {
+  bound = await listener.listen(Number(values.port), listenHost);
+} catch (error) {
+  if (background) {
+    const errno = error as NodeJS.ErrnoException;
+    console.error(
+      errno.code === "EADDRINUSE"
+        ? `Web port ${values.port} is in use; use --port to select another port`
+        : errno.message,
+    );
+    process.exit(1);
+  }
+  throw error;
+}
+const { port, host } = bound;
+listeningPort = port;
+listenHost = host;
+values.host = host;
+const wildcard = isWildcardHost(host);
+// The local token works only on a local address, so a specific interface's link carries none.
+const local = wildcard || isLoopbackHost(host);
+const query = accessTokens !== undefined && local ? `?token=${accessTokens.localToken}` : "";
+const urlHost = wildcard ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host;
+const localUrl = `http://${urlHost}:${String(port)}/${query}`;
+if (background) {
+  const readyFile = values["ready-file"];
+  if (readyFile !== undefined) {
+    new DataDir(dirname(readyFile)).writeJson(
+      basename(readyFile),
+      {
+        address: localUrl.split("?")[0],
+        loginUrl: localUrl,
+      },
+      { mode: 0o600 },
+    );
+  }
+}
+console.log(`codexhost web: ${localUrl}`);
+const initialAccess = accessTokens !== undefined && local ? await readNetworkAccess() : undefined;
+const urls = reachableNetworkUrls(
+  initialAccess !== undefined
+    ? initialAccess.networkUrls
+    : [
+        ...publicUrls,
+        ...networkAccessUrls(host, port, undefined, new Set(await tailscaleAddresses())),
+      ],
+);
+if (accessTokens !== undefined && local) {
+  stopTailscaleRefresh = startTailscaleTrustRefresh({
+    port,
+    ...(tailscaleRefreshMs !== undefined ? { intervalMs: tailscaleRefreshMs } : {}),
+    onTrustLoopback: (trusted) => {
+      trust.trustLoopback = trusted;
+    },
+  });
+}
+const printStartup = (qrCode?: string) =>
+  console.log(
+    formatWebStartup({
+      networkUrls: urls,
+      ...(qrCode === undefined ? {} : { qrCode }),
+      ...(accessTokens !== undefined && !local ? { localManagementUnavailable: true } : {}),
+    }),
+  );
+if (devWebUi !== undefined) console.log(`  dev Web UI: ${devWebUi} (rebuilt bundles reload live)`);
+const preferred = urls[0];
+if (preferred !== undefined && process.stdout.isTTY) {
+  qrcode.generate(preferred.url, { small: true }, printStartup);
+} else {
+  printStartup();
+}
+// Warm Harness inspection so the first composer render already has models.
+if (values["import-recent"] !== undefined) {
+  void sessions.importRecent(Number(values["import-recent"])).then((count) => {
+    if (count > 0) console.log(`  imported ${String(count)} native session(s)`);
+  });
+}
+// Shared mode asks the canonical owner; even inspection must not construct a
+// second set of Adapters inside the Web gateway.
+void sessions.catalog.models().catch((error: unknown) => {
+  console.log(`  catalog unavailable: ${error instanceof Error ? error.message : String(error)}`);
+});

@@ -33,6 +33,7 @@ import {
   IconChevronDownOutlineRegular,
   IconCloseOutlineRegular,
   IconWarningOutlineRegular,
+  ImageLightbox,
   Menu,
   ResponseAnnotationTray,
   Tooltip,
@@ -53,7 +54,7 @@ import {
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { useImeGuard } from "./ime-guard.ts";
-import { groupAnnotationTrayLabels } from "./locales.ts";
+import { groupAnnotationTrayLabels, groupImageAnnotatorLabels } from "./locales.ts";
 import type { VoiceComposerActions, VoiceInputState, VoiceInsertionSpan } from "../voice-input.ts";
 import { groupVoiceKey, IDLE_VOICE_STATE, type VoiceInputLike } from "../voice-status-store.ts";
 import {
@@ -346,6 +347,7 @@ export const GroupComposer = memo(function GroupComposer({
   const effectiveReplyTarget = hasExternalDraftStore ? draftSnapshot.replyTarget : replyTarget;
   const [dragging, setDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
   const [privateMode, setPrivateMode] = useState(false);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
@@ -433,6 +435,7 @@ export const GroupComposer = memo(function GroupComposer({
     textareaHeightDirtyRef.current = false;
     setDragging(false);
     setPrivateMode(false);
+    setPreviewAttachmentId(null);
     setMentionMatch(null);
     setReplyMenuOpen(false);
     policyQueueRef.current?.reset();
@@ -679,21 +682,42 @@ export const GroupComposer = memo(function GroupComposer({
 
   const attachmentsSupported = canUploadGroupAttachments(room);
 
-  const enqueueFiles = (fileList: readonly File[]): void => {
+  const enqueueFiles = (fileList: readonly File[]): boolean => {
     if (fileList.length === 0 || draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) {
-      return;
+      return false;
     }
     if (!attachmentsSupported) {
       if (room.remote !== undefined && isGroupAttachmentsEnabled()) {
         setLocalError(t("composer.remoteAttachmentsUnsupported"));
       }
-      return;
+      return false;
     }
     setLocalError(null);
-    const { limitExceeded } = draftStoreRef.current.enqueueFiles(activeRoomRef.current, fileList);
+    const { added, limitExceeded } = draftStoreRef.current.enqueueFiles(
+      activeRoomRef.current,
+      fileList,
+    );
     if (limitExceeded) {
       setLocalError(t("composer.attachmentLimit", { max: String(MAX_GROUP_COMPOSER_ATTACHMENTS) }));
     }
+    return added > 0;
+  };
+
+  const replaceAttachment = async (id: string, file: File): Promise<boolean> => {
+    if (draftStoreRef.current.getSnapshot(activeRoomRef.current).sending) return false;
+    if (!attachmentsSupported) {
+      if (room.remote !== undefined && isGroupAttachmentsEnabled()) {
+        setLocalError(t("composer.remoteAttachmentsUnsupported"));
+      }
+      return false;
+    }
+    setLocalError(null);
+    return draftStoreRef.current.replaceAttachment(
+      activeRoomRef.current,
+      id,
+      file,
+      t("composer.replaceFailed"),
+    );
   };
 
   const removeAttachment = (id: string): void => {
@@ -747,6 +771,20 @@ export const GroupComposer = memo(function GroupComposer({
       })
     : (draftSnapshot.sendError ?? localError);
   const annotationTrayLabels = useMemo(() => groupAnnotationTrayLabels(t), [t]);
+  const imageAnnotatorLabels = useMemo(() => groupImageAnnotatorLabels(t), [t]);
+  const previewAttachment = useMemo(
+    () =>
+      previewAttachmentId === null
+        ? null
+        : (attachments.find(
+            (item) =>
+              item.id === previewAttachmentId && item.isImage && item.previewUrl !== undefined,
+          ) ?? null),
+    [attachments, previewAttachmentId],
+  );
+  const closePreviewAttachment = useCallback(() => {
+    setPreviewAttachmentId(null);
+  }, []);
   const annotationTrayItems = useMemo<readonly ResponseAnnotationTrayItem[]>(
     () =>
       annotations.map((item) => ({
@@ -762,7 +800,10 @@ export const GroupComposer = memo(function GroupComposer({
   const readyAttachments = attachments
     .filter(
       (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
-        item.status === "ready" && item.uploaded !== undefined,
+        item.status === "ready" &&
+        item.uploaded !== undefined &&
+        item.replacing !== true &&
+        item.replaceError === undefined,
     )
     .map((item) => item.uploaded);
   const privateSupported = room.remote === undefined;
@@ -801,7 +842,10 @@ export const GroupComposer = memo(function GroupComposer({
       const currentReadyAttachments = currentAttachments
         .filter(
           (item): item is GroupPendingAttachment & { readonly uploaded: GroupAttachment } =>
-            item.status === "ready" && item.uploaded !== undefined,
+            item.status === "ready" &&
+            item.uploaded !== undefined &&
+            item.replacing !== true &&
+            item.replaceError === undefined,
         )
         .map((item) => item.uploaded);
       if (currentReadyAttachments.length !== currentAttachments.length) return;
@@ -1437,12 +1481,33 @@ export const GroupComposer = memo(function GroupComposer({
                     key={item.id}
                     className={clsx(
                       css.attachmentThumbWrap,
-                      item.status === "uploading" && css.attachmentPending,
-                      item.status === "error" && css.attachmentError,
+                      (item.status === "uploading" || item.replacing === true) &&
+                        css.attachmentPending,
+                      (item.status === "error" || item.replaceError !== undefined) &&
+                        css.attachmentError,
                     )}
-                    title={item.error ?? item.name}
+                    title={item.replaceError ?? item.error ?? item.name}
+                    aria-busy={item.status === "uploading" || item.replacing === true || undefined}
                   >
-                    <img src={item.previewUrl} alt={item.name} className={css.attachmentThumb} />
+                    <button
+                      type="button"
+                      className={css.attachmentThumbBtn}
+                      aria-label={t("composer.previewAttachment", { name: item.name })}
+                      disabled={item.replacing === true}
+                      onClick={() => setPreviewAttachmentId(item.id)}
+                    >
+                      <img src={item.previewUrl} alt={item.name} className={css.attachmentThumb} />
+                    </button>
+                    {item.replacing === true && (
+                      <span className={css.attachmentStatusBadge} role="status">
+                        {t("composer.replacing")}
+                      </span>
+                    )}
+                    {item.replaceError !== undefined && item.replacing !== true && (
+                      <span className={css.attachmentErrorBadge} role="alert">
+                        !
+                      </span>
+                    )}
                     <button
                       type="button"
                       className={css.attachmentRemoveBtn}
@@ -1788,6 +1853,25 @@ export const GroupComposer = memo(function GroupComposer({
               <span>{t("composer.privateRequiresMention")}</span>
             </div>
           )
+        )}
+        {previewAttachment !== null && previewAttachment.previewUrl !== undefined && (
+          <ImageLightbox
+            src={previewAttachment.previewUrl}
+            alt={previewAttachment.name}
+            labels={{
+              dialog: t("markdown.image.dialog"),
+              close: t("markdown.image.close"),
+              annotator: imageAnnotatorLabels,
+            }}
+            onClose={closePreviewAttachment}
+            annotate={{
+              fileName: previewAttachment.name,
+              onInsert: attachmentsSupported ? (file) => enqueueFiles([file]) : undefined,
+              onReplace: attachmentsSupported
+                ? (file) => replaceAttachment(previewAttachment.id, file)
+                : undefined,
+            }}
+          />
         )}
       </div>
     </div>

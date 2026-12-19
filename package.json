@@ -1,6 +1,6 @@
 {
   "name": "codexhost",
-  "version": "0.48.1",
+  "version": "0.50.0",
   "private": true,
   "license": "LGPL-3.0-only",
   "type": "module",
@@ -52,7 +52,7 @@
     "release:npm:publish": "node scripts/release/publish-npm.mjs",
     "prepare": "git config core.hooksPath .githooks || true",
     "typecheck": "tsc -b --pretty false",
-    "lint": "eslint . && node tools/check-boundaries.mjs",
+    "lint": "eslint . && node tools/check-boundaries.mjs && node tools/check-ui-style.mjs",
     "format": "prettier --write . && cargo fmt --all",
     "format:check": "prettier --check . && cargo fmt --all --check",
     "test:typescript": "npm run build:typescript && vitest run --config tests/vitest.config.js && npm run test:web",

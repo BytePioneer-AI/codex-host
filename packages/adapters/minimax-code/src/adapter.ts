@@ -67,6 +67,7 @@ export interface MiniMaxCodeAdapterOptions {
   readonly authSlotsDir?: string;
   readonly spawnLogin?: MiniMaxSpawnLogin;
   readonly runLogout?: MiniMaxRunLogout;
+  readonly promptIdleTimeoutMs?: number;
 }
 
 export class MiniMaxCodeAdapter implements HarnessAdapter {
@@ -76,6 +77,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
   readonly #auth: MiniMaxAuthController;
   readonly #sessions = new Set<MiniMaxSession>();
   readonly #inspections = new Set<AcpTransport>();
+  readonly #promptIdleTimeoutMs: number | undefined;
   #availability: { cwd: string; checkedAt: number } | undefined;
   #closed = false;
 
@@ -84,6 +86,7 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
     readonly launchCommand?: string,
     options: MiniMaxCodeAdapterOptions = {},
   ) {
+    this.#promptIdleTimeoutMs = options.promptIdleTimeoutMs;
     this.#auth = createMiniMaxAuth({
       ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
       environment: this.environment,
@@ -260,8 +263,15 @@ export class MiniMaxCodeAdapter implements HarnessAdapter {
       const invocation = resolveMiniMaxCode(env, this.launchCommand);
       const version = await verifiedCli(invocation, env, cwd);
       this.#requireOpen();
-      const opened = new MiniMaxSession(cwd, root, invocation, env, () =>
-        this.#sessions.delete(opened),
+      const opened = new MiniMaxSession(
+        cwd,
+        root,
+        invocation,
+        env,
+        () => this.#sessions.delete(opened),
+        this.#promptIdleTimeoutMs === undefined
+          ? {}
+          : { promptIdleTimeoutMs: this.#promptIdleTimeoutMs },
       );
       session = opened;
       this.#sessions.add(opened);

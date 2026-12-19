@@ -34,12 +34,13 @@ body {
     Arial,
     sans-serif
   );
-  /* Grayscale antialiasing over subpixel rendering: WebKit/Blink and the
-     Firefox macOS equivalent; other engines ignore both lines. */
+  /* Grayscale antialiasing matching Codex Desktop WebKit/Chromium typography. */
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  color: var(--dsw-alias-label-primary, #0f1115);
-  background: var(--dsw-alias-bg-base, #fff);
+  text-rendering: auto;
+  font-synthesis-weight: none;
+  color: var(--dsw-alias-label-primary, #0d0d0d);
+  background: var(--dsw-alias-bg-base, #ffffff);
   /* Supporting browsers insert CJK/Latin spacing in inherited prose. */
   text-autospace: normal;
 }
@@ -217,10 +218,10 @@ textarea {
    iframe interactions are never frozen.
    Note: because animations pause globally while hidden, animated components
    must not rely on `animationend` for cleanup. */
-html[data-codexhost-window-hidden],
-html[data-codexhost-window-hidden] *,
-html[data-codexhost-window-hidden] *::before,
-html[data-codexhost-window-hidden] *::after {
+/* Root-only fallback for window-hidden state. Targeted animation & backdrop-filter
+   pausing is managed dynamically by `window-visibility.ts` without universal `*`
+   selectors, avoiding full-document style invalidation storms on long sessions. */
+html[data-codexhost-window-hidden] {
   animation-play-state: paused !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;

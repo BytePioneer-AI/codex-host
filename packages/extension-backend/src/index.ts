@@ -3,8 +3,10 @@ import path from "node:path";
 import type { HostExtensionBackendContext } from "@codexhost/shared-contracts";
 import {
   extensionHarnessPresentationSchema,
+  extensionNotificationEventSchema,
   type ExtensionActivitySnapshot,
   type ExtensionHarnessPresentation,
+  type ExtensionNotificationEvent,
   type ExtensionThreadUnreadSnapshot,
 } from "@codexhost/shared-contracts";
 import { createExtensionWindows } from "./windows.js";
@@ -19,6 +21,9 @@ export type ExtensionBackendEntry = Pick<
   desktopShell?: string | undefined;
   hostDataDir?: string | undefined;
   watchUnread?: boolean | undefined;
+  /** `undefined` means the Host lacks notification subscriptions; otherwise whether the
+   * extension manifest grants the `notifications:subscribe` permission. */
+  notifications?: "allowed" | "denied" | undefined;
 };
 export interface ExtensionBackendOptions {
   readSettings(): Promise<Record<string, unknown>>;
@@ -32,6 +37,8 @@ export interface ExtensionBackendOptions {
     threadIds: readonly string[],
     receive: (snapshot: ExtensionThreadUnreadSnapshot) => void,
   ): () => void;
+  /** Subscribe one extension backend to deduplicated Host notification events. */
+  watchNotifications?(receive: (event: ExtensionNotificationEvent) => void): () => void;
   describeHarness?(id: string): Promise<ExtensionHarnessPresentation | null>;
 }
 
@@ -40,7 +47,9 @@ type Command =
   | { op: "invoke"; method: string; params: unknown }
   | { op: "dispose" };
 type Reply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: string };
-type HostPush = { unread: { watchId: number; snapshot: ExtensionThreadUnreadSnapshot } };
+type HostPush =
+  | { unread: { watchId: number; snapshot: ExtensionThreadUnreadSnapshot } }
+  | { notification: { watchId: number; event: ExtensionNotificationEvent } };
 type RecoverableDiagnostic = { recoverable: string };
 type HostCall =
   | { op: "read" }
@@ -48,6 +57,8 @@ type HostCall =
   | { op: "activity" }
   | { op: "watchUnread"; watchId: number; threadIds: string[] }
   | { op: "unwatchUnread"; watchId: number }
+  | { op: "watchNotifications"; watchId: number }
+  | { op: "unwatchNotifications"; watchId: number }
   | { op: "harness"; harnessId: string }
   | { op: "showHost"; route: string };
 type HostCallLane = keyof typeof HOST_CALL_LIMITS;
@@ -72,7 +83,14 @@ const IPC_ERRORS = {
 };
 
 function hostCallLane(op: HostCall["op"]): HostCallLane {
-  if (op === "activity" || op === "watchUnread" || op === "unwatchUnread") return "activity";
+  if (
+    op === "activity" ||
+    op === "watchUnread" ||
+    op === "unwatchUnread" ||
+    op === "watchNotifications" ||
+    op === "unwatchNotifications"
+  )
+    return "activity";
   if (op === "harness") return "harness";
   if (op === "showHost") return "window";
   return "settings";
@@ -133,7 +151,14 @@ function backendChild(
     laneWaiters[lane].shift()?.();
   };
   const laneFor = (op: HostCall["op"]): HostCallLane => {
-    if (op === "activity" || op === "watchUnread" || op === "unwatchUnread") return "activity";
+    if (
+      op === "activity" ||
+      op === "watchUnread" ||
+      op === "unwatchUnread" ||
+      op === "watchNotifications" ||
+      op === "unwatchNotifications"
+    )
+      return "activity";
     if (op === "harness") return "harness";
     if (op === "showHost") return "window";
     return "settings";
@@ -146,8 +171,10 @@ function backendChild(
   };
   const handlers = new Map<string, (params: unknown) => unknown>();
   const unreadWatchers = new Map<number, (snapshot: ExtensionThreadUnreadSnapshot) => void>();
+  const notificationWatchers = new Map<number, (event: ExtensionNotificationEvent) => void>();
   let callId = 0;
   let unreadWatchId = 0;
+  let notificationWatchId = 0;
   let dispose: (() => unknown) | undefined;
   let closeWindow: (() => Promise<void>) | undefined;
   const send = (
@@ -312,6 +339,33 @@ function backendChild(
             await callHost({ op: "showHost", route });
           },
         },
+        ...(command.entry.notifications === undefined
+          ? {}
+          : {
+              notifications: {
+                subscribe: (listener: (event: ExtensionNotificationEvent) => void) => {
+                  if (command.entry.notifications !== "allowed")
+                    throw new Error("Extension permission notifications:subscribe is required");
+                  if (typeof listener !== "function")
+                    throw new TypeError("Invalid notification listener");
+                  const watchId = ++notificationWatchId;
+                  notificationWatchers.set(watchId, listener);
+                  void callHost({ op: "watchNotifications", watchId }).catch((error) => {
+                    reportBackendError("Notification subscription", error);
+                    notificationWatchers.delete(watchId);
+                  });
+                  let stopped = false;
+                  return () => {
+                    if (stopped) return;
+                    stopped = true;
+                    notificationWatchers.delete(watchId);
+                    void callHost({ op: "unwatchNotifications", watchId }, true).catch((error) => {
+                      reportBackendError("Notification unsubscribe", error);
+                    });
+                  };
+                },
+              },
+            }),
         handle: (method, handler) => {
           if (!registering) throw new Error("Register handlers during activate(ctx)");
           if (
@@ -344,6 +398,7 @@ function backendChild(
     if (command.op === "dispose") {
       handlers.clear();
       unreadWatchers.clear();
+      notificationWatchers.clear();
       await dispose?.();
       await closeWindow?.();
       return null;
@@ -376,6 +431,19 @@ function backendChild(
           receive(Object.freeze(message.unread.snapshot));
         } catch {
           unreadWatchers.delete(message.unread.watchId);
+        }
+        return;
+      }
+      if ("notification" in message) {
+        const watchId = message.notification.watchId;
+        const receive = notificationWatchers.get(watchId);
+        if (!receive) return;
+        try {
+          // Awaited so an async listener's rejection is contained like a synchronous throw.
+          await Promise.resolve(receive(Object.freeze(message.notification.event)));
+        } catch {
+          if (notificationWatchers.delete(watchId))
+            void callHost({ op: "unwatchNotifications", watchId }, true).catch(() => undefined);
         }
         return;
       }
@@ -416,6 +484,7 @@ export class ExtensionBackendProcess {
   readonly #pending = new Map<number, (reply: Reply) => void>();
   readonly #hostCalls = new Set<Promise<unknown>>();
   readonly #unreadWatches = new Map<number, () => void>();
+  readonly #notificationWatches = new Map<number, () => void>();
   readonly #inFlightByLane: Record<HostCallLane, number> = {
     settings: 0,
     activity: 0,
@@ -479,6 +548,7 @@ export class ExtensionBackendProcess {
     const failed = (message: string) => {
       this.#methods.clear();
       this.#clearUnreadWatches();
+      this.#clearNotificationWatches();
       for (const [id, finish] of this.#pending) finish({ id, ok: false, error: message });
       if (!this.#stopping) options.diagnose?.(message);
     };
@@ -514,6 +584,8 @@ export class ExtensionBackendProcess {
           "activity",
           "watchUnread",
           "unwatchUnread",
+          "watchNotifications",
+          "unwatchNotifications",
           "harness",
           "showHost",
         ].includes(request.op)
@@ -569,6 +641,56 @@ export class ExtensionBackendProcess {
             }
             return null;
           }
+          if (request.op === "watchNotifications" || request.op === "unwatchNotifications") {
+            const watchId = request.watchId;
+            if (!Number.isSafeInteger(watchId) || watchId <= 0)
+              throw new Error("Invalid notification watch id");
+            if (request.op === "unwatchNotifications") {
+              this.#notificationWatches.get(watchId)?.();
+              this.#notificationWatches.delete(watchId);
+              return null;
+            }
+            if (!options.watchNotifications)
+              throw new Error("Host notification watch is unavailable");
+            // The manifest permission is enforced again at the IPC boundary: an unauthorized or
+            // inactive backend cannot subscribe by bypassing the child-side SDK.
+            if (this.#stopping || this.#entry?.notifications !== "allowed")
+              throw new Error("Extension permission notifications:subscribe is required");
+            if (this.#notificationWatches.has(watchId))
+              throw new Error("Duplicate notification watch id");
+            let unsubscribe: () => void = () => undefined;
+            const release = () => {
+              unsubscribe();
+              this.#notificationWatches.delete(watchId);
+            };
+            this.#notificationWatches.set(watchId, release);
+            try {
+              unsubscribe = options.watchNotifications((raw) => {
+                if (
+                  this.#stopping ||
+                  !this.#child.connected ||
+                  this.#notificationWatches.get(watchId) !== release
+                )
+                  return;
+                let event: ExtensionNotificationEvent;
+                try {
+                  event = extensionNotificationEventSchema.parse(raw);
+                } catch {
+                  options.diagnoseRecoverable?.("Notification event rejected");
+                  return;
+                }
+                try {
+                  this.#child.send({ notification: { watchId, event } }, () => undefined);
+                } catch {
+                  // The child may disconnect between the connected check and send.
+                }
+              });
+            } catch (error) {
+              this.#notificationWatches.delete(watchId);
+              throw error;
+            }
+            return null;
+          }
           if (request.op === "harness") {
             if (
               typeof request.harnessId !== "string" ||
@@ -616,11 +738,13 @@ export class ExtensionBackendProcess {
                   ? "Could not open the CodexHost Desktop Shell window"
                   : request.op === "watchUnread" || request.op === "unwatchUnread"
                     ? "Could not subscribe to Host Thread unread state"
-                    : request.op === "harness"
-                      ? "Could not read Harness metadata"
-                      : request.op === "activity"
-                        ? "Could not read Host activity"
-                        : "Could not read or save backend settings",
+                    : request.op === "watchNotifications" || request.op === "unwatchNotifications"
+                      ? "Could not subscribe to Host notifications"
+                      : request.op === "harness"
+                        ? "Could not read Harness metadata"
+                        : request.op === "activity"
+                          ? "Could not read Host activity"
+                          : "Could not read or save backend settings",
             }),
         )
         .finally(() => {
@@ -697,9 +821,15 @@ export class ExtensionBackendProcess {
     this.#unreadWatches.clear();
   }
 
+  #clearNotificationWatches(): void {
+    for (const unsubscribe of this.#notificationWatches.values()) unsubscribe();
+    this.#notificationWatches.clear();
+  }
+
   async terminate(): Promise<void> {
     this.#stopping = true;
     this.#clearUnreadWatches();
+    this.#clearNotificationWatches();
     this.#killTree();
     await this.#closed;
     await Promise.allSettled(this.#hostCalls);

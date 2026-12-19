@@ -29,6 +29,13 @@ export interface MarkdownDelegate {
         /** Absolute preview URL; non-data/blob URLs receive a per-mount `load` query parameter. */
         resolve: (path: string) => string | undefined;
         labels: ImageLightboxLabels & { open: string; loading: string; failed: string };
+        /**
+         * Optional callback inserting an exported annotated image into the owner's composer.
+         * Pass `null` to explicitly disable composer insertion on surfaces that do not accept uploads;
+         * omit (`undefined`) to fall back to scoped document composer routing.
+         */
+        onInsertAnnotatedImage?:
+          ((file: File) => boolean | void | Promise<boolean | void>) | null | undefined;
       }
     | undefined;
   /** Ordinary HTTP(S) activation; absent handlers retain native anchor behavior. */

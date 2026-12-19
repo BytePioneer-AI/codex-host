@@ -24,6 +24,7 @@ use crate::request::{
     Installation, LinuxArchiveInstallation, MacOsInstallation, NpmInstallation, UpdateRequest,
     WindowsInstallation,
 };
+use crate::status::Rollback;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use crate::status::unix_seconds;
 
@@ -468,6 +469,42 @@ fn finalize_macos_app_best_effort(app_path: &Path) {
     );
 }
 
+#[derive(Debug)]
+pub(crate) struct InstallationRollbackError {
+    pub(crate) outcome: Rollback,
+    message: String,
+}
+
+impl std::fmt::Display for InstallationRollbackError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl Error for InstallationRollbackError {}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn restore_installation_backup(
+    error: impl std::fmt::Display,
+    backup: &Path,
+    install_root: &Path,
+) -> Box<dyn Error> {
+    let (outcome, message) = match fs::rename(backup, install_root) {
+        Ok(()) => (
+            Rollback::Restored,
+            format!("{error}; previous installation restored"),
+        ),
+        Err(rollback) => (
+            Rollback::Failed,
+            format!(
+                "{error}; rollback failed: {rollback}; backup path: {}",
+                backup.display()
+            ),
+        ),
+    };
+    Box::new(InstallationRollbackError { outcome, message })
+}
+
 #[cfg(target_os = "macos")]
 fn install_macos(request: &UpdateRequest, macos: &MacOsInstallation) -> Result<(), Box<dyn Error>> {
     verify_artifact(&macos.dmg_path, &macos.artifact_sha256)?;
@@ -544,10 +581,14 @@ fn install_macos(request: &UpdateRequest, macos: &MacOsInstallation) -> Result<(
         return Err(error.into());
     }
     if let Err(error) = fs::rename(&staged, &macos.app_path) {
-        let _ = fs::rename(&backup, &macos.app_path);
+        let error = restore_installation_backup(
+            format_args!("could not activate updated macOS application: {error}"),
+            &backup,
+            &macos.app_path,
+        );
         let _ = fs::remove_dir_all(&staged);
         detach_macos_dmg_best_effort(&mount);
-        return Err(format!("could not activate updated macOS application: {error}").into());
+        return Err(error);
     }
     if let Err(error) = verify_distribution(
         &macos
@@ -560,7 +601,7 @@ fn install_macos(request: &UpdateRequest, macos: &MacOsInstallation) -> Result<(
         "installer",
     ) {
         let _ = fs::remove_dir_all(&macos.app_path);
-        let _ = fs::rename(&backup, &macos.app_path);
+        let error = restore_installation_backup(error.as_ref(), &backup, &macos.app_path);
         detach_macos_dmg_best_effort(&mount);
         return Err(error);
     }
@@ -605,9 +646,13 @@ fn activate_linux_installation(
     // Running processes keep their open executables after the directory moves aside.
     fs::rename(install_root, backup)?;
     if let Err(error) = fs::rename(staged, install_root) {
-        let _ = fs::rename(backup, install_root);
+        let error = restore_installation_backup(
+            format_args!("could not activate updated Linux installation: {error}"),
+            backup,
+            install_root,
+        );
         let _ = fs::remove_dir_all(staging);
-        return Err(format!("could not activate updated Linux installation: {error}").into());
+        return Err(error);
     }
     let _ = fs::remove_dir_all(staging);
     if let Err(error) = verify_distribution(
@@ -616,8 +661,11 @@ fn activate_linux_installation(
         "installer",
     ) {
         let _ = fs::remove_dir_all(install_root);
-        let _ = fs::rename(backup, install_root);
-        return Err(error);
+        return Err(restore_installation_backup(
+            error.as_ref(),
+            backup,
+            install_root,
+        ));
     }
     if let Err(error) = remove_backup(backup) {
         eprintln!(
@@ -788,7 +836,19 @@ mod tests {
                 cleanup_called = true;
                 Ok(())
             });
-        assert!(result.is_err());
+        let error = result.unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<super::InstallationRollbackError>()
+                .unwrap()
+                .outcome,
+            crate::status::Rollback::Restored,
+        );
+        let message = error.to_string();
+        assert!(
+            message.ends_with("; previous installation restored"),
+            "{message}"
+        );
         assert!(!cleanup_called);
         assert_eq!(
             fs::read_to_string(install_root.join("marker")).unwrap(),

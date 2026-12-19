@@ -161,12 +161,18 @@ export interface GroupStoreState {
   readonly createModalOpen: boolean;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
+  /** True while dissolve-triggered member archival is in flight so LazyGroupOverlays stays mounted. */
+  readonly deleteArchiving: boolean;
   /** Whether Group Chats are shown in the sidebar (togglable from sidebar or Settings -> Appearance). */
   readonly showInSidebar: boolean;
   /** Monotonic sequence for the one-shot "Hidden, re-enable in Settings" toast. */
   readonly hideToastSeq: number | null;
   /** Shell-overlay notice toast that survives main-panel unmount (e.g. thread jumps). */
-  readonly noticeToast: { readonly seq: number; readonly text: string } | null;
+  readonly noticeToast: {
+    readonly seq: number;
+    readonly text: string;
+    readonly holdMs?: number | undefined;
+  } | null;
 }
 
 export interface GroupSidebarMetaSnapshot {
@@ -341,6 +347,7 @@ export class GroupStoreCore {
     createModalOpen: false,
     renameRoomId: null,
     deleteRoomId: null,
+    deleteArchiving: false,
     showInSidebar: readPersistedShowInSidebar(),
     hideToastSeq: null,
     noticeToast: null,
@@ -402,10 +409,24 @@ export class GroupStoreCore {
   constructor(private readonly callbacks: GroupStoreCallbacks) {
     this.syncSidebarMeta();
     this.syncMemberPrefixes(this.store.getSnapshot().rooms, this.store.getSnapshot().showInSidebar);
+    let prevLastReadSeqByRoom = this.store.getSnapshot().lastReadSeqByRoom;
+    let prevActiveRoomId = this.store.getSnapshot().activeRoomId;
+    let prevRooms = this.store.getSnapshot().rooms;
     this.unsubDerivedStores = this.store.subscribe(() => {
       const snap = this.store.getSnapshot();
       this.syncSidebarMeta();
       this.syncMemberPrefixes(snap.rooms, snap.showInSidebar);
+      // The sidebar projection also depends on the read cursor, the selected room, and the room list.
+      if (
+        snap.lastReadSeqByRoom !== prevLastReadSeqByRoom ||
+        snap.activeRoomId !== prevActiveRoomId ||
+        snap.rooms !== prevRooms
+      ) {
+        prevLastReadSeqByRoom = snap.lastReadSeqByRoom;
+        prevActiveRoomId = snap.activeRoomId;
+        prevRooms = snap.rooms;
+        this.syncSidebarRooms(snap.rooms);
+      }
     });
   }
 
@@ -1259,6 +1280,13 @@ export class GroupStoreCore {
     });
   }
 
+  setDeleteArchiving(active: boolean): void {
+    if (this.store.getSnapshot().deleteArchiving === active) return;
+    this.store.update((draft) => {
+      draft.deleteArchiving = active;
+    });
+  }
+
   setShowInSidebar(
     visible: boolean,
     options?: { readonly notify?: boolean; readonly fromSync?: boolean },
@@ -1295,11 +1323,12 @@ export class GroupStoreCore {
   }
 
   /** Show a shell-level toast that stays visible even after jumping from Group Chat to a member Thread. */
-  showNotice(text: string): void {
+  showNotice(text: string, options?: { readonly holdMs?: number | undefined }): void {
     this.noticeToastCounter += 1;
     const seq = this.noticeToastCounter;
+    const holdMs = options?.holdMs;
     this.store.update((draft) => {
-      draft.noticeToast = { seq, text };
+      draft.noticeToast = holdMs !== undefined ? { seq, text, holdMs } : { seq, text };
     });
   }
 
@@ -1443,9 +1472,15 @@ export class GroupStoreCore {
   }
 
   private syncSidebarRooms(rooms: readonly GroupRoom[], showInSidebar?: boolean): void {
-    const visible = showInSidebar ?? this.store.getSnapshot().showInSidebar;
+    const snap = this.store.getSnapshot();
+    const visible = showInSidebar ?? snap.showInSidebar;
     this.syncMemberPrefixes(rooms, visible);
-    const next = visible ? deriveSidebarGroupRooms(rooms, this.latestSessionList) : [];
+    const next = visible
+      ? deriveSidebarGroupRooms(rooms, this.latestSessionList, {
+          lastReadSeqByRoom: snap.lastReadSeqByRoom,
+          selectedRoomId: this.callbacks.isGroupPanelActive() ? snap.activeRoomId : null,
+        })
+      : [];
     const prev = this.sidebarRooms.getSnapshot();
     if (sameJsonValue(prev, next)) return;
     this.sidebarRooms.set(next);
@@ -1505,6 +1540,15 @@ export class GroupStoreCore {
     const targetRooms = rooms ?? state.rooms;
     const activeRoomId = state.activeRoomId ?? targetRooms[0]?.roomId ?? null;
     return activeRoomId === roomId && this.callbacks.isGroupPanelActive();
+  }
+
+  /** Advance each room's read cursor to its latest message sequence (sidebar "Mark all read"). */
+  markGroupRoomsRead(roomIds: readonly string[]): void {
+    const rooms = this.store.getSnapshot().rooms;
+    for (const roomId of new Set(roomIds)) {
+      const room = rooms.find((item) => item.roomId === roomId);
+      if (room !== undefined) this.markRoomRead(roomId, room.lastSeq);
+    }
   }
 
   private markRoomRead(roomId: string, seq: number): void {

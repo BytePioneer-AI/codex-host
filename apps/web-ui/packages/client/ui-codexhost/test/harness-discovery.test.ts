@@ -691,3 +691,308 @@ it("invalidates cached skill rows on connection state change and avoids duplicat
     }),
   ).toBe("handled");
 });
+
+it("evicts remote skill cache on skills/changed, chains invalidated in-flight reads, and ignores warnings when awaiting uncached queries", async () => {
+  const remoteId = "web-remote:peer-skills" as SessionId;
+  const localId = "local:skills-race" as SessionId;
+  const rowsById: Record<string, unknown> = {
+    [remoteId]: {
+      blank: false,
+      running: false,
+      projectionValues: {
+        nativeDiscovery: true,
+        harnessIdentity: { id: "antigravity" },
+        remoteHost: { state: "connected" },
+        threadReference: { hostId: "remote-peer:peer-1" },
+      },
+    },
+    [localId]: {
+      blank: false,
+      running: false,
+      projectionValues: {
+        nativeDiscovery: true,
+        harnessIdentity: { id: "antigravity" },
+        threadReference: { hostId: "local" },
+      },
+    },
+  };
+  let remoteCalls = 0;
+  let localCalls = 0;
+  let resolveLocalFirst: ((value: Response) => void) | undefined;
+  let resolveRemoteSecond: ((value: Response) => void) | undefined;
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    const { payload } = JSON.parse(String(init.body));
+    const sessionId = payload.args.sessionId;
+    if (sessionId === remoteId) {
+      remoteCalls += 1;
+      if (remoteCalls === 1) {
+        return Response.json({
+          result: {
+            ok: true,
+            value: {
+              revision: 1,
+              complete: true,
+              skills: [{ name: "alpha", path: "/r/alpha", scope: "project", source: "agents" }],
+            },
+          },
+        });
+      }
+      return await new Promise<Response>((resolve) => {
+        resolveRemoteSecond = resolve;
+      });
+    }
+    localCalls += 1;
+    if (localCalls === 1) {
+      return await new Promise<Response>((resolve) => {
+        resolveLocalFirst = resolve;
+      });
+    }
+    if (localCalls === 2) {
+      return Response.json({
+        result: {
+          ok: true,
+          value: {
+            revision: 2,
+            complete: true,
+            warnings: ["partial scan"],
+            skills: [{ name: "review", path: "/l/review", scope: "project", source: "agents" }],
+          },
+        },
+      });
+    }
+    return Response.json({
+      result: {
+        ok: true,
+        value: {
+          revision: 3,
+          complete: true,
+          skills: [
+            { name: "review", path: "/l/review", scope: "project", source: "agents" },
+            { name: "release", path: "/l/release", scope: "project", source: "agents" },
+          ],
+        },
+      },
+    });
+  });
+
+  const skillsChanged = new Set<() => void>();
+  const noopSubscribe = () => () => {};
+  const sources = new Map<string, InputTriggerSource>();
+  registerSkillLibrary({
+    get: () => ({ generation: { getSnapshot: () => ({}), subscribe: noopSubscribe } }),
+    locale: { bind: () => (key: string) => key },
+    sessions: {
+      list: { getSnapshot: () => ({ byId: rowsById }), subscribe: noopSubscribe },
+      subagentAddress: () => undefined,
+    },
+    effect: (start: () => void) => start(),
+    remote: {
+      $on: (event: string, listener: () => void) => {
+        if (event === "codexhost/skills/changed") skillsChanged.add(listener);
+        return () => skillsChanged.delete(listener);
+      },
+    },
+    inputTriggers: {
+      registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+    },
+  } as unknown as Context);
+
+  const source = sources.get(SKILL_REFERENCE_SOURCE)!;
+  const remoteEpoch = {};
+  const remoteInitial = await source.candidates(
+    { sessionId: remoteId },
+    {
+      menuEpoch: remoteEpoch,
+      query: "",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(remoteInitial.map((item) => item.name)).toEqual(["alpha"]);
+
+  // skills/changed must evict non-SWR remote entries so same-epoch refetch awaits fresh data.
+  for (const listener of skillsChanged) listener();
+  const remoteRefetch = source.candidates(
+    { sessionId: remoteId },
+    {
+      menuEpoch: remoteEpoch,
+      query: "alpha",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  await Promise.resolve();
+  expect(remoteCalls).toBe(2);
+  resolveRemoteSecond!(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          revision: 2,
+          complete: true,
+          skills: [{ name: "alpha-v2", path: "/r/alpha-v2", scope: "project", source: "agents" }],
+        },
+      },
+    }),
+  );
+  expect((await remoteRefetch).map((item) => item.name)).toEqual(["alpha-v2"]);
+
+  // Local cold-start in-flight invalidated by skills/changed must chain a follow-up read.
+  const localEpoch = {};
+  const coldQuery = source.candidates(
+    { sessionId: localId },
+    {
+      menuEpoch: localEpoch,
+      query: "review",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  for (const listener of skillsChanged) listener();
+  const postChangeQuery = source.candidates(
+    { sessionId: localId },
+    {
+      menuEpoch: localEpoch,
+      query: "review",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  resolveLocalFirst!(
+    Response.json({
+      result: {
+        ok: true,
+        value: { revision: 1, complete: true, skills: [] },
+      },
+    }),
+  );
+  await coldQuery;
+  const chained = await postChangeQuery;
+  expect(chained.map((item) => item.name)).toEqual(["review", "skills.warnings"]);
+  expect(localCalls).toBe(2);
+
+  // Warning rows must not prevent awaiting revalidation for an uncached typed query.
+  const releaseRows = await source.candidates(
+    { sessionId: localId },
+    {
+      menuEpoch: {},
+      query: "release",
+      position: "leading",
+      drilled: false,
+      signal: new AbortController().signal,
+    },
+  );
+  expect(releaseRows.map((item) => item.name)).toEqual(["release"]);
+  expect(localCalls).toBe(3);
+});
+
+it("notifies cached command queries when an earlier uncached query's in-flight refresh settles", async () => {
+  const sessionId = "local:cmd-notify" as SessionId;
+  const row = {
+    blank: false,
+    running: false,
+    projectionValues: {
+      nativeDiscovery: true,
+      harnessIdentity: { id: "antigravity" },
+      threadReference: { hostId: "local" },
+    },
+  };
+  let callIndex = 0;
+  let resolveRefresh: ((value: Response) => void) | undefined;
+  vi.stubGlobal("fetch", async () => {
+    callIndex += 1;
+    if (callIndex === 1) {
+      return Response.json({
+        result: {
+          ok: true,
+          value: {
+            source: "static",
+            commands: [
+              { id: "antigravity.plan", invocation: "/plan", label: "Plan", argumentMode: "text" },
+            ],
+          },
+        },
+      });
+    }
+    return await new Promise<Response>((resolve) => {
+      resolveRefresh = resolve;
+    });
+  });
+  const noopSubscribe = () => () => {};
+  const sources = new Map<string, InputTriggerSource>();
+  registerHarnessDiscovery({
+    get: () => ({ generation: { getSnapshot: () => ({}), subscribe: noopSubscribe } }),
+    locale: { bind: () => (key: string) => key },
+    sessions: {
+      list: { getSnapshot: () => ({ byId: { [sessionId]: row } }), subscribe: noopSubscribe },
+      subagentAddress: () => undefined,
+      scope: () => undefined,
+    },
+    modelDirectories: {
+      harnessCatalog: { getSnapshot: () => ({ value: { groups: [] } }), subscribe: noopSubscribe },
+    },
+    commandUi: { reservedNames: async () => new Set<string>() },
+    effect: (start: () => void) => start(),
+    remote: { $on: noopSubscribe },
+    inputTriggers: {
+      registerSource: (source: InputTriggerSource) => sources.set(source.name, source),
+    },
+  } as unknown as Context);
+
+  const source = sources.get(HARNESS_COMMAND_SOURCE)!;
+  const session = { sessionId };
+  const listener = vi.fn();
+  const unsub = source.subscribeCandidates?.(session, listener);
+
+  source.warm?.(session);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(callIndex).toBe(1);
+
+  const epoch = {};
+  // User first types an uncached query (starts in-flight fetch with notifyOnSettle=false).
+  const deployPromise = source.candidates(session, {
+    menuEpoch: epoch,
+    query: "deploy",
+    position: "leading",
+    drilled: false,
+    signal: new AbortController().signal,
+  });
+  // Before it resolves, user edits back to a cached query in the same epoch.
+  const cachedPlan = await source.candidates(session, {
+    menuEpoch: epoch,
+    query: "plan",
+    position: "leading",
+    drilled: false,
+    signal: new AbortController().signal,
+  });
+  expect(cachedPlan.map((item) => item.name)).toEqual(["/plan"]);
+  expect(listener).not.toHaveBeenCalled();
+
+  resolveRefresh!(
+    Response.json({
+      result: {
+        ok: true,
+        value: {
+          source: "live",
+          commands: [
+            { id: "antigravity.plan", invocation: "/plan", label: "Plan", argumentMode: "text" },
+            {
+              id: "antigravity.deploy",
+              invocation: "/deploy",
+              label: "Deploy",
+              argumentMode: "text",
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await deployPromise;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(listener).toHaveBeenCalledTimes(1);
+  unsub?.();
+});

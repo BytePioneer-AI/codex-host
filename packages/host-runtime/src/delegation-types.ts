@@ -305,6 +305,17 @@ export interface ThreadCancelResult {
   cancelled: boolean;
 }
 
+export interface ThreadRenameInput {
+  threadId: string;
+  title: string;
+}
+
+export interface ThreadRenameResult {
+  threadId: string;
+  harnessId: RoutedHarnessId;
+  title: string;
+}
+
 export interface ThreadReadInput {
   /** Internal caller context from the CLI; not forwarded to another Host. */
   callerThreadId?: string;
@@ -551,6 +562,8 @@ export interface DelegationControlApi {
   start(input: DelegationStartInput): Promise<DelegationStartResult>;
   send(input: ThreadSendInput): Promise<ThreadSendResult>;
   cancel(input: ThreadCancelInput): Promise<ThreadCancelResult>;
+  /** Optional for older control registrations that do not support renaming Threads. */
+  rename?(input: ThreadRenameInput): Promise<ThreadRenameResult>;
   read(input: ThreadReadInput): Promise<DelegationThreadSnapshot>;
   /** Optional for older control registrations that do not support debug exports. */
   exportThread?(input: ThreadExportInput): Promise<ThreadExportResult>;

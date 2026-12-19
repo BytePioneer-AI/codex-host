@@ -73,8 +73,11 @@ import type {
   ThreadCommandExecuteResult,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
+  ThreadHandoffInFlightWatch,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReboundWatch,
+  ThreadHandoffWatchRebindFailure,
   UpdateCheckResult,
   VoiceConfigSnapshot,
   VoiceConfigUpdateParams,
@@ -716,7 +719,8 @@ export const accessTokenApi = {
       RELAY_MIGRATE_TO_V2_METHOD,
       params as unknown as Record<string, unknown>,
     ),
-  lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
+  lan: (enabled: boolean) =>
+    call<{ changed: boolean; restarting?: boolean }>("codexhost/lanSet", { enabled }),
   autostart: async (enabled: boolean): Promise<WebBackgroundState["autostart"]> =>
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
@@ -799,6 +803,19 @@ export const sentMessageEditApi = {
     ),
 };
 
+/** In-place rewind withdraws the target Turn (and later Turns) and returns its text for composer refill. */
+export const messageRewindApi = {
+  rewind: (sessionId: string, atSeq: number) =>
+    call<{
+      status: "rewound" | "rejected" | "unconfirmed";
+      text?: string;
+      rpcId?: string;
+      interrupted?: boolean;
+      turnsRemoved?: number;
+      message?: string;
+    }>("codexhost/rewindMessage", { request: { sessionId, atSeq } }),
+};
+
 /** Cross-Harness context handoff: creates a new target Thread with packaged context. */
 export const handoffApi = {
   history: (sessionId: string, beforeTurn?: number) =>
@@ -814,6 +831,7 @@ export const handoffApi = {
     targetThinkingOptionId?: string;
     targetRoleSlug?: string;
     rebindGroupMembers?: boolean;
+    rebindWatches?: boolean;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember;
   }) =>
     call<{
@@ -821,6 +839,9 @@ export const handoffApi = {
       handoff: ThreadHandoffMetadata;
       reboundGroups?: ThreadHandoffReboundGroup[];
       groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+      reboundWatches?: ThreadHandoffReboundWatch[];
+      inFlightWatches?: ThreadHandoffInFlightWatch[];
+      watchRebindFailures?: ThreadHandoffWatchRebindFailure[];
     }>("session/handoff", {
       request,
     }),

@@ -5,6 +5,7 @@ export interface SessionCatalogEntry<T> {
   resolved?: T;
   snapshotToken?: object;
   inFlight?: Promise<T>;
+  notifyOnSettle?: boolean;
   refreshedEpoch?: object;
   needsRevalidate: boolean;
   lastError?: { epoch: object | undefined; error: unknown };
@@ -54,11 +55,14 @@ export class SessionCatalogCache<T> {
     this.entries.clear();
   }
 
-  /** Soft invalidation: keep resolved snapshots visible while requiring a fresh revalidation. */
+  /** Soft invalidation: keep local resolved snapshots visible; evict non-SWR remote entries. */
   markStale(): void {
     let touched = false;
     for (const [id, entry] of this.entries) {
-      if (entry.resolved === undefined && entry.inFlight === undefined) {
+      if (
+        !this.options.allowSwr(id) ||
+        (entry.resolved === undefined && entry.inFlight === undefined)
+      ) {
         this.entries.delete(id);
       } else {
         entry.needsRevalidate = true;
@@ -98,43 +102,66 @@ export class SessionCatalogCache<T> {
     void this.fetch(id, entry, undefined, false).catch(() => undefined);
   }
 
+  notifyOnSettle(entry: SessionCatalogEntry<T>): void {
+    if (entry.inFlight) entry.notifyOnSettle = true;
+  }
+
   fetch(
     id: SessionId,
     entry: SessionCatalogEntry<T>,
     epoch: object | undefined,
     notifyOnSettle = false,
   ): Promise<T> {
-    if (entry.inFlight) {
-      if (epoch !== undefined) entry.refreshedEpoch = epoch;
-      return entry.inFlight;
-    }
     if (epoch !== undefined) entry.refreshedEpoch = epoch;
+    if (notifyOnSettle) entry.notifyOnSettle = true;
+    if (entry.inFlight) {
+      if (!entry.needsRevalidate) return entry.inFlight;
+      return this.startFetch(id, entry, epoch, entry.inFlight);
+    }
+    return this.startFetch(id, entry, epoch);
+  }
+
+  private startFetch(
+    id: SessionId,
+    entry: SessionCatalogEntry<T>,
+    epoch: object | undefined,
+    after?: Promise<T>,
+  ): Promise<T> {
     entry.needsRevalidate = false;
-    const promise = this.options
-      .fetch(id)
+    const run = (): Promise<T> => {
+      if (this.entries.get(id) !== entry) {
+        return after ?? Promise.reject(new Error("Catalog entry invalidated"));
+      }
+      return this.options.fetch(id);
+    };
+    const promise: Promise<T> = (after ? after.then(run, run) : run())
       .then((next): T => {
-        if (this.entries.get(id) === entry) {
+        if (this.entries.get(id) === entry && entry.inFlight === promise) {
           const hadResolved = entry.resolved !== undefined;
           const hadError = entry.lastError !== undefined;
+          const shouldNotify = entry.notifyOnSettle === true;
           const differed = !hadResolved || !this.options.equals(entry.resolved!, next);
           entry.inFlight = undefined;
+          entry.notifyOnSettle = undefined;
           entry.lastError = undefined;
           if (differed) {
             entry.resolved = next;
             entry.snapshotToken = {};
           }
-          if (notifyOnSettle && hadResolved && (differed || hadError || entry.needsRevalidate)) {
+          if (shouldNotify && hadResolved && (differed || hadError || entry.needsRevalidate)) {
             this.options.onChange();
           }
         }
         return next;
       })
       .catch((error: unknown) => {
-        if (this.entries.get(id) === entry) {
+        if (this.entries.get(id) === entry && entry.inFlight === promise) {
           const activeEpoch = entry.refreshedEpoch ?? epoch;
+          const shouldNotify = entry.notifyOnSettle === true;
           entry.inFlight = undefined;
+          entry.notifyOnSettle = undefined;
           entry.lastError = { epoch: activeEpoch, error };
-          if (notifyOnSettle && entry.resolved !== undefined) {
+          if (shouldNotify && entry.resolved !== undefined) {
             this.options.onChange();
           }
         }

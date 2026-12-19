@@ -15,6 +15,8 @@ import {
   type AgentRole,
   type HarnessPluginDescriptor,
   type HostThreadId,
+  type ThreadHandoffParams,
+  type ThreadHandoffResult,
 } from "@codexhost/shared-contracts";
 import { codexPagePath } from "./codex-schedule-navigation.js";
 import {
@@ -31,6 +33,7 @@ import {
 import type { RendererSettingsLocale } from "./settings/localization.js";
 import { RELEASE_ANNOUNCEMENT_DIALOG_ATTRIBUTE } from "./settings/release-announcement-dialog.js";
 import {
+  findDockedLeftPanel,
   findSidebarNavListInsertionPoint,
   findTitlebarEndInsertionPoint,
   type SidebarActionMountMode,
@@ -44,8 +47,6 @@ export const RETURN_TO_GROUP_BANNER_ATTRIBUTE = "data-codexhost-return-group-ban
 const NAVIGATION_RAIL_SELECTOR = "nav[data-app-navigation-rail]";
 const LEFT_PANEL_SELECTOR =
   "aside[data-app-shell-left-panel-appearance], #app-shell-sidebar, [data-sidebar-navigation-root]";
-const DOCKED_LEFT_PANEL_SELECTOR =
-  "aside[data-app-shell-left-panel-appearance]:not([data-app-shell-floating-left-panel])";
 const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
 const MAIN_SURFACE_SELECTOR = "main[data-app-shell-main-surface]";
 const SURFACE_BACKING_SELECTOR = "[data-app-shell-surface-backing]";
@@ -270,6 +271,7 @@ interface DesktopSurfacesAdapter {
   getWorkspaceRoots(): readonly string[];
   openNativeThread(threadId: string, returnTarget?: DesktopGroupReturnTarget): Promise<void>;
   openRoleDraft(role: AgentRole): Promise<void>;
+  handoffThread?(input: ThreadHandoffParams): Promise<ThreadHandoffResult>;
   onOpenGroup?(roomId: string): void;
   onOpenGroupModal?(): void;
   onRolesUpdated?(): void;
@@ -369,10 +371,6 @@ function findMainSurface(doc: Document): HTMLElement | null {
     pickVisibleElement(doc, MAIN_SURFACE_SELECTOR, { preferActivePage: true }) ??
     pickVisibleElement(doc, "main", { preferActivePage: true })
   );
-}
-
-function findDockedLeftPanel(doc: Document): HTMLElement | null {
-  return pickVisibleElement(doc, DOCKED_LEFT_PANEL_SELECTOR);
 }
 
 function findSurfaceBacking(doc: Document): HTMLElement | null {
@@ -882,7 +880,7 @@ export function installDesktopSurfacesLifecycle(
   doc.addEventListener("click", onDocumentClickCapture, true);
 
   const onDocumentKeyDown = (event: KeyboardEvent): void => {
-    if (activeKind !== "roles") return;
+    if (activeKind !== "roles" && activeKind !== "groups") return;
     if (
       event.key !== "Escape" ||
       event.defaultPrevented ||
@@ -1760,6 +1758,13 @@ export function installDesktopSurfacesLifecycle(
       };
     },
     openRoleDraft,
+    async handoffThread(input: ThreadHandoffParams): Promise<ThreadHandoffResult> {
+      const client = options.getClient();
+      if (!client?.handoffThread) {
+        throw new Error("Local Host client is unavailable");
+      }
+      return client.handoffThread(input);
+    },
     onOpenGroup(roomId) {
       open("groups", roomId);
     },

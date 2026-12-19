@@ -38,6 +38,12 @@ import type {
 import type { Session } from "./session.ts";
 import { SessionTailCache } from "./tail-cache.ts";
 
+declare module "@deepseek-ai/dsh-session-projection/types" {
+  interface SessionProjectionMap {
+    nativeInteractionError: string | null;
+  }
+}
+
 /** Session list row projected from the host list RPC plus live stream increments. */
 export interface SessionSummary {
   id: SessionId;
@@ -418,7 +424,21 @@ export class ClientSessions implements ISessions {
     const id = this.manager.resolveTarget(target);
     const reference = this.retainScope(id, source);
     try {
-      reference.attachOpening(this.manager.get(id).open(), signal);
+      const session = this.manager.get(id);
+      if (
+        (source === "mainView" || source === "splitPane") &&
+        session.getSnapshot().openState === "open"
+      ) {
+        const error = this.manager.projectionValues(id)?.nativeInteractionError;
+        // Cached views keep their history stream, so returning to one won't take a new snapshot.
+        if (
+          typeof error === "string" &&
+          /^thread \S+ already has (?:an active writer|a live local writer)\./iu.test(error)
+        ) {
+          void this.manager.refreshProjections(id, true).catch(() => undefined);
+        }
+      }
+      reference.attachOpening(session.open(), signal);
       return reference;
     } catch (error) {
       reference.release();

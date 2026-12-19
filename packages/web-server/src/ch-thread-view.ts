@@ -33,7 +33,7 @@ import { threadListTitle } from "./ch-thread-title.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { summarizeTurnDiffs, type SummarizableFileDiff } from "./ch-turn-changes.ts";
 import { RpcError } from "./transport.ts";
-import { localImagePath } from "./native-user-input.ts";
+import { localImagePath, nativeUserInput, type NativeUserPart } from "./native-user-input.ts";
 import {
   HOST_TRUNCATED_VERSION_PREFIX,
   TOOL_OUTPUT_LIMIT,
@@ -173,6 +173,21 @@ function mcpResultText(item: ChItem): string {
         : JSON.stringify(block),
     )
     .join("\n");
+}
+
+const BROWSER_ACCESS_HOST_UNAVAILABLE = "The browser access host is unavailable";
+const BROWSER_ACCESS_DESKTOP_HINT =
+  "Browser tools require the official Codex Desktop. In the standalone desktop app, open CodexHost Settings → General → Open official Codex Desktop (or run `codexhost launch` on the host machine to attach the official Desktop), then retry.";
+
+/** Native browser tools need an attached Codex Desktop; show that dependency beside the raw error. */
+export function withBrowserAccessHint(text: string): string {
+  if (
+    !text.includes(BROWSER_ACCESS_HOST_UNAVAILABLE) ||
+    text.includes(BROWSER_ACCESS_DESKTOP_HINT)
+  ) {
+    return text;
+  }
+  return `${text}\n\n${BROWSER_ACCESS_DESKTOP_HINT}`;
 }
 
 /** Stable identity for one native imageView observation within a Thread. */
@@ -325,7 +340,7 @@ function itemOf(
         toolName: String(item.tool ?? ""),
         namespace: String(item.server ?? ""),
         arguments: item.arguments ?? {},
-        output: { content: [{ type: "text", text: mcpResultText(item) }] },
+        output: { content: [{ type: "text", text: withBrowserAccessHint(mcpResultText(item)) }] },
       };
     case "webSearch":
       return {
@@ -403,8 +418,11 @@ function nativeTime(seconds: number | null | undefined): number | undefined {
     ? seconds * 1000
     : undefined;
 }
-function finished(status: string): boolean {
+export function isFinishedTurnStatus(status: string): boolean {
   return status !== "inProgress" && status !== "running";
+}
+function finished(status: string): boolean {
+  return isFinishedTurnStatus(status);
 }
 function outcome(turn: ChTurn): TurnOutcomeShape {
   if (turn.status === "completed" && turn.codexhostTurnOutcome?.status === "unknown")
@@ -427,6 +445,28 @@ function isEligibleHandoffTurnEnd(event: WireEvent): boolean {
 
 export type ChHandoffTurnBoundary =
   { kind: "turn"; lastTurnId: string } | { kind: "deferToHost" } | { kind: "unavailable" };
+
+export interface ChRewindCapabilities {
+  readonly fork: boolean;
+  readonly rollbackLastTurn: boolean;
+}
+
+export interface ChRewindableMessage {
+  readonly seq: number;
+  readonly turnId: string;
+  readonly turnsToDrop: number;
+  readonly active: boolean;
+  readonly text: string;
+  readonly rpcId?: string | undefined;
+}
+
+function rewindTextFromContent(content: readonly unknown[]): string {
+  const parts = nativeUserInput(content);
+  return parts
+    .filter((part): part is Extract<NativeUserPart, { type: "text" }> => part.type === "text")
+    .map((part) => part.text)
+    .join("\n");
+}
 
 export type ChItemDeltaEvent = Extract<ClientChannelEvent, { type: "item-delta" }>;
 
@@ -500,6 +540,28 @@ function truncateSnapshotValue(
 function itemTruncation(item: ChItem): ClientItemTruncation | undefined {
   const parsed = clientItemTruncationSchema.safeParse(item.codexhostTruncated);
   return parsed.success && parsed.data.fields.length > 0 ? parsed.data : undefined;
+}
+
+/** File diffs derived from one Turn's `fileChange` items, including truncation stats. */
+export function turnFileDiffs(turn: ChTurn): SummarizableFileDiff[] {
+  return turn.items.flatMap((item) =>
+    item.type === "fileChange"
+      ? hostFileChanges(item.changes, itemTruncation(item)).map(diffTexts)
+      : [],
+  );
+}
+
+/** Project Turn diffs to the wire shape, optionally scoped to one file path. */
+export function selectTurnDiffs(
+  diffs: readonly SummarizableFileDiff[],
+  path?: string,
+): WebFileDiff[] {
+  const projected = diffs.map(({ path: filePath, oldText, newText }) => ({
+    path: filePath,
+    oldText,
+    newText,
+  }));
+  return path === undefined ? projected : projected.filter((diff) => diff.path === path);
 }
 
 function normalizeSnapshotItem(item: ChItem): {
@@ -626,6 +688,7 @@ export class ChThreadView {
   >();
   private finishedInProgressTurn = false;
   private retired = false;
+  private rewindCapabilities: ChRewindCapabilities | null | undefined;
   get lastUpdateFinishedInProgressTurn(): boolean {
     return this.finishedInProgressTurn;
   }
@@ -800,6 +863,92 @@ export class ChThreadView {
     }
   }
 
+  /** Remember Host rewind capabilities and refresh the `messageRewind` projection immediately. */
+  setRewindCapabilities(capabilities: ChRewindCapabilities | null): void {
+    this.ensureCurrent();
+    this.rewindCapabilities = capabilities;
+    this.publishMessageRewind();
+  }
+
+  /** All displayed opening user messages eligible for in-place rewind on this Thread. */
+  rewindableMessages(capabilities: ChRewindCapabilities): ChRewindableMessage[] {
+    this.ensureCurrent();
+    if (
+      this.thread.historyMode !== "paginated" ||
+      this.thread.parentThreadId ||
+      this.thread.canAcceptDirectInput === false ||
+      this.thread.archived
+    )
+      return [];
+    if (!capabilities.rollbackLastTurn && !capabilities.fork) return [];
+    const firstUserSeqByRenderTurn = new Map<number, number>();
+    let currentRenderTurn: number | undefined;
+    for (const event of this.log.events) {
+      if (event.type === "turn/start") {
+        currentRenderTurn = (event.data as { turn: number }).turn;
+        continue;
+      }
+      if (
+        currentRenderTurn !== undefined &&
+        event.type === "user/message" &&
+        !firstUserSeqByRenderTurn.has(currentRenderTurn)
+      ) {
+        firstUserSeqByRenderTurn.set(currentRenderTurn, event.seq);
+      }
+    }
+    const turns = this.thread.turns;
+    const total = turns.length;
+    const threadActive =
+      this.thread.status.type === "active" || turns.some((item) => !finished(item.status));
+    const targets: ChRewindableMessage[] = [];
+    for (let index = 0; index < total; index += 1) {
+      const turn = turns[index]!;
+      const turnsToDrop = total - index;
+      const supported =
+        turnsToDrop === 1 ? capabilities.rollbackLastTurn || capabilities.fork : capabilities.fork;
+      if (!supported) continue;
+      const items = this.displayItems(turn);
+      const opening = items[0]?.type === "userMessage" ? items[0] : undefined;
+      if (!opening || !Array.isArray(opening.content)) continue;
+      const view = this.turns.get(turn.id);
+      if (!view) continue;
+      const seq = firstUserSeqByRenderTurn.get(view.turn);
+      if (seq === undefined) continue;
+      const text = rewindTextFromContent(opening.content);
+      const rpcId = typeof opening.clientId === "string" ? opening.clientId : undefined;
+      targets.push({
+        seq,
+        turnId: turn.id,
+        turnsToDrop,
+        active: threadActive,
+        text,
+        ...(rpcId ? { rpcId } : {}),
+      });
+    }
+    return targets;
+  }
+
+  /** Resolve one displayed opening user message coordinate for in-place rewind. */
+  rewindTargetBySeq(
+    seq: number,
+    capabilities: ChRewindCapabilities,
+  ): ChRewindableMessage | undefined {
+    return this.rewindableMessages(capabilities).find((target) => target.seq === seq);
+  }
+
+  private publishMessageRewind(): void {
+    if (this.rewindCapabilities === undefined) return;
+    const targets =
+      this.rewindCapabilities === null
+        ? []
+        : this.rewindableMessages(this.rewindCapabilities).map(({ seq, turnsToDrop, active }) => ({
+            seq,
+            turnsToDrop,
+            active,
+          }));
+    this.log.setProjection("messageRewind", { targets });
+  }
+
   /** Older native pages are projected separately, without changing the visible tail. */
   prepend(turns: ChTurn[]): void {
     this.ensureCurrent();
@@ -830,6 +979,7 @@ export class ChThreadView {
     if (this.compactToolOutputs) compactLogToolOutputs(this.log);
     this.publishMessageTimes();
     this.publishFileChanges();
+    this.publishMessageRewind();
   }
 
   /**
@@ -1118,6 +1268,7 @@ export class ChThreadView {
     this.log.setProjection("codexhostToolOutput", Object.fromEntries(this.liveOutput));
     this.publishMessageTimes();
     this.publishFileChanges();
+    this.publishMessageRewind();
   }
 
   private comparableItemFingerprint(
@@ -1289,12 +1440,7 @@ export class ChThreadView {
     this.ensureCurrent();
     const native = this.thread.turns.find((item) => this.turns.get(item.id)?.turn === turn);
     if (!native) throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
-    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
-      path: filePath,
-      oldText,
-      newText,
-    }));
-    return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+    return selectTurnDiffs(turnFileDiffs(native), path);
   }
 
   async turnDiffsAsync(turn: number, path?: string): Promise<WebFileDiff[]> {
@@ -1307,29 +1453,13 @@ export class ChThreadView {
     if (hasTruncatedFileChange && this.loadTurn) {
       const fresh = await this.loadTurn(native.id);
       this.ensureCurrent();
-      if (fresh && fresh.id === native.id) {
-        const diffs = this.fileDiffs(fresh).map(({ path: filePath, oldText, newText }) => ({
-          path: filePath,
-          oldText,
-          newText,
-        }));
-        return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
-      }
+      if (fresh && fresh.id === native.id) return selectTurnDiffs(turnFileDiffs(fresh), path);
     }
-    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
-      path: filePath,
-      oldText,
-      newText,
-    }));
-    return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+    return selectTurnDiffs(turnFileDiffs(native), path);
   }
 
   private fileDiffs(turn: ChTurn): SummarizableFileDiff[] {
-    return turn.items.flatMap((item) =>
-      item.type === "fileChange"
-        ? hostFileChanges(item.changes, itemTruncation(item)).map(diffTexts)
-        : [],
-    );
+    return turnFileDiffs(turn);
   }
 
   private publishFileChanges(): void {

@@ -12,7 +12,7 @@ import { ClientSessions } from "../../../api/session-controller/src/client/sessi
 import type { SessionRemotes } from "../../../api/session-controller/src/client/sessions/remotes.ts";
 import { UiWorkspaceService } from "../src/client/navigation.ts";
 import { pinOrderSource } from "../src/client/pin-order.ts";
-import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from "../src/client/stores.ts";
+import { createWorkspaceViewStore } from "../src/client/stores.ts";
 import {
   reconcileManualOrder,
   sessionMemberIds,
@@ -47,7 +47,7 @@ const list = (): SessionListState => ({
 });
 const rowState = { pinnedSessionIds: [active], archivedSessionIds: [archived] };
 
-it("retains unloaded archive order slots in flat/Ungrouped pin writes, not known departures", () => {
+it("retains unloaded archive order slots in Ungrouped pin writes, not known departures", () => {
   const snapshot = list();
   snapshot.byId[deleted] = summary(deleted);
   const members = sessionMemberIds(snapshot, [archived]);
@@ -57,25 +57,16 @@ it("retains unloaded archive order slots in flat/Ungrouped pin writes, not known
   view.actions.setOrderBy(
     "manual",
     {
-      [FLAT_SESSION_ORDER_KEY]: saved,
       [UNGROUPED_KEY]: saved,
     },
     pinOrderSource([], snapshot, rowState),
   );
-  view.actions.pinSessionOrder(
-    active,
-    [FLAT_SESSION_ORDER_KEY, UNGROUPED_KEY],
-    pinOrderSource([], snapshot, rowState),
-  );
+  view.actions.pinSessionOrder(active, [UNGROUPED_KEY], pinOrderSource([], snapshot, rowState));
   expect(view.getSnapshot().sessionOrderByAccount).toEqual({
-    [FLAT_SESSION_ORDER_KEY]: [active, archived],
     [UNGROUPED_KEY]: [active, archived],
   });
   for (const filter of ["show", "only", "default"] as const) view.actions.setArchivedFilter(filter);
-  expect(view.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]).toEqual([
-    active,
-    archived,
-  ]);
+  expect(view.getSnapshot().sessionOrderByAccount[UNGROUPED_KEY]).toEqual([active, archived]);
   expect(visibleSessionIds(snapshot, [archived], "show")).toEqual([active]);
   expect(snapshot.byId[archived]).toBeUndefined();
 });
@@ -99,7 +90,6 @@ it.each(["pin", "move", "sync", "manual"] as const)(
         groupA: [active, other],
         groupB: [moved],
         [UNGROUPED_KEY]: [],
-        [FLAT_SESSION_ORDER_KEY]: [active, other],
       },
       summaries: snapshot.byId,
       rowState: { pinnedSessionIds: [], archivedSessionIds: [] },
@@ -109,7 +99,6 @@ it.each(["pin", "move", "sync", "manual"] as const)(
       groupB: [],
       unloadedGroup: [SessionId("another-undiscovered-archive")],
       [UNGROUPED_KEY]: [cold, moved],
-      [FLAT_SESSION_ORDER_KEY]: [cold, moved, active, other],
     };
     const handle = createWorkspaceViewStore();
     storage.set(
@@ -133,8 +122,7 @@ it.each(["pin", "move", "sync", "manual"] as const)(
       ]),
     );
     expect(renderedOrders.groupA).toEqual([active, other]);
-    if (operation === "pin")
-      view.actions.pinSessionOrder(active, ["groupA", FLAT_SESSION_ORDER_KEY], source);
+    if (operation === "pin") view.actions.pinSessionOrder(active, ["groupA"], source);
     else if (operation === "move")
       view.actions.setSessionOrder("groupA", [other, active], renderedOrders, source);
     else if (operation === "manual") view.actions.setOrderBy("manual", renderedOrders, source);
@@ -148,8 +136,6 @@ it.each(["pin", "move", "sync", "manual"] as const)(
           : [cold, active, other],
     );
     expect(orders[UNGROUPED_KEY]).toEqual([cold]);
-    expect(orders[FLAT_SESSION_ORDER_KEY]).toContain(cold);
-    expect(orders[FLAT_SESSION_ORDER_KEY]).toContain(moved);
     expect(orders.groupB).toEqual([]);
     if (operation !== "manual") expect(orders.unloadedGroup).toEqual(saved.unloadedGroup);
     expect(visibleSessionIds(snapshot, [], "show")).toEqual([active, other]);
@@ -168,10 +154,38 @@ it("keeps the selected blank first when syncing orders with unresolved saved slo
   snapshot.byId[active] = { ...summary(active), blank: true, retainedBy: { mainView: 1 } };
   const source = pinOrderSource([], snapshot, { pinnedSessionIds: [], archivedSessionIds: [] });
   const view = createWorkspaceViewStore().create();
-  view.actions.setOrderBy("manual", { [FLAT_SESSION_ORDER_KEY]: [cold, active] }, source);
-  view.actions.syncSessionOrders({ [FLAT_SESSION_ORDER_KEY]: [active] }, source);
-  expect(view.getSnapshot().sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]).toEqual([active, cold]);
+  view.actions.setOrderBy("manual", { [UNGROUPED_KEY]: [cold, active] }, source);
+  view.actions.syncSessionOrders({ [UNGROUPED_KEY]: [active] }, source);
+  expect(view.getSnapshot().sessionOrderByAccount[UNGROUPED_KEY]).toEqual([active, cold]);
 });
+
+it.each(["flat", "workspace-tree"] as const)(
+  "silently ignores persisted legacy groupBy=%s and prunes legacy keys on retainAccountKeys",
+  (legacyGroupBy) => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    });
+    const handle = createWorkspaceViewStore();
+    storage.set(
+      "dsh.workspace.view.v5",
+      JSON.stringify({
+        ...handle.spec.init(),
+        groupBy: legacyGroupBy,
+        sessionOrderByAccount: {
+          "ws-1": [active],
+          __flat_session_order__: [active],
+        },
+      }),
+    );
+    const view = handle.create();
+    view.actions.retainAccountKeys(["ws-1", UNGROUPED_KEY]);
+    const persisted = JSON.parse(storage.get("dsh.workspace.view.v5") ?? "null");
+    expect(persisted).not.toHaveProperty("groupBy");
+    expect(persisted.sessionOrderByAccount).toEqual({ "ws-1": [active] });
+  },
+);
 
 it("filters background archived upserts by each browser's choice without removing the summary", async () => {
   const manager = new SessionManager({
@@ -332,7 +346,6 @@ it("skips redundant subscriber notifications on no-op retainAccountKeys and sync
   view.actions.setOrderBy(
     "manual",
     {
-      [FLAT_SESSION_ORDER_KEY]: [active],
       [UNGROUPED_KEY]: [active],
     },
     source,
@@ -344,19 +357,18 @@ it("skips redundant subscriber notifications on no-op retainAccountKeys and sync
   });
 
   try {
-    view.actions.retainAccountKeys(["ws-1", UNGROUPED_KEY, FLAT_SESSION_ORDER_KEY]);
+    view.actions.retainAccountKeys(["ws-1", UNGROUPED_KEY]);
     expect(notifications).toBe(0);
 
     view.actions.syncSessionOrders(
       {
-        [FLAT_SESSION_ORDER_KEY]: [active],
         [UNGROUPED_KEY]: [active],
       },
       source,
     );
     expect(notifications).toBe(0);
 
-    view.actions.retainAccountKeys([UNGROUPED_KEY, FLAT_SESSION_ORDER_KEY]);
+    view.actions.retainAccountKeys([UNGROUPED_KEY]);
     expect(notifications).toBe(1);
     expect(view.getSnapshot().groupExpansion).toEqual({});
   } finally {

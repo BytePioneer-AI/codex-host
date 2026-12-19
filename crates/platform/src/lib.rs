@@ -43,6 +43,8 @@ mod linux_process_observation;
 mod linux_process_stat;
 #[cfg(target_os = "macos")]
 mod macos_aqua_process;
+#[cfg(target_os = "macos")]
+mod macos_launchd_process;
 mod macos_local_signing;
 mod macos_native_harness_broker;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -50,6 +52,11 @@ mod unix_process_observation;
 #[cfg(target_os = "macos")]
 pub use macos_aqua_process::{
     AQUA_SPAWN_ARGUMENT, run_aqua_spawn_helper, spawn_in_desktop_session,
+};
+#[cfg(target_os = "macos")]
+pub use macos_launchd_process::{
+    DetachedLaunchdProcess, DetachedLaunchdSpawn, format_launchd_exit,
+    spawn_detached_in_gui_session,
 };
 #[cfg(target_os = "macos")]
 mod macos_process_events;
@@ -359,6 +366,92 @@ pub fn canonical_existing_file(path: &Path) -> Result<PathBuf, PlatformError> {
     path.canonicalize().map_err(PlatformError::Io)
 }
 
+/// Strips the Linux `/proc/<pid>/exe` `" (deleted)"` suffix when no literal
+/// filesystem entry exists at `observed`, preventing a file or symlink named
+/// `... (deleted)` from masquerading as an unlinked binary.
+#[cfg(unix)]
+pub fn strip_deleted_linux_executable(observed: &Path) -> Option<PathBuf> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let original = observed
+        .as_os_str()
+        .as_bytes()
+        .strip_suffix(b" (deleted)")?;
+    matches!(
+        std::fs::symlink_metadata(observed),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    )
+    .then(|| PathBuf::from(OsStr::from_bytes(original)))
+}
+
+fn canonical_executable_paths_equal(left: &Path, right: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let normalize = |path: &Path| path.to_string_lossy().replace('/', "\\").to_lowercase();
+        normalize(left) == normalize(right)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        left == right
+    }
+}
+
+/// Canonicalizes an executable path observed from the OS (for example
+/// `std::env::current_exe()` or `/proc/<pid>/exe`). On Linux, when an in-place
+/// package upgrade unlinks a running binary, `/proc/<pid>/exe` reports
+/// `<path> (deleted)`; when no literal entry exists at that path, resolves the
+/// original path instead.
+pub fn canonicalize_observed_executable(path: &Path) -> io::Result<PathBuf> {
+    canonicalize_observed_executable_with(path, cfg!(target_os = "linux"))
+}
+
+#[doc(hidden)]
+pub fn canonicalize_observed_executable_with(
+    path: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> io::Result<PathBuf> {
+    let error = match path.canonicalize() {
+        Ok(canonical) => return Ok(canonical),
+        Err(error) => error,
+    };
+    #[cfg(unix)]
+    if allow_linux_deleted_suffix
+        && error.kind() == io::ErrorKind::NotFound
+        && let Some(original) = strip_deleted_linux_executable(path)
+    {
+        return original.canonicalize();
+    }
+    #[cfg(not(unix))]
+    let _ = allow_linux_deleted_suffix;
+    Err(error)
+}
+
+/// Checks whether an OS-observed executable path (`observed`) refers to the
+/// same binary as `expected` (which must exist on disk).
+pub fn same_observed_executable(expected: &Path, observed: &Path) -> io::Result<bool> {
+    same_observed_executable_with(expected, observed, cfg!(target_os = "linux"))
+}
+
+#[doc(hidden)]
+pub fn same_observed_executable_with(
+    expected: &Path,
+    observed: &Path,
+    allow_linux_deleted_suffix: bool,
+) -> io::Result<bool> {
+    let canonical_expected = expected.canonicalize()?;
+    let canonical_observed =
+        match canonicalize_observed_executable_with(observed, allow_linux_deleted_suffix) {
+            Ok(canonical) => canonical,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+    Ok(canonical_executable_paths_equal(
+        &canonical_expected,
+        &canonical_observed,
+    ))
+}
+
 #[cfg(target_os = "windows")]
 pub fn node_entrypoint_path(path: &Path) -> PathBuf {
     use std::ffi::OsString;
@@ -473,6 +566,54 @@ mod tests {
             validate_proxy_target(&shim, &target),
             Err(PlatformError::NotFound(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn matches_unlinked_linux_executable_and_rejects_spoofs() {
+        use std::os::unix::fs::symlink;
+        use std::path::PathBuf;
+
+        use super::{
+            canonicalize_observed_executable_with, same_observed_executable_with,
+            strip_deleted_linux_executable,
+        };
+
+        let directory = temporary_directory("codexhost-deleted-exe");
+        let expected = directory.join("codexhost");
+        fs::write(&expected, b"new").expect("create expected binary");
+        let expected_canonical = expected.canonicalize().expect("canonical expected binary");
+        let alias = directory.join("codexhost-link");
+        symlink(&expected, &alias).expect("create symlink alias");
+
+        let deleted = PathBuf::from(format!("{} (deleted)", expected.display()));
+        assert_eq!(
+            strip_deleted_linux_executable(&deleted).as_deref(),
+            Some(expected.as_path())
+        );
+        assert_eq!(
+            canonicalize_observed_executable_with(&deleted, true).expect("resolve deleted binary"),
+            expected_canonical
+        );
+        assert!(same_observed_executable_with(&expected, &deleted, true).unwrap());
+        assert!(same_observed_executable_with(&alias, &deleted, true).unwrap());
+        assert!(!same_observed_executable_with(&expected, &deleted, false).unwrap());
+
+        let other_deleted = directory.join("other-codexhost (deleted)");
+        assert!(!same_observed_executable_with(&expected, &other_deleted, true).unwrap());
+
+        // A dangling symlink named "... (deleted)" must not masquerade as an unlinked binary.
+        symlink(directory.join("missing"), &deleted).expect("create dangling spoof symlink");
+        assert_eq!(strip_deleted_linux_executable(&deleted), None);
+        assert!(!same_observed_executable_with(&expected, &deleted, true).unwrap());
+        fs::remove_file(&deleted).expect("remove dangling spoof symlink");
+
+        // A literal file named "... (deleted)" must not masquerade as an unlinked binary.
+        fs::write(&deleted, b"spoof").expect("create spoof file");
+        assert_eq!(strip_deleted_linux_executable(&deleted), None);
+        assert!(!same_observed_executable_with(&expected, &deleted, true).unwrap());
+
+        fs::remove_dir_all(&directory).expect("remove deleted executable test dir");
     }
 
     #[cfg(target_os = "windows")]

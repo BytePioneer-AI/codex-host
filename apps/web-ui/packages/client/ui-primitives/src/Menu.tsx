@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode, SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import clsx from "clsx";
-import { IconCheckOutlineRegular } from "./icons/index.tsx";
+import { IconCheckOutlineRegular, IconChevronRightOutlineRegular } from "./icons/index.tsx";
 import { overlayTopMargin } from "./overlay-top-margin.ts";
 import { usePointerGrace } from "./pointer-grace.ts";
 import { isBehindModal, useBackDismiss } from "./useModalLayer.ts";
@@ -42,6 +42,8 @@ export interface MenuItem {
   shortcut?: { keys: readonly string[]; aria?: string | undefined };
   /** Leading icon (figma .Menu_cell gap 8). */
   icon?: ReactNode;
+  /** Trailing current-value text shown before a submenu chevron. */
+  value?: ReactNode;
   /** Destructive row: error-colored text/icon and danger hover fill. */
   danger?: boolean;
   /** Nested card opened to the right on hover/focus. */
@@ -668,15 +670,19 @@ export function Menu({
         key={entry.id}
         className={css.itemWrap}
         onMouseEnter={
-          hasSub
+          hasSub && !phoneView
             ? () => {
                 setOpenSubmenuId(entry.id);
               }
             : undefined
         }
-        onMouseLeave={() => {
-          if (openSubmenuIdRef.current !== null) setOpenSubmenuId(null);
-        }}
+        onMouseLeave={
+          !phoneView
+            ? () => {
+                if (openSubmenuIdRef.current !== null) setOpenSubmenuId(null);
+              }
+            : undefined
+        }
       >
         <button
           type="button"
@@ -692,7 +698,7 @@ export function Menu({
           aria-haspopup={hasSub ? "menu" : undefined}
           aria-expanded={hasSub ? subOpen : undefined}
           onFocus={
-            hasSub
+            hasSub && !phoneView
               ? () => {
                   setOpenSubmenuId(entry.id);
                 }
@@ -700,7 +706,7 @@ export function Menu({
           }
           onClick={() => {
             if (hasSub) {
-              setOpenSubmenuId(entry.id);
+              setOpenSubmenuId((current) => (phoneView && current === entry.id ? null : entry.id));
               return;
             }
             onSelect?.(entry.id);
@@ -708,42 +714,64 @@ export function Menu({
         >
           {entry.icon !== undefined && <span className={css.itemIcon}>{entry.icon}</span>}
           <span className={css.itemLabel}>{entry.label}</span>
+          {entry.value !== undefined && <span className={css.itemValue}>{entry.value}</span>}
           {entry.shortcut !== undefined && (
             <span aria-hidden="true" className={css.shortcut}>
               <ShortcutKeys keys={entry.shortcut.keys} className={css.shortcutKeys} />
             </span>
           )}
+          {hasSub && (
+            <IconChevronRightOutlineRegular
+              className={clsx(css.submenuChevron, subOpen && css.submenuChevronOpen)}
+              aria-hidden="true"
+            />
+          )}
           {/* Selection marker is a trailing check (figma .Menu_cell) unless the fill mode carries it. */}
-          {selected && selection === "check" && <IconCheckOutlineRegular className={css.check} />}
+          {!hasSub && selected && selection === "check" && (
+            <IconCheckOutlineRegular className={css.check} />
+          )}
         </button>
         {subOpen && entry.submenu !== undefined && (
           <MenuSurface
             compact={compact}
-            className={clsx(css.submenu, compact && css.compactList)}
+            className={clsx(css.submenu, dense && css.denseList, compact && css.compactList)}
             role="menu"
           >
-            {entry.submenu.map((sub) => (
-              <button
-                key={sub.id}
-                type="button"
-                role="menuitem"
-                className={css.item}
-                disabled={sub.disabled}
-                aria-keyshortcuts={sub.shortcut?.aria}
-                onClick={() => {
-                  onSelect?.(sub.id);
-                  refocusAfterSelection();
-                }}
-              >
-                {sub.icon !== undefined && <span className={css.itemIcon}>{sub.icon}</span>}
-                <span className={css.itemLabel}>{sub.label}</span>
-                {sub.shortcut !== undefined && (
-                  <span aria-hidden="true" className={css.shortcut}>
-                    <ShortcutKeys keys={sub.shortcut.keys} className={css.shortcutKeys} />
-                  </span>
-                )}
-              </button>
-            ))}
+            {entry.submenu.map((sub) => {
+              const subSelected = sub.id === selectedId || selectedIds?.includes(sub.id) === true;
+              const subRole = sub.role ?? "menuitem";
+              const subCheckable = subRole === "menuitemcheckbox" || subRole === "menuitemradio";
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  role={subRole}
+                  className={clsx(
+                    css.item,
+                    subSelected && (selection === "fill" ? css.selectedFill : css.selected),
+                    sub.danger === true && css.danger,
+                  )}
+                  disabled={sub.disabled}
+                  aria-checked={subCheckable ? subSelected : undefined}
+                  aria-keyshortcuts={sub.shortcut?.aria}
+                  onClick={() => {
+                    onSelect?.(sub.id);
+                    refocusAfterSelection();
+                  }}
+                >
+                  {sub.icon !== undefined && <span className={css.itemIcon}>{sub.icon}</span>}
+                  <span className={css.itemLabel}>{sub.label}</span>
+                  {sub.shortcut !== undefined && (
+                    <span aria-hidden="true" className={css.shortcut}>
+                      <ShortcutKeys keys={sub.shortcut.keys} className={css.shortcutKeys} />
+                    </span>
+                  )}
+                  {subSelected && selection === "check" && (
+                    <IconCheckOutlineRegular className={css.check} />
+                  )}
+                </button>
+              );
+            })}
           </MenuSurface>
         )}
       </div>

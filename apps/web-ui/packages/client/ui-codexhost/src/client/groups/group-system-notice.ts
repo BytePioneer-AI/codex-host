@@ -3,7 +3,7 @@
  * Localizes host-generated offline / disconnect / hop-limit notices into the active UI locale
  * and resolves internal `remote-peer:<id>` identifiers to human-readable host display names.
  */
-import type { GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupMessage, GroupRoom, GroupSteerStatus } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { remotePeerIdFromHostId, type RemotePeerSummaryLike } from "./derive.ts";
@@ -144,19 +144,77 @@ export function formatGroupSystemNotice(
   };
 }
 
+export interface GroupSteerReceiptRecord {
+  readonly memberId: string;
+  readonly status: GroupSteerStatus;
+}
+
 export interface InlineSteerReceipt {
   readonly targetSeq: number;
   readonly text: string;
+  readonly memberName?: string | undefined;
+  readonly status?: GroupSteerStatus | undefined;
 }
 
 /**
- * Extract an inline-foldable steer delivery receipt from a `#<seq> → ...` system notice.
+ * Merge incoming steer receipt statuses for one message `seq`, upgrading earlier statuses
+ * for the same member (e.g. `"queued"` -> `"inserted"` after a queue-dock steer).
+ */
+export function mergeSteerReceiptsForSeq(
+  existing: readonly GroupSteerReceiptRecord[] | undefined,
+  incoming: readonly GroupSteerReceiptRecord[],
+): readonly GroupSteerReceiptRecord[] {
+  if (incoming.length === 0) return existing ?? [];
+  const next = existing ? [...existing] : [];
+  for (const item of incoming) {
+    const idx = next.findIndex((entry) => entry.memberId === item.memberId);
+    if (idx >= 0) {
+      next[idx] = item;
+    } else {
+      next.push(item);
+    }
+  }
+  return next;
+}
+
+function formatSteerReceiptStatus(
+  status: GroupSteerStatus,
+  name: string,
+  t: TranslateNS<"codexhostGroups">,
+): string {
+  if (status === "inserted") return t("timeline.steerReceiptInserted", { name });
+  if (status === "unconfirmed") return t("timeline.steerReceiptUnconfirmed", { name });
+  return t("timeline.steerReceiptQueued", { name });
+}
+
+/**
+ * Extract an inline-foldable steer delivery receipt from either:
+ * 1) A host-emitted unconfirmed steer system notice (`Could not confirm delivery of #<seq> to <name>...`), or
+ * 2) An explicit `#<seq> → ...` system notice carrying a matching `replyToSeq`.
  * Returns null for ordinary system notices or empty receipt text.
  */
 export function extractInlineSteerReceipt(
   msg: Pick<GroupMessage, "senderType" | "replyToSeq" | "content">,
+  t?: TranslateNS<"codexhostGroups"> | undefined,
 ): InlineSteerReceipt | null {
-  if (msg.senderType !== "system" || msg.replyToSeq === undefined) return null;
+  if (msg.senderType !== "system") return null;
+  const trimmed = msg.content.trim();
+  const unconfirmed = STEER_UNCONFIRMED_RE.exec(trimmed);
+  if (unconfirmed) {
+    const targetSeq = Number(unconfirmed[1]);
+    const memberName = (unconfirmed[2] ?? "").trim();
+    if (Number.isSafeInteger(targetSeq) && targetSeq > 0 && memberName) {
+      return {
+        targetSeq,
+        memberName,
+        status: "unconfirmed",
+        text: t
+          ? t("timeline.steerReceiptUnconfirmed", { name: memberName })
+          : `Steer unconfirmed (${memberName})`,
+      };
+    }
+  }
+  if (msg.replyToSeq === undefined) return null;
   const prefix = `#${String(msg.replyToSeq)} → `;
   if (!msg.content.startsWith(prefix)) return null;
   const text = msg.content.slice(prefix.length).replaceAll("\u3000", " ").trim();
@@ -165,18 +223,76 @@ export function extractInlineSteerReceipt(
 }
 
 /**
- * Collect inline steer delivery receipts keyed by their target message `seq`.
- * Multiple receipts targeting the same message are joined with ` · `.
+ * Collect inline steer delivery receipts keyed by their target message `seq`, combining:
+ * - client-recorded `steerResults` / `steerWake` outcomes (`inserted` / `queued` / `unconfirmed`),
+ * - active `room.members[].steeredSeqs` (`inserted`, visible across clients/reloads while running),
+ * - foldable system notices (`STEER_UNCONFIRMED_RE` and `#<seq> → ...`).
  */
-export function collectInlineSteerReceipts(
-  messages: readonly Pick<GroupMessage, "senderType" | "replyToSeq" | "content">[],
-): Map<number, string> {
-  const map = new Map<number, string>();
-  for (const msg of messages) {
-    const receipt = extractInlineSteerReceipt(msg);
-    if (receipt === null) continue;
-    const prev = map.get(receipt.targetSeq);
-    map.set(receipt.targetSeq, prev ? `${prev} · ${receipt.text}` : receipt.text);
+export function collectInlineSteerReceipts(input: {
+  readonly messages: readonly Pick<GroupMessage, "senderType" | "replyToSeq" | "content">[];
+  readonly room: Pick<GroupRoom, "members">;
+  readonly recordedReceiptsBySeq?:
+    Readonly<Record<number, readonly GroupSteerReceiptRecord[]>> | undefined;
+  readonly t: TranslateNS<"codexhostGroups">;
+}): Map<number, string> {
+  const { messages, room, recordedReceiptsBySeq, t } = input;
+  const memberNameById = new Map<string, string>();
+  for (const member of room.members) {
+    const label = member.displayName.trim() || member.handle.trim() || member.memberId;
+    memberNameById.set(member.memberId, label);
   }
-  return map;
+
+  const partsBySeq = new Map<number, string[]>();
+  const seenStatusKeys = new Set<string>();
+  const pushPart = (seq: number, label: string): void => {
+    const list = partsBySeq.get(seq);
+    if (list) {
+      if (!list.includes(label)) list.push(label);
+    } else {
+      partsBySeq.set(seq, [label]);
+    }
+  };
+
+  if (recordedReceiptsBySeq !== undefined) {
+    for (const [rawSeq, entries] of Object.entries(recordedReceiptsBySeq)) {
+      const seq = Number(rawSeq);
+      if (!Number.isSafeInteger(seq) || seq <= 0) continue;
+      for (const entry of entries) {
+        const name = memberNameById.get(entry.memberId) ?? entry.memberId;
+        seenStatusKeys.add(`${String(seq)}:${entry.memberId}`);
+        seenStatusKeys.add(`${String(seq)}:${entry.status}:${name}`);
+        pushPart(seq, formatSteerReceiptStatus(entry.status, name, t));
+      }
+    }
+  }
+
+  for (const member of room.members) {
+    if (!member.steeredSeqs?.length) continue;
+    const name = memberNameById.get(member.memberId) ?? member.memberId;
+    for (const seq of member.steeredSeqs) {
+      if (seenStatusKeys.has(`${String(seq)}:${member.memberId}`)) continue;
+      seenStatusKeys.add(`${String(seq)}:${member.memberId}`);
+      seenStatusKeys.add(`${String(seq)}:inserted:${name}`);
+      pushPart(seq, formatSteerReceiptStatus("inserted", name, t));
+    }
+  }
+
+  for (const msg of messages) {
+    const receipt = extractInlineSteerReceipt(msg, t);
+    if (receipt === null) continue;
+    if (
+      receipt.status !== undefined &&
+      receipt.memberName !== undefined &&
+      seenStatusKeys.has(`${String(receipt.targetSeq)}:${receipt.status}:${receipt.memberName}`)
+    ) {
+      continue;
+    }
+    pushPart(receipt.targetSeq, receipt.text);
+  }
+
+  const result = new Map<number, string>();
+  for (const [seq, parts] of partsBySeq) {
+    if (parts.length > 0) result.set(seq, parts.join(" · "));
+  }
+  return result;
 }

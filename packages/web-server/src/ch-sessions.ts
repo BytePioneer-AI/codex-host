@@ -512,22 +512,34 @@ export class ChSessions {
     }
   }
 
+  private treeArchivesConfirmed(
+    rows: ReadonlyMap<string, ChThread>,
+    archived: ReadonlySet<string>,
+  ): boolean {
+    return (
+      this.treeArchiveIds !== undefined ||
+      (this.fullArchivedScanned && !this.catalogDirty) ||
+      this.tree.parentEntries().every(([id]) => rows.has(id) || archived.has(id))
+    );
+  }
+
   /** Ordinary pages omit native archives. Keep the archive-only scan out of the paged Workspace list. */
   private async ensureTreeArchives(
     rows: ReadonlyMap<string, ChThread>,
     archived: ReadonlySet<string>,
     archiveCursor?: string | null,
   ): Promise<void> {
-    if (this.treeArchiveIds || (this.fullArchivedScanned && !this.catalogDirty)) return;
     // The first archived page already contributes its IDs to the Workspace.
     if (archiveCursor === null) {
-      this.treeArchiveIds = new Set();
+      this.treeArchiveIds ??= new Set();
       return;
     }
-    if (!this.tree.parentEntries().some(([id]) => !rows.has(id) && !archived.has(id))) return;
+    if (this.treeArchivesConfirmed(rows, archived)) return;
     const epoch = this.hostEpoch;
     const revision = this.archiveRevision;
-    const ids = await this.tree.readArchivedIds(archiveCursor);
+    // A failed count scan must leave the catalog usable and the scan retryable.
+    const ids = await this.tree.readArchivedIds(archiveCursor).catch(() => undefined);
+    if (!ids) return;
     if (epoch !== this.hostEpoch || revision !== this.archiveRevision) {
       return this.ensureTreeArchives(rows, archived);
     }
@@ -535,10 +547,9 @@ export class ChSessions {
   }
 
   private buildCountNodes(
-    archivedOverride?: ReadonlySet<string>,
+    archived: ReadonlySet<string>,
     sectionedOverride?: ReadonlySet<string>,
   ): ThreadTreeCountNode[] {
-    const archived = archivedOverride ?? new Set(this.workspaces.localArchivedSessionIds());
     const pinned = new Set(this.workspaces.localPinnedSessionIds());
     const sectioned = sectionedOverride ?? this.workspaces.sectionMemberIds();
     const ids = new Set<string>(this.rows.keys());
@@ -565,11 +576,12 @@ export class ChSessions {
   }
 
   private computeDescendantCounts(
-    archivedOverride?: ReadonlySet<string>,
+    archived: ReadonlySet<string> = new Set(this.workspaces.localArchivedSessionIds()),
     sectionedOverride?: ReadonlySet<string>,
   ): ThreadTreeCounts {
     const visibility = this.hiddenGroupVisibilityProvider?.();
-    return computeThreadTreeCounts(this.buildCountNodes(archivedOverride, sectionedOverride), {
+    return computeThreadTreeCounts(this.buildCountNodes(archived, sectionedOverride), {
+      includeArchiveCount: this.treeArchivesConfirmed(this.rows, archived),
       ...(visibility !== undefined
         ? {
             hiddenGroupMemberIds: visibility.hiddenIds,
@@ -2897,7 +2909,12 @@ export class ChSessions {
         this.setRow(id, thread);
         this.threads.setHarness(id, harnessId);
       }
-      if (archived && options?.refuseActive && this.rows.get(id)?.status.type === "active") {
+      if (
+        archived &&
+        options?.refuseActive &&
+        (this.rows.get(id)?.status.type === "active" ||
+          this.threads.view(id)?.thread.status.type === "active")
+      ) {
         throw new RpcError("workspace/session-active", "Child Session is active.");
       }
       const owner = await this.readOwnership(id);

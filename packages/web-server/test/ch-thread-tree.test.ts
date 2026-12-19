@@ -766,6 +766,29 @@ it("counts an unloaded live grandchild through an unloaded archived native child
   assert.equal(restored.items[0]?.projections.values.threadTreeArchiveDescendantCount, 2);
 });
 
+it("skips a child whose loaded view is active while its catalog row is idle", async (t) => {
+  const { host, add, list, call, dispatch, mutations } = fixture(t);
+  const parent = add("parent");
+  const child = add("child");
+  host.parents = { [child.id]: parent.id };
+  await list();
+
+  // Only the history snapshot sees the new status before the next catalog refresh.
+  child.status = { type: "active" };
+  await call("session/projections", { sessionId: child.id });
+  const result = await dispatch("workspace/archiveSession", {
+    sessionId: parent.id,
+    scope: "tree",
+  });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/archive-partial");
+  assert.deepEqual(result.error.details, { failedSessionIds: [child.id] });
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    [parent.id],
+  );
+});
+
 it("archives unloaded descendants across the full delegation tree while skipping active children", async (t) => {
   const { host, add, list, call, dispatch, mutations } = fixture(t);
   const parent = add("parent-tree");

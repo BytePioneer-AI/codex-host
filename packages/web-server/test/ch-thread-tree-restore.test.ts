@@ -92,16 +92,37 @@ function fixture(t: TestContext) {
   return { host, parents, dispatch, load, writes, confirmations, workspaces };
 }
 
-it("excludes an unloaded native child on a later archive page from the live parent's archive count", async (t) => {
+it("keeps session/list available without an archive count when a later archive page fails", async (t) => {
   const { host, dispatch, workspaces } = fixture(t);
   host.archivedIds.delete("native-parent");
-  const result = await dispatch("session/list");
-  assert.ok(result.ok);
-  const { items } = result.value as {
-    items: { sessionId: string; projections: { values: Record<string, unknown> } }[];
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (
+      method === "codexhost/thread/catalog/read" &&
+      (params.officialCursor as CatalogPage["officialCursor"])?.archived === "1"
+    )
+      throw new RpcError("host/offline", "Archive catalog unavailable");
+    return request<T>(method, params);
   };
-  const parent = items.find((item) => item.sessionId === "native-parent");
-  assert.equal(parent?.projections.values.threadTreeArchiveDescendantCount, 0);
+
+  const listParent = async () => {
+    const result = await dispatch("session/list");
+    assert.ok(result.ok, JSON.stringify(result));
+    const { items } = result.value as {
+      items: { sessionId: string; projections: { values: Record<string, unknown> } }[];
+    };
+    const parent = items.find((item) => item.sessionId === "native-parent");
+    assert.ok(parent);
+    return parent.projections.values;
+  };
+  const incomplete = await listParent();
+  assert.ok(Object.hasOwn(incomplete, "threadTreeDescendantCount"));
+  assert.ok(!Object.hasOwn(incomplete, "threadTreeArchiveDescendantCount"));
+  assert.deepEqual(workspaces.archivedSessionIds(), []);
+
+  // A complete scan excludes the unloaded native child on the second archive page.
+  host.request = request;
+  assert.equal((await listParent()).threadTreeArchiveDescendantCount, 0);
   assert.deepEqual(workspaces.archivedSessionIds(), []);
 });
 

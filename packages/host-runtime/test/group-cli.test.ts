@@ -2150,6 +2150,59 @@ it("validates group create/member/delete CLI inputs, stdin memory, and help text
     expect((capturedRemoteBody?.member as { cwd?: string } | undefined)?.cwd).toBe(
       "D:\\remote\\repo",
     );
+
+    // Local relative cwd inside --member-json resolves against baseCwd for both create and member add,
+    // while remote --member-json cwd stays verbatim.
+    let capturedJsonCreateBody: Record<string, unknown> | undefined;
+    await runGroupCli({
+      command: "create",
+      arguments: [
+        "--member-json",
+        JSON.stringify({ harnessId: "pi", cwd: "./sub", worktree: true }),
+        "--member-json",
+        JSON.stringify({ harnessId: "pi", hostId: "remote-peer:win", cwd: "D:\\remote\\sub" }),
+      ],
+      cwd: "/home/local/project",
+      stdin: undefined,
+      callerThreadId: undefined,
+      request: async (_route, body) => {
+        capturedJsonCreateBody = body;
+        return { room: stdinRoom };
+      },
+    });
+    expect(
+      (capturedJsonCreateBody?.members as Array<{ cwd?: string }> | undefined)?.map((m) => m.cwd),
+    ).toEqual([path.resolve("/home/local/project", "./sub"), "D:\\remote\\sub"]);
+
+    let capturedLocalJsonAddBody: Record<string, unknown> | undefined;
+    await runGroupCli({
+      command: "member",
+      arguments: [
+        "add",
+        stdinRoom.roomId,
+        "--member-json",
+        JSON.stringify({ harnessId: "pi", cwd: "./sub", worktree: true }),
+      ],
+      cwd: "/home/local/project",
+      stdin: undefined,
+      callerThreadId: undefined,
+      request: async (_route, body) => {
+        capturedLocalJsonAddBody = body;
+        return {
+          room: stdinRoom,
+          member: stdinRoom.members[0],
+        };
+      },
+    });
+    expect((capturedLocalJsonAddBody?.member as { cwd?: string } | undefined)?.cwd).toBe(
+      path.resolve("/home/local/project", "./sub"),
+    );
+
+    // Help text must not contain leftover Git conflict markers.
+    const helpRes = await cli(environment, ["delegate", "--help"]);
+    expect(helpRes.code, helpRes.error).toBe(0);
+    expect(helpRes.output).not.toContain("<<<<<<<");
+    expect(helpRes.output).not.toContain(">>>>>>>");
   } finally {
     await local?.close();
     await stopFixture(fixture);

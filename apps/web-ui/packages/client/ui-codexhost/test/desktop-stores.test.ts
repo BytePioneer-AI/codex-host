@@ -1,12 +1,34 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  GROUP_ATTACHMENT_RPC_MAX_BYTES,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  type GroupRoom,
+} from "@codexhost/shared-contracts";
+import {
   harnessIconSources,
   harnessIconSourcesVersion,
   subscribeHarnessIconSources,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
+import {
+  GroupRequestError,
+  isGroupAttachmentsEnabled,
+  setGroupRpcTransport,
+  uploadGroupAttachment,
+} from "../src/client/groups/api.ts";
+import {
+  clearGroupAttachmentImageCache,
+  configureGroupAttachmentImageCacheLimits,
+  getGroupAttachmentImageCacheStats,
+  loadGroupAttachmentImage,
+  peekGroupAttachmentImage,
+  retainGroupAttachmentImage,
+} from "../src/client/groups/attachment-images.ts";
 import { resolveHarnessDefaultModelLabel } from "../src/client/groups/GroupEditorModal.tsx";
+import { isRoleAvatarUploadEnabled } from "../src/client/roles/api.ts";
 import type {
   DesktopHarnessCatalogListener,
   DesktopHarnessIcon,
@@ -16,6 +38,9 @@ import type {
 
 describe("createDesktopStores harnessCatalog lifecycle", () => {
   afterEach(() => {
+    clearGroupAttachmentImageCache();
+    configureGroupAttachmentImageCacheLimits();
+    setGroupRpcTransport(undefined);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -561,5 +586,275 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     } finally {
       stores.dispose();
     }
+  });
+
+  it("enables group attachments while keeping role avatar upload disabled, and routes Desktop openFile to GROUPS_OPEN_LOCAL_FILE_METHOD", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const room: GroupRoom = {
+      roomId: "11111111-1111-4111-8111-111111111111",
+      title: "Desktop Room",
+      defaultCwd: "/workspace/default",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 5,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 0,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-06-01T10:00:00.000Z",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+      lastSeq: 1,
+      members: [],
+    };
+    const rpc = vi.fn(async (method: string) => {
+      if (method === "codexhost/roles/list") return { roles: [] };
+      if (method === GROUPS_OPEN_LOCAL_FILE_METHOD) return { opened: true };
+      return {};
+    }) as DesktopSurfacesAdapter["rpc"];
+
+    const { adapter } = makeAdapter({
+      rpc,
+      listThreads: vi.fn(async () => [
+        {
+          id: "thread-member-1",
+          title: "Member",
+          cwd: "/workspace/member-wt",
+          updatedAt: 1,
+          running: false,
+        },
+      ]),
+    });
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      expect(isGroupAttachmentsEnabled()).toBe(true);
+      expect(isRoleAvatarUploadEnabled()).toBe(false);
+
+      stores.groupStore.store.update((draft) => {
+        draft.rooms = [room];
+        draft.activeRoomId = room.roomId;
+        draft.listStatus = "ready";
+      });
+      await stores.refreshThreadsAndWorkspaces();
+
+      // Relative path resolves against member thread cwd and passes line number.
+      await stores.openFile("src/app.ts", { threadId: "thread-member-1", line: 42 });
+      expect(rpc).toHaveBeenCalledWith(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: room.roomId,
+        path: "/workspace/member-wt/src/app.ts",
+        mode: "open",
+        line: 42,
+      });
+
+      // Reveal mode routes to mode: "reveal" and uses room.defaultCwd fallback.
+      await stores.openFile("docs/plan.md", { reveal: true });
+      expect(rpc).toHaveBeenLastCalledWith(GROUPS_OPEN_LOCAL_FILE_METHOD, {
+        roomId: room.roomId,
+        path: "/workspace/default/docs/plan.md",
+        mode: "reveal",
+      });
+
+      // Unsafe paths are rejected before RPC dispatch.
+      await expect(stores.openFile("\\\\server\\share\\secret.txt")).rejects.toThrow(
+        /Unsupported file path/u,
+      );
+
+      // Older Host returning -32601 produces a readable GroupRequestError.
+      vi.mocked(rpc).mockRejectedValueOnce(
+        Object.assign(new Error("Method not found"), { code: -32601 }),
+      );
+      await expect(stores.openFile("/workspace/default/readme.md")).rejects.toMatchObject({
+        name: "GroupRequestError",
+        code: "method_unavailable",
+      });
+    } finally {
+      stores.dispose();
+    }
+  });
+
+  it("uploads group attachments over Desktop RPC with 10 MiB guard, AbortSignal, -32601 fallback, and preserves Web HTTP upload", async () => {
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    const rpcCalls: Array<{ method: string; args: Record<string, unknown> }> = [];
+    const expectedAttachment = {
+      kind: "image" as const,
+      attachmentId: "web-image:deadbeef.png",
+      name: "snap.png",
+      path: "/data/web/attachments/images/deadbeef.png",
+      bytes: 4,
+      mediaType: "image/png",
+      width: 1,
+      height: 1,
+    };
+
+    setGroupRpcTransport(async <TResult>(method: string, args: Record<string, unknown>) => {
+      rpcCalls.push({ method, args });
+      return { attachment: expectedAttachment } as TResult;
+    });
+
+    const pngBytes = new Uint8Array([137, 80, 78, 71]);
+    const imageFile = new File([pngBytes], "snap.png", { type: "image/png" });
+    const uploaded = await uploadGroupAttachment(roomId, imageFile);
+    expect(uploaded).toEqual(expectedAttachment);
+    expect(rpcCalls).toEqual([
+      {
+        method: GROUPS_UPLOAD_ATTACHMENT_METHOD,
+        args: {
+          roomId,
+          name: "snap.png",
+          mediaType: "image/png",
+          dataBase64: "iVBORw==",
+        },
+      },
+    ]);
+
+    // Forged `.png` with empty File.type omits `mediaType` so Host can safely downgrade non-images.
+    rpcCalls.length = 0;
+    const untypedFile = new File([new Uint8Array([104, 105])], "fake.png", { type: "" });
+    await uploadGroupAttachment(roomId, untypedFile);
+    expect(rpcCalls[0]?.args).toEqual({
+      roomId,
+      name: "fake.png",
+      dataBase64: "aGk=",
+    });
+
+    // Oversized file (> 10 MiB) is rejected before reading or sending RPC.
+    rpcCalls.length = 0;
+    const oversized = new File(["x"], "huge.bin", { type: "application/octet-stream" });
+    Object.defineProperty(oversized, "size", { value: GROUP_ATTACHMENT_RPC_MAX_BYTES + 1 });
+    await expect(uploadGroupAttachment(roomId, oversized)).rejects.toSatisfy((error: unknown) => {
+      return (
+        error instanceof GroupRequestError &&
+        error.code === "attachment_too_large" &&
+        /10 MiB/u.test(error.message)
+      );
+    });
+    expect(rpcCalls).toHaveLength(0);
+
+    // Pre-aborted and in-flight AbortSignal cancel cleanly.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      uploadGroupAttachment(roomId, imageFile, { signal: preAborted.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    const deferred = Promise.withResolvers<unknown>();
+    const transportEntered = Promise.withResolvers<void>();
+    setGroupRpcTransport(() => {
+      transportEntered.resolve();
+      return deferred.promise as Promise<never>;
+    });
+    const midFlight = new AbortController();
+    const pendingUpload = uploadGroupAttachment(roomId, imageFile, { signal: midFlight.signal });
+    await transportEntered.promise;
+    midFlight.abort();
+    await expect(pendingUpload).rejects.toMatchObject({ name: "AbortError" });
+    deferred.reject(new Error("late failure after abort"));
+
+    // Older Host returning -32601 yields a clear GroupRequestError.
+    setGroupRpcTransport(async () => {
+      throw Object.assign(new Error("Method not found"), { code: -32601 });
+    });
+    await expect(uploadGroupAttachment(roomId, imageFile)).rejects.toMatchObject({
+      name: "GroupRequestError",
+      code: "method_unavailable",
+    });
+
+    // Clearing the custom transport restores the Web HTTP streaming upload path untouched.
+    setGroupRpcTransport(undefined);
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, value: expectedAttachment }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(uploadGroupAttachment(roomId, imageFile)).resolves.toEqual(expectedAttachment);
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining(`api/codexhost/groups/upload?roomId=${roomId}`),
+      expect.objectContaining({
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/octet-stream" },
+      }),
+    );
+  });
+
+  it("caches RPC attachment images with deduplication, pinned LRU eviction, object URL revocation, and transport cleanup", async () => {
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    let objectUrlSeq = 0;
+    const revokedUrls: string[] = [];
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: vi.fn(() => `blob:desktop-img-${String(++objectUrlSeq)}`),
+      revokeObjectURL: vi.fn((url: string) => {
+        revokedUrls.push(url);
+      }),
+    });
+
+    const firstDeferred = Promise.withResolvers<{
+      mediaType: string;
+      dataBase64: string;
+      bytes: number;
+    }>();
+    const rpc = vi.fn((method: string, args: Record<string, unknown>) => {
+      expect(method).toBe(GROUPS_READ_ATTACHMENT_IMAGE_METHOD);
+      if (args.attachmentId === "web-image:aaa.png") {
+        return firstDeferred.promise;
+      }
+      return Promise.resolve({
+        mediaType: "image/png",
+        dataBase64: "iVBORw==",
+        bytes: 4,
+      });
+    });
+    setGroupRpcTransport(rpc as never);
+    configureGroupAttachmentImageCacheLimits({ maxEntries: 2, maxBytes: 1024 });
+
+    // Concurrent requests for the same attachmentId issue only one RPC.
+    const sourceA = { roomId, attachmentId: "web-image:aaa.png" } as const;
+    const releaseA = retainGroupAttachmentImage(sourceA);
+    const p1 = loadGroupAttachmentImage(sourceA);
+    const p2 = loadGroupAttachmentImage(sourceA);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    firstDeferred.resolve({ mediaType: "image/png", dataBase64: "iVBORw==", bytes: 4 });
+    const [url1, url2] = await Promise.all([p1, p2]);
+    expect(url1).toBe("blob:desktop-img-1");
+    expect(url2).toBe(url1);
+    expect(peekGroupAttachmentImage(sourceA)).toBe(url1);
+
+    // Loading two more images by path and attachmentId evicts unpinned entries while keeping pinned sourceA alive.
+    const sourceB = { roomId, path: "/workspace/default/b.png" } as const;
+    const sourceC = { roomId, attachmentId: "web-image:ccc.png" } as const;
+    const urlB = await loadGroupAttachmentImage(sourceB);
+    expect(urlB).toBe("blob:desktop-img-2");
+    const urlC = await loadGroupAttachmentImage(sourceC);
+    expect(urlC).toBe("blob:desktop-img-3");
+
+    // sourceA was pinned so sourceB (oldest unpinned) was evicted and revoked.
+    expect(revokedUrls).toEqual([urlB]);
+    expect(peekGroupAttachmentImage(sourceA)).toBe(url1);
+    expect(peekGroupAttachmentImage(sourceB)).toBeUndefined();
+    expect(peekGroupAttachmentImage(sourceC)).toBe(urlC);
+    expect(getGroupAttachmentImageCacheStats().entries).toBe(2);
+
+    // Releasing sourceA and swapping transport revokes all remaining object URLs.
+    releaseA();
+    setGroupRpcTransport(undefined);
+    expect(revokedUrls).toEqual([urlB, url1, urlC]);
+    expect(getGroupAttachmentImageCacheStats().entries).toBe(0);
+
+    // -32601 from an older Host latches unavailable so subsequent renders do not storm RPC.
+    const unsupportedRpc = vi.fn(async () => {
+      throw Object.assign(new Error("Method not found"), { code: -32601 });
+    });
+    setGroupRpcTransport(unsupportedRpc as never);
+    await expect(
+      loadGroupAttachmentImage({ roomId, attachmentId: "web-image:legacy-1.png" }),
+    ).rejects.toThrow();
+    await expect(
+      loadGroupAttachmentImage({ roomId, attachmentId: "web-image:legacy-2.png" }),
+    ).rejects.toThrow();
+    expect(unsupportedRpc).toHaveBeenCalledTimes(1);
   });
 });

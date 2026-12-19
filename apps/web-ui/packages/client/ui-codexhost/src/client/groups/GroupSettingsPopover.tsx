@@ -112,6 +112,7 @@ export function GroupSettingsPopover({
   const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
   const memberConfigCache = getRoomMemberConfigCache(groupStore);
   const [activeTab, setActiveTab] = useState<PopoverTab>("general");
+  const [avatarPopoverOpen, setAvatarPopoverOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [popoverPortalHost, setPopoverPortalHost] = useState<HTMLDivElement | null>(null);
 
@@ -176,6 +177,7 @@ export function GroupSettingsPopover({
   useEffect(() => {
     if (!open) {
       setActiveTab("general");
+      setAvatarPopoverOpen(false);
       setAdvancedOpen(false);
       setNameError(null);
       setHopsError(null);
@@ -191,6 +193,7 @@ export function GroupSettingsPopover({
     prevRoomIdRef.current = room.roomId;
     if (!roomChanged) return;
     setActiveTab("general");
+    setAvatarPopoverOpen(false);
     setAdvancedOpen(false);
     setNameSavedFlash(false);
     setNameError(null);
@@ -317,6 +320,7 @@ export function GroupSettingsPopover({
   const handleClose = useCallback((): void => {
     flushPendingEdits();
     setActiveTab("general");
+    setAvatarPopoverOpen(false);
     setAdvancedOpen(false);
     onClose();
   }, [flushPendingEdits, onClose]);
@@ -420,14 +424,34 @@ export function GroupSettingsPopover({
                 <div className={css.field}>
                   <div className={css.labelRow}>
                     <label className={css.label} htmlFor={nameInputId}>
-                      {t("settings.name")}
+                      {t(
+                        canConfigureGroupRoomAvatar(room)
+                          ? "settings.avatar.identityLabel"
+                          : "settings.name",
+                      )}
                     </label>
-                    {nameSavedFlash && (
-                      <span className={css.savedBadge} role="status">
-                        <IconCheckOutlineRegular size={10} />
-                        <span>{t("settings.nameSaved")}</span>
-                      </span>
-                    )}
+                    <div className={css.labelActions}>
+                      {nameSavedFlash && (
+                        <span className={css.savedBadge} role="status">
+                          <IconCheckOutlineRegular size={10} />
+                          <span>{t("settings.nameSaved")}</span>
+                        </span>
+                      )}
+                      {canConfigureGroupRoomAvatar(room) && (
+                        <button
+                          type="button"
+                          className={clsx(
+                            css.avatarChangeBtn,
+                            avatarPopoverOpen && css.avatarChangeBtnActive,
+                          )}
+                          aria-expanded={avatarPopoverOpen}
+                          data-group-avatar-external-toggle=""
+                          onClick={() => setAvatarPopoverOpen((prev) => !prev)}
+                        >
+                          {t("settings.avatar.change")}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <div className={css.identityRow}>
                     {canConfigureGroupRoomAvatar(room) && (
@@ -438,6 +462,8 @@ export function GroupSettingsPopover({
                         variant="inline"
                         side="left"
                         align="start"
+                        open={avatarPopoverOpen}
+                        onOpenChange={setAvatarPopoverOpen}
                         onSaved={triggerNameSavedFlash}
                         onNotify={onNotify}
                         t={t}

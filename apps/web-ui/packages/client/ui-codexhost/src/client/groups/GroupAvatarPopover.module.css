@@ -13,6 +13,7 @@
 
 .trigger {
   --dsh-group-avatar-ring: var(--dsw-alias-bg-layer-1);
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -36,15 +37,15 @@
 }
 
 .triggerInline {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-color: var(--dsw-alias-border-l2);
   background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
 }
 
 .triggerWide {
   width: auto;
-  padding: 0 5px;
+  padding: 0 6px;
 }
 
 .trigger:hover {
@@ -67,13 +68,50 @@
   outline-offset: 1px;
 }
 
+.triggerEditBadge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--dsw-radius-pill);
+  border: 1.5px solid var(--dsw-alias-bg-layer-1);
+  background: var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-secondary);
+  box-shadow: var(--dsw-control-shadow);
+  pointer-events: none;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.trigger:hover .triggerEditBadge,
+.triggerActive .triggerEditBadge {
+  background: var(--dsw-alias-state-business-primary);
+  color: var(--dsw-alias-label-inverse, var(--dsw-alias-bg-base));
+}
+
+.triggerEditBadgeHoverOnly {
+  opacity: 0;
+}
+
+.trigger:hover .triggerEditBadgeHoverOnly,
+.trigger:focus-visible .triggerEditBadgeHoverOnly,
+.triggerActive .triggerEditBadgeHoverOnly {
+  opacity: 1;
+}
+
 /* ==================== Top-Layer Floating Popover ==================== */
 
 .popover {
   position: fixed;
   inset: auto;
   margin: 0;
-  width: min(272px, calc(100vw - 20px));
+  width: min(276px, calc(100vw - 20px));
   max-height: calc(100dvh - 20px);
   padding: 10px;
   box-sizing: border-box;
@@ -82,8 +120,11 @@
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
   box-shadow: var(--dsw-elevation-prominent);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-scrollbar-bg-l1) transparent;
   transform-origin: top left;
   animation: popIn var(--dsw-duration-normal) var(--dsw-ease-out) both;
 }
@@ -197,6 +238,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  overflow: hidden;
 }
 
 @keyframes tabReveal {
@@ -212,6 +254,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding: 1px;
   animation: tabReveal var(--dsw-duration-fast) var(--dsw-ease-out) both;
 }
 
@@ -252,7 +295,7 @@
 
 .modeCard:focus-visible {
   outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 
 .modeCardActive {
@@ -321,11 +364,18 @@
 
 /* ==================== 3x3 Large Curated Preset Grid ==================== */
 
+.presetSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: tabReveal var(--dsw-duration-fast) var(--dsw-ease-out) both;
+}
+
 .presetGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  animation: tabReveal var(--dsw-duration-fast) var(--dsw-ease-out) both;
+  padding: 3px;
 }
 
 .presetBtn {
@@ -339,17 +389,18 @@
   border-radius: 24%;
   border: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-2);
-  overflow: visible;
+  overflow: hidden;
   cursor: pointer;
   touch-action: manipulation;
   transition:
     border-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
     transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .presetBtn:hover {
   border-color: var(--dsw-alias-border-l3);
-  transform: scale(1.03);
+  transform: scale(1.02);
 }
 
 .presetBtn:active {
@@ -358,7 +409,7 @@
 
 .presetBtn:focus-visible {
   outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
 .presetBtnActive {
@@ -374,14 +425,13 @@
   display: block;
   width: 100%;
   height: 100%;
-  border-radius: 22%;
   object-fit: cover;
 }
 
 .presetCheck {
   position: absolute;
-  right: -3px;
-  bottom: -3px;
+  right: 4px;
+  bottom: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -390,8 +440,22 @@
   border-radius: var(--dsw-radius-pill);
   background: var(--dsw-alias-state-business-primary);
   color: var(--dsw-alias-label-inverse, var(--dsw-alias-bg-base));
-  border: 2px solid var(--dsw-alias-bg-layer-1);
+  border: 1.5px solid var(--dsw-alias-bg-layer-1);
   pointer-events: none;
+}
+
+.presetCaption {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 16px;
+  padding: 0 4px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .errorText {
@@ -420,6 +484,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .trigger,
+  .triggerEditBadge,
   .modeCard,
   .presetBtn {
     transition: none;
@@ -428,7 +493,7 @@
   .popover,
   .popover[data-leaving],
   .modeList,
-  .presetGrid {
+  .presetSection {
     animation: none;
   }
 }

@@ -44,6 +44,7 @@ import {
 import {
   canAccessGroupSharedMemory,
   canConfigureGroupLeaderMode,
+  canConfigureGroupRoomAvatar,
   canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
@@ -53,6 +54,7 @@ import {
   visibleRoomMembers,
   type RemotePeerSummaryLike,
 } from "./derive.ts";
+import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import { CompactContextIcon, GroupUsagePopover } from "./GroupUsagePopover.tsx";
@@ -725,7 +727,20 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     <header className={css.header} data-window-drag>
       <div className={css.headerRow1}>
         <div className={css.headerIdentity}>
-          <GroupAvatarStack members={room.members} avatar={room.avatar} size="md" />
+          {canConfigureGroupRoomAvatar(room) ? (
+            <GroupAvatarPopover
+              room={room}
+              members={members}
+              groupStore={groupStore}
+              variant="header"
+              side="bottom"
+              align="start"
+              onNotify={setJumpHint}
+              t={t}
+            />
+          ) : (
+            <GroupAvatarStack members={room.members} avatar={room.avatar} size="md" />
+          )}
           <div className={css.headerTitleBlock}>
             <h1 className={css.roomTitle} title={room.title}>
               {room.title}

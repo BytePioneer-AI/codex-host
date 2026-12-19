@@ -31,7 +31,7 @@ import {
   parseGroupMaxAgentHopsInput,
   type RemotePeerSummaryLike,
 } from "./derive.ts";
-import { GroupAvatarPicker } from "./GroupAvatarPicker.tsx";
+import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
 import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { getRoomMemberConfigCache } from "./member-config-cache.ts";
@@ -429,53 +429,55 @@ export function GroupSettingsPopover({
                       </span>
                     )}
                   </div>
-                  <input
-                    id={nameInputId}
-                    type="text"
-                    className={css.textInput}
-                    value={nameDraft}
-                    onChange={(e) => {
-                      setNameDraft(e.target.value);
-                      setNameError(null);
-                    }}
-                    onCompositionStart={ime.onCompositionStart}
-                    onCompositionEnd={ime.onCompositionEnd}
-                    onBlur={() => {
-                      ime.onBlur();
-                      commitRoomName();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !ime.isComposing(e)) {
-                        e.preventDefault();
-                        commitRoomName();
-                        e.currentTarget.blur();
-                      } else if (e.key === "Escape" && nameDraft !== room.title) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setNameDraft(room.title);
+                  <div className={css.identityRow}>
+                    {canConfigureGroupRoomAvatar(room) && (
+                      <GroupAvatarPopover
+                        room={room}
+                        members={members}
+                        groupStore={groupStore}
+                        variant="inline"
+                        side="left"
+                        align="start"
+                        onSaved={triggerNameSavedFlash}
+                        onNotify={onNotify}
+                        t={t}
+                      />
+                    )}
+                    <input
+                      id={nameInputId}
+                      type="text"
+                      className={css.textInput}
+                      value={nameDraft}
+                      onChange={(e) => {
+                        setNameDraft(e.target.value);
                         setNameError(null);
-                      }
-                    }}
-                  />
+                      }}
+                      onCompositionStart={ime.onCompositionStart}
+                      onCompositionEnd={ime.onCompositionEnd}
+                      onBlur={() => {
+                        ime.onBlur();
+                        commitRoomName();
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !ime.isComposing(e)) {
+                          e.preventDefault();
+                          commitRoomName();
+                          e.currentTarget.blur();
+                        } else if (e.key === "Escape" && nameDraft !== room.title) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setNameDraft(room.title);
+                          setNameError(null);
+                        }
+                      }}
+                    />
+                  </div>
                   {nameError !== null && (
                     <div className={css.errorText} role="alert">
                       {nameError}
                     </div>
                   )}
                 </div>
-
-                {canConfigureGroupRoomAvatar(room) && (
-                  <>
-                    <div className={css.divider} />
-                    <GroupAvatarPicker
-                      room={room}
-                      members={members}
-                      groupStore={groupStore}
-                      onNotify={onNotify}
-                      t={t}
-                    />
-                  </>
-                )}
 
                 <div className={css.divider} />
 

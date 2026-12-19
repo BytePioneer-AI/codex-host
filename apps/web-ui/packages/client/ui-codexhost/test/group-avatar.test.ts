@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
 import { groupAvatarUrl, setGroupAvatarUrlResolver } from "@deepseek-ai/dsh-client-ui-primitives";
 import { canConfigureGroupRoomAvatar } from "../src/client/groups/derive.ts";
+import { tabForGroupAvatar } from "../src/client/groups/GroupAvatarPopover.tsx";
 import {
   GroupAvatarStack,
   partitionGroupMosaicRows,
@@ -132,5 +133,10 @@ describe("GroupAvatarStack modes & presets", () => {
     );
     expect(groupAvatarUrl("builtin:invalid")).toBe("");
     expect(groupAvatarUrl("stack")).toBe("");
+
+    expect(tabForGroupAvatar("mosaic")).toBe("auto");
+    expect(tabForGroupAvatar("stack")).toBe("auto");
+    expect(tabForGroupAvatar("builtin:otter-core-dev")).toBe("otter");
+    expect(tabForGroupAvatar("builtin:studio-core-dev")).toBe("studio");
   });
 });

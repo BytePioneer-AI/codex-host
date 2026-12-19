@@ -1,0 +1,571 @@
+/**
+ * Anchored Top-Layer Group Chat avatar popover with sliding 3-tab picker (mosaic/stack, Otter Workshop, Minimal Studio).
+ * Top-layer placement and directional transform-origin motion adapted from affectUI Popover (MIT):
+ * https://affectui.com/components/popover
+ */
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import clsx from "clsx";
+import {
+  BUILTIN_GROUP_AVATAR_OTTER_IDS,
+  BUILTIN_GROUP_AVATAR_STUDIO_IDS,
+  resolveGroupRoomAvatar,
+  type BuiltinGroupAvatarId,
+} from "@codexhost/shared-contracts/group-chat";
+import type { GroupMember, GroupRoom, GroupRoomAvatar } from "@codexhost/shared-contracts";
+import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
+import {
+  groupAvatarUrl,
+  IconCheckOutlineRegular,
+  PortalContainerProvider,
+  SegmentedTabs,
+  Tooltip,
+} from "@deepseek-ai/dsh-client-ui-primitives";
+import { GroupAvatarStack } from "./GroupAvatarStack.tsx";
+import type { GroupsLocaleKey } from "./locales.ts";
+import type { GroupStore } from "./store.ts";
+import css from "./GroupAvatarPopover.module.css";
+
+type AvatarTab = "auto" | "otter" | "studio";
+type PlacementSide = "bottom" | "top" | "left" | "right";
+type PlacementAlign = "start" | "center" | "end";
+
+const EXIT_DURATION_MS = 150;
+
+const PRESET_LABEL_KEYS: Readonly<Record<BuiltinGroupAvatarId, GroupsLocaleKey>> = {
+  "otter-core-dev": "settings.avatar.preset.coreDev",
+  "otter-design-studio": "settings.avatar.preset.designStudio",
+  "otter-architecture": "settings.avatar.preset.architecture",
+  "otter-release-ops": "settings.avatar.preset.releaseOps",
+  "otter-research": "settings.avatar.preset.research",
+  "otter-brainstorm": "settings.avatar.preset.brainstorm",
+  "otter-oncall-patrol": "settings.avatar.preset.oncallPatrol",
+  "otter-qa-debug": "settings.avatar.preset.qaDebug",
+  "otter-team-lounge": "settings.avatar.preset.teamLounge",
+  "studio-core-dev": "settings.avatar.preset.coreDev",
+  "studio-design-studio": "settings.avatar.preset.designStudio",
+  "studio-architecture": "settings.avatar.preset.architecture",
+  "studio-release-ops": "settings.avatar.preset.releaseOps",
+  "studio-research": "settings.avatar.preset.research",
+  "studio-brainstorm": "settings.avatar.preset.brainstorm",
+  "studio-oncall-patrol": "settings.avatar.preset.oncallPatrol",
+  "studio-qa-debug": "settings.avatar.preset.qaDebug",
+  "studio-team-lounge": "settings.avatar.preset.teamLounge",
+};
+
+export function tabForGroupAvatar(avatar: GroupRoomAvatar): AvatarTab {
+  if (avatar.startsWith("builtin:otter-")) return "otter";
+  if (avatar.startsWith("builtin:studio-")) return "studio";
+  return "auto";
+}
+
+function eventTargetsNode(event: Event, node: Node | null): boolean {
+  if (node === null) return false;
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+  if (path.includes(node)) return true;
+  return event.target instanceof Node && node.contains(event.target);
+}
+
+function showTopLayer(el: HTMLElement): void {
+  try {
+    if (
+      "showPopover" in el &&
+      typeof el.showPopover === "function" &&
+      !el.matches(":popover-open")
+    ) {
+      el.showPopover();
+    }
+  } catch {
+    /* Fallback to fixed positioning when Popover API is unavailable (e.g. jsdom). */
+  }
+}
+
+function hideTopLayer(el: HTMLElement): void {
+  try {
+    if (
+      "hidePopover" in el &&
+      typeof el.hidePopover === "function" &&
+      el.isConnected &&
+      el.matches(":popover-open")
+    ) {
+      el.hidePopover();
+    }
+  } catch {
+    /* Ignore already-closed popover state. */
+  }
+}
+
+function placePopover(
+  el: HTMLElement,
+  anchorRect: DOMRect,
+  preferredSide: PlacementSide,
+  preferredAlign: PlacementAlign,
+  gap: number,
+): void {
+  const pad = 10;
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = window.innerHeight;
+  el.style.maxHeight = "";
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  const room: Record<PlacementSide, number> = {
+    bottom: vh - anchorRect.bottom - gap - pad,
+    top: anchorRect.top - gap - pad,
+    right: vw - anchorRect.right - gap - pad,
+    left: anchorRect.left - gap - pad,
+  };
+  const flip: Record<PlacementSide, PlacementSide> = {
+    top: "bottom",
+    bottom: "top",
+    left: "right",
+    right: "left",
+  };
+
+  let side = preferredSide;
+  let align = preferredAlign;
+  const needed = side === "top" || side === "bottom" ? h : w;
+  if (room[side] < needed && room[flip[side]] > room[side]) {
+    side = flip[side];
+  }
+  if ((side === "left" || side === "right") && room[side] < w) {
+    side = room.bottom >= room.top ? "bottom" : "top";
+  }
+
+  let top: number;
+  let left: number;
+  if (side === "top" || side === "bottom") {
+    const fit = Math.min(h, Math.max(160, room[side]));
+    top = side === "bottom" ? anchorRect.bottom + gap : anchorRect.top - gap - fit;
+    left =
+      align === "start"
+        ? anchorRect.left
+        : align === "end"
+          ? anchorRect.right - w
+          : anchorRect.left + anchorRect.width / 2 - w / 2;
+    if (align === "start" && left + w > vw - pad && anchorRect.right - w >= pad) {
+      align = "end";
+      left = anchorRect.right - w;
+    } else if (align === "end" && left < pad && anchorRect.left + w <= vw - pad) {
+      align = "start";
+      left = anchorRect.left;
+    }
+    left = Math.min(Math.max(pad, left), Math.max(pad, vw - pad - w));
+    if (h > fit) el.style.maxHeight = `${fit}px`;
+  } else {
+    left = side === "right" ? anchorRect.right + gap : anchorRect.left - gap - w;
+    top =
+      align === "start"
+        ? anchorRect.top
+        : align === "end"
+          ? anchorRect.bottom - h
+          : anchorRect.top + anchorRect.height / 2 - h / 2;
+    if (align === "start" && top + h > vh - pad && anchorRect.bottom - h >= pad) {
+      align = "end";
+      top = anchorRect.bottom - h;
+    } else if (align === "end" && top < pad && anchorRect.top + h <= vh - pad) {
+      align = "start";
+      top = anchorRect.top;
+    }
+    top = Math.min(Math.max(pad, top), Math.max(pad, vh - pad - h));
+    if (h > vh - 2 * pad) el.style.maxHeight = `${vh - 2 * pad}px`;
+  }
+
+  el.style.top = `${Math.round(top)}px`;
+  el.style.left = `${Math.round(left)}px`;
+  el.dataset.side = side;
+  el.dataset.align = align;
+}
+
+export interface GroupAvatarPopoverProps {
+  readonly room: GroupRoom;
+  readonly members: readonly GroupMember[];
+  readonly groupStore: GroupStore;
+  readonly variant: "header" | "inline";
+  readonly side?: PlacementSide | undefined;
+  readonly align?: PlacementAlign | undefined;
+  readonly onSaved?: (() => void) | undefined;
+  readonly onNotify: (message: string) => void;
+  readonly t: TranslateNS<"codexhostGroups">;
+}
+
+export function GroupAvatarPopover({
+  room,
+  members,
+  groupStore,
+  variant,
+  side = "bottom",
+  align = "start",
+  onSaved,
+  onNotify,
+  t,
+}: GroupAvatarPopoverProps): ReactNode {
+  const savedAvatar = resolveGroupRoomAvatar(room.avatar);
+  const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const [activeTab, setActiveTab] = useState<AvatarTab>(() => tabForGroupAvatar(savedAvatar));
+  const [pendingAvatar, setPendingAvatar] = useState<GroupRoomAvatar | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [panelEl, setPanelEl] = useState<HTMLDivElement | null>(null);
+
+  const tabsId = useId();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const exitTimerRef = useRef<number | null>(null);
+  const activeRoomIdRef = useRef(room.roomId);
+  activeRoomIdRef.current = room.roomId;
+  const requestSeqRef = useRef(0);
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+
+  const selectedAvatar = pendingAvatar ?? savedAvatar;
+
+  const clearExitTimer = useCallback((): void => {
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+  }, []);
+
+  const closePopover = useCallback((): void => {
+    setOpen(false);
+  }, []);
+
+  const togglePopover = useCallback((): void => {
+    setOpen((prev) => {
+      if (!prev) {
+        setActiveTab(tabForGroupAvatar(selectedAvatar));
+        setErrorText(null);
+      }
+      return !prev;
+    });
+  }, [selectedAvatar]);
+
+  useEffect(() => {
+    requestSeqRef.current += 1;
+    clearExitTimer();
+    setOpen(false);
+    setMounted(false);
+    setLeaving(false);
+    setPendingAvatar(null);
+    setErrorText(null);
+  }, [room.roomId, clearExitTimer]);
+
+  useEffect(() => {
+    if (open) {
+      clearExitTimer();
+      setMounted(true);
+      setLeaving(false);
+      return;
+    }
+    if (!mounted) return;
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      if (panelRef.current) hideTopLayer(panelRef.current);
+      setMounted(false);
+      setLeaving(false);
+      return;
+    }
+    setLeaving(true);
+    exitTimerRef.current = window.setTimeout(() => {
+      exitTimerRef.current = null;
+      if (panelRef.current) hideTopLayer(panelRef.current);
+      setMounted(false);
+      setLeaving(false);
+    }, EXIT_DURATION_MS);
+  }, [open, mounted, clearExitTimer]);
+
+  useEffect(() => () => clearExitTimer(), [clearExitTimer]);
+
+  useLayoutEffect(() => {
+    const el = panelRef.current;
+    if (!mounted || !el) return;
+    showTopLayer(el);
+    const update = (): void => {
+      const anchor = triggerRef.current;
+      if (anchor) placePopover(el, anchor.getBoundingClientRect(), side, align, 8);
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    ro?.observe(el);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+      ro?.disconnect();
+      hideTopLayer(el);
+    };
+  }, [mounted, side, align]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (
+        !eventTargetsNode(event, panelRef.current) &&
+        !eventTargetsNode(event, triggerRef.current)
+      ) {
+        closePopover();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closePopover();
+      triggerRef.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open, closePopover]);
+
+  const selectAvatar = useCallback(
+    (nextAvatar: GroupRoomAvatar): void => {
+      if (nextAvatar === selectedAvatar) return;
+      const targetRoomId = activeRoomIdRef.current;
+      const reqSeq = ++requestSeqRef.current;
+      setPendingAvatar(nextAvatar);
+      setErrorText(null);
+
+      void groupStore
+        .updateRoom({ roomId: targetRoomId, avatar: nextAvatar })
+        .then(() => {
+          if (activeRoomIdRef.current !== targetRoomId || requestSeqRef.current !== reqSeq) return;
+          setPendingAvatar(null);
+          onSavedRef.current?.();
+        })
+        .catch((err: unknown) => {
+          if (activeRoomIdRef.current !== targetRoomId || requestSeqRef.current !== reqSeq) return;
+          setPendingAvatar(null);
+          const msg = translateRef.current("settings.avatar.saveFailed", {
+            message: err instanceof Error ? err.message : String(err),
+          });
+          setErrorText(msg);
+          onNotifyRef.current(msg);
+        });
+    },
+    [groupStore, selectedAvatar],
+  );
+
+  const renderPresetGrid = (
+    ids: readonly BuiltinGroupAvatarId[],
+    seriesLabel: string,
+    seriesKey: "otter" | "studio",
+  ): ReactNode => (
+    <div
+      key={seriesKey}
+      className={css.presetGrid}
+      role="group"
+      aria-label={seriesLabel}
+      data-group-avatar-series={seriesKey}
+    >
+      {ids.map((id) => {
+        const ref: GroupRoomAvatar = `builtin:${id}`;
+        const active = selectedAvatar === ref;
+        const label = t(PRESET_LABEL_KEYS[id]);
+        const src = groupAvatarUrl(ref);
+        return (
+          <Tooltip key={id} label={label} side="top">
+            <button
+              type="button"
+              className={clsx(css.presetBtn, active && css.presetBtnActive)}
+              aria-label={`${seriesLabel} · ${label}`}
+              aria-pressed={active}
+              data-group-avatar-option={ref}
+              onClick={() => selectAvatar(ref)}
+            >
+              <img
+                src={src}
+                alt=""
+                className={css.presetImg}
+                draggable={false}
+                loading="lazy"
+                decoding="async"
+              />
+              {active && (
+                <span className={css.presetCheck} aria-hidden="true">
+                  <IconCheckOutlineRegular size={9} />
+                </span>
+              )}
+            </button>
+          </Tooltip>
+        );
+      })}
+    </div>
+  );
+
+  const isStack = selectedAvatar === "stack";
+  const triggerSize = variant === "header" ? "md" : isStack ? "xs" : "md";
+
+  return (
+    <span className={css.anchorWrap}>
+      <Tooltip label={t("settings.avatar.change")} side={variant === "header" ? "bottom" : "top"}>
+        <button
+          ref={triggerRef}
+          type="button"
+          className={clsx(
+            css.trigger,
+            variant === "header" ? css.triggerHeader : css.triggerInline,
+            isStack && css.triggerWide,
+            open && css.triggerActive,
+          )}
+          aria-label={t("settings.avatar.change")}
+          aria-expanded={open}
+          aria-haspopup="dialog"
+          data-group-avatar-trigger={variant}
+          onClick={(event) => {
+            event.stopPropagation();
+            togglePopover();
+          }}
+        >
+          <GroupAvatarStack members={members} avatar={selectedAvatar} size={triggerSize} />
+        </button>
+      </Tooltip>
+
+      {mounted && (
+        <div
+          ref={(node) => {
+            panelRef.current = node;
+            setPanelEl(node);
+          }}
+          popover="manual"
+          role="dialog"
+          aria-label={t("settings.avatar")}
+          className={css.popover}
+          data-leaving={leaving ? "" : undefined}
+          data-group-avatar-picker=""
+          onClick={(event) => event.stopPropagation()}
+        >
+          <PortalContainerProvider container={panelEl}>
+            <div className={css.tabsWrap}>
+              <SegmentedTabs<AvatarTab>
+                label={t("settings.avatar")}
+                value={activeTab}
+                onChange={setActiveTab}
+                className={css.tabs}
+                items={[
+                  {
+                    value: "auto",
+                    id: `${tabsId}-auto`,
+                    panelId: `${tabsId}-panel-auto`,
+                    label: t("settings.avatar.tab.auto"),
+                  },
+                  {
+                    value: "otter",
+                    id: `${tabsId}-otter`,
+                    panelId: `${tabsId}-panel-otter`,
+                    label: t("settings.avatar.tab.otter"),
+                  },
+                  {
+                    value: "studio",
+                    id: `${tabsId}-studio`,
+                    panelId: `${tabsId}-panel-studio`,
+                    label: t("settings.avatar.tab.studio"),
+                  },
+                ]}
+              />
+            </div>
+
+            <div
+              id={`${tabsId}-panel-${activeTab}`}
+              role="tabpanel"
+              aria-labelledby={`${tabsId}-${activeTab}`}
+              className={css.panelBody}
+            >
+              {activeTab === "auto" ? (
+                <div
+                  key="auto"
+                  className={css.modeList}
+                  role="group"
+                  aria-label={t("settings.avatar.group.auto")}
+                  data-group-avatar-series="auto"
+                >
+                  <button
+                    type="button"
+                    className={clsx(
+                      css.modeCard,
+                      selectedAvatar === "mosaic" && css.modeCardActive,
+                    )}
+                    aria-pressed={selectedAvatar === "mosaic"}
+                    data-group-avatar-option="mosaic"
+                    onClick={() => selectAvatar("mosaic")}
+                  >
+                    <span className={css.modePreview}>
+                      <GroupAvatarStack members={members} avatar="mosaic" size="lg" />
+                    </span>
+                    <span className={css.modeCopy}>
+                      <span className={css.modeTitle}>{t("settings.avatar.mode.mosaic")}</span>
+                      <span className={css.modeDesc}>{t("settings.avatar.mode.mosaicDesc")}</span>
+                    </span>
+                    {selectedAvatar === "mosaic" && (
+                      <span className={css.modeCheck} aria-hidden="true">
+                        <IconCheckOutlineRegular size={12} />
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    className={clsx(css.modeCard, selectedAvatar === "stack" && css.modeCardActive)}
+                    aria-pressed={selectedAvatar === "stack"}
+                    data-group-avatar-option="stack"
+                    onClick={() => selectAvatar("stack")}
+                  >
+                    <span className={css.modePreview}>
+                      <GroupAvatarStack members={members} avatar="stack" size="sm" />
+                    </span>
+                    <span className={css.modeCopy}>
+                      <span className={css.modeTitle}>{t("settings.avatar.mode.stack")}</span>
+                      <span className={css.modeDesc}>{t("settings.avatar.mode.stackDesc")}</span>
+                    </span>
+                    {selectedAvatar === "stack" && (
+                      <span className={css.modeCheck} aria-hidden="true">
+                        <IconCheckOutlineRegular size={12} />
+                      </span>
+                    )}
+                  </button>
+                </div>
+              ) : activeTab === "otter" ? (
+                renderPresetGrid(
+                  BUILTIN_GROUP_AVATAR_OTTER_IDS,
+                  t("settings.avatar.group.otter"),
+                  "otter",
+                )
+              ) : (
+                renderPresetGrid(
+                  BUILTIN_GROUP_AVATAR_STUDIO_IDS,
+                  t("settings.avatar.group.studio"),
+                  "studio",
+                )
+              )}
+
+              {errorText !== null && (
+                <div className={css.errorText} role="alert" data-group-avatar-error="">
+                  {errorText}
+                </div>
+              )}
+            </div>
+          </PortalContainerProvider>
+        </div>
+      )}
+    </span>
+  );
+}

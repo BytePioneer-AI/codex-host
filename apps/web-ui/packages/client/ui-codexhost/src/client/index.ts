@@ -222,7 +222,12 @@ import {
   stopShellBadge,
   type ShellBadgeSource,
 } from "./shell-badge.ts";
-import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
+import {
+  getAndroidNotificationPort,
+  getShellNotificationBridge,
+  isNativeShell,
+  type ShellNotificationClickPayload,
+} from "./shell-notifications.ts";
 import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
   formatZoomShortcutHint,
@@ -1127,15 +1132,14 @@ export function apply(ctx: ClientContext): void {
         ),
       "ui-codexhost: bind group sidebar source",
     );
+    const mainSessionId = (list: ReturnType<typeof scope.sessions.list.getSnapshot>) =>
+      Object.values(list.byId).find((item) => (item.retainedBy.mainView ?? 0) > 0)?.id;
     scope.effect(
       () =>
         scope.sessions.list.subscribe(() => {
           const list = scope.sessions.list.getSnapshot();
           groupStore.reconcileSessionList(list);
-          const activeSessionId = Object.values(list.byId).find(
-            (item) => (item.retainedBy.mainView ?? 0) > 0,
-          )?.id;
-          groupStore.reconcileActiveSession(activeSessionId);
+          groupStore.reconcileActiveSession(mainSessionId(list));
         }),
       "ui-codexhost: reconcile group return banner and hidden subsessions",
     );
@@ -1213,6 +1217,42 @@ export function apply(ctx: ClientContext): void {
       const activeId = snap.activeRoomId ?? snap.rooms[0]?.roomId ?? null;
       return activeId === null ? undefined : snap.rooms.find((r) => r.roomId === activeId);
     };
+    scope.effect(() => {
+      const bridge = getAndroidNotificationPort();
+      if (!bridge) return () => {};
+      let last: string | undefined;
+      const sync = () => {
+        let target = "";
+        if (document.visibilityState === "visible" && document.hasFocus()) {
+          const room = getActiveGroupRoom();
+          if (room && groupStore.isViewingRoom(room.roomId)) {
+            target = `room:${room.roomId}`;
+          } else if (!isMainViewCoveredByPanel(scope.layout.panelInfo.getSnapshot().activePanelId)) {
+            const session = mainSessionId(scope.sessions.list.getSnapshot());
+            if (session) target = `session:${session}`;
+          }
+        }
+        if (target === last) return;
+        bridge.postMessage(target);
+        last = target;
+      };
+      const offSessions = scope.sessions.list.subscribe(sync);
+      const offPanel = scope.layout.panelInfo.subscribe(sync);
+      const offGroups = groupStore.store.subscribe(sync);
+      window.addEventListener("focus", sync);
+      window.addEventListener("blur", sync);
+      document.addEventListener("visibilitychange", sync);
+      sync();
+      return () => {
+        offSessions();
+        offPanel();
+        offGroups();
+        window.removeEventListener("focus", sync);
+        window.removeEventListener("blur", sync);
+        document.removeEventListener("visibilitychange", sync);
+        bridge.postMessage("");
+      };
+    }, "ui-codexhost: Android notification visibility");
     const getSessionCwd = (sessionId: SessionId) =>
       scope.sessions.list.getSnapshot().byId[sessionId]?.cwd;
     const isSessionKnown = (sessionId: SessionId): boolean =>
@@ -2213,6 +2253,10 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: suppress main auto-read while covered by a panel",
     );
   });
+  const openNotification = ({ roomId, sessionId }: ShellNotificationClickPayload): void => {
+    if (typeof roomId === "string" && roomId.length > 0) openGroupRoom(roomId);
+    else if (typeof sessionId === "string" && sessionId.length > 0) navigateRelated(sessionId);
+  };
   const shellNotifications = getShellNotificationBridge();
   if (shellNotifications !== undefined) {
     const mainViewSource = {
@@ -2306,12 +2350,7 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: shell notifications delivery",
     );
     ctx.effect(
-      () =>
-        shellNotifications.onClick(({ sessionId, roomId }) => {
-          if (typeof roomId === "string" && roomId.length > 0) openGroupRoom(roomId);
-          else if (typeof sessionId === "string" && sessionId.length > 0)
-            navigateRelated(sessionId);
-        }),
+      () => shellNotifications.onClick(openNotification),
       "ui-codexhost: shell notification clicks",
     );
   }
@@ -2381,15 +2420,22 @@ export function apply(ctx: ClientContext): void {
     navigateRelated(parsed.sessionId);
   };
   openFromUrl();
+  ctx.effect(() => {
+    const port = getAndroidNotificationPort();
+    if (!port) return () => {};
+    port.onmessage = ({ data }) => {
+      if (data.startsWith("room:")) openNotification({ roomId: data.slice(5) });
+      else if (data.startsWith("session:")) openNotification({ sessionId: data.slice(8) });
+    };
+    port.postMessage("listen");
+    return () => {
+      port.postMessage("unlisten");
+      port.onmessage = null;
+    };
+  }, "ui-codexhost: Android notification clicks");
   const onMessage = (event: MessageEvent): void => {
     const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
-    if (data?.type === "codexhost/open-session") {
-      if (typeof data.roomId === "string" && data.roomId.length > 0) {
-        openGroupRoom(data.roomId);
-      } else if (typeof data.sessionId === "string" && data.sessionId.length > 0) {
-        navigateRelated(data.sessionId);
-      }
-    }
+    if (data?.type === "codexhost/open-session") openNotification(data);
   };
   if (getShellNotificationBridge() === undefined && "serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", onMessage);

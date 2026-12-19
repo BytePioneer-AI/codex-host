@@ -68,6 +68,7 @@ internal class HostListActivity : NativeActivity() {
         val openPair = { if (!deleting) startActivity(Intent(this, PairHostActivity::class.java)) }
         findViewById<MaterialButton>(R.id.emptyAddButton).setOnClickListener { openPair() }
         findViewById<MaterialButton>(R.id.addHostButton).setOnClickListener { openPair() }
+        findViewById<MaterialButton>(R.id.notificationsButton).setOnClickListener { showNotificationSettings() }
         findViewById<MaterialButton>(R.id.checkUpdateButton).setOnClickListener {
             HostActions.checkForUpdates(this, { checking }, { checking = it }, ::openInBrowser)
         }

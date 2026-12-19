@@ -1,0 +1,73 @@
+package ai.bytepioneer.codexhost.android
+
+import android.content.Intent
+import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import ai.bytepioneer.codexhost.android.core.NotificationPolicy
+import ai.bytepioneer.codexhost.android.core.Origin
+
+internal class NotificationBridge(
+    private val activity: NativeActivity,
+    private val pageVisible: () -> Boolean,
+) {
+    private var port: JavaScriptReplyProxy? = null
+    private var host: String? = null
+    private var target: String? = null
+    val resumed get() = host != null
+
+    fun resume(id: String) {
+        if (host != null && host != id) reset()
+        host = id
+        refresh()
+    }
+
+    fun pause() {
+        if (TaskNotifications.visible?.first == host) TaskNotifications.visible = null
+        host = null
+    }
+
+    fun refresh() {
+        val id = host ?: return
+        TaskNotifications.visible = target?.takeIf { activity.hasWindowFocus() && pageVisible() }?.let { id to it }
+    }
+
+    fun reset() {
+        port = null
+        target = null
+        refresh()
+    }
+
+    // Older pages use the existing URL deep link when no click listener is registered.
+    fun open(intent: Intent): Boolean {
+        val destination = NotificationPolicy.destination(
+            intent.getStringExtra(DirectNotificationService.SESSION),
+            intent.getStringExtra(DirectNotificationService.ROOM),
+        ) ?: return true
+        val listener = port ?: return false
+        if (!pageVisible() || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
+        return runCatching { listener.postMessage(destination) }.isSuccess
+    }
+
+    fun install(view: WebView, origin: Origin, current: () -> Boolean) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        WebViewCompat.addWebMessageListener(
+            view, "__codexhostAndroidNotifications", setOf(origin.address),
+        ) { _, message, source, mainFrame, proxy ->
+            if (!mainFrame || !current() || Origin.parse(source.toString()) != origin ||
+                message.type != WebMessageCompat.TYPE_STRING
+            ) return@addWebMessageListener
+            when (val data = message.data.orEmpty()) {
+                "listen" -> port = proxy
+                "unlisten" -> port = null
+                "settings" -> if (view.hasWindowFocus() && pageVisible()) activity.showNotificationSettings()
+                else -> {
+                    target = data.takeIf { it.length <= 4096 && (it.startsWith("session:") || it.startsWith("room:")) }
+                    refresh()
+                }
+            }
+        }
+    }
+}

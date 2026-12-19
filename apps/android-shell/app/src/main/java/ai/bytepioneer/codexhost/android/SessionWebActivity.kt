@@ -204,6 +204,7 @@ internal class SessionWebActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         id = intent.getStringExtra(EXTRA_ID).orEmpty()
+        if (TaskNotifications.current != null && TaskNotifications.current != id) TaskNotifications.follow(this, null)
         setContentView(R.layout.activity_session_web)
 
         rootContainer = findViewById(R.id.rootContainer)
@@ -263,13 +264,30 @@ internal class SessionWebActivity : NativeActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         val targetId = intent.getStringExtra(EXTRA_ID).orEmpty()
-        if (targetId.isNotBlank()) switchToHost(targetId)
+        if (targetId.isBlank() || deleting) return
+        setIntent(intent)
+        switchToHost(targetId)
+    }
+
+    private val notifications = NotificationBridge(this) {
+        !coverActive && !failed && !revoked && web?.isVisible == true
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        notifications.refresh()
+    }
+
+    override fun onPause() {
+        notifications.pause()
+        super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        notifications.resume(id)
+        if (sessionState == SessionState.CONNECTED && !failed && !revoked) followConnectedHost()
         refreshHostUi()
         if (reconnectOnResume && !revoked) {
             reconnectOnResume = false
@@ -317,14 +335,34 @@ internal class SessionWebActivity : NativeActivity() {
             }
     }
 
+    private fun followConnectedHost() {
+        if (!notifications.resumed) return
+        val allowed = origin?.let { it.secure || ai.bytepioneer.codexhost.android.core.NetworkSecurityPolicy.isPrivateOrLoopback(it) } == true
+        TaskNotifications.follow(this, id.takeIf { activeRelayV2 == null && allowed })
+    }
+
     private fun refreshHostUi() {
         updateHostNameCache()
         if (switcherSheet.isShowing) switcherSheet.refresh()
     }
 
+    private fun clearNotificationTarget() {
+        intent.data = null
+        intent.removeExtra(DirectNotificationService.SESSION)
+        intent.removeExtra(DirectNotificationService.ROOM)
+    }
+
     private fun switchToHost(targetId: String) {
         switcherSheet.dismiss()
-        if (targetId == id && !revoked && !failed) return
+        if (targetId == id && !revoked && !failed) {
+            if (intent.data?.scheme != "codexhost") return
+            if (notifications.open(intent)) {
+                clearNotificationTarget()
+                return
+            }
+        }
+        if (targetId != id && intent.getStringExtra(EXTRA_ID) != targetId) clearNotificationTarget()
+        if (notifications.resumed) notifications.resume(targetId)
         connection?.cancel()
         connection = null
         fallbackJob?.cancel()
@@ -336,6 +374,7 @@ internal class SessionWebActivity : NativeActivity() {
             runCatching { BrowserBoundary.block(proxyOwner, uiExecutor) }
             networkConfigured = false
         }
+        if (targetId != id) TaskNotifications.follow(this, null)
         id = targetId
         intent.putExtra(EXTRA_ID, targetId)
         origin = null
@@ -431,8 +470,13 @@ internal class SessionWebActivity : NativeActivity() {
                 if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
                 val browser = web ?: createWebView(selected, relayV2, relayOrigin)
                 val targetUrl = relayV2?.buildUrl(selected, key = token, name = stored.profile.name)
-                    ?: selected.url.toString()
+                    ?: ai.bytepioneer.codexhost.android.core.DirectEvents.destination(
+                        selected,
+                        intent.getStringExtra(DirectNotificationService.SESSION),
+                        intent.getStringExtra(DirectNotificationService.ROOM),
+                    ).toString()
                 browser.loadUrl(targetUrl)
+                clearNotificationTarget()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -467,6 +511,7 @@ internal class SessionWebActivity : NativeActivity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
         }
+        notifications.install(view, selected) { web === view }
         view.addJavascriptInterface(AndroidHostSwitcherBridge(view, themeGeneration), BRIDGE_NAME)
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {
@@ -563,15 +608,24 @@ internal class SessionWebActivity : NativeActivity() {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
             blockForeignRequest(request, selected, extraSubresourceOrigins)
 
+        override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+            if (view === web) {
+                notifications.reset()
+            }
+        }
+
         override fun onPageCommitVisible(view: WebView, url: String) {
             if (web !== view || failed || Origin.parse(url) != selected) return
             authRecovery = authRecovery.onPageVisible(SystemClock.elapsedRealtime())
             retryWhenOnline = false
             reconnectOnResume = false
             sessionState = SessionState.CONNECTED
+            followConnectedHost()
             updatePillStatusDot()
             coverActive = false
             view.isVisible = true
+            if (!opened && !switcherSheet.isShowing) view.requestFocus()
+            notifications.refresh()
             revealWebViewOverCover()
             chromeThemeState.onPageCommitVisible(themeGeneration)?.let(::applyWebChromeTheme)
             if (!themeSyncScriptInstalled || !chromeThemeState.hasAppliedTheme) {
@@ -797,6 +851,7 @@ internal class SessionWebActivity : NativeActivity() {
 
     private fun showCoverImmediately() {
         coverActive = true
+        notifications.refresh()
         cover.animate().cancel()
         cover.alpha = 1f
         cover.isVisible = true
@@ -849,6 +904,7 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private fun showRevoked() {
+        DirectNotificationService.stop(this, id)
         revoked = true
         retry.setText(R.string.scan_again)
         showError(R.string.token_invalid)
@@ -946,6 +1002,7 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private fun closeWebView() {
+        notifications.reset()
         opened = false
         pageFinishedAtMillis = null
         chromeThemeState.invalidateSession()

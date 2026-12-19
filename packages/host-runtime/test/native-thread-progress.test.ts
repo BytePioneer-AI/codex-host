@@ -653,6 +653,85 @@ it("clears waiting progress after a native request is answered but keeps it when
   });
 });
 
+it("notifies clients when an auto error response clears waiting progress", async () => {
+  const events = new ClientChannelEvents();
+  const status: JsonObject = { type: "active", activeFlags: [] };
+  const pageTurn: JsonObject = { id: "turn-1", status: "inProgress", items: [], itemsView: "full" };
+  const request = vi.fn(async (method: string): Promise<NativeClientReply> => {
+    if (method === "thread/resume") return { result: {} };
+    if (method === "thread/read")
+      return {
+        result: {
+          thread: {
+            id: "thread",
+            cwd: "/tmp",
+            modelProvider: "openai",
+            createdAt: 1,
+            updatedAt: 1,
+            status,
+          },
+        },
+      };
+    if (method === "thread/turns/list") return { result: { data: [pageTurn], nextCursor: null } };
+    throw new Error(method);
+  });
+  const pendingResponses: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  const respond = vi.fn(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        pendingResponses.push({ resolve, reject });
+      }),
+  );
+  const channel = new NativeClientChannel({ events, request, respond });
+  channel.observeMessage(itemStarted("commandExecution"));
+  const resolved: Array<{ threadId: string; method: string }> = [];
+  const unsubscribe = events.subscribe((event) => {
+    if (event.type === "changed" && event.method === "serverRequest/resolved")
+      resolved.push({ threadId: event.threadId, method: event.method });
+  });
+  const secretRequest = (id: number): JsonObject => ({
+    id,
+    method: "item/tool/requestUserInput",
+    params: {
+      threadId: "thread",
+      turnId: "turn-1",
+      questions: [{ id: "secret", question: "Secret", isSecret: true }],
+    },
+  });
+  const flush = () => new Promise<void>((done) => setImmediate(done));
+
+  // Web cannot render secret questions, so the Host answers with an automatic error.
+  channel.observeMessage(secretRequest(91));
+  expect(respond).toHaveBeenCalledWith(91, null, { code: -32601, message: expect.any(String) });
+  const whilePending = await channel.snapshot("thread", {});
+  expect(whilePending.threadProgress).toMatchObject({ turnId: "turn-1", stage: "awaitingInput" });
+  expect(whilePending.interactions).toEqual([]);
+  expect(resolved).toEqual([]);
+
+  pendingResponses[0]?.resolve();
+  await flush();
+  expect(resolved).toEqual([{ threadId: "thread", method: "serverRequest/resolved" }]);
+  expect((await channel.snapshot("thread", {})).threadProgress).toEqual({
+    turnId: "turn-1",
+    stage: "toolStarted",
+    atMs: 1_000,
+  });
+
+  // A failed automatic response leaves the outcome unknown: waiting stays and no event fires.
+  channel.observeMessage(secretRequest(92));
+  expect(respond).toHaveBeenCalledWith(92, null, { code: -32601, message: expect.any(String) });
+  expect((await channel.snapshot("thread", {})).threadProgress).toMatchObject({
+    stage: "awaitingInput",
+  });
+  pendingResponses[1]?.reject(new Error("native response failed"));
+  await flush();
+  expect(resolved).toEqual([{ threadId: "thread", method: "serverRequest/resolved" }]);
+  expect((await channel.snapshot("thread", {})).threadProgress).toMatchObject({
+    stage: "awaitingInput",
+  });
+  unsubscribe();
+});
+
 it("keeps progress started during a snapshot read over the stale snapshot status", async () => {
   const events = new ClientChannelEvents();
   let status: JsonObject = { type: "idle" };

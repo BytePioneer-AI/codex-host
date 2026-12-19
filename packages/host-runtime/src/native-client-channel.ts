@@ -678,7 +678,10 @@ export class NativeClientChannel {
       const requestId = value.id;
       void this.#host
         .respond(requestId, null, { code: -32601, message })
-        .then(() => this.#progress.observeRequestAnswered(requestId))
+        .then(() => {
+          this.#progress.observeRequestAnswered(requestId);
+          if (threadId) this.#host.events.changed(threadId, "serverRequest/resolved");
+        })
         .catch(() => undefined);
       if (threadId) {
         this.#interactionErrors.set(threadId, message);

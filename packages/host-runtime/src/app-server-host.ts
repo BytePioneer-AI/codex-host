@@ -52,6 +52,7 @@ import {
 } from "./external-thread-prewarms.js";
 import { SkillLibrary } from "@codexhost/skill-library";
 import { SKILLS_LIST_METHOD, SKILLS_CHANGED_METHOD } from "@codexhost/shared-contracts";
+import { resolveThreadDisplayName, subagentIdentity } from "@codexhost/shared-contracts";
 import { handleSkillsList } from "./skill-library-host.js";
 import {
   EXTERNAL_RESUME_INTERRUPTED_UNSUPPORTED,
@@ -3590,7 +3591,7 @@ export class AppServerHost {
       }
       const thread = reply.result.thread;
       return {
-        title: typeof thread.name === "string" ? thread.name : "",
+        title: resolveThreadDisplayName({ name: thread.name }, subagentIdentity(thread)),
         cwd: typeof thread.cwd === "string" ? thread.cwd : "",
         updatedAt:
           typeof thread.updatedAt === "number" && Number.isFinite(thread.updatedAt)

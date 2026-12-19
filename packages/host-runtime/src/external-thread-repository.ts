@@ -90,6 +90,11 @@ export interface ExternalThreadStore extends GroupRoomStore {
     delegationId: HostThreadId,
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1>;
+  reparentDelegations?(
+    fromParentHostThreadId: HostThreadId,
+    toParentHostThreadId: HostThreadId,
+    options?: { onError?: (error: unknown, delegationId: HostThreadId) => void },
+  ): Promise<StoredDelegationRecordV1[]>;
   removeDelegation(delegationId: HostThreadId): Promise<void>;
   createProvisional(input: CreateProvisionalThreadInput): Promise<StoredThreadRecordV1>;
   commitReady(input: CommitReadyThreadInput): Promise<StoredThreadRecordV1>;
@@ -535,6 +540,16 @@ export class ExternalThreadRepository {
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1> {
     return this.store.setDelegationStatus(delegationId, status);
+  }
+
+  reparentDelegations(
+    fromParentHostThreadId: HostThreadId,
+    toParentHostThreadId: HostThreadId,
+    options?: { onError?: (error: unknown, delegationId: HostThreadId) => void },
+  ): Promise<StoredDelegationRecordV1[]> {
+    return this.store.reparentDelegations
+      ? this.store.reparentDelegations(fromParentHostThreadId, toParentHostThreadId, options)
+      : Promise.resolve([]);
   }
 
   removeDelegation(delegationId: HostThreadId): Promise<void> {

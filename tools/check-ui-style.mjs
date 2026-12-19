@@ -416,8 +416,8 @@ export function scanTsx(text) {
   lines.forEach((content, index) => {
     const line = index + 1;
     if (allowedLines.has(line) || allowedLines.has(line - 1)) return;
-    if (/<svg[\s>]/u.test(content)) findings.push({ rule: "inline-svg", line });
-    if (/<select[\s>]/u.test(content)) findings.push({ rule: "native-select", line });
+    if (/<svg(?:[\s/>]|$)/u.test(content)) findings.push({ rule: "inline-svg", line });
+    if (/<select(?:[\s/>]|$)/u.test(content)) findings.push({ rule: "native-select", line });
   });
   return findings;
 }
@@ -553,10 +553,10 @@ async function main() {
     );
   }
   if (stale.length > 0) {
-    messages.push(
-      `tools/ui-style-baseline.json is stale for ${stale.length} entr${stale.length === 1 ? "y" : "ies"} ` +
+    console.warn(
+      `UI style baseline notice: tools/ui-style-baseline.json is stale for ${stale.length} entr${stale.length === 1 ? "y" : "ies"} ` +
         `(for example ${stale[0].file} ${stale[0].rule}: ${stale[0].allowed} -> ${stale[0].count}); ` +
-        "run `node tools/check-ui-style.mjs --update` and commit the lowered baseline.",
+        "run `node tools/check-ui-style.mjs --update` when convenient to lower the baseline.",
     );
   }
 

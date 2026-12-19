@@ -66,12 +66,20 @@ describe("UI style scanning", () => {
       "const note = `avoid <select> elements`;",
       "<p>Don't</p><select value={v}><option>can't</option></select>",
       "<svg viewBox='0 0 16 16' xmlns=\"http://www.w3.org/2000/svg\">",
+      "<svg",
+      "  viewBox='0 0 16 16'",
+      "/>",
+      "<select",
+      "  value={v}",
+      "/>",
       "{/* ui-style-allow: chart canvas */}",
       "<svg width={4} />",
     ].join("\n");
     expect(scanTsx(source)).toEqual([
       { rule: "native-select", line: 5 },
       { rule: "inline-svg", line: 6 },
+      { rule: "inline-svg", line: 7 },
+      { rule: "native-select", line: 10 },
     ]);
   });
 
@@ -106,7 +114,7 @@ describe("UI style baseline", () => {
     });
   });
 
-  it("reports a stale baseline once findings are removed", () => {
+  it("reports a stale baseline separately without regressions once findings are removed", () => {
     expect(compareToBaseline({ "a.css": { color: 1 } }, baseline)).toEqual({
       regressions: [],
       stale: [

@@ -28,6 +28,9 @@
       "color": 4,
       "font-size": 1
     },
+    "apps/web-ui/packages/client/ui-brand-official/src/client/Brand.tsx": {
+      "inline-svg": 2
+    },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/AssistantMarkdown.module.css": {
       "radius": 1,
       "font-size": 1
@@ -98,6 +101,9 @@
     "apps/web-ui/packages/client/ui-chat/src/client/chat/ReasoningRow.module.css": {
       "radius": 1
     },
+    "apps/web-ui/packages/client/ui-chat/src/client/chat/RunningIndicator.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/ThreadWatchNotice.module.css": {
       "radius": 1
     },
@@ -116,6 +122,9 @@
     "apps/web-ui/packages/client/ui-chat/src/client/chat/TurnTriggerNodeView.module.css": {
       "duration": 3
     },
+    "apps/web-ui/packages/client/ui-chat/src/client/chat/handoff-utils.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-chat/src/client/settings/PreferenceRow.module.css": {
       "font-size": 4
     },
@@ -123,6 +132,9 @@
       "font-size": 2,
       "radius": 1,
       "color": 1
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/AndroidHostSwitcherAction.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/CliUpdatesPopover.module.css": {
       "radius": 14,
@@ -153,6 +165,9 @@
       "radius": 2,
       "font-size": 4
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/DesktopScreenshotButton.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/DesktopScreenshotViewer.module.css": {
       "color": 18,
       "duration": 1,
@@ -165,6 +180,9 @@
       "radius": 2,
       "font-size": 1,
       "color": 2
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/DocumentDownload.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/DocumentOpenWith.module.css": {
       "radius": 8,
@@ -181,6 +199,9 @@
       "radius": 2,
       "font-size": 5
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/ExtensionInstallStarModal.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/ExtensionProjectLink.tsx": {
       "inline-svg": 1
     },
@@ -188,6 +209,9 @@
       "radius": 3,
       "color": 1,
       "font-size": 2
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/ExtensionStarBackfillCard.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/HostConnectionStatus.module.css": {
       "font-size": 1,
@@ -209,7 +233,7 @@
       "duration": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/HostUsageDock.tsx": {
-      "inline-svg": 2
+      "inline-svg": 3
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/ImportPage.module.css": {
       "font-size": 21,
@@ -253,6 +277,9 @@
       "font-size": 3,
       "duration": 1
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/QrCode.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/QuotaFloatingOrb.module.css": {
       "radius": 11,
       "duration": 11,
@@ -268,13 +295,25 @@
     "apps/web-ui/packages/client/ui-codexhost/src/client/QuotaOrbPopover.tsx": {
       "inline-svg": 3
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/RelayControl.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/RelayMigrationBanner.module.css": {
       "radius": 2,
       "font-size": 2,
       "duration": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/RemoteHostIcon.tsx": {
-      "inline-svg": 2
+      "inline-svg": 11
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/RemotePeerModals.tsx": {
+      "inline-svg": 1
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/RemotePeerPairing.tsx": {
+      "inline-svg": 3
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/RemotePeerSshForm.tsx": {
+      "inline-svg": 4
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/RemotePeersPanel.module.css": {
       "font-size": 89,
@@ -282,6 +321,9 @@
       "duration": 30,
       "color": 69,
       "shadow": 6
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/RemotePeersTopology.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/RemoteSessionBanner.module.css": {
       "font-size": 3,
@@ -298,6 +340,9 @@
       "shadow": 2,
       "font-size": 25,
       "duration": 11
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/RemoteWorkspaceDialog.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/ScreenshotTextBar.module.css": {
       "color": 4,
@@ -329,6 +374,9 @@
       "radius": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/SidebarStarCard.tsx": {
+      "inline-svg": 4
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/SyncMeshTopology.tsx": {
       "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/VoiceInput.module.css": {
@@ -338,7 +386,7 @@
       "color": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/VoiceInput.tsx": {
-      "inline-svg": 1
+      "inline-svg": 2
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/VoiceSettingsRow.module.css": {
       "font-size": 13,
@@ -351,7 +399,7 @@
       "shadow": 2
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/WebExtensionCard.tsx": {
-      "inline-svg": 6
+      "inline-svg": 7
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/WebExtensionDetailModal.module.css": {
       "font-size": 37,
@@ -367,10 +415,16 @@
       "color": 27,
       "shadow": 15
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/WebExtensionsSection.tsx": {
+      "inline-svg": 4
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/command-palette/CommandPalette.module.css": {
       "font-size": 20,
       "radius": 11,
       "duration": 2
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/command-palette/CommandPaletteModal.tsx": {
+      "inline-svg": 5
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/desktop-surfaces/DesktopSurfaces.module.css": {
       "radius": 2,
@@ -402,6 +456,9 @@
       "font-size": 16,
       "radius": 8
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/git/GitCommitGraph.tsx": {
+      "inline-svg": 2
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/git/GitDiffToolbar.module.css": {
       "font-size": 5,
       "radius": 3,
@@ -413,10 +470,16 @@
       "radius": 17,
       "duration": 2
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/git/GitIcon.tsx": {
+      "inline-svg": 2
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/git/GitSourceControl.module.css": {
       "radius": 11,
       "duration": 3,
       "font-size": 16
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/git/GitSplitDiffPane.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/git/GitStashPanel.module.css": {
       "font-size": 21,
@@ -445,15 +508,18 @@
       "radius": 8
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/git/git-workbench-icons.tsx": {
-      "inline-svg": 42
+      "inline-svg": 44
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupAvatarStack.module.css": {
       "color": 22,
       "radius": 4,
       "shadow": 2
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupAvatarStack.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupChatHeader.tsx": {
-      "inline-svg": 4
+      "inline-svg": 5
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupChatPage.module.css": {
       "duration": 30,
@@ -474,6 +540,9 @@
       "shadow": 10,
       "font-size": 41,
       "duration": 16
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupEditorModal.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupInteractionTray.module.css": {
       "duration": 3,
@@ -572,10 +641,16 @@
       "duration": 1,
       "font-size": 2
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/native-extensions/right-sidebar.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/preview-floating-chat/PreviewFloatingChat.module.css": {
       "radius": 18,
       "duration": 9,
       "font-size": 15
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/preview-floating-chat/PreviewFloatingChat.tsx": {
+      "inline-svg": 2
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/related-threads/CollabToolRow.module.css": {
       "duration": 5,
@@ -597,11 +672,17 @@
     "apps/web-ui/packages/client/ui-codexhost/src/client/related-threads/SideChatComposer.tsx": {
       "inline-svg": 5
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/related-threads/SideChatIcon.tsx": {
+      "inline-svg": 2
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/related-threads/SideChatViewer.tsx": {
       "inline-svg": 2
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/related-threads/SubagentAvatar.module.css": {
       "color": 72
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/related-threads/SubagentAvatar.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/related-threads/SubagentGroupRow.tsx": {
       "inline-svg": 1
@@ -613,6 +694,9 @@
       "radius": 11,
       "font-size": 15
     },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/roles/RoleBadgeCard.tsx": {
+      "inline-svg": 2
+    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/roles/RoleCatalogCard.module.css": {
       "color": 63,
       "duration": 6,
@@ -621,7 +705,7 @@
       "font-size": 7
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/roles/RoleCatalogCard.tsx": {
-      "inline-svg": 1
+      "inline-svg": 2
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/roles/RoleEditorDrawer.module.css": {
       "color": 133,
@@ -629,6 +713,9 @@
       "shadow": 11,
       "duration": 10,
       "font-size": 19
+    },
+    "apps/web-ui/packages/client/ui-codexhost/src/client/roles/RoleEditorDrawer.tsx": {
+      "inline-svg": 2
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/roles/RolePromptPopover.module.css": {
       "radius": 4,
@@ -695,12 +782,18 @@
     "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/ContextMeter.tsx": {
       "inline-svg": 1
     },
+    "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/ConversationPanel.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css": {
       "font-size": 5,
       "duration": 6,
       "radius": 4,
       "color": 11,
       "shadow": 4
+    },
+    "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/EmptyHero.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/HeroShell.module.css": {
       "font-size": 5,
@@ -712,7 +805,7 @@
       "radius": 4
     },
     "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/InputBar.tsx": {
-      "inline-svg": 1
+      "inline-svg": 4
     },
     "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/SplitConversationLayout.module.css": {
       "radius": 5,
@@ -768,6 +861,9 @@
       "duration": 3,
       "font-size": 2,
       "color": 1
+    },
+    "apps/web-ui/packages/client/ui-model-selection/src/client/HarnessSelect.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-model-selection/src/client/ModelSelect.module.css": {
       "font-size": 7,
@@ -944,6 +1040,9 @@
       "font-size": 4,
       "duration": 1
     },
+    "apps/web-ui/packages/client/ui-renderer/src/client/SlotErrorFallback.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-settings-general/src/client/DesktopUpdateIndicator.module.css": {
       "font-size": 1
     },
@@ -964,11 +1063,17 @@
       "color": 3,
       "shadow": 2
     },
+    "apps/web-ui/packages/client/ui-shortcuts/src/client/Icons.tsx": {
+      "inline-svg": 1
+    },
     "apps/web-ui/packages/client/ui-shortcuts/src/client/Reference.module.css": {
       "font-size": 13,
       "radius": 8,
       "color": 1,
       "shadow": 1
+    },
+    "apps/web-ui/packages/client/ui-shortcuts/src/client/Reference.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-sidebar-browser/src/client/remote/Remote.module.css": {
       "font-size": 1
@@ -1038,6 +1143,9 @@
       "duration": 2,
       "font-size": 2
     },
+    "apps/web-ui/packages/client/ui-sidebar-right/src/client/tabs/guide/GuideTitle.tsx": {
+      "inline-svg": 2
+    },
     "apps/web-ui/packages/client/ui-sidebar-terminal/src/client/MobileTerminalComposer.module.css": {
       "radius": 3,
       "font-size": 4
@@ -1070,6 +1178,9 @@
       "font-size": 5,
       "radius": 2,
       "duration": 2
+    },
+    "apps/web-ui/packages/client/ui-sidebar/src/client/NavigationVisibilityRow.tsx": {
+      "inline-svg": 1
     },
     "apps/web-ui/packages/client/ui-sidebar/src/client/SidebarRoot.module.css": {
       "color": 18,
@@ -1126,6 +1237,9 @@
       "radius": 4,
       "font-size": 8,
       "duration": 3
+    },
+    "apps/web-ui/packages/client/ui-workspace/src/client/HeroLocationWorkspacePicker.tsx": {
+      "inline-svg": 2
     },
     "apps/web-ui/packages/client/ui-workspace/src/client/PhoneHeaderNewSession.module.css": {
       "radius": 1,

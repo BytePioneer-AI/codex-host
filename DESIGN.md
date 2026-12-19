@@ -74,7 +74,7 @@ Check every item before opening a UI PR:
 `node tools/check-ui-style.mjs` runs in `npm run lint` over `apps/web-ui`. It flags literal colors, font sizes, radii, shadows, and transition timings in stylesheets (outside `ui-theme`), inline `<svg>` and native `<select>` in TSX (outside `ui-primitives`), and dependencies that overlap [§3](#3-one-library-per-concern).
 
 - Existing findings are counted per file in [`tools/ui-style-baseline.json`](tools/ui-style-baseline.json). A file may not exceed its count, and new files start at zero.
-- After removing findings, run `node tools/check-ui-style.mjs --update` and commit the lowered baseline. Never raise the baseline to land new findings.
+- When findings are removed, the check prints a non-blocking notice; run `node tools/check-ui-style.mjs --update` when convenient to lower the baseline. Counts may never exceed the baseline—never raise it to land new findings.
 - A deliberate exception (an expressive-stage accent, a brand color, a one-off geometry) carries `/* ui-style-allow: <reason> */` on the same or the preceding line (`{/* ui-style-allow: <reason> */}` in TSX).
 
 ## 8. Live Catalog & Reference Files

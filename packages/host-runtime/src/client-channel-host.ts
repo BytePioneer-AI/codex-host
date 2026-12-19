@@ -9,6 +9,8 @@ import {
 } from "@codexhost/protocol-core";
 import {
   CLIENT_CHANNEL_METHODS,
+  PRESENT_PROJECT_METHOD,
+  presentProjectSchema,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   VOICE_CONFIG_GET_METHOD,
@@ -33,6 +35,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { NativeThreadTitles, type NativeTitleDiagnostic } from "./native-thread-title.js";
 
+import type { DesktopProjectSync } from "./desktop-project-sync.js";
 import type { ConsoleHostReply } from "./app-server-host.js";
 import {
   VoiceConfigValidationError,
@@ -148,6 +151,7 @@ export interface ClientInteractionSource {
 }
 
 export interface ClientChannelHostDependencies {
+  projectSync?: DesktopProjectSync | undefined;
   readonly events: ClientChannelEvents;
   readonly interactions: ClientInteractionSource;
   environment(): NodeJS.ProcessEnv;
@@ -339,6 +343,19 @@ export class ClientChannelHost {
       return {
         result: jsonValueSchema.parse(await transcribeVoice(params, this.#host.environment())),
       };
+    if (method === PRESENT_PROJECT_METHOD) {
+      const parsed = presentProjectSchema.safeParse(params);
+      if (!parsed.success)
+        return { error: { code: -32602, message: "Invalid project presentation request" } };
+      if (!this.#host.projectSync || !this.#native) return { result: { queued: false } };
+      return {
+        result: {
+          queued: await this.#host.projectSync.present(parsed.data, () =>
+            listNativeProjects(this.#native!),
+          ),
+        },
+      };
+    }
     if (method === "codexhost/workspace/read") {
       const capabilities = clientWorkspaceReadCapabilitiesSchema.safeParse(params);
       if (!capabilities.success)
@@ -361,6 +378,7 @@ export class ClientChannelHost {
             projects,
             (await this.#host.listProjectlessThreadIds?.()) ?? [],
             capabilities.data.allowEmptyNativeFallback,
+            this.#host.projectSync,
           ),
         ),
       };
@@ -551,6 +569,14 @@ export class ClientChannelHost {
         this.#host.onNativeDirectInput?.(params.threadId);
       }
       const reply = normalize(await nativeChannel.request(method, nativeParams));
+      if (this.#host.projectSync && method.startsWith("project/") && !("error" in reply)) {
+        // A delivery failure cannot turn a confirmed native create into a retryable create.
+        try {
+          await this.#host.projectSync.committed(method, params, reply.result);
+        } catch {
+          console.warn("Desktop project change could not be journaled");
+        }
+      }
       if (method === "thread/delete" && !("error" in reply) && typeof params.threadId === "string")
         await this.#host.onNativeThreadDeleted?.(params.threadId);
       return reply;

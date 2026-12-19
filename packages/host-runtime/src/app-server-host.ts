@@ -537,6 +537,11 @@ type LocalThreadCatalog = {
 };
 
 import { ClientChannelEvents } from "./client-channel-events.js";
+import {
+  DESKTOP_PROJECT_SYNC_METHOD,
+  desktopProjectValidationSchema,
+} from "@codexhost/shared-contracts";
+import type { DesktopProjectSync } from "./desktop-project-sync.js";
 import { ClientChannelHost, prepareClientNativeThreadStart } from "./client-channel-host.js";
 import {
   ExternalTurnProjection,
@@ -694,6 +699,7 @@ export interface AppServerHostOptions {
   externalOnly?: boolean;
   /** Shared service's live Desktop connection count, not native client subscriptions. */
   desktopConnected?(): boolean;
+  projectSync?: DesktopProjectSync | undefined;
   /** GUI connection to the single external-session owner. */
   sharedThreads?: SharedThreadBridge;
   /**
@@ -1333,6 +1339,7 @@ const COLD_HISTORY_CAPABILITIES = {
 
 function isPassiveThreadInspectMethod(method: string): boolean {
   return (
+    method === DESKTOP_PROJECT_SYNC_METHOD ||
     method === "codexhost/thread/inspect" ||
     method === "codexhost/thread/usage/inspect" ||
     method === "thread/read" ||
@@ -1614,6 +1621,7 @@ export class AppServerHost {
         ...(options.codexRuntimeControl ? { runtimeControl: options.codexRuntimeControl } : {}),
       });
     this.#client = new ClientChannelHost({
+      projectSync: options.projectSync,
       events: this.clientEvents,
       diagnoseNativeTitle: (event) =>
         this.#diagnose(`Native thread title: ${JSON.stringify(event)}`),
@@ -3791,6 +3799,27 @@ export class AppServerHost {
     origin: HostRequestOrigin,
   ): Promise<void> {
     if (this.#closeRequested) return;
+    if (request.method === DESKTOP_PROJECT_SYNC_METHOD) {
+      const sync = this.#options.projectSync;
+      if (origin !== "desktop" || this.#options.externalOnly || !sync) {
+        await this.#writer.json(
+          rpcError(request, -32601, "Local Desktop project sync unavailable"),
+        );
+        return;
+      }
+      try {
+        const validation = desktopProjectValidationSchema.safeParse(request.params);
+        const result = validation.success
+          ? await sync.validate(validation.data.validate, () =>
+              this.#listDelegationNativeProjects(),
+            )
+          : await sync.poll(request.params, () => this.#listDelegationNativeProjects());
+        await this.#writer.json(rpcEnvelope(request, { result: jsonValueSchema.parse(result) }));
+      } catch {
+        await this.#writer.json(rpcError(request, -32090, "Desktop project sync unavailable"));
+      }
+      return;
+    }
     // Desktop's extension create wraps the ordinary thread/start parameters.
     // Unwrap only creations owned by CodexHost.
     if (

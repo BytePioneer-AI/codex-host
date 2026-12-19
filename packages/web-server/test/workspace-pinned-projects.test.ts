@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
+import { nativeProjectCommands } from "../src/ch-project-commands.ts";
 import { DataDir } from "../src/store.ts";
 import { RpcRegistry, StreamRegistry, type StreamHandler } from "../src/transport.ts";
 import { Workspaces, nativeProjectWorkspaceId } from "../src/workspaces.ts";
@@ -278,4 +279,231 @@ it("rejects invalid or missing workspaceIds and rolls back atomically on disk wr
   const recovered = await setPinned({ workspaceId: boreal, pinned: true });
   assert.deepEqual(recovered, { ok: true, value: { pinnedWorkspaceIds: [boreal, atlas] } });
   assert.deepEqual(frames.at(-1), [boreal, atlas]);
+});
+
+it("sends native pin changes and reuses an existing Web project on explicit folder add", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-present-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspaces = new Workspaces(new DataDir(root), root);
+  workspaces.syncNativeProjects(
+    [{ id: "atlas", name: "Atlas", rootPaths: [root] }],
+    new Map(),
+    {},
+    new Map(),
+    true,
+  );
+  const sent: unknown[] = [];
+  let offline = false;
+  const commands = nativeProjectCommands(
+    {
+      request: async <T>(method: string, params: unknown) => {
+        if (offline) throw new Error("Host disconnected");
+        sent.push([method, params]);
+        return { queued: true } as T;
+      },
+    },
+    workspaces,
+    async () => {},
+    async () => {},
+  );
+  const rpc = new RpcRegistry();
+  workspaces.register(rpc, new StreamRegistry(), commands);
+  const pin = (pinned: boolean) =>
+    rpc.dispatch("workspace/setWorkspacePinned", {
+      args: { request: { workspaceId: atlas, pinned } },
+    });
+  assert.ok((await pin(true)).ok);
+  const firstToken = workspaces.pendingPinToken("atlas");
+  assert.equal((await commands.create(root))?.created, false);
+  assert.ok((await pin(false)).ok);
+  const lastToken = workspaces.pendingPinToken("atlas");
+  assert.ok(firstToken && lastToken && firstToken !== lastToken);
+  assert.deepEqual(sent, [
+    ["codexhost/workspace/present", { projectId: "atlas", pinned: true, pinToken: firstToken }],
+    [
+      "codexhost/workspace/present",
+      { projectId: "atlas", register: true, pinned: true, pinToken: firstToken },
+    ],
+    ["codexhost/workspace/present", { projectId: "atlas", pinned: false, pinToken: lastToken }],
+  ]);
+  // Desktop delivery is secondary to an already-committed Web pin.
+  offline = true;
+  assert.ok((await pin(true)).ok);
+  const restarted = setupNative(root);
+  restarted.refresh([]);
+  assert.deepEqual(restarted.workspaces.pinnedWorkspaceIds(), [atlas]);
+  await assert.rejects(commands.create(root), /Host disconnected/);
+});
+
+it("preserves offline peer slots while inserting a newly synced Desktop project in order", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-order-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const offline = "remote-workspace:offline";
+  data.writeJson("workspaces.json", {
+    items: [],
+    pinnedSessionIds: [],
+    archivedSessionIds: [],
+    displayOrder: [boreal, offline, atlas],
+  });
+  const workspaces = new Workspaces(data, root);
+  workspaces.syncNativeProjects(
+    [projects[2]!, projects[0]!, projects[1]!],
+    new Map(),
+    {},
+    new Map(),
+    true,
+  );
+  assert.deepEqual(
+    workspaces.list().map((w) => w.workspaceId),
+    [compass, atlas, boreal],
+  );
+  assert.equal(
+    data.readJson<{ displayOrder: string[] }>("workspaces.json", { displayOrder: [] })
+      .displayOrder[1],
+    offline,
+  );
+});
+
+it("keeps an explicit Web order on disk across Desktop reordering, new projects and restart", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-manual-order-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const first = new Workspaces(data, root);
+  first.syncNativeProjects(projects.slice(0, 2), new Map(), {}, new Map(), true);
+  first.reorderDisplayOrder(boreal, atlas);
+  first.rememberHarness(boreal, "pi");
+  const saved = readFileSync(join(root, "workspaces.json"), "utf8");
+  const restarted = new Workspaces(data, root);
+  restarted.syncNativeProjects(projects, new Map(), {}, new Map(), true);
+  assert.deepEqual(
+    restarted.list().map((w) => w.workspaceId),
+    [boreal, atlas, compass],
+  );
+  restarted.syncNativeProjects(
+    [projects[2]!, projects[0]!, projects[1]!],
+    new Map(),
+    {},
+    new Map(),
+    true,
+  );
+  assert.deepEqual(
+    restarted.list().map((w) => w.workspaceId),
+    [boreal, atlas, compass],
+  );
+  assert.equal(restarted.harnessPreference(boreal).lastHarnessId, "pi");
+  assert.equal(readFileSync(join(root, "workspaces.json"), "utf8"), saved);
+});
+
+it("does not treat unavailable Desktop pins as confirmation of a Web unpin", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-unknown-pins-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const first = setupNative(root);
+  first.refresh(["atlas", "boreal"]);
+  assert.ok((await first.setPinned({ workspaceId: atlas, pinned: false })).ok);
+  first.refresh(undefined);
+  assert.deepEqual(first.workspaces.pinnedWorkspaceIds(), [boreal]);
+  const reopened = setupNative(root);
+  reopened.refresh(undefined);
+  reopened.refresh(["atlas", "boreal"]);
+  assert.deepEqual(reopened.workspaces.pinnedWorkspaceIds(), [boreal]);
+  assert.deepEqual(readStoredOverrides(root)?.[atlas], { official: true, target: false });
+  reopened.refresh([]);
+  assert.deepEqual(reopened.workspaces.pinnedWorkspaceIds(), []);
+  assert.equal(readStoredOverrides(root), undefined);
+});
+
+it("persists the first native Web drag even if the refresh already reflects the move", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-first-drag-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const workspaces = new Workspaces(data, root);
+  let catalog = projects;
+  const refresh = async () =>
+    workspaces.syncNativeProjects(catalog, new Map(), {}, new Map(), true);
+  const commands = nativeProjectCommands(
+    {
+      request: async <T>(method: string) => {
+        assert.equal(method, "project/move");
+        // The native catalog has a different base order, even though the move succeeded.
+        catalog = [projects[2]!, projects[1]!, projects[0]!];
+        // projects-changed can arrive before the project/move response.
+        await refresh();
+        return {} as T;
+      },
+    },
+    workspaces,
+    refresh,
+    async () => {},
+  );
+  assert.deepEqual((await commands.insertBefore(boreal, atlas))?.workspaceIds, [
+    boreal,
+    atlas,
+    compass,
+  ]);
+  const restarted = new Workspaces(data, root);
+  restarted.syncNativeProjects(projects, new Map(), {}, new Map(), true);
+  assert.deepEqual(
+    restarted.list().map((w) => w.workspaceId),
+    [boreal, atlas, compass],
+  );
+});
+
+it("retains the newest Web pin intent across stale Desktop snapshots and restart", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-pin-intent-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = new DataDir(root);
+  const workspaces = new Workspaces(data, root);
+  const refresh = (store: Workspaces, pinned: string[]) => {
+    store.syncNativeProjects(projects, new Map(), {}, new Map(), true);
+    store.setReferencePinnedProjects(projects, pinned);
+  };
+  refresh(workspaces, []);
+  const commands = nativeProjectCommands(
+    {
+      request: async <T>() => {
+        throw new Error("offline");
+      },
+    },
+    workspaces,
+    async () => {},
+    async () => {},
+  );
+  const rpc = new RpcRegistry();
+  workspaces.register(rpc, new StreamRegistry(), commands);
+  const pin = (pinned: boolean) =>
+    rpc.dispatch("workspace/setWorkspacePinned", {
+      args: { request: { workspaceId: atlas, pinned } },
+    });
+  await pin(true);
+  const older = workspaces.pendingPinToken("atlas")!;
+  await pin(false);
+  const latest = workspaces.pendingPinToken("atlas")!;
+  refresh(workspaces, ["atlas"]);
+  assert.deepEqual(workspaces.pinnedWorkspaceIds(), []);
+  const reopened = new Workspaces(data, root);
+  refresh(reopened, ["atlas"]);
+  assert.deepEqual(reopened.pinnedWorkspaceIds(), []);
+  const delivered: unknown[] = [];
+  const online = nativeProjectCommands(
+    {
+      request: async <T>(_method: string, params: unknown) => {
+        delivered.push(params);
+        return { queued: true } as T;
+      },
+    },
+    reopened,
+    async () => {},
+    async () => {},
+  );
+  reopened.register(new RpcRegistry(), new StreamRegistry(), online);
+  refresh(reopened, ["atlas"]);
+  await new Promise(setImmediate);
+  assert.deepEqual(delivered, [{ projectId: "atlas", pinned: false, pinToken: latest }]);
+  reopened.setReferencePinnedProjects(projects, [], { atlas: older });
+  assert.equal(reopened.pendingPinToken("atlas"), latest);
+  reopened.setReferencePinnedProjects(projects, [], { atlas: latest });
+  assert.equal(reopened.pendingPinToken("atlas"), undefined);
+  refresh(reopened, ["atlas"]);
+  assert.deepEqual(reopened.pinnedWorkspaceIds(), [atlas]);
 });

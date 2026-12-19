@@ -8,6 +8,7 @@ import {
   type ClientWorkspaceSnapshot,
 } from "@codexhost/shared-contracts";
 
+import type { DesktopProjectSync } from "./desktop-project-sync.js";
 import { externalPinIds } from "./external-thread-pins.js";
 
 /** Read Desktop's persisted projects, never infer them from execution cwd or write its file. */
@@ -18,7 +19,7 @@ export async function readNativeWorkspaceSnapshot(
   return workspaceSnapshot(await readDesktopWorkspaceState(environment), nativeProjects);
 }
 
-async function readDesktopWorkspaceState(environment: NodeJS.ProcessEnv) {
+export async function readDesktopWorkspaceState(environment: NodeJS.ProcessEnv) {
   const codexHome = environment.CODEX_HOME ?? path.join(homedir(), ".codex");
   const parsed = await readDesktopGlobalState(codexHome);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
@@ -44,12 +45,20 @@ async function readDesktopWorkspaceState(environment: NodeJS.ProcessEnv) {
     migration && typeof migration === "object"
       ? (migration as Record<string, Record<string, unknown>>)[scope]
       : undefined;
-  return { state, assigned, scope, aliases, local };
+  return { state, assigned, scope, aliases, local, order };
 }
 
 function workspaceSnapshot(
-  { state, assigned, scope, aliases, local }: Awaited<ReturnType<typeof readDesktopWorkspaceState>>,
+  {
+    state,
+    assigned,
+    scope,
+    aliases,
+    local,
+    order,
+  }: Awaited<ReturnType<typeof readDesktopWorkspaceState>>,
   nativeProjects?: ClientWorkspaceSnapshot["projects"],
+  pending?: ReturnType<DesktopProjectSync["pending"]>,
 ): ClientWorkspaceSnapshot {
   const nativeById = new Map(nativeProjects?.map((project) => [project.id, project]));
   const projectId = (id: unknown): string | undefined => {
@@ -67,6 +76,7 @@ function workspaceSnapshot(
   const pinnedProjects = desktopPinnedProjects(state, projectId);
   // Use Desktop labels only for the same project and root when project/list still shows
   // the folder name. A distinct native name may be a newer rename.
+  const matched = new Set<string>();
   const labels = new Map<string, string | undefined>();
   if (nativeProjects) {
     for (const row of Object.values(local)) {
@@ -77,14 +87,42 @@ function workspaceSnapshot(
       const native = resolved && nativeById.get(resolved);
       const root = rootPaths[0];
       if (!native || !root || native.rootPaths[0] !== root || !name.trim()) continue;
-      if (native.name !== path.basename(root)) continue;
+      matched.add(native.id);
+      if (
+        native.name !== path.basename(root) ||
+        pending?.some((change) => change.nativeId === native.id && change.name)
+      )
+        continue;
       // Multiple legacy IDs can map to one native project. Don't guess between aliases.
       labels.set(native.id, labels.has(native.id) ? undefined : name);
     }
   }
+  // Order only verified members. The native catalog owns membership, including projects
+  // created while Desktop was offline; never filter them through a partial sidebar.
+  let ordered = nativeProjects;
+  if (nativeProjects && !pending?.some((change) => change.before !== undefined)) {
+    const unified = desktopOwnerAtom(state, "unified-sidebar-project-order-v1");
+    const ids = new Set<string>();
+    const add = (raw: unknown) => {
+      const id = projectId(raw);
+      if (id && matched.has(id)) ids.add(id);
+    };
+    if (Array.isArray(unified)) {
+      for (const key of unified)
+        if (typeof key === "string" && key.startsWith(PROJECT_ITEM_PREFIX))
+          add(key.slice(PROJECT_ITEM_PREFIX.length));
+    }
+    order.forEach(add);
+    const sorted = [...ids].map((id) => nativeById.get(id)!);
+    let index = 0;
+    ordered = nativeProjects.map((project) =>
+      ids.has(project.id) ? (sorted[index++] ?? project) : project,
+    );
+  }
   return clientWorkspaceSnapshotSchema.parse({
+    ...(pending && nativeProjects ? { desktopProjectSync: true } : {}),
     projects:
-      nativeProjects?.map((project) => {
+      ordered?.map((project) => {
         const name = labels.get(project.id);
         return name ? { ...project, name } : project;
       }) ?? desktopProjectDefinitions(state, scope),
@@ -189,14 +227,20 @@ export async function readExternalWorkspaceSnapshot(
   nativeProjects?: ClientWorkspaceSnapshot["projects"],
   extraProjectlessThreadIds: readonly string[] = [],
   allowEmptyNativeFallback = false,
+  sync?: DesktopProjectSync,
 ): Promise<ClientWorkspaceSnapshot> {
   const desktop = await readDesktopWorkspaceState(environment);
+  const pending = sync?.pending(desktop);
   const legacy =
-    allowEmptyNativeFallback && nativeProjects?.length === 0
+    allowEmptyNativeFallback &&
+    nativeProjects?.length === 0 &&
+    !pending?.some((change) => change.remove)
       ? workspaceSnapshot(desktop)
       : undefined;
   const fallback = legacy && legacy.projects.length > 0 ? legacy : undefined;
-  const snapshot = fallback ?? workspaceSnapshot(desktop, nativeProjects);
+  const snapshot = fallback ?? workspaceSnapshot(desktop, nativeProjects, pending);
+  if (snapshot.desktopProjectSync && sync)
+    snapshot.desktopProjectPinAcknowledgements = sync.pinAcknowledgements(desktop);
   const owned = new Set([
     ...threads.map((thread) => String(thread.hostThreadId)),
     ...nativeThreadIds,

@@ -31,6 +31,7 @@ export interface WorkspaceView {
 }
 
 export interface ProjectCommands {
+  present?(projectId: string, pinned: boolean, pinToken?: string): Promise<void>;
   create(path: string): Promise<{ workspace: WorkspaceView; created: boolean } | undefined>;
   rename(workspaceId: string, title: string): Promise<{ workspace: WorkspaceView } | undefined>;
   delete(workspaceId: string): Promise<{ deleted: true } | undefined>;
@@ -69,6 +70,7 @@ interface PinnedWorkspaceOverride {
   official: boolean;
   target: boolean;
   pinnedAt?: number;
+  pinToken?: string;
 }
 
 interface WorkspaceHarnessPreference {
@@ -325,6 +327,9 @@ function isLegacyDefaultTitle(
 
 export class Workspaces {
   private state: WorkspaceState;
+  private projectCommands: ProjectCommands | undefined;
+  private readonly pinDeliveries = new Set<string>();
+  desktopProjectSync = false;
   private nativeWorkspaces: WorkspaceView[] | undefined;
   private nativeRoots = new Map<string, string[]>();
   private nativeRootOwners: ReadonlyMap<string, { path: string; projectId: string }> = new Map();
@@ -488,10 +493,26 @@ export class Workspaces {
     }
     if (!this.state.displayOrder || this.state.displayOrder.length === 0) return base;
     const visibleById = new Map(base.map((workspace) => [workspace.workspaceId, workspace]));
-    return mergeDisplayOrder(this.state.displayOrder, base).flatMap((id) => {
+    return this.displayOrder(base).flatMap((id) => {
       const workspace = visibleById.get(id);
       return workspace ? [workspace] : [];
     });
+  }
+
+  private displayOrder(
+    visible: readonly WorkspaceView[],
+    previousLocalOrder?: readonly string[],
+  ): string[] {
+    const order = mergeDisplayOrder(this.state.displayOrder, visible);
+    // Automatic layouts supply remote/offline slots only. Project Desktop order at read time;
+    // refreshing the catalog must never rewrite a persisted Web layout.
+    if (!this.desktopProjectSync || !this.nativeWorkspaces || this.state.manualOrder) return order;
+    const local = new Set(this.nativeWorkspaces.map((workspace) => workspace.workspaceId));
+    // Use the order before a drag for surviving projects; append any arrivals during the RPC.
+    const ids = previousLocalOrder
+      ? new Set([...previousLocalOrder.filter((id) => local.has(id)), ...local]).values()
+      : local.values();
+    return order.map((id) => (local.has(id) ? (ids.next().value ?? id) : id));
   }
 
   isRemote(workspaceId: string): boolean {
@@ -534,7 +555,11 @@ export class Workspaces {
     this.state = state;
   }
 
-  reorderDisplayOrder(workspaceId: string, beforeWorkspaceId?: string): { workspaceIds: string[] } {
+  reorderDisplayOrder(
+    workspaceId: string,
+    beforeWorkspaceId?: string,
+    previousOrder?: readonly string[],
+  ): { workspaceIds: string[] } {
     const visible = this.list();
     if (!visible.some((item) => item.workspaceId === workspaceId))
       throw new RpcError("workspace/not-found", `Unknown workspace ${workspaceId}`, {
@@ -542,7 +567,7 @@ export class Workspaces {
       });
     const currentVisibleIds = visible.map((item) => item.workspaceId);
     if (beforeWorkspaceId === workspaceId) return { workspaceIds: currentVisibleIds };
-    const merged = mergeDisplayOrder(this.state.displayOrder, visible);
+    const merged = this.displayOrder(visible, previousOrder);
     const rest = merged.filter((id) => id !== workspaceId);
     const index = beforeWorkspaceId === undefined ? rest.length : rest.indexOf(beforeWorkspaceId);
     rest.splice(index < 0 ? rest.length : index, 0, workspaceId);
@@ -566,9 +591,9 @@ export class Workspaces {
     return { workspaceIds };
   }
 
-  reorderDisplayOrderIfPresent(workspaceId: string, beforeWorkspaceId?: string): void {
-    if (!this.state.displayOrder || this.state.displayOrder.length === 0) return;
-    this.reorderDisplayOrder(workspaceId, beforeWorkspaceId);
+  nativeMoveOrder(): string[] | undefined {
+    if (!this.desktopProjectSync && !this.state.displayOrder?.length) return;
+    return this.nativeWorkspaces?.map((workspace) => workspace.workspaceId);
   }
 
   get usesNativeProjects(): boolean {
@@ -580,8 +605,10 @@ export class Workspaces {
     groups: ReadonlyMap<string, string | undefined>,
     legacyAssignments: Readonly<Record<string, string>>,
     roots: ReadonlyMap<string, { path: string; projectId: string }>,
+    desktopProjectSync = false,
   ): void {
     const before = this.list();
+    this.desktopProjectSync = desktopProjectSync;
     const previous = new Map(this.nativeWorkspaces?.map((item) => [item.projectId, item]));
     const members = new Map<string, string[]>();
     for (const [sessionId, projectId] of groups) {
@@ -933,10 +960,14 @@ export class Workspaces {
         Object.entries(saved).filter(([id, placement]) => {
           const targetExists = placement.target === null || available.has(placement.target);
           if (!id.startsWith(NATIVE_PROJECT_WORKSPACE_PREFIX)) return targetExists;
+          // A new Desktop placement is not permission to discard a Web-only section choice.
+          const current = this.projectSection(next, id);
           return (
             registered.has(id) &&
             targetExists &&
-            this.projectSection(next, id) === placement.official
+            (this.desktopProjectSync
+              ? current !== placement.target
+              : current === placement.official)
           );
         }),
       );
@@ -960,7 +991,9 @@ export class Workspaces {
     const nextOverrides = saved
       ? Object.fromEntries(
           Object.entries(saved).filter(
-            ([, placement]) => placement.target !== sectionId && placement.official !== sectionId,
+            ([, placement]) =>
+              placement.target !== sectionId &&
+              (this.desktopProjectSync || placement.official !== sectionId),
           ),
         )
       : undefined;
@@ -1261,9 +1294,11 @@ export class Workspaces {
   setReferencePinnedProjects(
     projects: readonly { id: string; rootPaths: readonly string[] }[] = [],
     pinnedProjects?: readonly string[],
+    acknowledgements: Readonly<Record<string, string>> = {},
   ): void {
     const resolvedOfficial: string[] = [];
     const seen = new Set<string>();
+    // An omitted snapshot is unknown, not confirmation of an unpin. An explicit [] is authoritative.
     const incoming = pinnedProjects ?? [];
     if (this.nativeWorkspaces) {
       for (const projectId of incoming) {
@@ -1303,15 +1338,45 @@ export class Workspaces {
           }
         }
         const currentOfficial = officialSet.has(id);
-        if (currentOfficial === entry.target || currentOfficial !== entry.official) continue;
+        if (
+          pinnedProjects !== undefined &&
+          (entry.pinToken
+            ? acknowledgements[id.slice(NATIVE_PROJECT_WORKSPACE_PREFIX.length)] ===
+                entry.pinToken && currentOfficial === entry.target
+            : currentOfficial === entry.target || currentOfficial !== entry.official)
+        )
+          continue;
         valid[id] = entry;
       }
       if (Object.keys(valid).length !== savedKeys.length) {
         this.savePinnedWorkspaces(valid);
       }
     }
-    this.officialPinnedWorkspaceIds = resolvedOfficial;
+    if (pinnedProjects !== undefined) this.officialPinnedWorkspaceIds = resolvedOfficial;
     this.publishPinnedWorkspaces();
+    this.replayPendingPins();
+  }
+
+  private replayPendingPins(): void {
+    if (!this.desktopProjectSync || !this.projectCommands?.present) return;
+    for (const [id, entry] of Object.entries(this.pinnedWorkspaceOverrides())) {
+      const projectId = this.nativeWorkspaces?.find(
+        (workspace) => workspace.workspaceId === id,
+      )?.projectId;
+      if (!entry.pinToken || !projectId || this.pinDeliveries.has(entry.pinToken)) continue;
+      const token = entry.pinToken;
+      this.pinDeliveries.add(token);
+      void this.projectCommands
+        .present(projectId, entry.target, token)
+        .catch(() => {
+          console.warn("Web pin saved; Desktop delivery could not be confirmed");
+        })
+        .finally(() => this.pinDeliveries.delete(token));
+    }
+  }
+
+  pendingPinToken(projectId: string): string | undefined {
+    return this.pinnedWorkspaceOverrides()[nativeProjectWorkspaceId(projectId)]?.pinToken;
   }
 
   removePinnedWorkspaceOverride(workspaceId: string): void {
@@ -1339,6 +1404,7 @@ export class Workspaces {
           typeof entry.pinnedAt === "number" && Number.isFinite(entry.pinnedAt)
             ? { official: entry.official, target: entry.target, pinnedAt: entry.pinnedAt }
             : { official: entry.official, target: entry.target };
+        if (typeof entry.pinToken === "string") valid[id]!.pinToken = entry.pinToken;
       }
     }
     return valid;
@@ -1383,7 +1449,10 @@ export class Workspaces {
     const overrides = Object.fromEntries(
       Object.entries(existing).filter(([id]) => id !== workspaceId),
     );
-    if (pinned !== official) {
+    const syncing =
+      this.desktopProjectSync &&
+      this.nativeWorkspaces?.some((workspace) => workspace.workspaceId === workspaceId);
+    if (pinned !== official || syncing) {
       if (pinned) {
         let maxPinnedAt = 0;
         for (const entry of Object.values(overrides)) {
@@ -1398,6 +1467,7 @@ export class Workspaces {
       } else {
         overrides[workspaceId] = { official, target: false };
       }
+      if (syncing) overrides[workspaceId]!.pinToken = randomUUID();
     }
     this.savePinnedWorkspaces(overrides);
     this.publishPinnedWorkspaces();
@@ -1851,6 +1921,7 @@ export class Workspaces {
   }
 
   register(rpc: RpcRegistry, streams: StreamRegistry, commands?: ProjectCommands): void {
+    this.projectCommands = commands;
     rpc.register("workspace/create", async (args) => {
       const { path } = requestOf<{ path: string }>(args);
       return (await commands?.create(path)) ?? this.create(path);
@@ -1978,7 +2049,29 @@ export class Workspaces {
     });
     rpc.register("workspace/setWorkspacePinned", async (args) => {
       const request = requestOf<{ workspaceId?: unknown; pinned?: unknown } | null>(args);
-      return this.setWorkspacePinned(request?.workspaceId, request?.pinned);
+      const result = this.setWorkspacePinned(request?.workspaceId, request?.pinned);
+      if (
+        this.desktopProjectSync &&
+        typeof request?.workspaceId === "string" &&
+        typeof request.pinned === "boolean"
+      ) {
+        const project = this.nativeWorkspaces?.find(
+          (item) => item.workspaceId === request.workspaceId,
+        );
+        if (project?.projectId) {
+          // The Web pin is already durable. Delivery failure must not reject that commit.
+          try {
+            await commands?.present?.(
+              project.projectId,
+              request.pinned,
+              this.pendingPinToken(project.projectId),
+            );
+          } catch {
+            console.warn("Web pin saved; Desktop delivery could not be confirmed");
+          }
+        }
+      }
+      return result;
     });
     rpc.register("workspace/insertBefore", async (args) => {
       const request = requestOf<{ workspaceId: string; beforeWorkspaceId?: string }>(args);

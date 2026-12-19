@@ -529,6 +529,37 @@ describe("owner-allocated projectless execution directories", () => {
     });
   });
 
+  it("applies the current Desktop order without hiding a Web-created project", async () => {
+    const home = await homeDirectory();
+    const atlas = { id: "a", name: "A", rootPaths: ["/a"] };
+    const beta = { id: "b", name: "B", rootPaths: ["/b"] };
+    const web = { id: "w", name: "Web", rootPaths: ["/w"] };
+    await writeFile(
+      path.join(home, ".codex-global-state.json"),
+      JSON.stringify({
+        "local-projects": { a: atlas, old: { ...beta, id: "old" } },
+        "project-order": ["a", "old"],
+        "app-server-project-id-by-legacy-project-id-by-host": { [`local:${home}`]: { old: "b" } },
+        "electron-renderer-content-owner": "now",
+        "electron-owner-atoms:now": {
+          "unified-sidebar-project-order-v1": [
+            "chatgpt:project:a",
+            "codex:project:old",
+            "codex:project:a",
+          ],
+        },
+      }),
+    );
+    const snapshot = await readExternalWorkspaceSnapshot(
+      { CODEX_HOME: home },
+      [],
+      [],
+      [],
+      [atlas, web, beta],
+    );
+    expect(snapshot.projects).toEqual([beta, web, atlas]);
+  });
+
   it("reads legacy JSON until Desktop migrates a version 0 database", async () => {
     const home = await homeDirectory();
     await writeFile(path.join(home, ".codex-global-state.sqlite"), "");

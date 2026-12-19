@@ -282,6 +282,7 @@ export function createFixture(
     externalOnly?: boolean;
     sharedHarnessEnablement?: AppServerHostOptions["sharedHarnessEnablement"];
     desktopConnected?: AppServerHostOptions["desktopConnected"];
+    projectSync?: AppServerHostOptions["projectSync"];
     environment?: NodeJS.ProcessEnv;
     pluginDirectory?: string;
     sharedPluginRoots?: readonly string[];
@@ -347,6 +348,7 @@ export function createFixture(
   const createOfficialConnection = options.createOfficialConnection;
   if (options.officialRuntimeScope) startup.resolve(undefined);
   const host = new AppServerHost({
+    projectSync: options.projectSync,
     ...(options.sharedThreads ? { sharedThreads: options.sharedThreads } : {}),
     ...(options.sharedExternalStoreOwner
       ? { sharedExternalStoreOwner: options.sharedExternalStoreOwner }

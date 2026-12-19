@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import type { ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
+import { PRESENT_PROJECT_METHOD, type ClientWorkspaceSnapshot } from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { RpcError } from "./transport.ts";
 import { nativeProjectWorkspaceId, type ProjectCommands, type Workspaces } from "./workspaces.ts";
 
-/** Project mutations share the native catalog and never edit the Web workspace file. */
+/** Native mutations commit to the shared catalog before recording Web layout preferences. */
 export function nativeProjectCommands(
   host: Pick<ChHostClient, "request">,
   workspaces: Workspaces,
@@ -15,6 +15,7 @@ export function nativeProjectCommands(
   assignSession: (sessionId: string, projectId: string) => Promise<void>,
 ): ProjectCommands {
   let pending = Promise.resolve();
+  let presenting = Promise.resolve();
   const mutate = <T>(operation: () => Promise<T>): Promise<T | undefined> => {
     const result = pending.then(async () => {
       await refresh();
@@ -41,7 +42,45 @@ export function nativeProjectCommands(
       );
     }
   };
+  const present = async (
+    projectId: string,
+    pinned: boolean,
+    register = false,
+    pinToken?: string,
+  ) => {
+    const result = await host.request<{ queued: boolean }>(PRESENT_PROJECT_METHOD, {
+      projectId,
+      pinned,
+      ...(register ? { register: true } : {}),
+      ...(pinToken ? { pinToken } : {}),
+    });
+    if (!result.queued && register)
+      throw new RpcError(
+        "workspace/registration-unavailable",
+        "The project already exists in Web, but its Desktop identity could not be verified. No new project was created.",
+      );
+  };
+  const enqueuePresentation = (
+    projectId: string,
+    pinned: boolean,
+    register = false,
+    pinToken?: string,
+  ) => {
+    const next = presenting.then(async () => {
+      const currentToken = workspaces.pendingPinToken(projectId);
+      if (pinToken && currentToken !== pinToken) return;
+      // Re-adding a folder can wait behind another browser's pin operation.
+      const target = register
+        ? workspaces.pinnedWorkspaceIds().includes(nativeProjectWorkspaceId(projectId))
+        : pinned;
+      await present(projectId, target, register, register ? currentToken : pinToken);
+    });
+    presenting = next.catch(() => {});
+    return next;
+  };
   return {
+    present: (projectId, pinned, pinToken) =>
+      enqueuePresentation(projectId, pinned, false, pinToken),
     create: (path) =>
       mutate(async () => {
         const expanded = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
@@ -51,7 +90,17 @@ export function nativeProjectCommands(
           });
         const absolute = resolve(expanded);
         const existing = workspaces.byExactPath(absolute);
-        if (existing) return { workspace: existing, created: false };
+        if (existing) {
+          // Explicitly re-adding a folder repairs older Web-only registrations, never duplicates it.
+          if (workspaces.desktopProjectSync && existing.projectId) {
+            await enqueuePresentation(
+              existing.projectId,
+              workspaces.pinnedWorkspaceIds().includes(existing.workspaceId),
+              true,
+            );
+          }
+          return { workspace: existing, created: false };
+        }
         const legacy = await host.request<ClientWorkspaceSnapshot>("codexhost/workspace/read", {});
         if (
           legacy.projects.some(({ rootPaths }) =>
@@ -110,12 +159,14 @@ export function nativeProjectCommands(
           return undefined;
         }
         if (workspaceId !== beforeWorkspaceId) {
+          // A projects-changed notification can reorder the catalog before the RPC returns.
+          const order = workspaces.nativeMoveOrder();
           await host.request("project/move", {
             projectId: projectId(workspaceId),
             beforeProjectId: beforeWorkspaceId ? projectId(beforeWorkspaceId) : null,
           });
           await refreshCommitted();
-          workspaces.reorderDisplayOrderIfPresent(workspaceId, beforeWorkspaceId);
+          if (order) workspaces.reorderDisplayOrder(workspaceId, beforeWorkspaceId, order);
         }
         return { workspaceIds: workspaces.list().map((workspace) => workspace.workspaceId) };
       }),

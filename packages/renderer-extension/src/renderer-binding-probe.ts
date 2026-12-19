@@ -2,6 +2,7 @@ import {
   HARNESS_PREFERENCES_UPDATED_EVENT,
   rendererHarnessPreferences,
 } from "./renderer-harness-preferences.js";
+import { desktopProjectRelay } from "./desktop-project-sync.js";
 import { createRemoteConnectionsControl } from "./remote-connections-control.js";
 import { installRendererQuestions } from "./renderer-questions.js";
 import { installRendererQuestionAlerts } from "./renderer-question-alerts.js";
@@ -5347,6 +5348,7 @@ export function installRendererBindingProbe(
     },
   });
 
+  const projectRelay = desktopProjectRelay(() => modelClientForHost("local"));
   const treeRelay = createDesktopTreeRelay(
     (callback) => modelClientForHost("local")?.watchThreadTree?.(callback) ?? (() => undefined),
   );
@@ -5501,6 +5503,7 @@ export function installRendererBindingProbe(
       adapterStatus = status;
       widgets.refresh();
       treeRelay.reconnect();
+      projectRelay.reconnect();
       groupsRelay?.reconnect();
       publishConnectionStatus();
       const installedModelControl = modelControl;
@@ -5561,6 +5564,7 @@ export function installRendererBindingProbe(
     dispose() {
       if (disposed) return;
       disposed = true;
+      projectRelay.dispose();
       widgets.dispose();
       unbindDesktopExtensions();
       pendingDefaultPreferences.clear();

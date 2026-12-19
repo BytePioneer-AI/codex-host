@@ -305,6 +305,10 @@ export const CODEX_ACCOUNT_REFRESH_METHOD = "codexhost/account/refresh";
 export const CODEX_ACCOUNT_CHANGED_METHOD = "codexhost/account/changed";
 
 import {
+  DESKTOP_PROJECT_SYNC_METHOD,
+  desktopProjectChangeSchema,
+  type DesktopProjectChange,
+  type DesktopProjectReceipt,
   THREAD_TREE_SNAPSHOT_METHOD,
   THREAD_TREE_UNWATCH_METHOD,
   THREAD_TREE_WATCH_METHOD,
@@ -348,6 +352,8 @@ function notificationTarget(manager: RequestManagerCandidate): RequestManagerCan
 export type NativeInferenceTarget = ThreadInspectionParams | { cwd: string };
 
 export interface RendererModelClient extends Partial<RendererSessionImportClient> {
+  syncDesktopProject?(receipt?: DesktopProjectReceipt): Promise<DesktopProjectChange | null>;
+  validateDesktopProject?(token: string): Promise<boolean>;
   watchThreadTree?(receive: (snapshot: ThreadTreeSnapshot) => void): () => void;
   hasDesktopThread?(id: string): Promise<boolean>;
   readDesktopThreadRoute?(
@@ -784,6 +790,22 @@ export function createRendererModelClient(
           harnessPreferencePatchSchema.parse(input),
         ),
       );
+    },
+    async syncDesktopProject(receipt?: DesktopProjectReceipt) {
+      return desktopProjectChangeSchema.nullable().parse(
+        await manager.sendRequest(DESKTOP_PROJECT_SYNC_METHOD, receipt ? { receipt } : {}, {
+          priority: "background",
+        }),
+      );
+    },
+    async validateDesktopProject(token: string) {
+      const result: unknown = await manager.sendRequest(
+        DESKTOP_PROJECT_SYNC_METHOD,
+        { validate: token },
+        { priority: "background" },
+      );
+      if (typeof result !== "boolean") throw new Error("Desktop project validation unavailable");
+      return result;
     },
     watchThreadTree,
     async hasDesktopThread(threadId: string) {

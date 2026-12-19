@@ -865,6 +865,31 @@
   font-weight: 400;
 }
 
+.sshAdvancedCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.sshAdvancedCollapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.sshAdvancedCollapseInner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.sshAdvancedCollapse[data-open="true"] .sshAdvancedCollapseInner {
+  transform: translateY(0);
+}
+
 .sshAdvancedPanel {
   display: flex;
   flex-direction: column;
@@ -882,6 +907,10 @@
   gap: 8px;
   cursor: pointer;
   min-width: 0;
+}
+
+.sshCheckboxRow > :first-child {
+  margin-top: 1px;
 }
 
 .sshCheckboxLabel {
@@ -1503,6 +1532,15 @@
   transition: background-color 120ms ease;
 }
 
+.projectRow > :first-child {
+  margin-top: 2px;
+}
+
+.projectRow > :last-child {
+  flex: 1;
+  min-width: 0;
+}
+
 .projectRow:hover {
   background: var(--dsw-alias-interactive-bg-hover);
 }
@@ -1814,6 +1852,18 @@
   cursor: default;
 }
 
+.meshHostRow > :last-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.meshHostLabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .meshHostRow .projectCheckbox {
   margin: 0;
   accent-color: var(--dsw-alias-label-primary);
@@ -1971,6 +2021,31 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.pairingDetailsCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.pairingDetailsCollapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.pairingDetailsCollapseInner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.pairingDetailsCollapse[data-open="true"] .pairingDetailsCollapseInner {
+  transform: translateY(0);
+}
+
 .pairingStepList {
   list-style: none;
   margin: 0;
@@ -1984,7 +2059,32 @@
   min-width: 0;
 }
 
-.modalReportBox .pairingStepList {
+.modalReportBox .pairingDetailsCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.pairingDetailsCollapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.pairingDetailsCollapseInner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.pairingDetailsCollapse[data-open="true"] .pairingDetailsCollapseInner {
+  transform: translateY(0);
+}
+
+.pairingStepList {
   max-height: 300px;
 }
 
@@ -3428,7 +3528,11 @@
   .syncEdgeGroup,
   .syncEdgeRail,
   .syncEdgeChevron,
-  .syncResultChevron {
+  .syncResultChevron,
+  .sshAdvancedCollapse,
+  .sshAdvancedCollapseInner,
+  .pairingDetailsCollapse,
+  .pairingDetailsCollapseInner {
     transition: none;
   }
 }

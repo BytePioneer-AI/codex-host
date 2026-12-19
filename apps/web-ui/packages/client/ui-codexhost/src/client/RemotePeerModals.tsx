@@ -8,7 +8,13 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { Button, Modal, SegmentedControl, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  Button,
+  Checkbox,
+  Modal,
+  SegmentedControl,
+  Switch,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
   REMOTE_PEER_COLORS,
@@ -1059,19 +1065,21 @@ export function AddPeerModal({
                       const checked =
                         selectedProjectIds === null || selectedProjectIds.has(project.id);
                       return (
-                        <label key={project.id} className={css.projectRow} title={project.path}>
-                          <input
-                            type="checkbox"
-                            className={css.projectCheckbox}
-                            checked={checked}
-                            disabled={adding}
-                            onChange={() => toggleProjectSelection(project.id)}
-                          />
-                          <span className={css.projectText}>
-                            <span className={css.projectName}>{project.name}</span>
-                            <span className={css.projectPath}>{project.path}</span>
-                          </span>
-                        </label>
+                        <Checkbox
+                          key={project.id}
+                          size="sm"
+                          checked={checked}
+                          disabled={adding}
+                          title={project.path}
+                          className={css.projectRow}
+                          onChange={() => toggleProjectSelection(project.id)}
+                          label={
+                            <span className={css.projectText}>
+                              <span className={css.projectName}>{project.name}</span>
+                              <span className={css.projectPath}>{project.path}</span>
+                            </span>
+                          }
+                        />
                       );
                     })}
                   </div>
@@ -1164,25 +1172,28 @@ export function AddPeerModal({
                         const checked = selectedMeshPeerIds.has(peer.peerId);
                         const peerColor = resolveRemotePeerColor(peer.hostId, peer.color);
                         return (
-                          <label key={peer.peerId} className={css.meshHostRow}>
-                            <input
-                              type="checkbox"
-                              className={css.projectCheckbox}
-                              checked={checked}
-                              disabled={adding}
-                              onChange={() => toggleMeshPeer(peer.peerId)}
-                            />
-                            <span
-                              className={css.colorDot}
-                              data-color={peerColor}
-                              data-state={peer.state}
-                              aria-hidden="true"
-                            />
-                            <span className={css.meshHostName}>{peer.name}</span>
-                            <span className={css.meshHostMeta}>
-                              {t(TRANSPORT_LABEL[peer.transportKind])}
-                            </span>
-                          </label>
+                          <Checkbox
+                            key={peer.peerId}
+                            size="sm"
+                            checked={checked}
+                            disabled={adding}
+                            className={css.meshHostRow}
+                            onChange={() => toggleMeshPeer(peer.peerId)}
+                            label={
+                              <span className={css.meshHostLabel}>
+                                <span
+                                  className={css.colorDot}
+                                  data-color={peerColor}
+                                  data-state={peer.state}
+                                  aria-hidden="true"
+                                />
+                                <span className={css.meshHostName}>{peer.name}</span>
+                                <span className={css.meshHostMeta}>
+                                  {t(TRANSPORT_LABEL[peer.transportKind])}
+                                </span>
+                              </span>
+                            }
+                          />
                         );
                       })}
                     </div>

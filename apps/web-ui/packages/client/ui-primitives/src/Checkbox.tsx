@@ -6,7 +6,7 @@
  * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/checkbox-clean.tsx
  */
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import clsx from "clsx";
 import css from "./Checkbox.module.css";
 
@@ -29,6 +29,15 @@ export interface CheckboxProps {
   title?: string | undefined;
   /** Extra class for the label's placement. */
   className?: string | undefined;
+  /** Extra native attributes forwarded to the underlying input (e.g. `data-modal-autofocus`). */
+  inputProps?:
+    | (Omit<
+        ComponentPropsWithoutRef<"input">,
+        "type" | "checked" | "disabled" | "onChange" | "className"
+      > & {
+        [key: `data-${string}`]: string | number | boolean | undefined;
+      })
+    | undefined;
 }
 
 /**
@@ -44,6 +53,7 @@ export function Checkbox({
   disabled = false,
   title,
   className,
+  inputProps,
 }: CheckboxProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -60,6 +70,7 @@ export function Checkbox({
     >
       <span className={css.control}>
         <input
+          {...inputProps}
           ref={(el) => {
             inputRef.current = el;
             if (el) el.indeterminate = indeterminate;

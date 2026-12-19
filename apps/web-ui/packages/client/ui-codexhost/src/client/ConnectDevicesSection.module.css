@@ -1366,3 +1366,19 @@
     min-height: 44px;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .methodCard,
+  .chevron,
+  .chevronOpen,
+  .otherChevron,
+  .relayAccessLink,
+  .v2ManualChevron,
+  .v2ManualChevronOpen {
+    transition: none;
+  }
+
+  .v2MigrateSpinner {
+    animation: none;
+  }
+}

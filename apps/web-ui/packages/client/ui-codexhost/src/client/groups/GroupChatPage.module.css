@@ -2335,7 +2335,7 @@
   padding: 4px;
   border-radius: var(--dsw-radius-lg, 12px);
   border: 0.5px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+  --dsw-menu-surface-fill: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
   box-shadow: var(--dsw-elevation-panel);
   z-index: 20;
   display: flex;
@@ -2348,6 +2348,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.mentionHighlight {
+  border-radius: var(--dsw-radius-md);
 }
 
 .mentionEmpty {
@@ -2373,6 +2377,8 @@
 }
 
 .mentionOption {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2392,8 +2398,7 @@
   font-weight: 550;
 }
 
-.mentionOption:hover,
-.mentionOptionActive {
+.mentionList[data-highlight-disabled] .mentionOptionActive {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 

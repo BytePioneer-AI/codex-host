@@ -2072,32 +2072,7 @@
   min-width: 0;
 }
 
-.modalReportBox .pairingDetailsCollapse {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
-    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
-}
-
-.pairingDetailsCollapse[data-open="true"] {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-
-.pairingDetailsCollapseInner {
-  min-height: 0;
-  overflow: hidden;
-  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
-  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
-}
-
-.pairingDetailsCollapse[data-open="true"] .pairingDetailsCollapseInner {
-  transform: translateY(0);
-}
-
-.pairingStepList {
+.modalReportBox .pairingStepList {
   max-height: 300px;
 }
 

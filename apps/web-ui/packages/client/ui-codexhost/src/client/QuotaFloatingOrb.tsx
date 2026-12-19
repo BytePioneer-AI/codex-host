@@ -659,11 +659,19 @@ export function QuotaFloatingOrb({
     if (settingsOpen || event.button !== 0 || popoverOpen) return;
     dragCleanupRef.current?.();
     const rect = dockRef.current?.getBoundingClientRect();
-    const rawOffsetX = rect ? rect.left + rect.width / 2 - event.clientX : 0;
+    // Use the collapsed orb gauge for horizontal offset so dragging an expanded readout does not
+    // carry its readout width into the collapsed dragging position.
+    const gaugeRect = !isHorizontal
+      ? dockRef.current?.querySelector(`.${css.orbGauge}`)?.getBoundingClientRect()
+      : undefined;
+    const rawOffsetX = gaugeRect
+      ? gaugeRect.left + gaugeRect.width / 2 - event.clientX
+      : rect
+        ? rect.left + rect.width / 2 - event.clientX
+        : 0;
     const rawOffsetY = rect ? rect.top + rect.height / 2 - event.clientY : 0;
-    const maxOffsetX = rect ? Math.max(24, rect.width / 2) : 24;
     const maxOffsetY = rect ? Math.max(24, rect.height / 2) : 24;
-    const offsetX = Math.max(-maxOffsetX, Math.min(maxOffsetX, rawOffsetX));
+    const offsetX = Math.max(-24, Math.min(24, rawOffsetX));
     const offsetY = Math.max(-maxOffsetY, Math.min(maxOffsetY, rawOffsetY));
     const pointerId = event.pointerId;
     const startX = event.clientX;
@@ -824,7 +832,8 @@ export function QuotaFloatingOrb({
   // the free-floating anchor so the whole rail (plus its `+N` row) stays on screen.
   const railCount = allHidden ? 1 : displayedOrbs.length;
   const railHeight = railHeightPx(railCount, showOverflow);
-  const horizontalRailWidth = railCount * 28 + Math.max(0, railCount - 1) * 6 + 10;
+  const overflowWidth = showOverflow ? 18 + (String(overflowCount).length + 1) * 7 : 0;
+  const horizontalRailWidth = railCount * 28 + Math.max(0, railCount - 1) * 6 + 10 + overflowWidth;
   const maxRailTop = Math.max(10, viewport.height - railHeight - 10);
   const maxRailLeft = Math.max(10, viewport.width - horizontalRailWidth - 10);
   const anchorStyle: CSSProperties =

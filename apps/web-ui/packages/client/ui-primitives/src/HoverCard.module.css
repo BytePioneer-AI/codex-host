@@ -23,6 +23,7 @@
 }
 
 .card:not(.preview)[data-closing] {
+  pointer-events: none;
   animation: hover-card-out var(--dsw-duration-fast) var(--dsw-ease-in) both;
 }
 

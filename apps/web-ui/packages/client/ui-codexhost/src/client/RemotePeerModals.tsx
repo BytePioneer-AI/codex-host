@@ -126,13 +126,22 @@ export function AddPeerModal({
   t: RemotePeersTranslate;
 }): ReactNode {
   const { remotePeers: peersApi } = useConnectDevicesAdapter();
+  const tabControlId = useId();
   const [connectionTab, setConnectionTab] = useState<AddConnectionTab>("standard");
   const addConnectionTabOptions = useMemo<SlidingTabOption<AddConnectionTab>[]>(
     () => [
-      { value: "standard", label: t("remotePeers.ssh.tabStandard") },
-      { value: "ssh", label: t("remotePeers.ssh.tabSsh") },
+      {
+        value: "standard",
+        label: t("remotePeers.ssh.tabStandard"),
+        controls: `${tabControlId}-standard-panel`,
+      },
+      {
+        value: "ssh",
+        label: t("remotePeers.ssh.tabSsh"),
+        controls: `${tabControlId}-ssh-panel`,
+      },
     ],
-    [t],
+    [t, tabControlId],
   );
   const [mode, setMode] = useState<AddMode>("link");
   const [connectionUrl, setConnectionUrl] = useState("");
@@ -223,7 +232,6 @@ export function AddPeerModal({
     };
   }, [isSshTab, peersApi]);
 
-  const tabControlId = useId();
   const linkId = useId();
   const originId = useId();
   const tokenId = useId();
@@ -848,7 +856,7 @@ export function AddPeerModal({
             <div
               id={`${tabControlId}-ssh-panel`}
               role="tabpanel"
-              aria-labelledby={`${tabControlId}-ssh`}
+              aria-label={t("remotePeers.ssh.tabSsh")}
               className={css.modalTabPanel}
             >
               <RemotePeerSshForm
@@ -895,7 +903,7 @@ export function AddPeerModal({
             <div
               id={`${tabControlId}-standard-panel`}
               role="tabpanel"
-              aria-labelledby={`${tabControlId}-standard`}
+              aria-label={t("remotePeers.ssh.tabStandard")}
               className={css.modalTabPanel}
             >
               {mode === "link" ? (

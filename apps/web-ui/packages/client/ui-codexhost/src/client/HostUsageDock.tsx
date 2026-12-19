@@ -1266,6 +1266,7 @@ function UsagePopover({
             data-positioned={isPositioned ? "true" : undefined}
             data-leaving={leaving ? "true" : undefined}
             aria-hidden={leaving || undefined}
+            inert={leaving || undefined}
             style={{ ...panelStyle, ...(effectivePosition ?? MEASURE_STYLE) }}
             role="dialog"
             aria-label={title}

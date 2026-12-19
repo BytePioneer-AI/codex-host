@@ -5989,6 +5989,7 @@ export class AppServerHost {
           const handled = await this.#questions.handleDesktopResponse(
             jsonValueSchema.parse({ id: requestId, result: parsedResult }),
             true,
+            { rethrow: true },
           );
           return { resolved: handled };
         }

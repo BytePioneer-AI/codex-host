@@ -239,6 +239,19 @@ export interface ChInteractionsOptions {
     ((event: ChInteractionsQuestionAnsweredEvent) => void | Promise<void>) | undefined;
 }
 
+const MAX_RECORDED_QUESTION_ITEMS = 32;
+const MAX_RECORDED_QUESTION_PROMPT_CHARS = 1_000;
+const MAX_RECORDED_QUESTION_ANSWERS = 32;
+const MAX_RECORDED_QUESTION_ANSWER_CHARS = 2_000;
+
+function boundText(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${Array.from(trimmed)
+    .slice(0, maxChars - 1)
+    .join("")}…`;
+}
+
 function extractAnsweredQuestionItems(
   pending: ClientInteraction,
   answer: unknown,
@@ -250,15 +263,20 @@ function extractAnsweredQuestionItems(
     ((answer as Answer | undefined)?.answers ?? []).map((entry) => [entry.id, entry] as const),
   );
   const items: GroupInteractionQuestionAnswer[] = [];
-  for (const question of pending.interaction.questions) {
+  for (const question of pending.interaction.questions.slice(0, MAX_RECORDED_QUESTION_ITEMS)) {
+    const prompt = boundText(question.prompt, MAX_RECORDED_QUESTION_PROMPT_CHARS);
+    if (!prompt) continue;
     const entry = byId.get(question.id);
     const selected = (entry?.selected ?? [])
-      .map((value) => value.trim())
+      .map((value) => boundText(value, MAX_RECORDED_QUESTION_ANSWER_CHARS))
       .filter((value) => value.length > 0);
-    const custom = entry?.custom?.trim();
-    const answers = custom ? [...selected, custom] : selected;
+    const custom = entry?.custom ? boundText(entry.custom, MAX_RECORDED_QUESTION_ANSWER_CHARS) : "";
+    const answers = (custom ? [...selected, custom] : selected).slice(
+      0,
+      MAX_RECORDED_QUESTION_ANSWERS,
+    );
     items.push({
-      prompt: question.prompt,
+      prompt,
       answers,
       ...(answers.length === 0 ? { skipped: true } : {}),
     });

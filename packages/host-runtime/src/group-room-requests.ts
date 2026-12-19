@@ -29,7 +29,7 @@ import {
   GROUPS_OPEN_LOCAL_FILE_METHOD,
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
-  GROUPS_RECORD_INTERACTION_ANSWER_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   groupsAddMemberParamsSchema,
   groupsCancelWakeParamsSchema,
   groupsSteerWakeParamsSchema,
@@ -201,7 +201,7 @@ const handlers = {
     groupsRespondInteractionParamsSchema,
     (groups, params) => groups.respondInteraction(params),
   ),
-  [GROUPS_RECORD_INTERACTION_ANSWER_METHOD]: endpoint(
+  [GROUP_RECORD_INTERACTION_ANSWER_METHOD]: endpoint(
     groupsRecordInteractionAnswerParamsSchema,
     (groups, params) => groups.recordInteractionAnswer(params),
   ),

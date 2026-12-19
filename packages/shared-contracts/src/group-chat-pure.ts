@@ -86,8 +86,7 @@ export const GROUPS_READ_ATTACHMENT_IMAGE_METHOD = "codexhost/groups/attachment/
 export const GROUPS_OPEN_LOCAL_FILE_METHOD = "codexhost/groups/file/open";
 export const GROUPS_LIST_INTERACTIONS_METHOD = "codexhost/groups/interactions/list";
 export const GROUPS_RESPOND_INTERACTION_METHOD = "codexhost/groups/interactions/respond";
-export const GROUPS_RECORD_INTERACTION_ANSWER_METHOD =
-  "codexhost/groups/interactions/record-answer";
+export const GROUP_RECORD_INTERACTION_ANSWER_METHOD = "codexhost/groups/interactions/record-answer";
 export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
 
 export const GROUPS_RPC_METHODS = [

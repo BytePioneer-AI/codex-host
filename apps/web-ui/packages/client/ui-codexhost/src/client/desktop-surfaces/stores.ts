@@ -500,6 +500,7 @@ export function createDesktopStores(
   let inFlightThreadRefresh: Promise<void> | null = null;
   let pollTimer: number | null = null;
   let latestThreads: readonly DesktopThreadSummary[] = [];
+  let threadRefreshVersion = 0;
   let interactionsRoomId: string | null = null;
   let interactionsLoadedRoomId: string | null = null;
   let interactionsByThread = new Map<string, PendingQuestionLike>();
@@ -608,6 +609,7 @@ export function createDesktopStores(
         nextByThread.set(
           entry.threadId,
           toDesktopPendingInteraction(entry, async (encodedResult) => {
+            const startedThreadVersion = threadRefreshVersion;
             await adapter.rpc<GroupsRespondInteractionResult>(GROUPS_RESPOND_INTERACTION_METHOD, {
               roomId,
               memberId: entry.memberId,
@@ -618,16 +620,20 @@ export function createDesktopStores(
             if (disposed) return;
             interactionsRequestSeq += 1;
             inFlightInteractions = null;
-            if (interactionsByThread.get(entry.threadId)?.key === pendingKey) {
+            const stillCurrent = interactionsByThread.get(entry.threadId)?.key === pendingKey;
+            if (stillCurrent) {
               const updated = new Map(interactionsByThread);
               updated.delete(entry.threadId);
               interactionsByThread = updated;
             }
-            latestThreads = latestThreads.map((thread) =>
-              thread.id === entry.threadId && thread.pendingInteractionKind !== undefined
-                ? { ...thread, pendingInteractionKind: undefined }
-                : thread,
-            );
+            if (stillCurrent && threadRefreshVersion === startedThreadVersion) {
+              latestThreads = latestThreads.map((thread) =>
+                thread.id === entry.threadId &&
+                thread.pendingInteractionKind === entry.interaction.kind
+                  ? { ...thread, pendingInteractionKind: undefined }
+                  : thread,
+              );
+            }
             publishSessionSnapshots(latestThreads);
             void refreshRoomInteractions(true);
             void refreshThreadsAndWorkspaces();
@@ -652,6 +658,7 @@ export function createDesktopStores(
       try {
         const threads = await adapter.listThreads();
         if (disposed) return;
+        threadRefreshVersion += 1;
         latestThreads = threads;
         publishSessionSnapshots(threads);
         workspacesList.set(buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), threads));

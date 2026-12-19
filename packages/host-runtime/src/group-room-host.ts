@@ -1535,7 +1535,6 @@ export class GroupRoomHost {
       if (!room || !member) return false;
       const content = formatGroupQuestionAnswerMessage(member.displayName, input.items);
       if (!content) return false;
-      this.#recordBoundedSet(this.#recordedQuestionAnswers, dedupeKey, 512);
       await this.#append(room, {
         senderType: "user",
         content,
@@ -1543,6 +1542,7 @@ export class GroupRoomHost {
         hopCount: 0,
         ...(verified.isPrivate ? { visibleToMemberIds: [member.memberId] } : {}),
       });
+      this.#recordBoundedSet(this.#recordedQuestionAnswers, dedupeKey, 512);
       await this.#save(room);
       return true;
     });
@@ -4536,6 +4536,7 @@ export class GroupRoomHost {
           if (prepared.member.hostId === undefined) {
             this.#bindStickyReply(threadId, turnTarget);
           } else {
+            this.#detachedStickyThreads.delete(threadId);
             this.#recentRemoteTurns.delete(threadId);
             this.#recentRemoteTurns.set(threadId, turnTarget);
             while (this.#recentRemoteTurns.size > MAX_STICKY_REPLIES) {

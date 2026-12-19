@@ -77,7 +77,7 @@ import {
   tailscaleStatus,
 } from "./tailscale-serve.ts";
 import {
-  GROUPS_RECORD_INTERACTION_ANSWER_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
@@ -889,7 +889,7 @@ const groups = new WebGroups(
 );
 remoteSessions.setPeerQuestionAnsweredHandler(({ hostId, threadId, requestId, turnId, items }) => {
   void chHost
-    .request(GROUPS_RECORD_INTERACTION_ANSWER_METHOD, {
+    .request(GROUP_RECORD_INTERACTION_ANSWER_METHOD, {
       hostId,
       threadId,
       requestId,

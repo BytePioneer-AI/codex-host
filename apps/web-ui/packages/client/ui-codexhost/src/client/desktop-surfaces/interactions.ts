@@ -165,7 +165,7 @@ export function encodeClientInteractionResult(
   if (value === null && method === "mcpServer/elicitation/request") {
     return { action: "cancel" };
   }
-  const answers: Record<string, { answers: string[] }> = {};
+  const answers = Object.create(null) as Record<string, { answers: string[] }>;
   for (const answer of value?.answers ?? []) {
     const question = interaction.questions.find((item) => item.id === answer.id);
     if (!question) throw new Error("Unknown native question");

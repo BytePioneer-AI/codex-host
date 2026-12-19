@@ -306,6 +306,7 @@ export async function runDelegationCli(input: {
         await runGroupCli({
           command,
           arguments: rest,
+          cwd: process.cwd(),
           stdin: input.stdin,
           callerThreadId: callerThreadId(environment),
           request: (path, body) =>

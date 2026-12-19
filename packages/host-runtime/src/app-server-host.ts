@@ -43,7 +43,10 @@ import { readThreadCatalog } from "./thread-catalog.js";
 import { readOfficialImportTimes, type OfficialImportTimes } from "./official-import-duplicates.js";
 import { hasCompletedOfficialTurn, isOfficialThreadMissing } from "./official-thread-read.js";
 import { confirmNativeThreadArchived } from "./native-thread-archive-confirm.js";
-import { recoverZeroTurnOfficialHandoffArchive } from "./native-handoff-zero-turn-archive.js";
+import {
+  isNoRolloutFoundError,
+  recoverZeroTurnOfficialHandoffArchive,
+} from "./native-handoff-zero-turn-archive.js";
 import { readThreadHandoffHistoryPage } from "./thread-handoff.js";
 import {
   ExternalThreadPrewarms,
@@ -2117,6 +2120,9 @@ export class AppServerHost {
       createThread: (input) => maintenanceOperation(() => this.#createGroupThread(input)),
       discardUnstartedThread: (id) =>
         maintenanceOperation(() => this.#discardUnstartedExternalDraft(id)),
+      knownHarnesses: () => ["codex", ...this.#externalAdapters.keys()],
+      archiveThread: (id, harnessId) =>
+        maintenanceOperation(() => this.#archiveGroupMemberThread(id, harnessId)),
       getRemoteRole: (hostId, slug) => this.#remoteGroupMembers.getRole(hostId, slug),
       getRemoteThread: (hostId, id) => this.#remoteGroupMembers.getThread(hostId, id),
       createRemoteThread: (input) =>
@@ -2288,6 +2294,18 @@ export class AppServerHost {
               groups: {
                 listForThread: (threadId, callerThreadId) =>
                   this.#groups.listForThread(threadId, callerThreadId),
+                createFromCli: (input, callerThreadId) =>
+                  this.#waitForPlugins().then(() =>
+                    this.#groups.createFromCli(input, callerThreadId),
+                  ),
+                addMemberFromCli: (input, callerThreadId) =>
+                  this.#waitForPlugins().then(() =>
+                    this.#groups.addMemberFromCli(input, callerThreadId),
+                  ),
+                removeMemberFromCli: (input, callerThreadId) =>
+                  this.#groups.removeMemberFromCli(input, callerThreadId),
+                deleteFromCli: (input, callerThreadId) =>
+                  this.#groups.deleteFromCli(input, callerThreadId),
                 read: (input, callerThreadId) => this.#groups.read(input, callerThreadId),
                 readMemoryFromCli: (input, callerThreadId) =>
                   this.#groups.readMemoryFromCli(input, callerThreadId),
@@ -5245,6 +5263,123 @@ export class AppServerHost {
     return true;
   }
 
+  async #archiveGroupMemberThread(
+    threadId: HostThreadId,
+    harnessId: HarnessId,
+  ): Promise<{
+    archived: boolean;
+    discarded?: boolean;
+    alreadyArchived?: boolean;
+    busy?: boolean;
+  }> {
+    if (harnessId !== "codex") {
+      return this.#desktopRequests.run(threadId, () =>
+        this.#externalRuntime.idleRelease.runOperation(threadId, async () => {
+          const existing = await this.#repository.find(threadId);
+          if (!existing || existing.archived) {
+            return { archived: false, alreadyArchived: true };
+          }
+          const live = this.#externalRuntime.get(threadId);
+          if (
+            (live &&
+              (this.#externalThreadBusy(live) || live.session.hasBackgroundWork?.() === true)) ||
+            this.#externalQueue.has(threadId)
+          ) {
+            return { archived: false, busy: true };
+          }
+          if (await this.#discardUnstartedExternalDraft(threadId)) {
+            return { archived: true, discarded: true };
+          }
+          const saved = await this.#repository.setArchived(threadId, true);
+          if (live) {
+            live.record = saved;
+            live.thread = externalThreadValue({
+              record: saved,
+              turns: ownTurns(saved, live.turns),
+              sessionId: live.sessionId,
+            });
+          }
+          await this.#writer
+            .json({ method: "thread/archived", params: { threadId: saved.hostThreadId } })
+            .catch((error: unknown) => this.#diagnose(error));
+          if (live) {
+            this.#externalRuntime.idleRelease.releaseArchived(live);
+          }
+          return { archived: true };
+        }),
+      );
+    }
+    return this.#desktopRequests.run(threadId, async () => {
+      if (this.#liveActiveOfficialTurnId(threadId) !== undefined) {
+        return { archived: false, busy: true };
+      }
+      let archiveError: { code: number; message: string } | undefined;
+      if (this.#options.externalOnly) {
+        const reply = await this.handleClientRequest("thread/archive", { threadId });
+        if (!("error" in reply)) {
+          if (isRecord(reply.result) && reply.result.deleted === true) {
+            return { archived: true, discarded: true };
+          }
+          return { archived: true };
+        }
+        archiveError = reply.error;
+      } else {
+        const official = await this.#requestOfficial("thread/archive", { threadId }, false);
+        if (!("error" in official)) {
+          const result = isRecord(official.result) ? official.result : undefined;
+          if (result?.deleted === true) {
+            return { archived: true, discarded: true };
+          }
+          await this.#writer
+            .json({ method: "thread/archived", params: { threadId } })
+            .catch((error: unknown) => this.#diagnose(error));
+          return { archived: true };
+        }
+        const errObj = isRecord(official.error) ? official.error : undefined;
+        archiveError = {
+          code: typeof errObj?.code === "number" ? errObj.code : -32603,
+          message:
+            typeof errObj?.message === "string" ? errObj.message : "Failed to archive Thread",
+        };
+      }
+      if (isNoRolloutFoundError(threadId, archiveError)) {
+        const confirmed = await this.#confirmNativeThreadArchivedState(threadId).catch(() => ({
+          confirmed: false,
+        }));
+        if (confirmed.confirmed) {
+          return { archived: false, alreadyArchived: true };
+        }
+        const recovered = await recoverZeroTurnOfficialHandoffArchive({
+          threadId,
+          archiveError,
+          hasThreadHandoff: async () => true,
+          confirmArchived: (id) => this.#confirmNativeThreadArchivedState(id),
+          requestOfficial: (method, params) => this.#requestOfficial(method, params, false),
+          forgetDeletedThread: async (id) => {
+            try {
+              await this.#forgetDeletedThread(id);
+            } catch (error) {
+              this.#diagnose(error);
+            }
+          },
+          notifyDeleted: async (id) => {
+            await this.#writer
+              .json({ method: "thread/deleted", params: { threadId: id } })
+              .catch((error: unknown) => this.#diagnose(error));
+            this.clientEvents.changed(id, "thread/deleted");
+          },
+        });
+        if (recovered) {
+          return { archived: true, discarded: true };
+        }
+      }
+      throw new DelegationControlError(
+        "DELEGATION_FAILED",
+        archiveError.message || "Failed to archive Thread",
+      );
+    });
+  }
+
   /** The live owners behind the explicit recycle and the read-only Account snapshot list. */
   #maintenanceHost(): HarnessMaintenanceHost {
     return {
@@ -5764,7 +5899,9 @@ export class AppServerHost {
           );
         }
         const live = this.#externalRuntime.get(threadId);
-        if (live) return this.#externalThreadBusy(live);
+        if (live) {
+          return this.#externalThreadBusy(live) || live.session.hasBackgroundWork?.() === true;
+        }
         return this.#liveActiveOfficialTurnId(threadId) !== undefined;
       },
       selectModel: async (

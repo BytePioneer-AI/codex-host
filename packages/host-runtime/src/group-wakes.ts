@@ -3,6 +3,7 @@ export interface Wake {
   roomId: string;
   memberId: string;
   senderMemberId?: string | undefined;
+  byCreator?: boolean | undefined;
   epoch: number;
   hop: number;
   relayGeneration: number;
@@ -21,7 +22,10 @@ export function preferWake(candidate: Wake, existing: Wake): boolean {
   if (candidate.epoch !== existing.epoch) {
     return candidate.epoch > existing.epoch;
   }
-  return candidate.hop <= existing.hop;
+  if (candidate.hop !== existing.hop) {
+    return candidate.hop < existing.hop;
+  }
+  return Boolean(candidate.byCreator) || !existing.byCreator;
 }
 
 export function* wakeTriggers(head: Wake): Generator<Wake> {

@@ -1023,6 +1023,7 @@ export function GroupChatPage({
             content: item.content,
             ...(item.attachments.length > 0 ? { attachments: [...item.attachments] } : {}),
             ...(item.replyToSeq === undefined ? {} : { replyToSeq: item.replyToSeq }),
+            ...(item.replyWake === false ? { replyWake: false } : {}),
             ...(item.private === true ? { private: true } : {}),
           });
         },
@@ -1045,7 +1046,13 @@ export function GroupChatPage({
   }, [room, sessionList, sessionStatuses, queueSnapshot.awakenedVersion, groupStore]);
 
   const resolveReplyToMemberId = useCallback(
-    (targetRoomId: string, replyToSeq?: number, explicitMemberId?: string): string | undefined => {
+    (
+      targetRoomId: string,
+      replyToSeq?: number,
+      explicitMemberId?: string,
+      replyWake?: boolean,
+    ): string | undefined => {
+      if (replyWake === false) return undefined;
       if (explicitMemberId !== undefined) return explicitMemberId;
       if (replyToSeq === undefined) return undefined;
       const roomMessages = groupStore.store.getSnapshot().messagesByRoom[targetRoomId];
@@ -1067,6 +1074,7 @@ export function GroupChatPage({
         room.roomId,
         sendingItem.replyToSeq,
         sendingItem.replyToMemberId,
+        sendingItem.replyWake,
       ),
       sessionList,
       sessionStatuses,
@@ -1098,7 +1106,12 @@ export function GroupChatPage({
     const evaluation = evaluateGroupMessageWaitState({
       room,
       content: head.content,
-      replyToMemberId: resolveReplyToMemberId(room.roomId, head.replyToSeq, head.replyToMemberId),
+      replyToMemberId: resolveReplyToMemberId(
+        room.roomId,
+        head.replyToSeq,
+        head.replyToMemberId,
+        head.replyWake,
+      ),
       sessionList,
       sessionStatuses,
       recentlyAwakenedMemberIds,
@@ -1140,6 +1153,7 @@ export function GroupChatPage({
         currentRoomId,
         payload.replyToSeq,
         payload.replyToMemberId,
+        payload.replyWake,
       );
       if (targetRoom !== undefined) {
         const evaluation = evaluateGroupMessageWaitState({
@@ -1164,6 +1178,7 @@ export function GroupChatPage({
             ...(payload.annotations?.length ? { annotations: payload.annotations } : {}),
             ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
             ...(replyToMemberId === undefined ? {} : { replyToMemberId }),
+            ...(payload.replyWake === false ? { replyWake: false } : {}),
             ...(payload.private === true ? { private: true } : {}),
           });
           groupStore.messageQueue.resumeRoom(currentRoomId);
@@ -1175,6 +1190,7 @@ export function GroupChatPage({
         content: payload.content,
         ...(payload.attachments?.length ? { attachments: [...payload.attachments] } : {}),
         ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+        ...(payload.replyWake === false ? { replyWake: false } : {}),
         ...(payload.private === true ? { private: true } : {}),
       });
       groupStore.messageQueue.resumeRoom(currentRoomId);

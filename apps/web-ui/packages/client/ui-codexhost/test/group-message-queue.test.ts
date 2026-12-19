@@ -731,7 +731,16 @@ describe("private whisper queue and postMessage passthrough", () => {
         replyToMemberId: "b",
         private: true,
       });
+      const quoteOnlyItem = queue.enqueue(room.roomId, {
+        draft: { text: "仅引用背景", spans: [] },
+        content: "仅引用背景",
+        bodyContent: "仅引用背景",
+        replyToSeq: 7,
+        replyWake: false,
+      });
       expect(replyWhisper.replyToMemberId).toBe("b");
+      expect(quoteOnlyItem.replyWake).toBe(false);
+      expect(quoteOnlyItem.replyToMemberId).toBeUndefined();
 
       const roomWithDefault = makeRoom([memberA, memberB], { unmentionedMemberId: "a" });
       const evalEdit = (item: typeof whisper, nextText: string) => {

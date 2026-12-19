@@ -72,6 +72,7 @@ export interface GroupQueuedMessage {
   readonly annotations: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number | undefined;
   readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
   readonly private?: boolean | undefined;
   readonly createdAt: number;
   readonly sending?: boolean | undefined;
@@ -86,6 +87,7 @@ export interface GroupQueuedMessageInput {
   readonly annotations?: readonly GroupDraftAnnotation[] | undefined;
   readonly replyToSeq?: number | undefined;
   readonly replyToMemberId?: string | undefined;
+  readonly replyWake?: boolean | undefined;
   readonly private?: boolean | undefined;
 }
 
@@ -411,6 +413,7 @@ export class GroupMessageQueueStore {
       annotations: input.annotations ? [...input.annotations] : [],
       ...(input.replyToSeq === undefined ? {} : { replyToSeq: input.replyToSeq }),
       ...(input.replyToMemberId === undefined ? {} : { replyToMemberId: input.replyToMemberId }),
+      ...(input.replyWake === false ? { replyWake: false } : {}),
       ...(input.private === true ? { private: true } : {}),
       createdAt: Date.now(),
       sending: false,

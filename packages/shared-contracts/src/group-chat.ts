@@ -294,6 +294,18 @@ export const groupAttachmentSchema = z.object({
   height: positiveInteger.optional(),
 });
 
+export const groupInteractionAnswerItemSchema = z.object({
+  prompt: nonblankString.max(1000),
+  answers: z.array(nonblankString.max(2000)).max(64),
+  skipped: z.boolean().optional(),
+});
+
+export const groupInteractionAnswerSchema = z.object({
+  memberId: groupMemberIdSchema.optional(),
+  memberName: nonblankString.max(128),
+  items: z.array(groupInteractionAnswerItemSchema).min(1).max(32),
+});
+
 export const groupMessageSchema = z.object({
   roomId: groupRoomIdSchema,
   seq: positiveInteger,
@@ -308,6 +320,7 @@ export const groupMessageSchema = z.object({
   replyToSeq: positiveInteger.optional(),
   triggerSeq: positiveInteger.optional(),
   content: z.string(),
+  interactionAnswer: groupInteractionAnswerSchema.optional(),
   attachments: z.array(groupAttachmentSchema).max(12).optional(),
   mentionedMemberIds: z.array(groupMemberIdSchema),
   mentionAll: z.boolean().optional(),
@@ -545,6 +558,7 @@ export const groupsPostMessageParamsSchema = z
     content: z.string().max(64_000),
     attachments: z.array(groupAttachmentSchema).max(12).optional(),
     replyToSeq: positiveInteger.optional(),
+    replyWake: z.boolean().optional(),
     targetMemberIds: z.array(groupMemberIdSchema).optional(),
     steer: groupSteerTargetSchema.optional(),
     mentionAll: z.boolean().optional(),
@@ -884,6 +898,7 @@ export function normalizeGroupRoomMaxAgentHops(room: GroupRoom): GroupRoom {
   };
 }
 export type GroupAttachment = z.infer<typeof groupAttachmentSchema>;
+export type GroupInteractionAnswer = z.infer<typeof groupInteractionAnswerSchema>;
 export type GroupMessage = z.infer<typeof groupMessageSchema>;
 export type GroupCreateMemberInput = z.infer<typeof groupCreateMemberInputSchema>;
 export type GroupsListParams = z.infer<typeof groupsListParamsSchema>;

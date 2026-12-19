@@ -6,9 +6,11 @@ import {
 } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { en, zh } from "../src/client/groups/locales.ts";
-import { formatGroupPrivateVisibilityLabel } from "../src/client/groups/GroupTimelineRow.tsx";
 import {
-  applyAutoReplyMentionDraft,
+  formatGroupPrivateVisibilityLabel,
+  formatInteractionAnswerPrompt,
+} from "../src/client/groups/GroupTimelineRow.tsx";
+import {
   applyPendingReplyPolicy,
   createLatestLeaderQueue,
   createLatestPolicyQueue,
@@ -317,71 +319,11 @@ describe("deriveGroupComposerReplyTarget", () => {
   });
 });
 
-describe("applyAutoReplyMentionDraft", () => {
-  it("only auto-prepends for active members, deduplicates typed @mentions, and replaces prior auto-prefix when switching targets", () => {
-    // 1. Muted / removed / non-agent targets are never auto-prepended.
-    expect(
-      applyAutoReplyMentionDraft({
-        draft: plainDraft("hello"),
-        members: room.members,
-        targetMember: muted,
-        prevAutoMention: null,
-      }),
-    ).toEqual({ draft: plainDraft("hello"), nextAutoMention: null });
-    expect(
-      applyAutoReplyMentionDraft({
-        draft: plainDraft("hello"),
-        members: room.members,
-        targetMember: removed,
-        prevAutoMention: null,
-      }),
-    ).toEqual({ draft: plainDraft("hello"), nextAutoMention: null });
-
-    // 2. Hand-typed @displayName or @handle is detected and never duplicated.
-    expect(
-      applyAutoReplyMentionDraft({
-        draft: plainDraft("请 @bob-dev 看下"),
-        members: room.members,
-        targetMember: bob,
-        prevAutoMention: null,
-      }),
-    ).toEqual({ draft: plainDraft("请 @bob-dev 看下"), nextAutoMention: null });
-
-    // 3. Switching reply target A -> B replaces the leading auto-inserted @A without stacking @B @A.
-    const first = applyAutoReplyMentionDraft({
-      draft: plainDraft("检查这个边界"),
-      members: room.members,
-      targetMember: alice,
-      prevAutoMention: null,
-    });
-    expect(first.draft.text).toBe("@Alice 检查这个边界");
-    expect(first.nextAutoMention).toEqual({ target: alice.memberId, token: "@Alice" });
-
-    const switched = applyAutoReplyMentionDraft({
-      draft: first.draft,
-      members: room.members,
-      targetMember: bob,
-      prevAutoMention: first.nextAutoMention,
-    });
-    expect(switched.draft.text).toBe("@架构师 Bob 检查这个边界");
-    expect(switched.draft.spans).toEqual([
-      {
-        start: 0,
-        end: "@架构师 Bob".length,
-        token: "@架构师 Bob",
-        label: "架构师 Bob",
-        target: bob.memberId,
-      },
-    ]);
-
-    // Switching from an active target to a muted/non-agent target strips the untouched auto-prefix.
-    const cleared = applyAutoReplyMentionDraft({
-      draft: switched.draft,
-      members: room.members,
-      targetMember: null,
-      prevAutoMention: switched.nextAutoMention,
-    });
-    expect(cleared).toEqual({ draft: plainDraft("检查这个边界"), nextAutoMention: null });
+describe("formatInteractionAnswerPrompt", () => {
+  it("strips redundant trailing colons while keeping question marks intact", () => {
+    expect(formatInteractionAnswerPrompt("  要走哪个方案？： ")).toBe("要走哪个方案？");
+    expect(formatInteractionAnswerPrompt("Which layout?:")).toBe("Which layout?");
+    expect(formatInteractionAnswerPrompt("部署环境：")).toBe("部署环境");
   });
 });
 

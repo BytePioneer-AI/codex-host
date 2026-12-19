@@ -2,10 +2,17 @@ import type { HostQuestionInteraction, HostQuestionResponse } from "@codexhost/h
 import type { JsonObject } from "@codexhost/protocol-core";
 import type {
   ClientInteraction,
+  GroupInteractionAnswer,
   GroupInteractionQuestionAnswer,
+  GroupMemberId,
 } from "@codexhost/shared-contracts";
 
 const MAX_QUESTION_PROMPT_CHARS = 160;
+const MAX_RECEIPT_MEMBER_NAME_LEN = 128;
+const MAX_RECEIPT_PROMPT_LEN = 1000;
+const MAX_RECEIPT_ANSWER_LEN = 2000;
+const MAX_RECEIPT_ITEMS = 32;
+const MAX_RECEIPT_ANSWERS_PER_ITEM = 64;
 const SKIPPED_ANSWER_LABEL = "（已跳过）";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -20,6 +27,18 @@ function collapseInlineText(text: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
 
+function truncateCodeUnits(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  if (maxLen <= 1) return text.slice(0, maxLen);
+  let slice = text.slice(0, maxLen - 1);
+  // Avoid leaving an unpaired high surrogate at the truncation boundary.
+  const lastCode = slice.charCodeAt(slice.length - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    slice = slice.slice(0, -1);
+  }
+  return `${slice.trimEnd()}…`;
+}
+
 function truncatePrompt(text: string): string {
   const normalized = collapseInlineText(text);
   const chars = Array.from(normalized);
@@ -30,18 +49,20 @@ function truncatePrompt(text: string): string {
 function cleanAnswerValues(values: readonly string[]): string[] {
   const out: string[] = [];
   for (const raw of values) {
+    if (out.length >= MAX_RECEIPT_ANSWERS_PER_ITEM) break;
     const cleaned = collapseInlineText(raw);
-    if (cleaned.length > 0) out.push(cleaned);
+    if (cleaned.length > 0) out.push(truncateCodeUnits(cleaned, MAX_RECEIPT_ANSWER_LEN));
   }
   return out;
 }
 
-function normalizeQuestionAnswerItems(
+function normalizeReceiptItems(
   items: readonly GroupInteractionQuestionAnswer[],
 ): GroupInteractionQuestionAnswer[] {
   const normalized: GroupInteractionQuestionAnswer[] = [];
   for (const item of items) {
-    const prompt = truncatePrompt(item.prompt);
+    if (normalized.length >= MAX_RECEIPT_ITEMS) break;
+    const prompt = truncateCodeUnits(collapseInlineText(item.prompt), MAX_RECEIPT_PROMPT_LEN);
     if (!prompt) continue;
     const answers = cleanAnswerValues(item.answers);
     normalized.push({
@@ -53,6 +74,57 @@ function normalizeQuestionAnswerItems(
   return normalized;
 }
 
+function formatMultiQuestionBulletLine(prompt: string, answerText: string): string {
+  if (/[?？]$/u.test(prompt)) return `• ${prompt} → ${answerText}`;
+  if (prompt.endsWith("：")) return `• ${prompt}${answerText}`;
+  if (prompt.endsWith(":")) return `• ${prompt} ${answerText}`;
+  return `• ${prompt}：${answerText}`;
+}
+
+export interface GroupQuestionAnswerWriteback {
+  readonly content: string;
+  readonly interactionAnswer: GroupInteractionAnswer;
+}
+
+/**
+ * Builds both the plain-text fallback `content` (no Markdown) and the structured
+ * `interactionAnswer` payload for passive group timeline writeback.
+ * Returns `null` when all questions were skipped/cancelled or no valid answer text exists.
+ */
+export function buildGroupQuestionAnswerWriteback(
+  memberDisplayName: string,
+  items: readonly GroupInteractionQuestionAnswer[],
+  memberId?: GroupMemberId,
+): GroupQuestionAnswerWriteback | null {
+  const normalized = normalizeReceiptItems(items);
+  if (normalized.length === 0) return null;
+  if (!normalized.some((item) => item.answers.length > 0)) return null;
+  const memberName = truncateCodeUnits(
+    collapseInlineText(memberDisplayName) || "成员",
+    MAX_RECEIPT_MEMBER_NAME_LEN,
+  );
+  let content: string;
+  if (normalized.length === 1) {
+    const only = normalized[0]!;
+    content = `已回答 ${memberName} 的提问：${truncatePrompt(only.prompt)} → ${only.answers.join("、")}`;
+  } else {
+    const lines = [`已回答 ${memberName} 的提问：`];
+    for (const item of normalized) {
+      const answerText = item.answers.length > 0 ? item.answers.join("、") : SKIPPED_ANSWER_LABEL;
+      lines.push(formatMultiQuestionBulletLine(truncatePrompt(item.prompt), answerText));
+    }
+    content = lines.join("\n");
+  }
+  return {
+    content,
+    interactionAnswer: {
+      ...(memberId !== undefined ? { memberId } : {}),
+      memberName,
+      items: normalized,
+    },
+  };
+}
+
 /**
  * Formats answered question items into plain text (no Markdown) for passive group timeline writeback.
  * Returns `null` when all questions were skipped/cancelled or no valid answer text exists.
@@ -61,20 +133,7 @@ export function formatGroupQuestionAnswerMessage(
   memberDisplayName: string,
   items: readonly GroupInteractionQuestionAnswer[],
 ): string | null {
-  const normalized = normalizeQuestionAnswerItems(items);
-  if (normalized.length === 0) return null;
-  if (!normalized.some((item) => item.answers.length > 0)) return null;
-  const memberName = collapseInlineText(memberDisplayName) || "成员";
-  if (normalized.length === 1) {
-    const only = normalized[0]!;
-    return `已回答 ${memberName} 的提问：${only.prompt} → ${only.answers.join("、")}`;
-  }
-  const lines = [`已回答 ${memberName} 的提问：`];
-  for (const item of normalized) {
-    const answerText = item.answers.length > 0 ? item.answers.join("、") : SKIPPED_ANSWER_LABEL;
-    lines.push(`• ${item.prompt}：${answerText}`);
-  }
-  return lines.join("\n");
+  return buildGroupQuestionAnswerWriteback(memberDisplayName, items)?.content ?? null;
 }
 
 /** Extracts human-readable question/answer pairs from an external Harness question response. */

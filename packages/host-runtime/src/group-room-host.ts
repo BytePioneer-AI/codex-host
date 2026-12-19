@@ -97,7 +97,7 @@ import {
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
-import { formatGroupQuestionAnswerMessage } from "./group-interactions.js";
+import { buildGroupQuestionAnswerWriteback } from "./group-interactions.js";
 import { readGroupAttachmentImage, uploadGroupAttachment } from "./group-attachments.js";
 import { openGroupLocalFile, type GroupLocalFileOpener } from "./group-local-files.js";
 import {
@@ -1536,11 +1536,16 @@ export class GroupRoomHost {
           candidate.status !== "removed",
       );
       if (!room || !member) return false;
-      const content = formatGroupQuestionAnswerMessage(member.displayName, input.items);
-      if (!content) return false;
+      const writeback = buildGroupQuestionAnswerWriteback(
+        member.displayName,
+        input.items,
+        member.memberId,
+      );
+      if (!writeback) return false;
       await this.#append(room, {
         senderType: "user",
-        content,
+        content: writeback.content,
+        interactionAnswer: writeback.interactionAnswer,
         mentionedMemberIds: [],
         hopCount: 0,
         ...(verified.isPrivate ? { visibleToMemberIds: [member.memberId] } : {}),
@@ -3838,7 +3843,12 @@ export class GroupRoomHost {
       : active.filter((m) => mentionAll || named.has(m.memberId));
     const hasExplicitTarget = mentionAll || parsed.addressed || input.targetMemberIds !== undefined;
     let replyTargetMember: GroupMember | undefined;
-    if (!sender && !hasExplicitTarget && input.replyToSeq !== undefined) {
+    if (
+      !sender &&
+      !hasExplicitTarget &&
+      input.replyToSeq !== undefined &&
+      input.replyWake !== false
+    ) {
       const { messages: replied } = await this.options.store.readGroupMessages(room.roomId, {
         fromSeq: input.replyToSeq,
         toSeq: input.replyToSeq,

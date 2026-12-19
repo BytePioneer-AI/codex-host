@@ -10445,6 +10445,14 @@ it("wakes the replied active agent via replyToSeq under unmentionedPolicy=none, 
   });
   expect(replyToUser.awakenedMemberIds).toEqual([]);
 
+  // 4b. Context-only quote (replyWake: false) keeps replyToSeq without waking Alpha.
+  const quoteOnly = await post(room.roomId, "quoting alpha for context only", {
+    replyToSeq: alphaMsg.seq,
+    replyWake: false,
+  });
+  expect(quoteOnly.awakenedMemberIds).toEqual([]);
+  expect(quoteOnly.message.replyToSeq).toBe(alphaMsg.seq);
+
   // 5. Private reply using replyToSeq without explicit @mention -> routes privately to Alpha only.
   const privateReply = await post(room.roomId, "private follow up via reply", {
     replyToSeq: alphaMsg.seq,
@@ -10545,9 +10553,15 @@ it("lists and responds to room member single/multi-select questions, passively w
 
   await vi.waitFor(async () => {
     const msgs = await read(room.roomId);
-    expect(
-      msgs.some((m) => m.content === "已回答 Alpha 的提问：Which target environment? → Staging"),
-    ).toBe(true);
+    const singleReceiptMsg = msgs.find(
+      (m) => m.content === "已回答 Alpha 的提问：Which target environment? → Staging",
+    );
+    expect(singleReceiptMsg).toBeDefined();
+    expect(singleReceiptMsg?.interactionAnswer).toEqual({
+      memberId: alpha!.memberId,
+      memberName: "Alpha",
+      items: [{ prompt: "Which target environment?", answers: ["Staging"] }],
+    });
   });
   const afterRoom = groupsGetResultSchema.parse(
     await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
@@ -10588,11 +10602,15 @@ it("lists and responds to room member single/multi-select questions, passively w
   });
   await vi.waitFor(async () => {
     const msgs = await read(room.roomId);
-    expect(
-      msgs.some(
-        (m) => m.content === "已回答 Alpha 的提问：Which checks to run? → Lint、Unit Tests",
-      ),
-    ).toBe(true);
+    const multiReceiptMsg = msgs.find(
+      (m) => m.content === "已回答 Alpha 的提问：Which checks to run? → Lint、Unit Tests",
+    );
+    expect(multiReceiptMsg).toBeDefined();
+    expect(multiReceiptMsg?.interactionAnswer).toEqual({
+      memberId: alpha!.memberId,
+      memberName: "Alpha",
+      items: [{ prompt: "Which checks to run?", answers: ["Lint", "Unit Tests"] }],
+    });
   });
 
   // Cancelled question does NOT write back.
@@ -10725,6 +10743,16 @@ it("formats multi-question writeback in plain text, skips all-empty answers, and
       { prompt: "Optional note", answers: [], skipped: true },
     ]),
   ).toBe("已回答 Reviewer 的提问：\n• Choose framework：React、Vue\n• Optional note：（已跳过）");
+  expect(
+    formatGroupQuestionAnswerMessage("Reviewer", [
+      { prompt: "需要哪种方案？", answers: ["方案 A"] },
+      { prompt: "Deploy now?", answers: ["Yes"] },
+      { prompt: "目标：", answers: ["生产"] },
+      { prompt: "Scope:", answers: ["backend"] },
+    ]),
+  ).toBe(
+    "已回答 Reviewer 的提问：\n• 需要哪种方案？ → 方案 A\n• Deploy now? → Yes\n• 目标：生产\n• Scope: backend",
+  );
   expect(
     formatGroupQuestionAnswerMessage("Reviewer", [
       { prompt: "Only skipped", answers: [], skipped: true },

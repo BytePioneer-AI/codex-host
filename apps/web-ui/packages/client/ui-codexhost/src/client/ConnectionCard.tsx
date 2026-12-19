@@ -191,10 +191,9 @@ export function ConnectionCard({
     : direct && background !== undefined && !background.lan && selected !== undefined;
   const primaryMethods: Kind[] = useMemo(
     () => [
-      ...(relay !== undefined ? (["relay"] as const) : []),
+      ...(relay !== undefined ? (["relay", "self-hosted-relay"] as const) : []),
       "lan",
       "tailscale-https",
-      ...(relay !== undefined ? (["self-hosted-relay"] as const) : []),
     ],
     [relay],
   );

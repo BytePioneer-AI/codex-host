@@ -111,6 +111,7 @@ type AddMode = "link" | "manual";
 type AddConnectionTab = "standard" | "ssh";
 
 export function AddPeerModal({
+  initialTab = "standard",
   suggestedColor,
   existingPeers,
   onClose,
@@ -118,6 +119,7 @@ export function AddPeerModal({
   onOpenShareTab: _onOpenShareTab,
   t,
 }: {
+  initialTab?: AddConnectionTab;
   suggestedColor?: RemotePeerColor;
   existingPeers: readonly RemotePeerSummaryWithSsh[];
   onClose: () => void;
@@ -127,7 +129,7 @@ export function AddPeerModal({
 }): ReactNode {
   const { remotePeers: peersApi } = useConnectDevicesAdapter();
   const tabControlId = useId();
-  const [connectionTab, setConnectionTab] = useState<AddConnectionTab>("standard");
+  const [connectionTab, setConnectionTab] = useState<AddConnectionTab>(initialTab);
   const addConnectionTabOptions = useMemo<SlidingTabOption<AddConnectionTab>[]>(
     () => [
       {

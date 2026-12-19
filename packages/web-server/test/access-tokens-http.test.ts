@@ -181,12 +181,23 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
     assert.equal(login.status, 401);
   }
 
-  // The access token in the query string is invalid even on this computer.
-  const queried = await send(base, `/?token=${secret}`);
-  assert.equal(queried.status, 401);
-  assert.equal(queried.headers["set-cookie"], undefined);
-  assert.match(queried.body, /not valid here/u);
-  assert.doesNotMatch(queried.body, /codexhost web pair/u);
+  // The access token also works through `?token=` from both LAN/remote and loopback addresses.
+  for (const headers of [remote, {}]) {
+    const queried = await send(base, `/?token=${secret}&session=s`, { headers });
+    assert.equal(queried.status, 302);
+    assert.equal(queried.headers.location, "/?session=s");
+    const queriedCookie = String(queried.headers["set-cookie"]);
+    assert.match(queriedCookie, /HttpOnly; SameSite=Lax/u);
+    const queriedStatus = await send(base, "/api/auth/status", {
+      headers: { cookie: queriedCookie.split(";")[0] as string, ...headers },
+    });
+    assert.deepEqual(JSON.parse(queriedStatus.body), { authenticated: true, local: false });
+  }
+  const invalidQueried = await send(base, "/?token=not-a-token");
+  assert.equal(invalidQueried.status, 401);
+  assert.equal(invalidQueried.headers["set-cookie"], undefined);
+  assert.match(invalidQueried.body, /not valid/u);
+  assert.doesNotMatch(invalidQueried.body, /codexhost web pair/u);
 
   // Login from any address, with the cookie then good for documents and the status probe.
   const login = await send(base, "/api/auth/login", {

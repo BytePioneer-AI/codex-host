@@ -165,6 +165,18 @@
   white-space: nowrap;
 }
 
+@media (pointer: coarse) {
+  .actions {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .action {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .actions,
   .action,

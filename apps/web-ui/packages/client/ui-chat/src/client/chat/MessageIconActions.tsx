@@ -6,6 +6,7 @@ import {
   IconBranchOutlineRegular,
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
+  IconCornerDownLeftOutlineRegular,
   Tooltip,
   writeClipboard,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -41,26 +42,6 @@ export interface MessageIconActionsProps {
   extraActions?: ReactNode;
   /** The owning view's locale seat, passed down as a plain prop. */
   t: ChatViewSlotProps["t"];
-}
-
-function BringToMainIcon() {
-  return (
-    <svg
-      width={16}
-      height={16}
-      viewBox="0 0 16 16"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-hidden="true"
-      stroke="currentColor"
-      strokeWidth="1.35"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M13.5 2.75v5.5a2 2 0 0 1-2 2h-9" />
-      <path d="M6 6.75l-3.5 3.5 3.5 3.5" />
-    </svg>
-  );
 }
 
 /**
@@ -174,7 +155,7 @@ export function MessageIconActions({
           >
             <span className={css.copyGlyphStack} aria-hidden="true">
               <span className={css.copyGlyph}>
-                <BringToMainIcon />
+                <IconCornerDownLeftOutlineRegular />
               </span>
               <span className={css.checkGlyph}>
                 <IconCheckOutlineRegular />

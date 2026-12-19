@@ -14,6 +14,7 @@ import clsx from "clsx";
 import {
   IconCloseFillRegular,
   IconCloseOutlineRegular,
+  IconCornerDownLeftOutlineRegular,
   IconEditOutlineRegular,
   IconTrashOutlineRegular,
 } from "./icons/index.tsx";
@@ -93,27 +94,6 @@ function previewExcerptOf(text: string): string {
   return cleaned.length <= MAX_RAIL_EXCERPT
     ? cleaned
     : `${cleaned.slice(0, MAX_RAIL_EXCERPT - 1)}…`;
-}
-
-function QuoteSourceReturnIcon(): ReactNode {
-  return (
-    <svg
-      width={12}
-      height={12}
-      viewBox="0 0 16 16"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      className={css.quoteChipIcon}
-      aria-hidden="true"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M13.5 2.75v5.5a2 2 0 0 1-2 2h-9" />
-      <path d="M6 6.75l-3.5 3.5 3.5 3.5" />
-    </svg>
-  );
 }
 
 /**
@@ -813,11 +793,11 @@ export function ResponseAnnotationTray({
                   className={css.quoteChipTrigger}
                   editDisabled={!canEdit}
                   onUpdate={
-                    canEdit
-                      ? (comment) => {
+                    onUpdate === undefined
+                      ? undefined
+                      : (comment) => {
                           onUpdate(item.id, comment);
                         }
-                      : undefined
                   }
                   onRemove={
                     canRemove
@@ -829,7 +809,7 @@ export function ResponseAnnotationTray({
                   }
                   anchor={
                     <>
-                      <QuoteSourceReturnIcon />
+                      <IconCornerDownLeftOutlineRegular size={12} className={css.quoteChipIcon} />
                       {source !== undefined && (
                         <span className={css.quoteChipSource}>{source}</span>
                       )}

@@ -692,17 +692,14 @@ describe("usage statistics page performance & lifecycle", () => {
       createObjectURL: createObjectUrl,
       revokeObjectURL: revokeObjectUrl,
     });
-    let calls = 0;
-    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
-      if (method === "codexhost/harness/plugins/list") return Promise.resolve({ plugins: [] });
-      calls += 1;
-      return Promise.resolve(
-        makeResult({
-          reading: { complete: calls >= 2, sources: 4, read: calls >= 2 ? 4 : 1 },
-          totals: totals(calls, calls * 2),
-        }),
-      );
-    });
+    const request: RendererUsageStatisticsRequest = async (method, params) => {
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+      const complete = (params as UsageStatisticsParams).waitForRefresh === true;
+      return makeResult({
+        reading: { complete, sources: 4, read: complete ? 4 : 1 },
+        totals: complete ? totals(2, 4) : totals(1, 2),
+      });
+    };
 
     const { content, dispose } = mountPage(request);
     try {
@@ -715,13 +712,41 @@ describe("usage statistics page performance & lifecycle", () => {
       exportBtn.click();
       expect(createObjectUrl).not.toHaveBeenCalled();
 
-      // Once poll completes with reading.complete === true, export unlocks and works.
-      await vi.advanceTimersByTimeAsync(2_000);
+      // A completed refresh should unlock export without waiting for the next two-second tick.
+      await vi.advanceTimersByTimeAsync(150);
       expect(exportBtn.disabled).toBe(false);
       exportBtn.click();
       expect(createObjectUrl).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
+      dispose();
+    }
+  });
+
+  it("keeps the query and progress when an older Host rejects waiting for a refresh", async () => {
+    vi.useFakeTimers();
+    let initial: UsageStatisticsParams | undefined;
+    const request: RendererUsageStatisticsRequest = async (method, params) => {
+      if (method === "codexhost/harness/plugins/list") return { plugins: [] };
+      const query = params as UsageStatisticsParams;
+      if (!initial) {
+        initial = query;
+        return makeResult({
+          reading: { complete: false, sources: 4, read: 1 },
+          totals: totals(1, 2),
+        });
+      }
+      if (query.waitForRefresh) throw new Error("Invalid usage statistics request");
+      expect(query).toEqual(initial);
+      return makeResult({ totals: totals(2, 3) });
+    };
+    const { content, dispose } = mountPage(request);
+    try {
+      await vi.advanceTimersByTimeAsync(150);
+      expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$2.00");
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$3.00");
+    } finally {
       dispose();
     }
   });

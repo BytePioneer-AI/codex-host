@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 
 import { ModernRemoteConnectionError } from "./remote-connection.js";
@@ -117,6 +118,8 @@ const DEFAULT_MAX_SESSIONS = 1_024;
 const DEFAULT_MAX_KEYS_PER_SESSION = 256;
 const DEFAULT_MAX_WAITERS = 512;
 const DEFAULT_WAIT_TIMEOUT_MS = 10_000;
+// Idle control streams are healthy too; a baseline or projection alone cannot prove stability.
+const RECOVERY_HEALTHY_MS = 10_000;
 const MAX_TIMER_MILLISECONDS = 2_147_483_647;
 const MAX_COLLECTION_ITEMS = 4_096;
 const MAX_JSON_DEPTH = 64;
@@ -776,6 +779,7 @@ export class ModernControlStore {
     let replacementUsed = false;
     while (!this.#closing) {
       let iterator: AsyncIterator<unknown> | undefined;
+      let generationOpenedAt: number | undefined;
       try {
         const iterable = this.#source.openStream<unknown>(
           "session/control",
@@ -813,6 +817,7 @@ export class ModernControlStore {
               );
             }
             this.#replace(frame.value, this.#opened);
+            generationOpenedAt = performance.now();
             generationOpened = true;
             if (!this.#opened) {
               this.#opened = true;
@@ -836,7 +841,14 @@ export class ModernControlStore {
                   "unavailable",
                   "DeepSeek Harness control stream failed",
                 );
-        if (this.#opened && !replacementUsed && failure.code === "unavailable") {
+        const stableGeneration =
+          generationOpenedAt !== undefined &&
+          performance.now() - generationOpenedAt >= RECOVERY_HEALTHY_MS;
+        if (
+          this.#opened &&
+          failure.code === "unavailable" &&
+          (!replacementUsed || stableGeneration)
+        ) {
           replacementUsed = true;
           continue;
         }

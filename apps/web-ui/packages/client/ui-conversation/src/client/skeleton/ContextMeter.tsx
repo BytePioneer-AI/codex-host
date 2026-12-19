@@ -4,15 +4,17 @@
  * Renders nothing until a provider reports both pressure and a route
  * capacity. */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { UseProjection } from "@deepseek-ai/dsh-api-session-controller/client";
 // Type-only: the `contextPressure` / `contextBreakdown` projection key merges.
 import type {} from "@deepseek-ai/dsh-token-meter/client";
 import {
+  MenuSurface,
   Tooltip,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ComposerBarProps } from "../contract/slots.ts";
 import { contextOccupancy } from "../context-occupancy.ts";
@@ -21,6 +23,7 @@ import css from "./ContextMeter.module.css";
 /** Ring geometry: 14px viewBox, 2px stroke. */
 const RADIUS = 5.5;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
+const PANEL_EXIT_MS = 140;
 
 /**
  * Marker the localized occupancy sentence is split on, so the panel headline
@@ -62,17 +65,30 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const lastPositionRef = useRef<CSSProperties | null>(null);
   const context = contextOccupancy(pressure);
   const available = context !== null;
+  const panelOpen = open && available;
+  const { mounted: panelMounted, leaving: panelLeaving } = usePresenceExit(
+    panelOpen,
+    PANEL_EXIT_MS,
+  );
   const position = useAnchoredPosition({
-    open: open && available,
+    open: panelOpen,
     anchorRef: rootRef,
     panelRef,
     side: "top",
     gap: 8,
     margin: 12,
   });
-  useDismissOnOutsidePointer(rootRef, open && available, setOpen, panelRef);
+  if (position !== null) lastPositionRef.current = position;
+  const effectivePosition = panelLeaving ? lastPositionRef.current : position;
+
+  useEffect(() => {
+    if (!panelMounted) lastPositionRef.current = null;
+  }, [panelMounted]);
+
+  useDismissOnOutsidePointer(rootRef, panelOpen, setOpen, panelRef);
 
   // A model switch can temporarily remove capacity while this component stays
   // mounted. Close the now-unavailable panel instead of preserving stale UI.
@@ -149,12 +165,15 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
           <span>{reading}</span>
         </button>
       </Tooltip>
-      {open &&
+      {panelMounted &&
         createPortal(
-          <div
+          <MenuSurface
             ref={panelRef}
             className={css.panel}
-            style={position ?? { visibility: "hidden", left: 0, top: 0 }}
+            animateSide={effectivePosition !== null ? "top" : undefined}
+            animateAlign="center"
+            leaving={panelLeaving}
+            style={effectivePosition ?? { visibility: "hidden", left: 0, top: 0 }}
             role="dialog"
             aria-label={t("context.used")}
           >
@@ -194,7 +213,7 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
                 ))}
               </dl>
             )}
-          </div>,
+          </MenuSurface>,
           document.body,
         )}
     </span>

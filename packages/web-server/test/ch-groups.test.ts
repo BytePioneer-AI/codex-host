@@ -1017,6 +1017,107 @@ it("blocks memoryMaxBytes updates to v0.35.0/v0.35.1 remote peers advertising sh
   groups.close();
 });
 
+it("blocks avatar updates to remote peers without groupRoomAvatar capability and forwards them when supported", async () => {
+  const LEGACY_HOST_ID = "remote-peer:peer-no-avatar";
+  const MODERN_HOST_ID = "remote-peer:peer-with-avatar";
+  const REMOTE_ROOM_ID = "77777777-7777-4777-8777-777777777777";
+  const LEGACY_PROJECTED_ROOM_ID = remoteGroupRoomId(LEGACY_HOST_ID, REMOTE_ROOM_ID);
+  const MODERN_PROJECTED_ROOM_ID = remoteGroupRoomId(MODERN_HOST_ID, REMOTE_ROOM_ID);
+
+  const remoteRoom: GroupRoom = { ...ROOM, roomId: REMOTE_ROOM_ID };
+  const legacyCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const modernCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+  const legacyPeer = {
+    hostId: LEGACY_HOST_ID,
+    displayName: "legacy-peer",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        legacyCalls.push({ method, params });
+        if (method === GROUPS_LIST_METHOD) return { rooms: [remoteRoom] } as T;
+        throw new Error(`unexpected legacy remote method ${method}`);
+      },
+    },
+  };
+  const modernPeer = {
+    hostId: MODERN_HOST_ID,
+    displayName: "modern-peer",
+    state: "connected",
+    online: true,
+    roomAvatar: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        modernCalls.push({ method, params });
+        if (method === GROUPS_LIST_METHOD) return { rooms: [remoteRoom] } as T;
+        if (method === GROUPS_UPDATE_METHOD) {
+          return {
+            room: {
+              ...remoteRoom,
+              ...(params.avatar === null
+                ? {}
+                : params.avatar !== undefined
+                  ? { avatar: params.avatar }
+                  : {}),
+            },
+          } as T;
+        }
+        throw new Error(`unexpected modern remote method ${method}`);
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_LIST_METHOD) return { rooms: [] } as T;
+        throw new Error(`unexpected local method ${method}`);
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [legacyPeer, modernPeer],
+      peer: (hostId) =>
+        hostId === LEGACY_HOST_ID ? legacyPeer : hostId === MODERN_HOST_ID ? modernPeer : undefined,
+    },
+  );
+  groups.register(rpc);
+
+  const listResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(listResult.ok);
+  const listed = (listResult.value as { rooms: GroupRoom[] }).rooms;
+  const legacyRoom = listed.find((r) => r.remote?.hostId === LEGACY_HOST_ID);
+  const modernRoom = listed.find((r) => r.remote?.hostId === MODERN_HOST_ID);
+  assert.equal(legacyRoom?.remote?.roomAvatar, undefined);
+  assert.equal(modernRoom?.remote?.roomAvatar, true);
+
+  const blocked = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: LEGACY_PROJECTED_ROOM_ID, avatar: "builtin:otter-core-dev" },
+  });
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, "groups/unsupported");
+  }
+  assert.equal(
+    legacyCalls.some((call) => call.method === GROUPS_UPDATE_METHOD),
+    false,
+  );
+
+  const allowed = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: MODERN_PROJECTED_ROOM_ID, avatar: "builtin:studio-core-dev" },
+  });
+  assert.ok(allowed.ok);
+  assert.deepEqual(modernCalls.at(-1), {
+    method: GROUPS_UPDATE_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, avatar: "builtin:studio-core-dev" },
+  });
+  assert.equal((allowed.value as { room: GroupRoom }).room.avatar, "builtin:studio-core-dev");
+
+  groups.close();
+});
+
 it("times out a hanging remote peer within the server list budget and returns healthy rooms with failedHostIds", async (t) => {
   assert.ok(
     REMOTE_GROUPS_LIST_TIMEOUT_MS < 15_000,

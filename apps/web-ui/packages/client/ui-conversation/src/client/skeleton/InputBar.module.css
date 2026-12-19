@@ -88,13 +88,19 @@
   padding-top: 10px;
   border: 0;
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
-  border-radius: var(--radius-composer, var(--dsw-radius-panel));
+  border-radius: var(--radius-composer, 24px);
   background: var(--composer-surface, var(--dsw-specific-input-major));
   box-shadow: var(--dsw-elevation-soft);
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+:global(body[data-ds-dark-theme])
+  .card:not(.cardWorkspaceTrigger):not(.cardWorkspaceFileDrop):focus-within {
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
 }
 
 /* Keep the draft, its mirror, and its backdrop at the same mobile size. */
@@ -176,7 +182,7 @@
   inset: 0;
   box-sizing: border-box;
   border: 1px dashed currentColor;
-  border-radius: var(--dsw-radius-panel);
+  border-radius: inherit;
   color: var(--dsw-alias-border-l4);
   transition: color 100ms ease;
   pointer-events: none;
@@ -207,7 +213,7 @@
   inset: 0;
   box-sizing: border-box;
   border: 1.5px dashed var(--dsw-alias-state-business-primary);
-  border-radius: var(--dsw-radius-panel);
+  border-radius: inherit;
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent);
   pointer-events: none;
 }

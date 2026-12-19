@@ -193,6 +193,7 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       pin,
     });
   });
+
   it("renders specific Relay v2 connection failure hints for each errorCode and has bilingual locales", () => {
     container = document.createElement("div");
     document.body.appendChild(container);

@@ -27,7 +27,11 @@ import {
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
 import { MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
-import { AgentMessageMarkdown, type GroupLinkMenuState } from "./GroupMessageMarkdown.tsx";
+import {
+  AgentMessageMarkdown,
+  type GroupLinkMenuState,
+  type GroupMarkdownImageLabels,
+} from "./GroupMessageMarkdown.tsx";
 import {
   formatLiveActivityPhrase,
   formatLiveProgressOffset,
@@ -76,13 +80,8 @@ export interface GroupLiveStackProps {
   readonly onJumpThread: (threadId: string) => void;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly mdLabels: MarkdownLabels;
-  readonly imageLabels: {
-    readonly open: string;
-    readonly loading: string;
-    readonly failed: string;
-    readonly dialog: string;
-    readonly close: string;
-  };
+  readonly imageLabels: GroupMarkdownImageLabels;
+  readonly onInsertAnnotatedImage?: ((file: File) => boolean | void) | undefined;
   readonly expandCodeLabel: (count: number) => string;
   readonly collapseCodeLabel: string;
   readonly onOpenExternalLink: (href: string) => void;
@@ -124,6 +123,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   onStopMember,
   mdLabels,
   imageLabels,
+  onInsertAnnotatedImage,
   expandCodeLabel,
   collapseCodeLabel,
   onOpenExternalLink,
@@ -386,6 +386,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                   <AgentMessageMarkdown
                     content={update.text}
                     streaming={false}
+                    roomId={roomId}
                     defaultCwd={defaultCwd}
                     isRemoteRoom={memberIsRemote}
                     remoteFilePreview={memberFilePreview}
@@ -396,6 +397,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     hideLocalFileActions={memberHideLocalActions}
                     mdLabels={mdLabels}
                     imageLabels={imageLabels}
+                    onInsertAnnotatedImage={onInsertAnnotatedImage}
                     expandCodeLabel={expandCodeLabel}
                     collapseCodeLabel={collapseCodeLabel}
                     onOpenExternalLink={onOpenExternalLink}
@@ -487,6 +489,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                   <AgentMessageMarkdown
                     content={rawStreamingText}
                     streaming={!inGracePeriod}
+                    roomId={roomId}
                     defaultCwd={defaultCwd}
                     isRemoteRoom={memberIsRemote}
                     remoteFilePreview={memberFilePreview}
@@ -497,6 +500,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     hideLocalFileActions={memberHideLocalActions}
                     mdLabels={mdLabels}
                     imageLabels={imageLabels}
+                    onInsertAnnotatedImage={onInsertAnnotatedImage}
                     expandCodeLabel={expandCodeLabel}
                     collapseCodeLabel={collapseCodeLabel}
                     onOpenExternalLink={onOpenExternalLink}
@@ -666,6 +670,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                       <AgentMessageMarkdown
                         content={rawStreamingText}
                         streaming={true}
+                        roomId={roomId}
                         defaultCwd={defaultCwd}
                         isRemoteRoom={memberIsRemote}
                         remoteFilePreview={memberFilePreview}
@@ -676,6 +681,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                         hideLocalFileActions={memberHideLocalActions}
                         mdLabels={mdLabels}
                         imageLabels={imageLabels}
+                        onInsertAnnotatedImage={onInsertAnnotatedImage}
                         expandCodeLabel={expandCodeLabel}
                         collapseCodeLabel={collapseCodeLabel}
                         onOpenExternalLink={onOpenExternalLink}

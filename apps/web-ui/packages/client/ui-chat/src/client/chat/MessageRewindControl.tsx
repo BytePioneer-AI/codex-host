@@ -197,26 +197,27 @@ export function computeAnchoredPosition(
   popoverRect: { width: number; height: number },
   viewport: { width: number; height: number },
 ): PopoverCoords {
-  const width = popoverRect.width || 280;
-  const height = popoverRect.height || 132;
-  // Right-align to the trigger button so the bottom-right Confirm button sits
-  // directly adjacent to the rewind icon (minimal cursor travel).
+  const width = popoverRect.width || 236;
+  const height = popoverRect.height || 68;
+  // Right-align to the trigger button so the popover sits cleanly beneath the
+  // action bar without extending past the right edge of the chat column.
   const rawLeft = triggerRect.right - width;
   const maxLeft = Math.max(VIEWPORT_EDGE_PX, viewport.width - width - VIEWPORT_EDGE_PX);
   const left = Math.min(Math.max(VIEWPORT_EDGE_PX, rawLeft), maxLeft);
 
-  const aboveTop = triggerRect.top - ANCHOR_GAP_PX - height;
   const belowTop = triggerRect.bottom + ANCHOR_GAP_PX;
+  const aboveTop = triggerRect.top - ANCHOR_GAP_PX - height;
   const maxTop = Math.max(VIEWPORT_EDGE_PX, viewport.height - height - VIEWPORT_EDGE_PX);
-  const fitsAbove = aboveTop >= VIEWPORT_EDGE_PX;
   const fitsBelow = belowTop + height <= viewport.height - VIEWPORT_EDGE_PX;
+  const fitsAbove = aboveTop >= VIEWPORT_EDGE_PX;
+  // Prefer opening below the trigger to avoid covering the user message bubble above.
   let top: number;
-  if (fitsAbove) {
-    top = aboveTop;
-  } else if (fitsBelow) {
+  if (fitsBelow) {
     top = belowTop;
+  } else if (fitsAbove) {
+    top = aboveTop;
   } else {
-    top = Math.min(Math.max(VIEWPORT_EDGE_PX, aboveTop), maxTop);
+    top = Math.min(Math.max(VIEWPORT_EDGE_PX, belowTop), maxTop);
   }
   return { top, left };
 }
@@ -240,8 +241,7 @@ export function MessageRewindControl({
   const popoverRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const portalContainer = usePortalContainer();
-  const titleId = useId();
-  const descId = useId();
+  const promptId = useId();
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
 
   const isOpen = rewind.openSeq === seq;
@@ -259,8 +259,9 @@ export function MessageRewindControl({
       computeAnchoredPosition(
         triggerRect,
         {
-          width: popRect.width || popover.offsetWidth,
-          height: popRect.height || popover.offsetHeight,
+          // Prefer offsetWidth/offsetHeight so entry scale transforms do not skew alignment.
+          width: popover.offsetWidth || popRect.width,
+          height: popover.offsetHeight || popRect.height,
         },
         { width: window.innerWidth, height: window.innerHeight },
       ),
@@ -341,14 +342,13 @@ export function MessageRewindControl({
   const tooltipLabel =
     rewind.blockedReason === "queue" ? t("message.rewind.queueBlocked") : t("message.rewind");
 
-  const title = target.active ? t("message.rewind.titleRunning") : t("message.rewind.title");
-  const description = target.active
+  const prompt = target.active
     ? target.turnsToDrop <= 1
-      ? t("message.rewind.descRunningSingle")
-      : t("message.rewind.descRunningMulti", { count: target.turnsToDrop })
+      ? t("message.rewind.promptRunningSingle")
+      : t("message.rewind.promptRunningMulti", { count: target.turnsToDrop })
     : target.turnsToDrop <= 1
-      ? t("message.rewind.descSingle")
-      : t("message.rewind.descMulti", { count: target.turnsToDrop });
+      ? t("message.rewind.promptSingle")
+      : t("message.rewind.promptMulti", { count: target.turnsToDrop });
   const confirmLabel = isPending
     ? t("message.rewind.rewinding")
     : target.active
@@ -363,8 +363,7 @@ export function MessageRewindControl({
           className={css.popover}
           role="dialog"
           aria-modal="false"
-          aria-labelledby={titleId}
-          aria-describedby={descId}
+          aria-labelledby={promptId}
           data-message-rewind-popover=""
           style={
             coords
@@ -372,11 +371,8 @@ export function MessageRewindControl({
               : { top: "-9999px", left: "-9999px", visibility: "hidden" }
           }
         >
-          <p id={titleId} className={css.title}>
-            {title}
-          </p>
-          <p id={descId} className={css.description}>
-            {description}
+          <p id={promptId} className={css.prompt}>
+            {prompt}
           </p>
           {errorText !== null && (
             <div role="alert" className={css.error}>
@@ -387,6 +383,7 @@ export function MessageRewindControl({
             <Button
               variant="outline"
               size="sm"
+              className={css.actionButton}
               disabled={isPending}
               onClick={() => {
                 rewind.close();
@@ -399,6 +396,7 @@ export function MessageRewindControl({
               ref={confirmRef}
               variant="primary"
               size="sm"
+              className={css.actionButton}
               disabled={isPending || disabled}
               data-message-rewind-confirm=""
               onClick={() => rewind.confirm(seq, fallbackText)}

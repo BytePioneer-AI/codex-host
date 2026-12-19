@@ -1,11 +1,20 @@
-/** Phone-only right-panel tracking. The panel owner paints only its docked surface. */
+/** Phone-only right-panel iOS Navigation Push motion. The panel owner paints only its docked surface. */
 import type { RightbarOwnerProps } from "./index.ts";
 import { PHONE_BREAKPOINT } from "./columns.ts";
 import { isPhoneSidebarGestureTarget } from "./phone-sidebar-swipe.ts";
+import {
+  computePhoneDrawerDuration,
+  PHONE_DRAWER_EASING,
+  PHONE_DRAWER_PARALLAX,
+  type PhoneStageCoordinator,
+} from "./phone-stage-coordinator.ts";
 
 export function bindPhoneRightbarMotion(
   frame: HTMLElement,
   surface: Parameters<RightbarOwnerProps["bindSwipeNavigation"]>[0],
+  stage: HTMLElement | null = null,
+  backdrop: HTMLElement | null = null,
+  coordinator?: PhoneStageCoordinator,
 ): ReturnType<RightbarOwnerProps["bindSwipeNavigation"]> {
   const { element, paint, onExpandedChange } = surface;
   const document = frame.ownerDocument;
@@ -16,8 +25,12 @@ export function bindPhoneRightbarMotion(
   let x = expanded ? 0 : width;
   let target = x;
   let velocity = 0;
-  let raf: number | null = null;
-  let last = 0;
+  let dragRaf: number | null = null;
+  let stageAnim: Animation | null = null;
+  let maskAnim: Animation | null = null;
+  let targetAnims: Animation[] = [];
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+  let animGen = 0;
   let suppressClick = false;
   let gesture: {
     id: number;
@@ -30,38 +43,260 @@ export function bindPhoneRightbarMotion(
     origin: Element;
     samples: { x: number; time: number }[];
   } | null = null;
-  const render = () => paint(x, x < width - 0.5 || target === 0 || gesture?.claimed === true);
-  const stop = () => {
-    if (raf !== null) cancelAnimationFrame(raf);
-    raf = null;
-    last = 0;
+  let lastStageActive: boolean | null = null;
+  let lastStageTransform: string | null = null;
+  let lastMaskVisible: boolean | null = null;
+  let lastMaskPointerEvents: string | null = null;
+  let lastMaskOpacity = "";
+
+  const ownsStage = (): boolean =>
+    stage !== null && stage.getAttribute("data-phone-stage-active") === "right";
+  const otherOwnsStage = (): boolean =>
+    (stage !== null && stage.getAttribute("data-phone-stage-active") === "left") ||
+    (coordinator !== undefined && coordinator.owner() === "left");
+
+  const progressFor = (pos: number, openFallback = expanded): number =>
+    width > 0 ? Math.max(0, Math.min(1, 1 - pos / width)) : openFallback ? 1 : 0;
+
+  const stageTransformFor = (p: number): string => {
+    const sx = Math.round(-p * width * PHONE_DRAWER_PARALLAX * 100) / 100;
+    return `translate3d(${sx}px, 0, 0)`;
   };
-  const tick = (time: number) => {
-    raf = null;
-    let dt = last === 0 ? 1 / 60 : Math.min((time - last) / 1000, 0.032);
-    last = time;
-    while (dt > 0) {
-      const step = Math.min(dt, 1 / 120);
-      velocity += ((target - x) * 400 - 40 * velocity) * step;
-      x = Math.max(0, Math.min(width, x + velocity * step));
-      dt -= step;
+
+  const rightbarTransformFor = (p: number): string => {
+    const dx = Math.round((1 - p) * width * 100) / 100;
+    return `translate3d(${dx}px, 0, 0)`;
+  };
+
+  const readVisualX = (): number => {
+    if (width <= 0 || typeof getComputedStyle !== "function") return x;
+    try {
+      if (targetAnims.length > 0 && typeof DOMMatrixReadOnly !== "undefined") {
+        const targetNode = element.querySelector<HTMLElement>("[data-sidebar-right-motion-target]");
+        const targetTransform = targetNode ? getComputedStyle(targetNode).transform : "";
+        if (targetTransform && targetTransform !== "none") {
+          const m = new DOMMatrixReadOnly(targetTransform);
+          if (Number.isFinite(m.m41)) {
+            return Math.max(0, Math.min(width, m.m41));
+          }
+        }
+      }
+      if (stage !== null && stageAnim !== null && typeof DOMMatrixReadOnly !== "undefined") {
+        const transform = getComputedStyle(stage).transform;
+        if (transform && transform !== "none") {
+          const m = new DOMMatrixReadOnly(transform);
+          if (Number.isFinite(m.m41)) {
+            const p = Math.max(0, Math.min(1, -m.m41 / (width * PHONE_DRAWER_PARALLAX)));
+            return (1 - p) * width;
+          }
+        }
+      }
+    } catch {
+      // Fallback to tracked x when computed transform is unavailable.
     }
-    if (Math.abs(target - x) < 0.1 && Math.abs(velocity) < 1) {
+    return x;
+  };
+
+  const clearSettleTimer = () => {
+    if (settleTimer !== null) {
+      clearTimeout(settleTimer);
+      settleTimer = null;
+    }
+  };
+
+  const stopMotion = (captureVisual = false) => {
+    if (captureVisual && (stageAnim !== null || targetAnims.length > 0)) {
+      x = readVisualX();
+    }
+    animGen += 1;
+    clearSettleTimer();
+    if (stageAnim !== null) {
+      stageAnim.onfinish = null;
+      stageAnim.oncancel = null;
+      stageAnim.cancel();
+      stageAnim = null;
+    }
+    if (maskAnim !== null) {
+      maskAnim.onfinish = null;
+      maskAnim.oncancel = null;
+      maskAnim.cancel();
+      maskAnim = null;
+    }
+    if (targetAnims.length > 0) {
+      for (const anim of targetAnims) {
+        anim.onfinish = null;
+        anim.oncancel = null;
+        anim.cancel();
+      }
+      targetAnims = [];
+    }
+    if (dragRaf !== null) {
+      cancelAnimationFrame(dragRaf);
+      dragRaf = null;
+    }
+  };
+
+  let endGestureRef: () => void = () => {};
+  const yieldStage = () => {
+    endGestureRef();
+    stopMotion(false);
+    const wasExpanded = expanded;
+    expanded = false;
+    x = width;
+    target = width;
+    velocity = 0;
+    paint(x, false);
+    lastStageActive = null;
+    lastStageTransform = null;
+    lastMaskVisible = null;
+    lastMaskPointerEvents = null;
+    lastMaskOpacity = "";
+    if (wasExpanded) onExpandedChange(false);
+  };
+
+  const applyVisuals = (animatingClosing = false) => {
+    const visible =
+      animatingClosing ||
+      (width > 0 ? x < width - 0.5 || target === 0 : expanded) ||
+      gesture?.claimed === true;
+    const p = progressFor(x, visible);
+    paint(x, visible);
+    if (visible) {
+      coordinator?.claim("right", yieldStage);
+      if (stage !== null) {
+        if (lastStageActive !== true || stage.getAttribute("data-phone-stage-active") !== "right") {
+          lastStageActive = true;
+          stage.setAttribute("data-phone-stage-active", "right");
+        }
+        const nextStageTransform = stageTransformFor(p);
+        if (lastStageTransform !== nextStageTransform) {
+          lastStageTransform = nextStageTransform;
+          stage.style.transform = nextStageTransform;
+        }
+      }
+      if (backdrop !== null) {
+        if (lastMaskVisible !== true) {
+          lastMaskVisible = true;
+          backdrop.style.visibility = "visible";
+        }
+        const nextMaskPe = animatingClosing && !expanded ? "none" : "";
+        if (lastMaskPointerEvents !== nextMaskPe) {
+          lastMaskPointerEvents = nextMaskPe;
+          backdrop.style.pointerEvents = nextMaskPe;
+        }
+        const opacity = String(Math.round(p * 1000) / 1000);
+        if (lastMaskOpacity !== opacity) {
+          lastMaskOpacity = opacity;
+          backdrop.style.opacity = opacity;
+        }
+      }
+    } else if (!otherOwnsStage()) {
+      if (stage !== null) {
+        if (
+          lastStageActive !== false ||
+          stage.getAttribute("data-phone-stage-active") === "right"
+        ) {
+          lastStageActive = false;
+          if (stage.getAttribute("data-phone-stage-active") === "right") {
+            stage.removeAttribute("data-phone-stage-active");
+          }
+        }
+        if (lastStageTransform !== "") {
+          lastStageTransform = "";
+          stage.style.transform = "";
+        }
+      }
+      if (backdrop !== null) {
+        if (lastMaskVisible !== false) {
+          lastMaskVisible = false;
+          backdrop.style.visibility = "hidden";
+        }
+        if (lastMaskPointerEvents !== "none") {
+          lastMaskPointerEvents = "none";
+          backdrop.style.pointerEvents = "none";
+        }
+        if (lastMaskOpacity !== "0") {
+          lastMaskOpacity = "0";
+          backdrop.style.opacity = "0";
+        }
+      }
+      coordinator?.release("right");
+    }
+  };
+
+  const animate = (nextOpen: boolean) => {
+    if (width === 0) width = element.offsetWidth;
+    if (!nextOpen && otherOwnsStage()) {
+      yieldStage();
+      return;
+    }
+    const startX = stageAnim !== null || targetAnims.length > 0 ? readVisualX() : x;
+    const startP = progressFor(startX, expanded);
+    stopMotion(false);
+    target = nextOpen ? 0 : width;
+    const endP = nextOpen ? 1 : 0;
+    const distance = Math.abs(target - startX);
+    const canWaapi =
+      !reduced.matches &&
+      distance >= 0.5 &&
+      stage !== null &&
+      typeof stage.animate === "function" &&
+      (backdrop === null || typeof backdrop.animate === "function");
+    if (!canWaapi) {
       x = target;
       velocity = 0;
-      last = 0;
-    } else raf = requestAnimationFrame(tick);
-    render();
-  };
-  const settle = () => {
-    target = expanded ? 0 : width;
-    if (reduced.matches) {
-      stop();
+      applyVisuals(false);
+      return;
+    }
+    const duration = computePhoneDrawerDuration(width, startX, target, velocity);
+    velocity = 0;
+    const gen = ++animGen;
+    // Write final resting inline styles immediately so finishing WAAPI (fill: "none")
+    // hands off cleanly with zero memory retention or layout flash.
+    x = target;
+    applyVisuals(!nextOpen);
+    const finish = () => {
+      if (gen !== animGen) return;
+      clearSettleTimer();
+      stageAnim = null;
+      maskAnim = null;
+      targetAnims = [];
       x = target;
-      velocity = 0;
-    } else raf ??= requestAnimationFrame(tick);
-    render();
+      applyVisuals(false);
+    };
+    try {
+      stageAnim = stage.animate(
+        [{ transform: stageTransformFor(startP) }, { transform: stageTransformFor(endP) }],
+        { duration, easing: PHONE_DRAWER_EASING },
+      );
+      if (backdrop !== null) {
+        maskAnim = backdrop.animate([{ opacity: startP }, { opacity: endP }], {
+          duration,
+          easing: PHONE_DRAWER_EASING,
+        });
+      }
+      const motionTargets = element.querySelectorAll<HTMLElement>(
+        "[data-sidebar-right-motion-target]",
+      );
+      for (const node of motionTargets) {
+        if (typeof node.animate !== "function") continue;
+        targetAnims.push(
+          node.animate(
+            [
+              { transform: rightbarTransformFor(startP) },
+              { transform: rightbarTransformFor(endP) },
+            ],
+            { duration, easing: PHONE_DRAWER_EASING },
+          ),
+        );
+      }
+      stageAnim.onfinish = finish;
+      settleTimer = setTimeout(finish, duration + 90);
+    } catch {
+      finish();
+    }
   };
+
   const LAYER_SELECTOR = '[aria-modal="true"], [role="menu"], dialog[open]';
   const available = () =>
     frame.hasAttribute("data-phone") &&
@@ -116,13 +351,21 @@ export function bindPhoneRightbarMotion(
     layersDirty = false;
     layers.disconnect();
   };
+  endGestureRef = endGesture;
   const cancel = () => {
     if (gesture === null) return;
-    suppressClick ||= gesture.claimed;
+    const wasClaimed = gesture.claimed;
+    suppressClick ||= wasClaimed;
     endGesture();
+    // If a touch on the chat yielded to vertical scroll without claiming a drag,
+    // let an already-running slide toward the requested state finish undisturbed.
+    if (!wasClaimed && stageAnim !== null && target === (expanded ? 0 : width)) {
+      return;
+    }
     velocity = 0;
-    settle();
+    animate(expanded);
   };
+
   const start = (event: TouchEvent) => {
     if (event.touches.length !== 1) return cancel();
     suppressClick = false;
@@ -131,20 +374,37 @@ export function bindPhoneRightbarMotion(
     if (!available()) return;
     const origin = event.target;
     if (!(origin instanceof Element)) return;
-    const closing = element.contains(origin);
+    if (width === 0) width = element.offsetWidth;
     const touch = event.touches[0]!;
-    if (
-      !isPhoneSidebarGestureTarget(
-        frame,
-        origin,
-        closing,
-        closing ? { x: touch.clientX, y: touch.clientY } : undefined,
-      ) ||
-      (!closing && (expanded || origin.closest('[role="button"], label'))) ||
-      (closing && x >= width - 0.5)
-    )
-      return;
-    stop();
+    const onMask = backdrop !== null && (origin === backdrop || backdrop.contains(origin));
+    const onRightbar = element.contains(origin);
+    const onPushedStage = stage !== null && ownsStage() && expanded && stage.contains(origin);
+    const closing = (onMask && ownsStage()) || onRightbar || onPushedStage;
+    const hasOpenExtent = width > 0 ? x < width - 0.5 || stageAnim !== null : expanded;
+    if (closing) {
+      if (!hasOpenExtent) return;
+      if (
+        onRightbar &&
+        !isPhoneSidebarGestureTarget(frame, origin, true, { x: touch.clientX, y: touch.clientY })
+      )
+        return;
+    } else {
+      if (
+        onMask ||
+        otherOwnsStage() ||
+        expanded ||
+        !isPhoneSidebarGestureTarget(frame, origin, false) ||
+        origin.closest('[role="button"], label')
+      )
+        return;
+    }
+    // Pause an in-flight slide immediately when grabbing the rightbar or exposed peek directly;
+    // touches on the chat while closing stay unblocked for vertical scroll until claimed.
+    if (closing || stageAnim === null) {
+      const hadAnim = stageAnim !== null || targetAnims.length > 0;
+      stopMotion(true);
+      if (hadAnim) applyVisuals(false);
+    }
     velocity = 0;
     layersDirty = false;
     gesture = {
@@ -165,13 +425,26 @@ export function bindPhoneRightbarMotion(
       attributeFilter: ["aria-modal", "role", "open", "hidden", "data-sidebar-collapsed"],
     });
   };
-  const dragTo = (clientX: number, time: number) => {
+
+  const dragTo = (clientX: number, time: number, immediate = false) => {
     if (gesture === null) return;
     x = Math.max(0, Math.min(width, gesture.base + clientX - gesture.x));
     gesture.samples.push({ x, time });
     gesture.samples = gesture.samples.filter((sample) => time - sample.time <= 90);
-    render();
+    if (immediate || typeof requestAnimationFrame !== "function") {
+      if (dragRaf !== null) {
+        cancelAnimationFrame(dragRaf);
+        dragRaf = null;
+      }
+      applyVisuals(false);
+    } else if (dragRaf === null) {
+      dragRaf = requestAnimationFrame(() => {
+        dragRaf = null;
+        applyVisuals(false);
+      });
+    }
   };
+
   const move = (event: TouchEvent) => {
     const active = gesture;
     if (active === null) return;
@@ -191,12 +464,20 @@ export function bindPhoneRightbarMotion(
       if ((dy > 8 && dy >= Math.abs(dx) / 1.5) || (!active.interrupting && forward < -8))
         return cancel();
       if ((active.interrupting ? Math.abs(dx) : forward) < 8 || Math.abs(dx) < dy * 1.5) return;
+      if (!event.cancelable) return cancel();
+      if (stageAnim !== null || targetAnims.length > 0) {
+        stopMotion(true);
+        active.base = x;
+        active.x = touch.clientX;
+        active.samples = [{ x, time: event.timeStamp }];
+      }
       active.claimed = true;
     }
     if (!event.cancelable) return cancel();
     event.preventDefault();
     dragTo(touch.clientX, event.timeStamp);
   };
+
   const end = (event: TouchEvent) => {
     const active = gesture;
     if (active === null) return;
@@ -211,64 +492,83 @@ export function bindPhoneRightbarMotion(
     )
       return cancel();
     if (event.cancelable) event.preventDefault();
-    dragTo(touch.clientX, event.timeStamp);
+    dragTo(touch.clientX, event.timeStamp, true);
     const first = active.samples[0];
     velocity =
       first && event.timeStamp > first.time
         ? ((x - first.x) / (event.timeStamp - first.time)) * 1000
         : 0;
     const nextOpen = x + velocity * 0.15 < width * 0.5;
+    const prevExpanded = expanded;
     endGesture();
     suppressClick = true;
-    // Previews never write the business state; only a valid release asks its owner.
-    if (expanded !== nextOpen) onExpandedChange(nextOpen);
     expanded = nextOpen;
-    settle();
+    animate(nextOpen);
+    // Previews never write the business state; only a valid release asks its owner.
+    if (prevExpanded !== nextOpen) onExpandedChange(nextOpen);
   };
+
   const click = (event: MouseEvent) => {
     if (event.detail !== 0 && (gesture?.claimed || suppressClick)) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
   };
+
+  const onBackdropClick = (event: MouseEvent) => {
+    if (event.defaultPrevented || suppressClick) return;
+    if (!expanded || !ownsStage()) return;
+    expanded = false;
+    animate(false);
+    onExpandedChange(false);
+  };
+
   const pointerStart = (event: PointerEvent) => {
     if (event.pointerType !== "touch" && gesture === null) suppressClick = false;
   };
+
   const preference = () => {
-    if (gesture === null) settle();
+    if (gesture === null) animate(expanded);
   };
+
   const resize = new ResizeObserver(() => {
     const nextFrameWidth = frame.getBoundingClientRect().width;
     if (width === element.offsetWidth && frameWidth === nextFrameWidth) return;
-    cancel();
-    stop();
+    endGesture();
+    stopMotion(false);
     frameWidth = nextFrameWidth;
     width = element.offsetWidth;
     x = expanded ? 0 : width;
     velocity = 0;
     target = x;
-    render();
+    applyVisuals(false);
   });
+
   resize.observe(element);
   resize.observe(frame);
-  render();
+  applyVisuals(false);
   document.addEventListener("touchstart", start, { passive: true, capture: true });
   document.addEventListener("pointerdown", pointerStart, true);
   frame.addEventListener("touchmove", move, { passive: false, capture: true });
   frame.addEventListener("touchend", end, { passive: false, capture: true });
   frame.addEventListener("touchcancel", cancel, true);
   frame.addEventListener("click", click, true);
+  backdrop?.addEventListener("click", onBackdropClick);
   reduced.addEventListener("change", preference);
+
   return {
     setExpanded(nextOpen) {
-      if (expanded === nextOpen) return render();
+      if (expanded === nextOpen) {
+        if (stageAnim === null && gesture === null) applyVisuals(false);
+        return;
+      }
       expanded = nextOpen;
       if (gesture !== null) cancel();
-      else settle();
+      else animate(nextOpen);
     },
     dispose() {
       endGesture();
-      stop();
+      stopMotion(false);
       resize.disconnect();
       reduced.removeEventListener("change", preference);
       document.removeEventListener("touchstart", start, true);
@@ -277,7 +577,20 @@ export function bindPhoneRightbarMotion(
       frame.removeEventListener("touchend", end, true);
       frame.removeEventListener("touchcancel", cancel, true);
       frame.removeEventListener("click", click, true);
+      backdrop?.removeEventListener("click", onBackdropClick);
       paint(null, false);
+      if (ownsStage() || coordinator?.owner() === "right") {
+        if (stage !== null && stage.getAttribute("data-phone-stage-active") === "right") {
+          stage.style.transform = "";
+          stage.removeAttribute("data-phone-stage-active");
+        }
+        if (backdrop !== null) {
+          backdrop.style.opacity = "";
+          backdrop.style.visibility = "";
+          backdrop.style.pointerEvents = "";
+        }
+        coordinator?.release("right");
+      }
     },
   };
 }

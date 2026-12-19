@@ -442,8 +442,8 @@ function DesktopGroupsMainApp({
             harnessCatalog={stores.harnessCatalog}
             loadModelCatalog={stores.loadModelCatalog}
             handoffMember={stores.handoffMember}
+            openFile={stores.openFile}
             supportsMemberSidebarVisibility
-            hideLocalFileActions
             t={t}
           />
         </main>

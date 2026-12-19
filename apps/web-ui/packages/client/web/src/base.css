@@ -34,9 +34,6 @@ body {
     Arial,
     sans-serif
   );
-  /* Grayscale antialiasing matching Codex Desktop WebKit/Chromium typography. */
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
   text-rendering: auto;
   font-synthesis-weight: none;
   color: var(--dsw-alias-label-primary, #0d0d0d);

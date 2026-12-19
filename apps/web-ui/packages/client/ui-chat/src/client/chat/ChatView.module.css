@@ -121,9 +121,10 @@
   contain-intrinsic-size: auto 96px;
 }
 
-/* Keep the trailing screenful at exact intrinsic height so landing at the floor
+/* Keep the trailing initial slice (matching TAIL_HYDRATION_MAX_INITIAL_ENTRIES = 24)
+   at exact intrinsic height so landing at the floor on narrow mobile viewports
    measures real heights instead of placeholder stubs. */
-.scroll .column > .flowItem:nth-last-child(-n + 12):not([hidden]):not([data-chat-empty]) {
+.scroll .column > .flowItem:nth-last-child(-n + 24):not([hidden]):not([data-chat-empty]) {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }

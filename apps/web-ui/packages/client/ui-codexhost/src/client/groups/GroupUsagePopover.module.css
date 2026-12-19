@@ -465,3 +465,16 @@
     height: 32px;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .triggerBtn,
+  .refreshBtn,
+  .contextFill,
+  .compactBtn {
+    transition: none;
+  }
+
+  .spin {
+    animation: none;
+  }
+}

@@ -1,10 +1,9 @@
 /** Dialogs and menu for creating, renaming, and deleting custom Thread sections. */
 import { useRef, useState } from "react";
+import { Ellipsis, SquarePen } from "lucide-react";
 import {
   Button,
   IconEditOutlineRegular,
-  IconEllipsisOutlineRegular,
-  IconNewChatOutlineRegular,
   IconProjectAddOutlineRegular,
   IconTrashOutlineRegular,
   Menu,
@@ -18,6 +17,7 @@ import type {
   WorkspaceThreadSection,
   WorkspaceUpdateThreadSectionValue,
 } from "@deepseek-ai/dsh-api-workspace-controller/types";
+import sectionHeadingCss from "../rows/SectionHeading.module.css";
 import css from "../rows/WorkspaceBrowser.module.css";
 
 export type ThreadSectionManageRequest =
@@ -87,13 +87,13 @@ export function ThreadSectionActions({
       anchor={
         <button
           type="button"
-          className={css.iconButton}
+          className={sectionHeadingCss.action}
           aria-label={label}
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
-          <IconEllipsisOutlineRegular size={16} />
+          <Ellipsis size={14} strokeWidth={1.7} aria-hidden="true" />
         </button>
       }
     />
@@ -118,11 +118,11 @@ export function ThreadSectionNewSessionButton({
     <Tooltip label={t("actions.newSession")} portal delayMs={500}>
       <button
         type="button"
-        className={`${css.iconButton} ${css.sectionNewSessionButton}`}
+        className={sectionHeadingCss.action}
         aria-label={ariaLabel}
         onClick={() => onStart(section.id)}
       >
-        <IconNewChatOutlineRegular size={16} />
+        <SquarePen size={14} strokeWidth={1.7} aria-hidden="true" />
       </button>
     </Tooltip>
   );

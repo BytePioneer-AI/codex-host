@@ -1000,8 +1000,12 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   }
 
   #loadCatalog(refresh: boolean): Promise<ModernModelCatalogSnapshot> {
-    if (this.#catalog && !refresh) return Promise.resolve(this.#catalog);
-    if (this.#catalogPromise) return this.#catalogPromise;
+    if (!refresh) {
+      if (this.#catalog) return Promise.resolve(this.#catalog);
+      if (this.#catalogPromise) return this.#catalogPromise;
+    } else {
+      this.#catalogPromise = undefined;
+    }
     const operation = loadModernModelCatalog(this.#connection, this.#profile.version)
       .then((catalog) => {
         this.#catalog = catalog;
@@ -1017,10 +1021,14 @@ export class ModernDeepSeekHarnessAdapter implements HarnessAdapter {
   #loadPermissionModes(
     refresh: boolean,
   ): Promise<Awaited<ReturnType<typeof loadModernPermissionModeCatalog>>> {
-    if (this.#permissionModesLoaded && !refresh) {
-      return Promise.resolve(this.#permissionModes ?? null);
+    if (!refresh) {
+      if (this.#permissionModesLoaded) {
+        return Promise.resolve(this.#permissionModes ?? null);
+      }
+      if (this.#permissionModesPromise) return this.#permissionModesPromise;
+    } else {
+      this.#permissionModesPromise = undefined;
     }
-    if (this.#permissionModesPromise) return this.#permissionModesPromise;
     const operation = loadModernPermissionModeCatalog(this.#connection, this.#lifetime.signal)
       .then((catalog) => {
         this.#permissionModes = catalog;

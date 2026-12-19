@@ -1,6 +1,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { DraftAttachmentId } from "../src/client/contract/input.ts";
 import { SessionInputShell } from "../src/client/input/facade.ts";
 import { restoreQueuedTextAndAnnotations } from "../src/client/queue/edit-queue.ts";
 
@@ -22,6 +23,40 @@ function createShell(options?: {
 }
 
 describe("SessionInputShell response annotations", () => {
+  it("protects memory-only drafts across sessions, queue edits and unsettled sends", async () => {
+    const updates: boolean[] = [];
+    const first = createShell();
+    const second = createShell();
+    const id = "file-1" as DraftAttachmentId;
+    vi.stubGlobal("__codexhostSetDraftInMemory", (source: string, value: boolean) => {
+      expect(source).toBe("conversation");
+      updates.push(value);
+    });
+    try {
+      first.setDraft("persisted text");
+      expect(updates).toEqual([]);
+      first.addAttachments([id]);
+      restoreQueuedTextAndAnnotations(second, composeAnnotatedMessage([{ text: "quote" }], ""));
+      first.removeAttachment(id);
+      expect(updates).toEqual([true]);
+      second.clearResponseAnnotations();
+      expect(updates).toEqual([true, false]);
+      first.setDraft("");
+      first.addAttachments([id]);
+      first.submit();
+      expect(updates.at(-1)).toBe(true);
+      await Promise.resolve();
+      expect(updates.at(-1)).toBe(false);
+      second.addAttachments([id]);
+      second.dispose();
+      expect(updates).toEqual([true, false, true, false, true, false]);
+    } finally {
+      first.dispose();
+      second.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("attaches annotations with focus:'end' even while editor root is unmounted/non-editable, and rejects after dispose", () => {
     const shell = createShell();
     try {

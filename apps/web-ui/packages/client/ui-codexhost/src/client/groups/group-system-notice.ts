@@ -154,6 +154,18 @@ export interface InlineSteerReceipt {
   readonly text: string;
   readonly memberName?: string | undefined;
   readonly status?: GroupSteerStatus | undefined;
+  readonly isError?: boolean | undefined;
+}
+
+export interface InlineSteerReceiptPart {
+  readonly text: string;
+  readonly isError: boolean;
+}
+
+export interface InlineSteerReceiptSummary {
+  readonly parts: readonly InlineSteerReceiptPart[];
+  readonly text: string;
+  readonly isError: boolean;
 }
 
 /**
@@ -208,6 +220,7 @@ export function extractInlineSteerReceipt(
         targetSeq,
         memberName,
         status: "unconfirmed",
+        isError: true,
         text: t
           ? t("timeline.steerReceiptUnconfirmed", { name: memberName })
           : `Steer unconfirmed (${memberName})`,
@@ -234,7 +247,7 @@ export function collectInlineSteerReceipts(input: {
   readonly recordedReceiptsBySeq?:
     Readonly<Record<number, readonly GroupSteerReceiptRecord[]>> | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
-}): Map<number, string> {
+}): Map<number, InlineSteerReceiptSummary> {
   const { messages, room, recordedReceiptsBySeq, t } = input;
   const memberNameById = new Map<string, string>();
   for (const member of room.members) {
@@ -242,14 +255,16 @@ export function collectInlineSteerReceipts(input: {
     memberNameById.set(member.memberId, label);
   }
 
-  const partsBySeq = new Map<number, string[]>();
+  const partsBySeq = new Map<number, InlineSteerReceiptPart[]>();
   const seenStatusKeys = new Set<string>();
-  const pushPart = (seq: number, label: string): void => {
+  const pushPart = (seq: number, text: string, isError: boolean): void => {
     const list = partsBySeq.get(seq);
     if (list) {
-      if (!list.includes(label)) list.push(label);
+      if (!list.some((item) => item.text === text && item.isError === isError)) {
+        list.push({ text, isError });
+      }
     } else {
-      partsBySeq.set(seq, [label]);
+      partsBySeq.set(seq, [{ text, isError }]);
     }
   };
 
@@ -261,7 +276,11 @@ export function collectInlineSteerReceipts(input: {
         const name = memberNameById.get(entry.memberId) ?? entry.memberId;
         seenStatusKeys.add(`${String(seq)}:${entry.memberId}`);
         seenStatusKeys.add(`${String(seq)}:${entry.status}:${name}`);
-        pushPart(seq, formatSteerReceiptStatus(entry.status, name, t));
+        pushPart(
+          seq,
+          formatSteerReceiptStatus(entry.status, name, t),
+          entry.status === "unconfirmed",
+        );
       }
     }
   }
@@ -273,7 +292,7 @@ export function collectInlineSteerReceipts(input: {
       if (seenStatusKeys.has(`${String(seq)}:${member.memberId}`)) continue;
       seenStatusKeys.add(`${String(seq)}:${member.memberId}`);
       seenStatusKeys.add(`${String(seq)}:inserted:${name}`);
-      pushPart(seq, formatSteerReceiptStatus("inserted", name, t));
+      pushPart(seq, formatSteerReceiptStatus("inserted", name, t), false);
     }
   }
 
@@ -287,12 +306,18 @@ export function collectInlineSteerReceipts(input: {
     ) {
       continue;
     }
-    pushPart(receipt.targetSeq, receipt.text);
+    pushPart(receipt.targetSeq, receipt.text, receipt.isError === true);
   }
 
-  const result = new Map<number, string>();
+  const result = new Map<number, InlineSteerReceiptSummary>();
   for (const [seq, parts] of partsBySeq) {
-    if (parts.length > 0) result.set(seq, parts.join(" · "));
+    if (parts.length > 0) {
+      result.set(seq, {
+        parts,
+        text: parts.map((item) => item.text).join(" · "),
+        isError: parts.some((item) => item.isError),
+      });
+    }
   }
   return result;
 }

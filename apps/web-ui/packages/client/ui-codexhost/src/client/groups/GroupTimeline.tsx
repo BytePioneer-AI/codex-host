@@ -2306,7 +2306,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                 <GroupTimelineRow
                   key={msg.messageId}
                   msg={msg}
-                  deliveryReceiptLabel={inlineSteerReceipts.get(msg.seq)}
+                  deliveryReceipt={inlineSteerReceipts.get(msg.seq)}
                   privateVisibilityLabel={privateVisibilityLabel}
                   systemNotice={systemNotice}
                   memberVisual={memberVisual}

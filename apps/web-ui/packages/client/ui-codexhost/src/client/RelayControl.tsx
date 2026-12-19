@@ -6,7 +6,6 @@ import {
   IconChevronRightOutlineRegular,
   IconCopyOutlineRegular,
   IconRightUpOutlineRegular,
-  SegmentedControl,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -72,7 +71,7 @@ export function RelayControl({
   kind,
   relay,
   protocol,
-  onProtocolChange,
+  onProtocolChange: _onProtocolChange,
   busy,
   onChange,
   onRefresh,
@@ -100,7 +99,6 @@ export function RelayControl({
   const hostname = official ? relay.officialHostname : relay.customHostname;
   const quotaUntil = current ? relay.quotaUntil : undefined;
   const blocked = relay.enabled && !current;
-  const protocolControlId = useId();
 
   // Relay v1 self-hosted & official fields
   const savedDomain = relay.customHost?.startsWith("relay.")
@@ -231,30 +229,7 @@ export function RelayControl({
       data-relay-status={state.status}
       data-relay-protocol={protocol}
     >
-      <div className={css.protocolSwitchRow}>
-        <SegmentedControl<WebRelayProtocol>
-          id={protocolControlId}
-          label={t("connectDevices.relay.protocolLabel")}
-          value={protocol}
-          disabled={busy || relay.enabled}
-          className={css.protocolControl}
-          options={[
-            { value: "v2", label: t("connectDevices.relay.protocolV2") },
-            { value: "v1", label: t("connectDevices.relay.protocolV1") },
-          ]}
-          onChange={onProtocolChange}
-        />
-        <p className={css.meta}>
-          {t(isV2 ? "connectDevices.relay.protocolV2Desc" : "connectDevices.relay.protocolV1Desc")}
-        </p>
-      </div>
-
-      <div
-        id={`${protocolControlId}-${protocol}-panel`}
-        role="tabpanel"
-        aria-labelledby={`${protocolControlId}-${protocol}`}
-        className={css.connectionHelp}
-      >
+      <div className={css.connectionHelp}>
         {activeAddressLabel && (
           <p className={css.meta}>
             {t("connectDevices.selfRelay.address", { host: activeAddressLabel })}

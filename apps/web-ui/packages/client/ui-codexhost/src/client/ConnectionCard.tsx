@@ -92,15 +92,11 @@ export function ConnectionCard({
     ),
   ];
   const [chosenMethod, setMethod] = useState<Kind>();
-  const [chosenProtocol, setChosenProtocol] = useState<WebRelayProtocol>();
   // An enabled relay is shown while it prepares, before its address becomes usable.
   const isRelay = (kind: Kind) => kind === "relay" || kind === "self-hosted-relay";
   const relayOn =
     relay !== undefined &&
     (relay.enabled || (relay.state.status === "off" && relay.state.reason !== undefined));
-  const activeRelayProtocol: WebRelayProtocol = relay?.enabled
-    ? (relay.state.protocol ?? relay.protocol ?? "v1")
-    : (chosenProtocol ?? relay?.protocol ?? "v2");
   const method =
     (chosenMethod !== undefined && isRelay(chosenMethod) && relay === undefined
       ? undefined
@@ -111,6 +107,22 @@ export function ConnectionCard({
         : networkUrls.some((entry) => entry.kind === kind),
     ) ??
     (addresses.some((entry) => entry.kind === "lan") ? "lan" : "tailscale-https");
+  // Active legacy v1 connections and saved/prefilled v1 configs keep their protocol until
+  // migrated; new setups always default to v2.
+  const isSavedV1ForKind = (target: "official" | "self-hosted"): boolean => {
+    if (relay === undefined) return false;
+    if (relay.kind === target && relay.protocol === "v1") return true;
+    if (relay.protocol === "v2") return false;
+    return target === "official"
+      ? relay.officialHostname !== undefined
+      : relay.customHost !== undefined || relay.customHostname !== undefined;
+  };
+  const selectedRelayKind = method === "relay" ? "official" : "self-hosted";
+  const activeRelayProtocol: WebRelayProtocol = relay?.enabled
+    ? (relay.state.protocol ?? relay.protocol ?? "v1")
+    : isSavedV1ForKind(selectedRelayKind)
+      ? "v1"
+      : "v2";
   const [selectedUrl, setSelectedUrl] = useState<string>();
   const [revealedLink, setRevealedLink] = useState<string>();
   const [addressMenu, setAddressMenu] = useState(false);
@@ -345,7 +357,7 @@ export function ConnectionCard({
               kind={method === "relay" ? "official" : "self-hosted"}
               relay={relay}
               protocol={activeRelayProtocol}
-              onProtocolChange={setChosenProtocol}
+              onProtocolChange={() => undefined}
               busy={busy}
               onChange={onRelay}
               onRefresh={onRefresh}

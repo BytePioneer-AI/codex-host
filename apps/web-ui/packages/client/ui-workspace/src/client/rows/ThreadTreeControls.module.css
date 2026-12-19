@@ -176,34 +176,18 @@
 .summary [data-thread-tree-activity="running"] {
   color: color-mix(
     in srgb,
-    var(--dsw-alias-state-business-primary) 48%,
-    var(--dsw-alias-label-tertiary)
+    var(--dsw-alias-state-business-primary),
+    var(--dsw-alias-state-success-primary)
   );
   animation: summary-breathe 2.4s ease-in-out infinite;
 }
 
 .summary [data-thread-tree-activity="pending"] {
-  color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-warn-primary) 62%,
-    var(--dsw-alias-label-tertiary)
-  );
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 .summary [data-thread-tree-activity="completed"] {
-  color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary) 45%,
-    var(--dsw-alias-label-tertiary)
-  );
-}
-
-:global(body[data-ds-dark-theme]) .summary [data-thread-tree-activity="completed"] {
-  color: color-mix(
-    in srgb,
-    var(--dsw-alias-state-business-primary) 38%,
-    var(--dsw-alias-label-secondary)
-  );
+  color: var(--dsw-alias-state-business-primary);
 }
 
 @keyframes summary-breathe {

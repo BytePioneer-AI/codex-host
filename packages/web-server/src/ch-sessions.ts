@@ -264,6 +264,8 @@ export class ChSessions {
   private refreshingTiming: SessionListTiming | undefined;
   private catalogReadAt = -Infinity;
   private lastPeriodicSyncAt = -Infinity;
+  private workspaceRevision = 0;
+  private workspaceSync?: { catalog: number; rows: number; at: number };
   private timer?: NodeJS.Timeout;
   private idleViewTimer?: NodeJS.Timeout;
   private stopClientCountWatch: (() => void) | undefined;
@@ -405,6 +407,7 @@ export class ChSessions {
           connection: (online) => {
             this.hostOnline = online;
             if (!online) {
+              this.workspaceRevision++;
               this.catalogDirty = true;
               this.archiveOperations.clear();
               this.syncedRunningInteractions.clear();
@@ -623,6 +626,7 @@ export class ChSessions {
           "This conversation is starting; move it once it starts.",
         );
       draft.projectId = projectId;
+      this.workspaceRevision++;
       return;
     }
     const threadId = this.id(sessionId);
@@ -810,8 +814,22 @@ export class ChSessions {
     );
   }
 
+  /** Direct reads and scoped pages can change membership without a catalog event. */
+  private setRow(id: string, row: ChThread): void {
+    const previous = this.rows.get(id);
+    if (
+      !previous ||
+      previous.cwd !== row.cwd ||
+      previous.projectId !== row.projectId ||
+      previous.workspaceKind !== row.workspaceKind
+    )
+      this.workspaceRevision++;
+    this.rows.set(id, row);
+  }
+
   private refreshPins(): Promise<string[]> {
     return this.pins.refresh().catch((error: unknown) => {
+      this.workspaceRevision++;
       console.error("[session/list] native pins unavailable", error);
       return this.workspaces.localPinnedSessionIds();
     });
@@ -894,7 +912,7 @@ export class ChSessions {
       }
       const harnessId = ownership.get(id);
       if (!harnessId) continue;
-      this.rows.set(id, row);
+      this.setRow(id, row);
       this.threads.setHarness(id, harnessId);
     }
     this.workspaces.addCatalogMembers(workspaceId, [...members.keys()]);
@@ -937,6 +955,7 @@ export class ChSessions {
   ): Promise<CatalogRefresh | undefined> {
     const startEpoch = this.hostEpoch;
     const startCatalogMutationSeq = this.catalogMutationSeq;
+    const startWorkspaceRevision = this.workspaceRevision;
     const known = new Set(this.rows.keys());
     let sectionFailure: CatalogRefresh["sectionFailure"];
     let sectionsUnsupported = false;
@@ -1160,6 +1179,11 @@ export class ChSessions {
       }
     }
     this.catalogReadAt = Date.now();
+    this.workspaceSync = {
+      catalog: startCatalogMutationSeq,
+      rows: startWorkspaceRevision,
+      at: this.catalogReadAt,
+    };
     return { ...snapshot, sectionFailure };
   }
   private async syncWorkspace(
@@ -2267,6 +2291,7 @@ export class ChSessions {
     if (this.closed) throw new RpcError("session/closed", "Web sessions are closing.");
     if (this.drafts.has(id)) return this.create(args, configuration);
     this.drafts.set(id, draft);
+    this.workspaceRevision++;
     if (cwd && selection.provider !== "codex") this.skills.prepare(cwd);
     if (this.workspaces.usesNativeProjects) {
       this.workspaces.updateNativeProjectMember(id, projectId);
@@ -2436,7 +2461,7 @@ export class ChSessions {
     }
     draft.canonicalId = thread.id;
     this.files?.bind(draft.id, thread.id);
-    this.rows.set(thread.id, thread);
+    this.setRow(thread.id, thread);
     this.threads.setHarness(thread.id, harnessId);
     if (harnessId === "codex" && this.realtime)
       this.threads.ensure(thread.id).nativeFirstHistory = "new";
@@ -2528,7 +2553,7 @@ export class ChSessions {
     try {
       const { thread, harnessId } = await this.readThread(id);
       if (this.closed || signal?.aborted) return undefined;
-      this.rows.set(thread.id, thread);
+      this.setRow(thread.id, thread);
       this.threads.setHarness(thread.id, harnessId);
       return thread.cwd;
     } catch {
@@ -2596,6 +2621,7 @@ export class ChSessions {
     if (draft.canonicalId || draft.creating || draft.started)
       throw new RpcError("session/busy", "A submitted Thread cannot change Session source.");
     this.drafts.delete(id);
+    this.workspaceRevision++;
   }
 
   /** Reconcile pending approvals/questions for a hidden attached Side Chat without opening a history view. */
@@ -2744,7 +2770,7 @@ export class ChSessions {
           const previous = this.rows.get(threadId);
           if (!previous) return;
           const thread = reply.thread;
-          this.rows.set(threadId, thread);
+          this.setRow(threadId, thread);
           const running = thread.status.type === "active";
           const previousRunning =
             this.publishedRunning.get(threadId) ?? previous.status.type === "active";
@@ -2802,7 +2828,7 @@ export class ChSessions {
       this.interactionReads.delete(id);
     }
     this.interactions?.clearSession(id);
-    this.rows.delete(id);
+    if (this.rows.delete(id)) this.workspaceRevision++;
     this.handoffs.delete(id);
     this.roleSnapshots.delete(id);
     this.ownerConfigurations.delete(id);
@@ -2868,7 +2894,7 @@ export class ChSessions {
         );
       if (!this.threads.hasHarness(id)) {
         const { thread, harnessId } = await this.readThread(id);
-        this.rows.set(id, thread);
+        this.setRow(id, thread);
         this.threads.setHarness(id, harnessId);
       }
       if (archived && options?.refuseActive && this.rows.get(id)?.status.type === "active") {
@@ -3351,12 +3377,12 @@ export class ChSessions {
         // Protect main directory/recents/tree counts from hidden subagent or Side Chat IDs
         // before mutating rows, harness registry, ancestor tree, or archive caches.
         guardHiddenDirectSessionLookup(thread);
-        this.rows.set(thread.id, thread);
+        this.setRow(thread.id, thread);
         this.threads.setHarness(thread.id, harnessId);
         const direct = new Map([[thread.id, thread]]);
         await this.tree.supplement(direct, async (ancestorId) => {
           const ancestor = await this.readThread(ancestorId);
-          this.rows.set(ancestorId, ancestor.thread);
+          this.setRow(ancestorId, ancestor.thread);
           this.threads.setHarness(ancestorId, ancestor.harnessId);
           if (ancestor.thread.archived === true) this.updateArchive(ancestorId, true);
           return ancestor.thread;
@@ -3479,7 +3505,7 @@ export class ChSessions {
                   if (id === undefined) break;
                   try {
                     const { thread, harnessId } = await this.readThread(id);
-                    this.rows.set(id, thread);
+                    this.setRow(id, thread);
                     this.threads.setHarness(id, harnessId);
                     if (thread.archived === true) {
                       if (!localArchives.has(id)) discoveredArchived = true;
@@ -3512,7 +3538,7 @@ export class ChSessions {
           const cached = this.rows.get(ancestorId);
           if (cached && this.threads.hasHarness(ancestorId)) return cached;
           const ancestor = await this.readThread(ancestorId);
-          this.rows.set(ancestorId, ancestor.thread);
+          this.setRow(ancestorId, ancestor.thread);
           this.threads.setHarness(ancestorId, ancestor.harnessId);
           if (ancestor.thread.archived === true) {
             localArchives.add(ancestorId);
@@ -4306,7 +4332,7 @@ export class ChSessions {
       const cachedRow = this.rows.get(id);
       if (cachedRow) {
         const updated = { ...cachedRow, name: request.title };
-        this.rows.set(id, updated);
+        this.setRow(id, updated);
         this.messageSearch.updateSessionMetadata(id, { sessionTitle: request.title });
         const seq = this.publishDroppedCatalog(updated) ?? 0;
         this.publishedCatalog?.set(id, this.catalogKey(updated));
@@ -4819,11 +4845,13 @@ export class ChSessions {
         throw new RpcError("command/unavailable", "Commands require an existing Thread.");
       if (this.closed || !this.hostOnline)
         throw new RpcError("host/offline", "The Host is disconnected.");
-      await this.readOwnership(id);
-      const { thread } = await this.host.request<{ thread: ChThread }>("thread/read", {
-        threadId: id,
-        includeTurns: false,
-      });
+      const [, { thread }] = await Promise.all([
+        this.readOwnership(id),
+        this.host.request<{ thread: ChThread }>("thread/read", {
+          threadId: id,
+          includeTurns: false,
+        }),
+      ]);
       if (thread.id !== id || thread.parentThreadId || thread.canAcceptDirectInput === false)
         throw new RpcError("command/unavailable", "Commands require an editable local Thread.");
       return thread;
@@ -5111,20 +5139,30 @@ export class ChSessions {
   private syncIfStaleOnClientConnect(): void {
     if (this.catalogReadAt === -Infinity) return;
     if (Date.now() - Math.max(this.catalogReadAt, this.lastPeriodicSyncAt) >= 10_000) {
-      this.runPeriodicSync();
+      this.runPeriodicSync(true);
     }
   }
 
-  private runPeriodicSync(): void {
+  private runPeriodicSync(reconnect = false): void {
     if (this.closed || this.refreshing || (this.realtime && !this.hostOnline)) return;
-    this.lastPeriodicSyncAt = Date.now();
+    const now = Date.now();
     if (!this.realtime || !this.headCatalog) {
+      this.lastPeriodicSyncAt = now;
       this.treeArchiveIds = undefined;
       void this.refresh().catch(() => undefined);
     } else {
+      const catalog = this.catalogMutationSeq;
+      const rows = this.workspaceRevision;
+      const last = this.workspaceSync;
+      // Native global-state file edits need not emit a Client Channel event.
+      if (!reconnect && last?.catalog === catalog && last.rows === rows && now - last.at < 60_000)
+        return;
+      this.lastPeriodicSyncAt = now;
       this.refreshing = this.syncWorkspace()
-        .then(() => {
-          if (!this.closed) void this.pins.refresh().catch(() => undefined);
+        .then(async () => {
+          if (this.closed) return undefined;
+          await this.pins.refresh();
+          this.workspaceSync = { catalog, rows, at: Date.now() };
           return undefined;
         })
         .finally(() => {

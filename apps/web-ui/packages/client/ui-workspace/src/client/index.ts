@@ -323,6 +323,8 @@ export function apply(ctx: Context): void {
       }
     }
     uiWorkspace.openSession(sessionId);
+    const opening = uiWorkspace.opening.getSnapshot();
+    if (opening.state === "loading" && opening.sessionId === sessionId) return "pending";
   };
   // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
   const pinnedSet = derive(

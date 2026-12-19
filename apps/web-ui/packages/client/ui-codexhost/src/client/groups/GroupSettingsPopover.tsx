@@ -561,109 +561,117 @@ export function GroupSettingsPopover({
                     </span>
                   </button>
 
-                  {advancedOpen && (
-                    <div className={css.disclosureBody}>
-                      <div className={css.field}>
-                        <div className={css.labelRow}>
-                          <span className={css.label}>{t("settings.unmentioned")}</span>
+                  <div
+                    className={css.disclosureCollapse}
+                    data-open={advancedOpen ? "true" : "false"}
+                    aria-hidden={!advancedOpen}
+                    inert={!advancedOpen || undefined}
+                  >
+                    <div className={css.disclosureCollapseInner}>
+                      <div className={css.disclosureBody}>
+                        <div className={css.field}>
+                          <div className={css.labelRow}>
+                            <span className={css.label}>{t("settings.unmentioned")}</span>
+                            {isDefaultSyncedWithLeader && (
+                              <span className={css.syncBadge} data-group-default-follows-leader="">
+                                {t("settings.unmentioned.followsLeader")}
+                              </span>
+                            )}
+                          </div>
+                          <SelectField<ReplyPolicySelectionId>
+                            size="sm"
+                            portal
+                            ariaLabel={t("settings.unmentioned")}
+                            value={selectedPolicyId}
+                            options={[
+                              { value: "policy:none", label: t("settings.unmentioned.none") },
+                              {
+                                value: "policy:last_speaker",
+                                label: t("settings.unmentioned.last_speaker"),
+                              },
+                              { value: "policy:all", label: t("settings.unmentioned.all") },
+                              ...members
+                                .filter(
+                                  (member) =>
+                                    member.status === "active" ||
+                                    member.memberId === defaultMemberId,
+                                )
+                                .map((member) => ({
+                                  value: `member:${member.memberId}` as const,
+                                  label: t(
+                                    member.status === "muted"
+                                      ? "settings.unmentioned.memberMuted"
+                                      : "settings.unmentioned.member",
+                                    { name: member.displayName },
+                                  ),
+                                })),
+                            ]}
+                            onChange={(next) => {
+                              policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
+                                await groupStore.updateRoom({ roomId: room.roomId, ...patch });
+                              });
+                            }}
+                          />
                           {isDefaultSyncedWithLeader && (
-                            <span className={css.syncBadge} data-group-default-follows-leader="">
-                              {t("settings.unmentioned.followsLeader")}
-                            </span>
+                            <div className={css.hint}>
+                              {t("settings.unmentioned.followsLeaderHint")}
+                            </div>
                           )}
                         </div>
-                        <SelectField<ReplyPolicySelectionId>
-                          size="sm"
-                          portal
-                          ariaLabel={t("settings.unmentioned")}
-                          value={selectedPolicyId}
-                          options={[
-                            { value: "policy:none", label: t("settings.unmentioned.none") },
-                            {
-                              value: "policy:last_speaker",
-                              label: t("settings.unmentioned.last_speaker"),
-                            },
-                            { value: "policy:all", label: t("settings.unmentioned.all") },
-                            ...members
-                              .filter(
-                                (member) =>
-                                  member.status === "active" || member.memberId === defaultMemberId,
-                              )
-                              .map((member) => ({
-                                value: `member:${member.memberId}` as const,
-                                label: t(
-                                  member.status === "muted"
-                                    ? "settings.unmentioned.memberMuted"
-                                    : "settings.unmentioned.member",
-                                  { name: member.displayName },
-                                ),
-                              })),
-                          ]}
-                          onChange={(next) => {
-                            policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
-                              await groupStore.updateRoom({ roomId: room.roomId, ...patch });
-                            });
-                          }}
-                        />
-                        {isDefaultSyncedWithLeader && (
-                          <div className={css.hint}>
-                            {t("settings.unmentioned.followsLeaderHint")}
+
+                        {room.allowAgentMentions && (
+                          <div className={css.field}>
+                            <div className={css.numberRow}>
+                              <div className={css.switchCopy}>
+                                <label className={css.label} htmlFor={hopsInputId}>
+                                  {t("settings.maxAgentHops")}
+                                </label>
+                                <div className={css.hint} id={hopsHintId}>
+                                  {t("settings.maxAgentHops.hint")}
+                                </div>
+                              </div>
+                              <input
+                                id={hopsInputId}
+                                aria-describedby={hopsHintId}
+                                type="number"
+                                min={0}
+                                max={MAX_GROUP_AGENT_HOPS}
+                                className={css.numberInput}
+                                value={hopsDraft}
+                                onChange={(e) => {
+                                  setHopsDraft(e.target.value);
+                                  setHopsError(null);
+                                }}
+                                onCompositionStart={ime.onCompositionStart}
+                                onCompositionEnd={ime.onCompositionEnd}
+                                onBlur={() => {
+                                  ime.onBlur();
+                                  commitHops();
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && !ime.isComposing(e)) {
+                                    e.preventDefault();
+                                    commitHops();
+                                  }
+                                }}
+                              />
+                            </div>
+                            {hopsError !== null && (
+                              <div className={css.errorText} role="alert">
+                                {hopsError}
+                              </div>
+                            )}
+                            {effectiveMaxAgentHops === 0 && (
+                              <div className={css.cautionNote} role="note">
+                                <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
+                                <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
-
-                      {room.allowAgentMentions && (
-                        <div className={css.field}>
-                          <div className={css.numberRow}>
-                            <div className={css.switchCopy}>
-                              <label className={css.label} htmlFor={hopsInputId}>
-                                {t("settings.maxAgentHops")}
-                              </label>
-                              <div className={css.hint} id={hopsHintId}>
-                                {t("settings.maxAgentHops.hint")}
-                              </div>
-                            </div>
-                            <input
-                              id={hopsInputId}
-                              aria-describedby={hopsHintId}
-                              type="number"
-                              min={0}
-                              max={MAX_GROUP_AGENT_HOPS}
-                              className={css.numberInput}
-                              value={hopsDraft}
-                              onChange={(e) => {
-                                setHopsDraft(e.target.value);
-                                setHopsError(null);
-                              }}
-                              onCompositionStart={ime.onCompositionStart}
-                              onCompositionEnd={ime.onCompositionEnd}
-                              onBlur={() => {
-                                ime.onBlur();
-                                commitHops();
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" && !ime.isComposing(e)) {
-                                  e.preventDefault();
-                                  commitHops();
-                                }
-                              }}
-                            />
-                          </div>
-                          {hopsError !== null && (
-                            <div className={css.errorText} role="alert">
-                              {hopsError}
-                            </div>
-                          )}
-                          {effectiveMaxAgentHops === 0 && (
-                            <div className={css.cautionNote} role="note">
-                              <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
-                              <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
-                            </div>
-                          )}
-                        </div>
-                      )}
                     </div>
-                  )}
+                  </div>
                 </div>
               </div>
 

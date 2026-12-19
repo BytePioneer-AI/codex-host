@@ -60,6 +60,11 @@
   animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
+.list[data-leaving="true"]:not(.phoneList) {
+  pointer-events: none;
+  animation: menu-exit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
 /* Portal mode: fixed in the viewport, coordinates supplied inline from the
  * anchor rect (side/align resolved in JS, the in-place offset rules above
  * don't apply). Portaled lists must layer above modal overlays (z 1000) —
@@ -182,7 +187,8 @@
   transform: scale(0.988);
 }
 
-.item:hover:not(:disabled) {
+.item:hover:not(:disabled),
+.item[aria-expanded="true"]:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -268,6 +274,22 @@
   white-space: nowrap;
 }
 
+.itemValue {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+}
+
+.submenuChevron {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
 .shortcut {
   flex: none;
   margin-inline-start: auto;
@@ -337,19 +359,25 @@
   display: none;
 }
 
-/* The submenu aligns with the parent's bottom edge. Its hit bridge covers
- * the menu inset and the 6px gap so pointer movement keeps it open. */
+/* Submenus open beside the parent row; downward menus align to the parent's top edge,
+ * while upward menus align to the parent's bottom edge. The hit bridge covers the gap. */
 .submenu {
   position: absolute;
-  top: auto;
-  bottom: -4px;
+  top: -4px;
+  bottom: auto;
   left: calc(100% + 10px);
   z-index: 101;
   min-width: 163px;
   --dsh-menu-enter-x: calc(-1 * var(--dsw-enter-offset));
   --dsh-menu-enter-y: 0px;
-  transform-origin: left bottom;
+  transform-origin: left top;
   animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
+}
+
+.list[data-side="top"] .submenu {
+  top: auto;
+  bottom: -4px;
+  transform-origin: left bottom;
 }
 
 .submenu::before {
@@ -387,8 +415,19 @@
 .phoneList .submenu {
   position: static;
   min-width: 0;
+  margin: 2px 0 4px 14px;
+  padding: 2px 0 2px 10px;
+  border-left: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 0;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: none;
   animation: none;
+}
+
+.phoneList .submenuChevronOpen {
+  transform: rotate(90deg);
 }
 
 @keyframes menu-enter {
@@ -403,8 +442,16 @@
   }
 }
 
+@keyframes menu-exit {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .list[data-placed="true"]:not(.phoneList),
+  .list[data-leaving="true"]:not(.phoneList),
   .submenu {
     animation: none;
   }

@@ -8,8 +8,26 @@ import { describe, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import type { ModelCatalogDirectory } from "../src/client/catalog.ts";
 import { ModelDirectory } from "../src/client/directory.ts";
-import { roleModelSelection } from "../src/client/roles.ts";
+import { AgentRoleStore, roleModelSelection } from "../src/client/roles.ts";
 import { ModelDirectoryResolver } from "../src/client/service.ts";
+
+it("shares concurrent Role reads but refetches after an explicit invalidation", async () => {
+  const requests: string[] = [];
+  vi.stubGlobal("fetch", async (url: string) => {
+    requests.push(url);
+    return Response.json({ result: { ok: true, value: { roles: [] } } });
+  });
+  try {
+    const store = new AgentRoleStore();
+    await Promise.all([store.load(), store.load(true)]);
+    expect(requests).toEqual(["api/codexhost/roles/list"]);
+    await Promise.all([store.refresh(), store.refresh()]);
+    await store.load();
+    expect(requests).toEqual(Array(3).fill("api/codexhost/roles/list"));
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 const catalogValue: ModelCatalog = {
   default: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },

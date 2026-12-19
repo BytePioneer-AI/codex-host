@@ -39,13 +39,20 @@ export interface DelegatedCompletionAckSources {
   readonly sessions: Pick<ISessions, "list">;
   /** Archived Session identities; archived children keep their own reminder state. */
   readonly archivedSessionIds: () => readonly SessionId[];
+  /**
+   * Snapshot of Sessions already carrying a completion reminder when a parent becomes visible
+   * while the list is still pending, so deferred acknowledgement never clears completions that
+   * finish after the parent entered the main view.
+   */
+  readonly unreadSessionIds?: () => Iterable<SessionId>;
   /** Acknowledge only automatic reminders on idle, non-pending Sessions. */
   readonly markAutomaticCompletionsRead: (sessionIds: Iterable<SessionId>) => void;
 }
 
 /**
  * Register one-shot acknowledgement when a parent enters the uncovered main view.
- * A pending initial list defers the acknowledgement until its first ready snapshot.
+ * A pending initial list defers the acknowledgement until its first ready snapshot,
+ * limited to reminders that already existed when the parent became visible.
  * @param sources - Session list and acknowledgement callbacks.
  * @param onMainSessionVisible - subscribes to uncovered main-view entries.
  * @returns disposer removing every subscription.
@@ -55,13 +62,16 @@ export function registerDelegatedCompletionAutoAck(
   onMainSessionVisible: (listener: (sessionId: SessionId | undefined) => void) => () => void,
 ): () => void {
   let pendingParentId: SessionId | undefined;
+  let pendingAllowedIds: ReadonlySet<SessionId> | undefined;
   let stopWaitingForReady: (() => void) | undefined;
 
-  const acknowledge = (parentId: SessionId): boolean => {
+  const acknowledge = (parentId: SessionId, allowedIds?: ReadonlySet<SessionId>): boolean => {
     const list = sources.sessions.list.getSnapshot();
     if (list.phase !== "ready") return false;
     const archived = new Set(sources.archivedSessionIds());
-    const ids = delegatedDescendantIds(list, parentId, archived);
+    const descendants = delegatedDescendantIds(list, parentId, archived);
+    const ids =
+      allowedIds === undefined ? descendants : descendants.filter((id) => allowedIds.has(id));
     if (ids.length > 0) sources.markAutomaticCompletionsRead(ids);
     return true;
   };
@@ -70,6 +80,7 @@ export function registerDelegatedCompletionAutoAck(
     stopWaitingForReady?.();
     stopWaitingForReady = undefined;
     pendingParentId = undefined;
+    pendingAllowedIds = undefined;
   };
 
   const disposeVisible = onMainSessionVisible((parentId) => {
@@ -77,11 +88,13 @@ export function registerDelegatedCompletionAutoAck(
     if (parentId === undefined) return;
     if (acknowledge(parentId)) return;
     pendingParentId = parentId;
+    pendingAllowedIds = sources.unreadSessionIds ? new Set(sources.unreadSessionIds()) : undefined;
     const disposeList = sources.sessions.list.subscribe(() => {
       if (sources.sessions.list.getSnapshot().phase !== "ready") return;
       const waitingParentId = pendingParentId;
+      const waitingAllowedIds = pendingAllowedIds;
       stopWaiting();
-      if (waitingParentId !== undefined) acknowledge(waitingParentId);
+      if (waitingParentId !== undefined) acknowledge(waitingParentId, waitingAllowedIds);
     });
     stopWaitingForReady = disposeList;
   });

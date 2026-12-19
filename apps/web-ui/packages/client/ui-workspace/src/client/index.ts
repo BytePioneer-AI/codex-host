@@ -263,6 +263,13 @@ export function apply(ctx: Context): void {
       {
         sessions,
         archivedSessionIds: () => workspaces.list.getSnapshot().archivedSessionIds,
+        unreadSessionIds: () => {
+          const unread = new Set<SessionId>();
+          for (const [id, status] of uiSession.sessionStatus.getSnapshot()) {
+            if (status.completionUnread) unread.add(id);
+          }
+          return unread;
+        },
         markAutomaticCompletionsRead: (sessionIds) =>
           uiSession.markAutomaticCompletionsRead(sessionIds),
       },

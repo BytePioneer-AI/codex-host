@@ -74,6 +74,13 @@ function createHarness(rows: readonly SessionSummary[], phase: "pending" | "read
       {
         sessions: { list },
         archivedSessionIds,
+        unreadSessionIds: () => {
+          const unread = new Set<SessionId>();
+          for (const [id, status] of ui.sessionStatus.getSnapshot()) {
+            if (status.completionUnread) unread.add(id);
+          }
+          return unread;
+        },
         markAutomaticCompletionsRead: (sessionIds) => ui.markAutomaticCompletionsRead(sessionIds),
       },
       (listener) => ui.onMainSessionVisible(listener),
@@ -181,14 +188,16 @@ it("opens a manually unread Session directly without auto-clearing its manual ma
   dispose();
 });
 
-it("defers the one-shot acknowledgement until the pending initial list becomes ready", () => {
+it("defers the one-shot acknowledgement until the pending initial list becomes ready without clearing new completions", () => {
   const parent = SessionId("pending-parent");
-  const child = SessionId("pending-child");
+  const prior = SessionId("pending-prior");
+  const duringPending = SessionId("pending-during");
   const late = SessionId("pending-late");
   const harness = createHarness(
     [
       makeSession("pending-parent"),
-      makeSession("pending-child", { parent: "pending-parent" }),
+      makeSession("pending-prior", { parent: "pending-parent" }),
+      makeSession("pending-during", { parent: "pending-parent" }),
       makeSession("pending-late", { parent: "pending-parent" }),
     ],
     "pending",
@@ -197,18 +206,62 @@ it("defers the one-shot acknowledgement until the pending initial list becomes r
   const acked: SessionId[][] = [];
   harness.ui.onCompletionsRead((ids) => acked.push([...ids]));
 
+  // Completed before parent became visible: should be cleared once ready arrives.
+  harness.complete(prior);
   harness.setMain(parent, "pending");
-  harness.complete(child);
-  expect(harness.ui.sessionStatus.getSnapshot().get(child)?.completionUnread).toBe(true);
+  // Completed while parent is already visible (list still pending): must remain unread.
+  harness.complete(duringPending);
+  expect(harness.ui.sessionStatus.getSnapshot().get(prior)?.completionUnread).toBe(true);
+  expect(harness.ui.sessionStatus.getSnapshot().get(duringPending)?.completionUnread).toBe(true);
   expect(acked).toEqual([]);
 
   harness.setMain(parent, "ready");
-  expect(harness.ui.sessionStatus.getSnapshot().get(child)?.completionUnread).toBe(false);
-  expect(acked).toHaveLength(1);
+  expect(harness.ui.sessionStatus.getSnapshot().get(prior)?.completionUnread).toBe(false);
+  expect(harness.ui.sessionStatus.getSnapshot().get(duringPending)?.completionUnread).toBe(true);
+  expect(acked).toEqual([[prior]]);
 
   harness.complete(late);
   expect(harness.ui.sessionStatus.getSnapshot().get(late)?.completionUnread).toBe(true);
   expect(acked).toHaveLength(1);
+  dispose();
+});
+
+it("preserves automatic completion reminders on descendants with active subagents", () => {
+  const parent = SessionId("subagent-parent");
+  const child = SessionId("subagent-child");
+  const activeSubagent = SessionId("active-subagent");
+  const rows = [
+    makeSession("subagent-parent"),
+    makeSession("subagent-child", { parent: "subagent-parent" }),
+    makeSession("active-subagent", { parent: "subagent-child", running: true }),
+  ];
+  const harness = createHarness(rows);
+  const baseList = harness.list.getSnapshot();
+  harness.list.set({
+    ...baseList,
+    projectionsBySession: {
+      [child]: {
+        values: {
+          subagentCatalog: [{ id: activeSubagent, mode: "unknown", createdAt: 1, label: "Worker" }],
+        },
+      },
+    },
+  });
+  const dispose = harness.register(() => []);
+  const acked: SessionId[][] = [];
+  harness.ui.onCompletionsRead((ids) => acked.push([...ids]));
+
+  harness.complete(child);
+  const withSubagent = harness.list.getSnapshot();
+  harness.list.set({
+    ...withSubagent,
+    byId: {
+      ...withSubagent.byId,
+      [parent]: { ...withSubagent.byId[parent]!, retainedBy: { mainView: 1 } },
+    },
+  });
+  expect(harness.ui.sessionStatus.getSnapshot().get(child)?.completionUnread).toBe(true);
+  expect(acked).toEqual([]);
   dispose();
 });
 
@@ -226,8 +279,8 @@ it("cancels deferred pending acknowledgement if the parent is covered before the
   const acked: SessionId[][] = [];
   harness.ui.onCompletionsRead((ids) => acked.push([...ids]));
 
-  harness.setMain(parent, "pending");
   harness.complete(child);
+  harness.setMain(parent, "pending");
 
   let covered = true;
   let notifyCoverage: (() => void) | undefined;

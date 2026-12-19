@@ -461,9 +461,20 @@ export class UiSession extends Service {
     }
   }
 
+  private hasRunningSubagent(list: SessionListState, sessionId: SessionId): boolean {
+    const catalog = list.projectionsBySession[sessionId]?.values.subagentCatalog;
+    if (!Array.isArray(catalog) || catalog.length === 0) return false;
+    for (const child of catalog) {
+      if (child.id === sessionId) continue;
+      if ((this.running.get(child.id) ?? list.byId[child.id]?.running) === true) return true;
+    }
+    return false;
+  }
+
   /**
    * Acknowledge automatic background-completion reminders for idle Sessions only.
-   * Manual unread marks, running Sessions, and Sessions awaiting user interaction are preserved.
+   * Manual unread marks, running Sessions, Sessions with active subagents, and Sessions
+   * awaiting user interaction are preserved.
    * @param sessionIds - candidate Session identities whose automatic reminders should be cleared.
    */
   markAutomaticCompletionsRead(sessionIds: Iterable<SessionId>): void {
@@ -472,6 +483,7 @@ export class UiSession extends Service {
     for (const sessionId of new Set(sessionIds)) {
       if (this.completionUnread.get(sessionId) !== "automatic") continue;
       if (this.running.get(sessionId) === true || list.byId[sessionId]?.running === true) continue;
+      if (this.hasRunningSubagent(list, sessionId)) continue;
       if (this.pendingSnapshot.has(sessionId)) continue;
       eligible.push(sessionId);
     }

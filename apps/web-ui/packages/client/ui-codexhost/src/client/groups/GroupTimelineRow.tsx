@@ -51,6 +51,7 @@ import {
   isSafeGroupFilePath,
   remotePeerFileMediaUrl,
   type GroupLinkMenuState,
+  type GroupMarkdownImageLabels,
   type GroupOpenFileOptions,
 } from "./GroupMessageMarkdown.tsx";
 import { formatWorkDuration } from "./live-activity.ts";
@@ -164,13 +165,8 @@ export interface GroupTimelineRowProps {
   readonly annotationLabels: ResponseAnnotationLabels;
   readonly draftStore?: GroupComposerDraftStore | undefined;
   readonly replyAnnotations?: readonly ResponseAnnotation[] | undefined;
-  readonly imageLabels: {
-    readonly open: string;
-    readonly loading: string;
-    readonly failed: string;
-    readonly dialog: string;
-    readonly close: string;
-  };
+  readonly imageLabels: GroupMarkdownImageLabels;
+  readonly onInsertAnnotatedImage?: ((file: File) => boolean | void) | undefined;
   readonly expandCodeLabel: (count: number) => string;
   readonly collapseCodeLabel: string;
   readonly onJumpThread: (threadId: string) => void;
@@ -211,6 +207,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   draftStore,
   replyAnnotations = EMPTY_GROUP_ANNOTATIONS,
   imageLabels,
+  onInsertAnnotatedImage,
   expandCodeLabel,
   collapseCodeLabel,
   onJumpThread,
@@ -593,6 +590,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             hideLocalFileActions={effectiveHideLocalFileActions}
             mdLabels={mdLabels}
             imageLabels={imageLabels}
+            onInsertAnnotatedImage={onInsertAnnotatedImage}
             responseAnnotations={replyCitations}
             expandCodeLabel={expandCodeLabel}
             collapseCodeLabel={collapseCodeLabel}

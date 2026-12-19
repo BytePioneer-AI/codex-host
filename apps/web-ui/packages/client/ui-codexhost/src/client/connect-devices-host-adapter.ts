@@ -79,7 +79,7 @@ export interface DesktopConnectDevicesBridge {
 export interface ConnectDevicesAccessTokenApi {
   get(): Promise<WebAccessState>;
   regenerate(): Promise<WebAccessState>;
-  lan(enabled: boolean): Promise<{ changed: boolean }>;
+  lan(enabled: boolean): Promise<{ changed: boolean; restarting?: boolean }>;
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
   relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
@@ -197,7 +197,8 @@ export function createDesktopConnectDevicesHostAdapter(
       get: async () => webAccessStateSchema.parse(await call("codexhost/accessTokenGet", {})),
       regenerate: async () =>
         webAccessStateSchema.parse(await call("codexhost/accessTokenRegenerate", {})),
-      lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
+      lan: (enabled: boolean) =>
+        call<{ changed: boolean; restarting?: boolean }>("codexhost/lanSet", { enabled }),
       autostart: async (enabled: boolean) =>
         webAutostartStateSchema.parse(await call("codexhost/autostartSet", { enabled })),
       serve: async (enabled: boolean) =>

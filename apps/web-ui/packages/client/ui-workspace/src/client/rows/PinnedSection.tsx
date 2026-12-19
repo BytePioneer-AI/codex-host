@@ -1,6 +1,5 @@
 import type { ComponentProps, DragEvent, ReactNode } from "react";
 import clsx from "clsx";
-import { IconPinOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SessionNode } from "../tree.ts";
@@ -145,11 +144,11 @@ export function PinnedSection({
     >
       <SectionHeading
         label={label}
-        icon={customSection ? undefined : <IconPinOutlineRegular size={14} />}
         trailing={headingActions}
         expanded={expanded}
         onToggle={onToggle}
         rowKey={`section:${customSection?.key ?? PINNED_SECTION_KEY}`}
+        orderHandle={customSection !== undefined}
         projectDrop={customSection?.projectDrop}
         dropTarget={isSectionEndTarget}
         onDragOver={handleSectionEndDragOver}

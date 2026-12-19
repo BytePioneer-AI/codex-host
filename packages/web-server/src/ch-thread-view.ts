@@ -502,6 +502,28 @@ function itemTruncation(item: ChItem): ClientItemTruncation | undefined {
   return parsed.success && parsed.data.fields.length > 0 ? parsed.data : undefined;
 }
 
+/** File diffs derived from one Turn's `fileChange` items, including truncation stats. */
+export function turnFileDiffs(turn: ChTurn): SummarizableFileDiff[] {
+  return turn.items.flatMap((item) =>
+    item.type === "fileChange"
+      ? hostFileChanges(item.changes, itemTruncation(item)).map(diffTexts)
+      : [],
+  );
+}
+
+/** Project Turn diffs to the wire shape, optionally scoped to one file path. */
+export function selectTurnDiffs(
+  diffs: readonly SummarizableFileDiff[],
+  path?: string,
+): WebFileDiff[] {
+  const projected = diffs.map(({ path: filePath, oldText, newText }) => ({
+    path: filePath,
+    oldText,
+    newText,
+  }));
+  return path === undefined ? projected : projected.filter((diff) => diff.path === path);
+}
+
 function normalizeSnapshotItem(item: ChItem): {
   item: ChItem;
   truncation: ClientItemTruncation | undefined;
@@ -988,6 +1010,25 @@ export class ChThreadView {
     }
   }
 
+  /** Match explicit local Markdown destinations in the loaded native assistant history. */
+  markdownImageCwd(path: string): string | undefined {
+    const forward = path.replaceAll("\\", "/");
+    const spellings = new Set([
+      forward,
+      forward.replaceAll("/", "\\"),
+      markdownImageDestination(forward),
+    ]);
+    const destinations = Array.from(spellings).flatMap((file) => [`](<${file}>)`, `](${file})`]);
+    const referenced = this.thread.turns.findLast((turn) =>
+      turn.items.some((item) => {
+        if (item.type !== "agentMessage") return false;
+        const text = agentItemText(item);
+        return destinations.some((destination) => text.includes(destination));
+      }),
+    );
+    return referenced ? this.thread.cwd : undefined;
+  }
+
   update(thread: ChThread, activeTurnId?: string | null): void {
     this.ensureCurrent();
     this.flushPendingDeltas();
@@ -1270,12 +1311,7 @@ export class ChThreadView {
     this.ensureCurrent();
     const native = this.thread.turns.find((item) => this.turns.get(item.id)?.turn === turn);
     if (!native) throw new RpcError("session/diff-not-found", "This Turn is not loaded.");
-    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
-      path: filePath,
-      oldText,
-      newText,
-    }));
-    return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+    return selectTurnDiffs(turnFileDiffs(native), path);
   }
 
   async turnDiffsAsync(turn: number, path?: string): Promise<WebFileDiff[]> {
@@ -1288,29 +1324,13 @@ export class ChThreadView {
     if (hasTruncatedFileChange && this.loadTurn) {
       const fresh = await this.loadTurn(native.id);
       this.ensureCurrent();
-      if (fresh && fresh.id === native.id) {
-        const diffs = this.fileDiffs(fresh).map(({ path: filePath, oldText, newText }) => ({
-          path: filePath,
-          oldText,
-          newText,
-        }));
-        return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
-      }
+      if (fresh && fresh.id === native.id) return selectTurnDiffs(turnFileDiffs(fresh), path);
     }
-    const diffs = this.fileDiffs(native).map(({ path: filePath, oldText, newText }) => ({
-      path: filePath,
-      oldText,
-      newText,
-    }));
-    return path === undefined ? diffs : diffs.filter((diff) => diff.path === path);
+    return selectTurnDiffs(turnFileDiffs(native), path);
   }
 
   private fileDiffs(turn: ChTurn): SummarizableFileDiff[] {
-    return turn.items.flatMap((item) =>
-      item.type === "fileChange"
-        ? hostFileChanges(item.changes, itemTruncation(item)).map(diffTexts)
-        : [],
-    );
+    return turnFileDiffs(turn);
   }
 
   private publishFileChanges(): void {

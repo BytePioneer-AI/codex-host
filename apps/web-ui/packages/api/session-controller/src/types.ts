@@ -346,6 +346,8 @@ export interface SessionCreateRequest {
   readonly agentPreset?: string;
   /** Require an adopted blank draft to match the project's current default Harness. */
   readonly matchProjectDefault?: boolean;
+  /** Resolve a fresh draft's selection without saving it as a new-thread default. */
+  readonly initialModel?: { readonly harnessId?: string; readonly model?: string };
   /** Bind the new draft to a Role; its Harness, Model, and Thinking prefill the selection. */
   readonly roleSlug?: string;
 }

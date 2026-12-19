@@ -2,9 +2,9 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import clsx from "clsx";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import { Plus } from "lucide-react";
 import {
   IconChevronDownOutlineRegular,
-  IconPlusOutlineRegular,
   Tooltip,
   usePhoneSidebar,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -71,11 +71,14 @@ export function GroupSidebarSection({
       aria-label={t("section.title")}
       className={css.section}
       data-sidebar-group-chats=""
+      data-empty={visibleRooms.length === 0 || undefined}
     >
       <div
         role="treeitem"
         tabIndex={-1}
         data-row-key={rowKey}
+        data-sidebar-group-chats=""
+        data-sidebar-order-handle=""
         aria-label={t("section.title")}
         aria-expanded={expanded}
         className={css.heading}
@@ -125,7 +128,7 @@ export function GroupSidebarSection({
                   handleOpenCreate();
                 }}
               >
-                <IconPlusOutlineRegular size={14} />
+                <Plus size={14} strokeWidth={1.7} aria-hidden="true" />
               </button>
             </Tooltip>
           )}
@@ -140,7 +143,7 @@ export function GroupSidebarSection({
           )}
           {allowCreate && visibleRooms.length === 0 && state.listStatus === "ready" && (
             <button type="button" className={css.emptyAction} onClick={handleOpenCreate}>
-              <IconPlusOutlineRegular size={13} />
+              <Plus size={13} strokeWidth={1.7} aria-hidden="true" />
               <span>{t("section.createHint")}</span>
             </button>
           )}

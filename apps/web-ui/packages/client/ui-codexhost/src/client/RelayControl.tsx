@@ -22,8 +22,7 @@ import { useConnectDevicesAdapter } from "./connect-devices-host-adapter.ts";
 import { isIpLiteralUrl, parseRelayV2Input, type WebRelaySetSettings } from "./relay-v2-link.ts";
 import css from "./ConnectDevicesSection.module.css";
 
-const SELF_HOSTED_V2_INSTALL_CMD =
-  "curl -fsSL https://raw.githubusercontent.com/BytePioneer-AI/codex-host/main/services/relay-v2/install.sh | sudo bash";
+const SELF_HOSTED_V2_INSTALL_CMD = "curl -fsSL https://app.chost.dev/install.sh | sudo bash";
 const SELF_HOSTED_DOCS_URL =
   "https://github.com/BytePioneer-AI/codex-host/blob/main/docs/product/self-hosted-relay.md";
 
@@ -38,6 +37,34 @@ export function relayPreparing(state: RelayState): boolean {
     state.status === "connecting" ||
     (state.status === "missing-certificate" && state.certificate.failure === undefined)
   );
+}
+
+function relayConnectingMessage(
+  state: Extract<RelayState, { status: "connecting" }>,
+  t: PropsLocale<"codexhostImport">["t"],
+): string {
+  if (state.reason === "full") return t("connectDevices.relay.full");
+  if (state.reason === "draining") return t("connectDevices.relay.draining");
+  switch (state.errorCode) {
+    case "timeout":
+      return t("connectDevices.relay.connectionFailed.timeout");
+    case "refused":
+      return t("connectDevices.relay.connectionFailed.refused");
+    case "dns":
+      return t("connectDevices.relay.connectionFailed.dns");
+    case "tls-pin":
+      return t("connectDevices.relay.connectionFailed.tlsPin");
+    case "tls-cert":
+      return t("connectDevices.relay.connectionFailed.tlsCert");
+    case "http-status":
+      return state.httpStatus !== undefined
+        ? t("connectDevices.relay.connectionFailed.httpStatus", {
+            status: String(state.httpStatus),
+          })
+        : t("connectDevices.relay.connectionFailed.httpStatusGeneric");
+    default:
+      return t("connectDevices.relay.connectionFailed");
+  }
 }
 
 /** The relay's part of the connection card: protocol mode, settings before enabling, and live state. */
@@ -147,13 +174,7 @@ export function RelayControl({
       : state.status === "off" && state.reason !== undefined
         ? t(`connectDevices.relay.${state.reason}`)
         : state.status === "connecting" && state.reason !== undefined
-          ? t(
-              state.reason === "full"
-                ? "connectDevices.relay.full"
-                : state.reason === "draining"
-                  ? "connectDevices.relay.draining"
-                  : "connectDevices.relay.connectionFailed",
-            )
+          ? relayConnectingMessage(state, t)
           : usable
             ? t(isV2 ? "connectDevices.relay.v2Hint" : "connectDevices.relay.hint")
             : state.status === "stopped"

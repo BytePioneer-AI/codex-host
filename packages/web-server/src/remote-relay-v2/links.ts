@@ -361,6 +361,15 @@ export function parseRelayV2PeerLink(raw: string): ParsedRelayV2PeerLink | undef
   };
 }
 
+export const RELAY_V2_PIN_MISMATCH_CODE = "RELAY_V2_PIN_MISMATCH";
+export const RELAY_V2_NO_CERT_CODE = "RELAY_V2_NO_CERT";
+
+function createRelayV2CodedError(code: string, message: string): NodeJS.ErrnoException {
+  const error = new Error(message) as NodeJS.ErrnoException;
+  error.code = code;
+  return error;
+}
+
 export function computeSpkiPin(cert: X509Certificate | Buffer): string {
   const x509 = cert instanceof X509Certificate ? cert : new X509Certificate(cert);
   const spkiDer = x509.publicKey.export({ type: "spki", format: "der" });
@@ -412,12 +421,22 @@ export function createRelayV2WsOptions(
         try {
           const peerCert = socket.getPeerCertificate(true);
           if (!peerCert?.raw || peerCert.raw.length === 0) {
-            socket.destroy(new Error("Relay v2 peer presented no TLS certificate"));
+            socket.destroy(
+              createRelayV2CodedError(
+                RELAY_V2_NO_CERT_CODE,
+                "Relay v2 peer presented no TLS certificate",
+              ),
+            );
             return;
           }
           const actualPin = computeSpkiPin(peerCert.raw);
           if (!verifyPeerSpkiPin(actualPin, expectedPin)) {
-            socket.destroy(new Error("Relay v2 TLS certificate SPKI pin mismatch"));
+            socket.destroy(
+              createRelayV2CodedError(
+                RELAY_V2_PIN_MISMATCH_CODE,
+                "Relay v2 TLS certificate SPKI pin mismatch",
+              ),
+            );
           }
         } catch (error) {
           socket.destroy(error instanceof Error ? error : new Error(String(error)));
@@ -507,11 +526,21 @@ export function fetchRelayV2Info(
                       try {
                         const peerCert = socket.getPeerCertificate(true);
                         if (!peerCert?.raw || peerCert.raw.length === 0) {
-                          socket.destroy(new Error("Relay v2 peer presented no TLS certificate"));
+                          socket.destroy(
+                            createRelayV2CodedError(
+                              RELAY_V2_NO_CERT_CODE,
+                              "Relay v2 peer presented no TLS certificate",
+                            ),
+                          );
                           return;
                         }
                         if (!verifyPeerSpkiPin(computeSpkiPin(peerCert.raw), expectedPin)) {
-                          socket.destroy(new Error("Relay v2 TLS certificate SPKI pin mismatch"));
+                          socket.destroy(
+                            createRelayV2CodedError(
+                              RELAY_V2_PIN_MISMATCH_CODE,
+                              "Relay v2 TLS certificate SPKI pin mismatch",
+                            ),
+                          );
                         }
                       } catch (error) {
                         socket.destroy(error instanceof Error ? error : new Error(String(error)));

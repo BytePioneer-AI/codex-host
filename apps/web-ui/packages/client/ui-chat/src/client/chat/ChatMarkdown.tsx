@@ -17,6 +17,7 @@ import type {
   MarkdownLinkMenuTarget,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps, OpenFileOptions } from "../contract/slots.ts";
+import { retainWideTableFlowExemption } from "./use-chat-viewport.ts";
 import css from "./ChatMarkdown.module.css";
 
 type ChatMarkdownProps = Omit<MarkdownDelegateProviderProps, "onLinkContextMenu" | "openFile"> & {
@@ -33,6 +34,7 @@ export function ChatMarkdown({
   openLinkInSidebar,
   hideLocalFileActions = false,
   saveFileAs,
+  registerWideTable,
   t,
   ...delegate
 }: ChatMarkdownProps) {
@@ -51,6 +53,7 @@ export function ChatMarkdown({
         expandCodeLabel={expandCodeLabel}
         collapseCodeLabel={collapseCodeLabel}
         {...delegate}
+        registerWideTable={registerWideTable ?? retainWideTableFlowExemption}
         openFile={openFile}
         onLinkContextMenu={setTarget}
       >

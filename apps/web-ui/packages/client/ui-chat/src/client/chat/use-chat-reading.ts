@@ -36,6 +36,7 @@ export class ChatReading {
   private probeFrame: number | null = null;
   private sampled: ((sample: ReadingSample) => void) | null = null;
   private pendingMovedByReader = false;
+  private pendingTowardStart = false;
   private tailBounded = false;
   private tailHydrating = false;
   private restoreMode: BoundedRestoreMode = null;
@@ -133,8 +134,16 @@ export class ChatReading {
   pauseFollowing(): void {
     this.restoreMode = null;
     this.tailAnchorFloor = null;
+    this.viewport.cancelTailSettle();
     this.cancelPending();
     this.publish({ ...this.state, followingTail: false });
+  }
+
+  /** Adopt an updated tail floor after a multi-frame bottom settle catches async growth. */
+  adoptTailFloor(floor: number): void {
+    if (this.state.followingTail) {
+      this.tailAnchorFloor = floor;
+    }
   }
 
   /**
@@ -144,14 +153,17 @@ export class ChatReading {
   flushForDetach(): void {
     if (!this.pending) return;
     const hadReaderMove = this.pendingMovedByReader;
+    const hadTowardStart = this.pendingTowardStart;
     this.cancelPending();
     const scroll = this.viewport.readScroll();
     if (scroll === null) return;
     const movedByReader = hadReaderMove || scroll.movedByReader;
+    const movedTowardStart = hadTowardStart || (scroll.movedByReader && scroll.towardStart);
     if (movedByReader) this.restoreMode = null;
     const followingTail =
       !this.tailBounded &&
-      (this.withinTailAnchor(scroll.metrics) || this.follow.sample(scroll.metrics, movedByReader));
+      ((!movedTowardStart && this.withinTailAnchor(scroll.metrics)) ||
+        this.follow.sample(scroll.metrics, movedByReader));
     if (followingTail) {
       this.store.save(null);
       return;
@@ -177,24 +189,24 @@ export class ChatReading {
   }
 
   /** Land at the current floor and clear saved reader position. */
-  followTail(): void {
+  followTail(): ViewportLanding | null {
     this.restoreMode = null;
     const landing = this.viewport.scrollToBottom(this.follow);
-    if (landing === null) return;
+    if (landing === null) return null;
     this.cancelPending();
     this.commit(landing, true, this.viewport.latestTurn);
+    return landing;
   }
 
   /** Restore the Session's semantic position, or follow the tail when none is saved. */
-  restore(): void {
+  restore(): ViewportLanding | null {
     const saved = this.store.read();
     if (saved === null) {
       this.restoreMode = null;
-      this.followTail();
-      return;
+      return this.followTail();
     }
     const landing = this.viewport.restore(saved, this.tailHydrating);
-    if (landing === null) return;
+    if (landing === null) return null;
     this.cancelPending();
     const anchorMissingWhileHydrating = this.tailHydrating && landing.anchorMissing === true;
     const clampedWhileBounded = this.tailBounded && landing.clampedBottom === true;
@@ -213,6 +225,7 @@ export class ChatReading {
       if (position !== null) this.store.save(position);
     }
     this.refreshActiveTurn();
+    return landing;
   }
 
   /**
@@ -235,8 +248,13 @@ export class ChatReading {
    * @param landing - compensated position that retains the current reading policy.
    */
   preservePosition(landing: ViewportLanding): void {
+    const hadReaderMove = this.pendingMovedByReader;
     this.cancelPending();
-    this.commit(landing, this.state.followingTail, this.state.activeTurn);
+    const followingTail = hadReaderMove
+      ? !this.tailBounded && this.follow.nearBottom(landing.metrics)
+      : this.state.followingTail;
+    const activeTurn = followingTail ? this.viewport.latestTurn : this.state.activeTurn;
+    this.commit(landing, followingTail, activeTurn);
   }
 
   /**
@@ -254,7 +272,10 @@ export class ChatReading {
       this.sampled?.({ position: null, movedByReader, followingTail: true });
       return;
     }
-    if (scroll.movedByReader) this.pendingMovedByReader = true;
+    if (scroll.movedByReader) {
+      this.pendingMovedByReader = true;
+      if (scroll.towardStart) this.pendingTowardStart = true;
+    }
     this.sampleTimer ??= window.setTimeout(this.flushSample, SCROLL_SAMPLE_INTERVAL_MS);
   };
 
@@ -271,6 +292,7 @@ export class ChatReading {
         const scroll = this.viewport.readScroll();
         if (
           scroll !== null &&
+          !this.pendingTowardStart &&
           this.withinTailAnchor(scroll.metrics) &&
           !this.follow.nearBottom(scroll.metrics)
         ) {
@@ -286,7 +308,8 @@ export class ChatReading {
       if (scroll === null) return;
       if (
         !this.tailBounded &&
-        (this.follow.nearBottom(scroll.metrics) || this.withinTailAnchor(scroll.metrics))
+        (this.follow.nearBottom(scroll.metrics) ||
+          (!this.pendingTowardStart && this.withinTailAnchor(scroll.metrics)))
       ) {
         this.followTail();
         this.sampled?.({ position: null, movedByReader: true, followingTail: true });
@@ -349,6 +372,7 @@ export class ChatReading {
 
   private publish(state: ChatReadingState): void {
     this.follow.setFollowing(state.followingTail);
+    this.viewport.setFollowingTailAttr(state.followingTail);
     if (
       state.initialized === this.state.initialized &&
       state.followingTail === this.state.followingTail &&
@@ -366,6 +390,7 @@ export class ChatReading {
     this.sampleTimer = null;
     this.probeFrame = null;
     this.pendingMovedByReader = false;
+    this.pendingTowardStart = false;
   }
 
   private readonly probe = (): void => {
@@ -383,13 +408,16 @@ export class ChatReading {
   private readonly flushSample = (): void => {
     if (!this.pending) return;
     const hadReaderMove = this.pendingMovedByReader;
+    const hadTowardStart = this.pendingTowardStart;
     this.cancelPending();
     const scroll = this.viewport.readScroll();
     if (scroll === null) return;
     const movedByReader = hadReaderMove || scroll.movedByReader;
+    const movedTowardStart = hadTowardStart || (scroll.movedByReader && scroll.towardStart);
     if (movedByReader) this.restoreMode = null;
     const grewWhileAtTail =
       !this.tailBounded &&
+      !movedTowardStart &&
       !this.follow.nearBottom(scroll.metrics) &&
       this.withinTailAnchor(scroll.metrics);
     const followingTail =

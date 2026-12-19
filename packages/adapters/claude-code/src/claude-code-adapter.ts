@@ -4174,11 +4174,15 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         };
       }
     }
+    const usesUnattendedPermissionModeDefault =
+      input.kind === "create" &&
+      !input.permissionModeId &&
+      input.executionPolicy === "unattended-full-access";
     let requestedPermissionModeId =
       input.kind === "create"
         ? (input.permissionModeId ??
-          (input.executionPolicy === "unattended-full-access"
-            ? encodeClaudePermissionModeId("auto")
+          (usesUnattendedPermissionModeDefault
+            ? encodeClaudePermissionModeId("bypassPermissions")
             : CLAUDE_DEFAULT_PERMISSION_MODE_ID))
         : input.kind === "rollbackLastTurn" || input.kind === "resume"
           ? (input.permissionModeId ?? CLAUDE_DEFAULT_PERMISSION_MODE_ID)
@@ -4213,9 +4217,10 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
         : undefined;
     const bypassPermissionsAvailable = this.#dependencies.bypassPermissionsAvailable(environment);
     if (!bypassPermissionsAvailable && requestedPermissionModeId === "bypassPermissions") {
-      // Claude Code exits at startup for this request. An explicit create fails visibly, while a
-      // restored mode falls back to the native default so the existing Thread stays usable.
-      if (input.kind === "create") {
+      // Claude Code exits at startup for this request. An explicit create fails visibly. The
+      // unattended default falls back to auto mode and a restored mode to the native default, so
+      // those Sessions still open.
+      if (input.kind === "create" && !usesUnattendedPermissionModeDefault) {
         return {
           ok: false,
           error: {
@@ -4225,7 +4230,9 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
           },
         };
       }
-      requestedPermissionModeId = CLAUDE_DEFAULT_PERMISSION_MODE_ID;
+      requestedPermissionModeId = usesUnattendedPermissionModeDefault
+        ? encodeClaudePermissionModeId("auto")
+        : CLAUDE_DEFAULT_PERMISSION_MODE_ID;
     }
     const cwd = path.resolve(input.cwd);
     if (input.kind === "rollbackLastTurn") {

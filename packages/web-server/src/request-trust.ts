@@ -189,6 +189,13 @@ export class RequestTrust {
     return this.proxies.has(address) || (this.trustLoopback && isLoopbackAddress(address));
   }
 
+  /** Whether `socket` is a direct non-loopback client (not loopback, relay, or explicit trusted proxy). */
+  isDirectRemoteSocket(socket: Socket): boolean {
+    if (this.relaySockets.has(socket)) return false;
+    const address = normalizedAddress(socket.remoteAddress);
+    return !isLoopbackAddress(address) && !this.proxies.has(address);
+  }
+
   /** Whether this request came directly from a configured `--trusted-proxy` IP (nginx/cloudflared/frp). */
   isExplicitTrustedProxy(request: IncomingMessage): boolean {
     return this.proxies.has(normalizedAddress(request.socket.remoteAddress));

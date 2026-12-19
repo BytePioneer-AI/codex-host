@@ -47,6 +47,9 @@ import {
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
 } from "./group-chat.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
 import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
@@ -182,6 +185,9 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_INSPECT_USAGE_METHOD,
   GROUPS_COMPACT_MEMBER_METHOD,
   GROUPS_CREATE_MEMBER_THREAD_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
@@ -309,6 +315,7 @@ export const CLIENT_CHANNEL_METHODS = [
 export const clientThreadSectionsSchema = z.object({
   [THREAD_SECTION_CAPABILITY]: z.literal(true).optional(),
   complete: z.literal(false).optional(),
+  officialUnavailable: z.boolean().optional(),
   sections: z.array(
     z.object({
       id: z.string().min(1),
@@ -722,6 +729,11 @@ export const clientSnapshotRequestSchema = z.object({
    * unlocking Host-side unread steer protection for returned settled Turns. Background
    * observer snapshots (notifications, interaction/group sync) omit this flag. */
   acknowledgeHistory: z.boolean().optional(),
+  /** Local Web gateway to Host only: the Thread is a just-created official Codex Thread whose
+   * first-turn history may not be readable yet. `new` = nothing sent yet, `turnSeen` = a Turn
+   * is known to exist. Only shapes this foreground read; never forwarded to the native RPC
+   * and stripped by the public gateway. */
+  nativeFirstHistory: z.enum(["new", "turnSeen"]).optional(),
 });
 export type ClientSnapshotRequest = z.infer<typeof clientSnapshotRequestSchema>;
 export type ClientSnapshotOptions = Omit<ClientSnapshotRequest, "threadId">;

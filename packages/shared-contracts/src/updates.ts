@@ -31,6 +31,9 @@ export const npmDownloadProgressSchema = z
     message: "completed must not exceed total",
   });
 
+export const updateRollbackSchema = z.enum(["restored", "failed"]);
+export const updateServiceRecoverySchema = z.enum(["succeeded", "failed"]);
+
 export const updateStatusSchema = z
   .strictObject({
     version: updateSemanticVersionSchema,
@@ -42,6 +45,8 @@ export const updateStatusSchema = z
     npmDownload: npmDownloadProgressSchema.optional(),
     error: z.string().min(1).max(UPDATE_ERROR_MAX_LENGTH).nullable(),
     serviceStopOutput: z.string().optional(),
+    rollback: updateRollbackSchema.optional(),
+    serviceRecovery: updateServiceRecoverySchema.optional(),
   })
   .superRefine((status, context) => {
     if (

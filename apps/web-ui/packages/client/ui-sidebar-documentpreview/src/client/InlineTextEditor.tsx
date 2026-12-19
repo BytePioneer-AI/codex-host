@@ -4,6 +4,7 @@ import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import clsx from "clsx";
 import { observeComposition } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { EditSaveStatus } from "./edit-state.ts";
+import type { TextMatchOffset } from "./document-find.ts";
 import type { SidebarDocumentPreviewKey } from "./locales.ts";
 import css from "./InlineTextEditor.module.css";
 
@@ -20,6 +21,8 @@ export interface InlineTextEditorProps {
   readonly saveError?: string | undefined;
   readonly initialScrollRatio?: number | undefined;
   readonly textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  readonly findMatches?: readonly TextMatchOffset[] | undefined;
+  readonly activeFindIndex?: number | undefined;
   readonly t: Translate;
 }
 
@@ -105,11 +108,14 @@ export function InlineTextEditor({
   saveError,
   initialScrollRatio,
   textareaRef: externalRef,
+  findMatches,
+  activeFindIndex = 0,
   t,
 }: InlineTextEditorProps): ReactNode {
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalRef ?? internalRef;
   const gutterRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
   const appliedInitialScrollRef = useRef(false);
@@ -166,10 +172,46 @@ export function InlineTextEditor({
 
   const handleScroll = useCallback(() => {
     const textarea = textareaRef.current;
-    const gutter = gutterRef.current;
-    if (textarea === null || gutter === null) return;
-    gutter.scrollTop = textarea.scrollTop;
+    if (textarea === null) return;
+    if (gutterRef.current !== null) gutterRef.current.scrollTop = textarea.scrollTop;
+    if (backdropRef.current !== null) {
+      backdropRef.current.scrollTop = textarea.scrollTop;
+      backdropRef.current.scrollLeft = textarea.scrollLeft;
+    }
   }, [textareaRef]);
+
+  const hasFindMatches = findMatches !== undefined && findMatches.length > 0;
+  const highlightedNodes = useMemo((): ReactNode => {
+    if (!hasFindMatches) return null;
+    const parts: ReactNode[] = [];
+    let cursor = 0;
+    for (let i = 0; i < findMatches.length; i += 1) {
+      const match = findMatches[i]!;
+      const start = Math.max(cursor, Math.min(match.start, value.length));
+      const end = Math.max(start, Math.min(match.end, value.length));
+      if (start > cursor) parts.push(value.slice(cursor, start));
+      if (end > start) {
+        parts.push(
+          <mark
+            key={`${start}-${end}`}
+            className={i === activeFindIndex ? css.findMarkActive : css.findMark}
+            data-editor-find-match={i === activeFindIndex ? "active" : "match"}
+          >
+            {value.slice(start, end)}
+          </mark>,
+        );
+      }
+      cursor = end;
+    }
+    if (cursor < value.length) parts.push(value.slice(cursor));
+    if (value.endsWith("\n")) parts.push(" ");
+    return parts;
+  }, [activeFindIndex, findMatches, hasFindMatches, value]);
+
+  useEffect(() => {
+    if (!hasFindMatches) return;
+    handleScroll();
+  }, [activeFindIndex, handleScroll, hasFindMatches, value]);
 
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -240,27 +282,39 @@ export function InlineTextEditor({
             </div>
           ))}
         </div>
-        <textarea
-          ref={textareaRef}
-          className={clsx(css.textarea, wrap && css.textareaWrap)}
-          value={value}
-          disabled={disabled}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          aria-label={t("editor.ariaLabel")}
-          data-inline-editor-textarea
-          onChange={(event) => {
-            pendingSelectionRef.current = null;
-            onChange(event.target.value);
-            setCursor(cursorPositionOf(event.target.value, event.target.selectionStart));
-          }}
-          onScroll={handleScroll}
-          onKeyDown={handleKeyDown}
-          onKeyUp={syncCursor}
-          onClick={syncCursor}
-          onSelect={syncCursor}
-        />
+        <div className={css.textareaHost}>
+          {hasFindMatches && (
+            <div
+              ref={backdropRef}
+              className={clsx(css.highlightBackdrop, wrap && css.textareaWrap)}
+              aria-hidden="true"
+              data-editor-find-backdrop
+            >
+              {highlightedNodes}
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            className={clsx(css.textarea, wrap && css.textareaWrap)}
+            value={value}
+            disabled={disabled}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            aria-label={t("editor.ariaLabel")}
+            data-inline-editor-textarea
+            onChange={(event) => {
+              pendingSelectionRef.current = null;
+              onChange(event.target.value);
+              setCursor(cursorPositionOf(event.target.value, event.target.selectionStart));
+            }}
+            onScroll={handleScroll}
+            onKeyDown={handleKeyDown}
+            onKeyUp={syncCursor}
+            onClick={syncCursor}
+            onSelect={syncCursor}
+          />
+        </div>
       </div>
       <div className={css.statusBar} data-inline-editor-status>
         <div className={css.statusGroup}>

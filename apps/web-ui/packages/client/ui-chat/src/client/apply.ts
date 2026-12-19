@@ -300,8 +300,7 @@ export function apply(ctx: Context): void {
                 if (!result.ok) throw new Error(result.error.message);
                 return;
               }
-              await openWorkspaceLink(
-                ctx.remote.workspaceFiles,
+              openWorkspaceLink(
                 ctx.sidebarRight,
                 sessionId,
                 cwd,
@@ -417,6 +416,8 @@ export function apply(ctx: Context): void {
                   targetThinkingOptionId,
                   targetRoleSlug,
                   rebindGroupMembers,
+                  rebindWatches,
+                  expectedGroupMember,
                 }) => {
                   const result = await chatHandoff.handoff({
                     sessionId,
@@ -426,6 +427,8 @@ export function apply(ctx: Context): void {
                     ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
                     ...(targetRoleSlug === undefined ? {} : { targetRoleSlug }),
                     ...(rebindGroupMembers === undefined ? {} : { rebindGroupMembers }),
+                    ...(rebindWatches === undefined ? {} : { rebindWatches }),
+                    ...(expectedGroupMember === undefined ? {} : { expectedGroupMember }),
                   });
                   chatHandoff.onHandoffCompleted?.(sessionId, result);
                   const targetId = result.sessionId as SessionId;
@@ -472,7 +475,25 @@ export function apply(ctx: Context): void {
       {
         name: "conversation.chat.readonly.sidechat",
         locale: NS,
-        inject: injectReadOnlyChat,
+        inject: (sessionId: SessionId): ReadOnlyChatInjected => ({
+          ...injectReadOnlyChat(),
+          showTurnNavigation: true,
+          openFile: (path, options) => {
+            // The side chat is detached; use the owning parent workspace for in-app previews.
+            // Even a modifier-click must not invoke OS-level actions from the transcript.
+            if (options?.external || options?.reveal) return;
+            const parent = ctx.sessions.list.getSnapshot().byId[sessionId];
+            if (parent === undefined || parent.projectionValues?.remoteHost != null) return;
+            openWorkspaceLink(
+              ctx.sidebarRight,
+              sessionId,
+              parent.cwd,
+              path,
+              options?.line,
+              options?.change,
+            );
+          },
+        }),
       },
       ReadOnlyChatView,
     ),

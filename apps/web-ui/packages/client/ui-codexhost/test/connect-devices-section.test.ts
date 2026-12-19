@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RelayControl } from "../src/client/RelayControl.tsx";
+import { en, zh } from "../src/client/locales.ts";
 import {
   buildRelayV2AccessLink,
   decodeCompactRelayV2Fragment,
@@ -191,5 +192,138 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       accessKey: "chrv2_secret123",
       pin,
     });
+  });
+  it("renders specific Relay v2 connection failure hints for each errorCode and has bilingual locales", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const cases: Array<{
+      state: Parameters<typeof RelayControl>[0]["relay"]["state"];
+      expectedKey: string;
+      expectedText: string;
+    }> = [
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "timeout",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.timeout",
+        expectedText: "connectDevices.relay.connectionFailed.timeout",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "refused",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.refused",
+        expectedText: "connectDevices.relay.connectionFailed.refused",
+      },
+      {
+        state: { status: "connecting", protocol: "v2", reason: "unreachable", errorCode: "dns" },
+        expectedKey: "connectDevices.relay.connectionFailed.dns",
+        expectedText: "connectDevices.relay.connectionFailed.dns",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "tls-pin",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.tlsPin",
+        expectedText: "connectDevices.relay.connectionFailed.tlsPin",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "tls-cert",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.tlsCert",
+        expectedText: "connectDevices.relay.connectionFailed.tlsCert",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "http-status",
+          httpStatus: 502,
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.httpStatus",
+        expectedText: "connectDevices.relay.connectionFailed.httpStatus|502",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "http-status",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed.httpStatusGeneric",
+        expectedText: "connectDevices.relay.connectionFailed.httpStatusGeneric",
+      },
+      {
+        state: {
+          status: "connecting",
+          protocol: "v2",
+          reason: "unreachable",
+          errorCode: "network",
+        },
+        expectedKey: "connectDevices.relay.connectionFailed",
+        expectedText: "connectDevices.relay.connectionFailed",
+      },
+      {
+        state: { status: "connecting", protocol: "v2", reason: "unreachable" },
+        expectedKey: "connectDevices.relay.connectionFailed",
+        expectedText: "connectDevices.relay.connectionFailed",
+      },
+      {
+        state: { status: "connecting", protocol: "v2", reason: "draining" },
+        expectedKey: "connectDevices.relay.draining",
+        expectedText: "connectDevices.relay.draining",
+      },
+    ];
+
+    for (const { state, expectedKey, expectedText } of cases) {
+      expect(en[expectedKey as keyof typeof en]).toBeTruthy();
+      expect(zh[expectedKey as keyof typeof zh]).toBeTruthy();
+
+      act(() => {
+        root!.render(
+          createElement(RelayControl, {
+            kind: "self-hosted",
+            protocol: "v2",
+            onProtocolChange: () => {},
+            busy: false,
+            onChange: () => {},
+            onRefresh: () => {},
+            relay: {
+              state,
+              enabled: true,
+              kind: "self-hosted",
+              protocol: "v2",
+              officialHost: "relay.chost.dev",
+              v2OfficialUrl: "https://ws.chost.dev",
+              v2OfficialWebEntryUrl: "https://app.chost.dev",
+              v2CustomUrl: "https://203.0.113.10:18443",
+            },
+            t: ((key: string, params?: Record<string, string>) =>
+              params?.status ? `${key}|${params.status}` : key) as Parameters<
+              typeof RelayControl
+            >[0]["t"],
+          }),
+        );
+      });
+
+      const statusEl = container.querySelector('[role="status"]');
+      expect(statusEl?.textContent).toBe(expectedText);
+    }
   });
 });

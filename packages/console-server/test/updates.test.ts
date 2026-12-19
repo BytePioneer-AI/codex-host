@@ -19,6 +19,13 @@ const discovery = vi.hoisted(() => ({
   cnb: vi.fn(async (): Promise<UpdateManager.CodexhostLatestRelease> => {
     throw new Error("CNB unavailable in default mock");
   }),
+  r2: vi.fn(
+    async (
+      _options?: UpdateManager.R2ReleaseFetchOptions,
+    ): Promise<UpdateManager.CodexhostLatestRelease> => {
+      throw new Error("R2 unavailable in default mock");
+    },
+  ),
 }));
 // The user's npm and its registry are external: every npm release is installable by default.
 const npmRegistry = vi.hoisted(() => ({
@@ -41,6 +48,12 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     fetchLatestGitHubRelease: discovery.http,
     fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
+    fetchLatestR2Release: discovery.r2,
+    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) =>
+      original.fetchLatestRelease({
+        fetchR2: (signal) => discovery.r2({ signal }),
+        ...fetchOptions,
+      }),
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -465,6 +478,8 @@ describe("console updates", () => {
       const operation = path.join(stateDirectory, "update-result");
       await mkdir(operation, { recursive: true });
       const serviceStopOutput = "Shared Host stopped; interrupted 7 running task(s)\n";
+      const recovery =
+        phase === "failed" ? { rollback: "restored", serviceRecovery: "failed" } : {};
       await writeFile(
         path.join(operation, "status-v1.json"),
         JSON.stringify({
@@ -474,6 +489,7 @@ describe("console updates", () => {
           phase,
           updatedAt: Math.floor(Date.now() / 1000),
           serviceStopOutput,
+          ...recovery,
         }),
       );
       const updates = createConsoleUpdates({
@@ -483,10 +499,10 @@ describe("console updates", () => {
         fetchLatest: async () => release,
       });
       await expect(updates.check(target)).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       await expect(updates.status()).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_401_000);
       try {
@@ -581,7 +597,7 @@ describe("console updates", () => {
           request.status_path,
           JSON.stringify({ ...status, phase: "waiting-for-exit" }),
         );
-        return Object.assign(new EventEmitter(), { pid: 4321, kill: vi.fn() }) as never;
+        return Object.assign(new EventEmitter(), { pid: process.pid, kill: vi.fn() }) as never;
       },
     );
     const updates = createConsoleUpdates({
@@ -682,5 +698,27 @@ describe("console updates", () => {
       installation: null,
       installationAvailable: false,
     });
+  });
+
+  it("surfaces expanded fetch causes and redacts proxy credentials from console check() errors", async () => {
+    const { target, environment } = await npmLayout();
+    const updates = createConsoleUpdates({
+      onHandedOff: vi.fn(),
+      environment,
+      stateDirectory: path.join(root, "state"),
+      fetchLatest: async () => {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect ETIMEDOUT via http://alice:pw@proxy.corp:3128"), {
+            code: "ETIMEDOUT",
+          }),
+        });
+      },
+    });
+    const result = await updates.check(target);
+    expect(result.error).toContain("fetch failed");
+    expect(result.error).toContain("ETIMEDOUT");
+    expect(result.error).toContain("http://proxy.corp:3128");
+    expect(result.error).not.toContain("alice");
+    expect(result.error).not.toContain("pw@");
   });
 });

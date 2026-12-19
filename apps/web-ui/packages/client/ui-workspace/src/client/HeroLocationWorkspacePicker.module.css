@@ -11,19 +11,20 @@
 .trigger {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   max-width: 240px;
-  height: 30px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 8px;
   border: none;
-  border-radius: 9999px;
+  border-radius: 8px;
   background: transparent;
-  color: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-label-secondary);
   font: inherit;
-  font-size: 13.5px;
-  line-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
   font-weight: 450;
+  letter-spacing: var(--dsw-tracking-control, -0.006em);
   cursor: pointer;
   transition:
     background-color 110ms ease,
@@ -32,7 +33,8 @@
 
 .trigger:hover:not(:disabled),
 .triggerOpen {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 .trigger:disabled {

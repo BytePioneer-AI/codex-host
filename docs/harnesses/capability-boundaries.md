@@ -36,9 +36,9 @@ Kimi 通过 ACP `configOptions` 提供当前会话、当前 Model 的 Thinking �
 
 ## Kimi 后台通知回复
 
-Kimi 原生后台任务通知可以在前台 ACP Prompt 返回后，通过 `turn.prompt` 的 `trigger=notify` 启动独立回合。Adapter 观察当前会话的 `wire.jsonl`，将有原生终止证据的通知回复通过公共 `turn.autonomous.completed` 事件提交给 Host，沿用历史中的回合身份、内容与结果。旧通知回复只通过历史恢复，不在打开会话时重复推送；普通用户回合仍由前台 ACP 路径负责。
+Kimi 原生后台任务通知可以在前台 ACP Prompt 返回后，通过 `turn.prompt` 的 `trigger=notify` 启动独立回合。Adapter 观察当前会话的 `wire.jsonl`：打开会话时已有通知回合只通过历史恢复，不重复推送；运行期间新出现的通知回合立即通过公共 `turn.autonomous.started` / `turn.started` 上报运行态，并按原生记录流式投影文本、思考与工具调用。Host 因此显示线程运行中；运行期间群聊中继与显式排队入口等待回合结束后投递，直接 `turn.start` 明确返回忙碌（`sessionBusy`），`turn.cancel` 路由到原生 `session/cancel`。回合结束后以原生终态、`nativeTurnRef` 与文件变更结算 `turn.completed`；普通用户回合仍由前台 ACP 路径负责。前台回合尚未完全结算时，通知回合延后到前台 `turn.completed` 之后启动，避免与 Host 的前台执行位冲突。
 
-通知回合在原生确认结束前不进入展示用的历史快照，避免把仍在处理的空白回合显示为“已结束”；分叉和修订校验仍读取这些未结束回合，拒绝使用尚未稳定的原生历史。取消请求不作为结束证据，迟到的 `prompt.completed` 按原生 `promptId` 关联。该路径只推送已提交的完整回复，不提供后台逐字流或运行状态，也不代表已接入原生 Subagent 的独立转写与状态。关闭或故障时停止观察文件。
+通知回合在原生确认结束前不进入展示用的历史快照，避免把仍在处理的空白回合显示为“已结束”；分叉和修订校验仍读取这些未结束回合，拒绝使用尚未稳定的原生历史。取消请求不作为结束证据，迟到的 `prompt.completed` 按原生 `promptId` 关联；未结束的新提示在真正发出 `session/prompt` 前会先检查并返回 `sessionBusy`，防止撞上原生“another turn is already in progress”。该路径不接入原生 Subagent 的独立转写与状态。关闭或故障时停止观察文件。
 
 ## Cursor 剩余边界
 

@@ -1,5 +1,6 @@
 import type { HostClientUpdate } from "@codexhost/desktop-control";
 import type { ChHostClient } from "./ch-host-client.ts";
+import { isInitialHistoryUnavailable } from "./ch-thread-history.ts";
 
 const DEFAULT_DEBOUNCE_MS = 100;
 const FOLLOW_RETRY_MS = 1000;
@@ -85,6 +86,8 @@ export class ChRealtime {
     private readonly host: NonNullable<ChHostClient["realtime"]>,
     private readonly callbacks: {
       thread: (id: string, trigger?: ChRealtimeThreadTrigger) => Promise<unknown>;
+      /** A native `turn/started` or `turn/completed` arrived, before any read is scheduled. */
+      turnSeen?: (id: string) => void;
       delta?: (event: ChRealtimeItemDelta) => boolean;
       interaction?: (id: string) => void | Promise<unknown>;
       status?: (id: string) => void | Promise<unknown>;
@@ -241,6 +244,8 @@ export class ChRealtime {
         return;
       }
       if (event.method === "thread/closed") return;
+      if (event.method === "turn/started" || event.method === "turn/completed")
+        this.callbacks.turnSeen?.(event.threadId);
       if (event.method === "thread/archived" || event.method === "thread/unarchived")
         this.callbacks.archived?.(event.threadId, event.method === "thread/archived");
       if (event.method === "thread/deleted") {
@@ -349,6 +354,14 @@ export class ChRealtime {
       else if (catalogReason) await this.callbacks.catalog(catalogReason, Boolean(sections));
       else if (sections) await sections();
     } catch (error) {
+      if (id && isInitialHistoryUnavailable(error)) {
+        // This read is over: no retry timer and no "reconnecting" state. A manual re-read reopens it.
+        this.dirty.delete(id);
+        this.urgent.delete(id);
+        this.immediate.delete(id);
+        this.triggers.delete(id);
+        return;
+      }
       if (sections) this.sectionsDirty = true;
       if (
         id &&

@@ -192,4 +192,18 @@ describe("Injected text held for the next Turn", () => {
     expect(record?.injectedTurnPrefixes).toHaveLength(70);
     expect(record?.pendingInjectedText).toBeUndefined();
   });
+
+  it("persists the injected prefix offset while accepting legacy entries without one", async () => {
+    const { directory, store } = await setup();
+    await store.appendPendingInjectedText(hostThreadId, ["A", "B"]);
+    await store.consumePendingInjectedText(hostThreadId, 1, prefix(1));
+    await store.consumePendingInjectedText(hostThreadId, 2, { ...prefix(2), offset: 12 });
+    await store.close();
+    stores.splice(stores.indexOf(store), 1);
+    const reopened = await open(directory);
+    const prefixes = (await reopened.getThread(hostThreadId))?.injectedTurnPrefixes;
+    expect(prefixes).toHaveLength(2);
+    expect(prefixes?.[0]).toMatchObject(prefix(1));
+    expect(prefixes?.[1]).toEqual({ ...prefix(2), offset: 12 });
+  });
 });

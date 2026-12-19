@@ -64,6 +64,7 @@ import type {
 import css from "./DesktopSurfaces.module.css";
 
 declare const __DESKTOP_SURFACES_CSS__: string;
+declare const __DESKTOP_SURFACES_DOCUMENT_CSS__: string;
 
 const GROUP_PANEL_ID = "codexhost-group-chat";
 
@@ -432,12 +433,16 @@ function DesktopGroupsMainApp({
         <main className={css.mainPane}>
           <GroupChatPage
             groupStore={stores.groupStore}
+            stopMemberTurn={stores.stopMemberTurn}
             sessionsList={stores.sessionsList}
             sessionStatus={stores.sessionStatus}
             workspacesList={stores.workspacesList}
             rolesStore={stores.rolesStore}
             loadRoles={stores.loadRoles}
             harnessCatalog={stores.harnessCatalog}
+            loadModelCatalog={stores.loadModelCatalog}
+            handoffMember={stores.handoffMember}
+            supportsMemberSidebarVisibility
             hideLocalFileActions
             t={t}
           />
@@ -497,6 +502,7 @@ function DesktopRolesApp({
               if (!(error instanceof DOMException && error.name === "AbortError")) throw error;
             }
           }}
+          onClose={adapter.onClose}
           t={t}
         />
       </div>
@@ -616,8 +622,23 @@ function DesktopSessionImportSettingsApp({
   );
 }
 
+const DOCUMENT_FONT_STYLE_ATTRIBUTE = "data-codexhost-desktop-surfaces-fonts";
+
+function ensureDocumentFontStyles(doc: Document): void {
+  const fontCss =
+    typeof __DESKTOP_SURFACES_DOCUMENT_CSS__ === "string" ? __DESKTOP_SURFACES_DOCUMENT_CSS__ : "";
+  if (!fontCss) return;
+  const host = doc.head ?? doc.documentElement;
+  if (!host || host.querySelector(`style[${DOCUMENT_FONT_STYLE_ATTRIBUTE}]`)) return;
+  const style = doc.createElement("style");
+  style.setAttribute(DOCUMENT_FONT_STYLE_ATTRIBUTE, "");
+  style.textContent = fontCss;
+  host.append(style);
+}
+
 let cachedSheet: CSSStyleSheet | undefined;
 function installShadowStyles(shadowRoot: ShadowRoot, transparentHost = false): void {
+  ensureDocumentFontStyles(shadowRoot.ownerDocument);
   const cssText = typeof __DESKTOP_SURFACES_CSS__ === "string" ? __DESKTOP_SURFACES_CSS__ : "";
   if (!cssText) return;
   const Sheet = shadowRoot.ownerDocument.defaultView?.CSSStyleSheet;
@@ -716,6 +737,9 @@ const runtime: DesktopSurfacesRuntime = {
 
     const { stores, release } = acquireSharedStores(adapter);
     const releaseHarnessCatalog = stores.retainHarnessCatalog();
+    if (kind === "groups") {
+      stores.setGroupPanelActive(true);
+    }
     const root = createRoot(mountNode);
     root.render(
       <PortalContainerProvider container={portalNode}>
@@ -734,9 +758,15 @@ const runtime: DesktopSurfacesRuntime = {
 
     return {
       openRoom(roomId: string): void {
-        if (kind === "groups") stores.groupStore.openRoom(roomId);
+        if (kind === "groups") {
+          stores.setGroupPanelActive(true);
+          stores.groupStore.openRoom(roomId);
+        }
       },
       unmount(): void {
+        if (kind === "groups") {
+          stores.setGroupPanelActive(false);
+        }
         unsubScheme();
         releaseHarnessCatalog();
         root.unmount();
@@ -788,6 +818,9 @@ const runtime: DesktopSurfacesRuntime = {
     doc.body.append(portalHostEl);
 
     const { stores, release } = acquireSharedStores(adapter, () => active);
+    if (active) {
+      stores.setGroupPanelActive(true);
+    }
     const root = createRoot(mountNode);
     root.render(
       <PortalContainerProvider container={portalNode}>
@@ -799,6 +832,7 @@ const runtime: DesktopSurfacesRuntime = {
       setActive(next: boolean): void {
         if (next === active) return;
         active = next;
+        stores.setGroupPanelActive(next);
         for (const listener of [...activeListeners]) listener();
       },
       unmount(): void {

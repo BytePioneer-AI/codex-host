@@ -110,8 +110,8 @@ const storedThreadCoreV1Shape = {
   /** How many held texts were released. A Turn releases by position, never by content. */
   releasedInjectedTexts: z.number().int().nonnegative().optional().catch(undefined),
   /**
-   * Turns whose native input begins with delivered injected text, hidden when replayed. One
-   * entry per such Turn, never trimmed, so every replayed Turn stays clean.
+   * Turns whose native input carries delivered injected text, hidden when replayed. One entry per
+   * such Turn, never trimmed, so every replayed Turn stays clean.
    */
   injectedTurnPrefixes: z
     .array(
@@ -119,6 +119,8 @@ const storedThreadCoreV1Shape = {
         hostTurnId: hostTurnIdSchema,
         length: z.number().int().positive(),
         sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+        /** Index where the prefix was inserted in the Turn's first text; absent on older records. */
+        offset: z.number().int().nonnegative().optional(),
       }),
     )
     .optional()
@@ -367,6 +369,7 @@ export interface FindRecentDelegationInput {
  * unchanged; `null` clears the stored value.
  */
 export interface ThreadMetadataPatch {
+  cwd?: string;
   preview?: string | null;
   projectId?: string | null;
   projectlessWorkspace?: StoredThreadRecordV1["projectlessWorkspace"] | null;
@@ -402,7 +405,7 @@ export interface CreateProvisionalThreadInput {
   };
 }
 
-/** Delivered injected text at the start of a Turn's native input. */
+/** Delivered injected text within a Turn's native input. */
 export type InjectedTurnPrefix = NonNullable<StoredThreadRecordV1["injectedTurnPrefixes"]>[number];
 
 export interface CommitReadyThreadInput {

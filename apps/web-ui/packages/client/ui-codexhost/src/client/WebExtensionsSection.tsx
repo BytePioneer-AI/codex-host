@@ -52,6 +52,7 @@ import {
   hasHostCatalogUpdate,
   hostDescription,
   hostDisplayName,
+  isHostExtensionArchived,
   isHostToggleBlocked,
   itemCapabilities,
   itemTargets,
@@ -82,6 +83,7 @@ import {
 import { ExtensionInstallStarModal } from "./ExtensionInstallStarModal.tsx";
 import { ExtensionStarBackfillCard } from "./ExtensionStarBackfillCard.tsx";
 import { CreateWebExtensionDialog } from "./CreateWebExtensionDialog.tsx";
+import { PanelCloseButton } from "./PanelCloseButton.tsx";
 import css from "./WebExtensionsSection.module.css";
 
 type NavView = "all" | "installed" | DesktopExtensionCategory;
@@ -195,6 +197,7 @@ export interface WebExtensionsFace {
   renderStandalonePage?:
     ((page: HostExtensionInstallation, catalogIcon?: string) => ReactNode) | undefined;
   hasPageTabs?: boolean | undefined;
+  onClose?: (() => void) | undefined;
   onUpdatesChange?: (hasUpdates: boolean) => void;
 }
 
@@ -346,6 +349,7 @@ export function WebExtensionsSection({
   selectPage,
   renderStandalonePage,
   hasPageTabs = false,
+  onClose,
   onUpdatesChange,
 }: PropsLocale<"codexhostImport"> & WebExtensionsFace): ReactNode {
   const hostKind = adapter.host;
@@ -396,6 +400,7 @@ export function WebExtensionsSection({
   const [installOpen, setInstallOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [recoverOpen, setRecoverOpen] = useState(false);
+  const [archivedExpanded, setArchivedExpanded] = useState(false);
   const [selectedRef, setSelectedRef] = useState<SelectedRef | null>(null);
   const [pendingStarInstall, setPendingStarInstall] = useState<PendingStarInstall | null>(null);
   const [starBackfillCount, setStarBackfillCount] = useState(0);
@@ -897,6 +902,7 @@ export function WebExtensionsSection({
   const availableCategories = useMemo(() => {
     const present = new Set<DesktopExtensionCategory>();
     for (const entry of market.entries) {
+      if (isHostExtensionArchived(entry)) continue;
       for (const cat of entry.categories ?? []) present.add(cat);
     }
     return CATEGORY_ORDER.filter((cat) => present.has(cat));
@@ -951,12 +957,23 @@ export function WebExtensionsSection({
       if (!matchesCapabilityFilter(capabilityFilter, catalogCapabilities(entry), entry.targets)) {
         return false;
       }
-      if (selectedCategory !== null && !entry.categories?.includes(selectedCategory)) {
-        return false;
+      if (selectedCategory !== null) {
+        if (isHostExtensionArchived(entry) || !entry.categories?.includes(selectedCategory)) {
+          return false;
+        }
       }
       return matchesCatalogSearch(entry, normalizedQuery, t);
     });
   }, [marketEntriesForRanking, capabilityFilter, selectedCategory, normalizedQuery, t]);
+
+  const { activeFilteredMarket, archivedFilteredMarket } = useMemo(() => {
+    const active: HostExtensionCatalogEntry[] = [];
+    const archived: HostExtensionCatalogEntry[] = [];
+    for (const entry of filteredMarket) {
+      (isHostExtensionArchived(entry) ? archived : active).push(entry);
+    }
+    return { activeFilteredMarket: active, archivedFilteredMarket: archived };
+  }, [filteredMarket]);
 
   const isDefaultMarketplaceHome =
     activeView === "all" &&
@@ -968,7 +985,7 @@ export function WebExtensionsSection({
     if (!isDefaultMarketplaceHome) {
       return {
         featuredEntries: [] as readonly HostExtensionCatalogEntry[],
-        communityEntries: rankHostExtensionCatalogEntries(filteredMarket, {
+        communityEntries: rankHostExtensionCatalogEntries(activeFilteredMarket, {
           host: hostKind,
           sortMode,
           query: normalizedQuery,
@@ -976,27 +993,39 @@ export function WebExtensionsSection({
         }),
       };
     }
-    const hasExplicitFeatured = filteredMarket.some((entry) => entry.featured === true);
-    if (!hasExplicitFeatured && filteredMarket.length <= 3) {
+    const hasExplicitFeatured = activeFilteredMarket.some((entry) => entry.featured === true);
+    if (!hasExplicitFeatured && activeFilteredMarket.length <= 3) {
       return {
         featuredEntries: [] as readonly HostExtensionCatalogEntry[],
-        communityEntries: rankHostExtensionCatalogEntries(filteredMarket, {
+        communityEntries: rankHostExtensionCatalogEntries(activeFilteredMarket, {
           host: hostKind,
           sortMode: "recommended",
           applyDiversity: true,
         }),
       };
     }
-    const featured = selectFeaturedCatalogEntries(filteredMarket, 3, hostKind);
+    const featured = selectFeaturedCatalogEntries(activeFilteredMarket, 3, hostKind);
     const featuredIds = new Set(featured.map((entry) => entry.id));
-    const remaining = filteredMarket.filter((entry) => !featuredIds.has(entry.id));
+    const remaining = activeFilteredMarket.filter((entry) => !featuredIds.has(entry.id));
     const community = rankHostExtensionCatalogEntries(remaining, {
       host: hostKind,
       sortMode: "recommended",
       applyDiversity: true,
     });
     return { featuredEntries: featured, communityEntries: community };
-  }, [isDefaultMarketplaceHome, filteredMarket, hostKind, sortMode, normalizedQuery]);
+  }, [isDefaultMarketplaceHome, activeFilteredMarket, hostKind, sortMode, normalizedQuery]);
+
+  const archivedEntries = useMemo(
+    () =>
+      rankHostExtensionCatalogEntries(archivedFilteredMarket, {
+        host: hostKind,
+        sortMode,
+        query: normalizedQuery,
+        applyDiversity: false,
+      }),
+    [archivedFilteredMarket, hostKind, sortMode, normalizedQuery],
+  );
+  const isArchivedOpen = (normalizedQuery !== "" && archivedEntries.length > 0) || archivedExpanded;
 
   const detailTarget: DetailModalTarget | null = useMemo(() => {
     if (selectedRef === null) return null;
@@ -1714,6 +1743,7 @@ export function WebExtensionsSection({
         incompatiblePlatformLabel={incompatiblePlatformLabel}
         incompatiblePlatformTarget={incompatiblePlatformTarget}
         attention={marketAttention}
+        archived={isHostExtensionArchived(entry)}
         busy={isEntryBusy}
         contentLocale={contentLocale}
         t={t}
@@ -1904,10 +1934,8 @@ export function WebExtensionsSection({
     >
       {/* Clean editorial header: title + 1-line subtitle on left; direct Create & Import actions on right */}
       <header className={css.heroHeader}>
-        <div className={css.heroCopy}>
-          {!hasPageTabs && <h1 className={css.title}>{t("extensions.center")}</h1>}
-          <p className={css.subtitle}>{t("extensions.subtitle")}</p>
-        </div>
+        {!hasPageTabs && <h1 className={css.title}>{t("extensions.center")}</h1>}
+        <p className={css.subtitle}>{t("extensions.subtitle")}</p>
         {listView.kind !== "disabled" && (
           <div className={css.heroActions}>
             <button
@@ -1933,6 +1961,11 @@ export function WebExtensionsSection({
               <UploadArrowIcon />
               <span>{t("extensions.add")}</span>
             </button>
+          </div>
+        )}
+        {onClose !== undefined && (
+          <div className={css.closeSlot}>
+            <PanelCloseButton label={t("close")} onClose={onClose} />
           </div>
         )}
       </header>
@@ -2497,6 +2530,47 @@ export function WebExtensionsSection({
                       <div className={css.rowGrid}>
                         {communityEntries.map((entry) => renderMarketCard(entry, "row"))}
                       </div>
+                    </section>
+                  )}
+
+                  {activeView === "all" && archivedEntries.length > 0 && (
+                    <section
+                      className={css.archivedSection}
+                      data-market-section="archived"
+                      data-archived-expanded={isArchivedOpen ? "true" : undefined}
+                    >
+                      <div className={css.archivedHeader}>
+                        <button
+                          type="button"
+                          className={css.archivedTrigger}
+                          aria-expanded={isArchivedOpen}
+                          aria-controls="extensions-archived-grid"
+                          data-action="toggle-archived"
+                          onClick={() => setArchivedExpanded((open) => !open)}
+                        >
+                          <span className={css.archivedTitle}>
+                            {t("extensions.archived.title")}
+                          </span>
+                          <span className={css.sectionCount}>{archivedEntries.length}</span>
+                          <span
+                            className={css.archivedChevron}
+                            data-expanded={isArchivedOpen ? "true" : undefined}
+                            aria-hidden="true"
+                          >
+                            <IconChevronDownOutlineRegular size={12} />
+                          </span>
+                        </button>
+                      </div>
+
+                      {isArchivedOpen && (
+                        <div
+                          id="extensions-archived-grid"
+                          className={css.rowGrid}
+                          data-archived-body
+                        >
+                          {archivedEntries.map((entry) => renderMarketCard(entry, "row"))}
+                        </div>
+                      )}
                     </section>
                   )}
                 </div>

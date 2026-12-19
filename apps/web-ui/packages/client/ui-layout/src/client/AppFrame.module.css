@@ -320,7 +320,7 @@
 }
 
 :global(html[data-platform="darwin"][data-tauri-shell]:not([data-fullscreen])) {
-  --dsh-mac-lights-end: calc(68px / var(--dsh-shell-zoom, 1));
+  --dsh-mac-lights-end: calc(76px / var(--dsh-shell-zoom, 1));
   --dsh-mac-lights-bottom: calc(32px / var(--dsh-shell-zoom, 1));
 }
 
@@ -419,7 +419,7 @@
    (28 + 8 + 28), then 8px of air. Main panels whose content reaches the
    top-left corner pad by this. */
 :global([data-platform="darwin"]) .frame[data-sidebar-hidden] {
-  --dsh-frame-leading-clearance: calc(var(--dsh-mac-lights-end, 68px) + 92px);
+  --dsh-frame-leading-clearance: calc(var(--dsh-mac-lights-end, 76px) + 92px);
 }
 
 /* Fullscreen hides the traffic lights (preload mirrors the window state onto
@@ -449,8 +449,8 @@
    window drag row beneath (Electron app-regions are geometry, not stacking). */
 .leadingSeat {
   position: absolute;
-  top: 11px;
-  left: calc(var(--dsh-mac-lights-end, 68px) + 20px);
+  top: 10px;
+  left: calc(var(--dsh-mac-lights-end, 76px) + 20px);
   z-index: 15;
   display: flex;
   align-items: center;

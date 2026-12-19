@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { IconPluginPinwheelOutlineRegular } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Blocks } from "lucide-react";
 import type { SidebarPanelIconOwnerProps } from "@deepseek-ai/dsh-client-ui-sidebar/client";
 import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import { PLUGINS_PANEL_ID, type PluginsNavigation } from "./plugins-navigation.ts";
@@ -12,7 +12,7 @@ export function PluginsIcon({
 }: Pick<SidebarPanelIconOwnerProps, "size"> & { updateAvailable?: boolean }) {
   return (
     <span className={css.icon} data-update-available={updateAvailable || undefined}>
-      <IconPluginPinwheelOutlineRegular size={size} />
+      <Blocks size={size <= 16 ? 15 : 17} strokeWidth={1.7} aria-hidden="true" />
       {updateAvailable ? <span className={css.badge} aria-hidden="true" /> : null}
     </span>
   );
@@ -20,6 +20,7 @@ export function PluginsIcon({
 
 export interface PluginsActionFace {
   openPlugins: () => void;
+  closePlugins?: (() => void) | undefined;
   navigation: PluginsNavigation;
 }
 
@@ -29,6 +30,7 @@ export function PluginsAction({
   renderAction,
   usePanelInfo,
   openPlugins,
+  closePlugins,
   navigation,
   t,
 }: PropsRuntime<"sidebar.primary.action"> & PropsLocale<"codexhostImport"> & PluginsActionFace) {
@@ -40,7 +42,7 @@ export function PluginsAction({
   return renderAction({
     label: t("settings.extensions"),
     active,
-    onClick: openPlugins,
+    onClick: active && closePlugins !== undefined ? closePlugins : openPlugins,
     icon: <PluginsIcon size={size} updateAvailable={hasUpdates} />,
   });
 }

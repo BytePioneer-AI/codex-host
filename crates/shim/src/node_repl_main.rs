@@ -32,6 +32,10 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         &node.with_file_name("node_repl.exe"),
     )?;
     let mut command = Command::new(runtime);
+    // The helper overlay omits markers, but the parent may already have them.
+    for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        command.env_remove(format!("CODEXHOST_SYSTEM_{key}"));
+    }
     command
         .args(std::env::args_os().skip(1))
         .envs(desktop_helper_proxy_environment())

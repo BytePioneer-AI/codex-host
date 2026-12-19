@@ -32,6 +32,7 @@ import {
   RelatedThreadTranscriptBody,
 } from "./RelatedThreadTranscriptBody.tsx";
 import { SideChatComposer, type SideChatComposerSubmitPayload } from "./SideChatComposer.tsx";
+import { sideChatSendErrorMessage } from "./side-chat-composer-images.ts";
 import { SideChatBranchIcon } from "./SideChatIcon.tsx";
 import {
   parseRelatedThreadAddress,
@@ -416,6 +417,7 @@ function NewSideChatView({
           childId: activeCreated.childId,
           text: payload.text,
           ...(payload.quotes.length > 0 ? { quotes: [...payload.quotes] } : {}),
+          ...(payload.images.length > 0 ? { images: [...payload.images] } : {}),
           ...(pendingCreated && payload.selection ? { model: payload.selection.model } : {}),
           requestId: randomUUID(),
         });
@@ -429,12 +431,11 @@ function NewSideChatView({
         });
         return true;
       } catch (error) {
-        const message =
-          error instanceof Error && error.message
-            ? error.message
-            : activeCreated
-              ? t("sidechat.composer.sendError")
-              : t("sidechat.composer.createError");
+        const message = sideChatSendErrorMessage(
+          error,
+          t,
+          activeCreated ? t("sidechat.composer.sendError") : t("sidechat.composer.createError"),
+        );
         if (!activeCreated) {
           onCreatingChange(false);
         }
@@ -656,16 +657,13 @@ function SideChatDetailView({
           childId: target.childId,
           text: payload.text,
           ...(payload.quotes.length > 0 ? { quotes: [...payload.quotes] } : {}),
+          ...(payload.images.length > 0 ? { images: [...payload.images] } : {}),
           ...(payload.selection ? { model: payload.selection.model } : {}),
           requestId: randomUUID(),
         });
         return true;
       } catch (error) {
-        setComposerError(
-          error instanceof Error && error.message
-            ? error.message
-            : t("sidechat.composer.sendError"),
-        );
+        setComposerError(sideChatSendErrorMessage(error, t, t("sidechat.composer.sendError")));
         return false;
       } finally {
         setSubmitting(false);

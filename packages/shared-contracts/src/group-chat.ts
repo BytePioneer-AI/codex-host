@@ -2,6 +2,8 @@ import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
 import {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
   GROUP_MEMORY_HARD_MAX_BYTES,
   GROUP_MEMORY_MIN_BYTES,
   GROUP_NOTICE_MAX_LENGTH,
@@ -33,6 +35,14 @@ import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
   DEFAULT_GROUP_MAX_AGENT_HOPS,
+  GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
+  GROUP_ATTACHMENT_FILE_ID_PREFIX,
+  GROUP_ATTACHMENT_ID_MAX_LENGTH,
+  GROUP_ATTACHMENT_IMAGE_MAX_PIXELS,
+  GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES,
+  GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
+  GROUP_ATTACHMENT_RPC_MAX_BYTES,
   GROUP_CONTEXT_MAX_BYTES,
   GROUP_MEMBER_MENTION_ALL_TARGET,
   GROUP_MEMBER_MENTION_SCHEME,
@@ -66,11 +76,16 @@ export {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_RESET_MEMBER_METHOD,
   GROUPS_RESET_MEMBERS_METHOD,
+  GROUPS_RPC_METHODS,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPDATE_MEMORY_METHOD,
   GROUPS_UPDATE_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+  type GroupsRpcMethod,
   groupMemberThreadKey,
   hasPrivateGroupInput,
   isGroupMessageVisibleToMember,
@@ -78,6 +93,7 @@ export {
   LEGACY_MAX_GROUP_AGENT_HOPS,
   MAX_FORMER_THREAD_IDS_PER_SEAT,
   MAX_GROUP_AGENT_HOPS,
+  buildGroupFileAttachmentId,
   formatGroupMemberMentionLink,
   formerThreadIdsAfterRebind,
   groupUtf8ByteLength,
@@ -88,11 +104,13 @@ export {
   parseGroupContextMessage,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
+  sanitizeGroupAttachmentFilename,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
   type GroupMentionSegment,
   type ParsedGroupContextEntry,
   type ParsedGroupContextMessage,
+  type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 
 export const remoteGroupRoomIdSchema = z.string().regex(/^remote:[A-Za-z0-9_-]{8,512}$/u);
@@ -135,6 +153,9 @@ export const groupMemberSchema = z.object({
     .optional(),
   hostId: remotePeerHostIdSchema.optional(),
   cwd: nonblankString.optional(),
+  /** The seat was created with an explicit per-member cwd or worktree; reset and handoff keep it
+   * instead of switching to the room's current defaultCwd. */
+  cwdPinned: z.boolean().optional(),
   remote: groupMemberRemoteHostSchema.optional(),
   handle: groupMemberHandleSchema,
   displayName: nonblankString,
@@ -260,7 +281,7 @@ export const groupRoomSummarySchema = groupRoomSchema;
 
 export const groupAttachmentSchema = z.object({
   kind: z.enum(["image", "file"]),
-  attachmentId: nonblankString.max(256),
+  attachmentId: nonblankString.max(GROUP_ATTACHMENT_ID_MAX_LENGTH),
   name: nonblankString.max(256),
   path: nonblankString.max(4096),
   bytes: nonnegativeInteger,
@@ -731,6 +752,54 @@ export const groupsCompactMemberResultSchema = z.object({
   turnId: z.string().min(1).optional(),
 });
 
+const groupAttachmentBase64Schema = z
+  .string()
+  .max(GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH)
+  .refine(
+    (value) => value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/u.test(value),
+    "Attachment data must be canonical base64",
+  );
+
+export const groupsUploadAttachmentParamsSchema = z.strictObject({
+  ...roomIdentity,
+  name: nonblankString.max(256).optional(),
+  mediaType: nonblankString.max(128).optional(),
+  dataBase64: groupAttachmentBase64Schema,
+});
+export const groupsUploadAttachmentResultSchema = z.object({
+  attachment: groupAttachmentSchema,
+});
+
+export const groupsReadAttachmentImageParamsSchema = z
+  .strictObject({
+    ...roomIdentity,
+    attachmentId: nonblankString.max(GROUP_ATTACHMENT_ID_MAX_LENGTH).optional(),
+    path: nonblankString.max(4096).optional(),
+  })
+  .refine(
+    (value) => (value.attachmentId !== undefined) !== (value.path !== undefined),
+    "Provide exactly one of attachmentId or path",
+  );
+export const groupsReadAttachmentImageResultSchema = z.object({
+  mediaType: nonblankString.max(128),
+  dataBase64: z.string(),
+  bytes: nonnegativeInteger,
+  width: positiveInteger.optional(),
+  height: positiveInteger.optional(),
+});
+
+export const groupLocalFileOpenModeSchema = z.enum(["open", "reveal"]);
+export const groupsOpenLocalFileParamsSchema = z.strictObject({
+  ...roomIdentity,
+  path: nonblankString.max(4096),
+  mode: groupLocalFileOpenModeSchema,
+  line: positiveInteger.optional(),
+  column: positiveInteger.optional(),
+});
+export const groupsOpenLocalFileResultSchema = z.object({
+  opened: z.literal(true),
+});
+
 export type GroupRoomId = z.infer<typeof groupRoomIdSchema>;
 export type GroupMemberId = z.infer<typeof groupMemberIdSchema>;
 export type GroupMemberHandle = z.infer<typeof groupMemberHandleSchema>;
@@ -832,3 +901,10 @@ export type GroupsInspectUsageParams = z.infer<typeof groupsInspectUsageParamsSc
 export type GroupsInspectUsageResult = z.infer<typeof groupsInspectUsageResultSchema>;
 export type GroupsCompactMemberParams = z.infer<typeof groupsCompactMemberParamsSchema>;
 export type GroupsCompactMemberResult = z.infer<typeof groupsCompactMemberResultSchema>;
+export type GroupLocalFileOpenMode = z.infer<typeof groupLocalFileOpenModeSchema>;
+export type GroupsUploadAttachmentParams = z.infer<typeof groupsUploadAttachmentParamsSchema>;
+export type GroupsUploadAttachmentResult = z.infer<typeof groupsUploadAttachmentResultSchema>;
+export type GroupsReadAttachmentImageParams = z.infer<typeof groupsReadAttachmentImageParamsSchema>;
+export type GroupsReadAttachmentImageResult = z.infer<typeof groupsReadAttachmentImageResultSchema>;
+export type GroupsOpenLocalFileParams = z.infer<typeof groupsOpenLocalFileParamsSchema>;
+export type GroupsOpenLocalFileResult = z.infer<typeof groupsOpenLocalFileResultSchema>;

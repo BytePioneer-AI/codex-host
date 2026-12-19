@@ -26,6 +26,7 @@ import type {
   CodexAccountListResult,
   CodexAccountUsageResult,
   CodexInstallationState,
+  CodexInstallationTask,
   CodexResetCreditsConsumeResult,
   DelegationHostHarnessesResult,
   DelegationRemoteHostsResult,
@@ -38,6 +39,7 @@ import type {
   HarnessAccountSourceListResult,
   HarnessCommandCatalog,
   HarnessInstallationState,
+  HarnessInstallationTask,
   HarnessPluginListResult,
   HarnessSessionImportCandidate,
   HarnessSessionImportResult,
@@ -71,8 +73,11 @@ import type {
   ThreadCommandExecuteResult,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
+  ThreadHandoffInFlightWatch,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReboundWatch,
+  ThreadHandoffWatchRebindFailure,
   UpdateCheckResult,
   VoiceConfigSnapshot,
   VoiceConfigUpdateParams,
@@ -320,12 +325,82 @@ export const opsStripApi = {
       signal,
       "Harness installation check failed",
     ),
+  startHarnessUpdate: async (
+    harnessId: string,
+    confirmedVersion: string | undefined,
+    signal: AbortSignal,
+  ): Promise<HarnessInstallationTask> =>
+    callHostRpc<HarnessInstallationTask>(
+      `${HARNESS_INSTALLATION_METHOD}/start`,
+      {
+        harnessId,
+        action: "update",
+        ...(confirmedVersion ? { confirmedVersion } : {}),
+      },
+      signal,
+      "Harness update start failed",
+      "high",
+    ),
+  getHarnessUpdateStatus: async (
+    taskId: string,
+    signal: AbortSignal,
+  ): Promise<HarnessInstallationTask> =>
+    callHostRpc<HarnessInstallationTask>(
+      `${HARNESS_INSTALLATION_METHOD}/status`,
+      { taskId },
+      signal,
+      "Harness update status failed",
+      "auto",
+    ),
+  updateHarnessInstallationDirect: async (
+    harnessId: string,
+    confirmedVersion: string | undefined,
+    signal: AbortSignal,
+  ): Promise<HarnessInstallationState> =>
+    callHostRpc<HarnessInstallationState>(
+      HARNESS_INSTALLATION_METHOD,
+      {
+        harnessId,
+        action: "update",
+        ...(confirmedVersion ? { confirmedVersion } : {}),
+      },
+      signal,
+      "Harness update failed",
+      "high",
+    ),
   checkCodexInstallation: async (signal: AbortSignal): Promise<CodexInstallationState> =>
     callHostRpc<CodexInstallationState>(
       CODEX_INSTALLATION_METHOD,
       { action: "check" },
       signal,
       "Codex installation check failed",
+    ),
+  startCodexUpdate: async (signal: AbortSignal): Promise<CodexInstallationTask> =>
+    callHostRpc<CodexInstallationTask>(
+      `${CODEX_INSTALLATION_METHOD}/start`,
+      { action: "update" },
+      signal,
+      "Codex update start failed",
+      "high",
+    ),
+  getCodexUpdateStatus: async (
+    taskId: string,
+    signal: AbortSignal,
+  ): Promise<CodexInstallationTask> =>
+    callHostRpc<CodexInstallationTask>(
+      `${CODEX_INSTALLATION_METHOD}/status`,
+      { taskId },
+      signal,
+      "Codex update status failed",
+      "auto",
+    ),
+  updateCodexInstallationDirect: async (signal: AbortSignal): Promise<CodexInstallationState> =>
+    callHostRpc<CodexInstallationState>(
+      CODEX_INSTALLATION_METHOD,
+      { action: "update" },
+      signal,
+      "Codex update failed",
+      "high",
     ),
 };
 
@@ -644,7 +719,8 @@ export const accessTokenApi = {
       RELAY_MIGRATE_TO_V2_METHOD,
       params as unknown as Record<string, unknown>,
     ),
-  lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
+  lan: (enabled: boolean) =>
+    call<{ changed: boolean; restarting?: boolean }>("codexhost/lanSet", { enabled }),
   autostart: async (enabled: boolean): Promise<WebBackgroundState["autostart"]> =>
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
@@ -742,6 +818,7 @@ export const handoffApi = {
     targetThinkingOptionId?: string;
     targetRoleSlug?: string;
     rebindGroupMembers?: boolean;
+    rebindWatches?: boolean;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember;
   }) =>
     call<{
@@ -749,6 +826,9 @@ export const handoffApi = {
       handoff: ThreadHandoffMetadata;
       reboundGroups?: ThreadHandoffReboundGroup[];
       groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+      reboundWatches?: ThreadHandoffReboundWatch[];
+      inFlightWatches?: ThreadHandoffInFlightWatch[];
+      watchRebindFailures?: ThreadHandoffWatchRebindFailure[];
     }>("session/handoff", {
       request,
     }),

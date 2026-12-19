@@ -277,3 +277,170 @@ it("reports recoverable unread request failures without using the process failur
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it("gates notification subscriptions on manifest permission and isolates failing listeners", async () => {
+  const directory = await realpath(await mkdtemp(path.join(tmpdir(), "extension-notifications-")));
+  const source = `export function activate(ctx) {
+    const events = [];
+    let stopSecond;
+    ctx.handle('state', () => ({ supported: ctx.notifications !== undefined }));
+    ctx.handle('denied', () => {
+      try {
+        ctx.notifications.subscribe(() => {});
+        return 'accepted';
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    });
+    ctx.handle('subscribe', () => {
+      ctx.notifications.subscribe((event) => {
+        events.push({ listener: 'first', event });
+        throw new Error('listener failed');
+      });
+      stopSecond = ctx.notifications.subscribe((event) => {
+        events.push({ listener: 'second', event });
+      });
+    });
+    ctx.handle('stop', () => stopSecond?.());
+    ctx.handle('subscribe-async', () => {
+      ctx.notifications.subscribe(async () => {
+        throw new Error('async listener failed');
+      });
+    });
+    ctx.handle('raw', ({ watchId }) => {
+      process.send(JSON.stringify({ settings: { op: 'watchNotifications', watchId } }));
+      return true;
+    });
+    ctx.handle('events', () => events);
+  }`;
+  const entry = path.join(directory, "backend.mjs");
+  await writeFile(entry, source);
+  const { dev, ino } = await stat(directory, { bigint: true });
+  const listeners: Array<{
+    receive: (event: unknown) => void;
+    released: boolean;
+  }> = [];
+  const diagnoseRecoverable = vi.fn();
+  const backend = new ExtensionBackendProcess({
+    readSettings: async () => ({}),
+    writeSettings: async (values) => values,
+    diagnoseRecoverable,
+    watchNotifications: (receive) => {
+      const watcher = { receive, released: false };
+      listeners.push(watcher);
+      return () => {
+        watcher.released = true;
+      };
+    },
+  });
+  const activate = (notifications: "allowed" | "denied") =>
+    backend.activate({
+      extensionId: `notifications-${notifications}`,
+      extensionDir: directory,
+      dataDir: directory,
+      url: pathToFileURL(entry).href,
+      hash: createHash("sha256").update(source).digest("hex"),
+      installation: `${dev}:${ino}`,
+      notifications,
+    });
+  const event = {
+    epoch: "epoch-1",
+    threadId: "thread-1",
+    kind: "completed",
+    key: JSON.stringify(["thread-1", "turn-1"]),
+    revision: 1,
+    timestamp: 123,
+    turnId: "turn-1",
+  };
+  try {
+    await activate("allowed");
+    expect(await backend.invoke("state", null)).toEqual({ supported: true });
+    await backend.invoke("subscribe", null);
+    await expect.poll(() => listeners.length).toBe(2);
+    listeners[0]!.receive(event);
+    listeners[1]!.receive(event);
+    await expect.poll(() => listeners[0]!.released).toBe(true);
+    expect(await backend.invoke("events", null)).toEqual([
+      { listener: "first", event },
+      { listener: "second", event },
+    ]);
+    listeners[1]!.receive({ ...event, revision: 2 });
+    listeners[1]!.receive({ threadId: "bad" });
+    await expect.poll(() => diagnoseRecoverable).toHaveBeenCalledTimes(1);
+    expect(await backend.invoke("events", null)).toEqual([
+      { listener: "first", event },
+      { listener: "second", event },
+      { listener: "second", event: { ...event, revision: 2 } },
+    ]);
+    // An async listener's rejection recycles only its own subscription; the backend survives.
+    await backend.invoke("subscribe-async", null);
+    await expect.poll(() => listeners.length).toBe(3);
+    listeners[2]!.receive(event);
+    listeners[1]!.receive({ ...event, revision: 3 });
+    await expect.poll(() => listeners[2]!.released).toBe(true);
+    expect(await backend.invoke("events", null)).toEqual([
+      { listener: "first", event },
+      { listener: "second", event },
+      { listener: "second", event: { ...event, revision: 2 } },
+      { listener: "second", event: { ...event, revision: 3 } },
+    ]);
+    await backend.invoke("stop", null);
+    await expect.poll(() => listeners[1]!.released).toBe(true);
+  } finally {
+    await backend.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+
+  // A manifest without the permission is rejected and an older Host omits the service.
+  const deniedDirectory = await realpath(
+    await mkdtemp(path.join(tmpdir(), "extension-notifications-denied-")),
+  );
+  const deniedEntry = path.join(deniedDirectory, "backend.mjs");
+  await writeFile(deniedEntry, source);
+  const deniedInfo = await stat(deniedDirectory, { bigint: true });
+  const subscribe = vi.fn(() => () => undefined);
+  const denied = new ExtensionBackendProcess({
+    readSettings: async () => ({}),
+    writeSettings: async (values) => values,
+    watchNotifications: subscribe,
+  });
+  const legacy = new ExtensionBackendProcess({
+    readSettings: async () => ({}),
+    writeSettings: async (values) => values,
+  });
+  try {
+    await denied.activate({
+      extensionId: "notifications-denied",
+      extensionDir: deniedDirectory,
+      dataDir: deniedDirectory,
+      url: pathToFileURL(deniedEntry).href,
+      hash: createHash("sha256").update(source).digest("hex"),
+      installation: `${deniedInfo.dev}:${deniedInfo.ino}`,
+      notifications: "denied",
+    });
+    expect(await denied.invoke("state", null)).toEqual({ supported: true });
+    expect(await denied.invoke("denied", null)).toBe(
+      "Extension permission notifications:subscribe is required",
+    );
+    // A raw subscription request that bypasses the SDK is rejected at the Host IPC boundary.
+    expect(await denied.invoke("raw", { watchId: 901 })).toBe(true);
+    expect(await denied.invoke("state", null)).toEqual({ supported: true });
+    expect(subscribe).not.toHaveBeenCalled();
+    await legacy.activate({
+      extensionId: "notifications-legacy",
+      extensionDir: deniedDirectory,
+      dataDir: deniedDirectory,
+      url: pathToFileURL(deniedEntry).href,
+      hash: createHash("sha256").update(source).digest("hex"),
+      installation: `${deniedInfo.dev}:${deniedInfo.ino}`,
+    });
+    expect(await legacy.invoke("state", null)).toEqual({ supported: false });
+    expect(await legacy.invoke("raw", { watchId: 902 })).toBe(true);
+    expect(await legacy.invoke("state", null)).toEqual({ supported: false });
+    expect(subscribe).not.toHaveBeenCalled();
+  } finally {
+    await denied.stop();
+    await legacy.stop();
+    await rm(deniedDirectory, { recursive: true, force: true });
+  }
+});

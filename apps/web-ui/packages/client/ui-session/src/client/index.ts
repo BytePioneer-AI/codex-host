@@ -280,6 +280,8 @@ export class UiSession extends Service {
   private pendingSnapshot: ReadonlyMap<SessionId, SessionPendingInteractionBase> = new Map();
   private readonly running = new Map<SessionId, boolean>();
   private readonly completionUnread = new Set<SessionId>();
+  private readonly mainViewCoverages = new Set<() => boolean>();
+  private readonly completionsReadListeners = new Set<(sessionIds: readonly SessionId[]) => void>();
   private statusSnapshot: SessionStatusSnapshot = new Map();
   private readonly statusListeners = new Set<() => void>();
   private mainRetainId: SessionId | undefined;
@@ -333,6 +335,8 @@ export class UiSession extends Service {
         disposeStatus();
         disposeRemoteStatus();
         this.disposeMainRetain();
+        this.mainViewCoverages.clear();
+        this.completionsReadListeners.clear();
         const records = [...this.bindings.values];
         this.bindings.clear();
         for (const record of records) record.release();
@@ -414,12 +418,12 @@ export class UiSession extends Service {
     return (interaction, delegate) => domain.publish(interaction, delegate);
   }
 
-  /** Mark an idle background Session unread without opening it. */
+  /** Mark an idle background or covered Session unread without opening it. */
   markCompletionUnread(sessionId: SessionId): void {
     const session = this.sessions.list.getSnapshot().byId[sessionId];
     if (
       session === undefined ||
-      this.isMain(sessionId) ||
+      this.isMainViewed(sessionId) ||
       (this.running.get(sessionId) ?? session.running) ||
       this.pendingSnapshot.has(sessionId) ||
       this.completionUnread.has(sessionId)
@@ -434,11 +438,48 @@ export class UiSession extends Service {
    * @param sessionIds - Session identities whose completion reminders should be cleared.
    */
   markCompletionsRead(sessionIds: Iterable<SessionId>): void {
+    const acknowledged = [...sessionIds];
     let changed = false;
-    for (const sessionId of sessionIds) {
+    for (const sessionId of acknowledged) {
       if (this.completionUnread.delete(sessionId)) changed = true;
     }
     if (changed) this.publishStatus();
+    if (acknowledged.length > 0) {
+      for (const listener of this.completionsReadListeners) {
+        listener(acknowledged);
+      }
+    }
+  }
+
+  /**
+   * Subscribe to explicit `markCompletionsRead` calls so external trackers stay aligned.
+   */
+  onCompletionsRead(listener: (sessionIds: readonly SessionId[]) => void): () => void {
+    this.completionsReadListeners.add(listener);
+    return () => {
+      this.completionsReadListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Register a predicate indicating whether a panel or overlay currently hides the main view.
+   * While covered, the main-view Session retains completion-unread status until uncovered.
+   */
+  registerMainViewCoverage(
+    isCovered: () => boolean,
+    subscribe?: (onChange: () => void) => () => void,
+  ): () => void {
+    this.mainViewCoverages.add(isCovered);
+    const reconcile = (): void => {
+      this.reconcileMainAutoRead();
+    };
+    const unsubscribe = subscribe?.(reconcile);
+    reconcile();
+    return () => {
+      unsubscribe?.();
+      this.mainViewCoverages.delete(isCovered);
+      reconcile();
+    };
   }
 
   private rebuildBindings(): void {
@@ -478,7 +519,7 @@ export class UiSession extends Service {
       ? currentId
       : Object.values(byId).find((candidate) => (candidate.retainedBy.mainView ?? 0) > 0)?.id;
     this.watchMainRetention(nextId);
-    if (nextId !== undefined && this.completionUnread.delete(nextId)) {
+    if (nextId !== undefined && !this.isMainViewCovered() && this.completionUnread.delete(nextId)) {
       this.publishStatus();
     }
     const owner = nextId === undefined ? undefined : this.sessions.binding(nextId);
@@ -530,7 +571,7 @@ export class UiSession extends Service {
     const list = this.sessions.list.getSnapshot();
     const beforeBaseline = list.phase === "pending";
     this.running.set(sessionId, running);
-    if (this.isMain(sessionId)) {
+    if (this.isMainViewed(sessionId)) {
       this.completionUnread.delete(sessionId);
     } else if (running) {
       if (previous !== true) this.completionUnread.delete(sessionId);
@@ -554,7 +595,7 @@ export class UiSession extends Service {
       else if (previous !== row.running) this.observeRunning(id, row.running);
     }
     for (const id of [...this.completionUnread]) {
-      if (this.isMain(id)) this.completionUnread.delete(id);
+      if (this.isMainViewed(id)) this.completionUnread.delete(id);
     }
     if (list.phase === "ready") {
       for (const id of this.running.keys()) {
@@ -582,6 +623,29 @@ export class UiSession extends Service {
     );
   }
 
+  private isMainViewCovered(): boolean {
+    for (const isCovered of this.mainViewCoverages) {
+      if (isCovered()) return true;
+    }
+    return false;
+  }
+
+  private isMainViewed(sessionId: SessionId): boolean {
+    return this.isMain(sessionId) && !this.isMainViewCovered();
+  }
+
+  private reconcileMainAutoRead(): void {
+    if (!this.active || this.isMainViewCovered()) return;
+    let changed = false;
+    for (const id of [...this.completionUnread]) {
+      if (this.isMain(id)) {
+        this.completionUnread.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) this.publishStatus();
+  }
+
   private publishStatus(): void {
     const ids = new Set<SessionId>([
       ...(Object.keys(this.sessions.list.getSnapshot().byId) as SessionId[]),
@@ -591,7 +655,7 @@ export class UiSession extends Service {
     ]);
     const next = new Map<SessionId, SessionStatus>();
     for (const id of ids) {
-      if (this.completionUnread.has(id) && this.isMain(id)) {
+      if (this.completionUnread.has(id) && this.isMainViewed(id)) {
         this.completionUnread.delete(id);
       }
       next.set(id, {

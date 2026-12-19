@@ -592,6 +592,16 @@ function parseMemberJson(raw: string): GroupCliMemberInput {
   return validated.data;
 }
 
+function resolveLocalMemberCwd(member: GroupCliMemberInput, baseCwd: string): GroupCliMemberInput {
+  if (member.kind === "existing" || member.hostId !== undefined || member.cwd === undefined) {
+    return member;
+  }
+  return {
+    ...member,
+    cwd: path.resolve(baseCwd, member.cwd),
+  };
+}
+
 function formatRebind(result: GroupsRebindMemberResult): string {
   const { member, previousThreadId, awakened, room } = result;
   return `Rebound @${member.handle} [${member.memberId}] in ${room.roomId}: ${previousThreadId} -> ${member.threadId} (${member.harnessId}, rosterVersion=${room.rosterVersion}, lastDeliveredSeq=${member.lastDeliveredSeq}, awakened=${awakened})`;
@@ -720,7 +730,7 @@ export async function runGroupCli(input: {
       if (entry.name === "--member") {
         members.push(parseMemberSpec(entry.value));
       } else if (entry.name === "--member-json") {
-        members.push(parseMemberJson(entry.value));
+        members.push(resolveLocalMemberCwd(parseMemberJson(entry.value), baseCwd));
       } else if (entry.name === "--thread") {
         members.push({
           kind: "existing",
@@ -948,6 +958,7 @@ export async function runGroupCli(input: {
           parsedPermissionMode = check.data;
         }
         const isRemoteMember = "hostId" in baseMember && baseMember.hostId !== undefined;
+        const effectiveCwd = rawCwd !== undefined ? rawCwd.trim() : baseMember.cwd;
         baseMember = {
           ...baseMember,
           ...(rawHandle !== undefined
@@ -955,8 +966,8 @@ export async function runGroupCli(input: {
             : {}),
           ...(rawDisplayName !== undefined ? { displayName: rawDisplayName.trim() } : {}),
           ...(note !== undefined ? { note } : {}),
-          ...(rawCwd !== undefined
-            ? { cwd: isRemoteMember ? rawCwd.trim() : path.resolve(baseCwd, rawCwd) }
+          ...(effectiveCwd !== undefined
+            ? { cwd: isRemoteMember ? effectiveCwd : path.resolve(baseCwd, effectiveCwd) }
             : {}),
           ...(model !== undefined ? { model } : {}),
           ...(parsedThinking !== undefined ? { thinkingOptionId: parsedThinking } : {}),

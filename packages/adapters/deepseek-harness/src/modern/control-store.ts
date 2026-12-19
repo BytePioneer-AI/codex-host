@@ -27,6 +27,8 @@ export interface ModernControlStreamSource {
     endpoint: string,
     args: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
+    /** Called at logical termination, before asynchronous transport cleanup. */
+    onTerminated?: () => void,
   ): AsyncIterable<T>;
 }
 
@@ -780,11 +782,15 @@ export class ModernControlStore {
     while (!this.#closing) {
       let iterator: AsyncIterator<unknown> | undefined;
       let generationOpenedAt: number | undefined;
+      let generationEndedAt: number | undefined;
       try {
         const iterable = this.#source.openStream<unknown>(
           "session/control",
           {},
           this.#lifetime.signal,
+          () => {
+            generationEndedAt = performance.now();
+          },
         );
         iterator = iterable[Symbol.asyncIterator]();
         this.#iterator = iterator;
@@ -843,7 +849,7 @@ export class ModernControlStore {
                 );
         const stableGeneration =
           generationOpenedAt !== undefined &&
-          performance.now() - generationOpenedAt >= RECOVERY_HEALTHY_MS;
+          (generationEndedAt ?? performance.now()) - generationOpenedAt >= RECOVERY_HEALTHY_MS;
         if (
           this.#opened &&
           failure.code === "unavailable" &&

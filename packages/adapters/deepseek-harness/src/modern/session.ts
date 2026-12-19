@@ -2903,10 +2903,11 @@ export class ModernHarnessSession implements HarnessSession, ModernEventSink {
     const tokenRow = rows?.[MODERN_TOKEN_USAGE_KEY];
     // Absence clears native totals; malformed telemetry preserves the last valid observation.
     this.#tokenUsage = tokenRow ? (parseModernTokenUsage(tokenRow) ?? this.#tokenUsage) : null;
+    const tokens: HostUsage = this.#tokenUsage ?? { tokenUsageUnknown: true };
     const usage =
       this.#latestCacheHitRatePercent === undefined
-        ? this.#tokenUsage
-        : { ...this.#tokenUsage, cacheHitRatePercent: this.#latestCacheHitRatePercent };
+        ? tokens
+        : { ...tokens, cacheHitRatePercent: this.#latestCacheHitRatePercent };
     return withModernContextPressure(usage, rows?.[MODERN_CONTEXT_PRESSURE_KEY]);
   }
 

@@ -244,7 +244,7 @@ async function main() {
   const messages = [];
   for (const { file, name, concern } of dependencyViolations) {
     messages.push(
-      `${file}: ${name} overlaps the ${concern} row of DESIGN.md's library table; open an issue first.`,
+      `${file}: ${name} overlaps the ${concern} row of DESIGN.md's library table; use that library or update the table.`,
     );
   }
   for (const { file, rule, count, allowed } of regressions) {

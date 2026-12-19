@@ -1,6 +1,6 @@
 # CodexHost UI Design Baseline
 
-Standard for CodexHost UI surfaces (`apps/web-ui`, `packages/renderer-extension`, `packages/console-server`). It applies to all new and changed code. Existing code that predates a rule is migrated when it is next touched for its own reasons, not in bulk; `npm run lint` keeps it from growing (see [§8](#8-enforcement)).
+Standard for CodexHost UI surfaces (`apps/web-ui`, `packages/renderer-extension`, `packages/console-server`). It applies to all new and changed code. Existing code that predates a rule is migrated when it is next touched for its own reasons, not in bulk; `npm run lint` keeps it from growing (see [§7](#7-enforcement)).
 
 ## 1. UI Surfaces & Styling Boundaries
 
@@ -13,7 +13,7 @@ Standard for CodexHost UI surfaces (`apps/web-ui`, `packages/renderer-extension`
 ## 2. Visual Language
 
 - **Work surfaces (~90%)** — chat, sidebar, settings, diff/Git views, terminal, standard modals: calm, legible, desktop-native restraint. Neutral surfaces, one accent, no decorative gradients, glows, or heavy shadows on everyday controls.
-- **Expressive stages (intentional focal moments)** — e.g. Roles cards & editor stage, onboarding, featured showcases: ambient color is welcome when anchored to one focal subject using `color-mix` soft washes and crisp highlights, legible in Light and Dark. Literal accent colors here carry a `ui-style-allow:` comment (see [§8](#8-enforcement)).
+- **Expressive stages (intentional focal moments)** — e.g. Roles cards & editor stage, onboarding, featured showcases: ambient color is welcome when anchored to one focal subject using `color-mix` soft washes and crisp highlights, legible in Light and Dark. Literal accent colors here carry a `ui-style-allow:` comment (see [§7](#7-enforcement)).
 - **Color roles**: text, surfaces, and borders come from the alias tokens (`--dsw-alias-label-*`, `--dsw-alias-bg-*`, `--dsw-alias-border-*`). The accent (`--dsw-alias-brand-*` / `--dsw-alias-interactive-*`) marks the primary action, the current selection, and focus. State tokens (`--dsw-alias-state-*`) mean state and nothing else. In Light mode `bg-base`, `bg-layer-1`, and `bg-layer-2` are all white; dual-pane layouts separate a sidebar rail with `--dsw-specific-sidebar-fill`.
 - **Grouping**: group with space and at most one hairline, not boxes inside boxes. A card inside a card, or a border around a section that already sits on its own surface, is a defect.
 - **Density**: a desktop tool. Rows and controls stay compact on pointer devices and grow to `>= 44px` touch targets on `(pointer: coarse)`.
@@ -24,7 +24,7 @@ Each concern in `apps/web-ui` has exactly one owner. Build with it instead of ad
 
 | Concern | Use |
 | --- | --- |
-| Controls, overlays, forms | `@deepseek-ai/dsh-client-ui-primitives` ([catalog](#9-live-catalog--reference-files)) |
+| Controls, overlays, forms | `@deepseek-ai/dsh-client-ui-primitives` ([catalog](#8-live-catalog--reference-files)) |
 | Styling | CSS Modules + `--dsw-*` tokens ([§4](#4-visual-scale)) |
 | Icons | `lucide-react` at `strokeWidth={1.7}` for new UI icons; the `ui-primitives` product icon set (`Icon*`) where a product glyph already exists or Lucide has none; `FileTypeIcon` for file types; `simple-icons` through `ui-primitives` for brand logos |
 | Animation | CSS transitions and keyframes timed with motion tokens; Web Animations API (`element.animate`) for gesture-driven, interruptible motion |
@@ -35,7 +35,7 @@ Each concern in `apps/web-ui` has exactly one owner. Build with it instead of ad
 | Terminal | `@xterm/xterm` |
 | State | Zustand |
 
-- Never add a library that overlaps a row. Adding or replacing one needs an agreed issue first, and the same PR updates this table; `npm run lint` rejects known overlapping libraries.
+- Never add a library that overlaps a row. When a new library is genuinely needed, update this table in the same PR; `npm run lint` rejects known overlapping libraries.
 - Never use raw Unicode symbols (`↻`, `×`, `▾`, `▶`), browser-default `<details>` triangles, plain-text initials, or emoji as UI icons. New code does not inline `<svg>` outside `ui-primitives`.
 
 ## 4. Visual Scale
@@ -61,7 +61,7 @@ Check every item before opening a UI PR:
 4. **Desktop & 390px mobile parity**: zero horizontal overflow at `390px` width; touch targets `>= 44px` on `(pointer: coarse)`; text inputs `>= 16px` on mobile to prevent iOS Safari zoom.
 5. **Complete states, overflow & CJK IME**: design loading, empty, error, hover, focus, active, and disabled states; apply `min-width: 0` + ellipsis on dynamic paths/titles; guard `Enter`-to-submit with `observeComposition` / `isComposing` for CJK IME.
 6. **Direct copy**: put all user-facing strings in existing i18n locale files using concise, direct wording (no marketing filler, tutorial microcopy on obvious controls like "click to connect" / "editable to tell apart", parenthetical tech-spec recitals in settings forms, or raw error dumps; prefer 2–6 word labels).
-7. **Visual proof**: attach sanitized Before/After screenshots of changed screens in Light and Dark, plus `390px` when the surface is reachable on mobile, per [codexhost-isolated-testing](.agents/skills/codexhost-isolated-testing/SKILL.md).
+7. **Visual proof**: attach sanitized screenshots covering key states (desktop/mobile, Light/Dark) per [codexhost-isolated-testing](.agents/skills/codexhost-isolated-testing/SKILL.md).
 
 ## 6. Reusing Third-Party UI Code
 
@@ -69,12 +69,7 @@ Check every item before opening a UI PR:
 - Keep the original copyright and license notice in the adapted file and add a one-line comment with the source URL.
 - Port it into `ui-primitives` as CSS Modules on `--dsw-*` tokens; do not bring its styling system (Tailwind classes, CSS-in-JS) or its icon and animation libraries along.
 
-## 7. Contributing UI
-
-- New pages or interaction patterns, visual redesigns of existing surfaces, and new UI libraries need an issue agreed with maintainers before code. Fixes and polish inside the existing patterns can go straight to a PR.
-- AI-assisted UI work is welcome when the author has run the change and inspected every screen they changed, in both themes, before requesting review.
-
-## 8. Enforcement
+## 7. Enforcement
 
 `node tools/check-ui-style.mjs` runs in `npm run lint` over `apps/web-ui`. It flags literal colors, font sizes, radii, shadows, and transition timings in stylesheets (outside `ui-theme`), inline `<svg>` and native `<select>` in TSX (outside `ui-primitives`), and dependencies that overlap [§3](#3-one-library-per-concern).
 
@@ -82,7 +77,7 @@ Check every item before opening a UI PR:
 - After removing findings, run `node tools/check-ui-style.mjs --update` and commit the lowered baseline. Never raise the baseline to land new findings.
 - A deliberate exception (an expressive-stage accent, a brand color, a one-off geometry) carries `/* ui-style-allow: <reason> */` on the same or the preceding line (`{/* ui-style-allow: <reason> */}` in TSX).
 
-## 9. Live Catalog & Reference Files
+## 8. Live Catalog & Reference Files
 
 Read the live source rather than duplicating token or prop tables here:
 

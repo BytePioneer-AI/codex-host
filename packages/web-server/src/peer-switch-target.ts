@@ -12,6 +12,7 @@ import {
   normalizeRelayV2BaseUrl,
   OFFICIAL_RELAY_V2_URL,
   OFFICIAL_RELAY_V2_WEB_ENTRY_URL,
+  toNavigableRelayWebEntryUrl,
 } from "./remote-relay-v2/links.ts";
 
 const EXTERNAL_SHARE_ORIGIN_KINDS: ReadonlySet<c.RemotePeerShareOriginKind> = new Set([
@@ -43,12 +44,27 @@ function buildRelayV2Target(
   relayV2: c.RemotePeerRelayV2Config,
   token: string,
   name: string,
+  preferredWebEntryUrl?: string,
 ): { url: string; origin: string; transportKind: "relay-v2" } {
   const normalizedRelay = normalizeRelayV2BaseUrl(relayV2.relayUrl);
-  const webEntryUrl =
-    normalizedRelay.toLowerCase() === OFFICIAL_RELAY_V2_URL
-      ? OFFICIAL_RELAY_V2_WEB_ENTRY_URL
-      : normalizedRelay;
+  const navigableRelayUrl = toNavigableRelayWebEntryUrl(relayV2.relayUrl);
+  const navigableRelayBase = toNavigableRelayWebEntryUrl(normalizedRelay);
+  let webEntryUrl: string;
+  if (preferredWebEntryUrl !== undefined) {
+    try {
+      webEntryUrl = toNavigableRelayWebEntryUrl(preferredWebEntryUrl);
+    } catch {
+      webEntryUrl =
+        navigableRelayBase.toLowerCase() === OFFICIAL_RELAY_V2_URL
+          ? OFFICIAL_RELAY_V2_WEB_ENTRY_URL
+          : navigableRelayUrl;
+    }
+  } else if (navigableRelayBase.toLowerCase() === OFFICIAL_RELAY_V2_URL) {
+    const search = new URL(navigableRelayUrl).search;
+    webEntryUrl = `${OFFICIAL_RELAY_V2_WEB_ENTRY_URL}${search}`;
+  } else {
+    webEntryUrl = navigableRelayUrl;
+  }
   const url = formatRelayV2AccessUrl({
     webEntryUrl,
     relayUrl: normalizedRelay,
@@ -86,7 +102,7 @@ function resolveShareOriginTarget(
   for (const entry of shareOrigins ?? []) {
     if (allowedKinds !== undefined && !allowedKinds.has(entry.kind)) continue;
     if (entry.relayV2 !== undefined) {
-      return buildRelayV2Target(entry.relayV2, record.token, record.name);
+      return buildRelayV2Target(entry.relayV2, record.token, record.name, entry.origin);
     }
     const direct = buildDirectTokenTarget(entry.origin, record.token);
     if (direct !== undefined) {
@@ -170,10 +186,11 @@ export async function resolvePeerSwitchTarget({
         }
         const livePort = tunnel?.livePort() ?? port;
         if (nextState === "connected" && livePort !== undefined) {
+          const latestRecord = client.record;
           const localOrigin = `http://127.0.0.1:${String(livePort)}`;
           return {
             ok: true,
-            url: `${localOrigin}/#token=${encodeURIComponent(record.token)}`,
+            url: `${localOrigin}/#token=${encodeURIComponent(latestRecord.token)}`,
             origin: localOrigin,
             transportKind: "ssh",
             viaLocalTunnel: true,
@@ -183,7 +200,7 @@ export async function resolvePeerSwitchTarget({
       if (client.state === "connected") {
         const external = resolveShareOriginTarget(
           client.manifest?.shareOrigins,
-          record,
+          client.record,
           EXTERNAL_SHARE_ORIGIN_KINDS,
         );
         if (external !== undefined) {
@@ -216,7 +233,7 @@ export async function resolvePeerSwitchTarget({
         error: client.lastError ?? "Remote computer is offline",
       };
     }
-    const shareTarget = resolveShareOriginTarget(client.manifest?.shareOrigins, record);
+    const shareTarget = resolveShareOriginTarget(client.manifest?.shareOrigins, client.record);
     if (shareTarget !== undefined) {
       return {
         ok: true,

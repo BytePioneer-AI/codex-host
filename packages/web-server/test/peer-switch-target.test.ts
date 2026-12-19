@@ -190,6 +190,104 @@ it("resolves direct, Relay v2, offline, disabled, and SSH switch targets with fr
   assert.ok(relayRes.url?.startsWith("https://app.chost.dev/#"));
   assert.equal(new URL(relayRes.url!).search, "");
 
+  // Relay v2 peer configured with wss:// official URL normalizes to https://app.chost.dev.
+  const relayOfficialWssRes = await resolvePeerSwitchTarget({
+    client: makeClient(
+      {
+        ...relayRecord,
+        relayV2: {
+          relayUrl: "wss://ws.chost.dev",
+          hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+      },
+      "connected",
+      makeManifest(),
+    ),
+    isLocalClient: false,
+  });
+  assert.equal(relayOfficialWssRes.ok, true);
+  assert.equal(relayOfficialWssRes.origin, "https://app.chost.dev");
+  assert.ok(relayOfficialWssRes.url?.startsWith("https://app.chost.dev/#"));
+
+  // Self-hosted Relay v2 with ws:// or wss:// normalizes to navigable http:// / https://
+  // while preserving custom port, base path, and query parameters.
+  const relayCustomWssRes = await resolvePeerSwitchTarget({
+    client: makeClient(
+      {
+        ...relayRecord,
+        relayV2: {
+          relayUrl: "wss://relay.example.com:8443/sub/path?region=us",
+          hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+      },
+      "connected",
+      makeManifest(),
+    ),
+    isLocalClient: false,
+  });
+  assert.equal(relayCustomWssRes.ok, true);
+  assert.equal(relayCustomWssRes.origin, "https://relay.example.com:8443");
+  assert.ok(
+    relayCustomWssRes.url?.startsWith("https://relay.example.com:8443/sub/path/?region=us#"),
+    relayCustomWssRes.url,
+  );
+
+  const relayCustomWsRes = await resolvePeerSwitchTarget({
+    client: makeClient(
+      {
+        ...relayRecord,
+        relayV2: {
+          relayUrl: "ws://192.168.1.25:8787/relay?mode=lan",
+          hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+      },
+      "connected",
+      makeManifest(),
+    ),
+    isLocalClient: false,
+  });
+  assert.equal(relayCustomWsRes.ok, true);
+  assert.equal(relayCustomWsRes.origin, "http://192.168.1.25:8787");
+  assert.ok(
+    relayCustomWsRes.url?.startsWith("http://192.168.1.25:8787/relay/?mode=lan#"),
+    relayCustomWsRes.url,
+  );
+
+  // SSH peer advertising a standalone Relay v2 Web shell origin preserves that entry URL.
+  const sshRelayShareRes = await resolvePeerSwitchTarget({
+    client: makeClient(
+      {
+        ...baseRecord,
+        peerId: "p-ssh-relay",
+        name: "Lab Box",
+        origin: "ssh://dev@lab.internal:22",
+        token: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        transportKind: "ssh",
+        ssh: { host: "lab.internal", user: "dev", port: 22, authMode: "auto" },
+      },
+      "connected",
+      makeManifest({
+        shareOrigins: [
+          {
+            origin: "https://shell.lab.example.com/portal",
+            kind: "relay",
+            relayV2: {
+              relayUrl: "wss://relay.lab.example.com",
+              hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+          },
+        ],
+      }),
+    ),
+    isLocalClient: false,
+  });
+  assert.equal(sshRelayShareRes.ok, true);
+  assert.equal(sshRelayShareRes.origin, "https://shell.lab.example.com");
+  assert.ok(
+    sshRelayShareRes.url?.startsWith("https://shell.lab.example.com/portal/#"),
+    sshRelayShareRes.url,
+  );
+
   // SSH-only peer without shareOrigins:
   // - local client establishes/reuses loopback SSH tunnel
   // - remote client is refused with requires-remote-access and never receives 127.0.0.1

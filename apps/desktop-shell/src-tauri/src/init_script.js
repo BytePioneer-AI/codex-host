@@ -25,6 +25,8 @@ function __codexhostDesktopShellInit(config) {
     zoomLadder,
     initialZoomPercent,
     bootId,
+    homeOrigin,
+    homeOriginNonce,
   } = config;
   const isEmbeddedPage =
     location.protocol + "//" + location.host === appOrigin &&
@@ -199,7 +201,25 @@ function __codexhostDesktopShellInit(config) {
     applyShellHidden(hidden, revision);
   };
 
-  const isLoopbackOrigin = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+  const normalizeOrigin = (raw) => {
+    if (typeof raw !== "string" || raw.length === 0) return null;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+      if (parsed.username !== "" || parsed.password !== "") return null;
+      return parsed.origin && parsed.origin !== "null" ? parsed.origin : null;
+    } catch {
+      return null;
+    }
+  };
+  const currentOrigin = normalizeOrigin(location.href);
+  const matchesExactHomeOrigin = (expectedOrigin) => {
+    const normalized = normalizeOrigin(expectedOrigin);
+    return currentOrigin !== null && normalized !== null && currentOrigin === normalized;
+  };
+  let localBridgesInstalled = false;
+  let stopLocalStartupDiagnostics = null;
+  let localDropListener = null;
 
   if (!isEmbeddedPage) {
     window.__codexhostDesktopHostSwitcher = Object.freeze({
@@ -231,7 +251,112 @@ function __codexhostDesktopShellInit(config) {
       } catch {}
     };
 
-    if (isLoopbackOrigin) {
+    const installLocalStartupDiagnostics = () => {
+      const redacted = "[redacted]";
+      const stripControls = (value) => value.replace(/[\p{Cc}\p{Cs}]/gu, "");
+      const limitField = (value) => Array.from(stripControls(value)).slice(0, 2048).join("");
+      const sanitizeUrl = (value) => {
+        if (typeof value !== "string" || !value) return "";
+        if (value.length > 16384) return redacted;
+        try {
+          const url = new URL(value, document.baseURI);
+          if (url.protocol === "http:" || url.protocol === "https:") {
+            return limitField(url.origin + url.pathname);
+          }
+        } catch {}
+        return redacted;
+      };
+      const sanitizeText = (value) => {
+        if (typeof value !== "string") return "";
+        if (value.length > 16384) return redacted;
+        const clean = stripControls(value)
+          .split(/\s+/)
+          .map((word) => {
+            const slash = word.indexOf("//");
+            if (slash !== -1) {
+              const match = word.slice(0, slash).match(/^([(\[{"']*)(https?:)$/i);
+              return match ? match[1] + sanitizeUrl(word.slice(match[1].length)) : redacted;
+            }
+            return word.split(/[?#]/, 1)[0];
+          })
+          .join(" ");
+        const credentialCheck = clean.replace(/\s/g, "").toLowerCase();
+        if (/token(?:=|%3d)|bearer/i.test(credentialCheck)) return redacted;
+        return limitField(clean);
+      };
+
+      const maxReports = 10;
+      let reports = 0;
+      const mounted = () => Boolean(document.getElementById("root")?.firstChild);
+      const observer = new MutationObserver(() => {
+        if (mounted()) stopReporting();
+      });
+      const stopReporting = () => {
+        observer.disconnect();
+        window.removeEventListener("error", onStartupError, true);
+        window.removeEventListener("unhandledrejection", onStartupRejection);
+      };
+      const position = (value) =>
+        Number.isInteger(value) && value > 0 && value <= 0xffffffff ? value : null;
+      const report = (kind, readDetails) => {
+        if (mounted() || reports >= maxReports) {
+          stopReporting();
+          return;
+        }
+        if (++reports === maxReports) stopReporting();
+        try {
+          const { source, message, stack, line, column } = readDetails();
+          const request = invoke("startup_diagnostic_report", {
+            diagnostic: {
+              kind,
+              page: sanitizeUrl(location.href),
+              source: sanitizeUrl(source),
+              message: sanitizeText(message),
+              stack: sanitizeText(stack),
+              line: position(line),
+              column: position(column),
+            },
+          });
+          if (!request) throw new Error("Desktop IPC unavailable");
+          request.catch(() => console.warn("Desktop startup diagnostic could not be reported"));
+        } catch {
+          console.warn("Desktop startup diagnostic could not be reported");
+        }
+      };
+      const onStartupError = (event) => {
+        if (event instanceof ErrorEvent) {
+          report("error", () => ({
+            source: event.filename,
+            message: event.message,
+            stack: event.error?.stack,
+            line: event.lineno,
+            column: event.colno,
+          }));
+        } else if (event.target instanceof Element) {
+          report("resource-error", () => ({
+            source: event.target.getAttribute("src") || event.target.getAttribute("href"),
+            message: "Startup resource failed to load",
+          }));
+        }
+      };
+      const onStartupRejection = (event) => {
+        report("unhandled-rejection", () => ({
+          message: typeof event.reason === "string" ? event.reason : event.reason?.message,
+          stack: event.reason?.stack,
+        }));
+      };
+      if (!mounted()) {
+        window.addEventListener("error", onStartupError, true);
+        window.addEventListener("unhandledrejection", onStartupRejection);
+        observer.observe(document, { childList: true, subtree: true });
+      }
+      return stopReporting;
+    };
+
+    const installLocalBridges = () => {
+      if (localBridgesInstalled) return;
+      localBridgesInstalled = true;
+
       window.__codexhostSetDraftInMemory = createMemoryDraftReporter(invoke);
 
       const notificationClickListeners = new Set();
@@ -497,90 +622,130 @@ function __codexhostDesktopShellInit(config) {
         });
       }
 
-      // Absolute paths of folders dropped from the desktop, for a loopback Web
-      // page only (its Host runs on this machine). The Host checks each path.
-      if (["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) {
-        const nfc = (value) => String(value).normalize("NFC");
-        let folderPath;
-        if (isWindows) {
-          // WebView2 reports a dropped File's path through
-          // postMessageWithAdditionalObjects; the shell answers by request id.
-          const pendingPaths = new Map();
-          let nextPathRequest = 0;
-          const settlePath = (id, path) => {
-            const settle = pendingPaths.get(id);
-            if (settle === undefined) return;
-            pendingPaths.delete(id);
-            settle(typeof path === "string" ? path : "");
-          };
-          window.__codexhostSettleDroppedPath = settlePath;
-          // The shell answers from the File alone; the Host checks the name and contents.
-          folderPath = (file) =>
-            new Promise((resolve) => {
-              const webview = window.chrome?.webview;
-              if (
-                !(file instanceof File) ||
-                typeof webview?.postMessageWithAdditionalObjects !== "function"
-              ) {
-                resolve("");
-                return;
-              }
-              const id = ++nextPathRequest;
-              pendingPaths.set(id, resolve);
-              setTimeout(() => settlePath(id, ""), 5000);
-              try {
-                webview.postMessageWithAdditionalObjects(
-                  JSON.stringify({ codexhostDroppedPath: id }),
-                  [file],
-                );
-              } catch {
-                settlePath(id, "");
-              }
-            });
-        } else {
-          // The macOS and Linux drop hooks report the dragged entries before
-          // WebKit dispatches the page's drop event (the script and the drop
-          // travel in order to the same web process); they answer only that
-          // event. The Host checks that each path is the dropped folder.
-          let reported = [];
-          let dropping = false;
-          window.__codexhostReportDroppedPaths = (entries) => {
-            reported = Array.isArray(entries)
-              ? entries
-                  .filter(
-                    (entry) =>
-                      typeof entry?.name === "string" &&
-                      typeof entry?.path === "string" &&
-                      entry.path.length > 0 &&
-                      entry.path.length <= 4096 &&
-                      !/[\u0000-\u001f\u007f]/u.test(entry.path),
-                  )
-                  .slice(0, 256)
-                  .map((entry) => ({ name: nfc(entry.name), path: entry.path }))
-              : [];
-          };
-          window.addEventListener(
-            "drop",
-            () => {
-              dropping = true;
-              setTimeout(() => {
-                dropping = false;
-                reported = [];
-              }, 0);
-            },
-            true,
-          );
-          folderPath = (file) => {
-            if (!dropping || !(file instanceof File)) return Promise.resolve("");
-            // A name two dropped entries share cannot say which one this File is.
-            const named = reported.filter((entry) => entry.name === nfc(file.name));
-            return Promise.resolve(named.length === 1 ? named[0].path : "");
-          };
-        }
-        // Files keep uploading as before: only folders get a path.
-        window.__DSH_HOST_PATHS__ = Object.freeze({ pathFor: () => "", folderPath });
+      // Absolute paths of folders dropped from the desktop, for the exact local
+      // home origin only (never SSH loopback tunnels). The Host checks each path.
+      const nfc = (value) => String(value).normalize("NFC");
+      let folderPath;
+      if (isWindows) {
+        // WebView2 reports a dropped File's path through
+        // postMessageWithAdditionalObjects; the shell answers by request id.
+        const pendingPaths = new Map();
+        let nextPathRequest = 0;
+        const settlePath = (id, path) => {
+          const settle = pendingPaths.get(id);
+          if (settle === undefined) return;
+          pendingPaths.delete(id);
+          settle(typeof path === "string" ? path : "");
+        };
+        window.__codexhostSettleDroppedPath = settlePath;
+        // The shell answers from the File alone; the Host checks the name and contents.
+        folderPath = (file) =>
+          new Promise((resolve) => {
+            const webview = window.chrome?.webview;
+            if (
+              !(file instanceof File) ||
+              typeof webview?.postMessageWithAdditionalObjects !== "function"
+            ) {
+              resolve("");
+              return;
+            }
+            const id = ++nextPathRequest;
+            pendingPaths.set(id, resolve);
+            setTimeout(() => settlePath(id, ""), 5000);
+            try {
+              webview.postMessageWithAdditionalObjects(
+                JSON.stringify({ codexhostDroppedPath: id }),
+                [file],
+              );
+            } catch {
+              settlePath(id, "");
+            }
+          });
+      } else {
+        // The macOS and Linux drop hooks report the dragged entries before
+        // WebKit dispatches the page's drop event (the script and the drop
+        // travel in order to the same web process); they answer only that
+        // event. The Host checks that each path is the dropped folder.
+        let reported = [];
+        let dropping = false;
+        window.__codexhostReportDroppedPaths = (entries) => {
+          reported = Array.isArray(entries)
+            ? entries
+                .filter(
+                  (entry) =>
+                    typeof entry?.name === "string" &&
+                    typeof entry?.path === "string" &&
+                    entry.path.length > 0 &&
+                    entry.path.length <= 4096 &&
+                    !/[\u0000-\u001f\u007f]/u.test(entry.path),
+                )
+                .slice(0, 256)
+                .map((entry) => ({ name: nfc(entry.name), path: entry.path }))
+            : [];
+        };
+        localDropListener = () => {
+          dropping = true;
+          setTimeout(() => {
+            dropping = false;
+            reported = [];
+          }, 0);
+        };
+        window.addEventListener("drop", localDropListener, true);
+        folderPath = (file) => {
+          if (!dropping || !(file instanceof File)) return Promise.resolve("");
+          // A name two dropped entries share cannot say which one this File is.
+          const named = reported.filter((entry) => entry.name === nfc(file.name));
+          return Promise.resolve(named.length === 1 ? named[0].path : "");
+        };
       }
-    }
+      // Files keep uploading as before: only folders get a path.
+      window.__DSH_HOST_PATHS__ = Object.freeze({ pathFor: () => "", folderPath });
+      stopLocalStartupDiagnostics = installLocalStartupDiagnostics();
+    };
+
+    const uninstallLocalBridges = () => {
+      if (!localBridgesInstalled) return;
+      localBridgesInstalled = false;
+      stopLocalStartupDiagnostics?.();
+      stopLocalStartupDiagnostics = null;
+      if (localDropListener) {
+        window.removeEventListener("drop", localDropListener, true);
+        localDropListener = null;
+      }
+      delete window.__codexhostSetDraftInMemory;
+      delete window.__codexhostDispatchNotificationClick;
+      delete window.__codexhostTakeNotificationClick;
+      delete window.__codexhostNotifications;
+      delete window.__codexhostCodexDesktop;
+      delete window.__codexhostFonts;
+      delete window.__codexhostDispatchDownloadEvent;
+      delete window.__codexhostDownloads;
+      delete window.__codexhostDispatchSidebarBrowserEvent;
+      delete window.__codexhostShell;
+      delete window.__codexhostSettleDroppedPath;
+      delete window.__codexhostReportDroppedPaths;
+      delete window.__DSH_HOST_PATHS__;
+    };
+
+    const applyHomeOrigin = (expectedOrigin) => {
+      if (matchesExactHomeOrigin(expectedOrigin)) {
+        installLocalBridges();
+      } else {
+        uninstallLocalBridges();
+      }
+    };
+
+    applyHomeOrigin(homeOrigin);
+    window.__codexhostSyncHomeOrigin = (nonce, expectedOrigin) => {
+      if (
+        typeof homeOriginNonce !== "string" ||
+        homeOriginNonce.length === 0 ||
+        nonce !== homeOriginNonce
+      ) {
+        return;
+      }
+      applyHomeOrigin(expectedOrigin);
+    };
   }
 
   if (isEmbeddedPage) {
@@ -868,107 +1033,6 @@ function __codexhostDesktopShellInit(config) {
       },
       { once: true },
     );
-  }
-
-  if (!isEmbeddedPage && isLoopbackOrigin) {
-    const redacted = "[redacted]";
-    const stripControls = (value) => value.replace(/[\p{Cc}\p{Cs}]/gu, "");
-    const limitField = (value) => Array.from(stripControls(value)).slice(0, 2048).join("");
-    const sanitizeUrl = (value) => {
-      if (typeof value !== "string" || !value) return "";
-      if (value.length > 16384) return redacted;
-      try {
-        const url = new URL(value, document.baseURI);
-        if (url.protocol === "http:" || url.protocol === "https:") {
-          return limitField(url.origin + url.pathname);
-        }
-      } catch {}
-      return redacted;
-    };
-    const sanitizeText = (value) => {
-      if (typeof value !== "string") return "";
-      if (value.length > 16384) return redacted;
-      const clean = stripControls(value)
-        .split(/\s+/)
-        .map((word) => {
-          const slash = word.indexOf("//");
-          if (slash !== -1) {
-            const match = word.slice(0, slash).match(/^([(\[{"']*)(https?:)$/i);
-            return match ? match[1] + sanitizeUrl(word.slice(match[1].length)) : redacted;
-          }
-          return word.split(/[?#]/, 1)[0];
-        })
-        .join(" ");
-      const credentialCheck = clean.replace(/\s/g, "").toLowerCase();
-      if (/token(?:=|%3d)|bearer/i.test(credentialCheck)) return redacted;
-      return limitField(clean);
-    };
-
-    const maxReports = 10;
-    let reports = 0;
-    const mounted = () => Boolean(document.getElementById("root")?.firstChild);
-    const observer = new MutationObserver(() => {
-      if (mounted()) stopReporting();
-    });
-    const stopReporting = () => {
-      observer.disconnect();
-      window.removeEventListener("error", onStartupError, true);
-      window.removeEventListener("unhandledrejection", onStartupRejection);
-    };
-    const position = (value) =>
-      Number.isInteger(value) && value > 0 && value <= 0xffffffff ? value : null;
-    const report = (kind, readDetails) => {
-      if (mounted() || reports >= maxReports) {
-        stopReporting();
-        return;
-      }
-      if (++reports === maxReports) stopReporting();
-      try {
-        const { source, message, stack, line, column } = readDetails();
-        const request = invoke("startup_diagnostic_report", {
-          diagnostic: {
-            kind,
-            page: sanitizeUrl(location.href),
-            source: sanitizeUrl(source),
-            message: sanitizeText(message),
-            stack: sanitizeText(stack),
-            line: position(line),
-            column: position(column),
-          },
-        });
-        if (!request) throw new Error("Desktop IPC unavailable");
-        request.catch(() => console.warn("Desktop startup diagnostic could not be reported"));
-      } catch {
-        console.warn("Desktop startup diagnostic could not be reported");
-      }
-    };
-    const onStartupError = (event) => {
-      if (event instanceof ErrorEvent) {
-        report("error", () => ({
-          source: event.filename,
-          message: event.message,
-          stack: event.error?.stack,
-          line: event.lineno,
-          column: event.colno,
-        }));
-      } else if (event.target instanceof Element) {
-        report("resource-error", () => ({
-          source: event.target.getAttribute("src") || event.target.getAttribute("href"),
-          message: "Startup resource failed to load",
-        }));
-      }
-    };
-    const onStartupRejection = (event) => {
-      report("unhandled-rejection", () => ({
-        message: typeof event.reason === "string" ? event.reason : event.reason?.message,
-        stack: event.reason?.stack,
-      }));
-    };
-    if (!mounted()) {
-      window.addEventListener("error", onStartupError, true);
-      window.addEventListener("unhandledrejection", onStartupRejection);
-      observer.observe(document, { childList: true, subtree: true });
-    }
   }
 
   if (!isEmbeddedPage) {

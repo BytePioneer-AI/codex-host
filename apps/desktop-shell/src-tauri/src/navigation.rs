@@ -245,7 +245,31 @@ pub(crate) fn open_browser(url: &Url) {
     });
 }
 
-pub(crate) fn initialization_script(initial_zoom_percent: u16, boot_id: &str) -> String {
+/// Returns the canonical ASCII origin (`scheme://host[:port]`) for HTTP(S) URLs
+/// without userinfo, matching browser `URL.prototype.origin`.
+pub(crate) fn origin_string(url: &Url) -> Option<String> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let origin = url.origin().ascii_serialization();
+    (origin != "null").then_some(origin)
+}
+
+pub(crate) fn home_origin_sync_script(nonce: &str, home_origin: &str) -> String {
+    let nonce_json = serde_json::to_string(nonce).unwrap_or_else(|_| "\"\"".into());
+    let origin_json = serde_json::to_string(home_origin).unwrap_or_else(|_| "null".into());
+    format!("window.__codexhostSyncHomeOrigin?.({nonce_json}, {origin_json});")
+}
+
+pub(crate) fn initialization_script(
+    initial_zoom_percent: u16,
+    boot_id: &str,
+    home_origin: Option<&str>,
+    home_origin_nonce: &str,
+) -> String {
     let config = serde_json::json!({
         "appOrigin": APP_ORIGIN,
         "onboarding": ONBOARDING,
@@ -257,6 +281,8 @@ pub(crate) fn initialization_script(initial_zoom_percent: u16, boot_id: &str) ->
         "zoomLadder": ZOOM_LADDER,
         "initialZoomPercent": initial_zoom_percent,
         "bootId": boot_id,
+        "homeOrigin": home_origin,
+        "homeOriginNonce": home_origin_nonce,
     });
     format!(
         "window.__CODEXHOST_DESKTOP_SHELL__ = true;\n(() => {{\n{script}\n__codexhostDesktopShellInit({config});\n}})();\n",
@@ -578,7 +604,12 @@ mod tests {
     #[test]
     fn initialization_script_defines_shell_bridges_before_dom_root_access_and_gates_embedded_keys()
     {
-        let script = initialization_script(125, "boot-test-1");
+        let script = initialization_script(
+            125,
+            "boot-test-1",
+            Some("http://127.0.0.1:4400"),
+            "nonce-test-1",
+        );
         let main_page_guard_pos = script
             .find("if (!isEmbeddedPage && !isMainWebPage) return;")
             .expect("init script must skip non-main/preview documents");
@@ -623,6 +654,13 @@ mod tests {
             "notifications and fonts bridges must be explicitly gated to non-embedded pages"
         );
         assert!(
+            script.contains("\"homeOrigin\":\"http://127.0.0.1:4400\"")
+                && script.contains("\"homeOriginNonce\":\"nonce-test-1\"")
+                && script.contains("__codexhostSyncHomeOrigin")
+                && !script.contains("isLoopbackOrigin"),
+            "local-only bridges must be gated by exact homeOrigin instead of loopback hostname"
+        );
+        assert!(
             script.contains("window_visibility_get")
                 && script.contains("codexhost:window-hidden-change")
                 && script.contains("data-codexhost-window-hidden"),
@@ -661,6 +699,33 @@ mod tests {
                 && script.contains("listFamilies()")
                 && script.contains("invoke(\"list_system_fonts\")"),
             "zoom ladder, initial zoom percent, bootId, sidebarBrowser, and fonts bridge must be injected from Rust"
+        );
+    }
+
+    #[test]
+    fn formats_exact_home_origin_and_sync_script_without_userinfo() {
+        let home = Url::parse("http://127.0.0.1:4400/?token=secret").unwrap();
+        assert_eq!(
+            origin_string(&home).as_deref(),
+            Some("http://127.0.0.1:4400")
+        );
+        let ssh = Url::parse("http://127.0.0.1:54321/#token=remote").unwrap();
+        assert_eq!(
+            origin_string(&ssh).as_deref(),
+            Some("http://127.0.0.1:54321")
+        );
+        assert_ne!(origin_string(&home), origin_string(&ssh));
+        assert_eq!(
+            origin_string(&Url::parse("http://user@127.0.0.1:4400/").unwrap()),
+            None
+        );
+        assert_eq!(
+            origin_string(&Url::parse("tauri://localhost/loading.html").unwrap()),
+            None
+        );
+        assert_eq!(
+            home_origin_sync_script("nonce-1", "http://127.0.0.1:4400"),
+            "window.__codexhostSyncHomeOrigin?.(\"nonce-1\", \"http://127.0.0.1:4400\");"
         );
     }
 }

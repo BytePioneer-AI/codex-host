@@ -139,6 +139,7 @@ struct View {
     memory_draft: bool,
     pending_notification: Option<notifications::NotificationClickPayload>,
     home_login: Option<Url>,
+    installed_home_origin: Option<String>,
     active_origin: Option<Url>,
     home_meta: Option<HomeComputerMeta>,
     pending_route: Option<String>,
@@ -201,6 +202,7 @@ struct Shell {
     ensure_web: Sender<()>,
     locale: String,
     boot_id: String,
+    home_origin_nonce: String,
     #[cfg(target_os = "macos")]
     drop_path: Option<std::ffi::CString>,
     #[cfg(target_os = "macos")]
@@ -484,6 +486,87 @@ pub(crate) fn desktop_shell_user_agent() -> String {
     format!("{base} CodexHostShell/{}", env!("CARGO_PKG_VERSION"))
 }
 
+fn random_home_origin_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        bytes = nanos.to_le_bytes();
+    }
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn sync_webview_home_origin(app: &AppHandle, login_url: &Url) {
+    let Some(home_origin) = navigation::origin_string(login_url) else {
+        return;
+    };
+    let shell = app.state::<Shell>();
+    let needs_script = {
+        let mut view = shell.view.lock().unwrap();
+        if view.installed_home_origin.as_deref() == Some(home_origin.as_str()) {
+            false
+        } else {
+            view.installed_home_origin = Some(home_origin.clone());
+            true
+        }
+    };
+    if !needs_script {
+        return;
+    }
+    let Some(webview) = app.get_webview(MAIN) else {
+        return;
+    };
+    let sync_script = navigation::home_origin_sync_script(&shell.home_origin_nonce, &home_origin);
+    #[cfg(target_os = "macos")]
+    {
+        if let (Ok(origin_c), Ok(script_c)) = (
+            std::ffi::CString::new(home_origin),
+            std::ffi::CString::new(sync_script),
+        ) {
+            let _ = webview.with_webview(move |platform| {
+                unsafe extern "C" {
+                    fn codexhost_sync_home_origin(
+                        webview: *mut std::ffi::c_void,
+                        home_origin: *const std::ffi::c_char,
+                        sync_script: *const std::ffi::c_char,
+                    );
+                }
+                unsafe {
+                    codexhost_sync_home_origin(
+                        platform.inner(),
+                        origin_c.as_ptr(),
+                        script_c.as_ptr(),
+                    );
+                }
+            });
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = webview.with_webview(move |platform| {
+            linux_file_drop::add_document_start_script(&platform.inner(), &sync_script);
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = webview.with_webview(move |platform| {
+            let _ =
+                windows_file_drop::add_document_start_script(&platform.controller(), &sync_script);
+        });
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (webview, sync_script);
+    }
+}
+
 fn web_event(app: &AppHandle, event: WebEvent) {
     let shell = app.state::<Shell>();
     if shell.launcher.is_stopping() {
@@ -499,15 +582,18 @@ fn web_event(app: &AppHandle, event: WebEvent) {
             view.home_login = Some(ready.login_url.clone());
             view.web_content_recovery.clear_tripped();
             if viewing_remote && view.pending_route.is_none() {
+                drop(view);
+                sync_webview_home_origin(app, &ready.login_url);
                 return;
             }
             view.page = Page::Web;
             view.active_origin = None;
-            let mut url = ready.login_url;
+            let mut url = ready.login_url.clone();
             if let Some(route) = view.pending_route.take() {
                 navigation::apply_host_route(&mut url, &route);
             }
             drop(view);
+            sync_webview_home_origin(app, &ready.login_url);
             navigate(app, url);
             return;
         }
@@ -769,6 +855,13 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         (zoom.percent(), zoom.scale())
     };
     let boot_id = shell.boot_id.clone();
+    let home_origin_nonce = shell.home_origin_nonce.clone();
+    let initial_home_origin = {
+        let mut view = shell.view.lock().unwrap();
+        let origin = view.home_login.as_ref().and_then(navigation::origin_string);
+        view.installed_home_origin = origin.clone();
+        origin
+    };
     #[cfg(target_os = "macos")]
     let drop_path = shell.drop_path.clone();
 
@@ -791,6 +884,8 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     .initialization_script(navigation::initialization_script(
         initial_zoom_percent,
         &boot_id,
+        initial_home_origin.as_deref(),
+        &home_origin_nonce,
     ));
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false).shadow(true);
@@ -879,15 +974,32 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     }
     #[cfg(target_os = "macos")]
     if let Some(path) = drop_path {
+        let initial_origin_c = initial_home_origin
+            .as_deref()
+            .and_then(|origin| std::ffi::CString::new(origin).ok());
         let install = window.with_webview(move |webview| {
             unsafe extern "C" {
                 fn codexhost_install_file_drop(
                     webview: *mut std::ffi::c_void,
                     directory: *const std::ffi::c_char,
                 );
+                fn codexhost_sync_home_origin(
+                    webview: *mut std::ffi::c_void,
+                    home_origin: *const std::ffi::c_char,
+                    sync_script: *const std::ffi::c_char,
+                );
             }
             // Tauri provides the live WKWebView here. The receiver copies the directory path.
-            unsafe { codexhost_install_file_drop(webview.inner(), path.as_ptr()) };
+            unsafe {
+                codexhost_install_file_drop(webview.inner(), path.as_ptr());
+                if let Some(origin_c) = initial_origin_c {
+                    codexhost_sync_home_origin(
+                        webview.inner(),
+                        origin_c.as_ptr(),
+                        std::ptr::null(),
+                    );
+                }
+            }
         });
         if install.is_err() {
             eprintln!("CodexHost: could not enable macOS file drop staging");
@@ -895,22 +1007,28 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     }
     // Dropped folders' absolute paths (macOS reports them from the hook above).
     #[cfg(target_os = "linux")]
-    if window
-        .with_webview(|webview| linux_file_drop::install(&webview.inner()))
-        .is_err()
     {
-        eprintln!("CodexHost: could not watch dropped folder paths");
+        let drop_app = app.clone();
+        if window
+            .with_webview(move |webview| linux_file_drop::install(&webview.inner(), drop_app))
+            .is_err()
+        {
+            eprintln!("CodexHost: could not watch dropped folder paths");
+        }
     }
     #[cfg(target_os = "windows")]
-    if window
-        .with_webview(|webview| {
-            if let Err(error) = windows_file_drop::install(&webview.controller()) {
-                eprintln!("CodexHost: could not answer dropped folder paths: {error}");
-            }
-        })
-        .is_err()
     {
-        eprintln!("CodexHost: could not answer dropped folder paths");
+        let drop_app = app.clone();
+        if window
+            .with_webview(move |webview| {
+                if let Err(error) = windows_file_drop::install(&webview.controller(), drop_app) {
+                    eprintln!("CodexHost: could not answer dropped folder paths: {error}");
+                }
+            })
+            .is_err()
+        {
+            eprintln!("CodexHost: could not answer dropped folder paths");
+        }
     }
     if let Err(error) = window.set_zoom(initial_scale) {
         eprintln!("CodexHost: could not apply initial desktop shell zoom: {error}");
@@ -2009,6 +2127,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_default()
         .as_nanos();
     let boot_id = format!("{}-{boot_nanos}", std::process::id());
+    let home_origin_nonce = random_home_origin_nonce();
     let zoom = Arc::new(Mutex::new(zoom_controller));
     let zoom_persist = Arc::new(Mutex::new(Some(initial_zoom_percent)));
     let notifications = Arc::new(Mutex::new(notifications_controller));
@@ -2052,6 +2171,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 memory_draft: false,
                 pending_notification: None,
                 home_login: None,
+                installed_home_origin: None,
                 active_origin: None,
                 home_meta: None,
                 pending_route: options.route,
@@ -2060,6 +2180,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ensure_web,
             locale: locale.clone(),
             boot_id,
+            home_origin_nonce,
             #[cfg(target_os = "macos")]
             drop_path,
             #[cfg(target_os = "macos")]
@@ -2198,6 +2319,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let wake = {
                             let mut view = shell.view.lock().unwrap();
                             view.memory_draft = false;
+                            view.installed_home_origin = None;
                             view.wake_after_destroy.take()
                         };
                         if let Some(wake) = wake {
@@ -2559,6 +2681,7 @@ mod tests {
             memory_draft: false,
             pending_notification: Some(target.clone()),
             home_login: Some(login.clone()),
+            installed_home_origin: None,
             active_origin: None,
             home_meta: None,
             pending_route: None,

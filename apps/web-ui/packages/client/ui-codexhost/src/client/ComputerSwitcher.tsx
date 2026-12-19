@@ -493,12 +493,10 @@ export function ComputerSwitcher({
       androidBridge.openHostSwitcher?.();
       return;
     }
-    setMenuOpen((prev) => {
-      const next = !prev;
-      if (next && connected) refreshPeers();
-      return next;
-    });
-  }, [androidBridge, connected, refreshPeers]);
+    const next = !menuOpen;
+    setMenuOpen(next);
+    if (next && connected) refreshPeers();
+  }, [androidBridge, connected, menuOpen, refreshPeers]);
 
   const triggerButton = (
     <Tooltip disabled={wide || menuOpen} label={currentName}>

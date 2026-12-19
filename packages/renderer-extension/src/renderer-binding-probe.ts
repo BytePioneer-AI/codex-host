@@ -951,6 +951,75 @@ function hasUsableModelCatalog(
   return catalog !== undefined && catalog.models.length > 0;
 }
 
+function mergeInspectedAndSessionCatalog(
+  inspected: HarnessModelCatalog | undefined,
+  session: HarnessModelCatalog | undefined,
+  activeModel?: HarnessModelRef,
+): HarnessModelCatalog | undefined {
+  if (!hasUsableModelCatalog(inspected)) {
+    return hasUsableModelCatalog(session) ? session : undefined;
+  }
+  if (!hasUsableModelCatalog(session)) {
+    return inspected;
+  }
+  const thinkingOptions =
+    inspected.thinkingOptions.length > 0
+      ? [...inspected.thinkingOptions]
+      : [...session.thinkingOptions];
+  const thinkingById = new Map(thinkingOptions.map((option) => [option.id, option]));
+  const defaultThinkingOptionId =
+    inspected.thinkingOptions.length > 0
+      ? inspected.defaultThinkingOptionId
+      : session.defaultThinkingOptionId;
+  const thinkingOptionsScope =
+    inspected.thinkingOptions.length > 0
+      ? inspected.thinkingOptionsScope
+      : session.thinkingOptionsScope;
+  const models = inspected.models.map((model) => {
+    if (
+      inspected.thinkingOptions.length === 0 &&
+      session.thinkingOptions.length > 0 &&
+      model.supportedThinkingOptionIds === undefined
+    ) {
+      const sessionMatch = catalogModelForRef(session, model.ref);
+      if (sessionMatch?.supportedThinkingOptionIds) {
+        return { ...model, supportedThinkingOptionIds: sessionMatch.supportedThinkingOptionIds };
+      }
+    }
+    return model;
+  });
+  if (activeModel && !catalogModelForRef({ ...inspected, models, thinkingOptions }, activeModel)) {
+    const activeEntry = catalogModelForRef(session, activeModel);
+    if (activeEntry) {
+      for (const id of activeEntry.supportedThinkingOptionIds ?? []) {
+        if (thinkingById.has(id)) continue;
+        const opt = session.thinkingOptions.find((candidate) => candidate.id === id);
+        if (opt) {
+          thinkingOptions.push(opt);
+          thinkingById.set(id, opt);
+        }
+      }
+      models.push({
+        ...activeEntry,
+        ...(activeEntry.supportedThinkingOptionIds
+          ? {
+              supportedThinkingOptionIds: activeEntry.supportedThinkingOptionIds.filter((id) =>
+                thinkingById.has(id),
+              ),
+            }
+          : {}),
+      });
+    }
+  }
+  return {
+    ...inspected,
+    models,
+    thinkingOptions,
+    ...(defaultThinkingOptionId ? { defaultThinkingOptionId } : {}),
+    ...(thinkingOptionsScope ? { thinkingOptionsScope } : {}),
+  };
+}
+
 function sessionSupportsThinkingSelection(
   catalog: HarnessModelCatalog,
   configuration: HarnessModelSelectionState | undefined,
@@ -2486,11 +2555,15 @@ export function installRendererBindingProbe(
         roleBinding?.configurationPending && roleBinding.role.harnessId === agent
           ? roleBinding.role
           : undefined;
-      const modelCatalog =
-        current.phase === "locked" && mounted.sessionCatalog
-          ? mounted.sessionCatalog
-          : readyInspection!.catalog;
       const previousModel = controller.modelForAgent(mounted.composer, agent);
+      const modelCatalog =
+        !refresh && current.phase === "locked" && mounted.sessionCatalog
+          ? mounted.sessionCatalog
+          : mergeInspectedAndSessionCatalog(
+              readyInspection?.catalog,
+              current.phase === "locked" ? mounted.sessionCatalog : undefined,
+              previousModel,
+            )!;
       const previousModelAvailable =
         previousModel !== undefined &&
         catalogModelForRef(modelCatalog, previousModel) !== undefined;
@@ -2926,6 +2999,7 @@ export function installRendererBindingProbe(
           let modelCatalog = readyInspection?.catalog;
           let sessionCatalogEmpty = false;
           if (threadId) {
+            const previousSessionCatalog = candidate.sessionCatalog;
             const sessionCatalog = await inspectThreadModelCatalog(client, threadId, agent).catch(
               () => undefined,
             );
@@ -2934,11 +3008,24 @@ export function installRendererBindingProbe(
             if (sessionCatalog !== undefined) {
               candidate.sessionCatalog = sessionCatalog;
             }
-            if (readyInspection) {
-              modelCatalog = sessionCatalog ?? modelCatalog;
-            } else if (hasUsableModelCatalog(sessionCatalog)) {
-              modelCatalog = sessionCatalog;
-            } else if (sessionCatalog !== undefined) {
+            const sessionCatalogUpdatedWithExtraModels =
+              readyInspection !== undefined &&
+              hasUsableModelCatalog(sessionCatalog) &&
+              previousSessionCatalog !== undefined &&
+              JSON.stringify(previousSessionCatalog) !== JSON.stringify(sessionCatalog) &&
+              sessionCatalog.models.some(
+                (model) => !catalogModelForRef(readyInspection.catalog, model.ref),
+              );
+            const merged = sessionCatalogUpdatedWithExtraModels
+              ? sessionCatalog
+              : mergeInspectedAndSessionCatalog(
+                  readyInspection?.catalog,
+                  sessionCatalog,
+                  candidate.modelView.selected,
+                );
+            if (merged) {
+              modelCatalog = merged;
+            } else if (!readyInspection && sessionCatalog !== undefined) {
               sessionCatalogEmpty = true;
             }
           }
@@ -3086,7 +3173,8 @@ export function installRendererBindingProbe(
         const sessionCatalog = await inspectThreadModelCatalog(client, threadId, agent);
         if (!isCurrent()) return;
         mounted.sessionCatalog = sessionCatalog;
-        confirmedCatalog = sessionCatalog ?? catalog;
+        confirmedCatalog =
+          mergeInspectedAndSessionCatalog(sessionCatalog, catalog, effectiveModel) ?? catalog;
         if (!catalogModelForRef(confirmedCatalog, effectiveModel)) {
           throw new Error("External Harness activated a Model outside the current catalog");
         }

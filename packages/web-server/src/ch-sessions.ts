@@ -3675,16 +3675,25 @@ export class ChSessions {
       const request = requestOf<
         { sessionId?: string; refresh?: true; harnessId?: string } | undefined
       >(args);
+      const refresh = request?.refresh === true;
       if (typeof request?.sessionId === "string" && request.sessionId.length > 0) {
         const draft = this.drafts.get(request.sessionId);
         if (!draft || draft.canonicalId) {
           const owner = await this.owner(request.sessionId).catch(() => undefined);
+          const targetHarnessId = request?.harnessId ?? (refresh ? owner?.harnessId : undefined);
           if (owner?.owner === "external" && owner.catalog && owner.catalog.models.length > 0) {
-            return this.catalog.sessionModels(owner.harnessId, owner.catalog, owner.effectiveModel);
+            return this.catalog.sessionModels(
+              owner.harnessId,
+              owner.catalog,
+              owner.effectiveModel,
+              refresh,
+              targetHarnessId,
+            );
           }
+          return this.catalog.models(refresh, targetHarnessId);
         }
       }
-      return this.catalog.models(request?.refresh === true, request?.harnessId);
+      return this.catalog.models(refresh, request?.harnessId);
     });
     rpc.register("session/selectModel", async (args) => {
       const { roleSlug: rawRoleSlug, ...request } = requestOf<

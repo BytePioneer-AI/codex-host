@@ -435,4 +435,107 @@ describe("ModelDirectoryResolver per-session catalog isolation", () => {
 
     for (const dispose of disposers) dispose();
   });
+
+  it("forwards refresh: true and harnessId when refreshing an existing non-blank session catalog", async () => {
+    const existingId = SessionId("thread-ag-refresh");
+    const initialCatalog: ModelCatalog = {
+      default: { provider: "antigravity", model: "gemini-3.1-pro" },
+      groups: [
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          models: [{ id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" }],
+        },
+      ],
+      routableProviders: ["antigravity"],
+      failures: [],
+      notInstalled: [],
+    };
+    const refreshedCatalog: ModelCatalog = {
+      ...initialCatalog,
+      groups: [
+        {
+          id: "antigravity",
+          name: "Antigravity CLI",
+          models: [
+            { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
+            { id: "gemini-4-neon", name: "Gemini 4 Neon" },
+          ],
+        },
+      ],
+    };
+
+    let refreshed = false;
+    const modelCatalog = vi.fn(
+      async (request?: { sessionId?: SessionId; refresh?: true; harnessId?: string }) => {
+        if (request?.refresh === true) refreshed = true;
+        return {
+          ok: true as const,
+          value: refreshed ? refreshedCatalog : initialCatalog,
+        };
+      },
+    );
+
+    const projection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: { provider: "antigravity", model: "gemini-3.1-pro" },
+      next: { provider: "antigravity", model: "gemini-3.1-pro" },
+    });
+    const disposers: Array<() => void> = [];
+    const binding = {
+      session: {
+        getSnapshot: () => ({ blank: false }),
+        projections: { faceOf: () => projection },
+      },
+    };
+    const ctx = new Context();
+    Object.assign(ctx, {
+      sessions: {
+        scope: (id: SessionId) =>
+          id === existingId
+            ? {
+                effect: (fn: () => () => void) => {
+                  disposers.push(fn());
+                },
+              }
+            : undefined,
+        binding: (id: SessionId) => (id === existingId ? binding : undefined),
+        subagentAddress: () => undefined,
+      },
+      remote: {
+        $on: () => () => {},
+        session: {
+          modelCatalog,
+          selectModel: vi.fn(async () => ({ ok: true as const, value: undefined })),
+        },
+      },
+      effect: () => () => {},
+    });
+
+    const resolver = new ModelDirectoryResolver(ctx);
+    const existingDir = resolver.directoryFor(existingId);
+    await existingDir.load();
+    expect(
+      existingDir.store
+        .getSnapshot()
+        .groups.find((g) => g.id === "antigravity")
+        ?.models.map((m) => m.id),
+    ).toEqual(["gemini-3.1-pro"]);
+
+    modelCatalog.mockClear();
+    await resolver.refreshModels("antigravity", existingId);
+
+    expect(modelCatalog).toHaveBeenCalledWith({
+      sessionId: existingId,
+      refresh: true,
+      harnessId: "antigravity",
+    });
+    expect(
+      existingDir.store
+        .getSnapshot()
+        .groups.find((g) => g.id === "antigravity")
+        ?.models.map((m) => m.id),
+    ).toEqual(["gemini-3.1-pro", "gemini-4-neon"]);
+
+    for (const dispose of disposers) dispose();
+  });
 });

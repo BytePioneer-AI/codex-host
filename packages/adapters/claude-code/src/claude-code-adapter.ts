@@ -3784,16 +3784,15 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
       };
     }
     const cwd = path.resolve(input.cwd ?? process.cwd());
-    const current = this.#inspectionInFlight.get(cwd);
     if (input.refresh) {
       this.#inspectionCache.clear();
       this.#inspectionInFlight.clear();
-      if (current) this.#inspectionInFlight.set(cwd, current);
     } else {
       const cached = this.#inspectionCache.get(cwd);
       if (cached) return cached;
+      const current = this.#inspectionInFlight.get(cwd);
+      if (current) return current;
     }
-    if (current) return current;
     const inspection = this.#inspectModels(cwd).then((result) => {
       if (result.status === "ready" && this.#inspectionInFlight.get(cwd) === inspection) {
         this.#inspectionCache.set(cwd, result);

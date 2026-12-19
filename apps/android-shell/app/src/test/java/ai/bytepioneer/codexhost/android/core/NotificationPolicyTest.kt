@@ -29,9 +29,10 @@ class NotificationPolicyTest {
     }
 
     @Test fun noStaleAlertsOrForegroundDuplicates() {
-        assertFalse(NotificationPolicy.deliver("a", "b", null, true, true))
+        assertFalse(NotificationPolicy.deliver("a", "b", null, true))
+        assertFalse(NotificationPolicy.deliver("b", "b", null, false))
         fun deliver(target: String?, session: String?, room: String? = null) =
-            NotificationPolicy.deliver("b", "b", target, true, true, session, room)
+            NotificationPolicy.deliver("b", "b", target, true, session, room)
         assertFalse(deliver("session:x", "x"))
         assertTrue(deliver("session:x", "y"))
         assertTrue(deliver("session:x", null))
@@ -39,11 +40,6 @@ class NotificationPolicyTest {
         assertTrue(deliver("session:x", "x", "x"))
         assertFalse(deliver("room:x", "y", "x"))
         assertTrue(deliver("room:x", "x", "y"))
-        assertTrue(NotificationPolicy.deliver("b", "b", null, true, true))
-    }
-
-    @Test fun categoryCannotOverrideMaster() {
-        assertFalse(NotificationPolicy.deliver("a", "a", null, false, true))
-        assertFalse(NotificationPolicy.deliver("a", "a", null, true, false))
+        assertTrue(NotificationPolicy.deliver("b", "b", null, true))
     }
 }

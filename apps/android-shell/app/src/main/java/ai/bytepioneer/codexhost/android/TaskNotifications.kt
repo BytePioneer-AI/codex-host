@@ -1,13 +1,14 @@
 package ai.bytepioneer.codexhost.android
 
-import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
-import ai.bytepioneer.codexhost.android.core.NotificationPolicy
-import ai.bytepioneer.codexhost.android.core.DirectEvent
-import android.view.accessibility.AccessibilityEvent
 import androidx.core.app.NotificationManagerCompat
+import ai.bytepioneer.codexhost.android.core.DirectEvent
+import ai.bytepioneer.codexhost.android.core.HttpNetworkPins
+import ai.bytepioneer.codexhost.android.core.NotificationPolicy
+import java.util.concurrent.ConcurrentHashMap
 
 internal object TaskNotifications {
     val categories = mapOf(
@@ -22,25 +23,33 @@ internal object TaskNotifications {
     var visible: Pair<String, String>? = null
     fun accepts(context: Context, source: String, event: DirectEvent.Alert) = NotificationPolicy.deliver(
         source, current, visible?.takeIf { it.first == source }?.second,
-        enabled(context), kind(context, event.kind), event.session, event.room,
+        enabled(context), event.session, event.room,
     )
-    fun setKind(context: Context, kind: String, value: Boolean) {
-        prefs(context).edit().putBoolean(kind, value).apply()
-    }
-    fun kind(context: Context, kind: String) = prefs(context).getBoolean(kind, true)
 
     // Process-local: do not silently reopen a saved computer after a cold start.
     @Volatile var current: String? = null
         private set
 
-    val httpNetworks = ai.bytepioneer.codexhost.android.core.HttpNetworkPins<Network>()
+    val httpNetworks = HttpNetworkPins<Network>()
+    private val invalidated = ConcurrentHashMap.newKeySet<String>()
 
-    private fun network(context: Context) = context.getSystemService(ConnectivityManager::class.java)?.activeNetwork
-    fun needsConfirmation(context: Context) = current?.let { httpNetworks.needsConfirmation(it, network(context)) } == true
+    fun activeNetwork(context: Context): Network? =
+        context.getSystemService(ConnectivityManager::class.java)?.activeNetwork
+
+    fun needsConfirmation(context: Context) = current?.let { httpNetworks.needsConfirmation(it, activeNetwork(context)) } == true
+
+    fun markInvalid(id: String) {
+        invalidated.add(id)
+    }
+
+    fun isInvalid(id: String): Boolean = invalidated.contains(id)
 
     // Permission callbacks must never authorize a different HTTP network.
     fun confirmAndEnable(context: Context) {
-        current?.let { httpNetworks.confirm(it, network(context)) }
+        current?.let {
+            invalidated.remove(it)
+            httpNetworks.confirm(it, activeNetwork(context))
+        }
         enable(context, true)
     }
 
@@ -50,6 +59,7 @@ internal object TaskNotifications {
     }
 
     fun forget(id: String) {
+        invalidated.remove(id)
         httpNetworks.forget(id)
         if (current == id) current = null
     }
@@ -57,25 +67,10 @@ internal object TaskNotifications {
     fun follow(context: Context, id: String?) {
         current = id
         val target = NotificationPolicy.target(id, enabled(context), NotificationManagerCompat.from(context).areNotificationsEnabled())
-        if (target == null || needsConfirmation(context)) {
-            context.stopService(android.content.Intent(context, DirectNotificationService::class.java))
+        if (target == null || needsConfirmation(context) || isInvalid(target)) {
+            context.stopService(Intent(context, DirectNotificationService::class.java))
         } else if (DirectNotificationService.listening != target) {
             DirectNotificationService.start(context, target)
         }
-    }
-}
-
-// Optional binding only. No event types, window retrieval, screenshots or gesture capabilities.
-internal class NotificationBinding : AccessibilityService() {
-    companion object {
-        @Volatile var bound = false
-            private set
-    }
-    override fun onServiceConnected() { bound = true }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
-    override fun onInterrupt() = Unit
-    override fun onDestroy() {
-        bound = false
-        super.onDestroy()
     }
 }

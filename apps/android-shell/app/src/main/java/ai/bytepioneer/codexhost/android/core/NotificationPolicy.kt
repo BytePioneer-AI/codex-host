@@ -29,9 +29,9 @@ internal object NotificationPolicy {
 
     fun deliver(
         source: String, current: String?, visible: String?, enabled: Boolean,
-        category: Boolean, session: String? = null, room: String? = null,
+        session: String? = null, room: String? = null,
     ): Boolean {
-        if (!enabled || !category || source != current) return false
+        if (!enabled || source != current) return false
         return visible == null || visible != destination(session, room)
     }
 }

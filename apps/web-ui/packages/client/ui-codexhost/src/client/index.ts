@@ -770,7 +770,7 @@ export function apply(ctx: ClientContext): void {
     const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
     let retrying = false;
     void navigateRelatedLink(input, signal, {
-      openSession: (id) => face.openSession(id),
+      openSession: (id) => ctx.uiWorkspace.openSession(id as SessionId, signal),
       openRelated,
       showUnavailable: (offline) => {
         if (offline && typeof input === "string") {
@@ -786,7 +786,7 @@ export function apply(ctx: ClientContext): void {
             catalog.ids.includes(id) &&
             catalog.byId[id]?.origin !== "subagent"
           ) {
-            face.openSession(id);
+            ctx.uiWorkspace.openSession(id, signal);
             return;
           }
         }

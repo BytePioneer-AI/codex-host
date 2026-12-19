@@ -223,7 +223,10 @@ internal class DirectNotificationService : Service() {
                             private fun finish(invalid: Boolean) {
                                 main.post verified@{
                                     if (socket !== webSocket) return@verified
-                                    if (invalid) clearAlerts(this@DirectNotificationService, id)
+                                    if (invalid) {
+                                        TaskNotifications.markInvalid(id)
+                                        clearAlerts(this@DirectNotificationService, id)
+                                    }
                                     finishListening(R.string.notify_failed)
                                 }
                             }

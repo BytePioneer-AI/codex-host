@@ -19,6 +19,29 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { DiffWordRange } from "./git-diff-parser.ts";
 import type { GitDiffCommentPayload, GitDiffViewLabels } from "./git-types.ts";
+import { callRoomFeedback, isRoomFeedbackUnsupportedError } from "./room-feedback-api.ts";
+import { useGitDiffFeedback } from "./room-feedback-context.ts";
+import {
+  applyRoomFeedbackPreviewResult,
+  applyRoomFeedbackRequestFailure,
+  applyRoomFeedbackSendResult,
+  beginRoomFeedbackPreview,
+  beginRoomFeedbackSend,
+  buildRoomFeedbackPreviewParams,
+  buildRoomFeedbackSendParams,
+  canConfirmRoomFeedbackSend,
+  canDraftRoomFeedback,
+  clearRoomFeedbackFlow,
+  createRoomFeedbackFlowState,
+  isRoomFeedbackRangeEligible,
+  roomFeedbackIdentityKey,
+  roomFeedbackRequiresReselection,
+  roomFeedbackSelectionKey,
+  shouldAutoResubmitRoomFeedback,
+  shouldClearRoomFeedback,
+  type RoomFeedbackBlockKind,
+  type RoomFeedbackFlowState,
+} from "./room-feedback-model.ts";
 import css from "./GitDiffView.module.css";
 
 export interface CommentSelection {
@@ -177,6 +200,23 @@ export interface InlineCommentComposerProps {
   readonly onCancel: () => void;
 }
 
+function blockMessage(kind: RoomFeedbackBlockKind, labels: GitDiffViewLabels): string {
+  switch (kind) {
+    case "stale":
+      return labels.feedbackStale;
+    case "ambiguous":
+      return labels.feedbackAmbiguous;
+    case "unavailable":
+      return labels.feedbackUnavailable;
+    case "unknown":
+      return labels.feedbackUnknown;
+    case "unsupported":
+      return labels.feedbackUnavailable;
+    default:
+      return labels.feedbackFailed;
+  }
+}
+
 export function InlineCommentComposer({
   path,
   selection,
@@ -186,9 +226,27 @@ export function InlineCommentComposer({
   onCancel,
 }: InlineCommentComposerProps): ReactNode {
   const [note, setNote] = useState("");
+  const [flow, setFlow] = useState<RoomFeedbackFlowState>(createRoomFeedbackFlowState);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
+  const inFlightRef = useRef(false);
+  const requestGenRef = useRef(0);
   const inputId = useId();
+  const feedback = useGitDiffFeedback();
+
+  const identity = feedback.identity;
+  const identityKey = identity ? roomFeedbackIdentityKey(identity) : undefined;
+  const trimmedNote = note.trim();
+  const selectionKey =
+    identityKey === undefined
+      ? undefined
+      : roomFeedbackSelectionKey({
+          identityKey,
+          side: selection.side,
+          lineStart: selection.lineStart,
+          lineEnd: selection.lineEnd,
+          note: trimmedNote,
+        });
 
   useEffect(() => {
     const el = inputRef.current;
@@ -202,26 +260,112 @@ export function InlineCommentComposer({
     };
   }, []);
 
+  useEffect(() => {
+    if (
+      shouldClearRoomFeedback(flow, {
+        identityKey,
+        selectionKey,
+      })
+    ) {
+      requestGenRef.current += 1;
+      inFlightRef.current = false;
+      setFlow(clearRoomFeedbackFlow());
+    }
+  }, [flow, identityKey, selectionKey]);
+
   const rangeLabel =
     selection.lineStart === selection.lineEnd
       ? `L${selection.lineStart}`
       : `L${selection.lineStart}–L${selection.lineEnd}`;
 
-  const submit = (): void => {
-    const trimmed = note.trim();
-    if (!trimmed) return;
+  const quoteToChat = (): void => {
+    if (!trimmedNote) return;
     onSubmit({
       path,
       lineStart: selection.lineStart,
       lineEnd: selection.lineEnd,
       side: selection.side,
       codeSnippet,
-      note: trimmed,
+      note: trimmedNote,
     });
+  };
+
+  const draftForOwner = (): void => {
+    if (inFlightRef.current || flow.phase === "previewing" || flow.phase === "sending") return;
+    if (
+      !identity ||
+      !identityKey ||
+      !selectionKey ||
+      !canDraftRoomFeedback({
+        identity,
+        lineStart: selection.lineStart,
+        lineEnd: selection.lineEnd,
+        note: trimmedNote,
+        phase: flow.phase,
+        unsupported: feedback.unsupported,
+      })
+    ) {
+      return;
+    }
+    const params = buildRoomFeedbackPreviewParams({
+      identity,
+      side: selection.side,
+      lineStart: selection.lineStart,
+      lineEnd: selection.lineEnd,
+      note: trimmedNote,
+    });
+    if (!params) return;
+    const next = beginRoomFeedbackPreview(flow, { identityKey, selectionKey });
+    if (next.phase !== "previewing") return;
+    const gen = ++requestGenRef.current;
+    inFlightRef.current = true;
+    setFlow(next);
+    void callRoomFeedback(params)
+      .then((result) => {
+        if (requestGenRef.current !== gen) return;
+        setFlow((current) => applyRoomFeedbackPreviewResult(current, result));
+      })
+      .catch((error: unknown) => {
+        if (requestGenRef.current !== gen) return;
+        const failed = applyRoomFeedbackRequestFailure(next, error, "preview");
+        if (failed.block === "unsupported" || isRoomFeedbackUnsupportedError(error)) {
+          feedback.onUnsupported();
+        }
+        setFlow(failed);
+      })
+      .finally(() => {
+        if (requestGenRef.current === gen) inFlightRef.current = false;
+      });
+  };
+
+  const confirmSend = (): void => {
+    if (inFlightRef.current) return;
+    if (!canConfirmRoomFeedbackSend(flow) || !flow.preview) return;
+    const params = buildRoomFeedbackSendParams(flow.preview.previewId);
+    if (!params) return;
+    const next = beginRoomFeedbackSend(flow);
+    if (next.phase !== "sending" || shouldAutoResubmitRoomFeedback(next)) return;
+    const gen = ++requestGenRef.current;
+    inFlightRef.current = true;
+    setFlow(next);
+    void callRoomFeedback(params)
+      .then((result) => {
+        if (requestGenRef.current !== gen) return;
+        setFlow((current) => applyRoomFeedbackSendResult(current, result));
+        if (result.status === "sent") onCancel();
+      })
+      .catch((error: unknown) => {
+        if (requestGenRef.current !== gen) return;
+        setFlow(applyRoomFeedbackRequestFailure(next, error, "send"));
+      })
+      .finally(() => {
+        if (requestGenRef.current === gen) inFlightRef.current = false;
+      });
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.nativeEvent.isComposing || compositionRef.current?.guards(event.nativeEvent)) return;
+    if (event.repeat) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -230,9 +374,40 @@ export function InlineCommentComposer({
     }
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
-      submit();
+      if (flow.phase === "preview" || flow.phase === "previewing" || flow.phase === "sending") {
+        return;
+      }
+      quoteToChat();
     }
   };
+
+  const handleActionKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
+  const showDraft =
+    !feedback.unsupported &&
+    identity !== undefined &&
+    flow.phase !== "preview" &&
+    flow.phase !== "previewing" &&
+    flow.phase !== "sending" &&
+    flow.phase !== "blocked" &&
+    flow.phase !== "sent";
+  const rangeTooLong = !isRoomFeedbackRangeEligible(selection.lineStart, selection.lineEnd);
+  const draftEnabled = canDraftRoomFeedback({
+    identity,
+    lineStart: selection.lineStart,
+    lineEnd: selection.lineEnd,
+    note: trimmedNote,
+    phase: flow.phase === "preview" ? "idle" : flow.phase,
+    unsupported: feedback.unsupported,
+  });
+  const preview = flow.phase === "preview" ? flow.preview : undefined;
+  const busy = flow.phase === "previewing" || flow.phase === "sending";
+  const noteLocked = busy || flow.phase === "sent";
 
   return (
     <div
@@ -251,16 +426,89 @@ export function InlineCommentComposer({
         value={note}
         placeholder={labels.commentPlaceholder}
         rows={2}
-        onChange={(event) => setNote(event.target.value)}
+        disabled={noteLocked || roomFeedbackRequiresReselection(flow)}
+        onChange={(event) => {
+          const nextNote = event.target.value;
+          setNote(nextNote);
+          if (flow.phase !== "idle" && flow.phase !== "previewing") {
+            requestGenRef.current += 1;
+            inFlightRef.current = false;
+            setFlow(clearRoomFeedbackFlow());
+          }
+        }}
         onKeyDown={handleKeyDown}
       />
-      <div className={css.commentActions}>
-        <Button size="sm" variant="ghost" onClick={onCancel}>
+      {rangeTooLong && identity !== undefined ? (
+        <div className={css.commentStatus} role="status">
+          {labels.feedbackRangeTooLong}
+        </div>
+      ) : null}
+      {flow.phase === "previewing" ? (
+        <div className={css.commentStatus} role="status">
+          {labels.feedbackPreviewing}
+        </div>
+      ) : null}
+      {preview ? (
+        <dl className={css.commentPreview} aria-live="polite">
+          {preview.roomTitle ? (
+            <>
+              <dt>{labels.feedbackRoom}</dt>
+              <dd title={preview.roomTitle}>{preview.roomTitle}</dd>
+            </>
+          ) : null}
+          <dt>{labels.feedbackOwner}</dt>
+          <dd title={preview.owner}>{preview.owner}</dd>
+          <dt>{labels.feedbackThread}</dt>
+          <dd title={preview.threadId}>{preview.threadId}</dd>
+          <dt>{labels.feedbackTask}</dt>
+          <dd title={preview.deliverable}>{preview.deliverable}</dd>
+          <dt>{labels.feedbackRange}</dt>
+          <dd>
+            {preview.path} {preview.rangeLabel}
+            {preview.branch ? ` · ${preview.branch}` : ""}
+          </dd>
+          <dt>{labels.feedbackMessage}</dt>
+          <dd className={css.commentPreviewMessage}>{preview.message}</dd>
+        </dl>
+      ) : null}
+      {flow.block ? (
+        <div className={css.commentStatus} role="alert">
+          {blockMessage(flow.block, labels)}
+          {roomFeedbackRequiresReselection(flow) ? ` ${labels.feedbackReselect}` : ""}
+        </div>
+      ) : null}
+      <div className={css.commentActions} onKeyDown={handleActionKeyDown}>
+        <Button size="sm" variant="ghost" onClick={onCancel} disabled={flow.phase === "sending"}>
           {labels.cancel}
         </Button>
-        <Button size="sm" variant="primary" disabled={note.trim().length === 0} onClick={submit}>
+        <Button
+          size="sm"
+          variant={preview ? "ghost" : "primary"}
+          disabled={trimmedNote.length === 0 || busy}
+          onClick={quoteToChat}
+        >
           {labels.sendToChat}
         </Button>
+        {showDraft ? (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!draftEnabled || busy}
+            onClick={draftForOwner}
+          >
+            {labels.draftForOwner}
+          </Button>
+        ) : null}
+        {preview ? (
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!canConfirmRoomFeedbackSend(flow)}
+            onClick={confirmSend}
+          >
+            {labels.feedbackSend}
+          </Button>
+        ) : null}
       </div>
     </div>
   );

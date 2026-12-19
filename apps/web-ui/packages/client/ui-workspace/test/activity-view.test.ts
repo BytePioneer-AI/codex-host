@@ -8,6 +8,15 @@ import type { SessionStatus } from "@deepseek-ai/dsh-client-ui-session/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { SidebarGroupRoomItem } from "../src/client/contract/slots.ts";
 import {
+  activityNextRequestKindLocaleKey,
+  collectReachablePendingUnderParent,
+  compareActivityNextRequests,
+  isPendingSessionReachable,
+  selectOldestPendingUnderParent,
+  shouldActivateNextRequest,
+  type ActivityNextRequest,
+} from "../src/client/activity-next-request.ts";
+import {
   activityPriorityOf,
   collectUnreadSessionIds,
   deriveActivityView,
@@ -20,6 +29,7 @@ import {
 } from "../src/client/rows/host-scope-filter.ts";
 import {
   deriveThreadForest,
+  type SessionNode,
   type SessionRowState,
   type SessionStatuses,
 } from "../src/client/tree.ts";
@@ -97,6 +107,8 @@ function makeStatuses(
         running?: boolean;
         completionUnread?: boolean;
         pendingKind?: "approval" | "plan-review" | "question";
+        key?: string;
+        pendingSince?: number;
       }
     >
   >,
@@ -107,10 +119,15 @@ function makeStatuses(
     map.set(id, {
       running: entry.running ?? false,
       completionUnread: entry.completionUnread ?? false,
+      ...(entry.pendingSince === undefined ? {} : { pendingSince: entry.pendingSince }),
       pendingInteraction:
         entry.pendingKind === undefined
           ? undefined
-          : ({ kind: entry.pendingKind } as SessionStatus["pendingInteraction"]),
+          : ({
+              kind: entry.pendingKind,
+              key: entry.key ?? `key:${key}`,
+              sessionId: id,
+            } as SessionStatus["pendingInteraction"]),
     } as SessionStatus);
   }
   return map;
@@ -175,6 +192,30 @@ const defaultRowState: SessionRowState = {
 };
 
 describe("deriveActivityView", () => {
+  it("omits hidden requests even for pinned group seats", () => {
+    const list = makeList([
+      makeSession("room"),
+      makeSession("hidden", { parent: "room" }),
+      makeSession("visible", { parent: "room" }),
+    ]);
+    const statuses = makeStatuses({
+      hidden: { pendingKind: "approval", pendingSince: 1 },
+      visible: { pendingKind: "question", pendingSince: 2 },
+    });
+    const view = deriveActivityView(
+      list,
+      { ...defaultRowState, pinnedSessionIds: [SessionId("hidden")] },
+      statuses,
+      [makeRoom("group", { memberThreadIds: ["hidden"], hiddenMemberThreadIds: ["hidden"] })],
+    );
+    // The group retains its pending indicator, but only the visible request is reachable
+    // from a standalone row, even when the hidden member has an older request.
+    expect(view.pendingCount).toBe(2);
+    expect(view.entries.filter((entry) => entry.kind === "group")).toHaveLength(1);
+    expect(view.rows.map((row) => row.id)).toEqual([SessionId("room")]);
+    expect(view.rows).toHaveLength(1);
+    expect(selectOldestPendingUnderParent(view.rows[0]!, statuses)?.sessionId).toBe("visible");
+  });
   it("filters to pending, running (including subagents), and unread sessions while excluding idle, blank, subagent, and archived rows", () => {
     const list = makeList(
       [
@@ -1315,5 +1356,204 @@ describe("deriveActivityView", () => {
     expect(
       deriveActivityView(list, defaultRowState, pendingStatuses, [runningRoom]).entries,
     ).toEqual([]);
+  });
+});
+
+describe("activity next request", () => {
+  function parentNode(
+    list: SessionListState,
+    statuses: SessionStatuses,
+    parentKey: string,
+  ): SessionNode {
+    const projection = deriveActivityView(list, defaultRowState, statuses);
+    const node = projection.rows.find((row) => row.id === SessionId(parentKey));
+    expect(node).toBeDefined();
+    return node!;
+  }
+
+  it("selects the oldest pending child with updatedAt and sessionId tie-breakers", () => {
+    const list = makeList([
+      makeSession("parent", { updatedAt: 1000 }),
+      makeSession("child-b", { parent: "parent", updatedAt: 300 }),
+      makeSession("child-a", { parent: "parent", updatedAt: 200 }),
+      makeSession("child-c", { parent: "parent", updatedAt: 200 }),
+    ]);
+    const statuses = makeStatuses({
+      "child-b": { pendingKind: "question", key: "q-b" },
+      "child-a": { pendingKind: "approval", key: "a-a" },
+      "child-c": { pendingKind: "plan-review", key: "p-c" },
+    });
+    const oldest = selectOldestPendingUnderParent(parentNode(list, statuses, "parent"), statuses);
+    expect(oldest).toMatchObject({
+      sessionId: SessionId("child-a"),
+      kind: "approval",
+      interactionKey: "a-a",
+      parentId: SessionId("parent"),
+      sortAt: 200,
+    });
+    expect(activityNextRequestKindLocaleKey(oldest!.kind)).toBe("permission");
+  });
+
+  it("prefers an explicit pending timestamp over session updatedAt", () => {
+    const list = makeList([
+      makeSession("parent", { updatedAt: 1000 }),
+      makeSession("newer-session", { parent: "parent", updatedAt: 900 }),
+      makeSession("older-session", { parent: "parent", updatedAt: 100 }),
+    ]);
+    const statuses = makeStatuses({
+      "newer-session": { pendingKind: "question", key: "q-new", pendingSince: 50 },
+      "older-session": { pendingKind: "approval", key: "a-old", pendingSince: 80 },
+    });
+    expect(
+      selectOldestPendingUnderParent(parentNode(list, statuses, "parent"), statuses),
+    ).toMatchObject({
+      sessionId: SessionId("newer-session"),
+      interactionKey: "q-new",
+      sortAt: 50,
+    });
+  });
+
+  it("skips offline peers and non-openable seats while keeping connected hosts", () => {
+    const base = {
+      blank: false as const,
+      running: false,
+      runningSubagentCount: 0,
+      completed: false,
+      pinned: false,
+      archived: false,
+    };
+    const offline: SessionNode = {
+      ...base,
+      id: SessionId("offline"),
+      title: "Offline twin",
+      pendingInteraction: "approval",
+      updatedAt: 1,
+      remote: { hostId: "remote-peer:dead", displayName: "Dead Node", state: "offline" },
+    };
+    expect(isPendingSessionReachable(offline)).toBe(false);
+    expect(
+      isPendingSessionReachable({
+        ...offline,
+        id: SessionId("hidden"),
+        remote: undefined,
+        groupMemberFallback: { displayName: "Hidden", openable: false },
+      }),
+    ).toBe(false);
+
+    const alive: SessionNode = {
+      ...base,
+      id: SessionId("alive"),
+      title: "Alive",
+      pendingInteraction: "question",
+      updatedAt: 50,
+      remote: { hostId: "remote-peer:alive", displayName: "Alive", state: "connected" },
+    };
+    const dead: SessionNode = {
+      ...base,
+      id: SessionId("dead"),
+      title: "Dead",
+      pendingInteraction: "approval",
+      updatedAt: 10,
+      remote: { hostId: "remote-peer:dead", displayName: "Dead", state: "offline" },
+    };
+    const parent: SessionNode = {
+      ...base,
+      id: SessionId("parent"),
+      title: "parent",
+      updatedAt: 100,
+      tree: {
+        parentId: null,
+        depth: 0,
+        children: [alive, dead].map((node) => ({
+          ...node,
+          tree: {
+            parentId: SessionId("parent"),
+            depth: 1,
+            children: [],
+            descendantIds: [],
+            descendantCount: 0,
+            updatedAt: node.updatedAt,
+            activity: { running: 0, pendingInteraction: 0, completed: 0 },
+          },
+        })),
+        descendantIds: [alive.id, dead.id],
+        descendantCount: 2,
+        updatedAt: 100,
+        activity: { running: 0, pendingInteraction: 2, completed: 0 },
+      },
+    };
+    const statuses = makeStatuses({
+      alive: { pendingKind: "question", key: "alive-q" },
+      dead: { pendingKind: "approval", key: "dead-a" },
+    });
+    const reachable = collectReachablePendingUnderParent(parent, statuses);
+    expect(reachable.map((item) => item.sessionId)).toEqual([SessionId("alive")]);
+    expect(reachable[0]?.hostDisplayName).toBe("Alive");
+    expect(selectOldestPendingUnderParent(parent, statuses)?.interactionKey).toBe("alive-q");
+    expect(activityNextRequestKindLocaleKey("question")).toBe("question");
+    expect(activityNextRequestKindLocaleKey("plan-review")).toBe("planReview");
+  });
+
+  it("keeps duplicate owner labels distinct by session id and blocks repeated activation", () => {
+    const list = makeList([
+      makeSession("parent", { updatedAt: 100 }),
+      { ...makeSession("left", { parent: "parent", updatedAt: 40 }), title: "Reviewer" },
+      { ...makeSession("right", { parent: "parent", updatedAt: 50 }), title: "Reviewer" },
+    ]);
+    const statuses = makeStatuses({
+      left: { pendingKind: "approval", key: "left-a" },
+      right: { pendingKind: "approval", key: "right-a" },
+    });
+    const all = collectReachablePendingUnderParent(parentNode(list, statuses, "parent"), statuses);
+    expect(all).toHaveLength(2);
+    const staleParent = parentNode(list, statuses, "parent");
+    expect(
+      selectOldestPendingUnderParent(staleParent, makeStatuses({ left: {}, right: {} })),
+    ).toBeUndefined();
+    expect(selectOldestPendingUnderParent(staleParent, new Map())).toBeUndefined();
+    expect(
+      shouldActivateNextRequest(
+        {
+          parentId: staleParent.id,
+          sessionId: all[0]!.sessionId,
+          interactionKey: all[1]!.interactionKey,
+        },
+        staleParent.id,
+        all[1],
+      ),
+    ).toBe(true);
+    expect(new Set(all.map((item) => item.ownerLabel))).toEqual(new Set(["Reviewer"]));
+    expect(
+      selectOldestPendingUnderParent(parentNode(list, statuses, "parent"), statuses)?.sessionId,
+    ).toBe(SessionId("left"));
+
+    const candidate: ActivityNextRequest = {
+      sessionId: SessionId("child"),
+      kind: "question",
+      interactionKey: "q-1",
+      ownerLabel: "child",
+      parentId: SessionId("parent"),
+      hostId: undefined,
+      hostDisplayName: undefined,
+      sortAt: 1,
+    };
+    expect(shouldActivateNextRequest(undefined, SessionId("parent"), candidate)).toBe(true);
+    expect(
+      shouldActivateNextRequest(
+        { parentId: SessionId("parent"), sessionId: candidate.sessionId, interactionKey: "q-1" },
+        SessionId("parent"),
+        candidate,
+      ),
+    ).toBe(false);
+    expect(
+      shouldActivateNextRequest(
+        { parentId: SessionId("parent"), sessionId: candidate.sessionId, interactionKey: "q-1" },
+        SessionId("parent"),
+        { ...candidate, interactionKey: "q-2" },
+      ),
+    ).toBe(true);
+    expect(
+      compareActivityNextRequests(candidate, { ...candidate, sessionId: SessionId("d") }),
+    ).toBeLessThan(0);
   });
 });

@@ -164,7 +164,7 @@ export class HostRpcError extends Error {
   }
 }
 
-async function callHostRpc<T>(
+export async function callHostRpc<T>(
   method: string,
   params: Record<string, unknown>,
   signal: AbortSignal,

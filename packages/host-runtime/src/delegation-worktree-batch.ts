@@ -1,0 +1,334 @@
+import { createHash } from "node:crypto";
+import { realpath, stat } from "node:fs/promises";
+import path from "node:path";
+import type { DelegationStatus } from "@codexhost/mapping-store";
+import {
+  hostThreadIdSchema,
+  overlappingWorktreeOwners,
+  type WorktreeLaunchParams,
+  type WorktreeLaunchResult,
+  type WorktreePreviewParams,
+  type WorktreePreviewResult,
+} from "@codexhost/shared-contracts";
+
+import { delegationWorktreeTarget, readGit } from "./delegation-worktree.js";
+import {
+  DelegationControlError,
+  type DelegationStartInput,
+  type DelegationStartResult,
+} from "./delegation-types.js";
+import { isSyntheticOrigin } from "./external-client-origin.js";
+import { taskDigest } from "./harness-delegation-coordinator.js";
+
+type Issue = WorktreePreviewResult["targets"][number]["issues"][number];
+type LaunchRow = Extract<WorktreeLaunchResult, { status: "result" }>["targets"][number];
+type DraftTarget = WorktreePreviewParams["targets"][number];
+
+/** A persisted delegation recorded under a request ID. */
+export interface RecordedWorktreeChild {
+  status: DelegationStatus;
+  threadId: string;
+  parentThreadId: string;
+  harnessId: string;
+  taskDigest: string;
+}
+
+export interface WorktreeBatchDependencies {
+  environment(): NodeJS.ProcessEnv;
+  /** Local workspace of an existing parent Thread, resolved by the Host and never by the client. */
+  parentCwd(parentThreadId: string): Promise<string | undefined>;
+  /** Execution Host of the parent when it does not run on this machine (e.g. Desktop SSH). */
+  executionHostId(parentThreadId: string): string | undefined;
+  /** The Host's normal delegation start; it creates the worktree itself. */
+  start(input: DelegationStartInput): Promise<DelegationStartResult>;
+  /** The durable delegation already recorded for this request ID, if any. */
+  findRequest(requestId: string): Promise<RecordedWorktreeChild | null>;
+}
+
+interface Source {
+  readonly root: string;
+  readonly base: string;
+}
+
+function unsupported(message: string): DelegationControlError {
+  return new DelegationControlError("INVALID_ARGUMENT", message);
+}
+
+async function exists(target: string): Promise<boolean> {
+  return stat(target).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** Git refuses `a` beside `a/b`; case-insensitive file systems also conflate `A` and `a`. */
+function branchesCollide(left: string, right: string): boolean {
+  const fold = process.platform === "win32" || process.platform === "darwin";
+  const a = fold ? left.toLowerCase() : left;
+  const b = fold ? right.toLowerCase() : right;
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/** Per-child request ID: one launch ID plus the draft's target ID. */
+export function worktreeChildRequestId(requestId: string, targetId: string): string {
+  return `${requestId}:${targetId}`;
+}
+
+function launchFingerprint(params: WorktreeLaunchParams): string {
+  const { requestId: _requestId, ...payload } = params;
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+}
+
+/**
+ * Read-only isolation preview and confirmed launch for a multi-agent delegation draft. Preview
+ * never fetches, initializes, creates folders, probes writes, runs hooks or writes the index.
+ */
+export class WorktreeBatch {
+  readonly #deps: WorktreeBatchDependencies;
+  readonly #launches = new Map<
+    string,
+    { fingerprint: string; result: Promise<WorktreeLaunchResult> }
+  >();
+
+  constructor(deps: WorktreeBatchDependencies) {
+    this.#deps = deps;
+  }
+
+  async preview(params: WorktreePreviewParams): Promise<WorktreePreviewResult> {
+    const source = await this.#source(params.parentThreadId);
+    return this.#plan(params, source);
+  }
+
+  /** Concurrent or repeated calls with one request ID share a single outcome; nothing is retried. */
+  launch(params: WorktreeLaunchParams): Promise<WorktreeLaunchResult> {
+    const fingerprint = launchFingerprint(params);
+    const existing = this.#launches.get(params.requestId);
+    if (existing) {
+      return existing.fingerprint === fingerprint
+        ? existing.result
+        : Promise.reject(unsupported("This request ID was already used for a different launch"));
+    }
+    const result = this.#launch(params);
+    this.#launches.set(params.requestId, { fingerprint, result });
+    // A stale or rejected request dispatched nothing, so the same ID may be confirmed again.
+    void result.then(
+      (outcome) => {
+        if (outcome.status === "stale") this.#launches.delete(params.requestId);
+      },
+      () => this.#launches.delete(params.requestId),
+    );
+    return result;
+  }
+
+  async #launch(params: WorktreeLaunchParams): Promise<WorktreeLaunchResult> {
+    const source = await this.#source(params.parentThreadId);
+    const recorded = await Promise.all(
+      params.targets.map((target) =>
+        this.#deps.findRequest(worktreeChildRequestId(params.requestId, target.id)),
+      ),
+    );
+    if (recorded.some((child) => child !== null)) return this.#replay(params, source, recorded);
+    const preview = await this.#plan(params, source);
+    if (preview.revision !== params.revision) return { status: "stale" };
+    if (preview.targets.some((target) => target.issues.length > 0))
+      throw unsupported("Resolve the preview conflicts before launching");
+    const rows: LaunchRow[] = [];
+    for (const target of params.targets) {
+      const planned = preview.targets.find((row) => row.id === target.id)!;
+      rows.push(await this.#startOne(params, target, planned.path, source));
+    }
+    return { status: "result", targets: rows };
+  }
+
+  /** Report a launch whose children were already recorded, after a lost response or restart. */
+  async #replay(
+    params: WorktreeLaunchParams,
+    source: Source,
+    recorded: readonly (RecordedWorktreeChild | null)[],
+  ): Promise<WorktreeLaunchResult> {
+    const planned = await Promise.all(
+      params.targets.map((target) => this.#target(source.root, target.branch)),
+    );
+    // Verify every record before reporting any, so a reused ID never reveals another launch.
+    for (const [index, child] of recorded.entries()) {
+      const target = params.targets[index]!;
+      if (
+        child &&
+        (child.parentThreadId !== params.parentThreadId ||
+          child.harnessId !== target.harnessId ||
+          child.taskDigest !==
+            taskDigest(
+              { task: target.task, cwd: planned[index]!, model: undefined },
+              target.harnessId === "codex" ? "native" : "external",
+            ))
+      )
+        throw unsupported("This request ID was already used for a different launch");
+    }
+    const targets = await Promise.all(
+      params.targets.map(async (target, index): Promise<LaunchRow> => {
+        const child = recorded[index];
+        const row = { id: target.id, branch: target.branch, path: planned[index]! };
+        // A durable creating record precedes dispatch. It cannot prove that a turn started.
+        return child && (child.status === "running" || child.status === "completed")
+          ? { ...row, status: "started", threadId: hostThreadIdSchema.parse(child.threadId) }
+          : {
+              ...row,
+              status: "unknown",
+              retained: await exists(row.path),
+              message: "This launch was already submitted; its outcome for this target is unknown",
+            };
+      }),
+    );
+    return { status: "result", targets };
+  }
+
+  async #startOne(
+    params: WorktreeLaunchParams,
+    target: DraftTarget,
+    plannedPath: string,
+    source: Source,
+  ): Promise<LaunchRow> {
+    const row = { id: target.id, branch: target.branch, path: plannedPath };
+    const failed = (message: string, retained: boolean): LaunchRow => ({
+      ...row,
+      status: "failed",
+      retained,
+      message: message.slice(0, 512) || "Start failed",
+    });
+    // Earlier siblings may have changed the repository; recheck this child's plan before mutation.
+    try {
+      const head = await readGit(source.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+      const current = await this.#target(source.root, target.branch);
+      const occupied = await exists(plannedPath);
+      if (head !== source.base || current !== plannedPath || occupied)
+        return failed(
+          occupied
+            ? "The destination changed after preview. The existing folder was left untouched."
+            : "The repository changed after preview. Nothing was started.",
+          occupied,
+        );
+    } catch (error) {
+      return failed(error instanceof Error ? error.message : String(error), false);
+    }
+    try {
+      const result = await this.#deps.start({
+        parentThreadId: params.parentThreadId,
+        harnessId: target.harnessId,
+        task: target.task,
+        cwd: source.root,
+        worktree: target.branch,
+        base: source.base,
+        requestId: worktreeChildRequestId(params.requestId, target.id),
+        // Allocation re-resolves with its write probe; any drift from preview fails before mutation.
+        expectedWorktree: { path: plannedPath, root: source.root, base: source.base },
+      });
+      return {
+        ...row,
+        path: result.worktree?.path ?? result.cwd ?? plannedPath,
+        status: "started",
+        threadId: hostThreadIdSchema.parse(result.threadId),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const details = error instanceof DelegationControlError ? error.details : undefined;
+      const retainedPath = (details?.worktree as { path?: unknown } | undefined)?.path;
+      if (details?.worktreeRetained === true) {
+        // The checkout existed when the child was dispatched; its Thread may have started.
+        return {
+          ...row,
+          path: typeof retainedPath === "string" ? retainedPath : plannedPath,
+          status: "unknown",
+          retained: true,
+          message: message.slice(0, 512),
+        };
+      }
+      return failed(message, await exists(plannedPath));
+    }
+  }
+
+  async #target(root: string, branch: string): Promise<string> {
+    // The first entry is the main working tree, as for a normal worktree start.
+    const listed = await readGit(root, ["worktree", "list", "--porcelain", "-z"]);
+    const main = listed.split("\0")[0]?.slice("worktree ".length);
+    if (!main || !path.isAbsolute(main))
+      throw unsupported("Cannot determine the main Git worktree");
+    return (await delegationWorktreeTarget(main, branch, this.#deps.environment())).path;
+  }
+
+  async #source(parent: string): Promise<Source> {
+    if (isSyntheticOrigin(parent))
+      throw unsupported("Separate worktrees require an existing local parent Thread");
+    const executionHost = this.#deps.executionHostId(parent);
+    if (executionHost !== undefined && executionHost !== "local")
+      throw unsupported("Separate worktrees are unavailable for remote or SSH Threads");
+    const cwd = await this.#deps.parentCwd(parent);
+    if (!cwd || !path.isAbsolute(cwd))
+      throw unsupported("The parent Thread has no local workspace");
+    try {
+      const root = await realpath(await readGit(cwd, ["rev-parse", "--show-toplevel"]));
+      return { root, base: await readGit(root, ["rev-parse", "--verify", "HEAD^{commit}"]) };
+    } catch {
+      throw unsupported("The parent workspace is not a Git repository with a commit");
+    }
+  }
+
+  async #plan(
+    params: WorktreePreviewParams,
+    { root, base }: Source,
+  ): Promise<WorktreePreviewResult> {
+    const status = await readGit(root, [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=normal",
+      "--ignore-submodules=none",
+    ]);
+    const branches = (
+      await readGit(root, ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/"])
+    )
+      .split("\n")
+      .filter(Boolean);
+    const overlaps = new Set(overlappingWorktreeOwners(params.targets));
+    const targets: WorktreePreviewResult["targets"] = [];
+    for (const target of params.targets) {
+      const issues = new Set<Issue>();
+      let valid = !target.branch.startsWith("-") && target.branch !== "HEAD";
+      if (valid) {
+        valid = await readGit(root, ["check-ref-format", `refs/heads/${target.branch}`]).then(
+          () => true,
+          () => false,
+        );
+      }
+      if (!valid || branches.some((name) => branchesCollide(name, target.branch)))
+        issues.add("branch");
+      const targetPath = await this.#target(root, target.branch);
+      if (await exists(targetPath)) issues.add("path");
+      if (!(await exists(path.parse(targetPath).root))) issues.add("unavailable");
+      if (overlaps.has(target.id)) issues.add("overlap");
+      targets.push({ id: target.id, branch: target.branch, path: targetPath, issues: [...issues] });
+    }
+    for (const [index, row] of targets.entries()) {
+      for (const other of targets.slice(index + 1)) {
+        if (branchesCollide(row.branch, other.branch)) {
+          for (const r of [row, other]) if (!r.issues.includes("branch")) r.issues.push("branch");
+        }
+        if (row.path.toLowerCase() === other.path.toLowerCase()) {
+          for (const r of [row, other]) if (!r.issues.includes("path")) r.issues.push("path");
+        }
+      }
+    }
+    const revision = createHash("sha256")
+      .update(
+        JSON.stringify({
+          parent: params.parentThreadId,
+          root,
+          base,
+          status: createHash("sha256").update(status).digest("hex"),
+          drafts: params.targets,
+          targets,
+        }),
+      )
+      .digest("hex");
+    return { revision, base, cwd: root, dirty: status.length > 0, targets };
+  }
+}

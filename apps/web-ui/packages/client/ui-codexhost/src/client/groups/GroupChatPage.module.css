@@ -1638,6 +1638,17 @@
   contain: layout style;
 }
 
+.userTaskActions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+[data-group-msg-revealed="true"] {
+  outline: 1.5px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+  border-radius: var(--dsw-radius-md, 8px);
+}
+
 .annotationRow {
   display: flex;
   flex-wrap: wrap;
@@ -1884,8 +1895,9 @@
 .agentFooter {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
-  height: 22px;
+  min-height: 22px;
   margin-top: 2px;
   margin-left: -4px;
   opacity: 0;
@@ -1920,6 +1932,35 @@
   transition:
     background-color 120ms ease,
     color 120ms ease;
+}
+
+.msgActionTextBtn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.msgActionTextBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.msgActionTextBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .msgActionTextBtn {
+    min-height: 44px;
+  }
 }
 
 .msgActionBtn:hover {
@@ -3641,4 +3682,7 @@
   .liveProgressPreviewText {
     transition: none;
   }
+}
+.warningIcon {
+  flex: none;
 }

@@ -64,6 +64,14 @@ export interface DelegationWorktree {
   base: string;
 }
 
+/** Destination confirmed by a preview; allocation must match it before any Git mutation. */
+export interface ExpectedDelegationWorktree {
+  path: string;
+  /** Canonical top-level directory of the source checkout. */
+  root: string;
+  base: string;
+}
+
 export interface GitWorkingTreeInspection {
   isGitRepo: boolean;
   /** True when the repository has at least one commit on any ref (including HEAD). */
@@ -119,6 +127,11 @@ function runGit(cwd: string, args: string[], options: RunGitOptions = {}): Promi
 
 async function git(cwd: string, args: string[], options?: RunGitOptions): Promise<string> {
   return runGit(cwd, args, options);
+}
+
+/** Read-only Git query with the same sanitized environment and no optional index locks. */
+export function readGit(cwd: string, args: string[]): Promise<string> {
+  return runGit(cwd, args);
 }
 
 /** Fast read-only inspection distinguishing non-Git dirs, empty repos, resolvable HEAD, and unresolvable HEAD. */
@@ -580,6 +593,7 @@ async function checkoutWorktreeInExistingRepo(
     base?: string | undefined;
     autoInitGit?: boolean | undefined;
     environment?: NodeJS.ProcessEnv | undefined;
+    expected?: ExpectedDelegationWorktree | undefined;
   },
   options: { onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void },
 ): Promise<DelegationWorktree> {
@@ -608,6 +622,8 @@ async function checkoutWorktreeInExistingRepo(
     verifyWrite: true,
   });
   if (await exists(targetPath)) throw invalid(`Worktree directory already exists: ${targetPath}`);
+  if (input.expected && normalizePathKey(targetPath) !== normalizePathKey(input.expected.path))
+    throw invalid(`Worktree destination changed since preview: ${targetPath}`);
   if (input.autoInitGit && input.base === undefined && !(await tryResolveCommit(root, "HEAD"))) {
     // Preflight parent writability before writing an initial root commit into an unborn repository.
     await preflightWorktreeTarget(parent, targetPath);
@@ -618,6 +634,8 @@ async function checkoutWorktreeInExistingRepo(
     autoInitGit: input.autoInitGit,
     environment: input.environment,
   });
+  if (input.expected && base !== input.expected.base)
+    throw invalid(`Worktree base changed since preview: ${base}`);
   const worktree = { path: targetPath, branch: input.branch, base };
   // Persist/record the resolved plan BEFORE mutating the filesystem or Git refs.
   await options.onWorktreePlanned?.(worktree);
@@ -839,11 +857,15 @@ async function createWorktree(
     autoInitGit?: boolean | undefined;
     ceilingDirectory?: string | undefined;
     environment?: NodeJS.ProcessEnv | undefined;
+    expected?: ExpectedDelegationWorktree | undefined;
   },
   options: {
     onWorktreePlanned?: (worktree: DelegationWorktree) => Promise<void> | void;
   } = {},
 ): Promise<DelegationWorktree> {
+  // A previewed destination is only valid for an existing repository at a fixed commit.
+  if (input.expected && (input.autoInitGit || input.base === undefined))
+    throw invalid("A previewed worktree requires an existing commit and never initializes Git");
   // Validate the literal ref before touching the repository: --branch would expand checkout shorthand such as @{-1}.
   if (input.branch.startsWith("-") || input.branch === "HEAD")
     throw invalid(`Invalid worktree branch: ${input.branch}`);
@@ -886,6 +908,11 @@ async function createWorktree(
     );
   }
   const root = await checkRepository(input.cwd);
+  if (
+    input.expected &&
+    normalizePathKey(await realpath(root)) !== normalizePathKey(input.expected.root)
+  )
+    throw invalid(`Worktree source repository changed since preview: ${root}`);
   return checkoutWorktreeInExistingRepo(
     root,
     {
@@ -893,6 +920,7 @@ async function createWorktree(
       base: input.base,
       autoInitGit: false,
       environment: input.environment,
+      expected: input.expected,
     },
     options,
   );
@@ -907,6 +935,8 @@ export async function startWithDelegationWorktree<T>(
     autoInitGit?: boolean | undefined;
     ceilingDirectory?: string | undefined;
     environment?: NodeJS.ProcessEnv | undefined;
+    /** Fail before any mutation unless allocation matches this previewed destination. */
+    expected?: ExpectedDelegationWorktree | undefined;
   },
   start: (cwd: string | undefined) => Promise<T>,
   options: {
@@ -916,6 +946,7 @@ export async function startWithDelegationWorktree<T>(
 ): Promise<T | (T & { worktree: DelegationWorktree })> {
   if (input.branch === undefined) {
     if (input.base !== undefined) throw invalid("--base requires --worktree");
+    if (input.expected) throw invalid("A previewed worktree requires a branch");
     return start(input.cwd);
   }
   if (typeof input.branch !== "string" || !input.branch.trim())
@@ -932,6 +963,7 @@ export async function startWithDelegationWorktree<T>(
       autoInitGit: input.autoInitGit,
       ceilingDirectory: input.ceilingDirectory,
       environment: input.environment,
+      expected: input.expected,
     },
     options.onWorktreePlanned ? { onWorktreePlanned: options.onWorktreePlanned } : {},
   );

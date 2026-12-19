@@ -126,18 +126,21 @@ function terminal(status: DelegationThreadSnapshot["status"]): boolean {
   return status === "completed" || status === "failed" || status === "interrupted";
 }
 
-function taskDigest(
+/** Identity of a delegation request; a reused request ID must match it exactly. */
+export function taskDigest(
   input: Pick<DelegationStartInput, "task" | "thinkingOptionId" | "roleSlug"> & {
     cwd: string;
     model: HarnessModelRef | undefined;
   },
+  // The native store historically hashes the cwd as supplied. Keep existing records readable.
+  kind: "native" | "external" = "external",
 ): string {
   return createHash("sha256")
     .update(
       JSON.stringify({
         task: input.task,
         ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
-        cwd: path.resolve(input.cwd),
+        cwd: kind === "native" ? input.cwd : path.resolve(input.cwd),
         model: input.model ? [input.model.id, input.model.serviceTier ?? null] : null,
         thinkingOptionId: input.thinkingOptionId ?? null,
       }),
@@ -383,13 +386,18 @@ export class HarnessDelegationCoordinator {
       ...(model === undefined ? {} : { model }),
       ...(thinkingOptionId === undefined ? {} : { thinkingOptionId }),
     };
-    if (input.worktree !== undefined || input.base !== undefined) {
+    if (
+      input.worktree !== undefined ||
+      input.base !== undefined ||
+      input.expectedWorktree !== undefined
+    ) {
       return startWithDelegationWorktree(
         {
           cwd: input.cwd,
           branch: input.worktree,
           base: input.base,
           environment: this.#environment,
+          ...(input.expectedWorktree ? { expected: input.expectedWorktree } : {}),
         },
         (cwd) => this.#startResolved({ ...resolved, ...(cwd ? { cwd } : {}) }, role),
       );
@@ -1089,6 +1097,12 @@ export class HarnessDelegationCoordinator {
       readDefault: async () => this.#readDelegationDefault?.(harnessId),
       inspect: () => inspection ?? this.inspect({ harnessId, cwd }),
     });
+  }
+
+  /** Workspace an existing local parent Thread would pass to its children; none for synthetic origins. */
+  async parentWorkspace(parentThreadId: string): Promise<string | undefined> {
+    if (isSyntheticOrigin(parentThreadId)) return undefined;
+    return (await this.#parentMetadata(parentThreadId, "codex")).cwd;
   }
 
   async #parentMetadata(

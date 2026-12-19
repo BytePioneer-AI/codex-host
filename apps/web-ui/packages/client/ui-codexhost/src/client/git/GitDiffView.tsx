@@ -33,6 +33,8 @@ import { GitSplitDiffPane, type GitSplitDiffPaneHandle } from "./GitSplitDiffPan
 import { GitUnifiedDiffPane, type GitUnifiedDiffPaneHandle } from "./GitUnifiedDiffPane.tsx";
 import { DiffEmptyIcon } from "./git-workbench-icons.tsx";
 import type { GitDiffCommentPayload, GitDiffViewLabels, GitDiffViewProps } from "./git-types.ts";
+import { GitDiffFeedbackContext } from "./room-feedback-context.ts";
+import { resolveRoomFeedbackIdentity } from "./room-feedback-model.ts";
 import css from "./GitDiffView.module.css";
 
 const DEFAULT_LABELS: GitDiffViewLabels = {
@@ -59,6 +61,22 @@ const DEFAULT_LABELS: GitDiffViewLabels = {
   commentPlaceholder: "Describe what to change or ask AI about these lines…",
   sendToChat: "Send to AI",
   cancel: "Cancel",
+  draftForOwner: "Draft for owner",
+  feedbackPreviewing: "Matching owner…",
+  feedbackSend: "Send",
+  feedbackOwner: "Owner",
+  feedbackThread: "Thread",
+  feedbackTask: "Task",
+  feedbackMessage: "Message",
+  feedbackRange: "Range",
+  feedbackRoom: "Room",
+  feedbackStale: "The diff or owner changed.",
+  feedbackAmbiguous: "More than one owner matches.",
+  feedbackUnavailable: "No matching task owner is available. You can still add this to chat.",
+  feedbackUnknown: "Send status is unknown. Do not resend.",
+  feedbackFailed: "Could not preview owner feedback.",
+  feedbackRangeTooLong: "Select at most 100 lines.",
+  feedbackReselect: "Select the lines again.",
   scopeStaged: "Staged",
   scopeUnstaged: "Working tree",
   scopeHead: "HEAD ↔ Your version",
@@ -138,6 +156,9 @@ export function GitDiffView({
   onBack,
   compactHeader = false,
   headSha,
+  repoRoot,
+  branch,
+  detached = false,
   canWrite = false,
   busy = false,
   fileStagedState,
@@ -172,9 +193,22 @@ export function GitDiffView({
   const [activeHunkIndex, setActiveHunkIndex] = useState<number>(0);
   const [activeMovedIdx, setActiveMovedIdx] = useState<number>(0);
   const [commentSelection, setCommentSelection] = useState<CommentSelection | null>(null);
+  const [feedbackUnsupported, setFeedbackUnsupported] = useState(false);
 
   const splitRef = useRef<GitSplitDiffPaneHandle | null>(null);
   const unifiedRef = useRef<GitUnifiedDiffPaneHandle | null>(null);
+
+  const feedbackIdentity = useMemo(
+    () =>
+      resolveRoomFeedbackIdentity({
+        diff,
+        repoRoot,
+        branch,
+        detached,
+        headSha,
+      }),
+    [diff, repoRoot, branch, detached, headSha],
+  );
 
   // Reset hunk cursor, per-fold step expansions & inline comment draft when switching files or scopes.
   useEffect(() => {
@@ -182,7 +216,7 @@ export function GitDiffView({
     setActiveMovedIdx(0);
     setCommentSelection(null);
     setFoldExpansions({});
-  }, [diff?.path, diff?.scope, diff?.commitSha]);
+  }, [diff?.path, diff?.scope, diff?.commitSha, diff?.patch, headSha, repoRoot, branch]);
 
   const handleToggleExpandAllUnchanged = useCallback(() => {
     setExpandAllUnchanged((prev) => {
@@ -448,6 +482,13 @@ export function GitDiffView({
   }
 
   return (
+    <GitDiffFeedbackContext.Provider
+      value={{
+        identity: feedbackIdentity,
+        unsupported: feedbackUnsupported,
+        onUnsupported: () => setFeedbackUnsupported(true),
+      }}
+    >
     <div className={css.root}>
       {/* Compact mobile/single-pane file header when open-tab bar is not shown */}
       {!compactHeader && diff && (
@@ -573,5 +614,6 @@ export function GitDiffView({
         />
       )}
     </div>
+    </GitDiffFeedbackContext.Provider>
   );
 }

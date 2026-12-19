@@ -3,6 +3,9 @@ import {
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
 import { jsonObjectSchema } from "./json-value.js";
+import { WORKTREE_LAUNCH_METHOD, WORKTREE_PREVIEW_METHOD } from "./delegation-worktrees-pure.js";
+import { ROOM_TASKS_METHOD } from "./room-tasks.js";
+import { ROOM_FEEDBACK_METHOD } from "./room-feedback.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
@@ -153,6 +156,10 @@ export type ClientThreadSectionMutationResult = z.infer<
 >;
 
 export const CLIENT_CHANNEL_METHODS = [
+  ROOM_TASKS_METHOD,
+  ROOM_FEEDBACK_METHOD,
+  WORKTREE_PREVIEW_METHOD,
+  WORKTREE_LAUNCH_METHOD,
   "codexhost/skills/list",
   ROLES_LIST_METHOD,
   ROLES_GET_METHOD,

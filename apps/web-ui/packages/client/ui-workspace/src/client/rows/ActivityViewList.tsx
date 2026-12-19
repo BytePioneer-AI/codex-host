@@ -5,12 +5,23 @@
  */
 import clsx from "clsx";
 import { ListFilter } from "lucide-react";
-import { memo, useCallback, type ComponentProps, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { SessionOpenOptions, WorkspaceBrowserProps } from "../contract/slots.ts";
+import type {
+  SessionOpenOptions,
+  WorkspaceBrowserProps,
+  SidebarGroupRoomItem,
+} from "../contract/slots.ts";
 import type { ActivityGroupEntry, ActivityViewProjection } from "../activity-view.ts";
-import type { SessionNode } from "../tree.ts";
+import {
+  activityNextRequestKindLocaleKey,
+  selectOldestPendingUnderParent,
+  shouldActivateNextRequest,
+  type ActivityNextRequest,
+} from "../activity-next-request.ts";
+import type { SessionNode, SessionStatuses } from "../tree.ts";
 import { AnimatedRows } from "./AnimatedRows.tsx";
 import { SessionNodeItem } from "./Rows.tsx";
 import { GroupThreadTreeBranch, ThreadTreeRows } from "./ThreadTreeControls.tsx";
@@ -91,6 +102,10 @@ export interface ActivityViewListProps
     >,
     Pick<ComponentProps<typeof AnimatedRows>, "scrollRef" | "onScroll"> {
   projection: ActivityViewProjection;
+  /** Live session statuses (interaction keys / kinds) for Next request selection. */
+  statuses: SessionStatuses;
+  groupRooms: readonly SidebarGroupRoomItem[];
+  sessions: SessionListState["byId"];
   currentId: SessionId | undefined;
   ready: boolean;
   animationResetKey: string;
@@ -108,8 +123,34 @@ export interface ActivityViewListProps
   t: WorkspaceBrowserProps["t"];
 }
 
+function nextRequestAria(
+  candidate: ActivityNextRequest,
+  parentTitle: string,
+  t: WorkspaceBrowserProps["t"],
+): string {
+  const kind = t(`activityView.nextRequest.${activityNextRequestKindLocaleKey(candidate.kind)}`);
+  if (candidate.hostDisplayName) {
+    return t("activityView.nextRequest.ariaWithHost", {
+      kind,
+      owner: candidate.ownerLabel,
+      host: candidate.hostDisplayName,
+    });
+  }
+  if (candidate.parentId !== undefined && candidate.parentId !== candidate.sessionId) {
+    return t("activityView.nextRequest.ariaWithParent", {
+      kind,
+      owner: candidate.ownerLabel,
+      parent: parentTitle,
+    });
+  }
+  return t("activityView.nextRequest.aria", { kind, owner: candidate.ownerLabel });
+}
+
 export function ActivityViewList({
   projection,
+  groupRooms,
+  sessions,
+  statuses,
   currentId,
   ready,
   animationResetKey,
@@ -129,7 +170,7 @@ export function ActivityViewList({
   t,
 }: ActivityViewListProps) {
   const threadView = useThreadTreeView();
-  const { entries, unreadSessionIds, unreadCount, unreadRoomIds } = projection;
+  const { rows, entries, unreadSessionIds, unreadCount, unreadRoomIds } = projection;
   const totalUnread = unreadCount + unreadRoomIds.length;
   const groupKeyOf = (roomId: string): string => `activity-group:${roomId}`;
   const isGroupExpanded = (groupKey: string): boolean => sectionExpansion?.[groupKey] === true;
@@ -186,9 +227,98 @@ export function ActivityViewList({
           return [groupKey, ...threadView.rowKeys(entry.memberNodes, (id) => `${groupKey}:${id}`)];
         });
 
+  const focusPending = useRef(false);
+  const activityRoot = useRef<HTMLDivElement>(null);
+  const returnFocus = () => {
+    if (document.activeElement === document.body)
+      activityRoot.current
+        ?.querySelector<HTMLElement>("[role=region]")
+        ?.focus({ preventScroll: true });
+  };
+  const [lastActivated, setLastActivated] = useState<
+    | {
+        readonly parentId: SessionId;
+        readonly sessionId: SessionId;
+        readonly interactionKey: string;
+      }
+    | undefined
+  >(undefined);
+  // Synchronous guard so held-Enter / rapid clicks cannot open twice before React state commits.
+  const lastActivatedRef = useRef(lastActivated);
+  lastActivatedRef.current = lastActivated;
+
+  // Drop stale activation once the opened interaction is no longer pending under that parent.
+  useEffect(() => {
+    if (lastActivated === undefined) return;
+    const parent = rows.find((row) => row.id === lastActivated.parentId);
+    if (parent === undefined || currentId !== lastActivated.sessionId) {
+      if (parent === undefined) returnFocus();
+      setLastActivated(undefined);
+      return;
+    }
+    const current = selectOldestPendingUnderParent(parent, statuses);
+    if (current === undefined || shouldActivateNextRequest(lastActivated, parent.id, current)) {
+      setLastActivated(undefined);
+      returnFocus();
+      return;
+    }
+    if (!focusPending.current) return;
+    // Wait for the exact card, never focus its answer buttons or a replacement request.
+    const focusCard = () => {
+      const card = document.querySelector<HTMLElement>(
+        '[data-pending-session="' +
+          CSS.escape(current.sessionId) +
+          '"][data-pending-key="' +
+          CSS.escape(current.interactionKey) +
+          '"]',
+      );
+      if (!card || card.getClientRects().length === 0) return false;
+      focusPending.current = false;
+      card.focus({ preventScroll: true });
+      card.scrollIntoView({ block: "nearest" });
+      return true;
+    };
+    if (focusCard()) return;
+    const observer = new MutationObserver(() => {
+      if (focusCard()) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    const stop = () => {
+      focusPending.current = false;
+      observer.disconnect();
+    };
+    const timer = window.setTimeout(stop, 5000);
+    document.addEventListener("pointerdown", stop, true);
+    document.addEventListener("keydown", stop, true);
+    return () => {
+      window.clearTimeout(timer);
+      observer.disconnect();
+      document.removeEventListener("pointerdown", stop, true);
+      document.removeEventListener("keydown", stop, true);
+    };
+  }, [lastActivated, rows, statuses, currentId]);
+
+  const activateNextRequest = useCallback(
+    (parent: SessionNode) => {
+      const candidate = selectOldestPendingUnderParent(parent, statuses);
+      if (!candidate || !shouldActivateNextRequest(lastActivatedRef.current, parent.id, candidate))
+        return;
+      const activated = {
+        parentId: parent.id,
+        sessionId: candidate.sessionId,
+        interactionKey: candidate.interactionKey,
+      };
+      focusPending.current = true;
+      lastActivatedRef.current = activated;
+      setLastActivated(activated);
+      onOpen(candidate.sessionId);
+    },
+    [onOpen, statuses],
+  );
+
   return (
-    <div className={clsx(browserCss.treeBody, browserCss.wide)}>
-      <div className={css.toolbar} role="region" aria-label={t("activityView.label")}>
+    <div ref={activityRoot} className={clsx(browserCss.treeBody, browserCss.wide)}>
+      <div className={css.toolbar} role="region" tabIndex={-1} aria-label={t("activityView.label")}>
         <div className={css.titleGroup}>
           <span className={css.title}>{t("activityView.label")}</span>
           {totalUnread > 0 && (
@@ -235,18 +365,61 @@ export function ActivityViewList({
           entries.map((entry) =>
             entry.kind === "session" ? (
               <ThreadTreeRows key={`session:${entry.node.id}`} roots={[entry.node]}>
-                {(node) => (
-                  <SessionNodeItem
-                    key={node.id}
-                    node={node}
-                    showHost={!singleRemoteHostScoped}
-                    currentId={currentId}
-                    onOpen={onOpen}
-                    onRenameRequest={onSessionRenameRequest}
-                    renderSlot={renderSlot}
-                    t={t}
-                  />
-                )}
+                {(node) => {
+                  // Activity roots (and leaf parents without a tree) expose Next request;
+                  // expanded descendants keep ordinary open behavior only.
+                  const candidate =
+                    node.tree?.parentId == null
+                      ? selectOldestPendingUnderParent(node, statuses)
+                      : undefined;
+                  const parentTitle = node.title.trim().length > 0 ? node.title : node.id;
+                  const room =
+                    candidate &&
+                    groupRooms.find(
+                      (r) =>
+                        r.members?.some((m) => m.threadId === candidate.sessionId) &&
+                        !r.hiddenMemberThreadIds?.includes(candidate.sessionId),
+                    );
+                  const member = room?.members?.find((m) => m.threadId === candidate?.sessionId);
+                  const nextRequest =
+                    candidate === undefined
+                      ? undefined
+                      : {
+                          kindLabel: t(
+                            `activityView.nextRequest.${activityNextRequestKindLocaleKey(candidate.kind)}`,
+                          ),
+                          ariaLabel: [
+                            nextRequestAria(candidate, parentTitle, t),
+                            room?.title,
+                            member?.displayName,
+                            sessions[candidate.sessionId]?.projectionValues?.harnessIdentity?.name,
+                            candidate.hostDisplayName ? undefined : t("activityView.nextRequest.local"),
+                          ]
+                            .filter(Boolean)
+                            .join(" · "),
+                          alreadyActivated: !shouldActivateNextRequest(
+                            lastActivated,
+                            node.id,
+                            candidate,
+                          ),
+                          onActivate: () => {
+                            activateNextRequest(node);
+                          },
+                        };
+                  return (
+                    <SessionNodeItem
+                      key={node.id}
+                      node={node}
+                      showHost={!singleRemoteHostScoped}
+                      currentId={currentId}
+                      onOpen={onOpen}
+                      onRenameRequest={onSessionRenameRequest}
+                      nextRequestAction={nextRequest}
+                      renderSlot={renderSlot}
+                      t={t}
+                    />
+                  );
+                }}
               </ThreadTreeRows>
             ) : (
               renderGroupEntry(entry)

@@ -14,7 +14,9 @@ import clsx from "clsx";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupMember, GroupMemberUsageSnapshot, GroupRoom } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
-import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
+import { SessionId } from "@deepseek-ai/dsh-session/types";
+import { hostThreadIdSchema } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -66,6 +68,11 @@ import {
   type GroupMemberHandoffSubmitResult,
 } from "./GroupMemberHandoffModal.tsx";
 import { GroupSettingsPopover } from "./GroupSettingsPopover.tsx";
+import {
+  RoomTasksPanel,
+  type RoomTasksCreateRequest,
+} from "./RoomTasksPanel.tsx";
+import type { RoomTasksController } from "./use-room-tasks.ts";
 import { SummaryIslandToggleButton } from "../summary-island/FloatingSummaryIsland.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import { EMPTY_SENDER_FILTER, type GroupSenderFilterOption } from "./sender-filter.ts";
@@ -101,6 +108,10 @@ export interface GroupChatHeaderProps {
   readonly selectedSenderSummary?: string | undefined;
   readonly onToggleSenderFilter?: ((senderId: string) => void) | undefined;
   readonly onClearSenderFilter?: (() => void) | undefined;
+  readonly roomTasks: RoomTasksController;
+  readonly roomTasksCreateRequest?: RoomTasksCreateRequest | null | undefined;
+  readonly onRoomTasksCreateConsumed?: (() => void) | undefined;
+  readonly onRevealRoomTaskMessage?: ((seq: number) => void) | undefined;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -216,6 +227,10 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   selectedSenderSummary = "",
   onToggleSenderFilter = noopToggleSenderFilter,
   onClearSenderFilter = noopClearSenderFilter,
+  roomTasks,
+  roomTasksCreateRequest = null,
+  onRoomTasksCreateConsumed,
+  onRevealRoomTaskMessage,
   t,
 }: GroupChatHeaderProps): ReactNode {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -537,7 +552,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     if (!host.isRemote || member.harnessId !== "codex" || member.lastDeliveredSeq > 0) {
       return false;
     }
-    const sid = member.threadId as SessionId;
+    const sid = SessionId(member.threadId);
     return sessionList.byId[sid] === undefined && sessionStatuses.get(sid) === undefined;
   };
 
@@ -902,7 +917,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 selectedIds={filterMenuSelectedIds}
                 onSelect={handleSelectFilterMenuItem}
                 anchor={
-                  <Tooltip label={filterTooltipLabel} side="bottom" align="start">
+                  <Tooltip label={filterTooltipLabel} side="bottom">
                     <button
                       type="button"
                       className={clsx(
@@ -1467,7 +1482,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             await groupStore.rebindMember({
               roomId: targetRoomId,
               memberId: targetMemberId,
-              threadId: targetSessionId,
+              threadId: hostThreadIdSchema.parse(targetSessionId),
             });
             if (activeRoomIdRef.current === targetRoomId) {
               setJumpHint(
@@ -1485,6 +1500,18 @@ export const GroupChatHeader = memo(function GroupChatHeader({
           t={t}
         />
       )}
+
+      <RoomTasksPanel
+        key={room.roomId}
+        room={room}
+        leaderMemberId={effectiveLeaderMemberId}
+        controller={roomTasks}
+        createRequest={roomTasksCreateRequest ?? null}
+        onCreateConsumed={onRoomTasksCreateConsumed ?? (() => undefined)}
+        onRevealMessage={onRevealRoomTaskMessage ?? (() => undefined)}
+        onOpenThread={(threadId) => groupStore.jumpToMemberThread(room.roomId, threadId)}
+        t={t}
+      />
 
       {jumpHint !== null && <Toast text={jumpHint} onDone={() => setJumpHint(null)} />}
     </header>

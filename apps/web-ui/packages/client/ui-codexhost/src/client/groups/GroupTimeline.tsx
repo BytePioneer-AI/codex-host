@@ -112,6 +112,12 @@ export interface GroupRevealAnnotationRequest {
   readonly seq: number;
 }
 
+export interface GroupRevealMessageRequest {
+  readonly roomId: string;
+  readonly messageSeq: number;
+  readonly nonce: number;
+}
+
 export interface GroupTimelineProps {
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
@@ -126,6 +132,10 @@ export interface GroupTimelineProps {
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly groupStore: GroupStore;
   readonly revealAnnotationRequest?: GroupRevealAnnotationRequest | null | undefined;
+  readonly revealMessageRequest?: GroupRevealMessageRequest | null | undefined;
+  readonly onRevealMessageMissing?: ((seq: number) => void) | undefined;
+  readonly canCreateTask?: boolean | undefined;
+  readonly onCreateTask?: ((message: GroupMessage) => void) | undefined;
   readonly onLoadEarlier: () => void;
   readonly onJumpThread: (threadId: string) => void;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
@@ -346,6 +356,10 @@ export const GroupTimeline = memo(function GroupTimeline({
   cwdOfThread,
   groupStore,
   revealAnnotationRequest = null,
+  revealMessageRequest = null,
+  onRevealMessageMissing,
+  canCreateTask = false,
+  onCreateTask,
   onLoadEarlier,
   onJumpThread,
   onStopMember,
@@ -683,6 +697,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const annotationLabels = useMemo(() => groupAnnotationLabels(t), [t]);
   const replyAnnotationsBySeq = useMemo(() => buildAgentReplyAnnotationsMap(messages), [messages]);
   const lastHandledRevealSeqRef = useRef(0);
+  const lastHandledRevealMessageNonceRef = useRef(0);
   const pendingRevealRef = useRef<GroupDraftAnnotation | null>(null);
   const revealHoverTimerRef = useRef<number | null>(null);
   const handleAddSelection = useCallback(
@@ -2168,6 +2183,56 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
   }, [tailHydrating, visibleMessages, scrollToAnnotation, showToast, t]);
 
+  useEffect(() => {
+    lastHandledRevealMessageNonceRef.current = 0;
+  }, [room.roomId]);
+
+  useEffect(() => {
+    if (
+      revealMessageRequest === null ||
+      revealMessageRequest.roomId !== room.roomId ||
+      revealMessageRequest.nonce === lastHandledRevealMessageNonceRef.current
+    ) {
+      return;
+    }
+    lastHandledRevealMessageNonceRef.current = revealMessageRequest.nonce;
+    const seq = revealMessageRequest.messageSeq;
+    const scrollEl = scrollRef.current;
+    const innerEl = innerRef.current;
+    const row =
+      innerEl?.querySelector<HTMLElement>(`[data-group-msg-seq="${String(seq)}"]`) ?? null;
+    if (scrollEl === null || row === null) {
+      onRevealMessageMissing?.(seq);
+      return;
+    }
+    const scrollTopEdge = scrollEl.getBoundingClientRect().top;
+    const targetTop = Math.max(
+      0,
+      scrollEl.scrollTop + row.getBoundingClientRect().top - scrollTopEdge - scrollEl.clientHeight * 0.25,
+    );
+    pendingLiveScrollRef.current = false;
+    pendingUserScrollRef.current = false;
+    pendingRestoreAnchorRef.current = null;
+    resizeAnchorLockRef.current = null;
+    updateFollowingTail(false, { awayFromBottom: true });
+    groupStore.setFollowingTail(room.roomId, false);
+    if (typeof scrollEl.scrollTo === "function") {
+      scrollEl.scrollTo({ top: targetTop, behavior: "smooth" });
+    } else {
+      scrollEl.scrollTop = targetTop;
+    }
+    row.setAttribute("data-group-msg-revealed", "true");
+    window.setTimeout(() => {
+      row.removeAttribute("data-group-msg-revealed");
+    }, 1_400);
+  }, [
+    groupStore,
+    onRevealMessageMissing,
+    revealMessageRequest,
+    room.roomId,
+    updateFollowingTail,
+  ]);
+
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -2367,6 +2432,8 @@ export const GroupTimeline = memo(function GroupTimeline({
                   collapseCodeLabel={collapseCodeLabel}
                   onJumpThread={onJumpThread}
                   onReply={onReply}
+                  canCreateTask={canCreateTask}
+                  onCreateTask={onCreateTask}
                   onOpenExternalLink={openExternalLink}
                   onOpenFileLink={invokeOpenFile}
                   onOpenAttachmentContextMenu={openAttachmentContextMenu}

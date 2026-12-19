@@ -9,11 +9,25 @@ import {
 } from "@codexhost/protocol-core";
 import {
   CLIENT_CHANNEL_METHODS,
+  ROOM_TASKS_METHOD,
+  ROOM_FEEDBACK_METHOD,
+  roomFeedbackParamsSchema,
+  roomFeedbackResultSchema,
+  type RoomFeedbackParams,
+  type RoomFeedbackResult,
+  roomTasksParamsSchema,
+  roomTasksResultSchema,
+  type RoomTasksParams,
+  type RoomTasksResult,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
+  WORKTREE_LAUNCH_METHOD,
+  WORKTREE_PREVIEW_METHOD,
   voiceConfigUpdateParamsSchema,
+  worktreeLaunchParamsSchema,
+  worktreePreviewParamsSchema,
   threadArchiveConfirmParamsSchema,
   clientThreadSnapshotSchema,
   threadTitleInputSchema,
@@ -67,6 +81,8 @@ import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
+import { DelegationControlError } from "./delegation-types.js";
+import type { WorktreeBatch } from "./delegation-worktree-batch.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/collaboration-mode/select": "native",
@@ -177,6 +193,10 @@ export interface ClientChannelHostDependencies {
   onNativeThreadDeleted?(threadId: string): void | Promise<void>;
   /** Native Codex calls use the shared service's already-attached official client. */
   readonly native?: NativeClientChannelDependencies;
+  /** Separate-worktree preview and launch for a delegation draft of a local parent Thread. */
+  readonly worktrees?: Pick<WorktreeBatch, "preview" | "launch">;
+  readonly roomTasks?: (params: RoomTasksParams) => Promise<RoomTasksResult>;
+  readonly roomFeedback?: (params: RoomFeedbackParams) => Promise<RoomFeedbackResult>;
   diagnoseNativeTitle?(event: NativeTitleDiagnostic): void;
   /** Runs one client request through the shared Desktop request handling. */
   submit(
@@ -290,6 +310,29 @@ export class ClientChannelHost {
     return this.#native;
   }
 
+  async #worktreeRequest(method: string, params: JsonObject): Promise<ConsoleHostReply> {
+    const worktrees = this.#host.worktrees;
+    if (!worktrees)
+      return { error: { code: -32601, message: "Separate worktrees are unavailable" } };
+    const invalid = { error: { code: -32602, message: "Invalid worktree draft" } };
+    let run: () => Promise<unknown>;
+    if (method === WORKTREE_PREVIEW_METHOD) {
+      const input = worktreePreviewParamsSchema.safeParse(params);
+      if (!input.success) return invalid;
+      run = () => worktrees.preview(input.data);
+    } else {
+      const input = worktreeLaunchParamsSchema.safeParse(params);
+      if (!input.success) return invalid;
+      run = () => worktrees.launch(input.data);
+    }
+    try {
+      return { result: jsonValueSchema.parse(await run()) };
+    } catch (error) {
+      if (error instanceof DelegationControlError)
+        return { error: { code: -32602, message: error.message } };
+      throw error;
+    }
+  }
   /** Route only to the confirmed external owner or this service's shared native client. */
   async handleClientRequest(method: string, input: unknown): Promise<ConsoleHostReply> {
     if (!(CLIENT_CHANNEL_METHODS as readonly string[]).includes(method))
@@ -298,6 +341,37 @@ export class ClientChannelHost {
     if (!parsed.success || !isRecord(parsed.data.params))
       return { error: { code: -32602, message: "Invalid client parameters" } };
     const params = parsed.data.params as JsonObject;
+    if (method === ROOM_FEEDBACK_METHOD) {
+      if (!this.#host.roomFeedback)
+        return { error: { code: -32601, message: "Owner feedback is unavailable" } };
+      const command = roomFeedbackParamsSchema.safeParse(params);
+      if (!command.success) return { error: { code: -32602, message: "Invalid feedback request" } };
+      try {
+        const reply = await this.#host.roomFeedback(command.data);
+        return { result: jsonValueSchema.parse(roomFeedbackResultSchema.parse(reply)) };
+      } catch {
+        return { result: { status: command.data.action === "send" ? "unknown" : "unavailable" } };
+      }
+    }
+    if (method === ROOM_TASKS_METHOD) {
+      if (!this.#host.roomTasks)
+        return { error: { code: -32601, message: "Room tasks are unavailable" } };
+      const parsedTask = roomTasksParamsSchema.safeParse(params);
+      if (!parsedTask.success)
+        return { error: { code: -32602, message: "Invalid room task request" } };
+      try {
+        const board = roomTasksResultSchema.parse(await this.#host.roomTasks(parsedTask.data));
+        if (board.roomId !== parsedTask.data.roomId)
+          return { error: { code: -32000, message: "Room changed. Refresh the task list." } };
+        return { result: jsonValueSchema.parse(board) };
+      } catch (error) {
+        if (error instanceof DelegationControlError)
+          return { error: { code: -32602, message: error.message } };
+        return { error: { code: -32000, message: "Cannot update room tasks. Refresh the task list." } };
+      }
+    }
+    if (method === WORKTREE_PREVIEW_METHOD || method === WORKTREE_LAUNCH_METHOD)
+      return this.#worktreeRequest(method, params);
     if (method === THREAD_ARCHIVE_CONFIRM_METHOD) {
       const confirm = threadArchiveConfirmParamsSchema.safeParse(params);
       if (!confirm.success)

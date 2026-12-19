@@ -745,6 +745,15 @@ export function SearchResultItem({
  * @param props.t - the browser root's locale seat.
  * @returns the session row.
  */
+/** Optional Activity “Next request” control; navigates only, never answers. */
+export interface SessionNextRequestAction {
+  readonly kindLabel: string;
+  readonly ariaLabel: string;
+  /** True after this interaction key was already opened and is still pending. */
+  readonly alreadyActivated: boolean;
+  readonly onActivate: () => void;
+}
+
 export const SessionNodeItem = memo(
   function SessionNodeItem({
     node,
@@ -753,6 +762,7 @@ export const SessionNodeItem = memo(
     now,
     onOpen,
     onRenameRequest,
+    nextRequestAction,
     renderSlot,
     onReveal,
     drag: suppliedDrag,
@@ -772,6 +782,8 @@ export const SessionNodeItem = memo(
     onOpen: (id: SessionNode["id"], options?: SessionOpenOptions) => void;
     /** Open the rename dialog for this session (id + current title). */
     onRenameRequest: (id: SessionNode["id"], currentTitle: string) => void;
+    /** Activity View only: jump to the oldest reachable pending child. */
+    nextRequestAction?: SessionNextRequestAction | undefined;
     /** Scroll this row into view after search navigation, then acknowledge it. */
     onReveal?: (() => void) | undefined;
     /** Present on reorderable-list rows so every row can remain a drop target. */
@@ -862,7 +874,7 @@ export const SessionNodeItem = memo(
     const activateRow = (split = false) => {
       if (dragged.current || disabled) return;
       if (!split && selected && !row.archived && descendantCount > 0) {
-        if (expanded && node.tree) markCompletionsRead(node.tree.descendantIds);
+        if (expanded && node.tree) markCompletionsRead(node.tree.descendantIds.map(SessionId));
         toggle(node.id, !expanded, childGroupId);
         return;
       }
@@ -1118,6 +1130,35 @@ export const SessionNodeItem = memo(
             }
           >
             <span className={css.trailing}>
+              {/* Always-visible Activity Next request (parents with reachable pending only). */}
+              {nextRequestAction !== undefined && !row.blank && !disabled && (
+                <button
+                  type="button"
+                  className={css.nextRequestButton}
+                  data-activity-next-request=""
+                  disabled={nextRequestAction.alreadyActivated}
+                  aria-label={
+                    nextRequestAction.alreadyActivated
+                      ? t("activityView.nextRequest.unavailable")
+                      : nextRequestAction.ariaLabel
+                  }
+                  title={nextRequestAction.ariaLabel}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (nextRequestAction.alreadyActivated) return;
+                    nextRequestAction.onActivate();
+                  }}
+                  onKeyDown={(e) => {
+                    // Prevent a held Enter on this control from chaining
+                    // into row activation or repeated opens.
+                    if (e.key !== "Enter" && e.key !== " ") return;
+                    e.stopPropagation();
+                    if (e.repeat) e.preventDefault();
+                  }}
+                >
+                  {nextRequestAction.kindLabel}
+                </button>
+              )}
               {/* A blank New Session row is a provisional placeholder: nothing has
           happened in it yet, so a "now" timestamp and the row verbs
           (rename/fork/archive) would all act on content that does not
@@ -1252,6 +1293,7 @@ export const SessionNodeItem = memo(
     prev.now === next.now &&
     prev.onOpen === next.onOpen &&
     prev.onRenameRequest === next.onRenameRequest &&
+    prev.nextRequestAction === next.nextRequestAction &&
     prev.onReveal === next.onReveal &&
     prev.drag === next.drag &&
     prev.useMovingSectionSessions === next.useMovingSectionSessions &&

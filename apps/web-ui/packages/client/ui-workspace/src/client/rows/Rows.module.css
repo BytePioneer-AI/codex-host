@@ -903,6 +903,77 @@
 
 /* On touch these remain in flow with a 44px menu target. Fine-pointer
    actions are overlaid below, so hiding them also frees the title width. */
+.nextRequestButton {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  grid-column: 1;
+  min-height: 22px;
+  margin-inline-end: 4px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    opacity 120ms ease;
+}
+
+.nextRequestButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+}
+
+.nextRequestButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.nextRequestButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.nextRequestButton::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-block-start: 1.5px solid currentColor;
+  border-inline-end: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  margin-inline-end: 2px;
+}
+.trailing:has(.nextRequestButton) > :is(.time, .rowActions) {
+  grid-column: 2;
+}
+@media (hover: hover) and (pointer: fine) {
+  .sessionRow .trailing:has(.nextRequestButton) .rowActions {
+    position: static;
+    transform: none;
+  }
+  .sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+    .trailing:has(.nextRequestButton)
+    .rowActions {
+    transform: none;
+  }
+}
+@media (pointer: coarse) {
+  .nextRequestButton {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+    padding: 0 8px;
+  }
+}
 .rowActions {
   flex: none;
   display: inline-flex;

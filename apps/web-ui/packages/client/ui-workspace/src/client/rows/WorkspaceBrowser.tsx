@@ -1494,7 +1494,7 @@ function SessionTree({
     } else if (visible !== null) {
       for (const key of threadView.rowKeys(visible.rows, rowKeyOf)) keys.push(key);
     }
-    const matchesArchiveFilter = (id: string): boolean => {
+    const matchesArchiveFilter = (id: SessionId): boolean => {
       if (rowState.archivedFilter === "show") return true;
       if (rowState.archivedFilter === "only") return archivedSessionSet.has(id);
       return !archivedSessionSet.has(id);
@@ -3985,6 +3985,9 @@ function WorkspaceBrowserContent({
             <ActivityViewList
               {...scrollBinding}
               projection={activityProjection}
+              groupRooms={scopedGroupRooms}
+              sessions={scopedList.byId}
+              statuses={statuses}
               currentId={activityCurrentId}
               ready={list.phase === "ready" && workspaceReady}
               animationResetKey={`activity/${hostScopeResetKey}`}

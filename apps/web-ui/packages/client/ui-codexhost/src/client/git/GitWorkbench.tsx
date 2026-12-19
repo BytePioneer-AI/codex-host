@@ -1493,6 +1493,13 @@ export function GitWorkbench({
       onBack={options.showMobileBack ? () => setMobileShowingDiff(false) : undefined}
       compactHeader={options.compactHeader}
       headSha={currentDiffHeadSha}
+      repoRoot={
+        selectedTargetStatusObj?.repoRoot ??
+        state.selectedTarget?.repoRoot ??
+        state.activeRepoRoot
+      }
+      branch={selectedTargetStatusObj?.branch}
+      detached={selectedTargetStatusObj?.detached === true}
       canWrite={currentDiffCanWrite}
       busy={state.busyAction !== undefined}
       fileStagedState={currentFileStagedState}

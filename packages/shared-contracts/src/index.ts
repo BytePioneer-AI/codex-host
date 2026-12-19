@@ -19,6 +19,7 @@ export * from "./dropped-folders.js";
 export * from "./skill-reference.js";
 export * from "./web-access-tokens.js";
 export * from "./delegation-read.js";
+export * from "./delegation-worktrees.js";
 export * from "./peer-delegation.js";
 export * from "./credential-imports.js";
 export * from "./harness-auth.js";
@@ -176,6 +177,8 @@ export {
   type SanitizeGroupAttachmentFilenameOptions,
 } from "./group-chat-pure.js";
 export * from "./group-chat.js";
+export * from "./room-tasks.js";
+export * from "./room-feedback.js";
 export * from "./web.js";
 export * from "./web-git.js";
 export * from "./workspace-content-search.js";

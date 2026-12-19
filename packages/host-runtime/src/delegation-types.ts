@@ -1,6 +1,6 @@
 import type { WatchSetSnapshot } from "./delegation-watch-set.js";
 import type { ThreadExportInput, ThreadExportResult } from "./delegation-thread-export.js";
-import type { DelegationWorktree } from "./delegation-worktree.js";
+import type { DelegationWorktree, ExpectedDelegationWorktree } from "./delegation-worktree.js";
 import type { GroupCliApi } from "./group-cli.js";
 import type { JsonObject, JsonValue, RoutedHarnessId } from "@codexhost/protocol-core";
 import type {
@@ -162,6 +162,8 @@ export interface DelegationStartInput {
   worktree?: string;
   /** Base Git ref for `worktree` (forwarded to B for remote peer starts). */
   base?: string;
+  /** Internal: destination from a confirmed worktree preview; allocation fails closed on drift. */
+  expectedWorktree?: ExpectedDelegationWorktree;
   parentThreadId?: string;
   requestId?: string;
   model?: HarnessModelRef | string;

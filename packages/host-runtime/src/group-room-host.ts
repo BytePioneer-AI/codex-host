@@ -540,6 +540,27 @@ export class GroupRoomHost {
     }
   }
 
+  /** Unrelated IDs must not evict a live seat's detach marker, or its direct replies re-enter restart fallback. */
+  #recordDetachedThread(set: Set<string>, threadId: string): void {
+    set.delete(threadId);
+    set.add(threadId);
+    if (set.size <= MAX_DETACHED_STICKY_THREADS) return;
+    // Before the first room read, even the oldest ID could still belong to a seat.
+    // Collect the index once and trim on success. A failed read must preserve privacy.
+    if (!this.#compactionIndexLoaded) {
+      void this.#ensureCompactionIndex();
+      return;
+    }
+    this.#trimDetachedThreads(set);
+  }
+
+  #trimDetachedThreads(set: Set<string>): void {
+    for (const key of set) {
+      if (set.size <= MAX_DETACHED_STICKY_THREADS) break;
+      if (!this.#memberRoomsByThread.has(key)) set.delete(key);
+    }
+  }
+
   #clearCliPostedWithoutTurnForThread(threadId: string): void {
     const suffix = `\0${threadId}`;
     for (const key of this.#cliPostedWithoutTurn) {
@@ -594,8 +615,8 @@ export class GroupRoomHost {
   #detachStickyState(threadId: string): void {
     this.#stickyReplies.delete(threadId);
     this.#clearCliPostedWithoutTurnForThread(threadId);
-    this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
-    this.#recordBoundedSet(this.#directInputDetachedThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+    this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
+    this.#recordDetachedThread(this.#directInputDetachedThreads, threadId);
   }
 
   /** Detach a Thread from sticky group auto-reply (e.g. when a direct 1:1 turn starts). */
@@ -649,7 +670,7 @@ export class GroupRoomHost {
     this.#clearCliPostedWithoutTurnForThread(threadId);
     this.#directInputDetachedThreads.delete(threadId);
     if (this.#memberRoomsByThread.has(threadId)) {
-      this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+      this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
     } else {
       this.#detachedStickyThreads.delete(threadId);
     }
@@ -662,7 +683,7 @@ export class GroupRoomHost {
       if (existing.roomId !== roomId || existing.memberId !== memberId) return;
       this.#stickyReplies.delete(threadId);
     }
-    this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+    this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
   }
 
   #invalidateStickyForRoom(roomId: string, members?: readonly GroupMember[]): void {
@@ -673,7 +694,7 @@ export class GroupRoomHost {
     for (const [threadId, target] of this.#stickyReplies) {
       if (target.roomId === roomId) {
         this.#stickyReplies.delete(threadId);
-        this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+        this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
       }
     }
     const threadIds = new Set<string>(this.#roomMemberThreads.get(roomId));
@@ -684,7 +705,7 @@ export class GroupRoomHost {
     }
     for (const threadId of threadIds) {
       if (!this.#stickyReplies.has(threadId)) {
-        this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+        this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
       }
     }
   }
@@ -811,6 +832,8 @@ export class GroupRoomHost {
       if ((this.#roomIndexRevisions.get(room.roomId) ?? 0) > snapshotRevision) continue;
       this.#syncRoomMembershipIndex(room);
     }
+    this.#trimDetachedThreads(this.#detachedStickyThreads);
+    this.#trimDetachedThreads(this.#directInputDetachedThreads);
   }
 
   #ensureCompactionIndex(): Promise<void> {

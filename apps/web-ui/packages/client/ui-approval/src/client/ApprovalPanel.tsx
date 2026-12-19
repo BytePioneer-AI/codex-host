@@ -144,7 +144,13 @@ function ApprovalFlow({
   );
 
   return (
-    <div className={css.host} data-approval-panel="">
+    <div
+      className={css.host}
+      data-approval-panel=""
+      data-pending-session={pending.sessionId}
+      data-pending-key={pending.key}
+      tabIndex={-1}
+    >
       <ApprovalCard
         cardKey={pending.key}
         headline={parsed.headline}

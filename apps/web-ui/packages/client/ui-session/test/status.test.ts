@@ -7,7 +7,7 @@ import type {
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { UiSession } from "../src/client/index.ts";
 
 function summary(
@@ -63,8 +63,8 @@ it("clears the running indicator on disconnect without treating it as completion
   });
   const list = createSnapshotStore(state(true, true));
   const ctx = new Context();
-  ctx.provide("remote", { $on: () => () => {} } as Context["remote"]);
-  const ui = new UiSession(ctx, { list } as ISessions);
+  ctx.provide("remote", { $on: () => () => {} } as unknown as Context["remote"]);
+  const ui = new UiSession(ctx, { list } as unknown as ISessions);
   const status = () => ui.sessionStatus.getSnapshot().get(id);
   expect(status()).toMatchObject({ running: true, completionUnread: false });
   list.set(state(false, false));
@@ -101,7 +101,7 @@ it("does not leave completionUnread set when api-session/status(id, false) races
       if (event === "api-session/status") emitRemoteStatus = listener;
       return () => {};
     },
-  } as Context["remote"]);
+  } as unknown as Context["remote"]);
   const ui = new UiSession(ctx, {
     list,
     retainInfo: () => retain,
@@ -149,7 +149,7 @@ it("does not allocate retainInfo observers across idle catalog sessions during s
   });
   const retainInfoCalls: SessionId[] = [];
   const ctx = new Context();
-  ctx.provide("remote", { $on: () => () => {} } as Context["remote"]);
+  ctx.provide("remote", { $on: () => () => {} } as unknown as Context["remote"]);
   new UiSession(ctx, {
     list,
     retainInfo: (id: SessionId) => {
@@ -193,7 +193,7 @@ it("uses retainSnapshot in isMain without allocating retainInfo observers during
       if (event === "api-session/status") emitRemoteStatus = listener;
       return () => {};
     },
-  } as Context["remote"]);
+  } as unknown as Context["remote"]);
   const ui = new UiSession(ctx, {
     list,
     retainInfo: (id: SessionId) => {
@@ -269,7 +269,7 @@ it("retains completionUnread for a main-view session while covered by a panel un
       if (event === "api-session/status") emitRemoteStatus = listener;
       return () => {};
     },
-  } as Context["remote"]);
+  } as unknown as Context["remote"]);
   const ui = new UiSession(ctx, {
     list,
     retainInfo: (id: SessionId) => (id === idA ? retainA : retainB),
@@ -391,7 +391,7 @@ it("notifies uncovered main-view entries on session switches and after covering 
   const rows = [summary(idA), summary(idB)];
   const list = createSnapshotStore(listState(rows));
   const ctx = new Context();
-  ctx.provide("remote", { $on: () => () => {} } as Context["remote"]);
+  ctx.provide("remote", { $on: () => () => {} } as unknown as Context["remote"]);
   const ui = new UiSession(ctx, {
     list,
     retainInfo: (id: SessionId) => {
@@ -448,4 +448,38 @@ it("notifies uncovered main-view entries on session switches and after covering 
   expect(lateVisible).toEqual([idA]);
   disposeLate();
   disposeCoverage();
+});
+
+it("dates a pending interaction once and clears it when another client answers", () => {
+  const sessionId = SessionId("question-session");
+  const list = createSnapshotStore<SessionListState>({
+    ids: [],
+    byId: {},
+    projectionsBySession: {},
+    phase: "ready",
+  });
+  const ctx = new Context();
+  ctx.provide("remote", { $on: () => () => {} } as unknown as Context["remote"]);
+  const ui = new UiSession(ctx, { list } as unknown as ISessions);
+  const publish = ui.registerPendingInteraction(() => 1);
+  const firstSeen = () => ui.sessionStatus.getSnapshot().get(sessionId)?.pendingSince;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  try {
+    const retire = publish({ key: "a", kind: "question", sessionId }, async () => {});
+    expect(firstSeen()).toBe(100);
+    clock.mockReturnValue(500);
+    const other = publish(
+      { key: "b", kind: "approval", sessionId: SessionId("other") },
+      async () => {},
+    );
+    expect(firstSeen()).toBe(100);
+    retire();
+    expect(firstSeen()).toBeUndefined();
+    const remove = publish({ key: "c", kind: "question", sessionId }, async () => {});
+    expect(firstSeen()).toBe(500);
+    remove();
+    other();
+  } finally {
+    clock.mockRestore();
+  }
 });

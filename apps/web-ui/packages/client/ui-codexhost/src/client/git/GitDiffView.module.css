@@ -951,8 +951,42 @@
 
 .commentActions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   justify-content: flex-end;
+}
+
+.commentStatus {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.commentPreview {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.commentPreview dt {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.commentPreview dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.commentPreview .commentPreviewMessage {
+  max-height: min(12rem, 30vh);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 679px) {
@@ -967,6 +1001,10 @@
 
   .commentInput {
     font-size: 16px;
+  }
+
+  .commentBox {
+    max-width: calc(100vw - 16px);
   }
 
   .unifiedRow .commentTrigger {
@@ -988,6 +1026,10 @@
 
   .commentTrigger {
     position: relative;
+  }
+
+  .commentActions button {
+    min-height: 44px;
   }
 
   .revertArrowBtn::after,

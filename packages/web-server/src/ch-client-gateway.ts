@@ -28,6 +28,10 @@ import {
   WATCH_SETS_HOST_LIST_METHOD,
   PRODUCT_TELEMETRY_SET_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
+  WORKTREE_LAUNCH_METHOD,
+  WORKTREE_PREVIEW_METHOD,
+  ROOM_TASKS_METHOD,
+  ROOM_FEEDBACK_METHOD,
 } from "@codexhost/shared-contracts";
 import { LOCAL_CREDENTIAL, type RequestAuth } from "./auth.ts";
 import type { ChHostClient } from "./ch-host-client.ts";
@@ -274,6 +278,21 @@ export async function serveChClientGateway(
             message: safeMode
               ? "Harness enablement is read-only in safe mode."
               : "Authentication must be enabled to change Harness enablement.",
+          },
+        });
+        return;
+      }
+      if (
+        (input.method === WORKTREE_PREVIEW_METHOD || input.method === WORKTREE_LAUNCH_METHOD || input.method === ROOM_TASKS_METHOD || input.method === ROOM_FEEDBACK_METHOD) &&
+        (!authenticated || !localOwner || safeMode)
+      ) {
+        const feature = input.method === ROOM_TASKS_METHOD || input.method === ROOM_FEEDBACK_METHOD ? "Room tasks" : "Separate worktrees";
+        await reply(403, {
+          error: {
+            code: -32000,
+            message: safeMode
+              ? `${feature} are unavailable in safe mode.`
+              : `${feature} require the authenticated local owner.`,
           },
         });
         return;

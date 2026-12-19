@@ -1,3 +1,4 @@
+import { createDirectoryLinkFixture } from "./directory-link-fixture.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -7,7 +8,6 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1964,7 +1964,7 @@ describe("Peer remote delegation routing & security boundaries", () => {
       const symBucketParent = (await delegationWorktreeTarget(symRepo, "feat-sym-wt", walEnv))
         .parent;
       mkdirSync(path.dirname(symBucketParent), { recursive: true });
-      symlinkSync(symTargetDir, symBucketParent);
+      createDirectoryLinkFixture(symTargetDir, symBucketParent);
       const symReq = {
         operation: "start" as const,
         hopCount: 1,

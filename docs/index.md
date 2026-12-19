@@ -157,6 +157,8 @@
 
 ## 独立 Web 应用
 
+- [Room tasks and owner feedback](product/room-tasks.md) · 群聊任务、重试、负责人反馈与只读回退。
+
 | 文档 | 内容与阅读时机 |
 | --- | --- |
 | [`product/web-remote-access.md`](product/web-remote-access.md) | 局域网、Tailscale、Relay 与自备隧道连接（2×2 主方式网格）、移动端引导（Android APK / iOS Safari）、自动证书、可信代理与信任边界。 |

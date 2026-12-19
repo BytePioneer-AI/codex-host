@@ -132,6 +132,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { HarnessDisplaySettingsStore } from "./harness-display-settings.js";
 import { resolveDelegatedProjectId } from "./delegation-project.js";
+import { WorktreeBatch } from "./delegation-worktree-batch.js";
 import { listNativeProjects } from "./native-project-list.js";
 import { isModelPriceOverridesMethod } from "./model-price-overrides-file.js";
 import {
@@ -166,6 +167,8 @@ import { RoleStore } from "./role-store.js";
 import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
+import { RoomTaskService } from "./room-task-service.js";
+import { RoomFeedbackService } from "./room-feedback.js";
 import {
   GROUP_WAKE_MESSAGE_PREFIX,
   RemoteGroupMemberCoordinator,
@@ -211,7 +214,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { HarnessAccountInspectionCache } from "./harness-accounts.js";
 import type { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -424,6 +427,7 @@ import {
 import type { resolveDelegationConfiguration } from "./delegation-configuration.js";
 import {
   HarnessDelegationCoordinator,
+  taskDigest,
   externalThreadError,
 } from "./harness-delegation-coordinator.js";
 import {
@@ -1435,6 +1439,8 @@ export class AppServerHost {
   readonly #roleCatalog: RoleCatalogService;
   #unwatchRoles: (() => void) | undefined;
   readonly #groups: GroupRoomHost;
+  readonly #roomTasks: RoomTaskService;
+  readonly #roomFeedback: RoomFeedbackService;
   readonly #remoteGroupMembers: RemoteGroupMemberCoordinator;
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
@@ -1663,6 +1669,30 @@ export class AppServerHost {
       onNativeTurnStart: () => this.#options.productTelemetry?.recordHarness("codex"),
       onNativeDirectInput: (threadId) => this.#groups.clearStickyReply(threadId),
       onNativeThreadDeleted: (threadId) => this.#forgetDeletedThread(threadId),
+      roomTasks: (params) => this.#roomTasks.execute(params),
+      roomFeedback: (params) => this.#roomFeedback.execute(params),
+      worktrees: new WorktreeBatch({
+        environment: () => this.#options.environment ?? process.env,
+        parentCwd: (threadId) =>
+          this.#waitForPlugins().then(() => this.#delegationCoordinator.parentWorkspace(threadId)),
+        executionHostId: (threadId) =>
+          this.#delegationApi.executionHostId?.(threadId) ??
+          this.#delegationApi.nativeExecutionHostId?.(threadId),
+        start: (input) => this.#delegationApi.start(input),
+        // External and official Codex children both record their request ID and task digest here.
+        findRequest: async (requestId) => {
+          const found = await this.#repository.findDelegationByRequest(requestId);
+          return found
+            ? {
+                status: found.status,
+                threadId: found.childHostThreadId,
+                parentThreadId: found.parentHostThreadId,
+                harnessId: found.targetHarnessId,
+                taskDigest: found.taskDigest,
+              }
+            : null;
+        },
+      }),
       ...(this.#options.externalOnly
         ? {
             native: {
@@ -2104,6 +2134,31 @@ export class AppServerHost {
           this.#groups.forgetThread(threadKey);
         },
         diagnose: (error) => this.#diagnose(error),
+      },
+    });
+    this.#roomTasks = new RoomTaskService({
+      directory: path.join(codexhostHome, "room-tasks"),
+      room: (roomId) => this.#repository.getGroupRoom(roomId),
+      publicSource: async (roomId, seq) => {
+        const { messages } = await this.#repository.readGroupMessages(roomId, {
+          fromSeq: seq, toSeq: seq, limit: 1,
+        });
+        return messages.some((message) =>
+          message.roomId === roomId && message.seq === seq &&
+          message.visibleToMemberIds === undefined && message.senderType !== "system"
+        );
+      },
+      api: {
+        send: (input) => this.#delegationApi.send(input),
+        read: (input) => this.#delegationApi.read(input),
+      },
+    });
+    this.#roomFeedback = new RoomFeedbackService({
+      rooms: () => this.#repository.listGroupRooms(),
+      board: (roomId) => this.#roomTasks.execute({action:"list",roomId}),
+      api: {
+        send: (input) => this.#delegationApi.send(input),
+        read: (input) => this.#delegationApi.read(input),
       },
     });
     this.#groups = new GroupRoomHost({
@@ -6496,17 +6551,7 @@ export class AppServerHost {
               : undefined;
           })
         : undefined;
-    const digest = createHash("sha256")
-      .update(
-        JSON.stringify({
-          task: input.task,
-          ...(input.roleSlug ? { roleSlug: input.roleSlug } : {}),
-          cwd: input.cwd,
-          model: explicitModel ? [explicitModel.id, explicitModel.serviceTier ?? null] : null,
-          thinkingOptionId: input.thinkingOptionId ?? null,
-        }),
-      )
-      .digest("hex");
+    const digest = taskDigest({ ...input, model: explicitModel }, "native");
     const existing = input.requestId
       ? await this.#repository.findDelegationByRequest(input.requestId)
       : await this.#repository.findRecentDelegation({

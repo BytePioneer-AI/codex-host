@@ -1058,11 +1058,27 @@ export function apply(ctx: ClientContext): void {
       const snap = groupStore.store.getSnapshot();
       return snap.activeRoomId ?? snap.rooms[0]?.roomId ?? null;
     };
+    // Only opening a room is navigation. A shown room that changes while the
+    // opened room stays the same (the room list loading or reordering) replaces
+    // the history entry.
+    let seenActiveRoomId = groupStore.store.getSnapshot().activeRoomId;
+    let roomListReconciling = false;
     scope.effect(
       () =>
         scope.uiWorkspace.registerPanelSubView?.(GROUP_CHAT_PANEL_ID, {
           getKey: shownRoomId,
-          subscribe: (listener) => groupStore.store.subscribe(listener),
+          subscribe: (listener) =>
+            groupStore.store.subscribe(() => {
+              const { activeRoomId } = groupStore.store.getSnapshot();
+              roomListReconciling = activeRoomId === seenActiveRoomId;
+              seenActiveRoomId = activeRoomId;
+              try {
+                listener();
+              } finally {
+                roomListReconciling = false;
+              }
+            }),
+          isReconciling: () => roomListReconciling,
           restore: (roomId) => {
             if (roomId !== null && roomId !== shownRoomId()) groupStore.openRoom(roomId);
           },

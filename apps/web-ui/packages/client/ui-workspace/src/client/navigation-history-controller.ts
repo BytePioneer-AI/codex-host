@@ -14,6 +14,7 @@ import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   NAVIGATION_HISTORY_LIMIT,
   NavigationHistory,
+  navigationLocationKey,
   type NavigationHistoryState,
   type NavigationLocation,
   type NavigationRecordMode,
@@ -57,7 +58,11 @@ export interface NavigationHistoryPort {
   /** False once a Session is archived or removed. */
   isSessionAvailable(sessionId: SessionId): boolean;
   selectPanel(panelId: MainPanelId | null): void;
-  openSession(target: SessionTarget): void;
+  /**
+   * Open a Session.
+   * @returns the open's navigation signal; it aborts when a later navigation supersedes the open.
+   */
+  openSession(target: SessionTarget): AbortSignal | void;
   /** Show the New Session view without a selected Session. */
   showHome(): void;
 }
@@ -74,6 +79,13 @@ export class NavigationHistoryController {
   private replaceDepth = 0;
   private batch: NavigationRecordMode | undefined;
   private scheduled = false;
+  /** Identifies the latest applied traversal step, so a stale open's abort cannot end a newer one. */
+  private traversal = 0;
+  /**
+   * The empty view left by a New Session that was superseded before it finished.
+   * Like the view shown while creating, it is not a location until real navigation replaces it.
+   */
+  private creationLeftover = false;
 
   constructor(private readonly port: NavigationHistoryPort) {}
 
@@ -89,7 +101,13 @@ export class NavigationHistoryController {
     const stops = [
       this.port.panelInfo.subscribe(onChange),
       this.port.selection.subscribe(onChange),
-      this.port.creating.subscribe(onChange),
+      this.port.creating.subscribe(() => {
+        const { state } = this.port.creating.getSnapshot();
+        // Failure keeps the empty view as a real location; success or cancellation leaves it transient.
+        if (state === "creating") this.creationLeftover = true;
+        else if (state === "error") this.creationLeftover = false;
+        onChange();
+      }),
       this.port.opening.subscribe(() => {
         if (this.port.opening.getSnapshot().state !== "error") return;
         this.history?.cancelPending();
@@ -146,6 +164,8 @@ export class NavigationHistoryController {
       stop();
       this.subViews.delete(panelId);
       this.subViewStops.delete(panelId);
+      // Keys of an unregistered sub view can no longer be restored.
+      this.prune();
     };
   }
 
@@ -159,24 +179,53 @@ export class NavigationHistoryController {
     if (history === undefined) return;
     // Commit anything observed but not yet flushed so the step starts from the shown entry.
     this.flush();
+    let strayed = false;
     for (let attempt = 0; attempt < NAVIGATION_HISTORY_LIMIT; attempt += 1) {
       const target = history.traverse(direction, (location) => this.isValid(location));
       this.publish();
-      if (target === undefined) return;
+      if (target === undefined) break;
+      const traversal = ++this.traversal;
+      if (target.kind === "session") {
+        // Sessions may open asynchronously; the traversal stays pending until one
+        // appears, and ends if a later navigation cancels the open.
+        const signal = this.port.openSession(target.target);
+        signal?.addEventListener(
+          "abort",
+          () => {
+            if (traversal !== this.traversal || history.pendingTarget === undefined) return;
+            history.cancelPending();
+            this.publish();
+          },
+          { once: true },
+        );
+        this.flush();
+        return;
+      }
+      // Panel and empty-view targets apply synchronously.
       this.apply(target);
-      this.flush();
-      // Sessions may open asynchronously; the traversal stays pending until one appears.
-      if (target.kind === "session" || history.pendingTarget !== target) return;
-      // Panel and empty-view targets apply synchronously. One that changed
-      // nothing (a sub view that cannot show its key) is skipped like an invalid entry.
+      if (navigationLocationKey(this.observe()) === navigationLocationKey(target)) {
+        this.flush();
+        return;
+      }
+      // The view could not show the target (a sub view without that key): skip it like an
+      // invalid entry, without recording the view it showed instead.
+      this.batch = undefined;
+      strayed = true;
       history.discardPending();
       this.publish();
+    }
+    // Nothing further could be shown: return the view to the shown entry.
+    if (strayed) {
+      this.apply(history.current);
+      this.batch = undefined;
     }
   }
 
   private apply(location: NavigationLocation): void {
     switch (location.kind) {
       case "home":
+        // An explicit empty view is a real location.
+        this.creationLeftover = false;
         this.port.showHome();
         return;
       case "session":
@@ -208,8 +257,10 @@ export class NavigationHistoryController {
     if (history === undefined || batch === undefined) return;
     const location = this.observe();
     // The empty view shown while a New Session is created becomes an entry
-    // only if creation fails; the created draft is the real destination.
-    if (location.kind === "home" && this.port.creating.getSnapshot().state === "creating") return;
+    // only if creation fails; the created draft, or whatever superseded the
+    // creation, is the real destination.
+    if (location.kind !== "home") this.creationLeftover = false;
+    else if (this.creationLeftover) return;
     // Leaving a location that has become unavailable is the owner's fallback, not a step forward.
     const mode = batch === "push" && this.isValid(history.current) ? "push" : "replace";
     history.commit(location, mode);
@@ -241,7 +292,8 @@ export class NavigationHistoryController {
       case "panel": {
         if (!this.port.hasMainPanel(location.panelId)) return false;
         if (location.subView === null) return true;
-        return this.subViews.get(location.panelId)?.isValid?.(location.subView) !== false;
+        const view = this.subViews.get(location.panelId);
+        return view !== undefined && view.isValid?.(location.subView) !== false;
       }
     }
   }

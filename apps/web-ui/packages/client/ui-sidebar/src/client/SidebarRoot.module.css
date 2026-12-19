@@ -164,6 +164,17 @@
   color: var(--dsw-alias-label-secondary);
 }
 
+/* Touch: Back/Forward widen to 16px apart with 44px hit areas, so Forward's
+   reaches 128px; New Session and the menu shift past it. */
+@media (pointer: coarse) {
+  :global([data-windows-titlebar]) .collapsed .newSession {
+    left: 128px;
+  }
+  :global(html[data-windows-titlebar]:has([data-sidebar-collapsed="true"])) {
+    --dsh-windows-menu-start: 164px;
+  }
+}
+
 /* Scrollbars in the column are a pointer affordance: the shell adds this
    class whenever the pointer is not inside (SidebarRoot.tsx owns the linger),
    and rebinding ui-theme's indirection pair to `transparent` takes the thumb

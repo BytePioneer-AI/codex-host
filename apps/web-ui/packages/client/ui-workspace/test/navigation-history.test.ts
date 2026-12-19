@@ -65,6 +65,29 @@ describe("NavigationHistory", () => {
     expect(history.index).toBe(0);
   });
 
+  it("keeps searching when removing invalid entries merges the target into the shown entry", () => {
+    const history = new NavigationHistory(session("a"));
+    for (const next of [session("b"), panel("x"), session("b")]) history.commit(next, "push");
+    const target = history.traverse(-1, (location) => location.kind !== "panel");
+    expect(navigationLocationKey(target!)).toBe("session:a");
+    expect(keys(history)).toEqual(["session:a", "session:b"]);
+  });
+
+  it("keeps an unfinished traversal when the shown entry is replaced", () => {
+    const history = new NavigationHistory(session("a"));
+    history.commit(panel("p"), "push");
+    history.commit(session("b"), "push");
+    history.commit(
+      history.traverse(-1, () => true)!,
+      "push",
+    );
+    expect(navigationLocationKey(history.traverse(-1, () => true)!)).toBe("session:a");
+    history.commit(panel("p", "reconciled"), "replace");
+    history.commit(session("a"), "push");
+    expect(keys(history)).toEqual(["session:a", "panel:p:reconciled", "session:b"]);
+    expect(history.index).toBe(0);
+  });
+
   it("never prunes the shown entry", () => {
     const history = new NavigationHistory(session("a"));
     history.commit(panel("gone"), "push");
@@ -83,6 +106,19 @@ function createHarness(options: { reconciling?: () => boolean } = {}) {
   // Sessions in `slow` open only when the test resolves them, like a cold ID lookup.
   const slow = new Set<string>();
   const pendingOpens: Array<{ id: string; land: () => void }> = [];
+  let openAbort: AbortController | undefined;
+  // A newer navigation supersedes an unfinished open, as layout.beginNavigation does.
+  const beginNavigation = (): AbortSignal => {
+    openAbort?.abort();
+    openAbort = new AbortController();
+    pendingOpens.length = 0;
+    if (creating.getSnapshot().state === "creating") creating.set({ state: "idle" });
+    return openAbort.signal;
+  };
+  // Ends an unfinished open without new navigation, like a failed lookup's lifetime abort.
+  const abortOpen = (): void => {
+    openAbort?.abort();
+  };
   const show = (id: string): void => {
     selection.set({ sessionId: SessionId(id) });
     panelInfo.set({ activePanelId: null });
@@ -100,23 +136,24 @@ function createHarness(options: { reconciling?: () => boolean } = {}) {
     },
     openSession: (target: SessionTarget) => {
       const id = target as string;
-      // A newer navigation supersedes an unfinished open, as layout.beginNavigation does.
-      pendingOpens.length = 0;
+      const signal = beginNavigation();
       if (slow.has(id)) pendingOpens.push({ id, land: () => show(id) });
       else show(id);
+      return signal;
     },
     showHome: () => {
+      beginNavigation();
       selection.set({});
       panelInfo.set({ activePanelId: null });
     },
   });
   const stop = controller.start();
   const userOpen = (id: string): void => {
-    pendingOpens.length = 0;
+    beginNavigation();
     show(id);
   };
   const userPanel = (id: string): void => {
-    pendingOpens.length = 0;
+    beginNavigation();
     panelInfo.set({ activePanelId: id as MainPanelId });
   };
   return {
@@ -131,6 +168,7 @@ function createHarness(options: { reconciling?: () => boolean } = {}) {
     pendingOpens,
     userOpen,
     userPanel,
+    abortOpen,
     stop,
     shown: () => panelInfo.getSnapshot().activePanelId ?? selection.getSnapshot().sessionId,
   };
@@ -232,6 +270,23 @@ describe("NavigationHistoryController", () => {
     expect(h.controller.state.getSnapshot()).toEqual({ canGoBack: true, canGoForward: false });
   });
 
+  it("ends a traversal when its own open is aborted, but not when a superseded one is", async () => {
+    const h = createHarness();
+    for (const id of ["b", "c"]) {
+      h.userOpen(id);
+      await flush();
+    }
+    h.slow.add("a");
+    h.slow.add("b");
+    h.controller.goBack();
+    // The second Back aborts the first open; that stale abort must not end the new traversal.
+    h.controller.goBack();
+    expect(h.controller.state.getSnapshot().canGoBack).toBe(false);
+    h.abortOpen();
+    expect(h.shown()).toBe("c");
+    expect(h.controller.state.getSnapshot()).toEqual({ canGoBack: true, canGoForward: false });
+  });
+
   it("replaces an entry the view leaves because it became unavailable, and skips it on Back", async () => {
     const h = createHarness();
     h.userOpen("b");
@@ -280,6 +335,25 @@ describe("NavigationHistoryController", () => {
     await flush();
     h.controller.goBack();
     expect(h.shown()).toBe("a");
+  });
+
+  it("does not record the empty view left by a creation that navigation cancels", async () => {
+    const h = createHarness();
+    h.userOpen("b");
+    await flush();
+    h.creating.set({ state: "creating" });
+    h.selection.set({});
+    await flush();
+    h.slow.add("a");
+    // Opening a Thread cancels the creation; the empty view must not become new navigation.
+    h.controller.goBack();
+    await flush();
+    h.pendingOpens[0]!.land();
+    await flush();
+    expect(h.shown()).toBe("a");
+    h.slow.clear();
+    h.controller.goForward();
+    expect(h.shown()).toBe("b");
   });
 
   it("records and restores a panel's sub view and skips keys that became invalid", async () => {
@@ -364,6 +438,61 @@ describe("NavigationHistoryController", () => {
     h.controller.goBack();
     expect(h.shown()).toBe("a");
   });
+
+  it("shows the current entry again when no candidate can be shown", async () => {
+    const h = createHarness();
+    const room = createSnapshotStore<string | null>(null);
+    const rooms = new Set(["r1"]);
+    h.controller.registerSubView("group" as MainPanelId, {
+      getKey: () => room.getSnapshot(),
+      subscribe: (listener) => room.subscribe(listener),
+      restore: (key) => {
+        if (key !== null) room.set(key);
+      },
+      isValid: (key) => rooms.has(key),
+    });
+    h.userPanel("group");
+    await flush();
+    room.set("r1");
+    await flush();
+    h.userOpen("b");
+    await flush();
+    h.archived.add("a");
+    rooms.delete("r1");
+
+    h.controller.goBack();
+    await flush();
+    expect(h.shown()).toBe("b");
+    expect(h.controller.state.getSnapshot()).toEqual({ canGoBack: false, canGoForward: false });
+  });
+
+  it("drops a panel's sub view entries once the sub view is unregistered", async () => {
+    const h = createHarness();
+    const page = createSnapshotStore<string | null>(null);
+    const unregister = h.controller.registerSubView("plugins" as MainPanelId, {
+      getKey: () => page.getSnapshot(),
+      subscribe: (listener) => page.subscribe(listener),
+      restore: (key) => {
+        page.set(key);
+      },
+    });
+    h.userPanel("plugins");
+    await flush();
+    page.set("skill-duck");
+    await flush();
+    h.userOpen("b");
+    await flush();
+    unregister();
+
+    h.controller.goBack();
+    expect([h.shown(), page.getSnapshot()]).toEqual(["plugins", "skill-duck"]);
+    expect(h.controller.state.getSnapshot()).toEqual({ canGoBack: true, canGoForward: true });
+    h.controller.goForward();
+    expect(h.shown()).toBe("b");
+    h.controller.goBack();
+    h.controller.goBack();
+    expect(h.shown()).toBe("a");
+  });
 });
 
 describe("registerNavigationHistoryInput", () => {
@@ -381,6 +510,42 @@ describe("registerNavigationHistoryInput", () => {
           () => true,
         );
       }).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("blocks the desktop shortcut while a modal is open", () => {
+    const registry = new ShortcutRegistry("desktop", "macos");
+    const goBack = vi.fn();
+    vi.stubGlobal("window", new EventTarget());
+    try {
+      const ctx = { shortcuts: registry, effect: (run: () => unknown) => run() };
+      registerNavigationHistoryInput(
+        ctx as unknown as Context,
+        { goBack, goForward: () => {} },
+        (direction) => direction,
+        () => true,
+      );
+      const press = (modal: string | null) =>
+        registry.dispatch(
+          {
+            code: "BracketLeft",
+            control: false,
+            alt: false,
+            shift: false,
+            meta: true,
+            repeat: false,
+            composing: false,
+            defaultPrevented: false,
+          },
+          { region: "page", modal, target: null },
+          () => {},
+        ).status;
+      expect(press("dialog")).toBe("blocked");
+      expect(goBack).not.toHaveBeenCalled();
+      expect(press(null)).toBe("handled");
+      expect(goBack).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();
     }

@@ -42,6 +42,25 @@
   cursor: default;
 }
 
+/* Touch: keep the 28px look but give each control a 44px hit area (8px past
+   each edge). The 16px gap keeps the two hit areas apart; neighbours already
+   sit 8px away, so the outer edges reach them without overlapping. */
+@media (pointer: coarse) {
+  .group {
+    gap: 16px;
+  }
+
+  .button {
+    position: relative;
+  }
+
+  .button::before {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+}
+
 /* The phone layout leaves Back to the system gesture. */
 :global([data-phone]) .group {
   display: none;

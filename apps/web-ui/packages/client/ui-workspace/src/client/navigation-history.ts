@@ -95,9 +95,10 @@ export class NavigationHistory {
 
   /**
    * Record a committed main-view location.
-   * Reaching the pending target completes the traversal. Any other new
-   * location ends the traversal and is recorded from the shown entry:
-   * `push` drops Forward entries, `replace` rewrites the shown entry.
+   * Reaching the pending target completes the traversal. `push` is new
+   * navigation: it ends the traversal and drops Forward entries. `replace`
+   * rewrites the shown entry and keeps an unfinished traversal, since the
+   * owner of the shown view, not the user, changed it.
    */
   commit(location: NavigationLocation, mode: NavigationRecordMode): void {
     const key = navigationLocationKey(location);
@@ -109,12 +110,12 @@ export class NavigationHistory {
       }
     }
     if (key === navigationLocationKey(this.current)) return;
-    this.pending = undefined;
     if (mode === "replace") {
       this.entries[this.cursor] = location;
       this.rebuild(() => true);
       return;
     }
+    this.pending = undefined;
     this.entries.splice(this.cursor + 1);
     this.entries.push(location);
     if (this.entries.length > this.limit) {
@@ -133,30 +134,35 @@ export class NavigationHistory {
     isValid: (location: NavigationLocation) => boolean,
   ): NavigationLocation | undefined {
     const hadPending = this.pending !== undefined;
-    const dropped = new Set<number>();
-    let target: NavigationLocation | undefined;
-    for (
-      let index = (this.pending ?? this.cursor) + direction;
-      index >= 0 && index < this.entries.length;
-      index += direction
-    ) {
-      const entry = this.entries[index] as NavigationLocation;
-      if (index === this.cursor || isValid(entry)) {
-        target = entry;
-        break;
+    // Each pass removes at least one entry or ends, so this terminates.
+    for (;;) {
+      const dropped = new Set<number>();
+      let target: NavigationLocation | undefined;
+      for (
+        let index = (this.pending ?? this.cursor) + direction;
+        index >= 0 && index < this.entries.length;
+        index += direction
+      ) {
+        const entry = this.entries[index] as NavigationLocation;
+        if (index === this.cursor || isValid(entry)) {
+          target = entry;
+          break;
+        }
+        dropped.add(index);
       }
-      dropped.add(index);
-    }
-    const resolve = this.rebuild((_, index) => !dropped.has(index));
-    if (target === undefined) return undefined;
-    const index = this.entries.indexOf(resolve(target));
-    if (index === this.cursor) {
+      const resolve = this.rebuild((_, index) => !dropped.has(index));
+      if (target === undefined) return undefined;
+      const index = this.entries.indexOf(resolve(target));
+      if (index !== this.cursor) {
+        this.pending = index;
+        return this.entries[index];
+      }
       this.pending = undefined;
       // Returning to the shown entry still has to cancel the unfinished traversal.
-      return hadPending ? this.current : undefined;
+      if (hadPending) return this.current;
+      // Removing invalid entries merged the target into the shown entry; keep going.
+      if (dropped.size === 0) return undefined;
     }
-    this.pending = index;
-    return this.entries[index];
   }
 
   /** Abandon an unfinished traversal; the shown entry stays current. */

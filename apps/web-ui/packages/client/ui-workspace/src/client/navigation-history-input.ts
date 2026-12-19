@@ -50,9 +50,13 @@ export function registerNavigationHistoryInput(
           // word movement is Ctrl+Arrow on Windows/Linux, Option+Arrow on macOS.
           regions: ["page", "editable"],
           modals: [],
-          // Handled even with no target, so a browser never treats the
-          // unconsumed key as its own Back and leaves the app.
-          resolve: () => ({ status: "handled", run }),
+          // Desktop bindings skip the registry's modal filter, so the command
+          // blocks under a modal itself. Either way the key is consumed, so
+          // the WebView never treats it as its own Back, even with no target.
+          resolve: (context) =>
+            context.modal === null
+              ? { status: "handled", run }
+              : { status: "blocked", reason: "modal" },
         }),
       `ui-workspace: ${id}`,
     );

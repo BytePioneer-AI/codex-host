@@ -378,9 +378,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       selectPanel: (panelId) => {
         ctx.layout.selectPanel(panelId);
       },
-      openSession: (target) => {
-        this.openSession(target);
-      },
+      openSession: (target) => this.startOpen(target),
       showHome: () => {
         this.ctx.layout.beginNavigation();
         this.clearMain();
@@ -735,13 +733,22 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   }
 
   openSession(target: SessionTarget, continuation?: AbortSignal): void {
-    if (continuation?.aborted) return;
+    this.startOpen(target, continuation);
+  }
+
+  /**
+   * Open a Session in the main view.
+   * @returns the open's navigation signal, which aborts when a later navigation
+   * supersedes it; undefined when nothing was started.
+   */
+  private startOpen(target: SessionTarget, continuation?: AbortSignal): AbortSignal | undefined {
+    if (continuation?.aborted) return undefined;
     if (
       typeof target === "string" &&
       this.workspaces.list.getSnapshot().archivedSessionIds.includes(target)
     ) {
       this.notify({ kind: "archivedNotOpenable" });
-      return;
+      return undefined;
     }
     const navigation = AbortSignal.any([
       continuation ?? this.ctx.layout.beginNavigation(),
@@ -776,11 +783,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
               navigation,
             );
           }
-          return;
+          return navigation;
         }
       }
       openInMain();
-      return;
+      return navigation;
     }
     void this.resolveSession(
       target,
@@ -794,6 +801,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       },
       () => this.openSession(target),
     );
+    return navigation;
   }
 
   async continueSession(sourceId: SessionId, targetId: SessionId): Promise<void> {

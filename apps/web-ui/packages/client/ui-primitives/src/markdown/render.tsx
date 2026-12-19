@@ -191,12 +191,18 @@ export interface MarkdownFileMentions {
    * Resolve one inline-code token.
    * @param value - The authored token, exactly as written.
    * @returns The opener with its accessible label, full-path title, and
-   * optional resolved file path (without line suffixes) for icon classification,
+   * optional resolved path and line for file actions and icon classification,
    * or undefined when the token names no known file — it then stays inert code.
    */
-  resolve(
-    value: string,
-  ): { open: () => void; label: string; title: string; path?: string | undefined } | undefined;
+  resolve(value: string):
+    | {
+        open: () => void;
+        label: string;
+        title: string;
+        path?: string | undefined;
+        line?: number | undefined;
+      }
+    | undefined;
 }
 
 /**
@@ -457,31 +463,8 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
       // file; the resolver, not this renderer, decides what names a file.
       // Inside an anchor the token stays inert — a button cannot nest there.
       const mention = context.inLink === true ? undefined : context.fileMentions?.resolve(value);
-      if (mention !== undefined) {
-        return (
-          <code key={key}>
-            <button
-              type="button"
-              className={css.fileMention}
-              title={mention.title}
-              aria-label={mention.label}
-              aria-description={mention.title}
-              onClick={(event) => {
-                if (event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false) return;
-                mention.open();
-              }}
-            >
-              {withLeadingGlyph(
-                <LinkIconMedium
-                  kind={classifyLinkPath(mention.path ?? value)}
-                  className={css.linkIcon}
-                />,
-                [value],
-              )}
-            </button>
-          </code>
-        );
-      }
+      if (mention !== undefined)
+        return <MarkdownFileCitation key={key} path={value} citation={mention} inline />;
       return <code key={key}>{value}</code>;
     }
     case "codexAnnotation": {
@@ -935,13 +918,16 @@ function MarkdownFileLink({
 function MarkdownFileCitation({
   path,
   citation,
+  inline = false,
 }: {
+  readonly inline?: boolean;
   readonly path: string;
   readonly citation: NonNullable<ReturnType<MarkdownFileMentions["resolve"]>>;
 }): ReactNode {
   const { openFile, onLinkContextMenu } = useMarkdownDelegate();
   // Keep literal # and % characters in filenames. The owner decides which actions are available.
-  const menu = openFile && isLocalFilePath(path) ? onLinkContextMenu : undefined;
+  const target = inline ? citation.path : path;
+  const menu = openFile && target && isLocalFilePath(target) ? onLinkContextMenu : undefined;
   return (
     <code>
       <button
@@ -949,11 +935,21 @@ function MarkdownFileCitation({
         className={css.fileMention}
         title={citation.title}
         aria-label={citation.label}
-        onClick={citation.open}
-        {...linkContextMenuProps(menu, { kind: "file", href: path, path })}
+        aria-description={inline ? citation.title : undefined}
+        onClick={(event) => {
+          if (inline && event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false)
+            return;
+          citation.open();
+        }}
+        {...linkContextMenuProps(menu, {
+          kind: "file",
+          href: path,
+          path: target ?? path,
+          ...(inline && citation.line !== undefined ? { line: citation.line } : {}),
+        })}
       >
         {withLeadingGlyph(
-          <LinkIconMedium kind={classifyLinkPath(path)} className={css.linkIcon} />,
+          <LinkIconMedium kind={classifyLinkPath(target ?? path)} className={css.linkIcon} />,
           [path],
         )}
       </button>

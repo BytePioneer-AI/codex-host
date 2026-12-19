@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Synthetic Command Code CLI 1.100.1 for adapter tests. No network or real model calls.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +21,9 @@ if (process.env.COMMAND_CODE_FIXTURE_LOG) {
       pid: process.pid,
       cwd: process.cwd(),
       hasApiKey: Boolean(process.env.COMMAND_CODE_API_KEY),
+      apiKeyHash: process.env.COMMAND_CODE_API_KEY
+        ? createHash("sha256").update(process.env.COMMAND_CODE_API_KEY).digest("hex").slice(0, 16)
+        : null,
       delegation: process.env.CODEXHOST_THREAD_ID ?? null,
     })}\n`,
   );
@@ -456,6 +459,19 @@ async function handlePrompt(id, params) {
       content: { type: "text", text: "Nothing to compact yet." },
     });
     response(id, { stopReason: "end_turn" });
+    return;
+  }
+  if (scenario === "fault-after-response") {
+    response(id, { stopReason: "end_turn" });
+    setTimeout(() => process.exit(1), 100);
+    return;
+  }
+  if (scenario === "late-transcript") {
+    response(id, { stopReason: "end_turn" });
+    setTimeout(() => {
+      transcriptEntries = loadTranscript();
+      writeSimpleTranscript(text);
+    }, 2700);
     return;
   }
   if (scenario === "error") {

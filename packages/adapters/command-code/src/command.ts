@@ -94,15 +94,14 @@ function containedFile(root: string, entry: string): string | undefined {
 }
 
 function packageDirectoryInvocation(dir: string): Invocation | undefined {
-  let metadata: { name?: unknown; bin?: unknown };
+  let parsed: unknown;
   try {
-    metadata = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as {
-      name?: unknown;
-      bin?: unknown;
-    };
+    parsed = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
   } catch {
     return undefined;
   }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  const metadata = parsed as { name?: unknown; bin?: unknown };
   if (metadata.name !== COMMAND_CODE_PACKAGE) return undefined;
   let entry: unknown;
   if (typeof metadata.bin === "string") entry = metadata.bin;
@@ -169,7 +168,7 @@ function resolveDirectory(dir: string, platform: NodeJS.Platform): Invocation | 
     platform === "win32"
       ? ["command-code.cmd", "command-code.exe", "command-code", "cmdc.cmd", "cmdc.exe", "cmdc"]
       : ["command-code", "cmdc", "cmd"];
-  for (const root of platform === "win32" ? [dir] : [dir, path.join(dir, "bin")]) {
+  for (const root of [dir, path.join(dir, "bin")]) {
     for (const name of names) {
       const candidate = path.join(root, name);
       if (!isFile(candidate)) continue;
@@ -340,7 +339,9 @@ export async function cliVersion(
   if (result.exitCode !== 0) {
     throw new CommandCodeError("unavailable", "Command Code CLI version check failed");
   }
-  const match = /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)\b/u.exec(result.stdout);
+  const match = /(?<![0-9A-Za-z.+-])v?(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)(?![0-9A-Za-z.+-])/u.exec(
+    result.stdout,
+  );
   if (!match?.[1] || !isCommandCodeVersion(match[1])) {
     throw new CommandCodeError("protocolError", "Command Code did not report a CLI version");
   }

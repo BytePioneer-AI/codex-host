@@ -62,7 +62,7 @@
 
 1. **未完成真实 Model Turn**：本机已登录账号额度不足，真实 Prompt 返回 `POST /v1/generate → 400 … insufficient credits`，插件已实测映射为 `quotaExhausted`。文本/思考流、工具、diff、审批、提问、取消与多轮恢复均由合成 CLI 夹具覆盖，尚未在已登录且有额度的账号完成端到端模型回合验收。
 2. **Taste**：Command Code 的原生 Taste（`taste.md`、`taste-1`、`tasteLearning` 项目/用户设置）由 CLI 自动读取和更新，ACP 没有逐 Session 选择开关；插件不强制关闭、不改写配置，也不提供 Host 侧 Taste 选择器。需要切换或管理 Taste 时使用原生 CLI（`command-code taste …`、`command-code config set taste-learning …`）或项目/用户配置文件。
-3. **历史格式**：只读解析 V3 `.jsonl`；V2 或更旧转录返回 `protocolError`，恢复时由原生 CLI 自行迁移后再试。解析跳过损坏行与 `isMeta`/`isSummary` 隐藏消息；Turn 终态历史结果为 `unknown`，由 Host 映射保留实时结果。检查点（`.checkpoints.jsonl`）在压缩后会重置计数，因此不作为 Turn 身份来源；Turn 身份取首条可见 User 消息的 `meta.messageId`。
+3. **历史格式**：只读解析 V3 `.jsonl`；恢复时先校验转录位置并调用原生 `session/resume`，再读取快照，让原生 CLI 有机会迁移旧转录，若仍不是 V3 格式则返回 `protocolError`。解析跳过损坏行与 `isMeta`/`isSummary` 隐藏消息；Turn 终态历史结果为 `unknown`，由 Host 映射保留实时结果。检查点（`.checkpoints.jsonl`）在压缩后会重置计数，因此不作为 Turn 身份来源；Turn 身份取首条可见 User 消息的 `meta.messageId`。失败 `tool_result` 的 `is_error` 保留为失败 Item；实时身份读取使用增量字节偏移，晚到转录在下一次 `readSnapshot` 时合并到待定 Turn。
 4. **身份延迟**：普通 Prompt 成功后最多等待 2.5 秒读取新转录中的 User 消息 ID；若仍不可见则 `identityPending` 交由 Host 在下次历史对齐时确认。斜杠命令无新转录消息时按 `ephemeral` 结算。失败/取消 Prompt 最多等待 0.8 秒，找不到身份时不带 Ref。
 5. **提问形态**：Command Code ACP 桥把 `ask_user_question` 表达为单选 `option_<n>` 的权限请求，因此只映射为无自定义输入的单选 Question；多选、自由文本与表单预填没有 ACP 表达。
 6. **账号登录**：站内只支持 API Key 槽位；浏览器/终端 `command-code login` 仍由用户在终端完成。原生 `auth.json` 账号只读展示且不可在 Host 内删除。
@@ -92,7 +92,7 @@
 
 | 层次 | 命令或方式 | 结果 |
 | --- | --- | --- |
-| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/command-code` | 通过（17 项）：流式文本/思考、命令/diff、审批与提问、取消、配置切换与确认、无人值守、配额/认证/最大轮次/忙碌错误、历史解析、恢复与冷读、API Key 槽位与环境注入 |
+| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/command-code` | 通过（18 项）：流式文本/思考、命令/diff、审批与提问、取消、配置切换与确认、无人值守、配额/认证/最大轮次/忙碌错误、历史解析、恢复与冷读、API Key 槽位与环境注入 |
 | 真实 CLI 握手与配置 | Windows，`command-code@1.100.1`，隔离 `HOME`，Node 26 | 通过：availability/完整检查（115 Model、5 权限模式、中英文模式）、`session/new`、Model/Effort/权限模式切换与回执、`session/resume`、真实历史 `b01b985a…` 4 个 Turn 的 `readSnapshot` 与恢复；失败 Prompt 映射 `quotaExhausted` |
 | 类型、Lint、格式 | `npx tsc -b packages/adapters/command-code`、`npx eslint packages/adapters/command-code`、`npx prettier --check packages/adapters/command-code` | 通过 |
 | 预装构建与加载 | `npm run build:typescript`、`npx vitest run --config tests/vitest.config.js packages/host-runtime/test/installed-harness-plugins.test.ts` | 见交付记录 |

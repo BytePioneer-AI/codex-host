@@ -18,6 +18,7 @@ export interface FixtureCli {
       pid: number;
       cwd: string;
       hasApiKey: boolean;
+      apiKeyHash: string | null;
       delegation: string | null;
     }>
   >;
@@ -70,6 +71,7 @@ export async function fixtureCli(): Promise<FixtureCli> {
               pid: number;
               cwd: string;
               hasApiKey: boolean;
+              apiKeyHash: string | null;
               delegation: string | null;
             },
         ),

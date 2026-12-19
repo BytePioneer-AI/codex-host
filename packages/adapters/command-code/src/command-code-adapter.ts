@@ -28,7 +28,7 @@ import {
 } from "./command.js";
 import { CommandCodeConnection } from "./connection.js";
 import { CommandCodeError, commandCodeError, rejected } from "./errors.js";
-import { readCommandCodeSnapshot } from "./history.js";
+import { locateCommandCodeTranscriptFile, readCommandCodeSnapshot } from "./history.js";
 import { isSessionId } from "./native.js";
 import {
   commandCodeCapabilities,
@@ -74,6 +74,7 @@ export class CommandCodeAdapter implements HarnessAdapter {
   readonly #sessions = new Set<CommandCodeSession>();
   readonly #connections = new Set<CommandCodeConnection>();
   #availability: { cwd: string; checkedAt: number } | undefined;
+  #authGeneration = 0;
   #closed = false;
   #closing: Promise<void> | undefined;
 
@@ -86,13 +87,10 @@ export class CommandCodeAdapter implements HarnessAdapter {
       environment: this.#environment,
       ...(options.now ? { now: options.now } : {}),
       onAuthChanged: () => {
+        this.#authGeneration += 1;
         this.#availability = undefined;
       },
     });
-  }
-
-  #environmentWith(overrides?: Record<string, string | undefined>): NodeJS.ProcessEnv {
-    return overrides ? { ...this.#environment, ...overrides } : { ...this.#environment };
   }
 
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
@@ -118,6 +116,7 @@ export class CommandCodeAdapter implements HarnessAdapter {
       ) {
         return this.#available();
       }
+      const generation = this.#authGeneration;
       const environment = await this.auth.resolveEnvironment(this.#environment);
       const invocation = resolveCommandCode(environment, this.#launchCommand);
       const version = await cliVersion(invocation, environment, cwd);
@@ -130,7 +129,9 @@ export class CommandCodeAdapter implements HarnessAdapter {
       }
       if (availabilityOnly) {
         this.#checkOpen();
-        this.#availability = { cwd, checkedAt: Date.now() };
+        if (generation === this.#authGeneration) {
+          this.#availability = { cwd, checkedAt: Date.now() };
+        }
         return this.#available();
       }
       connection = new CommandCodeConnection({
@@ -202,9 +203,7 @@ export class CommandCodeAdapter implements HarnessAdapter {
       if (!isSessionId(nativeSessionId)) {
         return rejected("invalidRequest", "Command Code Session ID is invalid");
       }
-      const environment = await this.auth.resolveEnvironment(
-        this.#environmentWith(input.environment),
-      );
+      const environment = await this.auth.resolveEnvironment(this.#environment, input.environment);
       return {
         ok: true,
         value: await readCommandCodeSnapshot(environment, path.resolve(input.cwd), nativeSessionId),
@@ -260,15 +259,22 @@ export class CommandCodeAdapter implements HarnessAdapter {
     let connection: CommandCodeConnection | undefined;
     let session: CommandCodeSession | undefined;
     try {
-      const environment = await this.auth.resolveEnvironment(
-        this.#environmentWith(input.environment),
-      );
+      const environment = await this.auth.resolveEnvironment(this.#environment, input.environment);
       const invocation = resolveCommandCode(environment, this.#launchCommand);
       const version = await cliVersion(invocation, environment, cwd);
       let history: HostTurnSnapshot[] = [];
       if (input.kind === "resume") {
-        history = (await readCommandCodeSnapshot(environment, cwd, input.nativeRef.nativeSessionId))
-          .turns;
+        const transcript = await locateCommandCodeTranscriptFile(
+          environment,
+          cwd,
+          input.nativeRef.nativeSessionId,
+        );
+        if (!transcript) {
+          throw new CommandCodeError(
+            "sessionNotFound",
+            "Command Code Session was not found in this workspace",
+          );
+        }
       }
       connection = new CommandCodeConnection({
         cwd,
@@ -280,7 +286,11 @@ export class CommandCodeAdapter implements HarnessAdapter {
       await connection.initialize(version);
       await connection.authenticate();
       if (input.kind === "create") await connection.newSession(cwd);
-      else await connection.resumeSession(input.nativeRef.nativeSessionId, cwd);
+      else {
+        await connection.resumeSession(input.nativeRef.nativeSessionId, cwd);
+        history = (await readCommandCodeSnapshot(environment, cwd, input.nativeRef.nativeSessionId))
+          .turns;
+      }
       this.#checkOpen();
       const opened = new CommandCodeSession(connection, {
         environment,

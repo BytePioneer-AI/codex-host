@@ -338,6 +338,53 @@ describe("Command Code Session execution", () => {
     await session.close();
   }, 30_000);
 
+  it("reports a transport fault during identity wait and resolves late transcript identities on refresh", async () => {
+    const faultAdapter = createAdapter("fault-after-response");
+    const faultSession = await opened(faultAdapter, { kind: "create", cwd: cli.project });
+    const faultRec = record(faultSession);
+    const faultTurn = turn("00000000-0000-4000-8000-000000000015");
+    await faultSession.execute({
+      type: "turn.start",
+      turnId: faultTurn,
+      input: [{ type: "text", text: "fault" }],
+    });
+    const faultCompleted = await faultRec.completed(faultTurn);
+    expect(faultCompleted.outcome).toEqual({ status: "succeeded" });
+    expect(faultCompleted).toMatchObject({ identityPending: true });
+    await faultRec.until(() => faultRec.events().find((event) => event.type === "session.faulted"));
+    await expect(
+      faultSession.execute({
+        type: "turn.start",
+        turnId: turn("00000000-0000-4000-8000-000000000016"),
+        input: [{ type: "text", text: "after fault" }],
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+    await faultSession.close();
+
+    const lateAdapter = createAdapter("late-transcript");
+    const lateSession = await opened(lateAdapter, { kind: "create", cwd: cli.project });
+    const lateRec = record(lateSession);
+    const lateTurn = turn("00000000-0000-4000-8000-000000000017");
+    await lateSession.execute({
+      type: "turn.start",
+      turnId: lateTurn,
+      input: [{ type: "text", text: "late" }],
+    });
+    const lateCompleted = await lateRec.completed(lateTurn);
+    expect(lateCompleted.outcome).toEqual({ status: "succeeded" });
+    expect(lateCompleted).toMatchObject({ identityPending: true });
+    const before = await lateSession.readSnapshot();
+    if (!before.ok) throw new Error(before.error.message);
+    expect(before.value.turns).toHaveLength(0);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const after = await lateSession.readSnapshot();
+    if (!after.ok) throw new Error(after.error.message);
+    expect(after.value.turns).toHaveLength(1);
+    expect(after.value.turns[0]?.nativeTurnRef.nativeTurnKey).toMatch(/^u:/u);
+    expect(after.value.turns[0]?.input).toEqual([{ type: "text", text: "late" }]);
+    await lateSession.close();
+  }, 30_000);
+
   it("maps quota, authentication, max-turn and busy failures and releases resources on close", async () => {
     const quota = createAdapter("error");
     const quotaSession = await opened(quota, { kind: "create", cwd: cli.project });

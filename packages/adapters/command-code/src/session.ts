@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
   CreateElicitationResponse,
@@ -18,6 +19,8 @@ import {
   type HostCommand,
   type HostEvent,
   type HostItemOutcome,
+  type HostItemSnapshot,
+  type HostTextInput,
   type HostThreadSnapshot,
   type HostTurnSnapshot,
   type HostUsage,
@@ -72,6 +75,12 @@ interface ActiveTurn {
   task: Promise<void>;
 }
 
+interface PendingTurn {
+  input: HostTextInput[];
+  items: HostItemSnapshot[];
+  outcome: HostTurnSnapshot["outcome"];
+}
+
 const CANCELLED_PERMISSION: RequestPermissionResponse = { outcome: { outcome: "cancelled" } };
 const CANCELLED_ELICITATION: CreateElicitationResponse = { action: "cancel" };
 
@@ -118,10 +127,13 @@ export class CommandCodeSession implements HarnessSession {
   readonly #cwd: string;
   readonly #transcript: CommandCodeTranscriptReader;
   readonly #onClose: () => void;
+  readonly #pendingTurns: PendingTurn[] = [];
+  readonly #knownTurnKeys = new Set<string>();
   #active: ActiveTurn | undefined;
   #configuring = false;
   #opening = true;
   #closing: Promise<void> | undefined;
+  #fault: HarnessError | undefined;
   #initialUsage: HostUsage | null = null;
 
   readonly commands: HarnessCommandCapability = {
@@ -153,6 +165,7 @@ export class CommandCodeSession implements HarnessSession {
       connection.sessionId,
     );
     this.#history = options.history;
+    for (const turn of options.history) this.#knownTurnKeys.add(turn.nativeTurnRef.nativeTurnKey);
     this.#onClose = options.onClose;
     this.initialState = {
       nativeRef: nativeSessionRefSchema.parse({
@@ -182,8 +195,11 @@ export class CommandCodeSession implements HarnessSession {
       },
     };
     connection.acp.failed.catch((error: unknown) => {
-      if (this.#closing || this.#active) return;
-      this.#emit({ type: "session.faulted", error: commandCodeError(error) });
+      if (this.#closing || this.#fault) return;
+      const failure = commandCodeError(error);
+      this.#fault = failure;
+      if (this.#active) return;
+      this.#emit({ type: "session.faulted", error: failure });
       void this.close().catch(() => undefined);
     });
   }
@@ -231,14 +247,45 @@ export class CommandCodeSession implements HarnessSession {
   }
 
   #publishState(): void {
+    const next = commandCodeState(this.connection.info);
     const previous = structuredClone(this.initialState);
     delete this.initialState.effectiveModel;
     delete this.initialState.resolvedModelLabel;
     delete this.initialState.effectiveThinkingOptionId;
     delete this.initialState.effectivePermissionModeId;
-    Object.assign(this.initialState, commandCodeState(this.connection.info));
+    Object.assign(this.initialState, next);
     if (this.#opening || this.#closing || isDeepStrictEqual(previous, this.initialState)) return;
     this.#emit({ type: "session.state.changed", state: structuredClone(this.initialState) });
+  }
+
+  async #resolvePendingTurns(): Promise<void> {
+    if (!this.#pendingTurns.length || this.#active || this.#configuring) return;
+    let keys: Set<string>;
+    try {
+      keys = await this.#transcript.currentKeys();
+    } catch {
+      return;
+    }
+    const fresh = [...keys].filter((key) => !this.#knownTurnKeys.has(key));
+    if (!fresh.length) return;
+    const count = Math.min(fresh.length, this.#pendingTurns.length);
+    for (let index = 0; index < count; index += 1) {
+      const key = fresh[index]!;
+      const pending = this.#pendingTurns[index]!;
+      this.#history.push({
+        nativeTurnRef: nativeTurnRefSchema.parse({
+          harnessId: COMMAND_CODE_HARNESS_ID,
+          nativeSessionId: this.connection.sessionId,
+          nativeTurnKey: key,
+          formatVersion: 1,
+        }),
+        input: structuredClone(pending.input),
+        items: structuredClone(pending.items),
+        outcome: structuredClone(pending.outcome),
+      });
+      this.#knownTurnKeys.add(key);
+    }
+    this.#pendingTurns.splice(0, count);
   }
 
   async readSnapshot(): Promise<HarnessResult<HostThreadSnapshot>> {
@@ -246,6 +293,7 @@ export class CommandCodeSession implements HarnessSession {
     if (this.#active || this.#configuring) {
       return rejected("sessionBusy", "Command Code session is busy", true);
     }
+    await this.#resolvePendingTurns();
     return {
       ok: true,
       value: { turns: structuredClone(this.#history), state: structuredClone(this.initialState) },
@@ -275,6 +323,7 @@ export class CommandCodeSession implements HarnessSession {
     >
   > {
     if (this.#closing) return rejected("invalidState", "Command Code session is closed");
+    if (this.#fault) return rejected("invalidState", "Command Code session is unavailable");
     switch (command.type) {
       case "turn.steer":
         return rejected(
@@ -314,6 +363,19 @@ export class CommandCodeSession implements HarnessSession {
     return { ok: true, value: { turnId: command.turnId } };
   }
 
+  async #readBaseline(): Promise<ReadonlySet<string> | undefined> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const keys = await this.#transcript.currentKeys();
+        for (const key of keys) this.#knownTurnKeys.add(key);
+        return keys;
+      } catch {
+        if (attempt < 2) await delay(50);
+      }
+    }
+    return undefined;
+  }
+
   async #run(active: ActiveTurn): Promise<void> {
     const { turnId, input } = active.command;
     const emit = (event: HostEvent) => this.#emit(event);
@@ -322,7 +384,7 @@ export class CommandCodeSession implements HarnessSession {
     let outcome: TurnOutcome;
     let fault: HarnessError | undefined;
     let promptStarted = false;
-    let baseline: ReadonlySet<string> = new Set();
+    let baseline: ReadonlySet<string> | undefined;
     let identityKey: string | undefined;
     let ephemeral = false;
     try {
@@ -330,7 +392,7 @@ export class CommandCodeSession implements HarnessSession {
       if (active.cancelled) {
         outcome = { status: "cancelled" };
       } else {
-        baseline = new Set(await this.#transcript.currentKeys().catch(() => new Set<string>()));
+        baseline = await this.#readBaseline();
         if (active.cancelled) {
           outcome = { status: "cancelled" };
         } else {
@@ -359,18 +421,23 @@ export class CommandCodeSession implements HarnessSession {
               },
             };
           }
+          const interrupted = () => this.#closing !== undefined || this.#fault !== undefined;
           if (outcome.status === "succeeded") {
-            identityKey = await this.#transcript.waitForNewKey(
-              baseline,
-              isSlashCommandText(text) ? SLASH_IDENTITY_WAIT_MS : IDENTITY_WAIT_MS,
-              () => this.#closing !== undefined,
-            );
-            if (!identityKey && isSlashCommandText(text)) ephemeral = true;
-          } else {
+            if (baseline) {
+              identityKey = await this.#transcript.waitForNewKey(
+                baseline,
+                isSlashCommandText(text) ? SLASH_IDENTITY_WAIT_MS : IDENTITY_WAIT_MS,
+                interrupted,
+              );
+              if (!identityKey && isSlashCommandText(text)) ephemeral = true;
+            } else if (isSlashCommandText(text)) {
+              ephemeral = true;
+            }
+          } else if (baseline) {
             identityKey = await this.#transcript.waitForNewKey(
               baseline,
               FAILED_IDENTITY_WAIT_MS,
-              () => this.#closing !== undefined,
+              interrupted,
             );
           }
         }
@@ -379,9 +446,13 @@ export class CommandCodeSession implements HarnessSession {
       const failure = commandCodeError(error);
       if (this.connection.acp.isClosedOrFaulted && !this.#closing) fault = failure;
       outcome = active.cancelled ? { status: "cancelled" } : { status: "failed", error: failure };
-      if (promptStarted) {
+      if (promptStarted && baseline) {
         identityKey = await this.#transcript
-          .waitForNewKey(baseline, FAILED_IDENTITY_WAIT_MS, () => this.#closing !== undefined)
+          .waitForNewKey(
+            baseline,
+            FAILED_IDENTITY_WAIT_MS,
+            () => this.#closing !== undefined || this.#fault !== undefined,
+          )
           .catch(() => undefined);
       }
     }
@@ -408,6 +479,13 @@ export class CommandCodeSession implements HarnessSession {
         items: structuredClone(projection.items),
         outcome: historicalOutcome(outcome),
       });
+      this.#knownTurnKeys.add(nativeTurnRef.nativeTurnKey);
+    } else if (outcome.status === "succeeded" && !ephemeral) {
+      this.#pendingTurns.push({
+        input: structuredClone(input),
+        items: structuredClone(projection.items),
+        outcome: historicalOutcome(outcome),
+      });
     }
     this.#active = undefined;
     emit({
@@ -422,8 +500,9 @@ export class CommandCodeSession implements HarnessSession {
             : { identityPending: true as const }
           : {}),
     });
-    if (fault) {
-      emit({ type: "session.faulted", error: fault });
+    const faultToReport = fault ?? this.#fault;
+    if (faultToReport) {
+      emit({ type: "session.faulted", error: faultToReport });
       void this.close().catch(() => undefined);
     }
   }

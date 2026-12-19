@@ -498,8 +498,9 @@ async function transcriptHeaderMatches(
   let handle;
   try {
     handle = await open(file, "r");
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new CommandCodeError("unavailable", "Command Code transcript could not be read");
   }
   try {
     const buffer = Buffer.alloc(16 * 1024);
@@ -515,6 +516,9 @@ async function transcriptHeaderMatches(
     if (!header || header.type !== "session" || header.id !== sessionId) return false;
     const storedCwd = typeof header.cwd === "string" ? header.cwd : undefined;
     return !cwd || Boolean(storedCwd && sameWorkspacePath(storedCwd, cwd));
+  } catch (error) {
+    if (error instanceof CommandCodeError) throw error;
+    throw new CommandCodeError("unavailable", "Command Code transcript could not be read");
   } finally {
     await handle.close().catch(() => undefined);
   }
@@ -530,8 +534,12 @@ export async function locateCommandCodeTranscriptFile(
   let entries;
   try {
     entries = await readdir(projects, { withFileTypes: true });
-  } catch {
-    return undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new CommandCodeError(
+      "unavailable",
+      "Command Code transcript directory could not be read",
+    );
   }
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
@@ -687,7 +695,7 @@ export class CommandCodeTranscriptReader {
     try {
       handle = await open(this.#file, "r");
     } catch {
-      return;
+      throw new CommandCodeError("unavailable", "Command Code transcript could not be read", true);
     }
     try {
       const stats = await handle.stat();
@@ -709,6 +717,9 @@ export class CommandCodeTranscriptReader {
       }
       this.#pending = Buffer.from(data.subarray(start));
       for (const line of lines) this.#consume(line);
+    } catch (error) {
+      if (error instanceof CommandCodeError) throw error;
+      throw new CommandCodeError("unavailable", "Command Code transcript could not be read", true);
     } finally {
       await handle.close().catch(() => undefined);
     }

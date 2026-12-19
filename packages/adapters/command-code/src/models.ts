@@ -80,15 +80,22 @@ function selectChoice(
   const seen = new Set<string>();
   const values: CommandCodeChoiceValue[] = [];
   for (const choice of flattenedOptions(option)) {
-    const value = text(choice.value);
+    const value = choice.value;
     const name = text(choice.name);
-    if (!value || !name || seen.has(value)) {
+    if (
+      typeof value !== "string" ||
+      value.trim() === "" ||
+      value.length > 512 ||
+      /[\u0000-\u001f\u007f]/u.test(value) ||
+      !name ||
+      seen.has(value)
+    ) {
       throw new CommandCodeError("protocolError", "Invalid Command Code configuration choice");
     }
     seen.add(value);
     const description = text(choice.description);
     values.push({
-      value: value.slice(0, 512),
+      value,
       name: name.slice(0, 256),
       ...(description ? { description: description.slice(0, 1024) } : {}),
     });

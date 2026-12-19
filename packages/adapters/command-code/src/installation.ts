@@ -21,8 +21,13 @@ export function createCommandCodeInstallation(
       const invocation = resolveCommandCode(environment, launchCommand);
       const currentVersion = await cliVersion(invocation, environment);
       let npm: Awaited<ReturnType<typeof npmInstallation>> = null;
+      const packageEntry = invocation.args.find((arg) => /\.[cm]?js$/iu.test(arg));
       try {
-        npm = await npmInstallation(invocation.executable, [COMMAND_CODE_PACKAGE], environment);
+        npm = await npmInstallation(
+          packageEntry ?? invocation.executable,
+          [COMMAND_CODE_PACKAGE],
+          environment,
+        );
       } catch {
         npm = null;
       }

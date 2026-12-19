@@ -204,15 +204,92 @@ export function createCommandCodeAuth(options: CommandCodeAuthOptions): CommandC
       ? { ...baseEnvironment, ...overrideEnvironment }
       : { ...baseEnvironment };
     if (!store) return merged;
-    const index = await store.readIndex();
-    const activeSlot = index.activeSlotId
-      ? index.slots.find((slot) => slot.id === index.activeSlotId)
-      : undefined;
-    if (!activeSlot) return merged;
     if (environmentValue(overrideEnvironment ?? {}, "COMMAND_CODE_API_KEY")?.trim()) return merged;
-    const payload = await store.readSlotJson<CommandCodeSlotSecretPayload>(activeSlot.id);
-    if (payload.apiKey?.trim()) merged.COMMAND_CODE_API_KEY = payload.apiKey.trim();
-    return merged;
+    return store.withLock(async () => {
+      const index = await store.readIndex();
+      const activeSlot = index.activeSlotId
+        ? index.slots.find((slot) => slot.id === index.activeSlotId)
+        : undefined;
+      if (!activeSlot) return merged;
+      let payload: CommandCodeSlotSecretPayload;
+      try {
+        payload = await store.readSlotJson<CommandCodeSlotSecretPayload>(activeSlot.id);
+      } catch {
+        throw new Error("Command Code active Account slot could not be read");
+      }
+      if (payload.apiKey?.trim()) merged.COMMAND_CODE_API_KEY = payload.apiKey.trim();
+      return merged;
+    });
+  };
+
+  const validateLogin = (params: Extract<HarnessAuthParams, { action: "loginStart" }>) => {
+    if (params.methodId !== COMMAND_CODE_API_KEY_METHOD_ID) {
+      throw new Error(`Unsupported Command Code auth method: '${params.methodId}'`);
+    }
+    const apiKey = validateSecret(params.secrets?.apiKey);
+    const customLabel = params.options?.label?.trim();
+    if (customLabel && /[\r\n\0]/u.test(customLabel)) {
+      throw new Error("Command Code account label contains invalid control characters");
+    }
+    return { apiKey, customLabel };
+  };
+
+  const checkSlotCapacity = async (
+    activeStore: AuthSlotStore,
+    creatingNewSlot: boolean,
+  ): Promise<void> => {
+    if (!creatingNewSlot) return;
+    const native = await commandCodeNativeCredential(options.environment ?? {});
+    const maxSlots = 64 - (native ? 1 : 0);
+    const index = await activeStore.readIndex();
+    if (index.slots.length >= maxSlots) {
+      throw new Error(
+        "Command Code account limit reached (64 accounts including the native account)",
+      );
+    }
+  };
+
+  const preflightMutation = async (params: HarnessAuthParams): Promise<void> => {
+    if (params.action === "loginStart") {
+      validateLogin(params);
+      const activeStore = requireStore();
+      await activeStore.withLock(async () => {
+        const index = await activeStore.readIndex();
+        const reuseActive =
+          !params.addAsNewSlot &&
+          index.activeSlotId !== undefined &&
+          index.slots.some((slot) => slot.id === index.activeSlotId);
+        await checkSlotCapacity(activeStore, !reuseActive);
+      });
+      return;
+    }
+    if (params.action === "loginSubmit") {
+      throw new Error("Command Code API key login does not accept callback submissions");
+    }
+    if (params.action === "switchAccount") {
+      const activeStore = requireStore();
+      if (params.accountId === "native" || params.accountId === "env") {
+        const native = await commandCodeNativeCredential(options.environment ?? {});
+        const nativeId = native?.source === "environment" ? "env" : "native";
+        if (!native || params.accountId !== nativeId) {
+          throw new Error("The selected native Command Code account is not available");
+        }
+        return;
+      }
+      const index = await activeStore.readIndex();
+      if (!index.slots.some((slot) => slot.id === params.accountId)) {
+        throw new Error("The selected Command Code account is not available");
+      }
+      return;
+    }
+    if (params.action === "logout") {
+      requireStore();
+      if (params.accountId === "native" || params.accountId === "env") {
+        throw new Error(
+          "Command Code CLI credentials are managed by the CLI; run `command-code logout` in a terminal",
+        );
+      }
+    }
   };
 
   const handle = async (params: HarnessAuthParams): Promise<HarnessAuthStatus> => {
@@ -230,21 +307,15 @@ export function createCommandCodeAuth(options: CommandCodeAuthOptions): CommandC
         throw new Error("Command Code API key login does not accept callback submissions");
       }
       if (params.action === "loginStart") {
-        if (params.methodId !== COMMAND_CODE_API_KEY_METHOD_ID) {
-          throw new Error(`Unsupported Command Code auth method: '${params.methodId}'`);
-        }
+        const { apiKey, customLabel } = validateLogin(params);
         const activeStore = requireStore();
-        const apiKey = validateSecret(params.secrets?.apiKey);
-        const customLabel = params.options?.label?.trim();
-        if (customLabel && /[\r\n\0]/u.test(customLabel)) {
-          throw new Error("Command Code account label contains invalid control characters");
-        }
         await activeStore.withLock(async () => {
           const index = await activeStore.readIndex();
           const reuseActive =
             !params.addAsNewSlot &&
             index.activeSlotId !== undefined &&
             index.slots.some((slot) => slot.id === index.activeSlotId);
+          await checkSlotCapacity(activeStore, !reuseActive);
           const slotId = reuseActive ? index.activeSlotId! : `slot-${randomUUID().slice(0, 12)}`;
           const existing = index.slots.find((slot) => slot.id === slotId);
           const label = customLabel?.slice(0, 128) || existing?.label || "Command Code API Key";
@@ -291,7 +362,19 @@ export function createCommandCodeAuth(options: CommandCodeAuthOptions): CommandC
         const index = await activeStore.readIndex();
         const targetId = params.accountId ?? index.activeSlotId;
         if (targetId && index.slots.some((slot) => slot.id === targetId)) {
-          await activeStore.deleteSlot(targetId);
+          let files: Record<string, Buffer> | undefined;
+          try {
+            files = await activeStore.readSlotFiles(targetId);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") files = undefined;
+            else throw error;
+          }
+          try {
+            await activeStore.deleteSlot(targetId);
+          } catch (error) {
+            if (files) await activeStore.writeSlotFiles(targetId, files).catch(() => undefined);
+            throw error;
+          }
         } else if (!params.accountId && index.activeSlotId) {
           await activeStore.setActiveSlot(undefined);
         } else if (params.accountId === "native" || params.accountId === "env") {
@@ -308,5 +391,5 @@ export function createCommandCodeAuth(options: CommandCodeAuthOptions): CommandC
     }
   };
 
-  return { handle, resolveEnvironment };
+  return { handle, preflightMutation, resolveEnvironment };
 }

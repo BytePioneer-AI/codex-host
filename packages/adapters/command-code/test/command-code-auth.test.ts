@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -87,6 +88,35 @@ describe("Command Code auth capability", () => {
     expect(invocations.some(({ hasApiKey }) => hasApiKey)).toBe(true);
     const log = await readFile(path.join(cli.root, "invocations.jsonl"), "utf8");
     expect(log).not.toContain("fixture-key-one");
+
+    const explicit = await adapter.open({
+      kind: "create",
+      cwd: cli.project,
+      environment: { COMMAND_CODE_API_KEY: "fixture-explicit-key" },
+    });
+    if (!explicit.ok) throw new Error(explicit.error.message);
+    await explicit.value.close();
+    const acpInvocations = (await cli.invocations()).filter(({ argv }) => argv[0] === "acp");
+    expect(acpInvocations.at(-1)?.apiKeyHash).toBe(
+      createHash("sha256").update("fixture-explicit-key").digest("hex").slice(0, 16),
+    );
+
+    await expect(
+      adapter.auth.preflightMutation!({
+        harnessId: "command-code",
+        action: "loginStart",
+        methodId: COMMAND_CODE_API_KEY_METHOD_ID,
+        secrets: { apiKey: "   " },
+      }),
+    ).rejects.toThrow(/required/u);
+    await expect(
+      adapter.auth.preflightMutation!({
+        harnessId: "command-code",
+        action: "loginStart",
+        methodId: COMMAND_CODE_API_KEY_METHOD_ID,
+        secrets: { apiKey: "fixture-preflight-key" },
+      }),
+    ).resolves.toBeUndefined();
 
     const second = await adapter.auth.handle({
       harnessId: "command-code",

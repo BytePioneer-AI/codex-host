@@ -1094,7 +1094,7 @@ fn target_path(webview: &Webview, url: &Url, destination: &Path) -> Option<PathB
     let current_url = webview.url().ok()?;
     let shell = app.state::<Shell>();
     let view = shell.view.lock().ok()?;
-    if !allows_download(&view.page, view.last_login.as_ref(), &current_url, url) {
+    if !allows_download(&view.page, view.home_login.as_ref(), &current_url, url) {
         return None;
     }
     drop(view);

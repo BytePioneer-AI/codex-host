@@ -100,7 +100,8 @@
   transition: background-color 120ms ease;
 }
 
-.peerRow + .peerRow {
+.peerRow + .peerRow,
+.peerRow + .emptyState {
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
 

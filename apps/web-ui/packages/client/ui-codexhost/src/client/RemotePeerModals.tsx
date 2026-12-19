@@ -19,6 +19,7 @@ import {
 import type {
   RemotePeerAddParams,
   RemotePeerPairingReport,
+  RemotePeerSetLocalNameResult,
   RemotePeerTestParams,
   RemotePeerTestResult,
   RemotePeerUpdateParams,
@@ -1416,6 +1417,108 @@ export function EditPeerModal({
             )}
           </div>
         )}
+        {error !== null && (
+          <p className={css.error} role="alert">
+            {error}
+          </p>
+        )}
+      </form>
+    </Modal>
+  );
+}
+
+export function EditLocalComputerModal({
+  currentName,
+  defaultName,
+  customName,
+  onClose,
+  onSaved,
+  eventSource,
+  t,
+}: {
+  currentName: string;
+  defaultName: string;
+  customName: string | null;
+  onClose: () => void;
+  onSaved: (updated: RemotePeerSetLocalNameResult) => void;
+  eventSource?: unknown;
+  t: RemotePeersTranslate;
+}): ReactNode {
+  const { remotePeers: peersApi } = useConnectDevicesAdapter();
+  const [name, setName] = useState(customName ?? currentName);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const nameId = useId();
+  const editFormId = useId();
+
+  const submit = async (event?: FormEvent): Promise<void> => {
+    event?.preventDefault();
+    const trimmed = name.trim();
+    const nextValue =
+      trimmed === "" || (customName === null && defaultName !== "" && trimmed === defaultName)
+        ? null
+        : trimmed;
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await peersApi.setLocalName(nextValue);
+      dispatchRemotePeersUpdated(eventSource === undefined ? undefined : { source: eventSource });
+      onSaved(updated);
+    } catch (cause) {
+      setError(t("remotePeers.actionFailed", { message: errorMessageOf(cause) }));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={() => {
+        if (!saving) onClose();
+      }}
+      title={t("remotePeers.local.editTitle")}
+      closeLabel={t("connectDevices.close")}
+      className={css.addModal}
+      footer={
+        <>
+          <Button variant="outline" size="sm" disabled={saving} onClick={onClose}>
+            {t("connectDevices.cancel")}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            type="submit"
+            form={editFormId}
+            disabled={saving}
+            aria-busy={saving}
+          >
+            {t(saving ? "remotePeers.saving" : "remotePeers.save")}
+          </Button>
+        </>
+      }
+    >
+      <form id={editFormId} className={css.modalForm} onSubmit={(event) => void submit(event)}>
+        <div className={css.field}>
+          <label htmlFor={nameId} className={css.label}>
+            {t("remotePeers.field.name")}
+          </label>
+          <input
+            id={nameId}
+            className={css.input}
+            value={name}
+            placeholder={defaultName || undefined}
+            disabled={saving}
+            maxLength={120}
+            onChange={(event) => setName(event.target.value)}
+            data-modal-autofocus
+          />
+          <p className={css.hint}>
+            {defaultName
+              ? t("remotePeers.local.nameHint", { name: defaultName })
+              : t("remotePeers.local.nameHintNoDefault")}
+          </p>
+        </div>
         {error !== null && (
           <p className={css.error} role="alert">
             {error}

@@ -223,6 +223,11 @@ import {
   type ShellBadgeSource,
 } from "./shell-badge.ts";
 import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
+import {
+  clearPendingShellHostRoute,
+  getShellHostNavigationBridge,
+  watchShellHostNavigation,
+} from "./shell-host-navigation.ts";
 import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
   formatZoomShortcutHint,
@@ -2332,6 +2337,7 @@ export function apply(ctx: ClientContext): void {
     const url = new URL(window.location.href);
     const parsed = parseRelatedDeepLink(url, isNativeShell());
     if (parsed.kind === "none") return;
+    clearPendingShellHostRoute();
     if (parsed.kind === "new-session" || parsed.kind === "invalid-new-session") {
       for (const key of Object.values(NEW_SESSION_QUERY)) url.searchParams.delete(key);
       window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
@@ -2381,6 +2387,23 @@ export function apply(ctx: ClientContext): void {
     navigateRelated(parsed.sessionId);
   };
   openFromUrl();
+  const shellHostNavigation = getShellHostNavigationBridge();
+  if (shellHostNavigation !== undefined) {
+    ctx.effect(
+      () =>
+        watchShellHostNavigation({
+          bridge: shellHostNavigation,
+          connection: (ctx.get("connection") as ConnectionHandle).state,
+          target: {
+            openRoom: openGroupRoom,
+            openRelated: (target) => navigateRelated(target),
+            showRelatedUnavailable: () => showRelatedUnavailable(false),
+            openSession: (sessionId) => navigateRelated(sessionId),
+          },
+        }),
+      "ui-codexhost: shell host navigation",
+    );
+  }
   const onMessage = (event: MessageEvent): void => {
     const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
     if (data?.type === "codexhost/open-session") {

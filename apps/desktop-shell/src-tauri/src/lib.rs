@@ -111,6 +111,8 @@ struct View {
     page: Page,
     last_login: Option<Url>,
     pending_route: Option<String>,
+    host_route_revision: u64,
+    host_route_fallback: Option<Url>,
     web_content_recovery: WebContentRecovery,
 }
 
@@ -205,6 +207,11 @@ fn permission_response(page: &Page, kind: PermissionKind) -> PermissionResponse 
 }
 
 fn navigate(app: &AppHandle, url: Url) {
+    app.state::<Shell>()
+        .view
+        .lock()
+        .unwrap()
+        .host_route_fallback = None;
     if let Some(webview) = app.get_webview(MAIN)
         && webview.navigate(url).is_err()
     {
@@ -765,7 +772,7 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         return;
     }
     let has_window = app.get_window(MAIN).is_some();
-    let current_url = if route.is_none() && has_window {
+    let current_url = if has_window {
         app.get_webview(MAIN).and_then(|webview| webview.url().ok())
     } else {
         None
@@ -785,7 +792,10 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         view.web_content_recovery.reset();
     }
     let mut target = None;
+    let mut in_page_route = None;
     if let Some(route) = route {
+        view.host_route_revision += 1;
+        view.host_route_fallback = None;
         if matches!(view.page, Page::Web) {
             target = view.last_login.clone().map(|mut url| {
                 // The login redirect forces a fresh document load. The Web UI
@@ -793,6 +803,16 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
                 navigation::apply_host_route(&mut url, route);
                 url
             });
+            if navigation::should_dispatch_in_page_route(
+                &view.page,
+                has_window,
+                current_url.as_ref(),
+                view.last_login.as_ref(),
+                route,
+            ) {
+                in_page_route = Some((route, view.host_route_revision));
+                view.host_route_fallback = target.clone();
+            }
         } else {
             view.pending_route = Some(route.to_owned());
         }
@@ -814,10 +834,30 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     };
     if begin {
         begin_web(app, !created_window);
+    } else if in_page_route
+        .is_some_and(|(route, revision)| dispatch_host_route(app, route, revision))
+    {
+        // The document will confirm delivery or request the login navigation.
     } else if let Some(url) = target {
         navigate(app, url);
     }
     set_visible(app, true);
+}
+
+/// Returns whether the WebView queued the script. The document reports delivery separately.
+fn dispatch_host_route(app: &AppHandle, route: &str, revision: u64) -> bool {
+    let Ok(route) = serde_json::to_string(route) else {
+        return false;
+    };
+    let script = format!(
+        "if (typeof window.__codexhostDispatchHostRoute === 'function') {{
+            window.__codexhostDispatchHostRoute({route}, {revision});
+        }} else {{
+            window.__TAURI_INTERNALS__?.invoke('resolve_host_route_dispatch', {{ revision: {revision}, accepted: false }}).catch(() => {{}});
+        }}"
+    );
+    app.get_webview(MAIN)
+        .is_some_and(|webview| webview.eval(&script).is_ok())
 }
 
 pub(crate) fn show_onboarding(app: &AppHandle) {
@@ -1207,6 +1247,28 @@ fn require_live_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<()
     let current_url = webview.url().map_err(|error| error.to_string())?;
     let view = shell.view.lock().unwrap();
     authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)
+}
+
+#[tauri::command]
+fn resolve_host_route_dispatch(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    revision: u64,
+    accepted: bool,
+) -> Result<(), String> {
+    require_live_web_window(&webview, &shell)?;
+    let fallback = {
+        let mut view = shell.view.lock().unwrap();
+        if revision != view.host_route_revision {
+            return Ok(());
+        }
+        view.host_route_fallback.take()
+    };
+    if !accepted && let Some(url) = fallback {
+        navigate(&app, url);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1657,6 +1719,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 last_login: None,
                 pending_route: options.route,
+                host_route_revision: 0,
+                host_route_fallback: None,
                 web_content_recovery: WebContentRecovery::new(),
             }),
             ensure_web,
@@ -1696,6 +1760,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_zoom_step,
             window_zoom_set,
             shortcut_recording_set,
+            resolve_host_route_dispatch,
             startup_diagnostic_report,
             notification_get_state,
             notification_request_permission,
@@ -2034,6 +2099,67 @@ mod tests {
             prod_source.matches("ActivationPolicy::Accessory").count(),
             2,
             "the Dock icon may be hidden only at startup and by dock_policy_while_hidden, which keeps it for badge modes"
+        );
+    }
+
+    #[test]
+    fn declares_host_navigation_for_loopback_origins_including_ipv6() {
+        use std::str::FromStr;
+        use tauri::utils::acl::RemoteUrlPattern;
+
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/host-navigation.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(
+            capabilities["permissions"],
+            serde_json::json!(["allow-resolve-host-route-dispatch"])
+        );
+        assert_eq!(capabilities["local"], serde_json::json!(false));
+        let patterns: Vec<RemoteUrlPattern> = capabilities["remote"]["urls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|url| RemoteUrlPattern::from_str(url.as_str().unwrap()).unwrap())
+            .collect();
+        for allowed in [
+            "http://127.0.0.1:4400/",
+            "http://localhost:4400/",
+            "http://[::1]:4400/",
+            "http://[::1]:4400/index.html?session=fixture",
+            "http://[0:0:0:0:0:0:0:1]:4400/",
+        ] {
+            let url = Url::parse(allowed).unwrap();
+            assert!(
+                patterns.iter().any(|pattern| pattern.test(&url)),
+                "host-navigation must authorize {allowed}"
+            );
+        }
+        for denied in [
+            "https://[::1]:4400/",
+            "http://[::2]:4400/",
+            "http://127.0.0.2:4400/",
+            "http://evil.example:4400/",
+        ] {
+            let url = Url::parse(denied).unwrap();
+            assert!(
+                !patterns.iter().any(|pattern| pattern.test(&url)),
+                "host-navigation must not authorize {denied}"
+            );
+        }
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "host-navigation"),
+            "tauri.conf.json must enable the host-navigation capability"
+        );
+        assert!(
+            include_str!("../build.rs").contains("\"resolve_host_route_dispatch\""),
+            "resolve_host_route_dispatch must be listed for the generated permission"
         );
     }
 

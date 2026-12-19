@@ -92,15 +92,15 @@ export function ConnectionCard({
     ),
   ];
   const [chosenMethod, setMethod] = useState<Kind>();
-  const [chosenProtocol, setChosenProtocol] = useState<WebRelayProtocol>();
   // An enabled relay is shown while it prepares, before its address becomes usable.
   const isRelay = (kind: Kind) => kind === "relay" || kind === "self-hosted-relay";
   const relayOn =
     relay !== undefined &&
     (relay.enabled || (relay.state.status === "off" && relay.state.reason !== undefined));
+  // Active legacy v1 connections keep their protocol until migrated; new setups always use v2.
   const activeRelayProtocol: WebRelayProtocol = relay?.enabled
     ? (relay.state.protocol ?? relay.protocol ?? "v1")
-    : (chosenProtocol ?? relay?.protocol ?? "v2");
+    : "v2";
   const method =
     (chosenMethod !== undefined && isRelay(chosenMethod) && relay === undefined
       ? undefined
@@ -345,7 +345,7 @@ export function ConnectionCard({
               kind={method === "relay" ? "official" : "self-hosted"}
               relay={relay}
               protocol={activeRelayProtocol}
-              onProtocolChange={setChosenProtocol}
+              onProtocolChange={() => undefined}
               busy={busy}
               onChange={onRelay}
               onRefresh={onRefresh}

@@ -27,6 +27,14 @@ fn main() {
             .flag("-Wall")
             .flag("-Wextra")
             .compile("codexhost_macos_occlusion");
+
+        println!("cargo:rerun-if-changed=src/macos_traffic_lights.m");
+        cc::Build::new()
+            .file("src/macos_traffic_lights.m")
+            .flag("-fobjc-arc")
+            .flag("-Wall")
+            .flag("-Wextra")
+            .compile("codexhost_macos_traffic_lights");
         println!("cargo:rustc-link-lib=framework=AppKit");
     }
     // Unbundled macOS debug runs (`npm start app`) need an embedded Info.plist

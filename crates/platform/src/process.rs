@@ -1,6 +1,6 @@
-use super::{DesktopInstallation, PlatformError};
 #[cfg(target_os = "windows")]
-use super::{node_entrypoint_path, windows_process};
+use super::windows_process;
+use super::{DesktopInstallation, PlatformError};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::thread;
@@ -1400,9 +1400,14 @@ pub fn desktop_process_ids() -> Result<Vec<u32>, PlatformError> {
     Ok(matches)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn is_windows_store_desktop_path(key: &str) -> bool {
     key.contains("\\windowsapps\\openai.codex_") && key.ends_with("\\app\\chatgpt.exe")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn matches_packaged_desktop_key(candidate_key: &str, expected_key: &str) -> bool {
+    candidate_key == expected_key || is_windows_store_desktop_path(candidate_key)
 }
 
 #[cfg(target_os = "windows")]
@@ -1434,11 +1439,35 @@ pub(crate) fn require_no_running_store_desktop(
         };
         let key = windows_executable_key(&path);
         // Store updates can leave the previous version running.
-        if key == expected || is_windows_store_desktop_path(&key) {
+        if matches_packaged_desktop_key(&key, &expected) {
             return Err(PlatformError::UnmanagedDesktopConflict);
         }
     }
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn packaged_desktop_root_process_ids(
+    desktop_executable: &Path,
+) -> Result<Vec<u32>, PlatformError> {
+    let expected = windows_executable_key(desktop_executable);
+    let entries = windows_process::process_entries()?;
+    let desktop_ids = entries
+        .iter()
+        .filter(|process| {
+            windows_process::process_image_path(process.id).is_ok_and(|path| {
+                matches_packaged_desktop_key(&windows_executable_key(&path), &expected)
+            })
+        })
+        .map(|process| process.id)
+        .collect::<Vec<_>>();
+    Ok(entries
+        .into_iter()
+        .filter(|process| {
+            desktop_ids.contains(&process.id) && !desktop_ids.contains(&process.parent_id)
+        })
+        .map(|process| process.id)
+        .collect())
 }
 
 #[cfg(target_os = "windows")]
@@ -1534,12 +1563,20 @@ pub fn desktop_root_process_ids_for_installation(
     ))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn windows_executable_key(path: &Path) -> String {
-    node_entrypoint_path(path)
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_lowercase()
+    let normalized = path.to_string_lossy().replace('/', "\\").to_lowercase();
+    if let Some(rest) = normalized.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest.strip_prefix(r"unc\") {
+            return format!(r"\\{unc}");
+        }
+        if rest.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return rest.to_string();
+        }
+    }
+    normalized
 }
 
 #[cfg(target_os = "windows")]
@@ -1680,11 +1717,13 @@ pub fn process_exists(_process_id: u32) -> bool {
     false
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 mod windows_tests {
     use std::path::Path;
 
-    use super::{is_windows_store_desktop_path, windows_executable_key};
+    use super::{
+        is_windows_store_desktop_path, matches_packaged_desktop_key, windows_executable_key,
+    };
 
     #[test]
     fn matches_store_desktop_across_versions_and_volumes_but_not_portable_copies() {
@@ -1707,6 +1746,58 @@ mod windows_tests {
             windows_executable_key(Path::new(r"\\?\D:\Program\node.exe")),
             windows_executable_key(Path::new(r"d:\program\node.exe")),
         );
+        assert_eq!(
+            windows_executable_key(Path::new(r"\\?\D:\CodexDesktopPatched\app\ChatGPT.exe")),
+            windows_executable_key(Path::new(r"D:\CodexDesktopPatched\app\ChatGPT.exe")),
+        );
+        assert_eq!(
+            windows_executable_key(Path::new(r"\\?\D:\CodexDesktopPatched\app\ChatGPT.exe")),
+            windows_executable_key(Path::new("D:/CodexDesktopPatched/app/ChatGPT.exe")),
+        );
+        assert_eq!(
+            windows_executable_key(Path::new(r"\\?\UNC\Server\Share\app\ChatGPT.exe")),
+            windows_executable_key(Path::new(r"\\server\share\app\chatgpt.exe")),
+        );
+    }
+
+    #[test]
+    fn matches_loose_registered_packaged_desktop_and_store_versions_but_not_unrelated_portable() {
+        let loose_expected =
+            windows_executable_key(Path::new(r"\\?\D:\CodexDesktopPatched\app\ChatGPT.exe"));
+        let loose_observed =
+            windows_executable_key(Path::new(r"D:\CodexDesktopPatched\app\ChatGPT.exe"));
+        // Regression guard: loose-registered package roots are outside WindowsApps,
+        // so the Store-path-only predicate rejects them.
+        assert!(!is_windows_store_desktop_path(&loose_observed));
+        assert!(matches_packaged_desktop_key(
+            &loose_observed,
+            &loose_expected
+        ));
+
+        let store_expected = windows_executable_key(Path::new(
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1.0.0_x64__publisher\app\ChatGPT.exe",
+        ));
+        let store_previous_version = windows_executable_key(Path::new(
+            r"\\?\D:\WindowsApps\OpenAI.Codex_25.9.0.0_x64__publisher\app\ChatGPT.exe",
+        ));
+        assert!(matches_packaged_desktop_key(
+            &store_previous_version,
+            &store_expected
+        ));
+        assert!(matches_packaged_desktop_key(
+            &store_previous_version,
+            &loose_expected
+        ));
+
+        let unrelated_portable = windows_executable_key(Path::new(r"C:\portable\app\ChatGPT.exe"));
+        assert!(!matches_packaged_desktop_key(
+            &unrelated_portable,
+            &loose_expected
+        ));
+        assert!(!matches_packaged_desktop_key(
+            &unrelated_portable,
+            &store_expected
+        ));
     }
 }
 

@@ -114,6 +114,39 @@ struct View {
     web_content_recovery: WebContentRecovery,
 }
 
+#[cfg(target_os = "macos")]
+struct TrafficLightGuard(*mut std::ffi::c_void);
+
+#[cfg(target_os = "macos")]
+unsafe impl Send for TrafficLightGuard {}
+
+#[cfg(target_os = "macos")]
+impl Drop for TrafficLightGuard {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn codexhost_macos_remove_traffic_lights(guard_ptr: *mut std::ffi::c_void);
+        }
+        if !self.0.is_null() {
+            unsafe { codexhost_macos_remove_traffic_lights(self.0) };
+            self.0 = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_traffic_lights(window: &tauri::WebviewWindow) -> Option<TrafficLightGuard> {
+    unsafe extern "C" {
+        fn codexhost_macos_install_traffic_lights(
+            ns_window_ptr: *mut std::ffi::c_void,
+            x: f64,
+            center_y: f64,
+        ) -> *mut std::ffi::c_void;
+    }
+    let guard =
+        unsafe { codexhost_macos_install_traffic_lights(window.ns_window().ok()?, 16.0, 24.0) };
+    (!guard.is_null()).then_some(TrafficLightGuard(guard))
+}
+
 struct Shell {
     launcher: Arc<Launcher>,
     view: Mutex<View>,
@@ -124,6 +157,8 @@ struct Shell {
     drop_path: Option<std::ffi::CString>,
     #[cfg(target_os = "macos")]
     occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
+    #[cfg(target_os = "macos")]
+    traffic_lights_guard: Mutex<Option<TrafficLightGuard>>,
     theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
     window_state: Arc<window_state::Store>,
@@ -633,12 +668,8 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false).shadow(true);
     #[cfg(target_os = "macos")]
-    const MACOS_TRAFFIC_LIGHT_POSITION: tauri::LogicalPosition<f64> =
-        tauri::LogicalPosition::new(16.0, 26.0);
-    #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .traffic_light_position(MACOS_TRAFFIC_LIGHT_POSITION)
         .hidden_title(true);
     let window = builder
         .on_permission_request(move |_, kind| {
@@ -755,6 +786,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     {
         *shell.occlusion_observer.lock().unwrap() =
             visibility::macos_occlusion::observe_window(&window, app.clone());
+        *shell.traffic_lights_guard.lock().unwrap() = install_macos_traffic_lights(&window);
     }
     Ok(())
 }
@@ -1666,6 +1698,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             drop_path,
             #[cfg(target_os = "macos")]
             occlusion_observer: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            traffic_lights_guard: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
             window_state: window_state::Store::load(&launcher.data_dir),
@@ -1790,6 +1824,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         #[cfg(target_os = "macos")]
                         {
                             *shell.occlusion_observer.lock().unwrap() = None;
+                            *shell.traffic_lights_guard.lock().unwrap() = None;
                         }
                         shell.sidebar_browser.close_all(window.app_handle());
                     }
@@ -1864,6 +1899,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(target_os = "macos")]
                 {
                     *shell.occlusion_observer.lock().unwrap() = None;
+                    *shell.traffic_lights_guard.lock().unwrap() = None;
                 }
                 shell.sidebar_browser.close_all(app);
                 shell.window_state.flush();

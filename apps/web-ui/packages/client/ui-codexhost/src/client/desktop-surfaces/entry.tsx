@@ -8,6 +8,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -18,6 +19,7 @@ import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import {
   IconChevronDownOutlineRegular,
+  IconCloseOutlineRegular,
   IconPlusOutlineRegular,
   PortalContainerProvider,
   Toast,
@@ -62,6 +64,7 @@ import type {
   DesktopSurfacesRuntime,
 } from "./types.ts";
 import css from "./DesktopSurfaces.module.css";
+import { hasOpenOverlay, OVERLAY_SELECTOR } from "./open-overlay.ts";
 
 declare const __DESKTOP_SURFACES_CSS__: string;
 declare const __DESKTOP_SURFACES_DOCUMENT_CSS__: string;
@@ -481,9 +484,36 @@ function DesktopRolesApp({
     }),
     [adapter],
   );
+  const shellRef = useRef<HTMLDivElement>(null);
+
+  // Match the CodexHost Settings page: Escape returns to the native page unless an overlay
+  // in this surface (editor drawer, modal, menu, popover) or in Codex itself handles it first.
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const doc = shell.ownerDocument;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      const root = shell.getRootNode() as ParentNode;
+      if (hasOpenOverlay(root, doc)) return;
+      event.preventDefault();
+      adapter.onClose?.();
+    };
+    doc.addEventListener("keydown", onKeyDown, true);
+    return () => doc.removeEventListener("keydown", onKeyDown, true);
+  }, [adapter]);
 
   return (
-    <div className={css.shell}>
+    <div ref={shellRef} className={clsx(css.shell, css.rolesShell)}>
+      <button
+        type="button"
+        className={css.rolesClose}
+        aria-label={t("editor.close")}
+        title={t("editor.close")}
+        onClick={() => adapter.onClose?.()}
+      >
+        <IconCloseOutlineRegular size={18} />
+      </button>
       <div className={css.rolesScroll}>
         <RolesPage
           rolesStore={stores.rolesStore}
@@ -881,9 +911,6 @@ const runtime: DesktopSurfacesRuntime = {
         )}
       </PortalContainerProvider>,
     );
-
-    const OVERLAY_SELECTOR =
-      'dialog[open], [role="dialog"][aria-modal="true"], [role="menu"], [data-menu-popup]';
 
     return {
       hasOpenOverlay(): boolean {

@@ -1017,6 +1017,157 @@ it("blocks memoryMaxBytes updates to v0.35.0/v0.35.1 remote peers advertising sh
   groups.close();
 });
 
+it("blocks avatar updates to remote peers without groupRoomAvatar capability, projects avatar when supported, and allows local updates", async () => {
+  const LEGACY_HOST_ID = "peer-legacy-avatar";
+  const MODERN_HOST_ID = "peer-modern-avatar";
+  const REMOTE_ROOM_ID = "99999999-9999-4999-8999-999999999999";
+  const legacyForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const modernForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const localForwarded: Array<{ method: string; params: Record<string, unknown> }> = [];
+
+  const legacyPeer = {
+    hostId: LEGACY_HOST_ID,
+    displayName: "legacy-avatar",
+    state: "connected",
+    online: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        legacyForwarded.push({ method, params });
+        if (method === GROUPS_LIST_METHOD) {
+          return { rooms: [{ ...ROOM, roomId: REMOTE_ROOM_ID }] } as T;
+        }
+        return { room: { ...ROOM, roomId: REMOTE_ROOM_ID } } as T;
+      },
+    },
+  };
+  const modernPeer = {
+    hostId: MODERN_HOST_ID,
+    displayName: "modern-avatar",
+    state: "connected",
+    online: true,
+    avatar: true,
+    host: {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        modernForwarded.push({ method, params });
+        if (method === GROUPS_LIST_METHOD) {
+          return {
+            rooms: [{ ...ROOM, roomId: REMOTE_ROOM_ID, avatar: "🐼" }],
+          } as T;
+        }
+        if (method === GROUPS_UPDATE_METHOD) {
+          const room: GroupRoom = { ...ROOM, roomId: REMOTE_ROOM_ID };
+          if (typeof params.avatar === "string") room.avatar = params.avatar;
+          return { room } as T;
+        }
+        throw new Error(`unexpected remote method ${method}`);
+      },
+    },
+  };
+
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string) => {
+        if (method === GROUPS_LIST_METHOD) return { rooms: [] } as T;
+        throw new Error("unexpected local call on remote registry");
+      },
+    },
+    { emit: () => {} },
+    {
+      peers: () => [legacyPeer, modernPeer],
+      peer: (hostId) =>
+        hostId === LEGACY_HOST_ID ? legacyPeer : hostId === MODERN_HOST_ID ? modernPeer : undefined,
+    },
+  );
+  groups.register(rpc);
+
+  const legacyList = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(legacyList.ok);
+  const legacyRoom = (legacyList.value as { rooms: GroupRoom[] }).rooms.find(
+    (room) => room.remote?.hostId === LEGACY_HOST_ID,
+  );
+  assert.equal(legacyRoom?.remote?.avatar, undefined);
+
+  const modernList = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  assert.ok(modernList.ok);
+  const modernRoom = (modernList.value as { rooms: GroupRoom[] }).rooms.find(
+    (room) => room.remote?.hostId === MODERN_HOST_ID,
+  );
+  assert.equal(modernRoom?.avatar, "🐼");
+  assert.equal(modernRoom?.remote?.avatar, true);
+
+  const blockedSet = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: remoteGroupRoomId(LEGACY_HOST_ID, REMOTE_ROOM_ID), avatar: "🐱" },
+  });
+  assert.equal(blockedSet.ok, false);
+  if (!blockedSet.ok) assert.equal(blockedSet.error.code, "groups/unsupported");
+  const blockedReset = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: remoteGroupRoomId(LEGACY_HOST_ID, REMOTE_ROOM_ID), avatar: null },
+  });
+  assert.equal(blockedReset.ok, false);
+  if (!blockedReset.ok) assert.equal(blockedReset.error.code, "groups/unsupported");
+  assert.equal(
+    legacyForwarded.some((call) => call.method === GROUPS_UPDATE_METHOD),
+    false,
+  );
+
+  const modernSet = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: remoteGroupRoomId(MODERN_HOST_ID, REMOTE_ROOM_ID), avatar: "icon:sparkle" },
+  });
+  assert.ok(modernSet.ok, modernSet.ok ? undefined : modernSet.error.message);
+  if (modernSet.ok) {
+    const { room } = modernSet.value as { room: GroupRoom };
+    assert.equal(room.avatar, "icon:sparkle");
+    assert.equal(room.remote?.avatar, true);
+  }
+  assert.deepEqual(modernForwarded.at(-1), {
+    method: GROUPS_UPDATE_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, avatar: "icon:sparkle" },
+  });
+
+  const modernReset = await rpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: remoteGroupRoomId(MODERN_HOST_ID, REMOTE_ROOM_ID), avatar: null },
+  });
+  assert.ok(modernReset.ok, modernReset.ok ? undefined : modernReset.error.message);
+  if (modernReset.ok) {
+    assert.equal((modernReset.value as { room: GroupRoom }).room.avatar, undefined);
+  }
+  assert.deepEqual(modernForwarded.at(-1), {
+    method: GROUPS_UPDATE_METHOD,
+    params: { roomId: REMOTE_ROOM_ID, avatar: null },
+  });
+
+  groups.close();
+
+  const localRpc = new RpcRegistry();
+  const localGroups = new WebGroups(
+    {
+      request: async <T>(method: string, params: Record<string, unknown>) => {
+        localForwarded.push({ method, params });
+        if (method === GROUPS_UPDATE_METHOD) {
+          const room: GroupRoom = { ...ROOM };
+          if (typeof params.avatar === "string") room.avatar = params.avatar;
+          return { room } as T;
+        }
+        throw new Error(`unexpected local method ${method}`);
+      },
+    },
+    { emit: () => {} },
+  );
+  localGroups.register(localRpc);
+  const localSet = await localRpc.dispatch(GROUPS_UPDATE_METHOD, {
+    args: { roomId: ROOM_ID, avatar: "icon:globe" },
+  });
+  assert.ok(localSet.ok, localSet.ok ? undefined : localSet.error.message);
+  if (localSet.ok) {
+    assert.equal((localSet.value as { room: GroupRoom }).room.avatar, "icon:globe");
+  }
+  assert.deepEqual(localForwarded, [
+    { method: GROUPS_UPDATE_METHOD, params: { roomId: ROOM_ID, avatar: "icon:globe" } },
+  ]);
+  localGroups.close();
+});
+
 it("times out a hanging remote peer within the server list budget and returns healthy rooms with failedHostIds", async (t) => {
   assert.ok(
     REMOTE_GROUPS_LIST_TIMEOUT_MS < 15_000,

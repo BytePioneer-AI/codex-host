@@ -54,6 +54,56 @@
   margin-left: -8px;
 }
 
+/* ==================== Custom Room Avatar (Emoji / Built-in Icon) ==================== */
+
+.customAvatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  box-sizing: border-box;
+  padding: 1px;
+  border-radius: 30%;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 0 0 1.5px
+    var(--dsh-group-avatar-ring, var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1)));
+}
+
+.customAvatar.xs {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  background: transparent;
+}
+
+.customAvatar.sm {
+  width: 24px;
+  height: 24px;
+}
+
+.customAvatar.md {
+  width: 26px;
+  height: 26px;
+}
+
+.customAvatarInner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  border-radius: 26%;
+  overflow: hidden;
+  line-height: 1;
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 10%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
 /* ==================== Single-Layer Porcelain Halo Ring ==================== */
 
 .porcelainRing {

@@ -1,5 +1,10 @@
 /** Single-layer porcelain halo avatars, Morandi accent helpers, and stacked group avatars. */
-import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import {
+  useSyncExternalStore,
+  type ComponentType,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import clsx from "clsx";
 import type {
   GroupMember,
@@ -7,14 +12,28 @@ import type {
   RoleAvatar as RoleAvatarRef,
 } from "@codexhost/shared-contracts";
 import {
+  IconCodeOutlineRegular,
+  IconFolderOpenOutlineRegular,
+  IconGlobeOutlineRegular,
+  IconPlanOutlineRegular,
+  IconSearchOutlineRegular,
+  IconShieldOutlineRegular,
+  IconSparkleRegular,
+  IconUsersOutlineRegular,
   knownRoleAvatar,
   ROLE_ACCENT_SWATCHES,
   RoleAvatar,
   roleAvatarsVersion,
   subscribeRoleAvatars,
+  type IconProps,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
 import { remoteSessionHostIdOf } from "./derive.ts";
+import {
+  resolveGroupAvatar,
+  type GroupAvatarIconId,
+  type ResolvedGroupAvatar,
+} from "./group-avatar.ts";
 import css from "./GroupAvatarStack.module.css";
 
 /** Warm cool-mist blue used for plain Harness members without a Role accent. */
@@ -193,8 +212,45 @@ export function MemberAvatar({
   return innerNode;
 }
 
+export const GROUP_AVATAR_ICON_COMPONENTS: Record<GroupAvatarIconId, ComponentType<IconProps>> = {
+  sparkle: IconSparkleRegular,
+  globe: IconGlobeOutlineRegular,
+  code: IconCodeOutlineRegular,
+  folder: IconFolderOpenOutlineRegular,
+  shield: IconShieldOutlineRegular,
+  plan: IconPlanOutlineRegular,
+  search: IconSearchOutlineRegular,
+  users: IconUsersOutlineRegular,
+};
+
+function renderResolvedAvatar(resolved: ResolvedGroupAvatar, size: number): ReactNode {
+  if (resolved.kind === "emoji") {
+    return (
+      <span style={{ fontSize: Math.max(10, Math.round(size * 0.68)), lineHeight: 1 }}>
+        {resolved.value}
+      </span>
+    );
+  }
+  const Icon = GROUP_AVATAR_ICON_COMPONENTS[resolved.id];
+  return <Icon size={Math.max(10, Math.round(size * 0.62))} />;
+}
+
+/** Render a custom room avatar glyph (emoji or built-in icon) at a square pixel size. */
+export function GroupAvatarGlyph({
+  avatar,
+  size,
+}: {
+  readonly avatar: string;
+  readonly size: number;
+}): ReactNode {
+  const resolved = resolveGroupAvatar(avatar);
+  return resolved === undefined ? null : renderResolvedAvatar(resolved, size);
+}
+
 export interface GroupAvatarStackProps {
   readonly members: readonly GroupMember[];
+  /** Optional custom room avatar (`emoji` glyph or `icon:<id>` token). */
+  readonly avatar?: string | undefined;
   readonly size?: "xs" | "sm" | "md";
   readonly className?: string | undefined;
 }
@@ -205,16 +261,31 @@ const ITEM_PIXEL_SIZE = {
   md: 24,
 } as const;
 
-/** Compact 2–3 overlapping squircle member avatars distinguishing Group Chats from single Threads. */
+/** Compact 2–3 overlapping squircle member avatars, or the room's custom avatar when set. */
 export function GroupAvatarStack({
   members,
+  avatar,
   size = "xs",
   className,
 }: GroupAvatarStackProps): ReactNode {
   useSyncExternalStore(subscribeRoleAvatars, roleAvatarsVersion, roleAvatarsVersion);
+  const customAvatar = resolveGroupAvatar(avatar);
+  const px = ITEM_PIXEL_SIZE[size];
+
+  if (customAvatar !== undefined) {
+    return (
+      <span
+        className={clsx(css.customAvatar, css[size], className)}
+        data-group-custom-avatar={customAvatar.kind}
+        aria-hidden="true"
+      >
+        <span className={css.customAvatarInner}>{renderResolvedAvatar(customAvatar, px)}</span>
+      </span>
+    );
+  }
+
   const active = members.filter((m) => m.status !== "removed");
   const shown = active.slice(0, 3);
-  const px = ITEM_PIXEL_SIZE[size];
 
   if (shown.length === 0) {
     return (

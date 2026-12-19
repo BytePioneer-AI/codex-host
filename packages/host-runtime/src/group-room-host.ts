@@ -1577,6 +1577,7 @@ export class GroupRoomHost {
     const room: GroupRoom = {
       roomId: randomUUID(),
       title: input.title ?? "Group Chat",
+      ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
       defaultCwd: input.defaultCwd ?? "projectless",
       unmentionedPolicy: input.unmentionedPolicy ?? "none",
       allowAgentMentions: input.allowAgentMentions ?? true,
@@ -1729,6 +1730,10 @@ export class GroupRoomHost {
         delete room.leaderSyncedDefaultMember;
       }
       if (patch.title !== undefined) room.title = patch.title;
+      if (patch.avatar !== undefined) {
+        if (patch.avatar === null) delete room.avatar;
+        else room.avatar = patch.avatar;
+      }
       if (patch.leaderMemberId !== undefined) {
         if (patch.leaderMemberId === null) {
           if (room.leaderMemberId !== undefined) {

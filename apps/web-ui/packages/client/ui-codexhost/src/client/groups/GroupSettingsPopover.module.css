@@ -232,6 +232,162 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+/* ==================== Group Avatar Picker ==================== */
+
+.avatarRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.avatarPreview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.avatarChooseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-family: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.avatarChooseBtn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.avatarChooseBtn[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.avatarChooseBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.avatarChooseBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.avatarPicker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(260px, 40dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  border-radius: var(--dsw-radius-md, 10px);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  background: var(--gsp-surface-subtle);
+}
+
+.avatarGroupLabel {
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: 1.3;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.avatarGrid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 2px;
+}
+
+.avatarOption {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  min-width: 0;
+  padding: 0;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    border-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.avatarOption:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.avatarOption:focus-visible,
+.avatarDefaultOption:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.avatarDefaultOption {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.avatarDefaultOption:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.avatarOption:disabled,
+.avatarDefaultOption:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.avatarOptionActive {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, transparent);
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 10%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
+.avatarOptionActive:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 16%,
+    var(--dsw-alias-bg-layer-1)
+  );
+}
+
 /* ==================== Collapsible Advanced Routing ==================== */
 
 .disclosureBox {
@@ -557,9 +713,20 @@
   .pinBtn,
   .dangerGhostBtn,
   .addMemberBtn,
-  .resetMembersBtn {
+  .resetMembersBtn,
+  .avatarChooseBtn,
+  .avatarDefaultOption {
     min-height: 44px;
     padding-inline: 12px;
+  }
+
+  .avatarGrid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .avatarOption {
+    aspect-ratio: auto;
+    min-height: 44px;
   }
 }
 
@@ -572,7 +739,10 @@
   .pinBtn,
   .dangerGhostBtn,
   .addMemberBtn,
-  .resetMembersBtn {
+  .resetMembersBtn,
+  .avatarChooseBtn,
+  .avatarOption,
+  .avatarDefaultOption {
     transition: none;
   }
 }

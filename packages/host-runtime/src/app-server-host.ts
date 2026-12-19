@@ -1438,7 +1438,7 @@ export class AppServerHost {
   readonly #unsubscribeGroupTurns: () => void;
   #unsubscribeRoleLookup?: () => void;
   #pendingDesktopApprovals = new Map<HostApprovalRequestId, PendingDesktopApproval>();
-  // Shared multi-select cards retain the upstream Host-value reply protocol.
+  // Shared question cards retain the upstream Host-value reply protocol.
   #pendingDesktopQuestions = new Map<HostQuestionRequestId, PendingDesktopQuestion>();
   /** Desktop Question requests shared with delegation; async state belongs to the native channel. */
   readonly #questions = new QuestionInteractions({
@@ -14582,7 +14582,7 @@ export class AppServerHost {
         }, timeoutMs);
       }
       this.#pendingDesktopQuestions.set(requestId, pending);
-      // Multi-select groups have one owner/surface; never also publish a native single-choice card.
+      // Shared groups have one owner/surface; never also publish a native single-choice card.
       await this.#notifySharedQuestionsChanged(thread, true);
       return;
     }

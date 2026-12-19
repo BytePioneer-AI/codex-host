@@ -4181,6 +4181,7 @@ describe("Pi HarnessAdapter Session", () => {
         turnId,
         questions: [{ type: "choice", allowOther: false, multiple: false }],
       });
+      expect(select.sharedCard).toBeUndefined();
       const openedSelect = projector.projectQuestion(
         select,
         hostItemIdSchema.parse("unused-select"),
@@ -4236,6 +4237,7 @@ describe("Pi HarnessAdapter Session", () => {
         expect(input).toMatchObject({
           itemId: toolStarted.item.itemId,
           turnId,
+          sharedCard: true,
           questions: [{ type: "text", multiline: false, placeholder: "Destination" }],
         });
         const openedInput = projector.projectQuestion(

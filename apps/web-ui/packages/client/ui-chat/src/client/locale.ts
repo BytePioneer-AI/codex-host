@@ -346,6 +346,9 @@ export const zh = {
   "message.failure.accountSignedOut": "任务已因退出 DeepSeek 登录而停止。",
   "message.failure.accountSignInRequired": "请先登录 DeepSeek，并确认请求地址支持账号认证。",
   "message.failure.quota": "当前请求的额度已用尽",
+  "message.failure.outputLimit":
+    "这次回复达到单次输出上限，未能完整返回。继续前请核对已执行的操作。",
+  "message.failure.details": "错误详情",
   "message.turnError": "本轮运行失败",
   "message.maxTokens": "已达到输出 token 上限",
   "message.maxTokens.hint": "回答被截断，已有输出保留在对话中。发送“继续”可让模型接着输出。",
@@ -714,6 +717,9 @@ export const en = {
   "message.failure.accountSignInRequired":
     "Sign in to DeepSeek and ensure the request destination supports account authentication.",
   "message.failure.quota": "Request quota exhausted.",
+  "message.failure.outputLimit":
+    "The response reached its output limit and was cut off. Check which actions already ran before continuing.",
+  "message.failure.details": "Error details",
   "message.turnError": "This turn failed",
   "message.maxTokens": "Output token limit reached",
   "message.maxTokens.hint":

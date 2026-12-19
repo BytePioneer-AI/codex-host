@@ -469,6 +469,12 @@
   overflow-wrap: anywhere;
 }
 
+@media (pointer: coarse) {
+  .turnErrorCopy .retrySummary {
+    min-height: 44px;
+  }
+}
+
 .turnErrorTitle {
   margin-right: 6px;
   color: var(--dsw-alias-state-error-primary);

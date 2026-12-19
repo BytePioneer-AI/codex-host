@@ -39,6 +39,8 @@ import {
   type ThreadAnswerResult,
   type ThreadCancelInput,
   type ThreadCancelResult,
+  type ThreadRenameInput,
+  type ThreadRenameResult,
   type DelegationThreadListItem,
   type ThreadListInput,
   type ThreadReadInput,
@@ -61,6 +63,7 @@ import { DelegationWatchService, type ClientEventSink } from "./delegation-watch
 import type { DelegationWatchStore } from "./delegation-watch-store.js";
 import { clientOrigin, isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { interruptAndSend } from "./delegation-interrupt-send.js";
+import { threadRoleFields } from "./role-threads.js";
 import { validateThreadExportInput, type ThreadExportInput } from "./delegation-thread-export.js";
 import type { PeerStartIdempotencyStore } from "./peer-start-idempotency-store.js";
 import { mergeRefs, normalizeRefs, type ThreadRefsStore } from "./thread-refs.js";
@@ -847,6 +850,20 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
     );
   }
 
+  async rename(input: ThreadRenameInput): Promise<ThreadRenameResult> {
+    if (typeof input.threadId !== "string" || !input.threadId.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");
+    }
+    if (typeof input.title !== "string" || !input.title.trim()) {
+      throw new DelegationControlError("INVALID_ARGUMENT", "Title must not be empty");
+    }
+    const registration = await this.#registrationForThread(input.threadId);
+    if (!registration.rename) {
+      throw new DelegationControlError("UNSUPPORTED", "Thread renaming is unavailable");
+    }
+    return registration.rename({ threadId: input.threadId, title: input.title.trim() });
+  }
+
   async read(input: ThreadReadInput) {
     const snapshot = await this.#read(input);
     if (isRemoteHostId(snapshot.hostId) && isRemotePeerHostId(snapshot.hostId)) {
@@ -1249,6 +1266,10 @@ export class DelegationControlRegistry implements DelegationControlApi, Delegati
                 status: snapshot.status,
                 ...(cwd ? { cwd } : {}),
                 ...(resolvedTitle ? { title: resolvedTitle } : {}),
+                ...threadRoleFields({
+                  ...(snapshot.roleSlug !== undefined ? { slug: snapshot.roleSlug } : {}),
+                  ...(snapshot.roleName !== undefined ? { name: snapshot.roleName } : {}),
+                }),
               },
               snapshot.refs ?? [],
             );

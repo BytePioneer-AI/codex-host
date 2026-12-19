@@ -8,6 +8,7 @@ const FREE_TEXT_OPTIONS: ReadonlySet<string> = new Set([
   "--message",
   "--content",
   "--note",
+  "--title",
 ]);
 /** Valueless boolean flags that never consume the next positional or option argument. */
 const BOOLEAN_SWITCH_OPTIONS: ReadonlySet<string> = new Set(["--interrupt", "--notice", "--clear"]);

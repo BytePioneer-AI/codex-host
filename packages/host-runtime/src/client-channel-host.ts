@@ -79,6 +79,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "thread/fork": "native",
   "thread/inject_items": "native",
   "thread/revert": "native",
+  "codexhost/thread/rewind": "native",
   "thread/turns/list": "native",
   "thread/items/list": "native",
   "thread/name/set": "native",
@@ -426,7 +427,8 @@ export class ClientChannelHost {
       (method === NATIVE_CODEX_GOAL_METHOD ||
         method.startsWith("thread/") ||
         method.startsWith("turn/") ||
-        method === "codexhost/thread/collaboration-mode/select") &&
+        method === "codexhost/thread/collaboration-mode/select" ||
+        method === "codexhost/thread/rewind") &&
       method !== "thread/list" &&
       method !== "thread/start"
     ) {

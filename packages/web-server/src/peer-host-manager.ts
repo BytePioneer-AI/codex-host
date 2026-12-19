@@ -57,6 +57,8 @@ export interface PeerHostManagerOptions {
   streamIdleTimeoutMs?: number;
   /** Override periodic background manifest refresh interval in milliseconds. */
   manifestRefreshIntervalMs?: number;
+  /** Override reconnect grace window before marking a previously connected peer offline. */
+  reconnectGraceMs?: number;
   /** Optional placeholder attachment/image projector for Peer thread views. */
   projector?: (threadId: string) => PeerThreadProjector;
   resolveSelfShare?: ResolvePeerSelfShare;
@@ -150,6 +152,7 @@ export class PeerHostManager {
   private readonly localNodeId: string | undefined;
   private readonly streamIdleTimeoutMs: number | undefined;
   private readonly manifestRefreshIntervalMs: number | undefined;
+  private readonly reconnectGraceMs: number | undefined;
   private readonly projector: ((threadId: string) => PeerThreadProjector) | undefined;
   private readonly resolveSelfShare: ResolvePeerSelfShare | undefined;
   private readonly dnsLookup: PeerDnsLookup | undefined;
@@ -184,6 +187,7 @@ export class PeerHostManager {
     this.localNodeId = options.localNodeId;
     this.streamIdleTimeoutMs = options.streamIdleTimeoutMs;
     this.manifestRefreshIntervalMs = options.manifestRefreshIntervalMs;
+    this.reconnectGraceMs = options.reconnectGraceMs;
     this.projector = options.projector;
     this.resolveSelfShare = options.resolveSelfShare;
     this.dnsLookup = options.dnsLookup;
@@ -367,6 +371,7 @@ export class PeerHostManager {
       ...(this.manifestRefreshIntervalMs === undefined
         ? {}
         : { manifestRefreshIntervalMs: this.manifestRefreshIntervalMs }),
+      ...(this.reconnectGraceMs === undefined ? {} : { reconnectGraceMs: this.reconnectGraceMs }),
       ...(initialManifest === undefined ? {} : { initialManifest }),
       ...(this.localNodeId === undefined ? {} : { rejectNodeId: this.localNodeId }),
     });

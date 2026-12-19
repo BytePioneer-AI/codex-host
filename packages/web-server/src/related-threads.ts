@@ -17,6 +17,7 @@ import {
   RELATED_THREADS_SIDE_CHAT_CREATE_METHOD,
   RELATED_THREADS_SIDE_CHAT_INTERRUPT_METHOD,
   RELATED_THREADS_SIDE_CHAT_SEND_METHOD,
+  RELATED_THREADS_TURN_DIFFS_METHOD,
   RELATED_THREAD_IMAGE_PATH,
   THREAD_CATALOG_READ_METHOD,
   relatedSideChatCreateRequestSchema,
@@ -26,6 +27,7 @@ import {
   relatedThreadHostReadResultSchema,
   relatedThreadListRequestSchema,
   relatedThreadReadRequestSchema,
+  relatedThreadTurnDiffsRequestSchema,
   threadCatalogReadResultSchema,
   threadOwnershipListResultSchema,
   type RelatedSideChatCreateResponse,
@@ -39,6 +41,7 @@ import {
   type RelatedThreadReadResponse,
   type RelatedThreadStatus,
   type RelatedThreadSummary,
+  type RelatedThreadTurnDiffsResponse,
   type RelatedThreadsChangedEvent,
   type ThreadOwnership,
 } from "@codexhost/shared-contracts";
@@ -56,6 +59,7 @@ import {
   isAllowedInlineImageDataUrl,
   isRelatedHostReadMethodUnavailable,
   readSafeRelatedHistoryPage,
+  readSafeRelatedTurnDiffs,
   type RelatedImageResolveContext,
 } from "./related-threads-history.ts";
 import {
@@ -79,6 +83,7 @@ import {
   type StreamSink,
 } from "./transport.ts";
 import {
+  WEB_IMAGE_LIMITS,
   inspectImage,
   isSafeLocalImagePath,
   normalizeLocalImagePath,
@@ -225,9 +230,10 @@ export interface RelatedThreadsServiceOptions {
   readonly resolveAlias?: (id: string) => string;
   readonly harnessName?: (harnessId: string) => Promise<string>;
   readonly isHostOnline?: () => boolean;
-  readonly webImages?: Pick<WebImages, "idForPath">;
+  readonly webImages?: Pick<WebImages, "idForPath" | "prepare">;
   readonly readLocalImage?: (filePath: string, options?: ReadImageFileOptions) => Promise<Buffer>;
   readonly reconcileInteractions?: (threadId: string) => void;
+  /** Total byte budget across concurrent local image reads; defaults to 64 MiB. */
   readonly maxInflightImageBytes?: number;
   readonly debounceMs?: number;
   readonly followRetryMs?: number;
@@ -236,7 +242,14 @@ export interface RelatedThreadsServiceOptions {
 const MAX_IMAGE_TOKENS = 256;
 const MAX_IMAGE_VIEW_OBSERVATIONS = 4096;
 const MAX_INFLIGHT_IMAGE_READS = 4;
-const MAX_INFLIGHT_IMAGE_BYTES = 32 * 1024 * 1024;
+/** One image may be as large as the send gate's per-image cap. */
+const MAX_IMAGE_FILE_BYTES = WEB_IMAGE_LIMITS.maxImageBytes;
+/**
+ * Concurrent read budget: holds one maximum-size image plus room for smaller reads while
+ * bounding buffered bytes. Separate from the per-file cap so a valid maximum-size image never
+ * fails its own read.
+ */
+const MAX_INFLIGHT_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_FOLLOW_RETRY_MS = 30_000;
 const ARCHIVED_PHASE_START_CURSOR = "__archived_start__";
 
@@ -264,7 +277,7 @@ export class RelatedThreadsService {
   private readonly resolveAlias: (id: string) => string;
   private readonly harnessName: (harnessId: string) => Promise<string>;
   private readonly isHostOnline: () => boolean;
-  private readonly webImages?: Pick<WebImages, "idForPath">;
+  private readonly webImages?: Pick<WebImages, "idForPath" | "prepare">;
   private readonly readLocalImage: (
     filePath: string,
     options?: ReadImageFileOptions,
@@ -315,6 +328,9 @@ export class RelatedThreadsService {
     );
     rpc.register(RELATED_THREADS_READ_METHOD, (args) =>
       this.handleRead(relatedThreadRequestOf(args)),
+    );
+    rpc.register(RELATED_THREADS_TURN_DIFFS_METHOD, (args) =>
+      this.handleTurnDiffs(relatedThreadRequestOf(args)),
     );
     rpc.register(RELATED_THREADS_SIDE_CHAT_CREATE_METHOD, (args) =>
       this.handleCreateSideChat(relatedThreadRequestOf(args)),
@@ -447,7 +463,7 @@ export class RelatedThreadsService {
     };
     try {
       const bytes = await this.readLocalImage(filePath, {
-        maxBytes: this.maxInflightImageBytes,
+        maxBytes: MAX_IMAGE_FILE_BYTES,
         beforeAlloc: (size) => {
           if (this.inflightImageBytes + size > this.maxInflightImageBytes) {
             budgetRejected = true;
@@ -1464,6 +1480,38 @@ export class RelatedThreadsService {
     };
   }
 
+  async handleTurnDiffs(raw: Record<string, unknown>): Promise<RelatedThreadTurnDiffsResponse> {
+    this.assertOnline();
+    const parsed = relatedThreadTurnDiffsRequestSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new RpcError(
+        "related-thread/invalid-request",
+        "Invalid relatedThreads/turnDiffs request.",
+      );
+    }
+    const { hostId, kind, turnId } = parsed.data;
+    this.assertLocalHost(hostId, parsed.data.parentId, parsed.data.childId);
+    const parentId = this.resolveAlias(parsed.data.parentId);
+    const childId = this.resolveAlias(parsed.data.childId);
+
+    const requestEpoch = this.epoch;
+    const { thread, owner } = await this.verifyDirectRelation(parentId, childId, kind);
+    const diffs = await readSafeRelatedTurnDiffs({
+      host: this.host,
+      thread,
+      parentId,
+      kind,
+      owner: owner.owner,
+      turnId,
+      ...(parsed.data.path !== undefined ? { path: parsed.data.path } : {}),
+    }).catch((error: unknown) => {
+      rethrowRelatedTransportFailure(error);
+      throw error;
+    });
+    this.assertEpochUnchanged(requestEpoch, "reading related Thread file diffs");
+    return { diffs };
+  }
+
   async handleCreateSideChat(raw: Record<string, unknown>): Promise<RelatedSideChatCreateResponse> {
     this.assertOnline();
     const parsed = relatedSideChatCreateRequestSchema.safeParse(raw);
@@ -1542,6 +1590,8 @@ export class RelatedThreadsService {
       thread: verified.thread,
       text: parsed.data.text,
       ...(parsed.data.quotes !== undefined ? { quotes: parsed.data.quotes } : {}),
+      ...(parsed.data.images !== undefined ? { images: parsed.data.images } : {}),
+      ...(this.webImages ? { webImages: this.webImages } : {}),
       ...(parsed.data.model !== undefined ? { model: parsed.data.model } : {}),
       ...(parsed.data.reasoningEffort !== undefined
         ? { reasoningEffort: parsed.data.reasoningEffort }

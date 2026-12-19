@@ -99,6 +99,7 @@ const LIST_CHANGING_METHODS = new Set([
   "thread/metadata/update",
   "thread/name/set",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/rollback",
   "thread/section/move",
   "thread/start",

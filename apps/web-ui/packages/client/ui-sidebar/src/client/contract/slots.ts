@@ -158,8 +158,8 @@ export type SidebarRootInjected = {
   startSession: (workspaceId?: WorkspaceId) => void;
   /** Toggle the sidebar column through the layout service. */
   toggleSidebar: () => void;
-  /** Select the global panel addressed by a sidebar row. */
-  selectPanel: (id: MainPanelId) => void;
+  /** Select the global panel addressed by a sidebar row, or null to return to the conversation. */
+  selectPanel: (id: MainPanelId | null) => void;
   /** Toggle whether one global navigation entry stays visible in the sidebar. */
   toggleHiddenEntry: (id: string) => void;
   /** Private reactive sources bound to framework selector hooks. */

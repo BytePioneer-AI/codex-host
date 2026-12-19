@@ -8,6 +8,7 @@ import {
   SIDEBAR_GROUPS_HOST_ATTRIBUTE,
 } from "../src/desktop-surfaces-lifecycle.js";
 import {
+  findDockedLeftPanel,
   findSidebarActionInsertionPoint,
   findSidebarNavListInsertionPoint,
   findTitlebarEndInsertionPoint,
@@ -545,6 +546,34 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
     expect(sidebarUnmountSpy).toHaveBeenCalledTimes(1);
     expect(column.querySelector(`[${ROLES_TRIGGER_ATTRIBUTE}]`)).toBeNull();
     expect(sidebarScroll.querySelector(`[${SIDEBAR_GROUPS_HOST_ATTRIBUTE}]`)).toBeNull();
+  });
+
+  it("dismisses the Main-pane surface on native sidebar thread clicks without the legacy left-panel marker", () => {
+    const { aside, sidebarScroll, nativeThread } = setupCodexDesktopDom();
+    aside.removeAttribute("data-app-shell-left-panel-appearance");
+    const sidebar = document.createElement("div");
+    sidebar.id = "app-shell-sidebar";
+    aside.append(sidebar);
+    sidebar.append(sidebarScroll);
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount() {} }),
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+    try {
+      expect(lifecycle.open("groups", "room-1")).toBe(true);
+      expect(lifecycle.activeKind).toBe("groups");
+      nativeThread.click();
+      expect(lifecycle.activeKind).toBeNull();
+    } finally {
+      lifecycle.dispose();
+    }
   });
 
   it("keeps the member return banner through navigation transitions and drops it once the user leaves the target", async () => {
@@ -1693,6 +1722,303 @@ describe("Desktop Group Chats & Roles lifecycle", () => {
       banner()?.querySelector("button")?.click();
       expect(lifecycle.activeKind).toBe("groups");
       expect(banner()).toBeNull();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("closes Desktop Roles and Group Chat on Escape while protecting inner overlays and editable focus, and limits popstate dismissal to Roles", () => {
+    setupCodexDesktopDom();
+    let activeShadow: ShadowRoot | null = null;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: (_kind, shadow) => {
+        activeShadow = shadow;
+        const page = document.createElement("div");
+        page.setAttribute("data-roles-page", "");
+        shadow.append(page);
+        return {
+          unmount: () => {
+            if (activeShadow === shadow) activeShadow = null;
+            shadow.replaceChildren();
+          },
+        };
+      },
+      mountGroupsSidebar: () => ({ unmount: () => undefined }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+    try {
+      expect(lifecycle.open("roles")).toBe(true);
+      expect(lifecycle.activeKind).toBe("roles");
+
+      // Inner drawer/dialog/popover/menu inside shadowRoot blocks outer Roles dismissal.
+      for (const setupOverlay of [
+        () => {
+          const drawer = document.createElement("div");
+          drawer.setAttribute("role", "dialog");
+          drawer.setAttribute("aria-modal", "true");
+          drawer.setAttribute("data-role-editor", "");
+          return drawer;
+        },
+        () => {
+          const popover = document.createElement("div");
+          popover.setAttribute("role", "dialog");
+          popover.setAttribute("data-menu-popup", "");
+          popover.setAttribute("data-role-prompt-popover", "create");
+          return popover;
+        },
+        () => {
+          const menu = document.createElement("div");
+          menu.setAttribute("role", "menu");
+          return menu;
+        },
+      ]) {
+        const overlay = setupOverlay();
+        activeShadow!.append(overlay);
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+        expect(lifecycle.activeKind).toBe("roles");
+        overlay.remove();
+      }
+
+      // Editable focus inside shadowRoot blocks outer Roles dismissal.
+      const input = document.createElement("input");
+      input.type = "text";
+      activeShadow!.append(input);
+      input.focus();
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }),
+      );
+      expect(lifecycle.activeKind).toBe("roles");
+      input.blur();
+      input.remove();
+
+      // Pre-handled Escape (defaultPrevented) does not dismiss Roles.
+      const prevented = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+      prevented.preventDefault();
+      document.dispatchEvent(prevented);
+      expect(lifecycle.activeKind).toBe("roles");
+
+      // Clean Escape dismisses Roles and removes the overlay host.
+      const escapeEvent = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+      document.dispatchEvent(escapeEvent);
+      expect(escapeEvent.defaultPrevented).toBe(true);
+      expect(lifecycle.activeKind).toBeNull();
+      expect(document.querySelector(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}]`)).toBeNull();
+
+      // popstate dismisses Roles (e.g. native Back/Forward) without dismissing Groups.
+      expect(lifecycle.open("roles")).toBe(true);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(lifecycle.activeKind).toBeNull();
+
+      // Group Chat ignores popstate, defers Escape to inner modals/menus/inputs, and closes on clean Escape.
+      expect(lifecycle.open("groups", "room-1")).toBe(true);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(lifecycle.activeKind).toBe("groups");
+
+      const innerDialog = document.createElement("div");
+      innerDialog.setAttribute("role", "dialog");
+      innerDialog.setAttribute("aria-modal", "true");
+      activeShadow!.append(innerDialog);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      expect(lifecycle.activeKind).toBe("groups");
+      innerDialog.remove();
+
+      const composer = document.createElement("textarea");
+      activeShadow!.append(composer);
+      composer.focus();
+      composer.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }),
+      );
+      expect(lifecycle.activeKind).toBe("groups");
+      composer.blur();
+      composer.remove();
+
+      const groupEscape = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+      document.dispatchEvent(groupEscape);
+      expect(groupEscape.defaultPrevented).toBe(true);
+      expect(lifecycle.activeKind).toBeNull();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("does not let a stale role launch close a newly reopened Roles host after Escape or popstate", async () => {
+    setupCodexDesktopDom();
+    let capturedAdapter:
+      Parameters<NonNullable<Window["__codexhostDesktopSurfacesV1"]>["mount"]>[2] | null = null;
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: (_kind, _shadow, adapter) => {
+        capturedAdapter = adapter;
+        return { unmount: () => undefined };
+      },
+      mountGroupsSidebar: () => ({ unmount: () => undefined }),
+    };
+
+    let pendingLaunch: PromiseWithResolvers<void> | null = null;
+    const openRoleDraft = vi.fn(async () => {
+      await pendingLaunch?.promise;
+    });
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft,
+    });
+    const role = {
+      slug: "reviewer",
+      name: "Reviewer",
+      harnessId: "antigravity",
+      avatar: "builtin:reviewer-otter",
+      accentColor: "sage",
+      instructions: "Review this change.",
+      description: "",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    } as const satisfies Parameters<typeof lifecycle.openRoleDraft>[0];
+
+    try {
+      // Escape closes the original host; reopening creates a new host that the stale launch must not close.
+      expect(lifecycle.open("roles")).toBe(true);
+      pendingLaunch = Promise.withResolvers<void>();
+      const firstLaunch = capturedAdapter!.openRoleDraft(role);
+      const originalHost = document.querySelector(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`);
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      expect(lifecycle.activeKind).toBeNull();
+
+      expect(lifecycle.open("roles")).toBe(true);
+      const reopenedAfterEscape = document.querySelector(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
+      );
+      expect(reopenedAfterEscape).not.toBeNull();
+      expect(reopenedAfterEscape).not.toBe(originalHost);
+
+      pendingLaunch.resolve();
+      await firstLaunch;
+      expect(lifecycle.activeKind).toBe("roles");
+      expect(document.querySelector(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`)).toBe(
+        reopenedAfterEscape,
+      );
+
+      // Same ownership constraint when dismissed via popstate before reopening.
+      pendingLaunch = Promise.withResolvers<void>();
+      const secondLaunch = capturedAdapter!.openRoleDraft(role);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(lifecycle.activeKind).toBeNull();
+
+      expect(lifecycle.open("roles")).toBe(true);
+      const reopenedAfterPopstate = document.querySelector(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
+      );
+      expect(reopenedAfterPopstate).not.toBe(reopenedAfterEscape);
+
+      pendingLaunch.resolve();
+      await secondLaunch;
+      expect(lifecycle.activeKind).toBe("roles");
+      expect(document.querySelector(`[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`)).toBe(
+        reopenedAfterPopstate,
+      );
+
+      // Without dismissing/reopening, completing the launch still closes its owning host.
+      pendingLaunch = Promise.withResolvers<void>();
+      const ownedLaunch = capturedAdapter!.openRoleDraft(role);
+      pendingLaunch.resolve();
+      await ownedLaunch;
+      expect(lifecycle.activeKind).toBeNull();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("locates the docked left panel without data-app-shell-left-panel-appearance while ignoring floating and unrelated asides", () => {
+    const floatingAside = document.createElement("aside");
+    floatingAside.setAttribute("data-app-shell-floating-left-panel", "true");
+    floatingAside.getBoundingClientRect = () => rect(0, 0, 280, 900);
+    const floatingSidebar = document.createElement("div");
+    floatingSidebar.id = "app-shell-sidebar";
+    floatingAside.append(floatingSidebar);
+
+    const unrelatedAside = document.createElement("aside");
+    unrelatedAside.getBoundingClientRect = () => rect(1100, 46, 300, 900);
+
+    const inactiveWrap = document.createElement("div");
+    inactiveWrap.setAttribute("data-app-shell-active-page", "false");
+    const inactiveAside = document.createElement("aside");
+    inactiveAside.getBoundingClientRect = () => rect(0, 46, 271, 903);
+    const inactiveNav = document.createElement("div");
+    inactiveNav.setAttribute("data-sidebar-navigation-root", "true");
+    inactiveAside.append(inactiveNav);
+    inactiveWrap.append(inactiveAside);
+
+    const dockedAside = document.createElement("aside");
+    dockedAside.className = "app-shell-left-panel";
+    dockedAside.getBoundingClientRect = () => rect(0, 46, 271, 903);
+    const sidebar = document.createElement("div");
+    sidebar.id = "app-shell-sidebar";
+    dockedAside.append(sidebar);
+
+    document.body.append(floatingAside, unrelatedAside, inactiveWrap, dockedAside);
+
+    expect(findDockedLeftPanel(document)).toBe(dockedAside);
+
+    // Also resolves via [data-sidebar-navigation-root] when #app-shell-sidebar is absent.
+    sidebar.removeAttribute("id");
+    sidebar.setAttribute("data-sidebar-navigation-root", "true");
+    expect(findDockedLeftPanel(document)).toBe(dockedAside);
+
+    // Floating-only or unrelated asides never match as docked left panel.
+    dockedAside.remove();
+    expect(findDockedLeftPanel(document)).toBeNull();
+  });
+
+  it("tracks docked left panel bounds in lifecycle when data-app-shell-left-panel-appearance is omitted", () => {
+    const observedElements = new Set<Element>();
+    class FakeResizeObserver {
+      observe(target: Element) {
+        observedElements.add(target);
+      }
+      disconnect() {
+        observedElements.clear();
+      }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const dockedAside = document.createElement("aside");
+    dockedAside.className = "app-shell-left-panel";
+    dockedAside.getBoundingClientRect = () => rect(0, 46, 271, 903);
+    const sidebar = document.createElement("div");
+    sidebar.id = "app-shell-sidebar";
+    dockedAside.append(sidebar);
+    document.body.append(dockedAside);
+
+    window.__codexhostDesktopSurfacesV1 = {
+      mount: () => ({ unmount() {} }),
+      mountGroupsSidebar: () => ({ unmount() {} }),
+    };
+
+    const lifecycle = installDesktopSurfacesLifecycle(window, {
+      getClient: () => null,
+      getLocale: () => "zh-CN",
+      getWorkspaceRoots: () => [],
+      openThread: async () => undefined,
+      openRoleDraft: async () => undefined,
+    });
+
+    try {
+      expect(lifecycle.open("roles")).toBe(true);
+      const host = document.querySelector<HTMLElement>(
+        `[${DESKTOP_SURFACE_HOST_ATTRIBUTE}="roles"]`,
+      );
+      expect(observedElements.has(dockedAside)).toBe(true);
+      expect(host?.style.left).toBe("271px");
+      expect(host?.style.top).toBe("46px");
     } finally {
       lifecycle.dispose();
     }

@@ -202,5 +202,12 @@ declare module "@deepseek-ai/cordis" {
     conversation: import("./service.ts").IConversation;
     /** Target-neutral Conversation registries and per-Session assembly. */
     uiConversation: import("./conversation/assembly.ts").UiConversation;
+    /** Restore a rewound prompt back into the session's main composer and focus it. */
+    chatComposerRestore: {
+      restoreRewoundPrompt(
+        sessionId: import("@deepseek-ai/dsh-session/types").SessionId,
+        input: { readonly text: string; readonly rpcId?: string },
+      ): void;
+    };
   }
 }

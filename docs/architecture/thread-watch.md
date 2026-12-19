@@ -80,6 +80,7 @@ EOF
 ## 送达
 
 - 通知通过普通的 `send` 在被通知 Thread 中启动一个新 Turn，外部 Harness 与原生 Codex 使用同一路径；不做同轮注入。
+- 原生 Codex 的读取与恢复都返回同一 Thread 的 `systemError` 时，若最新 Turn 明确因 `serverOverloaded` 失败，且没有正在执行或等待启动的 Turn，允许显式 `thread send` 开启新一轮。此例外不适用于 `--steer`、watch 和信箱的自动投递，也不根据 HTTP 529 或报错文案推断过载。
 - 被通知 Thread 正忙时通知保持待送达并重试，最长 6 小时。`THREAD_BUSY` 从不被当作已送达；不带 `--mailbox true` 的 `thread send` 仍不保留消息。外部 Thread 的 Desktop/Web 跟进队列不为空时也算忙，通知等队列清空后再送（见[外部 Thread 跟进消息队列](external-thread-queue.md)）。
 - 投递失败只有在调用链能证明没有启动 Turn 时才重试：
   - `THREAD_BUSY`（启动前判定），或错误带 `notStarted`（例如原生 Codex 的 resume 校验失败，或 `turn/start` 明确返回错误）：保持待送达并重试；

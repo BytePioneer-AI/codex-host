@@ -10,7 +10,7 @@
  * @module @deepseek-ai/dsh-client-ui-primitives/useAnchoredPosition
  */
 
-import { useLayoutEffect, useState, type CSSProperties, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { overlayTopMargin } from "./overlay-top-margin.ts";
 
 /** Inputs for {@link useAnchoredPosition}. */
@@ -39,9 +39,11 @@ export interface AnchoredPositionOptions {
 export function useAnchoredPosition(options: AnchoredPositionOptions): CSSProperties | null {
   const { open, anchorRef, panelRef, side = "bottom", align = "start", gap, margin } = options;
   const [position, setPosition] = useState<CSSProperties | null>(null);
+  const positionRef = useRef(position);
+  positionRef.current = position;
   useLayoutEffect(() => {
     if (!open) {
-      setPosition(null);
+      if (positionRef.current !== null) setPosition(null);
       return;
     }
     const place = () => {
@@ -62,7 +64,9 @@ export function useAnchoredPosition(options: AnchoredPositionOptions): CSSProper
           window.innerHeight - height - margin,
         );
       /* v8 ignore stop */
-      setPosition({ left, top });
+      setPosition((current) =>
+        current?.left === left && current.top === top ? current : { left, top },
+      );
     };
     // The first run measures the panel in the same commit that opened it, so
     // the clamp uses real dimensions before anything paints.

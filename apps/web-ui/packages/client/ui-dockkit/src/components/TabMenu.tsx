@@ -1,9 +1,8 @@
 /**
  * The per-tab context menu, opened by a secondary press on the chip. It carries
- * the close gestures and whatever the embedder appends; the copy and float
- * gestures have no menu item — copying is an embedder API, floating is a drag
- * released clear of the surface. A menu that would hold no item at all renders
- * no popup, so a secondary press on a chip with nothing to offer shows nothing.
+ * the float and close gestures plus whatever the embedder appends. A menu that
+ * would hold no item at all renders no popup, so a secondary press on a chip
+ * with nothing to offer shows nothing.
  * Presentational — it renders what its props supply and dismisses itself on
  * outside presses or an unmodified Escape, returning menu focus to its tab.
  *
@@ -35,6 +34,8 @@ export interface TabMenuProps {
   readonly labels: DockLabels;
   /** The control that opened the menu; the menu hangs below its left edge. */
   readonly anchor: HTMLElement;
+  /** Pop the tab out into a floating panel; `undefined` omits the item. */
+  readonly onFloat?: (() => void) | undefined;
   /** Close the tab; `undefined` removes the kit's item, leaving the extras only. */
   readonly onClose: (() => void) | undefined;
   readonly bulkActions: readonly {
@@ -71,6 +72,7 @@ function placeMenu(anchor: HTMLElement, menu: HTMLElement): CSSProperties {
 export function TabMenu({
   labels,
   anchor,
+  onFloat,
   onClose,
   bulkActions,
   onDismiss,
@@ -78,7 +80,9 @@ export function TabMenu({
 }: TabMenuProps): ReactNode {
   const self = useRef<HTMLDivElement | null>(null);
   const [position, setPosition] = useState<CSSProperties | undefined>(undefined);
+  const canFloat = onFloat !== undefined && labels.floatTab !== undefined;
   const hasItems =
+    canFloat ||
     onClose !== undefined ||
     bulkActions.some((action) => !action.disabled) ||
     Children.toArray(extras).some((item) => item !== "");
@@ -192,6 +196,17 @@ export function TabMenu({
         event.stopPropagation();
       }}
     >
+      {canFloat && (
+        <button
+          type="button"
+          role="menuitem"
+          className={css.menuItem}
+          data-dockkit-menu-float
+          onClick={onFloat}
+        >
+          {labels.floatTab}
+        </button>
+      )}
       {onClose !== undefined && (
         <button
           type="button"

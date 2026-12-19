@@ -76,22 +76,6 @@ it("uses a generic Adapter's current steer capability through the Broker and Hos
 
     session.capabilities.steer = false;
     expect(await inspect(6)).toMatchObject({ result: { delivery: "newTurn" } });
-    // An earlier GUI preflight is not permission to change delivery after native rejection.
-    writeRequest(f.desktopInput, {
-      id: 8,
-      method: "turn/steer",
-      params: {
-        threadId,
-        expectedTurnId: turnId,
-        codexhostSteerDelivery: "activeTurn",
-        input: [{ type: "text", text: "stale preflight" }],
-      },
-    });
-    expect(await f.collector.waitFor((message) => requestId(message, 8))).toMatchObject({
-      error: { code: -32074 },
-    });
-    expect(session.steers).toHaveLength(1);
-    expect(execute).not.toHaveBeenCalledWith(expect.objectContaining({ type: "turn.cancel" }));
 
     // A client without Renderer preflight also reads current remote capabilities before delivery.
     writeRequest(f.desktopInput, {
@@ -114,7 +98,6 @@ it("uses a generic Adapter's current steer capability through the Broker and Hos
     expect(session.steers).toHaveLength(1);
     expect(execute.mock.calls.map(([command]) => command.type)).toEqual([
       "turn.steer",
-      "turn.steer",
       "turn.cancel",
       "turn.start",
     ]);
@@ -124,6 +107,57 @@ it("uses a generic Adapter's current steer capability through the Broker and Hos
       },
     });
     expect(await inspect(9)).toMatchObject({ error: { code: -32081 } });
+  } finally {
+    await stopFixture(f);
+    await broker.close();
+    await server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("waits out a stale presented activeTurn through the Broker instead of cancelling", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "cx-steer-"));
+  const descriptorPath = path.join(root, "broker.json");
+  const socketPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\cx-steer-${randomUUID()}`
+      : path.join(root, "b.sock");
+  const native = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  const server = await startHarnessBrokerServer({ descriptorPath, socketPath, adapter: native });
+  const broker = new BrokeredHarnessAdapter({ harnessId: "pi", descriptorPath });
+  const adapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+  vi.spyOn(adapter, "open").mockImplementation((input) => broker.open(input));
+  const f = createFixture({ externalAdapters: new Map([["pi", adapter]]) });
+  try {
+    const threadId = await startPiThread(f);
+    const turnId = await startPiTurn(f, threadId);
+    const session = native.sessions[0];
+    if (!session) throw new Error("Native Session was not opened");
+    const execute = vi.spyOn(session, "execute");
+    writeRequest(f.desktopInput, {
+      id: 8,
+      method: "turn/steer",
+      params: {
+        threadId,
+        expectedTurnId: turnId,
+        codexhostSteerDelivery: "activeTurn",
+        input: [{ type: "text", text: "stale preflight" }],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ type: "turn.steer" })),
+    );
+    // An earlier GUI preflight is not permission to cancel; the input waits for this Turn to end.
+    expect(execute).not.toHaveBeenCalledWith(expect.objectContaining({ type: "turn.cancel" }));
+    session.succeedTurn();
+    expect(await f.collector.waitFor((message) => requestId(message, 8))).toMatchObject({
+      result: { delivery: "newTurn" },
+    });
+    expect(session.steers).toHaveLength(0);
+    expect(execute.mock.calls.map(([command]) => command.type)).toEqual([
+      "turn.steer",
+      "turn.start",
+    ]);
   } finally {
     await stopFixture(f);
     await broker.close();

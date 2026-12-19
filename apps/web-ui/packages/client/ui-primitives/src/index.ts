@@ -44,6 +44,33 @@ export { HoverCard } from "./HoverCard.tsx";
 export { Toast } from "./Toast.tsx";
 export { ImageLightbox } from "./ImageLightbox.tsx";
 export type { ImageLightboxLabels } from "./ImageLightbox.tsx";
+export { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
+export type { ImageAnnotatorProps } from "./ImageAnnotator.tsx";
+export {
+  ANNOTATED_IMAGE_INSERT_EVENT,
+  ANNOTATION_COLORS,
+  ANNOTATION_SIZE_PRESETS,
+  DEFAULT_IMAGE_ANNOTATOR_LABELS,
+  buildAnnotatedFilename,
+  constrainDragPoint,
+  interpolateMosaicPoints,
+  nextAnnotationNumber,
+  renderAnnotationItem,
+  resolveImageAnnotatorLabels,
+  routeAnnotatedFileToComposer,
+  scaleAnnotationItem,
+  scaleStrokeWidth,
+} from "./image-annotator-core.ts";
+export type {
+  AnnotatedImageInsertDetail,
+  AnnotationItem,
+  AnnotationPoint,
+  AnnotationSizeKey,
+  AnnotationSizePreset,
+  AnnotationTool,
+  ImageAnnotatorLabels,
+  ImageLightboxAnnotateProps,
+} from "./image-annotator-core.ts";
 export { PortalContainerProvider, usePortalContainer } from "./PortalContainer.tsx";
 export { PhoneSidebarProvider, usePhoneSidebar } from "./PhoneSidebarView.tsx";
 
@@ -228,6 +255,7 @@ export {
   IconSettingsExtensionsOutline,
   IconSettingsRemoteOutline,
   IconSettingsResourcesOutline,
+  IconSettingsSponsorOutline,
   IconSettingsUpdatesOutline,
   IconSettingsUsageOutline,
 } from "./icons/settings-nav.tsx";

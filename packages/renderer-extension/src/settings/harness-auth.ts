@@ -56,10 +56,10 @@ const LOGIN_POLL_MS = 1_500;
 const COPIED_RESET_MS = 1_800;
 
 const PRIMARY_BUTTON_CLASS =
-  "inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-settings-primary px-3 text-xs font-medium text-settings-primary-text no-underline transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
+  "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent bg-settings-primary px-3 text-xs font-medium text-settings-primary-text no-underline transition-opacity hover:opacity-90 disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
 
 const SECONDARY_BUTTON_CLASS =
-  "inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-settings-border bg-settings-surface px-3 text-xs font-medium text-settings-text no-underline transition-colors hover:bg-settings-hover disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
+  "inline-flex min-h-8 pointer-coarse:min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-settings-border bg-settings-surface px-3 text-xs font-medium text-settings-text no-underline transition-colors hover:bg-settings-hover disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
 
 const COMPACT_BUTTON_CLASS =
   "inline-flex min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-md border border-settings-border bg-settings-surface px-2.5 text-[11px] leading-4 font-medium text-settings-text transition-colors hover:bg-settings-hover disabled:cursor-default disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-settings-focus";
@@ -279,6 +279,66 @@ function isSafeQrDataUrl(value: string | undefined): value is string {
   return typeof value === "string" && value.startsWith("data:image/png;base64,");
 }
 
+type CopyAction = "copy-code" | "copy-link";
+
+function isCopyAction(value: string | undefined): value is CopyAction {
+  return value === "copy-code" || value === "copy-link";
+}
+
+function deepActiveElement(document: Document): Element | null {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
+async function writeClipboardText(
+  document: Document,
+  text: string,
+  container: Element | null,
+): Promise<boolean> {
+  const clipboard = document.defaultView?.navigator.clipboard ?? globalThis.navigator?.clipboard;
+  if (clipboard) {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // The Clipboard API can be unavailable or rejected in non-secure contexts.
+    }
+  }
+  const target = container ?? document.body;
+  if (!target?.isConnected || typeof document.execCommand !== "function") return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.setAttribute("aria-hidden", "true");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  const previousFocus = deepActiveElement(document);
+  target.append(textarea);
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const root = textarea.getRootNode() as Document | ShadowRoot;
+    if (root.activeElement !== textarea) return false;
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+    if (
+      previousFocus instanceof HTMLElement &&
+      previousFocus.isConnected &&
+      deepActiveElement(document) !== previousFocus
+    ) {
+      previousFocus.focus({ preventScroll: true });
+    }
+  }
+}
+
 export function mountHarnessAuthPanel(
   root: HTMLElement,
   signal: AbortSignal,
@@ -313,8 +373,8 @@ export function mountHarnessAuthPanel(
   let confirmRemoveAccountId: string | null = null;
   let callbackExpanded = false;
   let callbackDraft = "";
-  let copiedCode: string | null = null;
-  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  let copyFeedback: { readonly text: string; readonly failed: boolean } | null = null;
+  let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let stateEpoch = 0;
   let activeRefreshEpoch = 0;
@@ -728,21 +788,50 @@ export function mountHarnessAuthPanel(
     }
   };
 
-  const copyCodeToClipboard = async (code: string): Promise<void> => {
-    const clipboard = document.defaultView?.navigator.clipboard ?? globalThis.navigator?.clipboard;
-    if (!clipboard) return;
-    try {
-      await clipboard.writeText(code);
-      copiedCode = code;
-      if (copiedTimer !== undefined) clearTimeout(copiedTimer);
-      copiedTimer = setTimeout(() => {
-        copiedCode = null;
-        if (!disposed && !signal.aborted) render();
-      }, COPIED_RESET_MS);
-      render();
-    } catch {
-      // Clipboard access denied or unavailable.
+  const renderCopyButtonContent = (
+    button: HTMLButtonElement,
+    action: CopyAction,
+    value: string,
+  ): void => {
+    const feedback = copyFeedback?.text === value ? copyFeedback : null;
+    const isCopied = feedback !== null && !feedback.failed;
+    button.replaceChildren(
+      createRendererSettingsIcon(
+        isCopied ? "check-mark" : "copy",
+        action === "copy-link" ? 13 : 12,
+      ),
+      isCopied
+        ? messages.copied
+        : feedback?.failed
+          ? messages.copyFailed
+          : action === "copy-link"
+            ? messages.copyLink
+            : messages.copyCode,
+    );
+  };
+
+  const refreshCopyButtons = (): void => {
+    for (const button of body.querySelectorAll<HTMLButtonElement>(
+      '[data-harness-auth-action="copy-code"], [data-harness-auth-action="copy-link"]',
+    )) {
+      const action = button.dataset.harnessAuthAction;
+      const value = button.dataset.harnessAuthCopyValue;
+      if (!isCopyAction(action) || value === undefined) continue;
+      renderCopyButtonContent(button, action, value);
     }
+  };
+
+  const copyToClipboard = async (text: string, sourceButton: HTMLButtonElement): Promise<void> => {
+    const container = sourceButton.closest("dialog") ?? document.body;
+    const copied = await writeClipboardText(document, text, container);
+    if (disposed || signal.aborted) return;
+    copyFeedback = { text, failed: !copied };
+    if (copyFeedbackTimer !== undefined) clearTimeout(copyFeedbackTimer);
+    copyFeedbackTimer = setTimeout(() => {
+      copyFeedback = null;
+      if (!disposed && !signal.aborted) refreshCopyButtons();
+    }, COPIED_RESET_MS);
+    refreshCopyButtons();
   };
 
   const startMethodLogin = (method: HarnessAuthMethod, addAsNewSlot: boolean): void => {
@@ -1060,6 +1149,19 @@ export function mountHarnessAuthPanel(
       void runMutation({ harnessId, action: "loginCancel", loginId: active.loginId }, "cancel");
     });
 
+    const createCopyLinkButton = (verificationUri: string): HTMLButtonElement => {
+      const copyLinkBtn = document.createElement("button");
+      copyLinkBtn.type = "button";
+      copyLinkBtn.dataset.harnessAuthAction = "copy-link";
+      copyLinkBtn.dataset.harnessAuthCopyValue = verificationUri;
+      copyLinkBtn.className = SECONDARY_BUTTON_CLASS;
+      renderCopyButtonContent(copyLinkBtn, "copy-link", verificationUri);
+      copyLinkBtn.addEventListener("click", () => {
+        void copyToClipboard(verificationUri, copyLinkBtn);
+      });
+      return copyLinkBtn;
+    };
+
     if (active.primitive === "device-code") {
       const hint = document.createElement("p");
       hint.className = "m-0 text-xs leading-[18px] text-settings-text";
@@ -1079,14 +1181,11 @@ export function mountHarnessAuthPanel(
         const copyBtn = document.createElement("button");
         copyBtn.type = "button";
         copyBtn.dataset.harnessAuthAction = "copy-code";
+        copyBtn.dataset.harnessAuthCopyValue = active.userCode;
         copyBtn.className = COMPACT_BUTTON_CLASS;
-        const isCopied = copiedCode === active.userCode;
-        copyBtn.append(
-          createRendererSettingsIcon(isCopied ? "check-mark" : "copy", 12),
-          isCopied ? messages.copied : messages.copyCode,
-        );
+        renderCopyButtonContent(copyBtn, "copy-code", active.userCode);
         copyBtn.addEventListener("click", () => {
-          if (active.userCode) void copyCodeToClipboard(active.userCode);
+          if (active.userCode) void copyToClipboard(active.userCode, copyBtn);
         });
         codeRow.append(codeText, copyBtn);
         panel.append(codeRow);
@@ -1101,7 +1200,7 @@ export function mountHarnessAuthPanel(
         link.rel = "noreferrer noopener";
         link.className = PRIMARY_BUTTON_CLASS;
         link.append(createRendererSettingsIcon("external-link", 13), messages.openVerificationPage);
-        controls.append(link);
+        controls.append(link, createCopyLinkButton(active.verificationUri));
       }
       controls.append(cancelBtn);
       panel.append(controls);
@@ -1175,7 +1274,7 @@ export function mountHarnessAuthPanel(
             updateWaitingBanner("opened", messages.browserOAuthOpenedStatus);
           }
         });
-        controls.append(link);
+        controls.append(link, createCopyLinkButton(active.verificationUri));
       }
       controls.append(cancelBtn);
       panel.append(controls);
@@ -1661,6 +1760,11 @@ export function mountHarnessAuthPanel(
       activeEl.dataset.harnessAuthField === "callback-input"
         ? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
         : null;
+    const activeActionValue =
+      activeEl instanceof HTMLElement && section.contains(activeEl)
+        ? activeEl.dataset.harnessAuthAction
+        : undefined;
+    const activeAction = isCopyAction(activeActionValue) ? activeActionValue : null;
 
     if (!renderChrome()) return;
     secretInputElements.clear();
@@ -1770,6 +1874,13 @@ export function mountHarnessAuthPanel(
           input.setSelectionRange(restoreCallbackFocus.start, restoreCallbackFocus.end);
         }
       }
+    } else if (activeAction) {
+      const copyButton = body.querySelector<HTMLButtonElement>(
+        `[data-harness-auth-action="${activeAction}"]`,
+      );
+      if (copyButton && !copyButton.disabled) {
+        copyButton.focus({ preventScroll: true });
+      }
     }
   };
 
@@ -1781,9 +1892,9 @@ export function mountHarnessAuthPanel(
     loading = false;
     pendingForceMutation = null;
     stopPolling();
-    if (copiedTimer !== undefined) {
-      clearTimeout(copiedTimer);
-      copiedTimer = undefined;
+    if (copyFeedbackTimer !== undefined) {
+      clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = undefined;
     }
     clearAllDrafts();
   };

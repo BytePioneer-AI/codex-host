@@ -18,6 +18,24 @@ export const LEGACY_MAX_GROUP_AGENT_HOPS = 20;
 export const MAX_GROUP_AGENT_HOPS = 200;
 export const GROUP_NOTICE_MAX_LENGTH = 2_000;
 export const MAX_FORMER_THREAD_IDS_PER_SEAT = 32;
+export const GROUP_ATTACHMENT_ID_MAX_LENGTH = 256;
+export const GROUP_ATTACHMENT_FILE_ID_PREFIX = "web-file:";
+export const GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH = 64;
+export const GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH =
+  GROUP_ATTACHMENT_ID_MAX_LENGTH -
+  GROUP_ATTACHMENT_FILE_ID_PREFIX.length -
+  GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH -
+  1;
+export const GROUP_ATTACHMENT_RPC_MAX_BYTES = 10 * 1024 * 1024;
+export const GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH =
+  Math.ceil(GROUP_ATTACHMENT_RPC_MAX_BYTES / 3) * 4;
+export const GROUP_ATTACHMENT_IMAGE_MAX_PIXELS = 64_000_000;
+export const GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+] as const;
 
 export function normalizeGroupFormerThreadIds<T extends string>(ids: readonly T[]): T[] {
   const recent = new Set<T>();
@@ -63,7 +81,42 @@ export const GROUPS_UPDATE_MEMBER_CONFIG_METHOD = "codexhost/groups/member/confi
 export const GROUPS_INSPECT_USAGE_METHOD = "codexhost/groups/usage/inspect";
 export const GROUPS_COMPACT_MEMBER_METHOD = "codexhost/groups/member/compact";
 export const GROUPS_CREATE_MEMBER_THREAD_METHOD = "codexhost/groups/member/thread/create";
+export const GROUPS_UPLOAD_ATTACHMENT_METHOD = "codexhost/groups/attachment/upload";
+export const GROUPS_READ_ATTACHMENT_IMAGE_METHOD = "codexhost/groups/attachment/readImage";
+export const GROUPS_OPEN_LOCAL_FILE_METHOD = "codexhost/groups/file/open";
 export const GROUPS_CHANGED_EVENT = "codexhost/groups/changed";
+
+export const GROUPS_RPC_METHODS = [
+  GROUPS_LIST_METHOD,
+  GROUPS_GET_METHOD,
+  GROUPS_CREATE_METHOD,
+  GROUPS_UPDATE_METHOD,
+  GROUPS_STOP_METHOD,
+  GROUPS_STEER_WAKE_METHOD,
+  GROUPS_CANCEL_WAKE_METHOD,
+  GROUPS_DELETE_METHOD,
+  GROUPS_ADD_MEMBER_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
+  GROUPS_REMOVE_MEMBER_METHOD,
+  GROUPS_REBIND_MEMBER_METHOD,
+  GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESET_MEMBERS_METHOD,
+  GROUPS_POST_MESSAGE_METHOD,
+  GROUPS_READ_MESSAGES_METHOD,
+  GROUPS_READ_MEMORY_METHOD,
+  GROUPS_UPDATE_MEMORY_METHOD,
+  GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_CREATE_MEMBER_THREAD_METHOD,
+  GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
+  GROUPS_INSPECT_USAGE_METHOD,
+  GROUPS_COMPACT_MEMBER_METHOD,
+  GROUPS_UPLOAD_ATTACHMENT_METHOD,
+  GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_OPEN_LOCAL_FILE_METHOD,
+] as const;
+
+export type GroupsRpcMethod = (typeof GROUPS_RPC_METHODS)[number];
 
 /**
  * Canonical per-member thread identity key combining Host and Thread IDs so threads
@@ -149,6 +202,107 @@ export function groupUtf8ByteLength(text: string): number {
     }
   }
   return bytes;
+}
+
+const GROUP_ATTACHMENT_MAX_NAME_BYTES = 160;
+const GROUP_ATTACHMENT_MAX_EXTENSION_BYTES = 32;
+const GROUP_ATTACHMENT_RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu;
+
+export interface SanitizeGroupAttachmentFilenameOptions {
+  readonly maxEncodedLength?: number | undefined;
+}
+
+function truncateGroupAttachmentName(
+  value: string,
+  maxBytes: number,
+  maxEncodedLength?: number,
+): string {
+  let result = "";
+  let bytes = 0;
+  let encodedLength = 0;
+  for (const char of value) {
+    const charBytes = groupUtf8ByteLength(char);
+    const charEncodedLength = maxEncodedLength !== undefined ? encodeURIComponent(char).length : 0;
+    if (bytes + charBytes > maxBytes) break;
+    if (maxEncodedLength !== undefined && encodedLength + charEncodedLength > maxEncodedLength) {
+      break;
+    }
+    result += char;
+    bytes += charBytes;
+    encodedLength += charEncodedLength;
+  }
+  return result;
+}
+
+function trimGroupAttachmentName(value: string): string {
+  return value.trim().replace(/[.\s]+$/u, "");
+}
+
+function fitsGroupAttachmentBudget(
+  value: string,
+  maxBytes: number,
+  maxEncodedLength?: number,
+): boolean {
+  if (groupUtf8ByteLength(value) > maxBytes) return false;
+  if (maxEncodedLength !== undefined && encodeURIComponent(value).length > maxEncodedLength) {
+    return false;
+  }
+  return true;
+}
+
+function fitGroupAttachmentName(clean: string, limit: number, maxEncodedLength?: number): string {
+  if (fitsGroupAttachmentBudget(clean, limit, maxEncodedLength)) return clean;
+  const extension = /\.[^. ]+$/u.exec(clean)?.[0] ?? "";
+  const kept =
+    groupUtf8ByteLength(extension) <= GROUP_ATTACHMENT_MAX_EXTENSION_BYTES &&
+    (maxEncodedLength === undefined ||
+      encodeURIComponent(extension).length <= maxEncodedLength - "attachment".length)
+      ? extension
+      : "";
+  const stem = trimGroupAttachmentName(
+    truncateGroupAttachmentName(
+      clean.slice(0, clean.length - kept.length),
+      limit - groupUtf8ByteLength(kept),
+      maxEncodedLength !== undefined
+        ? maxEncodedLength - encodeURIComponent(kept).length
+        : undefined,
+    ),
+  );
+  if (stem) return `${stem}${kept}`;
+  return kept
+    ? `attachment${kept}`
+    : trimGroupAttachmentName(truncateGroupAttachmentName(clean, limit, maxEncodedLength));
+}
+
+/**
+ * Sanitize an uploaded attachment filename so it is safe across POSIX and Windows filesystems
+ * and idempotent with `WebFiles` storage (`sanitizeGroupAttachmentFilename(n) === n`).
+ */
+export function sanitizeGroupAttachmentFilename(
+  name = "attachment",
+  options?: SanitizeGroupAttachmentFilenameOptions,
+): string {
+  const maxEncodedLength = options?.maxEncodedLength;
+  const clean = trimGroupAttachmentName(
+    name
+      .toWellFormed()
+      .normalize("NFC")
+      .replace(/[\\/<>:"|?*\u0000-\u001f\u007f]/gu, "_"),
+  );
+  let result = fitGroupAttachmentName(clean, GROUP_ATTACHMENT_MAX_NAME_BYTES, maxEncodedLength);
+  if (GROUP_ATTACHMENT_RESERVED_NAME.test(result)) {
+    result = `_${fitGroupAttachmentName(
+      result,
+      GROUP_ATTACHMENT_MAX_NAME_BYTES - 1,
+      maxEncodedLength !== undefined ? maxEncodedLength - 1 : undefined,
+    )}`;
+  }
+  return result || "attachment";
+}
+
+/** Build the canonical `web-file:<sha256>/<encodedName>` attachment identifier. */
+export function buildGroupFileAttachmentId(hash: string, filename: string): string {
+  return `${GROUP_ATTACHMENT_FILE_ID_PREFIX}${hash}/${encodeURIComponent(filename.toWellFormed())}`;
 }
 
 /** True when an Agent explicitly emits the protocol silence marker and nothing else. */

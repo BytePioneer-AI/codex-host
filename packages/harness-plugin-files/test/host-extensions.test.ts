@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -31,6 +31,7 @@ import {
   readHostExtensionConfiguration,
   readHostExtensionSettings,
   readSeededDefaultHostExtensions,
+  releaseHostExtensionCatalog,
   reportHostExtensionInstall,
   resolveHostExtensionStatsUrl,
   rollbackHostExtension,
@@ -39,6 +40,11 @@ import {
   writeHostExtensionSettings,
 } from "../src/index.js";
 import { rewriteLegacyGitHubZipballUrl } from "../src/host-extension-sources.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 
 const label = { en: "Fixture", "zh-CN": "测试" };
 const desktop = { apiVersion: 1, script: "desktop.js" };
@@ -96,6 +102,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllGlobals();
+  await releaseHostExtensionCatalog(dataDir);
   await rm(dataDir, { force: true, recursive: true });
 });
 
@@ -1022,6 +1029,35 @@ it("caches catalog screenshots to disk and rejects non-HTTPS, non-image, and ove
   await expect(
     fetchCachedCatalogScreenshot({ dataDir, screenshotUrl: privateRedirectUrl }),
   ).rejects.toThrow("Unsafe download URL");
+});
+
+it("waits for an in-flight catalog rename before releasing the data directory", async () => {
+  const catalog = { schemaVersion: 2, generatedAt: "2026-12-07T00:00:00.000Z", extensions: [] };
+  vi.stubGlobal("fetch", async () => Response.json(catalog));
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  vi.mocked(rename).mockImplementationOnce(async (src, dest) => {
+    started.resolve();
+    await resume.promise;
+    await fs.rename(src, dest);
+  });
+
+  await fetchHostExtensionCatalog({ dataDir, forceRefresh: true });
+  await started.promise;
+  let released = false;
+  const release = releaseHostExtensionCatalog(dataDir).then(() => {
+    released = true;
+  });
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(released).toBe(false);
+  } finally {
+    resume.resolve();
+    await release;
+  }
+  const file = path.join(dataDir, "cache", "host-extension-catalog.v2.json");
+  expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject(catalog);
 });
 
 it("waits for primary when mirror returns stale version, never downgrades fresher cache, and falls back to disk cache with dataDir", async () => {

@@ -12,6 +12,7 @@ import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import type {
   SessionControlBaseline,
   SessionControlFrame,
+  SessionCreateRequest,
   SessionProjectionHints,
   SessionRenameValue,
   SessionSummary,
@@ -477,14 +478,15 @@ export class SessionManager {
   }
 
   /**
-   * Load a complete projection baseline once per connection; retry unsuccessful reads.
+   * Load a complete projection baseline once per connection unless a fresh read is requested.
    * @param sessionId - Session to inspect without opening its conversation.
+   * @param force - bypass a previously loaded baseline.
    * @returns completion of the current or newly started read.
    */
-  refreshProjections(sessionId: SessionId): Promise<void> {
+  refreshProjections(sessionId: SessionId, force = false): Promise<void> {
     const existing = this.projectionInflight.get(sessionId);
     if (existing !== undefined) return existing.promise;
-    if (this.projectionLoads.get(sessionId)?.state === "ready") return Promise.resolve();
+    if (!force && this.projectionLoads.get(sessionId)?.state === "ready") return Promise.resolve();
     const controller = new AbortController();
     const store = this.projectionStore(sessionId);
     const initialRevision = store.revision;
@@ -829,16 +831,11 @@ export class SessionManager {
    * @returns the create result.
    */
   async create(
-    opts: {
-      workspaceId?: WorkspaceId;
-      cwd?: string;
-      sessionId?: SessionId;
-      matchProjectDefault?: boolean;
-      roleSlug?: string;
-    } = {},
+    opts: Omit<SessionCreateRequest, "agentPreset"> = {},
   ): Promise<RemoteResult<{ sessionId: SessionId }>> {
     const shared = {
       ...(opts.sessionId === undefined ? {} : { sessionId: opts.sessionId }),
+      ...(opts.initialModel === undefined ? {} : { initialModel: opts.initialModel }),
       ...(opts.matchProjectDefault ? { matchProjectDefault: true } : {}),
       ...(opts.roleSlug === undefined ? {} : { roleSlug: opts.roleSlug }),
     };

@@ -184,6 +184,16 @@ class FakeTransport implements AntigravityAcpTransportLike {
     this.result.resolve({ stopReason: "cancelled" });
   });
 }
+const ISOLATED_TEST_AUTH_SLOTS_DIR = path.join(os.tmpdir(), "codexhost-antigravity-test-no-slots");
+const ISOLATED_TEST_AUTH_DEPENDENCIES: NonNullable<
+  ConstructorParameters<typeof AntigravityAdapter>[0]
+>["authDependencies"] = {
+  storage: {
+    platform: "linux",
+    homeDirectory: path.join(os.tmpdir(), "codexhost-antigravity-test-no-auth"),
+    isWsl: async () => true,
+  },
+};
 const adapters: AntigravityAdapter[] = [];
 const directories: string[] = [];
 function fixture(
@@ -192,6 +202,8 @@ function fixture(
 ) {
   const transports: FakeTransport[] = [];
   const adapter = new AntigravityAdapter({
+    authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+    authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
     ...options,
     createTransport: (input) => {
       const transport = new FakeTransport(input);
@@ -472,6 +484,140 @@ describe("Antigravity ACP Session", () => {
       session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini")
         ?.supportedThinkingOptionIds,
     ).toEqual(["low", "high"]);
+  });
+  it("preserves per-model thinking efforts from availableModels, normalizes Extra to XHigh, and clamps on switch", async () => {
+    const { adapter, transports } = fixture();
+    const availableModels: AntigravityAcpAvailableModel[] = [
+      { modelId: "gemini-4-neon-low", name: "Gemini Neon (Low)" },
+      { modelId: "gemini-4-neon-medium", name: "Gemini Neon (Medium)" },
+      { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+      { modelId: "gemini-4-neon-xhigh", name: "Gemini Neon (XHigh)" },
+      { modelId: "gemini-4-carbon-low", name: "Gemini Carbon (Low)" },
+      { modelId: "gemini-4-carbon-medium", name: "Gemini Carbon (Medium)" },
+      { modelId: "gemini-4-carbon-high", name: "Gemini Carbon (High)" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    const modelChoices = [
+      { value: "gemini-4-neon", name: "Gemini Neon" },
+      { value: "gemini-4-carbon", name: "Gemini Carbon" },
+      { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    adapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.availableModels = availableModels;
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "gemini-4-neon",
+          options: modelChoices,
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "xhigh",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "Extra" },
+          ],
+        },
+      ];
+      transports.push(transport);
+      return transport;
+    };
+
+    const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: process.cwd() }));
+    const transport = await start(session, transports);
+
+    expect(session.initialState.availableThinkingOptions).toEqual([
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+      { id: "xhigh", label: "XHigh" },
+    ]);
+    expect(session.modelCatalog()).toMatchObject({
+      defaultModel: model("gemini-4-neon"),
+      defaultThinkingOptionId: "xhigh",
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "XHigh" },
+      ],
+    });
+    expect(session.modelCatalog()?.thinkingOptionsScope).toBeUndefined();
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-4-carbon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "medium", "high"]);
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-pro-orchestrator-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual([]);
+
+    // Switching from an xhigh model to a high-capped model clamps effectiveThinkingOptionId to high
+    // while keeping xhigh available on gemini-4-neon in the session catalog.
+    transport.setConfigOption.mockImplementation(async (id, value) => {
+      if (id === "model" && value === "gemini-4-carbon") {
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini-4-carbon",
+            options: modelChoices,
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            currentValue: "xhigh",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ];
+      } else if (id === "thought_level") {
+        transport.config = transport.config.map((entry) =>
+          entry.id === "thought_level" ? { ...entry, currentValue: value } : entry,
+        );
+      } else if (id === "model" && value === "gemini-pro-orchestrator-neon") {
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini-pro-orchestrator-neon",
+            options: modelChoices,
+          },
+        ];
+      }
+      return transport.config;
+    });
+
+    expect(
+      await session.execute({ type: "model.select", model: model("gemini-4-carbon") }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(session.initialState.effectiveModel).toEqual(model("gemini-4-carbon"));
+    expect(session.initialState.effectiveThinkingOptionId).toBe("high");
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-4-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "medium", "high", "xhigh"]);
+
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("gemini-pro-orchestrator-neon"),
+      }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(session.initialState.effectiveModel).toEqual(model("gemini-pro-orchestrator-neon"));
+    expect(session.initialState.effectiveThinkingOptionId).toBeUndefined();
+    expect(session.initialState.availableThinkingOptions).toEqual([]);
   });
   it("reconciles colon-delimited and grouped ACP model options via availableModels", async () => {
     const groupedConfig = (): AntigravityAcpConfigOption[] => [
@@ -1170,6 +1316,8 @@ describe("Antigravity ACP Session", () => {
     const gate = deferred<InitializeResponse>();
     let transport: FakeTransport | undefined;
     const adapter = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (options) => {
         transport = new FakeTransport(options);
         transport.initialize.mockReturnValue(gate.promise);
@@ -1597,6 +1745,45 @@ describe("Antigravity ACP Session", () => {
         .filter((event) => event.type === "item.completed")
         .map((event) => event.snapshot.item),
     ).toMatchObject([{ text: "new" }]);
+  });
+  it("respawns agy acp before the next Turn when the Keyring account changed outside CodexHost", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "agy-account-switch-"));
+    directories.push(home);
+    const tokenFile = path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    await mkdir(path.dirname(tokenFile), { recursive: true });
+    const login = (email: string) =>
+      writeFile(tokenFile, JSON.stringify({ id_token_email: email, refresh_token: email }));
+    await login("old@example.com");
+    const { adapter, transports } = fixture({
+      environment: { HOME: home, USERPROFILE: home },
+      authDependencies: {
+        storage: { platform: "linux", homeDirectory: home, isWsl: async () => true },
+      },
+    });
+    const { session, outputs } = await sessionOf(await adapter.open({ kind: "create", cwd: home }));
+    const first = await start(session, transports);
+    first.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs);
+    first.result = deferred();
+    await start(session, transports, "t2");
+    first.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs, "t2");
+    expect(transports).toHaveLength(1);
+    const nativeSessionId = first.sessionId;
+
+    await login("new@example.com");
+    await start(session, transports, "t3");
+    await vi.waitFor(() => expect(transports[1]?.handler).toBeDefined());
+    const second = required(transports[1]);
+    expect(transports).toHaveLength(2);
+    expect(first.isClosed).toBe(true);
+    expect(second.openSession).toHaveBeenCalledWith({
+      kind: "resume",
+      sessionId: nativeSessionId,
+      cwd: home,
+    });
+    second.result.resolve({ stopReason: "end_turn" });
+    await completed(outputs, "t3");
   });
   it("routes a detached tool update after cancelling its successor Turn", async () => {
     const { adapter, transports } = fixture();
@@ -2556,6 +2743,8 @@ describe("Antigravity ACP Session", () => {
   it("restores the original connection after a failed Skip permissions restart", async () => {
     const transports: FakeTransport[] = [];
     const adapter = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (options) => {
         const transport = new FakeTransport(options);
         transports.push(transport);
@@ -2743,6 +2932,8 @@ describe("Antigravity ACP Session", () => {
       ["thought_level", "high"],
     ]);
     const broken = new AntigravityAdapter({
+      authSlotsDir: ISOLATED_TEST_AUTH_SLOTS_DIR,
+      authDependencies: ISOLATED_TEST_AUTH_DEPENDENCIES,
       createTransport: (input) => {
         const transport = new FakeTransport(input);
         transport.openSession.mockImplementation(async () => ({

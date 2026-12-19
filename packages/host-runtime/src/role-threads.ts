@@ -2,6 +2,7 @@ import {
   harnessModelRefSchema,
   harnessThinkingOptionIdSchema,
   parseRoleModelRef,
+  roleSlugSchema,
   threadRoleSnapshotSchema,
   type AgentRole,
 } from "@codexhost/shared-contracts";
@@ -14,6 +15,21 @@ import {
 
 export function roleSnapshot(role: AgentRole) {
   return threadRoleSnapshotSchema.parse(role);
+}
+
+/**
+ * Optional Role identity on Thread reads and lists, matching `/v1/group/list` members:
+ * each field is emitted only when present and valid, never as null or an empty string.
+ */
+export function threadRoleFields(snapshot: unknown): { roleSlug?: string; roleName?: string } {
+  if (typeof snapshot !== "object" || snapshot === null || Array.isArray(snapshot)) return {};
+  const { slug, name } = snapshot as { slug?: unknown; name?: unknown };
+  const parsedSlug = roleSlugSchema.safeParse(slug);
+  const roleName = typeof name === "string" && name.trim().length > 0 ? name : undefined;
+  return {
+    ...(parsedSlug.success ? { roleSlug: parsedSlug.data } : {}),
+    ...(roleName !== undefined ? { roleName } : {}),
+  };
 }
 
 export function roleInstructions(role: AgentRole): string {

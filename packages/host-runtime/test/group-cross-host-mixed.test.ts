@@ -1256,6 +1256,8 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     expect(reset1.member.harnessId).toBe("antigravity");
     expect(reset1.member.threadId).not.toBe(member.threadId);
     expect(h.peerA.threads.get(reset1.member.threadId)?.harnessId).toBe("antigravity");
+    // Remote seats keep their remote workspace instead of adopting the coordinator-local defaultCwd.
+    expect(h.peerA.threads.get(reset1.member.threadId)?.cwd).toBe("/srv/studio/repo");
 
     // 2. Delete the remote Role completely -> reset must still succeed on original `antigravity`!
     h.peerA.roles.delete("drift-role");
@@ -1263,6 +1265,7 @@ describe("Cross-Host Mixed Group Chat (GroupRoomHost + RemoteGroupMemberCoordina
     expect(reset2.member.harnessId).toBe("antigravity");
     expect(reset2.member.threadId).not.toBe(reset1.member.threadId);
     expect(h.peerA.threads.get(reset2.member.threadId)?.harnessId).toBe("antigravity");
+    expect(h.peerA.threads.get(reset2.member.threadId)?.cwd).toBe("/srv/studio/repo");
   });
 
   it("discards stale in-flight poll results after a flight is cancelled and member is re-bound (#06)", async () => {

@@ -1,6 +1,10 @@
 /** Validated current-layout snapshots; undo history belongs to the live window. */
 import { scopeRelayV2StorageKey } from "@deepseek-ai/dsh-client-store";
-import { EMPTY_HISTORY, type LayoutState } from "@deepseek-ai/dsh-client-ui-dockkit";
+import {
+  clampFloatRect,
+  EMPTY_HISTORY,
+  type LayoutState,
+} from "@deepseek-ai/dsh-client-ui-dockkit";
 import type { SurfaceState } from "./stores.ts";
 
 /** Persistence namespace shared by scoped stores and startup discovery. */
@@ -285,6 +289,24 @@ function validateReferences(value: ParsedSurface): void {
     reject();
 }
 
+function clampSavedFloats(layout: LayoutState): LayoutState {
+  if (layout.floats.length === 0 || typeof window === "undefined") return layout;
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  if (!(viewport.width > 0) || !(viewport.height > 0)) return layout;
+  let changed = false;
+  const nodes = { ...layout.nodes };
+  for (const paneId of layout.floats) {
+    const node = nodes[paneId];
+    if (node?.kind !== "pane" || node.host !== "float" || node.rect === undefined) continue;
+    const clamped = clampFloatRect(node.rect, viewport);
+    if (clamped !== node.rect) {
+      nodes[paneId] = { ...node, rect: clamped };
+      changed = true;
+    }
+  }
+  return changed ? { ...layout, nodes } : layout;
+}
+
 /**
  * Restore one validated Session layout with a fresh in-window undo history.
  * @param sessionId - storage scope.
@@ -306,7 +328,7 @@ export function readSidebarLayout(sessionId: string): SurfaceState | undefined {
     const parsed = parseSurface(saved);
     validateReferences(parsed);
     return {
-      layout: parsed.layout as unknown as LayoutState,
+      layout: clampSavedFloats(parsed.layout as unknown as LayoutState),
       minted: parsed.minted,
       history: EMPTY_HISTORY,
     };

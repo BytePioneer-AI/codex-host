@@ -11,6 +11,8 @@ mod linux_file_drop;
 mod menu;
 mod navigation;
 mod notifications;
+#[cfg(target_os = "macos")]
+mod open_url;
 mod preview_window;
 mod readiness;
 mod sidebar_webview;
@@ -42,8 +44,8 @@ use navigation::{
     is_live_web_document, open_browser,
 };
 use notifications::{
-    NotificationController, NotificationPermission, NotificationSendPayload,
-    NotificationStatePayload,
+    NotificationController, NotificationMode, NotificationPermission, NotificationRecord,
+    NotificationSendPayload, NotificationStatePayload,
 };
 use readiness::{ShellReady, WebEvent, WebReady};
 use visibility::{WindowVisibility, WindowVisibilityState, compute_window_hidden_with_occlusion};
@@ -129,7 +131,7 @@ struct Shell {
     zoom_op: tauri::async_runtime::Mutex<()>,
     zoom_persist: Arc<Mutex<Option<u16>>>,
     notifications: Arc<Mutex<NotificationController>>,
-    notifications_persist: Arc<Mutex<Option<bool>>>,
+    notifications_persist: Arc<Mutex<Option<NotificationRecord>>>,
     downloads: Arc<download::DownloadManager>,
     sidebar_browser: Arc<sidebar_webview::SidebarBrowserManager>,
 }
@@ -523,6 +525,55 @@ fn refresh_window_hidden(window: &tauri::Window) {
     );
 }
 
+/// Dock policy while the main window stays hidden. `Badge` sends no banners and
+/// `Both` promises the count as well, so the application icon must stay in the
+/// Dock for the unread count to be seen.
+#[cfg(target_os = "macos")]
+fn dock_policy_while_hidden(badge_enabled: bool) -> tauri::ActivationPolicy {
+    if badge_enabled {
+        tauri::ActivationPolicy::Regular
+    } else {
+        tauri::ActivationPolicy::Accessory
+    }
+}
+
+/// Applies the Dock policy of a hidden main window for the current notification
+/// mode.
+#[cfg(target_os = "macos")]
+fn apply_dock_policy_while_hidden(app: &AppHandle) {
+    let badge_enabled = app
+        .try_state::<Shell>()
+        .is_some_and(|shell| shell.notifications.lock().unwrap().badge_enabled());
+    let _ = app.set_activation_policy(dock_policy_while_hidden(badge_enabled));
+}
+
+/// Whether the Dock policy must follow the notification mode: only while the
+/// main window is hidden and no preview window is keeping the Dock icon.
+#[cfg(target_os = "macos")]
+fn dock_policy_follows_notification_mode(main_hidden: bool, preview_open: bool) -> bool {
+    main_hidden && !preview_open
+}
+
+/// Re-applies the Dock policy after the notification mode changes while the
+/// main window is hidden. A shown window always keeps the Dock icon.
+///
+/// Reads window visibility, preview windows, and badge state inside
+/// `run_on_main_thread` so a concurrent `show_main` on the main thread cannot
+/// be overwritten by a stale `Accessory` policy queued from an async command.
+#[cfg(target_os = "macos")]
+fn sync_dock_policy_with_notification_mode(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let main_hidden = handle
+            .get_window(MAIN)
+            .is_some_and(|main| !main.is_visible().unwrap_or(true));
+        let preview_open = preview_window::has_open_preview_windows(&handle);
+        if dock_policy_follows_notification_mode(main_hidden, preview_open) {
+            apply_dock_policy_while_hidden(&handle);
+        }
+    });
+}
+
 pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
     let Some(window) = app.get_window(MAIN) else {
         return;
@@ -544,7 +595,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
         if !preview_window::has_open_preview_windows(app) {
-            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            apply_dock_policy_while_hidden(app);
         }
     }
 }
@@ -582,8 +633,12 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false).shadow(true);
     #[cfg(target_os = "macos")]
+    const MACOS_TRAFFIC_LIGHT_POSITION: tauri::LogicalPosition<f64> =
+        tauri::LogicalPosition::new(16.0, 26.0);
+    #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .traffic_light_position(MACOS_TRAFFIC_LIGHT_POSITION)
         .hidden_title(true);
     let window = builder
         .on_permission_request(move |_, kind| {
@@ -1186,20 +1241,30 @@ fn require_live_web_login_url(webview: &tauri::Webview, shell: &Shell) -> Result
 
 fn persist_latest_notifications(
     notifications: &Arc<Mutex<NotificationController>>,
-    persisted: &Arc<Mutex<Option<bool>>>,
+    persisted: &Arc<Mutex<Option<NotificationRecord>>>,
     data_dir: &std::path::Path,
 ) {
     let mut last_persisted = persisted.lock().unwrap();
-    let enabled = notifications.lock().unwrap().enabled();
-    if *last_persisted == Some(enabled) {
+    let record = notifications.lock().unwrap().record();
+    if *last_persisted == Some(record) {
         return;
     }
-    match notifications::persist(data_dir, enabled) {
-        Ok(_) => *last_persisted = Some(enabled),
+    match notifications::persist(data_dir, record) {
+        Ok(_) => *last_persisted = Some(record),
         Err(error) => {
             eprintln!("CodexHost: could not save desktop shell notification state: {error}")
         }
     }
+}
+
+/// Persists the current notification record off the main thread when it changed.
+fn schedule_notification_persist(shell: &Shell) {
+    let notifications = shell.notifications.clone();
+    let persisted = shell.notifications_persist.clone();
+    let data_dir = shell.launcher.data_dir.clone();
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        persist_latest_notifications(&notifications, &persisted, &data_dir);
+    }));
 }
 
 async fn query_notification_permission(app: &AppHandle) -> NotificationPermission {
@@ -1222,6 +1287,8 @@ async fn notification_get_state(
     Ok(NotificationStatePayload {
         enabled: controller.enabled(),
         permission,
+        mode: controller.mode(),
+        badge_supported: notifications::BADGE_SUPPORTED,
     })
 }
 
@@ -1265,14 +1332,49 @@ async fn notification_set_enabled(
         .unwrap()
         .set_enabled(enabled, permission);
     if changed {
-        let notifications = shell.notifications.clone();
-        let persisted = shell.notifications_persist.clone();
-        let data_dir = shell.launcher.data_dir.clone();
-        drop(tauri::async_runtime::spawn_blocking(move || {
-            persist_latest_notifications(&notifications, &persisted, &data_dir);
-        }));
+        schedule_notification_persist(&shell);
+        if !enabled {
+            notifications::set_badge_count(&app, 0);
+        }
+        #[cfg(target_os = "macos")]
+        sync_dock_policy_with_notification_mode(&app);
     }
     Ok(enabled)
+}
+
+#[tauri::command]
+async fn notification_set_mode(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    mode: NotificationMode,
+) -> Result<NotificationMode, String> {
+    require_live_web_window(&webview, &shell)?;
+    let changed = shell.notifications.lock().unwrap().set_mode(mode);
+    if changed {
+        schedule_notification_persist(&shell);
+        if mode == NotificationMode::Banner {
+            notifications::set_badge_count(&app, 0);
+        }
+        #[cfg(target_os = "macos")]
+        sync_dock_policy_with_notification_mode(&app);
+    }
+    Ok(mode)
+}
+
+/// Shows the unread session count on the application icon while the badge mode
+/// is active; any other mode clears it.
+#[tauri::command]
+async fn notification_set_badge_count(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    count: u64,
+) -> Result<bool, String> {
+    require_live_web_window(&webview, &shell)?;
+    let active = shell.notifications.lock().unwrap().badge_enabled();
+    notifications::set_badge_count(&app, if active { count } else { 0 });
+    Ok(active)
 }
 
 #[tauri::command]
@@ -1286,7 +1388,13 @@ async fn notification_send(
     let Some(sanitized) = notifications::sanitize_payload(&payload) else {
         return Ok(false);
     };
-    if !shell.notifications.lock().unwrap().enabled() {
+    let is_test = payload.kind.as_deref() == Some("test");
+    let (banner, badge) = {
+        let controller = shell.notifications.lock().unwrap();
+        (controller.banner_enabled(), controller.badge_enabled())
+    };
+    let preview_badge = badge && is_test;
+    if !banner && !preview_badge {
         return Ok(false);
     }
     if query_notification_permission(&app).await != NotificationPermission::Granted {
@@ -1297,13 +1405,20 @@ async fn notification_send(
         .lock()
         .unwrap()
         .try_acquire_send_slot(Instant::now());
-    if !allowed {
+    if !allowed && !preview_badge {
         return Ok(false);
     }
-    let send_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || notifications::show_native(&send_app, &sanitized))
+    if allowed {
+        let send_app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            notifications::show_native(&send_app, &sanitized)
+        })
         .await
         .map_err(|error| format!("Notification delivery task failed: {error}"))??;
+    }
+    if preview_badge {
+        notifications::set_badge_count(&app, 1);
+    }
     Ok(true)
 }
 
@@ -1496,7 +1611,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let zoom_controller = ZoomController::load(&launcher.data_dir);
     let initial_zoom_percent = zoom_controller.percent();
     let notifications_controller = NotificationController::load(&launcher.data_dir);
-    let initial_notifications_enabled = notifications_controller.enabled();
+    let initial_notifications_record = notifications_controller.record();
     let boot_nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1505,7 +1620,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let zoom = Arc::new(Mutex::new(zoom_controller));
     let zoom_persist = Arc::new(Mutex::new(Some(initial_zoom_percent)));
     let notifications = Arc::new(Mutex::new(notifications_controller));
-    let notifications_persist = Arc::new(Mutex::new(Some(initial_notifications_enabled)));
+    let notifications_persist = Arc::new(Mutex::new(Some(initial_notifications_record)));
     #[cfg(target_os = "macos")]
     let mut drop_staging = {
         use std::os::unix::fs::PermissionsExt;
@@ -1585,6 +1700,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             notification_get_state,
             notification_request_permission,
             notification_set_enabled,
+            notification_set_mode,
+            notification_set_badge_count,
             notification_send,
             notification_open_settings,
             download_start,
@@ -1612,7 +1729,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if !main_visible
                         && !preview_window::has_other_preview_windows(app, window.label())
                     {
-                        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                        apply_dock_policy_while_hidden(app);
                     }
                 }
                 return;
@@ -1713,6 +1830,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     begin_web(&app_handle, false);
                 }
             }
+            #[cfg(target_os = "macos")]
+            open_url::finish_setup(&app_handle);
             Ok(())
         })
         .build(tauri::generate_context!())?;
@@ -1755,6 +1874,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &shell.notifications_persist,
                     &shell.launcher.data_dir,
                 );
+                notifications::set_badge_count(app, 0);
                 shell
                     .notifications
                     .lock()
@@ -1770,6 +1890,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main(app, None),
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            for url in &urls {
+                open_url::receive(app, url);
+            }
+        }
         _ => (),
     });
     Ok(())
@@ -1846,6 +1972,68 @@ mod tests {
         assert!(
             include_str!("../build.rs").contains("\"list_system_fonts\""),
             "list_system_fonts must be listed for the generated permission"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keeps_the_dock_icon_for_badge_modes_while_the_main_window_is_hidden() {
+        use crate::notifications::{
+            NotificationController, NotificationMode, NotificationPermission,
+        };
+
+        fn policy(controller: &NotificationController) -> bool {
+            matches!(
+                super::dock_policy_while_hidden(controller.badge_enabled()),
+                tauri::ActivationPolicy::Regular
+            )
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut controller = NotificationController::load(dir.path());
+        for mode in [
+            NotificationMode::Badge,
+            NotificationMode::Both,
+            NotificationMode::Banner,
+        ] {
+            controller.set_enabled(true, NotificationPermission::Granted);
+            controller.set_mode(mode);
+            assert_eq!(
+                policy(&controller),
+                mode != NotificationMode::Banner,
+                "{mode:?} enabled"
+            );
+            controller.set_enabled(false, NotificationPermission::Granted);
+            assert!(!policy(&controller), "{mode:?} disabled");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dock_policy_follows_the_mode_only_while_hidden_without_preview_windows() {
+        use super::dock_policy_follows_notification_mode as follows;
+
+        for (main_hidden, preview_open, expected) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            assert_eq!(follows(main_hidden, preview_open), expected);
+        }
+    }
+
+    #[test]
+    fn hides_the_dock_icon_only_at_startup_and_through_the_badge_aware_policy() {
+        let source = include_str!("lib.rs");
+        let prod_source = source
+            .split("\n#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production section of lib.rs");
+        assert_eq!(
+            prod_source.matches("ActivationPolicy::Accessory").count(),
+            2,
+            "the Dock icon may be hidden only at startup and by dock_policy_while_hidden, which keeps it for badge modes"
         );
     }
 

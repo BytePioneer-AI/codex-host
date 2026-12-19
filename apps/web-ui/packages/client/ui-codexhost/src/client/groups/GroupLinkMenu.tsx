@@ -1,6 +1,7 @@
 /** Context menu for Markdown/file links and full-screen image lightbox in Group Chat timeline. */
 import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import clsx from "clsx";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
@@ -12,11 +13,14 @@ import {
   IconFolderOpenOutlineMedium,
   IconLinkOutlineMedium,
   IconRightUpOutlineMedium,
+  ImageAnnotatorOverlay,
   LinkIconMedium,
   Menu,
   MenuItemButton,
   useModalLayer,
   usePortalContainer,
+  type ImageAnnotatorLabels,
+  type ImageLightboxAnnotateProps,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { downloadViaBlobFetch } from "../relay-v2-download.ts";
 import {
@@ -40,16 +44,23 @@ export function GroupImageLightbox({
   image,
   closeLabel,
   onClose,
+  annotate,
+  annotatorLabels,
 }: {
   readonly image: GroupPreviewImageState | null;
   readonly closeLabel: string;
   readonly onClose: () => void;
+  readonly annotate?: ImageLightboxAnnotateProps | undefined;
+  readonly annotatorLabels?: Partial<ImageAnnotatorLabels> | undefined;
 }): ReactNode {
   const portalContainer = usePortalContainer();
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const suppressBackdropCloseRef = useRef(false);
   const returnFocusTargetRef = useRef<HTMLElement | null>(null);
   returnFocusTargetRef.current = image?.returnFocusTarget ?? null;
   const open = image !== null;
+  const annotatable = annotate !== undefined;
 
   useModalLayer(dialogRef, open, onClose);
 
@@ -83,12 +94,27 @@ export function GroupImageLightbox({
   return createPortal(
     <div
       ref={dialogRef}
-      className={css.imageLightbox}
+      className={clsx(css.imageLightbox, annotatable && css.imageLightboxAnnotatable)}
       role="dialog"
       aria-modal="true"
       aria-label={image.name}
+      data-image-annotator-native={annotatable ? "" : undefined}
       tabIndex={-1}
-      onClick={onClose}
+      onMouseDown={() => {
+        const editingText =
+          document.activeElement?.matches("[data-image-annotator-text-editor]") === true;
+        suppressBackdropCloseRef.current = editingText;
+        if (editingText) {
+          (document.activeElement as HTMLElement).blur();
+        }
+      }}
+      onClick={() => {
+        if (suppressBackdropCloseRef.current) {
+          suppressBackdropCloseRef.current = false;
+          return;
+        }
+        onClose();
+      }}
     >
       <button
         type="button"
@@ -103,11 +129,25 @@ export function GroupImageLightbox({
         <IconCloseOutlineRegular size={16} />
       </button>
       <img
+        ref={imageRef}
         src={image.url}
         alt={image.name}
+        draggable={false}
         className={css.imageLightboxImg}
         onClick={(event) => event.stopPropagation()}
       />
+      {annotate !== undefined && (
+        <ImageAnnotatorOverlay
+          imageRef={imageRef}
+          dialogRef={dialogRef}
+          src={image.url}
+          fileName={annotate.fileName ?? image.name}
+          labels={annotatorLabels}
+          onInsert={annotate.onInsert}
+          onReplace={annotate.onReplace}
+          onClose={onClose}
+        />
+      )}
     </div>,
     portalContainer,
   );

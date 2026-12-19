@@ -121,6 +121,9 @@ export interface DelegationThreadSnapshot {
   harnessId: RoutedHarnessId;
   cwd?: string;
   title?: string;
+  /** Role identity captured at Thread creation; omitted when the Thread has no Role. */
+  roleSlug?: string;
+  roleName?: string;
   status: DelegationThreadStatus;
   turn: { turnId: string; status: DelegationThreadStatus } | null;
   progress: DelegationProgress[];
@@ -302,6 +305,17 @@ export interface ThreadCancelResult {
   cancelled: boolean;
 }
 
+export interface ThreadRenameInput {
+  threadId: string;
+  title: string;
+}
+
+export interface ThreadRenameResult {
+  threadId: string;
+  harnessId: RoutedHarnessId;
+  title: string;
+}
+
 export interface ThreadReadInput {
   /** Internal caller context from the CLI; not forwarded to another Host. */
   callerThreadId?: string;
@@ -370,6 +384,9 @@ export interface DelegationThreadListItem {
   status: DelegationThreadStatus;
   cwd?: string;
   title?: string;
+  /** Role identity captured at Thread creation; omitted when the Thread has no Role. */
+  roleSlug?: string;
+  roleName?: string;
   createdAt?: string;
   updatedAt?: string;
   /** Set by native rows; recency-* sorts order by it, falling back to updatedAt. */
@@ -545,6 +562,8 @@ export interface DelegationControlApi {
   start(input: DelegationStartInput): Promise<DelegationStartResult>;
   send(input: ThreadSendInput): Promise<ThreadSendResult>;
   cancel(input: ThreadCancelInput): Promise<ThreadCancelResult>;
+  /** Optional for older control registrations that do not support renaming Threads. */
+  rename?(input: ThreadRenameInput): Promise<ThreadRenameResult>;
   read(input: ThreadReadInput): Promise<DelegationThreadSnapshot>;
   /** Optional for older control registrations that do not support debug exports. */
   exportThread?(input: ThreadExportInput): Promise<ThreadExportResult>;

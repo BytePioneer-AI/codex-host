@@ -91,3 +91,49 @@ export function partitionRootWorkspaceGroups<T extends { readonly key: string }>
   );
   return { pinnedGroups, sectionRoots, workspaceRoots };
 }
+
+/** Project with an optional latest conversation activity time. */
+interface ActivityGroup {
+  readonly key: string;
+  readonly lastActivityAt?: number | undefined;
+}
+
+/**
+ * Latest activity of every project including its nested child projects.
+ * @param childrenByParent - rendered project tree keyed by parent project (`undefined` = roots).
+ * @returns activity by project key; projects with no known activity are absent.
+ */
+export function subtreeActivity<T extends ActivityGroup>(
+  childrenByParent: ReadonlyMap<string | undefined, readonly T[]>,
+): Map<string, number> {
+  const result = new Map<string, number>();
+  const visit = (group: T): number | undefined => {
+    let latest = group.lastActivityAt;
+    for (const child of childrenByParent.get(group.key) ?? []) {
+      const nested = visit(child);
+      if (nested !== undefined && (latest === undefined || nested > latest)) latest = nested;
+    }
+    if (latest !== undefined) result.set(group.key, latest);
+    return latest;
+  };
+  for (const root of childrenByParent.get(undefined) ?? []) visit(root);
+  return result;
+}
+
+/**
+ * Stable sort by latest activity, newest first. Projects without a known time keep their
+ * relative order after those with one; equal times keep the incoming (default) order.
+ */
+export function sortGroupsByActivity<T extends { readonly key: string }>(
+  groups: readonly T[],
+  activity: ReadonlyMap<string, number>,
+): T[] {
+  return [...groups].sort((a, b) => {
+    const left = activity.get(a.key);
+    const right = activity.get(b.key);
+    if (left === undefined || right === undefined) {
+      return left === right ? 0 : left === undefined ? 1 : -1;
+    }
+    return right - left;
+  });
+}

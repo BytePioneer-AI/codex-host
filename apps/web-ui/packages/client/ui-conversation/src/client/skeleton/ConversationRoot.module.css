@@ -32,8 +32,8 @@
 }
 
 .header:where(:not(:has(.tabs))) {
-  min-height: 0;
-  padding: 10px 24px 6px 20px;
+  min-height: 46px;
+  padding: 8px 20px 6px 18px;
 }
 
 :global([data-windows-titlebar]) .header:where(:not(:has(.tabs))) {
@@ -154,10 +154,11 @@
   overflow: hidden;
   padding: 4px 8px;
   border: none;
-  border-radius: var(--dsw-radius-md);
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 20px;
+  letter-spacing: var(--dsw-tracking-ui, -0.008em);
   color: var(--dsw-alias-label-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -171,9 +172,11 @@
 
 button.crumb:hover {
   background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 .crumbCurrent {
+  max-width: none;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
   cursor: default;
@@ -322,9 +325,12 @@ button.crumb:hover {
   pointer-events: auto;
 }
 
+/* Pad `.viewArea` rather than `.scrollBody`: WebKit offsets `position: sticky`
+   descendants by the scroll container's `padding-top`, which pins headers below
+   the floating glass chrome while scrolled lines bleed out above them. */
 :global([data-phone])
   .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-  .scrollBody {
+  .viewArea {
   padding-top: var(--dsh-phone-header-height);
 }
 
@@ -611,7 +617,7 @@ button.crumb:hover {
 
   :global([data-phone])
     .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-    .scrollBody {
+    .viewArea {
     padding-top: 0;
   }
 
@@ -654,7 +660,7 @@ button.crumb:hover {
 
   :global([data-phone])
     .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
-    .scrollBody {
+    .viewArea {
     padding-top: 0;
   }
 
@@ -723,6 +729,7 @@ button.crumb:hover {
 }
 
 .viewArea {
+  box-sizing: border-box;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -1118,12 +1125,9 @@ button.crumb:hover {
    block for position:fixed descendants (pickers/modals), shrinking them. */
 .composerHero {
   align-self: center;
-  /* Breathing room between the centered hero headline and the unified composer card. */
-  gap: 16px;
-  /* Foot inside the centered box floats the stack a bit above true center. */
-  padding-bottom: 32px;
-  /* Card cap + both clearances: the hero input card lands at exactly the same
-     width as the docked composer at every viewport. */
+  /* Generous Codex Desktop breathing room between centered headline and two-tier composer. */
+  gap: 28px;
+  padding-bottom: 44px;
   width: min(
     calc(var(--dsh-composer-card-max-width) + 2 * var(--dsh-composer-side-clearance)),
     100%

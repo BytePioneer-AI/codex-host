@@ -309,7 +309,7 @@ html[data-windows-titlebar] .page-onboarding .shell-page {
 
 html[data-platform="darwin"]:not([data-fullscreen]) .page-onboarding .top-bar {
   top: 12px;
-  left: max(20px, calc(84px / var(--dsh-shell-zoom, 1)));
+  left: max(20px, calc(92px / var(--dsh-shell-zoom, 1)));
 }
 
 html[data-windows-titlebar] .page-onboarding .top-bar {

@@ -295,7 +295,6 @@ export function apply(ctx: Context): void {
         !session.blank &&
         !alreadyVisible
       ) {
-        ctx.layout.selectPanel(null);
         conversation.openSessionInSplit(sessionId, "split-right");
         return;
       }
@@ -709,6 +708,9 @@ export function apply(ctx: Context): void {
     copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
+    },
+    markGroupRoomsRead: (roomIds) => {
+      uiWorkspace.markGroupRoomsRead(roomIds);
     },
     searchSessions,
     refreshSessions: () => {

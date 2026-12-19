@@ -49,7 +49,9 @@ export function isNativeSidebarUnread(value: unknown): value is NativeSidebarUnr
     const derivedSetMatch = SIDEBAR_UNREAD_SET_READER.exec(source);
     if (derivedSetMatch) {
       const [, , , catalogAtom, unreadSetAtom, liveAtom] = derivedSetMatch;
-      return catalogAtom !== unreadSetAtom && catalogAtom !== liveAtom;
+      return (
+        catalogAtom !== unreadSetAtom && catalogAtom !== liveAtom && unreadSetAtom !== liveAtom
+      );
     }
     return (
       /^function\b/u.test(source) &&

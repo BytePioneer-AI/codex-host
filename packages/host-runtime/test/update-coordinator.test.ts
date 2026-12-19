@@ -22,6 +22,11 @@ const discovery = vi.hoisted(() => ({
   cnb: vi.fn(async (): Promise<CodexhostLatestRelease> => {
     throw new Error("CNB mirror unavailable in default mock");
   }),
+  r2: vi.fn(
+    async (_options?: UpdateManager.R2ReleaseFetchOptions): Promise<CodexhostLatestRelease> => {
+      throw new Error("R2 mirror unavailable in default mock");
+    },
+  ),
 }));
 // The user's npm and its registry are external: every npm release is installable by default.
 const npmRegistry = vi.hoisted(() => ({
@@ -41,6 +46,12 @@ vi.mock("@codexhost/update-manager", async (importOriginal) => {
     fetchLatestGitHubRelease: discovery.http,
     fetchLatestGitHubManifestRelease: discovery.http,
     fetchLatestCnbRelease: discovery.cnb,
+    fetchLatestR2Release: discovery.r2,
+    fetchLatestRelease: (fetchOptions: UpdateManager.LatestReleaseFetchOptions = {}) =>
+      original.fetchLatestRelease({
+        fetchR2: (signal) => discovery.r2({ signal }),
+        ...fetchOptions,
+      }),
     createNpmReleaseAvailability: () => ({ installable: npmRegistry.installable }),
     fetchLatestNpmRelease: npmRegistry.latest,
     createBackgroundUpdateManager: (
@@ -446,12 +457,14 @@ describe("Host update coordinator", () => {
       platform: "darwin",
       architecture: "arm64",
     });
-    await expect(coordinator.check()).resolves.toMatchObject({
+    const result = await coordinator.check();
+    expect(result).toMatchObject({
       latestVersion: null,
       updateAvailable: false,
       installationAvailable: false,
-      error: "GitHub latest Release request failed with HTTP 403",
     });
+    expect(result.error).toContain("GitHub: GitHub latest Release request failed with HTTP 403");
+    expect(result.error).toContain("CNB: CNB mirror unavailable in default mock");
     expect(npmRegistry.latest).not.toHaveBeenCalled();
   });
 
@@ -713,6 +726,8 @@ describe("Host update coordinator", () => {
       );
       await mkdir(operation, { recursive: true });
       const serviceStopOutput = "Shared Host stopped; interrupted 7 running task(s)\n";
+      const recovery =
+        phase === "failed" ? { rollback: "restored", serviceRecovery: "failed" } : {};
       await writeFile(
         path.join(operation, "status-v1.json"),
         JSON.stringify({
@@ -722,6 +737,7 @@ describe("Host update coordinator", () => {
           phase,
           updatedAt: Math.floor(Date.now() / 1000),
           serviceStopOutput,
+          ...recovery,
         }),
       );
       const coordinator = createHostUpdateCoordinator({
@@ -732,10 +748,10 @@ describe("Host update coordinator", () => {
         fetchLatest: async () => release(),
       });
       await expect(coordinator.check()).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       await expect(coordinator.status()).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_401_000);
       try {
@@ -1174,5 +1190,28 @@ describe("Host update coordinator", () => {
       coordinator.dispose?.();
     }
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("surfaces expanded fetch causes and redacts proxy credentials from check() errors", async () => {
+    const fixture = await macFixture();
+    const coordinator = createHostUpdateCoordinator({
+      ...fixture,
+      platform: "darwin",
+      architecture: "arm64",
+      fetchLatest: async () => {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(
+            new Error("certificate has expired via http://bob:topsecret@proxy.internal:8080"),
+            { code: "CERT_HAS_EXPIRED" },
+          ),
+        });
+      },
+    });
+    const result = await coordinator.check();
+    expect(result.error).toContain("fetch failed");
+    expect(result.error).toContain("CERT_HAS_EXPIRED");
+    expect(result.error).toContain("http://proxy.internal:8080");
+    expect(result.error).not.toContain("bob");
+    expect(result.error).not.toContain("topsecret");
   });
 });

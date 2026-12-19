@@ -410,6 +410,12 @@ export async function openGroupGitSidebar(
   return true;
 }
 
+function isExplicitDirectoryPath(path: string): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  if (normalized === ".") return true;
+  return normalized.endsWith("/") && normalized.replace(/\/+$/u, "") !== "";
+}
+
 /**
  * Open a Markdown file, video, image, directory link, or attachment from a Group Chat message:
  * - `external` / `reveal`: resolves the workspace path and calls `session/openWorkspacePath`.
@@ -483,21 +489,16 @@ export async function openGroupWorkspaceFile(
     };
   };
 
-  const statPromise = deps.workspaceFiles.stat(sessionId, path);
   if (inPlace) {
     if (readySource.getSnapshot() !== sessionId) {
       if (deps.ensureSessionSummary !== undefined) {
         try {
           await deps.ensureSessionSummary(sessionId);
         } catch (error) {
-          void statPromise.catch(() => undefined);
           if (isCancelled()) return;
           throw error;
         }
-        if (isCancelled()) {
-          void statPromise.catch(() => undefined);
-          return;
-        }
+        if (isCancelled()) return;
       }
       deps.selectGroupSidebarSession(startRoomId, sessionId);
     } else {
@@ -513,26 +514,24 @@ export async function openGroupWorkspaceFile(
     }
   }
 
-  const [meta, mountResult] = await Promise.all([
-    statPromise,
-    waitForSidebarMounted(readySource, sessionId, deps.mountTimeoutMs ?? 2000, {
+  const mountResult = await waitForSidebarMounted(
+    readySource,
+    sessionId,
+    deps.mountTimeoutMs ?? 2000,
+    {
       isCancelled,
       subscribeCancel,
-    }),
-  ]);
+    },
+  );
   if (mountResult === "cancelled" || isCancelled()) return;
   if (mountResult === "timeout") {
     throw new GroupFileOpenTimeoutError();
   }
   if (readySource.getSnapshot() !== sessionId || isCancelled()) return;
 
-  if (
-    !meta.ok &&
-    meta.error.code === "workspace-file/not-regular-file" &&
-    meta.error.details.kind === "directory"
-  ) {
+  if (options?.line === undefined && isExplicitDirectoryPath(path)) {
     sidebar.openTabIn(sessionId, "files", {
-      params: { directory: meta.error.details.path },
+      params: { directory: path },
     });
     return;
   }

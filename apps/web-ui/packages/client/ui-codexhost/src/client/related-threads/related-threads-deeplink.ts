@@ -5,12 +5,27 @@ import {
   RelatedThreadsApiError,
 } from "./related-threads-api.ts";
 
+export const NEW_SESSION_QUERY = {
+  path: "newSessionPath",
+  harness: "newSessionHarness",
+  model: "newSessionModel",
+  prompt: "newSessionPrompt",
+} as const;
+
 export type ParsedDeepLink =
   | { readonly kind: "none" }
   | { readonly kind: "room"; readonly roomId: string }
   | { readonly kind: "explicit-related"; readonly target: RelatedThreadTarget }
   | { readonly kind: "invalid-related" }
-  | { readonly kind: "session"; readonly sessionId: string };
+  | { readonly kind: "session"; readonly sessionId: string }
+  | {
+      readonly kind: "new-session";
+      readonly path: string;
+      readonly harnessId?: string;
+      readonly model?: string;
+      readonly prompt?: string;
+    }
+  | { readonly kind: "invalid-new-session" };
 
 function isValidLocalDeepLinkId(value: string | null): value is string {
   return (
@@ -21,13 +36,50 @@ function isValidLocalDeepLinkId(value: string | null): value is string {
   );
 }
 
+/** Absolute POSIX or Windows folder path carried by `?newSessionPath=`. */
+function isValidNewSessionPath(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 4096 &&
+    !/[\u0000-\u001f\u007f]/u.test(value) &&
+    (value.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(value))
+  );
+}
+
 /**
- * Parse URL query parameters and `#sidechat=<id>` hash links for Group rooms, explicit
- * related-thread links, and ordinary/legacy session links. Any presence of `relatedKind`,
+ * Parse shell folder links, Group rooms, explicit related-thread links,
+ * and ordinary/legacy session links, including `#sidechat=<id>`. Any presence of `relatedKind`,
  * `relatedChild`, or `#sidechat=` enforces full explicit validation so partial or malformed
  * related links never silently open the parent conversation.
  */
-export function parseRelatedDeepLink(url: URL): ParsedDeepLink {
+export function parseRelatedDeepLink(url: URL, allowNewSession = false): ParsedDeepLink {
+  if (allowNewSession) {
+    const paths = url.searchParams.getAll(NEW_SESSION_QUERY.path);
+    if (paths.length > 0) {
+      const [path] = paths;
+      const [harnessId, ...otherHarnesses] = url.searchParams.getAll(NEW_SESSION_QUERY.harness);
+      const [model, ...otherModels] = url.searchParams.getAll(NEW_SESSION_QUERY.model);
+      const [prompt, ...otherPrompts] = url.searchParams.getAll(NEW_SESSION_QUERY.prompt);
+      if (
+        path === undefined ||
+        !isValidNewSessionPath(path) ||
+        paths.length !== 1 ||
+        otherHarnesses.length > 0 ||
+        otherModels.length > 0 ||
+        otherPrompts.length > 0 ||
+        harnessId?.trim() === "" ||
+        model?.trim() === ""
+      )
+        return { kind: "invalid-new-session" };
+      return {
+        kind: "new-session",
+        path,
+        ...(harnessId === undefined ? {} : { harnessId }),
+        ...(model === undefined ? {} : { model }),
+        ...(prompt === undefined ? {} : { prompt }),
+      };
+    }
+  }
   const roomId = url.searchParams.get("room");
   const sessionId = url.searchParams.get("session");
   const relatedKind = url.searchParams.get("relatedKind");

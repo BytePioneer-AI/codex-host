@@ -5,7 +5,7 @@
   align-items: center;
   gap: 8px;
   width: calc(100% + 4px);
-  margin: 4px -2px;
+  margin: 2px -2px;
 }
 
 .triggerRow.railRow {
@@ -18,24 +18,47 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   width: auto;
-  height: 42px;
+  height: 34px;
   margin: 0;
-  padding: 0 10px 0 8px;
+  padding: 0 8px;
   box-sizing: border-box;
   border: none;
-  border-radius: var(--dsw-radius-md);
+  border-radius: var(--dsw-radius-sm);
   background: transparent;
   cursor: pointer;
   overflow: hidden;
   color: var(--dsw-alias-label-primary);
   font-family: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13.5px;
+  font-weight: 400;
+  line-height: 20px;
   touch-action: manipulation;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
+  transition: background-color 140ms ease;
+}
+
+.trigger:hover {
+  background: var(--dsw-specific-sidebar-nav-item-hover);
+}
+
+.trigger > svg {
+  flex: none;
+  color: color-mix(in srgb, var(--dsw-alias-label-primary) 78%, transparent);
+  transition: color 140ms ease;
+}
+
+.trigger:hover > svg,
+.trigger.rail > svg {
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .trigger:not(.rail) {
+    min-height: 44px;
+  }
 }
 
 .trigger:active {

@@ -41,6 +41,20 @@ export function isPhoneSidebarGestureTarget(
     const guardSelector = allowButtons
       ? PROTECTED_SELECTOR
       : `${PROTECTED_SELECTOR}, ${BUTTON_GUARD_SELECTOR}`;
+    const doc = frame.ownerDocument;
+    if (typeof doc.elementsFromPoint === "function") {
+      for (const hit of doc.elementsFromPoint(point.x, point.y)) {
+        if (!target.contains(hit)) continue;
+        if (hit.closest("[inert]") === null) continue;
+        if (
+          (hit.matches(guardSelector) ||
+            (hit.scrollWidth > hit.clientWidth + 1 &&
+              /^(auto|scroll)$/.test(getComputedStyle(hit).overflowX))) &&
+          !isPhoneSidebarGestureTarget(frame, hit, allowButtons)
+        )
+          return false;
+      }
+    }
     for (const inertRoot of target.querySelectorAll("[inert]")) {
       if (!containsPoint(inertRoot)) continue;
       if (

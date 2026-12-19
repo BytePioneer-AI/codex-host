@@ -5,7 +5,12 @@ import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { RemoteError, type RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import { canUploadGroupAttachments, setGroupAttachmentsEnabled } from "../src/client/groups/api.ts";
-import { resolveGroupFileImageUrl } from "../src/client/groups/GroupTimeline.tsx";
+import {
+  addGroupUpwardGestureBudget,
+  evaluateGroupPrependScroll,
+  resolveGroupFileImageUrl,
+  type GroupPrependGuard,
+} from "../src/client/groups/GroupTimeline.tsx";
 import {
   GroupFileOpenTimeoutError,
   GroupSidebarUnavailableError,
@@ -306,11 +311,12 @@ describe("openGroupWorkspaceFile", () => {
     );
   });
 
-  it("opens directories in the Files sidebar tab after switching to the member session", async () => {
+  it("opens trailing-slash directories in the Files sidebar tab after switching to the member session", async () => {
     const room = makeRoom();
     const mounted = createSnapshotStore<SessionId | undefined>(undefined);
     const openTabIn = vi.fn();
     const openResourceIn = vi.fn();
+    const stat = vi.fn(() => new Promise<RemoteResult<WorkspaceFileStat>>(() => {}));
     const jumpToMemberThread = vi.fn((_roomId: string, threadId: string) => {
       mounted.set(threadId as SessionId);
     });
@@ -321,20 +327,58 @@ describe("openGroupWorkspaceFile", () => {
         getSessionCwd: () => "/workspace/member-a",
         jumpToMemberThread,
         openNativeThread: vi.fn(),
-        workspaceFiles: {
-          stat: async (_sid, target) => directoryStat(target),
-        },
+        workspaceFiles: { stat },
         openWorkspacePath: vi.fn(),
         getSidebarRight: () => ({ mounted, openTabIn, openResourceIn }),
       },
-      "docs/guides",
+      "docs/guides/",
       { threadId: "thread-member-1" },
     );
 
+    expect(stat).not.toHaveBeenCalled();
     expect(openTabIn).toHaveBeenCalledWith(sessionId, "files", {
-      params: { directory: "docs/guides" },
+      params: { directory: "docs/guides/" },
     });
     expect(openResourceIn).not.toHaveBeenCalled();
+  });
+
+  it("opens remote image links immediately without waiting for workspaceFiles.stat", async () => {
+    const room = makeRoom({
+      remote: {
+        peerId: "peer-1",
+        peerName: "Remote",
+        roomId: "remote-room-1",
+        filePreview: true,
+      },
+    });
+    const mounted = createSnapshotStore<SessionId | undefined>(sessionId);
+    const ready = createSnapshotStore<SessionId | undefined>(sessionId);
+    const openTabIn = vi.fn();
+    const openResourceIn = vi.fn();
+    const stat = vi.fn(() => new Promise<RemoteResult<WorkspaceFileStat>>(() => {}));
+
+    await openGroupWorkspaceFile(
+      {
+        getActiveRoom: () => room,
+        getSessionCwd: () => "/remote/repo",
+        selectGroupSidebarSession: vi.fn(),
+        jumpToMemberThread: vi.fn(),
+        openNativeThread: vi.fn(),
+        workspaceFiles: { stat },
+        openWorkspacePath: vi.fn(),
+        getSidebarRight: () => ({ mounted, ready, openTabIn, openResourceIn }),
+        isNavigationCancelled: () => false,
+      },
+      "before.png",
+      { threadId: sessionId },
+    );
+
+    expect(stat).not.toHaveBeenCalled();
+    expect(openResourceIn).toHaveBeenCalledWith(
+      sessionId,
+      `dsh-resource://file/session/${sessionId}/before.png`,
+      undefined,
+    );
   });
 
   it("resolves workspace path and calls openWorkspacePath for external and reveal actions without leaving the room", async () => {
@@ -668,7 +712,8 @@ describe("openGroupWorkspaceFile", () => {
       undefined,
     );
 
-    // Directory link opens Files tab in-place inside Group Chat.
+    // Trailing-slash directory link opens Files tab in-place inside Group Chat without calling stat.
+    const neverStat = vi.fn(() => new Promise<RemoteResult<WorkspaceFileStat>>(() => {}));
     await openGroupWorkspaceFile(
       {
         getActiveRoom: () => room,
@@ -676,18 +721,17 @@ describe("openGroupWorkspaceFile", () => {
         selectGroupSidebarSession,
         jumpToMemberThread,
         openNativeThread,
-        workspaceFiles: {
-          stat: async (_sid, target) => directoryStat(target),
-        },
+        workspaceFiles: { stat: neverStat },
         openWorkspacePath: vi.fn(),
         getSidebarRight: () => ({ mounted, ready, openTabIn, openResourceIn }),
         isNavigationCancelled: () => false,
       },
-      "src/components",
+      "src/components/",
       { threadId: "thread-worktree" },
     );
+    expect(neverStat).not.toHaveBeenCalled();
     expect(openTabIn).toHaveBeenCalledWith("thread-worktree", "files", {
-      params: { directory: "src/components" },
+      params: { directory: "src/components/" },
     });
 
     // Switching to another group room mid-flight cancels silently.
@@ -1241,5 +1285,48 @@ describe("openGroupWorkspaceFile", () => {
     expect(parseThreadIdFromMemoryLink("thread://session-42#top")).toBe("session-42");
     expect(parseThreadIdFromMemoryLink("https://example.com/docs")).toBeUndefined();
     expect(parseThreadIdFromMemoryLink("codex://threads/nested/path")).toBeUndefined();
+  });
+
+  it("distinguishes WebKit touch stale overwrites from legitimate upward user scroll in GroupTimeline PrependGuard", () => {
+    const makeGuard = (preTop: number, expectedTop: number): GroupPrependGuard => ({
+      viewKey: "room-1",
+      anchorSeq: 10,
+      preTop,
+      expectedTop,
+      delta: expectedTop - preTop,
+      anchorOffsetTop: 120,
+      minExpiresAt: 10_300,
+      maxExpiresAt: 11_000,
+      remainingFrames: 6,
+      frameId: null,
+      upwardGestureBudget: 0,
+      upwardGestureBudgetExpiresAt: 0,
+    });
+
+    // 1. Touch stale overwrite: finger moves +26px while WebKit reverts scrollTop 1800 -> 0.
+    const touchOverwriteGuard = makeGuard(0, 1800);
+    addGroupUpwardGestureBudget(touchOverwriteGuard, 26, 10_010);
+    expect(evaluateGroupPrependScroll(touchOverwriteGuard, 0, 10_012)).toEqual({
+      kind: "recover",
+    });
+
+    // 2. Small prepend (100px) with explicit wheel/touch upward gesture (-250px): must not snap back and clears past preTop.
+    const wheelGuard = makeGuard(500, 600);
+    addGroupUpwardGestureBudget(wheelGuard, 250, 10_010);
+    expect(evaluateGroupPrependScroll(wheelGuard, 350, 10_012)).toEqual({ kind: "clear" });
+
+    // 3. Large drop staying well above preTop (e.g. momentum/flick 900 -> 450 when preTop=100) syncs instead of snapping back.
+    const abovePreTopGuard = makeGuard(100, 900);
+    expect(evaluateGroupPrependScroll(abovePreTopGuard, 450, 10_020)).toEqual({
+      kind: "sync",
+      nextExpectedTop: 450,
+    });
+
+    // 4. Stale budget (> 120ms TTL) expires and still recovers silent WebKit overwrite back to preTop.
+    const expiredBudgetGuard = makeGuard(500, 600);
+    addGroupUpwardGestureBudget(expiredBudgetGuard, 200, 10_000);
+    expect(evaluateGroupPrependScroll(expiredBudgetGuard, 500, 10_200)).toEqual({
+      kind: "recover",
+    });
   });
 });

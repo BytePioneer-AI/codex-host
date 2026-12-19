@@ -902,6 +902,43 @@ export async function runDelegationCli(input: {
       );
       return 0;
     }
+    if (group === "thread" && command === "rename") {
+      rejectUnknown(parsed, ["--title"]);
+      if (parsed.positionals.length > 1) {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "thread rename accepts at most one Thread identifier",
+        );
+      }
+      const explicitThread = parsed.positionals[0];
+      if (parsed.positionals.length === 1 && !explicitThread) {
+        throw new DelegationControlError("INVALID_ARGUMENT", "Thread identifier is required");
+      }
+      const rawThread = explicitThread ?? callerThreadId(environment);
+      if (!rawThread) {
+        throw new DelegationControlError(
+          "INVALID_ARGUMENT",
+          "thread rename requires a Thread identifier when called outside a managed session",
+        );
+      }
+      const title = value(parsed, "--title");
+      if (!title?.trim()) {
+        throw new DelegationControlError("INVALID_ARGUMENT", "--title must be a non-empty string");
+      }
+      writeResult(
+        "thread rename",
+        await requestRuntime({
+          environment,
+          path: "/v1/thread/rename",
+          body: {
+            ...readThreadReference(rawThread),
+            title: title.trim(),
+          },
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        }),
+      );
+      return 0;
+    }
     if (group === "thread" && (command === "read" || command === "wait")) {
       rejectUnknown(parsed, ["--view", "--from", "--to", "--timeout-ms", "--host"]);
       if (parsed.positionals.length !== 1)

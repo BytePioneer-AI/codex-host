@@ -53,7 +53,7 @@ Web 的「继续任务」会另起一轮。若前一轮已停止且没有最终�
 
 Kimi Code 的普通 Prompt 在原生回合身份与结果确认后才完成末段正文：成功且含工具调用时标为 `final_answer`；失败、取消或原生身份验证失败时保留为 `commentary`，条目结果也不报告成功。共享投影与 Desktop 折叠规则不变。
 
-Kimi 后台通知产生的独立回合仅在原生确认结束后进入历史并推送完整回复。尚在处理的通知回合不以 `unknown` 历史结果投影，避免出现没有内容的“已结束”；取消请求本身不算终止证据。详见 [Kimi 后台通知回复](../harnesses/capability-boundaries.md#kimi-后台通知回复)。
+Kimi 后台通知产生的独立回合在运行期通过 `turn.autonomous.started` 与原生 wire 记录实时投影，并在原生确认结束后以 `turn.completed` 结算。尚在处理的通知回合不以 `unknown` 历史结果投影，避免出现没有内容的“已结束”；取消请求本身不算终止证据。详见 [Kimi 后台通知回复](../harnesses/capability-boundaries.md#kimi-后台通知回复)。
 
 ## Antigravity 同轮回复边界
 

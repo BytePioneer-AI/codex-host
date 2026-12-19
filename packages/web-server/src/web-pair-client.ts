@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import type { WebAccessState, WebRelayKind } from "@codexhost/shared-contracts";
 import { publicAccessUrl } from "./background-service.ts";
+import { parseRelayV2PeerLink } from "./remote-relay-v2/links.ts";
 import { RELAY_PAIR_METHOD, RELAY_PAIR_TIMEOUT_MS } from "./remote-relay/rpc.ts";
 
 export interface LocalWebTarget {
@@ -45,6 +46,7 @@ const pairValueSchema = z.object({
 
 const changedResultSchema = z.object({
   changed: z.boolean(),
+  restarting: z.boolean().optional(),
 });
 
 const publicUrlConfigSchema = z.object({
@@ -199,6 +201,32 @@ export async function callRelaySet(
   return callLocalRpc(target, "codexhost/relaySet", args);
 }
 
+function validateRelayPairUrl(rawUrl: string): { url: string; v2Key?: string } {
+  const trimmed = rawUrl.trim();
+  const relayV2 = parseRelayV2PeerLink(trimmed);
+  if (relayV2) {
+    const parsedUrl = URL.parse(trimmed);
+    if (
+      !parsedUrl ||
+      (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") ||
+      parsedUrl.username !== "" ||
+      parsedUrl.password !== "" ||
+      parsedUrl.search !== ""
+    ) {
+      throw new Error("Local Web did not return a remote URL and access token.");
+    }
+    return {
+      url: parsedUrl.href,
+      ...(relayV2.key === undefined ? {} : { v2Key: relayV2.key }),
+    };
+  }
+  const url = publicAccessUrl(trimmed);
+  if (!url.startsWith("https://")) {
+    throw new Error("Local Web did not return a remote URL and access token.");
+  }
+  return { url };
+}
+
 export async function callRelayPair(
   target: LocalWebTarget,
   controlHost?: string,
@@ -213,21 +241,28 @@ export async function callRelayPair(
   if (!parsed.success) {
     throw new Error("Invalid pairing response from local Web.");
   }
-  const url = publicAccessUrl(parsed.data.url);
-  if (!url.startsWith("https://") || parsed.data.token === target.token) {
+  const validated = validateRelayPairUrl(parsed.data.url);
+  if (
+    parsed.data.token === target.token ||
+    validated.v2Key === target.token ||
+    (validated.v2Key !== undefined && validated.v2Key !== parsed.data.token)
+  ) {
     throw new Error("Local Web did not return a remote URL and access token.");
   }
-  return { url, token: parsed.data.token };
+  return { url: validated.url, token: parsed.data.token };
 }
 
 export async function callLanSet(
   target: LocalWebTarget,
   enabled: boolean,
-): Promise<{ changed: boolean }> {
+): Promise<{ changed: boolean; restarting?: boolean }> {
   const value = await callLocalRpc(target, "codexhost/lanSet", { enabled });
   const parsed = changedResultSchema.safeParse(value);
   if (!parsed.success) throw new Error("Invalid LAN configuration response from local Web.");
-  return parsed.data;
+  return {
+    changed: parsed.data.changed,
+    ...(parsed.data.restarting === undefined ? {} : { restarting: parsed.data.restarting }),
+  };
 }
 
 export async function callPublicUrlSet(

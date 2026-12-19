@@ -1,5 +1,13 @@
-// Switch: two-state toggle. `label` is required and has no default, so a render
-// site cannot ship the control without an accessible name.
+/*
+ * Adapted from AffectUI Switch (Clean)
+ * Copyright (c) 2026 Florian Höller (adfects)
+ * Licensed under the MIT License
+ * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/switch-clean.tsx
+ *
+ * Controlled two-state toggle switch with tactile directional thumb micro-stretch
+ * on press and smooth spring release. `label` is required so a render site cannot
+ * ship the control without an accessible name.
+ */
 
 import clsx from "clsx";
 import css from "./Switch.module.css";
@@ -45,7 +53,7 @@ export function Switch({
         onChange(!checked);
       }}
     >
-      <span className={css.thumb} />
+      <span className={css.thumb} aria-hidden="true" />
     </button>
   );
 }

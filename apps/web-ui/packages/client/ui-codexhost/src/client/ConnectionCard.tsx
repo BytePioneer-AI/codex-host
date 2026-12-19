@@ -1,14 +1,20 @@
 /** Chooses a connection method without changing the listener until the user enables it. */
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import {
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Shield,
+  SlidersHorizontal,
+} from "lucide-react";
 import {
   Button,
-  IconCheckCircleOutlineRegular,
-  IconCheckOutlineRegular,
-  IconChevronDownOutlineRegular,
-  IconCopyOutlineRegular,
-  IconRightUpOutlineRegular,
-  IconShieldOutlineRegular,
+  DisclosureRow,
   Menu,
+  SlidingTabs,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
@@ -39,17 +45,17 @@ const LABEL = {
   lan: "connectDevices.kindLan",
   virtual: "connectDevices.kindVirtual",
 } as const;
+const TAB_LABEL: Partial<Record<Kind, Parameters<Translate>[0]>> = {
+  relay: "connectDevices.methodTab.relay",
+  lan: "connectDevices.methodTab.lan",
+  "tailscale-https": "connectDevices.methodTab.tailscale",
+  "self-hosted-relay": "connectDevices.methodTab.selfRelay",
+};
 const HINT: Partial<Record<Kind, Parameters<Translate>[0]>> = {
   public: "connectDevices.kindPublicHint",
   "tailscale-funnel": "connectDevices.kindFunnelHint",
   virtual: "connectDevices.kindVirtualHint",
 };
-const SUMMARY = {
-  "tailscale-https": "connectDevices.httpsSummary",
-  relay: "connectDevices.relay.summary",
-  "self-hosted-relay": "connectDevices.selfRelay.summary",
-  lan: "connectDevices.lanSummary",
-} as const;
 const PREFERENCE: Kind[] = [
   "public",
   "relay",
@@ -65,6 +71,8 @@ export function ConnectionCard({
   data,
   busy,
   restarting,
+  statusActive,
+  statusLabel,
   onEnable,
   onRelay,
   onRefresh,
@@ -75,6 +83,8 @@ export function ConnectionCard({
   data: WebAccessState;
   busy: boolean;
   restarting: boolean;
+  statusActive?: boolean | undefined;
+  statusLabel?: string | undefined;
   onEnable: (method: "direct" | "https") => void;
   onRelay: (enabled: boolean, settings?: WebRelaySetSettings) => void;
   onRefresh: () => void;
@@ -106,7 +116,11 @@ export function ConnectionCard({
         ? kind === relayMethod && relayOn
         : networkUrls.some((entry) => entry.kind === kind),
     ) ??
-    (addresses.some((entry) => entry.kind === "lan") ? "lan" : "tailscale-https");
+    (relay !== undefined
+      ? "relay"
+      : addresses.some((entry) => entry.kind === "lan")
+        ? "lan"
+        : "tailscale-https");
   // Active legacy v1 connections and saved/prefilled v1 configs keep their protocol until
   // migrated; new setups always default to v2.
   const isSavedV1ForKind = (target: "official" | "self-hosted"): boolean => {
@@ -127,6 +141,7 @@ export function ConnectionCard({
   const [revealedLink, setRevealedLink] = useState<string>();
   const [addressMenu, setAddressMenu] = useState(false);
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
+  const [extrasOpen, setExtrasOpen] = useState(false);
   const group = useId();
   const choices = addresses.filter((entry) =>
     entry.kind === "relay" ? method === relayMethod : entry.kind === method,
@@ -170,11 +185,15 @@ export function ConnectionCard({
   const canEnable = https
     ? tailscale.status === "not-serving"
     : direct && background !== undefined && !background.lan && selected !== undefined;
-  const primaryMethods: Kind[] = [
-    ...(relay !== undefined ? (["relay", "self-hosted-relay"] as const) : []),
-    "lan",
-    "tailscale-https",
-  ];
+  const primaryMethods: Kind[] = useMemo(
+    () => [
+      ...(relay !== undefined ? (["relay"] as const) : []),
+      "lan",
+      "tailscale-https",
+      ...(relay !== undefined ? (["self-hosted-relay"] as const) : []),
+    ],
+    [relay],
+  );
   const extras = PREFERENCE.filter(
     (kind) =>
       kind !== "lan" &&
@@ -200,6 +219,9 @@ export function ConnectionCard({
     const timer = setTimeout(() => setCopied("idle"), 2_000);
     return () => clearTimeout(timer);
   }, [copied]);
+  useEffect(() => {
+    if (extras.includes(method)) setExtrasOpen(true);
+  }, [extras, method]);
 
   const routeActive = (kind: Kind): boolean => {
     if (isRelay(kind)) return relay?.enabled === true && kind === relayMethod;
@@ -230,36 +252,29 @@ export function ConnectionCard({
     return shown === undefined ? undefined : new URL(shown.url).host;
   };
 
-  const primaryOption = (kind: Kind): ReactNode => {
-    const checked = kind === "tailscale-https" ? tailscaleChosen : method === kind;
+  const normalizedPrimary: Kind = tailscaleChosen ? "tailscale-https" : method;
+  const selectedPrimaryValue: Kind = primaryMethods.includes(normalizedPrimary)
+    ? normalizedPrimary
+    : ("" as Kind);
+
+  const primaryOptions: readonly SlidingTabOption<Kind>[] = primaryMethods.map((kind) => {
     const active = routeActive(kind);
-    return (
-      <label
-        key={kind}
-        className={css.methodCard}
-        data-connect-route={kind}
-        data-selected={checked}
-      >
-        <input
-          type="radio"
-          name={group}
-          checked={checked}
-          disabled={busy}
-          onChange={() => choose(kind)}
-        />
-        <span className={css.routeText}>
-          <span className={css.routeTitle}>
-            <span>{t(LABEL[kind])}</span>
-            {active && <span className={css.activeBadge}>{t("connectDevices.relay.inUse")}</span>}
-          </span>
-          {(kind === "lan" ||
-            kind === "tailscale-https" ||
-            kind === "relay" ||
-            kind === "self-hosted-relay") && <span className={css.meta}>{t(SUMMARY[kind])}</span>}
+    return {
+      value: kind,
+      label: (
+        <span className={css.methodTabLabel} data-connect-route={kind}>
+          <span>{t(TAB_LABEL[kind] ?? LABEL[kind])}</span>
+          {active && (
+            <span
+              className={css.methodActiveDot}
+              title={t("connectDevices.relay.inUse")}
+              aria-label={t("connectDevices.relay.inUse")}
+            />
+          )}
         </span>
-      </label>
-    );
-  };
+      ),
+    };
+  });
 
   const advancedOption = (kind: Kind): ReactNode => {
     const checked = method === kind;
@@ -287,14 +302,29 @@ export function ConnectionCard({
   return (
     <section className={css.connectionCard}>
       <div className={css.methodBar}>
-        <fieldset className={css.routes} disabled={busy}>
-          <legend className={css.fieldTitle}>{t("connectDevices.connectVia")}</legend>
-          <div className={css.methodGrid}>{primaryMethods.map(primaryOption)}</div>
-        </fieldset>
+        <div className={css.methodBarRow}>
+          <SlidingTabs<Kind>
+            aria-label={t("connectDevices.connectVia")}
+            variant="tray"
+            size="md"
+            kind="tabs"
+            fullWidth
+            value={selectedPrimaryValue}
+            disabled={busy}
+            className={css.methodTabs}
+            options={primaryOptions}
+            onChange={choose}
+          />
+          {statusLabel !== undefined && (
+            <span className={css.status} data-active={statusActive === true}>
+              {statusLabel}
+            </span>
+          )}
+        </div>
       </div>
-      <div className={css.connectionMain}>
-        <div className={css.scan}>
-          {link !== undefined ? (
+      <div key={method} className={css.connectionMain} data-has-qr={link !== undefined}>
+        {link !== undefined && (
+          <div className={css.scan}>
             <button
               type="button"
               className={css.qrButton}
@@ -309,23 +339,16 @@ export function ConnectionCard({
                   label={t("connectDevices.qrLabel")}
                   className={revealed ? css.qr : `${css.qr} ${css.qrObscured}`}
                 />
-                {!revealed && (
-                  <span className={css.qrCover} aria-hidden="true">
-                    <IconShieldOutlineRegular size={22} />
-                    <span>{t("connectDevices.viewQr")}</span>
-                    <small>{t("connectDevices.qrSensitive")}</small>
-                  </span>
-                )}
+                <span className={css.qrCover} data-revealed={revealed} aria-hidden="true">
+                  <Shield size={20} strokeWidth={1.7} />
+                  <span>{t("connectDevices.viewQr")}</span>
+                  <small>{t("connectDevices.qrSensitive")}</small>
+                </span>
               </span>
               {revealed && <span className={css.qrAction}>{t("connectDevices.hideQr")}</span>}
             </button>
-          ) : (
-            <div className={css.qrPlaceholder}>
-              <IconShieldOutlineRegular size={28} />
-              <span>{t(restarting ? "connectDevices.preparing" : "connectDevices.qrPending")}</span>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
         <div className={css.connectionDetails}>
           {tailscaleChosen && hasTailscaleIp && (
             <div className={css.subRoutes} role="radiogroup" aria-label="Tailscale">
@@ -375,7 +398,7 @@ export function ConnectionCard({
             >
               {hint !== undefined ? (
                 <p className={css.ready}>
-                  <IconCheckCircleOutlineRegular />
+                  <CheckCircle2 size={15} strokeWidth={1.7} />
                   <span>{t(hint)}</span>
                 </p>
               ) : restarting ? (
@@ -422,15 +445,18 @@ export function ConnectionCard({
                   )}
                 </>
               ) : (
-                <p className={css.notice}>
-                  {t(
-                    canEnable
-                      ? "connectDevices.enableImpact"
-                      : background === undefined
-                        ? "connectDevices.localListener"
-                        : "connectDevices.noAddress",
-                  )}
-                </p>
+                <>
+                  <p className={css.notice}>
+                    {t(
+                      canEnable
+                        ? "connectDevices.lanSummary"
+                        : background === undefined
+                          ? "connectDevices.localListener"
+                          : "connectDevices.noAddress",
+                    )}
+                  </p>
+                  {canEnable && <p className={css.meta}>{t("connectDevices.enableImpact")}</p>}
+                </>
               )}
               {!ready && !restarting && (
                 <div className={css.actions}>
@@ -441,7 +467,13 @@ export function ConnectionCard({
                       aria-busy={busy}
                       onClick={() => onEnable(https ? "https" : "direct")}
                     >
-                      {t(busy ? "connectDevices.preparing" : "connectDevices.enableQr")}
+                      {t(
+                        busy
+                          ? "connectDevices.preparing"
+                          : https
+                            ? "connectDevices.enableTailscale"
+                            : "connectDevices.enableLan",
+                      )}
                     </Button>
                   )}
                   {(https || !canEnable) && (
@@ -457,7 +489,7 @@ export function ConnectionCard({
             <div className={css.addressBlock}>
               {ready && !isRelay(method) && hint === undefined && (
                 <p className={css.ready}>
-                  <IconCheckCircleOutlineRegular />
+                  <CheckCircle2 size={15} strokeWidth={1.7} />
                   <span>{t("connectDevices.readyHint")}</span>
                 </p>
               )}
@@ -474,7 +506,7 @@ export function ConnectionCard({
                     <span className={css.relayAccessLinkText}>
                       {formatRelayV2LinkDisplay(link)}
                     </span>
-                    <IconRightUpOutlineRegular size={14} />
+                    <ExternalLink size={14} strokeWidth={1.7} />
                   </a>
                 ) : choices.length > 1 && selected !== undefined ? (
                   <Menu
@@ -493,7 +525,7 @@ export function ConnectionCard({
                         onClick={() => setAddressMenu(!addressMenu)}
                       >
                         <span>{new URL(selected.url).host}</span>
-                        <IconChevronDownOutlineRegular />
+                        <ChevronDown size={14} strokeWidth={1.7} />
                       </button>
                     }
                     items={choices.map((entry) => ({
@@ -525,11 +557,17 @@ export function ConnectionCard({
                       );
                     }}
                   >
-                    {copied === "copied" ? (
-                      <IconCheckOutlineRegular size={14} />
-                    ) : (
-                      <IconCopyOutlineRegular size={14} />
-                    )}
+                    <span
+                      key={copied === "copied" ? "check" : "copy"}
+                      className={css.copyIconPop}
+                      aria-hidden="true"
+                    >
+                      {copied === "copied" ? (
+                        <Check size={14} strokeWidth={1.7} />
+                      ) : (
+                        <Copy size={14} strokeWidth={1.7} />
+                      )}
+                    </span>
                     <span>
                       {t(
                         copied === "copied"
@@ -553,10 +591,18 @@ export function ConnectionCard({
       </div>
       {extras.length > 0 && (
         <div className={css.moreMethods}>
-          <details className={css.other} open={extras.includes(method) ? true : undefined}>
-            <summary>{t("connectDevices.otherMethods")}</summary>
+          <DisclosureRow
+            icon={<SlidersHorizontal size={14} strokeWidth={1.7} />}
+            title={t("connectDevices.otherMethods")}
+            open={extrasOpen}
+            expandable
+            expandOnRowClick
+            onToggle={() => setExtrasOpen((open) => !open)}
+            rowClassName={css.moreMethodsRow}
+            titleClassName={css.moreMethodsTitle}
+          >
             <div className={css.extraRoutes}>{extras.map(advancedOption)}</div>
-          </details>
+          </DisclosureRow>
         </div>
       )}
     </section>

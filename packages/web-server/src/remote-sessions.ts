@@ -53,6 +53,7 @@ import {
   countLiteralMatches,
   extractIndexableMessages,
   foldSearchText,
+  stripMarkdownForSearch,
 } from "./session-message-search.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
@@ -4465,7 +4466,30 @@ export class RemoteSessions {
           entry = this.entries.get(threadId);
         }
         if (!entry?.view) {
-          return { items: [], totalMatches: 0 };
+          throw new RpcError(
+            "session/find-unavailable",
+            "Remote session history is not available for full-text search.",
+          );
+        }
+        if (entry.view instanceof ChThreadHistory) {
+          const MAX_REMOTE_FIND_PAGES = 500;
+          let pages = 0;
+          while (entry.view.hasMoreHistory && pages < MAX_REMOTE_FIND_PAGES) {
+            if (this.entries.get(threadId) !== entry) {
+              throw new RpcError(
+                "session/find-unavailable",
+                "Remote session changed during search.",
+              );
+            }
+            await entry.view.loadOlder();
+            pages += 1;
+          }
+          if (entry.view.hasMoreHistory) {
+            throw new RpcError(
+              "session/find-incomplete",
+              "Remote session history exceeded the on-demand search pagination limit.",
+            );
+          }
         }
         const messages = extractIndexableMessages(entry.view.log.events);
         const items: Array<{
@@ -4476,7 +4500,10 @@ export class RemoteSessions {
         }> = [];
         let totalMatches = 0;
         for (const msg of messages) {
-          const matchCount = countLiteralMatches(foldSearchText(msg.body), needle);
+          const matchCount = countLiteralMatches(
+            foldSearchText(stripMarkdownForSearch(msg.body)),
+            needle,
+          );
           if (matchCount <= 0) continue;
           items.push({
             seq: msg.seq,

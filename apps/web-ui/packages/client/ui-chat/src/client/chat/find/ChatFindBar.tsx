@@ -116,6 +116,7 @@ export function useChatFind({
   const [error, setError] = useState(false);
 
   const highlightOwner = useRef(Symbol("chat-find-instance")).current;
+  const jumpHighlightOwner = useRef(Symbol("chat-find-jump")).current;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const domMatchesRef = useRef<DomFindMatch[]>([]);
@@ -180,6 +181,7 @@ export function useChatFind({
     jumpSeqRef.current += 1;
     clearTransientTimer();
     clearFindHighlights(highlightOwner);
+    clearFindHighlights(jumpHighlightOwner);
     domMatchesRef.current = [];
     remoteHitsRef.current = [];
     domFallbackRef.current = false;
@@ -194,7 +196,7 @@ export function useChatFind({
     setSearching(false);
     setJumping(false);
     setError(false);
-  }, [sessionId, clearTransientTimer, highlightOwner]);
+  }, [sessionId, clearTransientTimer, highlightOwner, jumpHighlightOwner]);
 
   // Cleanup highlights on unmount.
   useEffect(() => {
@@ -203,8 +205,9 @@ export function useChatFind({
       jumpSeqRef.current += 1;
       clearTransientTimer();
       clearFindHighlights(highlightOwner);
+      clearFindHighlights(jumpHighlightOwner);
     };
-  }, [clearTransientTimer, highlightOwner]);
+  }, [clearTransientTimer, highlightOwner, jumpHighlightOwner]);
 
   const highlightVisibleDom = useCallback(
     (
@@ -712,17 +715,24 @@ export function useChatFind({
 
       const primaryRange = ranges[0] ?? null;
       if (primaryRange !== null) {
-        applyFindHighlights(ranges, primaryRange, highlightOwner);
+        applyFindHighlights(ranges, primaryRange, jumpHighlightOwner);
         scrollRangeIntoViewWithMargin(primaryRange, FIND_SCROLL_TOP_MARGIN_PX);
         transientClearTimerRef.current = window.setTimeout(() => {
-          if (!openRef.current) clearFindHighlights(highlightOwner);
+          clearFindHighlights(jumpHighlightOwner);
           transientClearTimerRef.current = undefined;
         }, JUMP_TRANSIENT_HIGHLIGHT_MS);
       } else {
         scrollRangeIntoViewWithMargin(messageEl, FIND_SCROLL_TOP_MARGIN_PX);
       }
     },
-    [clearTransientTimer, columnRef, flushTailHydration, highlightOwner, loadThrough, sessionId],
+    [
+      clearTransientTimer,
+      columnRef,
+      flushTailHydration,
+      jumpHighlightOwner,
+      loadThrough,
+      sessionId,
+    ],
   );
 
   // Consume any jump queued before ChatView finished opening, and listen for live jumps.

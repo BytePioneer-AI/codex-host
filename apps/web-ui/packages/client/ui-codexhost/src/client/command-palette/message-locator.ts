@@ -253,6 +253,9 @@ export function locateAndHighlightMessage(
     const match = findMatchingMessageElement(container, query, snippet, messageId);
     if (match === null) return false;
     stopWaiting();
+    if (globalHost[PENDING_JUMP_KEY] === jumpDetail) {
+      delete globalHost[PENDING_JUMP_KEY];
+    }
     cleanupHighlight = applyTransientHighlight(match);
     return true;
   };
@@ -274,6 +277,9 @@ export function locateAndHighlightMessage(
   observer.observe(document.body, { childList: true, subtree: true });
   timeoutId = window.setTimeout(() => {
     stopWaiting();
+    if (globalHost[PENDING_JUMP_KEY] === jumpDetail) {
+      delete globalHost[PENDING_JUMP_KEY];
+    }
   }, LOCATE_TIMEOUT_MS);
 
   return cancel;

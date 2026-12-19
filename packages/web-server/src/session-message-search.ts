@@ -461,10 +461,23 @@ interface QueryCandidateRow {
   readonly updated_at: number;
 }
 
+/** Strip common inline Markdown syntax so single-session literal find matches rendered body text. */
+export function stripMarkdownForSearch(text: string): string {
+  return text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/```[^\n]*\n([\s\S]*?)```/gu, "$1")
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/(\*\*|__|~~)(?=\S)(.+?)(?<=\S)\1/gu, "$2")
+    .replace(/(^|[\s([{"'])(\*|_)(?=\S)([^*_]+?)(?<=\S)\2(?=[\s.,!?;:)\]}"']|$)/gu, "$1$3")
+    .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gmu, "");
+}
+
 interface SingleSessionMessageRow {
   readonly seq: number;
   readonly message_id: string | null;
   readonly role: string;
+  readonly body: string;
   readonly folded: string;
 }
 
@@ -588,8 +601,8 @@ export class SessionMessageSearchIndex {
     messages: readonly IndexedSessionMessage[],
     updatedAt = Date.now(),
     metadata: IndexedSessionMetadata = {},
-  ): void {
-    this.syncSession(sessionId, messages, updatedAt, metadata, "replace");
+  ): boolean {
+    return this.syncSession(sessionId, messages, updatedAt, metadata, "replace");
   }
 
   /**
@@ -601,8 +614,8 @@ export class SessionMessageSearchIndex {
     messages: readonly IndexedSessionMessage[],
     updatedAt = Date.now(),
     metadata: IndexedSessionMetadata = {},
-  ): void {
-    this.syncSession(sessionId, messages, updatedAt, metadata, "merge");
+  ): boolean {
+    return this.syncSession(sessionId, messages, updatedAt, metadata, "merge");
   }
 
   private syncSession(
@@ -611,8 +624,8 @@ export class SessionMessageSearchIndex {
     updatedAt: number,
     metadata: IndexedSessionMetadata,
     mode: "replace" | "merge",
-  ): void {
-    if (this.closed || sessionId.length === 0) return;
+  ): boolean {
+    if (this.closed || sessionId.length === 0) return false;
 
     const prepared = messages
       .map((msg) => {
@@ -638,7 +651,7 @@ export class SessionMessageSearchIndex {
       !this.isMemory &&
       !existsSync(this.dbPath)
     ) {
-      return;
+      return true;
     }
 
     const sessionTitle =
@@ -869,9 +882,10 @@ export class SessionMessageSearchIndex {
     };
 
     const db = this.ensureDb();
-    if (db === undefined) return;
+    if (db === undefined) return false;
     try {
       run(db);
+      return true;
     } catch (error) {
       if (isCorruptionError(error)) {
         this.warn("rebuilding after write corruption", error);
@@ -879,14 +893,15 @@ export class SessionMessageSearchIndex {
         if (rebuilt !== undefined) {
           try {
             run(rebuilt);
-            return;
+            return true;
           } catch (retryError) {
             this.warn("write retry after rebuild failed", retryError);
-            return;
+            return false;
           }
         }
       }
       this.warn(`upsert failed for ${sessionId}`, error);
+      return false;
     }
   }
 
@@ -1166,19 +1181,21 @@ export class SessionMessageSearchIndex {
    */
   findInSession(sessionId: string, query: string): SessionFindInResult {
     if (this.closed || sessionId.length === 0) return { items: [], totalMatches: 0 };
+    const needle = foldSearchText(query);
+    if (needle.length === 0) return { items: [], totalMatches: 0 };
     if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) {
       return { items: [], totalMatches: 0 };
     }
-    const needle = foldSearchText(query);
-    if (needle.length === 0) return { items: [], totalMatches: 0 };
 
     const db = this.ensureDb();
-    if (db === undefined) return { items: [], totalMatches: 0 };
+    if (db === undefined) {
+      throw new Error(`Session message search index is unavailable for ${sessionId}`);
+    }
 
     try {
       const rows = db
         .prepare(
-          `SELECT seq, message_id, role, folded
+          `SELECT seq, message_id, role, body, folded
            FROM message
            WHERE session_id = ?
            ORDER BY seq ASC`,
@@ -1188,7 +1205,8 @@ export class SessionMessageSearchIndex {
       const items: SessionFindInMessageHit[] = [];
       let totalMatches = 0;
       for (const row of rows) {
-        const matchCount = countLiteralMatches(row.folded, needle);
+        const searchable = foldSearchText(stripMarkdownForSearch(row.body));
+        const matchCount = countLiteralMatches(searchable, needle);
         if (matchCount <= 0) continue;
         const role: IndexedMessageRole = row.role === "user" ? "user" : "assistant";
         items.push({
@@ -1206,10 +1224,10 @@ export class SessionMessageSearchIndex {
       if (isCorruptionError(error)) {
         this.warn("rebuilding after single-session find corruption", error);
         this.resetForCorruption();
-        return { items: [], totalMatches: 0 };
+        throw new Error(`Session message search index corrupted for ${sessionId}`);
       }
       this.warn(`single-session find failed for ${sessionId}`, error);
-      return { items: [], totalMatches: 0 };
+      throw error;
     }
   }
 

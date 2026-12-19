@@ -31,6 +31,7 @@ const EXCLUDED_ANCESTOR_SELECTOR = [
   "[data-chat-find-bar]",
   "[data-chat-actions]",
   "[data-json-block]",
+  '[data-variant="think"]',
   "button",
   "svg",
   "style",

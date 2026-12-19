@@ -91,15 +91,16 @@
   border-radius: var(--radius-composer, 24px);
   background: var(--composer-surface, var(--dsw-specific-input-major));
   box-shadow: var(--dsw-elevation-soft);
-  transition: box-shadow 120ms ease;
+  transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
-:global(body[data-ds-dark-theme]) .card:not(.cardWorkspaceTrigger):focus-within {
-  --dsw-elevation-stroke-color: rgba(255, 255, 255, 0.16);
+:global(body[data-ds-dark-theme])
+  .card:not(.cardWorkspaceTrigger):not(.cardWorkspaceFileDrop):focus-within {
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
 }
 
 /* Keep the draft, its mirror, and its backdrop at the same mobile size. */

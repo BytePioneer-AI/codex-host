@@ -1993,7 +1993,6 @@ export function apply(ctx: ClientContext): void {
         locale: NS,
         inject: (): ComputerSwitcherFace => ({
           connection: ctx.connection,
-          sessionsList: ctx.sessions.list,
           openConnectDevices: () => {
             setConnectDevicesTab("peers");
             openHostSettingsSection?.("codexhost-connect-devices");

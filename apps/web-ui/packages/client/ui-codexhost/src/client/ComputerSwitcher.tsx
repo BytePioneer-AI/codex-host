@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronsUpDown, Plus } from "lucide-react";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
-import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { CodexhostRelayV2Global } from "@deepseek-ai/dsh-client-store";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar/client";
-import type { HostObservable, PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
+import type { PropsLocale, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   Menu,
   OsPlatformIcon,
@@ -56,7 +55,6 @@ declare global {
 
 export interface ComputerSwitcherFace {
   connection: Pick<ConnectionHandle, "state">;
-  sessionsList: HostObservable<SessionListState>;
   openConnectDevices: () => void;
 }
 
@@ -135,40 +133,8 @@ function appendReturnFragment(
   }
 }
 
-function countSessionsByHost(snapshot: SessionListState): {
-  localCount: number;
-  byHostId: Map<string, number>;
-} {
-  let localCount = 0;
-  const byHostId = new Map<string, number>();
-  for (const row of Object.values(snapshot.byId)) {
-    if (row.blank) continue;
-    const hostId = row.projectionValues?.threadReference?.hostId ?? "local";
-    if (hostId === "local") {
-      localCount += 1;
-    } else {
-      byHostId.set(hostId, (byHostId.get(hostId) ?? 0) + 1);
-    }
-  }
-  return { localCount, byHostId };
-}
-
-function formatCurrentSubtitle(
-  count: number,
-  isRemote: boolean,
-  t: PropsLocale<"codexhostImport">["t"],
-): string {
-  if (isRemote) {
-    if (count === 1) return t("computerSwitcher.currentWithSessionsOne");
-    return t("computerSwitcher.currentWithSessions", { count: String(count) });
-  }
-  if (count === 1) return t("computerSwitcher.localWithSessionsOne");
-  return t("computerSwitcher.localWithSessions", { count: String(count) });
-}
-
 function formatPeerSubtitle(
   peer: RemotePeerSummaryWithSsh,
-  sessionCount: number,
   canUseLocalSshTunnel: boolean,
   t: PropsLocale<"codexhostImport">["t"],
 ): { readonly subtitle: string; readonly disabled: boolean } {
@@ -184,15 +150,6 @@ function formatPeerSubtitle(
   const sshWithoutExternal = peer.transportKind === "ssh" && (peer.shareOrigins?.length ?? 0) === 0;
   if (sshWithoutExternal && !canUseLocalSshTunnel) {
     return { subtitle: t("computerSwitcher.requiresRemoteAccess"), disabled: true };
-  }
-  if (sessionCount === 1) {
-    return { subtitle: t("computerSwitcher.onlineWithSessionsOne"), disabled: false };
-  }
-  if (sessionCount > 1) {
-    return {
-      subtitle: t("computerSwitcher.onlineWithSessions", { count: String(sessionCount) }),
-      disabled: false,
-    };
   }
   return { subtitle: t("computerSwitcher.online"), disabled: false };
 }
@@ -214,7 +171,6 @@ interface SwitchAction {
 export function ComputerSwitcher({
   wide,
   connection,
-  sessionsList,
   openConnectDevices,
   t,
 }: PropsRuntime<"sidebar.footer.action"> & PropsLocale<"codexhostImport"> & ComputerSwitcherFace) {
@@ -224,7 +180,6 @@ export function ComputerSwitcher({
 
   const connected =
     useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot) === "connected";
-  const sessionsSnap = useSyncExternalStore(sessionsList.subscribe, sessionsList.getSnapshot);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -282,8 +237,6 @@ export function ComputerSwitcher({
     };
   }, [connected, refreshPeers]);
 
-  const { localCount, byHostId } = useMemo(() => countSessionsByHost(sessionsSnap), [sessionsSnap]);
-
   const isRemoteContext = Boolean(
     desktopState?.isRemote ||
     relayBridge !== undefined ||
@@ -333,7 +286,7 @@ export function ComputerSwitcher({
       label: renderOptionLabel(
         currentPlatform,
         currentName,
-        formatCurrentSubtitle(localCount, isRemoteContext, t),
+        t(isRemoteContext ? "computerSwitcher.current" : "computerSwitcher.thisComputer"),
       ),
     });
     actions.set("current", { kind: "current" });
@@ -381,12 +334,7 @@ export function ComputerSwitcher({
         if (activeRelayHostId && peer.relayV2.hostId === activeRelayHostId) continue;
         seenRelayKeys.add(`${peer.relayV2.hostId}@${normalizeRelayUrl(peer.relayV2.relayUrl)}`);
       }
-      const { subtitle, disabled } = formatPeerSubtitle(
-        peer,
-        byHostId.get(peer.hostId) ?? 0,
-        canUseLocalSshTunnel,
-        t,
-      );
+      const { subtitle, disabled } = formatPeerSubtitle(peer, canUseLocalSshTunnel, t);
       const itemId = `peer:${peer.peerId}`;
       entries.push({
         id: itemId,
@@ -420,14 +368,12 @@ export function ComputerSwitcher({
 
     return { items: entries, actionsById: actions };
   }, [
-    byHostId,
     canUseLocalSshTunnel,
     currentName,
     currentPlatform,
     desktopBridge,
     desktopState,
     isRemoteContext,
-    localCount,
     peerList,
     relayBridge,
     returnTarget,

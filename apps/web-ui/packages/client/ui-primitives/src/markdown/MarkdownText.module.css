@@ -304,6 +304,13 @@
   }
 }
 
+@media (hover: none) {
+  /* Reserve space for the always-visible 28px copy button on touch devices. */
+  .markdown:not(.compact) .tableScroll.tableFill th:last-child {
+    padding-right: 36px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tableActions,
   .tableCopyButton {

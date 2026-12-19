@@ -18,12 +18,26 @@ function escapeHtml(text: string): string {
 }
 
 function readCellText(cell: HTMLTableCellElement): string {
-  const raw = cell.textContent ?? "";
-  return raw.replace(/\r\n?/g, "\n").trim();
+  if (cell.querySelector(".katex") === null) {
+    return (cell.textContent ?? "").replace(/\r\n?/g, "\n").trim();
+  }
+  const clone = cell.cloneNode(true) as HTMLTableCellElement;
+  for (const formula of clone.querySelectorAll(".katex")) {
+    const tex = formula
+      .querySelector('annotation[encoding="application/x-tex"]')
+      ?.textContent?.trim();
+    if (tex !== undefined && tex.length > 0) {
+      const delimiter = formula.closest(".katex-display") === null ? "$" : "$$";
+      formula.replaceWith(`${delimiter}${tex}${delimiter}`);
+      continue;
+    }
+    formula.querySelector(".katex-mathml")?.remove();
+  }
+  return (clone.textContent ?? "").replace(/\r\n?/g, "\n").trim();
 }
 
 function escapeMarkdownCell(text: string): string {
-  return text.replaceAll("|", "\\|").replace(/\n+/g, "<br>");
+  return text.replace(/(\\*)\|/g, "$1$1\\|").replace(/\n+/g, "<br>");
 }
 
 function separatorForAlign(align: string): string {

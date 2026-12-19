@@ -2,6 +2,7 @@
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import katex from "katex";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { MarkdownTable, serializeTableForClipboard } from "../src/markdown/MarkdownTable.tsx";
 
@@ -39,6 +40,37 @@ describe("serializeTableForClipboard", () => {
     );
     expect(result.html).toBe(
       '<table><thead><tr><th style="text-align:left">PR</th><th style="text-align:center">状态</th><th style="text-align:right">备注</th></tr></thead><tbody><tr><td style="text-align:left">#2533</td><td style="text-align:center">a | b</td><td style="text-align:right">&lt;ok&gt;<br>line2</td></tr></tbody></table>',
+    );
+  });
+
+  it("serializes KaTeX formulas once using their TeX annotation and escapes pipes", () => {
+    const inlineMath = katex.renderToString("x", { displayMode: false, throwOnError: true });
+    const pipedMath = katex.renderToString("|y|", { displayMode: false, throwOnError: true });
+    const displayMath = katex.renderToString("a + b", { displayMode: true, throwOnError: true });
+    const table = document.createElement("table");
+    table.innerHTML = `
+      <thead>
+        <tr><th>Expr</th><th>Value</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Inline ${inlineMath}</td><td>${pipedMath}</td></tr>
+        <tr><td>Display</td><td>${displayMath}</td></tr>
+        <tr><td>Literal</td><td>a\\|b</td></tr>
+      </tbody>
+    `;
+
+    const result = serializeTableForClipboard(table);
+    expect(result.text).toBe(
+      [
+        "| Expr | Value |",
+        "| --- | --- |",
+        "| Inline $x$ | $\\|y\\|$ |",
+        "| Display | $$a + b$$ |",
+        "| Literal | a\\\\\\|b |",
+      ].join("\n"),
+    );
+    expect(result.html).toBe(
+      "<table><thead><tr><th>Expr</th><th>Value</th></tr></thead><tbody><tr><td>Inline $x$</td><td>$|y|$</td></tr><tr><td>Display</td><td>$$a + b$$</td></tr><tr><td>Literal</td><td>a\\|b</td></tr></tbody></table>",
     );
   });
 });

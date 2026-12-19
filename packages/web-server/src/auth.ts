@@ -3,8 +3,9 @@
  *
  * A request presents a token as an HttpOnly cookie or as `Authorization: Bearer <token>` (native
  * clients). Browsers obtain the cookie from `POST /api/auth/login`, used by the sign-in page and by
- * `#token=` links, or from `?token=`, which accepts only the local token so that the access token
- * stays out of proxy logs. `POST /api/auth/logout` removes the cookie from this browser only.
+ * `#token=` links, or from `?token=`, which exchanges any token valid for this connection for a
+ * cookie and redirects to strip the query parameter. `POST /api/auth/logout` removes the cookie
+ * from this browser only.
  */
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -341,12 +342,13 @@ export class AccessAuth {
     const url = new URL(request.url ?? "/", "http://local");
     const token = url.searchParams.get("token");
     if (token === null) return false;
-    const accepted = this.tokens.isLocalToken(token) && isLocalConnection(request);
-    if (!accepted) {
+    const credential = this.credentialFor(token, request);
+    if (credential === undefined) {
       const status = this.countFailure(request);
-      this.signInPage(request, response, status, status === 429 ? "limited" : "queryToken");
+      this.signInPage(request, response, status, status === 429 ? "limited" : "invalid");
       return true;
     }
+    this.trust.authenticated(request);
     url.searchParams.delete("token");
     response
       .writeHead(302, {

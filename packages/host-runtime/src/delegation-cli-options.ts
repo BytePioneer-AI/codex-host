@@ -30,6 +30,8 @@ export interface DelegationCliArguments {
   /** For a repeatable option, the last value; all values are in `repeated`. */
   options: Map<string, string>;
   repeated: Map<string, string[]>;
+  /** Repeatable option occurrences in original CLI argument order. */
+  repeatedEntries: Array<{ name: string; value: string }>;
 }
 
 /**
@@ -80,6 +82,7 @@ export function parseDelegationArguments(
   const positionals: string[] = [];
   const parsed = new Map<string, string>();
   const repeated = new Map<string, string[]>();
+  const repeatedEntries: Array<{ name: string; value: string }> = [];
   for (let index = 0; index < arguments_.length; index += 1) {
     const argument = arguments_[index];
     if (argument === undefined) continue;
@@ -110,9 +113,12 @@ export function parseDelegationArguments(
     if (optionValue === undefined || (optionValue === "" && !FREE_TEXT_OPTIONS.has(name)))
       throw new DelegationControlError("INVALID_ARGUMENT", `${name} requires a value`);
     parsed.set(name, optionValue);
-    if (repeatable.has(name)) repeated.set(name, [...(repeated.get(name) ?? []), optionValue]);
+    if (repeatable.has(name)) {
+      repeated.set(name, [...(repeated.get(name) ?? []), optionValue]);
+      repeatedEntries.push({ name, value: optionValue });
+    }
   }
-  return { positionals, options: parsed, repeated };
+  return { positionals, options: parsed, repeated, repeatedEntries };
 }
 
 export function watchSetTurns(

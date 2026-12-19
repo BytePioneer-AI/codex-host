@@ -1140,22 +1140,21 @@ function LoadedMarkdownImage({
         {placeholder}
         {img}
       </button>
-      {open && (
-        <ImageLightbox
-          src={effectiveSrc}
-          alt={alt}
-          labels={preview.labels}
-          onClose={close}
-          annotate={{
-            fileName: alt || destination,
-            onInsert:
-              preview.onInsertAnnotatedImage === null
-                ? undefined
-                : (preview.onInsertAnnotatedImage ??
-                  ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
-          }}
-        />
-      )}
+      <ImageLightbox
+        open={open}
+        src={effectiveSrc}
+        alt={alt}
+        labels={preview.labels}
+        onClose={close}
+        annotate={{
+          fileName: alt || destination,
+          onInsert:
+            preview.onInsertAnnotatedImage === null
+              ? undefined
+              : (preview.onInsertAnnotatedImage ??
+                ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
+        }}
+      />
     </>
   );
 }

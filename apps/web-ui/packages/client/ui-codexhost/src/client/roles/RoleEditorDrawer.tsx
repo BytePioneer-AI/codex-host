@@ -36,6 +36,7 @@ import {
   StateDot,
   useModalLayer,
   usePortalContainer,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { SelectField } from "../SelectField.tsx";
@@ -63,6 +64,7 @@ import css from "./RoleEditorDrawer.module.css";
 export { resolveRoleThinkingEfforts } from "./role-thinking.ts";
 
 const ACCENT_COLORS: readonly RoleAccentColor[] = roleAccentColorSchema.options;
+const DRAWER_EXIT_MS = 200;
 
 export type RoleEditorTarget =
   | { readonly mode: "create"; readonly seed?: Partial<SaveAgentRoleInput> }
@@ -195,6 +197,13 @@ export function RoleEditorDrawer({
   t,
 }: RoleEditorDrawerProps): ReactNode {
   const open = target !== null;
+  const lastTargetRef = useRef<RoleEditorTarget | null>(target);
+  if (target !== null) lastTargetRef.current = target;
+  const { mounted, leaving } = usePresenceExit(open, DRAWER_EXIT_MS);
+  useEffect(() => {
+    if (!mounted) lastTargetRef.current = null;
+  }, [mounted]);
+  const renderTarget = target ?? lastTargetRef.current;
   const portalContainer = usePortalContainer();
   const canUploadAvatar = isRoleAvatarUploadEnabled();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -401,11 +410,11 @@ export function RoleEditorDrawer({
           : "editor.speedUnsupported";
   const speedLocked = supportedSpeeds.length === 0 && !savedSpeedUnsupported;
 
-  if (!open || target === null) return null;
+  if (!mounted || renderTarget === null) return null;
 
-  const isEdit = target.mode === "edit";
+  const isEdit = renderTarget.mode === "edit";
   const externallyDeleted = isEdit && liveRole === null;
-  const effectiveEditRole = isEdit ? (liveRole ?? baselineRole ?? target.role) : null;
+  const effectiveEditRole = isEdit ? (liveRole ?? baselineRole ?? renderTarget.role) : null;
   const harnessDisplayName = selectedHarness?.name ?? harnessId;
   const fallbackModelLabel =
     baseModelKey.length > 0
@@ -521,7 +530,7 @@ export function RoleEditorDrawer({
           ? harnessThinkingOptionIdSchema.parse(trimmedThinking)
           : undefined;
       const payload: SaveAgentRoleInput = {
-        ...(isEdit && !externallyDeleted ? { slug: target.role.slug } : {}),
+        ...(isEdit && !externallyDeleted ? { slug: renderTarget.role.slug } : {}),
         name: trimmedName,
         description: description.trim(),
         harnessId: parsedHarness.data,
@@ -548,8 +557,12 @@ export function RoleEditorDrawer({
   };
 
   return createPortal(
-    <div className={css.root} role="presentation">
-      <div className={css.mask} aria-hidden="true" onClick={handleRequestClose} />
+    <div className={css.root} data-leaving={leaving ? "true" : undefined} role="presentation">
+      <div
+        className={css.mask}
+        aria-hidden="true"
+        onClick={leaving ? undefined : handleRequestClose}
+      />
       <div
         ref={dialogRef}
         tabIndex={-1}
@@ -572,7 +585,7 @@ export function RoleEditorDrawer({
             className={css.closeButton}
             aria-label={t("editor.close")}
             disabled={saving}
-            onClick={handleRequestClose}
+            onClick={leaving ? undefined : handleRequestClose}
           >
             <IconCloseOutlineRegular size={14} />
           </button>
@@ -645,7 +658,7 @@ export function RoleEditorDrawer({
                     preview
                     t={t}
                     role={{
-                      ...(isEdit ? { slug: target.role.slug } : {}),
+                      ...(isEdit ? { slug: renderTarget.role.slug } : {}),
                       name,
                       description,
                       avatar,
@@ -1028,7 +1041,12 @@ export function RoleEditorDrawer({
             <span />
           )}
           <div className={css.footerActions}>
-            <Button variant="outline" size="sm" disabled={saving} onClick={onClose}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={saving}
+              onClick={leaving ? undefined : onClose}
+            >
               {t("cancel")}
             </Button>
             <Button

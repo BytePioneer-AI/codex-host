@@ -236,6 +236,95 @@ describe("ImageLightbox inline annotation integration", () => {
     expect(document.querySelector('[role="toolbar"]')).toBeNull();
   });
 
+  it("supports controlled open exit retention, gallery navigation, and explicit returnFocusTarget", async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: false,
+      media: "",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }) as unknown as typeof window.matchMedia;
+
+    const opener = document.createElement("button");
+    opener.textContent = "Opener";
+    document.body.appendChild(opener);
+
+    try {
+      const onClose = vi.fn();
+      const onPrevious = vi.fn();
+      const onNext = vi.fn();
+
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: true,
+            src: "data:image/png;base64,iVBORw0KGgo=",
+            alt: "slide-1.png",
+            labels: { dialog: "Gallery", close: "Close" },
+            navigation: {
+              previousLabel: "Previous",
+              nextLabel: "Next",
+              counter: "1 / 3",
+              onPrevious,
+              onNext,
+            },
+            returnFocusTarget: opener,
+            onClose,
+          }),
+        );
+      });
+
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      expect(dialog).not.toBeNull();
+      expect(dialog?.getAttribute("data-leaving")).toBeNull();
+      expect(dialog?.textContent).toContain("1 / 3");
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      });
+      expect(onNext).toHaveBeenCalledTimes(1);
+      expect(onPrevious).toHaveBeenCalledTimes(1);
+
+      // Closing keeps the cached last frame mounted with data-leaving="true" for 160ms
+      // and restores focus to returnFocusTarget immediately.
+      await act(async () => {
+        root.render(
+          createElement(ImageLightbox, {
+            open: false,
+            src: "",
+            alt: "",
+            labels: { dialog: "Gallery", close: "Close" },
+            returnFocusTarget: opener,
+            onClose,
+          }),
+        );
+      });
+
+      const leavingDialog = document.querySelector<HTMLElement>('[role="dialog"]');
+      expect(leavingDialog).not.toBeNull();
+      expect(leavingDialog?.getAttribute("data-leaving")).toBe("true");
+      expect(leavingDialog?.querySelector("img")?.getAttribute("src")).toBe(
+        "data:image/png;base64,iVBORw0KGgo=",
+      );
+      expect(document.activeElement).toBe(opener);
+
+      await act(async () => {
+        vi.advanceTimersByTime(170);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      opener.remove();
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
+    }
+  });
+
   it("mounts the lazy annotator dock, handles tool shortcuts, and scopes Escape to popovers first", async () => {
     const onClose = vi.fn();
     const onInsert = vi.fn(() => true);

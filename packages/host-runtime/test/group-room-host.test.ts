@@ -20,13 +20,16 @@ import {
   GROUPS_DELETE_METHOD,
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
   GROUPS_READ_MESSAGES_METHOD,
   GROUPS_REBIND_MEMBER_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_RESET_MEMBER_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_STEER_WAKE_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -43,11 +46,14 @@ import {
   groupsCreateResultSchema,
   groupsGetResultSchema,
   groupsInspectCwdResultSchema,
+  groupsListInteractionsResultSchema,
   groupsPostMessageResultSchema,
   groupsReadMemoryResultSchema,
   groupsReadMessagesResultSchema,
   groupsRebindMemberResultSchema,
+  groupsRecordInteractionAnswerResultSchema,
   groupsResetMemberResultSchema,
+  groupsRespondInteractionResultSchema,
   groupsStopResultSchema,
   groupsSteerWakeResultSchema,
   groupsUpdateMemberResultSchema,
@@ -84,6 +90,7 @@ import { normalizePathKey, resolvePathComparisonKey } from "../src/delegation-wo
 import { codexhostDataDirectory } from "../src/external-clients.js";
 import { readOfficialGroupFinal } from "../src/group-native-turns.js";
 import { GroupRoomHost } from "../src/group-room-host.js";
+import { formatGroupQuestionAnswerMessage } from "../src/group-interactions.js";
 import {
   groupSnapshotTurnFinal,
   groupTurnFinal,
@@ -10382,4 +10389,670 @@ it("hides undelivered queued private whispers from group read during an active p
   } finally {
     host.close();
   }
+});
+
+it("wakes the replied active agent via replyToSeq under unmentionedPolicy=none, respects explicit @mentions, falls back for muted/user/system targets, and supports private replies", async () => {
+  const { call, create, post, read, started, answer } = await setup();
+  const room = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+      { kind: "harness", harnessId: "pi", handle: "beta", displayName: "Beta" },
+    ],
+    { unmentionedPolicy: "none" },
+  );
+  const [alpha, beta] = room.members;
+
+  // 1. Seed a reply from Alpha (seq 2).
+  const firstUser = await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} start`,
+  );
+  const t1 = await started(alpha!.threadId);
+  await answer(t1, 0, "Alpha initial message");
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).some((m) => m.senderMemberId === alpha!.memberId)).toBe(true);
+  });
+  const alphaMsg = (await read(room.roomId)).find((m) => m.senderMemberId === alpha!.memberId)!;
+
+  // 2. Reply to Alpha without explicit @mention -> wakes Alpha even with unmentionedPolicy: "none".
+  const replyNoMention = await post(room.roomId, "follow up without mention", {
+    replyToSeq: alphaMsg.seq,
+  });
+  expect(replyNoMention.awakenedMemberIds).toEqual([alpha!.memberId]);
+  expect(replyNoMention.message.replyToSeq).toBe(alphaMsg.seq);
+  const t2 = await started(alpha!.threadId, t1);
+  await answer(t2, 0, "Alpha reply 2");
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).some((m) => m.content === "Alpha reply 2")).toBe(true);
+  });
+
+  // 3. Reply to Alpha while explicitly @mentioning Beta -> explicit @mention wins (only Beta wakes).
+  const replyMentionBeta = await post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Beta", beta!.memberId)} check what Alpha said`,
+    { replyToSeq: alphaMsg.seq },
+  );
+  expect(replyMentionBeta.awakenedMemberIds).toEqual([beta!.memberId]);
+  const tBeta1 = await started(beta!.threadId);
+  await answer(tBeta1, 1, "Beta checked");
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).some((m) => m.content === "Beta checked")).toBe(true);
+  });
+
+  // 4. Reply to a user message -> falls back to unmentionedPolicy: "none" (wakes nobody).
+  const replyToUser = await post(room.roomId, "replying to myself", {
+    replyToSeq: firstUser.message.seq,
+  });
+  expect(replyToUser.awakenedMemberIds).toEqual([]);
+
+  // 5. Private reply using replyToSeq without explicit @mention -> routes privately to Alpha only.
+  const privateReply = await post(room.roomId, "private follow up via reply", {
+    replyToSeq: alphaMsg.seq,
+    private: true,
+  });
+  expect(privateReply.awakenedMemberIds).toEqual([alpha!.memberId]);
+  expect(privateReply.message.visibleToMemberIds).toEqual([alpha!.memberId]);
+  const t3 = await started(alpha!.threadId, t2);
+  await answer(t3, 0, "Alpha private reply");
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).some((m) => m.content === "Alpha private reply")).toBe(true);
+  });
+
+  // 6. Mute Alpha, then reply to Alpha -> falls back to room default policy (none -> wakes nobody, and private rejects).
+  await call(GROUPS_UPDATE_MEMBER_METHOD, {
+    roomId: room.roomId,
+    memberId: alpha!.memberId,
+    status: "muted",
+  });
+  const replyMuted = await post(room.roomId, "replying to muted alpha", {
+    replyToSeq: alphaMsg.seq,
+  });
+  expect(replyMuted.awakenedMemberIds).toEqual([]);
+  await expect(
+    post(room.roomId, "private reply to muted alpha", {
+      replyToSeq: alphaMsg.seq,
+      private: true,
+    }),
+  ).rejects.toThrow(/explicitly @mention/u);
+});
+
+it("lists and responds to room member single/multi-select questions, passively writes back plain text with privacy isolation, shares context with teammates, and never leaks 1:1 questions", async () => {
+  const { fixture, call, create, post, read, started, answer } = await setup();
+  const room = await create(
+    [
+      { kind: "harness", harnessId: "pi", handle: "alpha", displayName: "Alpha" },
+      { kind: "harness", harnessId: "pi", handle: "beta", displayName: "Beta" },
+    ],
+    { unmentionedPolicy: "none" },
+  );
+  const [alpha, beta] = room.members;
+
+  // 1. Public group turn: Alpha asks a single-choice question.
+  await post(room.roomId, `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} deploy`);
+  const turn1 = await started(alpha!.threadId);
+  const alphaSession = fixture.adapter.sessions[0]!;
+  alphaSession.askQuestion({
+    id: "env",
+    type: "choice",
+    prompt: "Which target environment?",
+    options: [
+      { value: "prod", label: "Production" },
+      { value: "staging", label: "Staging" },
+    ],
+    multiple: false,
+    allowOther: false,
+    optional: false,
+  });
+
+  let listed = groupsListInteractionsResultSchema.parse(
+    await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+  );
+  await vi.waitFor(async () => {
+    listed = groupsListInteractionsResultSchema.parse(
+      await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+    );
+    expect(listed.interactions).toHaveLength(1);
+  });
+  const firstEntry = listed.interactions[0]!;
+  expect(firstEntry.memberId).toBe(alpha!.memberId);
+  expect(firstEntry.interaction.kind).toBe("question");
+
+  // Non-member responder is rejected.
+  await expect(
+    call(GROUPS_RESPOND_INTERACTION_METHOD, {
+      roomId: room.roomId,
+      memberId: randomUUID(),
+      requestId: firstEntry.interaction.requestId,
+      epoch: firstEntry.epoch,
+      result: { answers: { env: { answers: ["Staging"] } } },
+    }),
+  ).rejects.toThrow(/active seat/u);
+
+  // Answer via room RPC -> passively writes back plain text without waking anyone or bumping humanEpoch.
+  const beforeRoom = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  const responded = groupsRespondInteractionResultSchema.parse(
+    await call(GROUPS_RESPOND_INTERACTION_METHOD, {
+      roomId: room.roomId,
+      memberId: alpha!.memberId,
+      requestId: firstEntry.interaction.requestId,
+      epoch: firstEntry.epoch,
+      result: { answers: { env: { answers: ["Staging"] } } },
+    }),
+  );
+  expect(responded.resolved).toBe(true);
+
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(
+      msgs.some((m) => m.content === "已回答 Alpha 的提问：Which target environment? → Staging"),
+    ).toBe(true);
+  });
+  const afterRoom = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: room.roomId }),
+  ).room!;
+  expect(afterRoom.humanEpoch).toBe(beforeRoom.humanEpoch);
+  expect(afterRoom.pendingWakes ?? []).toEqual([]);
+
+  // Multi-select question on the same active group turn -> answered with multiple choices joined by "、".
+  alphaSession.askQuestion({
+    id: "checks",
+    type: "choice",
+    prompt: "Which checks to run?",
+    options: [
+      { value: "lint", label: "Lint" },
+      { value: "unit", label: "Unit Tests" },
+      { value: "e2e", label: "E2E" },
+    ],
+    multiple: true,
+    allowOther: false,
+    optional: false,
+  });
+  let multiListed = groupsListInteractionsResultSchema.parse(
+    await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+  );
+  await vi.waitFor(async () => {
+    multiListed = groupsListInteractionsResultSchema.parse(
+      await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+    );
+    expect(multiListed.interactions).toHaveLength(1);
+  });
+  const multiEntry = multiListed.interactions[0]!;
+  await call(GROUPS_RESPOND_INTERACTION_METHOD, {
+    roomId: room.roomId,
+    memberId: alpha!.memberId,
+    requestId: multiEntry.interaction.requestId,
+    epoch: multiEntry.epoch,
+    result: { answers: { checks: { answers: ["Lint", "Unit Tests"] } } },
+  });
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(
+      msgs.some(
+        (m) => m.content === "已回答 Alpha 的提问：Which checks to run? → Lint、Unit Tests",
+      ),
+    ).toBe(true);
+  });
+
+  // Cancelled question does NOT write back.
+  alphaSession.askQuestion({
+    id: "cancel-q",
+    type: "choice",
+    prompt: "Should cancel?",
+    options: [{ value: "yes", label: "Yes" }],
+    multiple: false,
+    allowOther: false,
+    optional: false,
+  });
+  let cancelListed = groupsListInteractionsResultSchema.parse(
+    await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+  );
+  await vi.waitFor(async () => {
+    cancelListed = groupsListInteractionsResultSchema.parse(
+      await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+    );
+    expect(cancelListed.interactions).toHaveLength(1);
+  });
+  await call(GROUPS_RESPOND_INTERACTION_METHOD, {
+    roomId: room.roomId,
+    memberId: alpha!.memberId,
+    requestId: cancelListed.interactions[0]!.interaction.requestId,
+    epoch: cancelListed.interactions[0]!.epoch,
+    result: { answers: {} },
+  });
+  await answer(turn1, 0, "Deployed to staging.");
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).some((m) => m.content === "Deployed to staging.")).toBe(true);
+  });
+  expect((await read(room.roomId)).some((m) => m.content.includes("Should cancel?"))).toBe(false);
+
+  // 2. Wake Beta -> Beta receives the passively recorded answer in its group context.
+  await post(room.roomId, `${formatGroupMemberMentionLink("Beta", beta!.memberId)} summarize`);
+  const betaTurn = await started(beta!.threadId);
+  await answer(betaTurn, 1, "Summary done.");
+  const betaSnap = await fixture.adapter.sessions[1]!.readSnapshot();
+  if (!betaSnap.ok) throw new Error(betaSnap.error.message);
+  const betaPrompt = betaSnap.value.turns[0]?.input[0]?.text ?? "";
+  expect(betaPrompt).toContain("已回答 Alpha 的提问：Which target environment? → Staging");
+  expect(betaPrompt).toContain("已回答 Alpha 的提问：Which checks to run? → Lint、Unit Tests");
+
+  // 3. Private group turn -> question answer writeback carries visibleToMemberIds: [alpha.memberId].
+  await post(room.roomId, `${formatGroupMemberMentionLink("Alpha", alpha!.memberId)} secret task`, {
+    private: true,
+  });
+  const privTurn = await started(alpha!.threadId, turn1);
+  alphaSession.askQuestion({
+    id: "secret-q",
+    type: "choice",
+    prompt: "Pick secret key?",
+    options: [{ value: "k1", label: "Key A" }],
+    multiple: false,
+    allowOther: false,
+    optional: false,
+  });
+  let privListed = groupsListInteractionsResultSchema.parse(
+    await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+  );
+  await vi.waitFor(async () => {
+    privListed = groupsListInteractionsResultSchema.parse(
+      await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+    );
+    expect(privListed.interactions).toHaveLength(1);
+  });
+  await call(GROUPS_RESPOND_INTERACTION_METHOD, {
+    roomId: room.roomId,
+    memberId: alpha!.memberId,
+    requestId: privListed.interactions[0]!.interaction.requestId,
+    epoch: privListed.interactions[0]!.epoch,
+    result: { answers: { "secret-q": { answers: ["Key A"] } } },
+  });
+  await vi.waitFor(async () => {
+    const privWriteback = (await read(room.roomId)).find((m) =>
+      m.content.includes("Pick secret key?"),
+    );
+    expect(privWriteback).toBeDefined();
+    expect(privWriteback?.visibleToMemberIds).toEqual([alpha!.memberId]);
+  });
+  await answer(privTurn, 0, "Secret done.");
+  await vi.waitFor(async () => {
+    expect((await read(room.roomId)).some((m) => m.content === "Secret done.")).toBe(true);
+  });
+
+  // 4. Direct 1:1 turn on Alpha's thread -> answering its question must NOT leak into the group room.
+  const countBeforeDirect = (await read(room.roomId)).length;
+  await call("turn/start", {
+    threadId: alpha!.threadId,
+    input: [{ type: "text", text: "direct 1:1 chat" }],
+  });
+  const directTurn = await started(alpha!.threadId, privTurn);
+  alphaSession.askQuestion({
+    id: "direct-q",
+    type: "choice",
+    prompt: "Direct 1:1 question?",
+    options: [{ value: "d1", label: "Direct Answer" }],
+    multiple: false,
+    allowOther: false,
+    optional: false,
+  });
+  let directListed = groupsListInteractionsResultSchema.parse(
+    await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+  );
+  await vi.waitFor(async () => {
+    directListed = groupsListInteractionsResultSchema.parse(
+      await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+    );
+    expect(directListed.interactions).toHaveLength(1);
+  });
+  await call(GROUPS_RESPOND_INTERACTION_METHOD, {
+    roomId: room.roomId,
+    memberId: alpha!.memberId,
+    requestId: directListed.interactions[0]!.interaction.requestId,
+    epoch: directListed.interactions[0]!.epoch,
+    result: { answers: { "direct-q": { answers: ["Direct Answer"] } } },
+  });
+  await answer(directTurn, 0, "Direct 1:1 reply");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const finalMsgs = await read(room.roomId);
+  expect(finalMsgs).toHaveLength(countBeforeDirect);
+  expect(finalMsgs.some((m) => m.content.includes("Direct 1:1 question?"))).toBe(false);
+});
+
+it("formats multi-question writeback in plain text, skips all-empty answers, and deduplicates remote record-answer calls", async () => {
+  expect(
+    formatGroupQuestionAnswerMessage("Reviewer", [
+      { prompt: "Choose framework", answers: ["React", "Vue"] },
+      { prompt: "Optional note", answers: [], skipped: true },
+    ]),
+  ).toBe("已回答 Reviewer 的提问：\n• Choose framework：React、Vue\n• Optional note：（已跳过）");
+  expect(
+    formatGroupQuestionAnswerMessage("Reviewer", [
+      { prompt: "Only skipped", answers: [], skipped: true },
+    ]),
+  ).toBeNull();
+
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const remoteThreadId = hostThreadIdSchema.parse("remote-t-1");
+  const remoteHostId = "remote-peer:alpha";
+  let remoteActiveTurn: string | null = null;
+  let remoteTurnIndex = 0;
+  let pendingPublicTurnStarted: (() => void) | null = null;
+  let releasePendingPublicTurn: (() => void) | null = null;
+  const pendingPublicTurnStart = new Promise<void>((resolve) => {
+    pendingPublicTurnStarted = resolve;
+  });
+  const host = new GroupRoomHost({
+    store: fixture.mappingStore,
+    getRole: async () => null,
+    createThread: async () => {
+      throw new Error("unexpected");
+    },
+    getThread: async () => null,
+    getRemoteThread: async () => ({
+      threadId: remoteThreadId,
+      harnessId: harnessIdSchema.parse("pi"),
+    }),
+    startTurn: async () => null,
+    startRemoteTurn: async ({ claimWake }) => {
+      if (!claimWake()) return null;
+      remoteTurnIndex += 1;
+      if (remoteTurnIndex === 1) {
+        remoteActiveTurn = "remote-turn-1";
+        return remoteActiveTurn;
+      }
+      if (remoteTurnIndex === 2) {
+        remoteActiveTurn = "remote-private-turn-1";
+        return remoteActiveTurn;
+      }
+      pendingPublicTurnStarted?.();
+      await new Promise<void>((resolve) => {
+        releasePendingPublicTurn = resolve;
+      });
+      remoteActiveTurn = "remote-public-turn-2";
+      return remoteActiveTurn;
+    },
+    activeTurn: () => remoteActiveTurn,
+    changed: () => {},
+    diagnose: () => {},
+  });
+  try {
+    const { room } = await host.create({
+      title: "Remote Writeback Room",
+      defaultCwd: "/synthetic",
+      members: [
+        {
+          kind: "existing",
+          hostId: remoteHostId,
+          threadId: remoteThreadId,
+          handle: "remote",
+          displayName: "Remote",
+        },
+      ],
+    });
+    const remoteMember = room.members[0]!;
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Remote", remoteMember.memberId)} run`,
+    });
+    await vi.waitFor(async () => {
+      const first = groupsRecordInteractionAnswerResultSchema.parse(
+        await host.recordInteractionAnswer({
+          hostId: remoteHostId,
+          threadId: remoteThreadId,
+          requestId: "req-remote-1",
+          turnId: "remote-turn-1",
+          items: [{ prompt: "Deploy?", answers: ["Yes"] }],
+        }),
+      );
+      expect(first.recorded).toBe(true);
+    });
+    const missingTurnId = groupsRecordInteractionAnswerResultSchema.parse(
+      await host.recordInteractionAnswer({
+        hostId: remoteHostId,
+        threadId: remoteThreadId,
+        requestId: "req-remote-without-turn",
+        items: [{ prompt: "Private question?", answers: ["Must not be recorded"] }],
+      }),
+    );
+    expect(missingTurnId.recorded).toBe(false);
+    // Second call with the same requestId is deduplicated.
+    const dup = groupsRecordInteractionAnswerResultSchema.parse(
+      await host.recordInteractionAnswer({
+        hostId: remoteHostId,
+        threadId: remoteThreadId,
+        requestId: "req-remote-1",
+        turnId: "remote-turn-1",
+        items: [{ prompt: "Deploy?", answers: ["Yes"] }],
+      }),
+    );
+    expect(dup.recorded).toBe(false);
+    const msgs = (await host.read({ roomId: room.roomId })).messages;
+    expect(msgs.filter((m) => m.content === "已回答 Remote 的提问：Deploy? → Yes")).toHaveLength(1);
+
+    // Complete public turn, run and complete a private turn so it becomes the sticky target,
+    // then trigger a new public wake whose flight.turnId is still undefined. Answering the
+    // earlier private turn's async question during that window must preserve privacy isolation.
+    const remoteThreadKey = `${remoteHostId}\0${remoteThreadId}`;
+    remoteActiveTurn = null;
+    host.turnCompleted(remoteThreadKey, "remote-turn-1", async () => "done");
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Remote", remoteMember.memberId)} secret`,
+      private: true,
+    });
+    await vi.waitFor(() => {
+      expect(remoteActiveTurn).toBe("remote-private-turn-1");
+    });
+    remoteActiveTurn = null;
+    host.turnCompleted(remoteThreadKey, "remote-private-turn-1", async () => "private done");
+
+    await host.post({
+      roomId: room.roomId,
+      content: `${formatGroupMemberMentionLink("Remote", remoteMember.memberId)} public again`,
+    });
+    await pendingPublicTurnStart;
+
+    const privateDuringPublicStart = groupsRecordInteractionAnswerResultSchema.parse(
+      await host.recordInteractionAnswer({
+        hostId: remoteHostId,
+        threadId: remoteThreadId,
+        requestId: "req-private-during-public-start",
+        turnId: "remote-private-turn-1",
+        items: [{ prompt: "Secret?", answers: ["Keep private"] }],
+      }),
+    );
+    expect(privateDuringPublicStart.recorded).toBe(true);
+    const afterPrivateWriteback = (await host.read({ roomId: room.roomId })).messages;
+    const secretMsg = afterPrivateWriteback.find(
+      (m) => m.content === "已回答 Remote 的提问：Secret? → Keep private",
+    );
+    expect(secretMsg?.visibleToMemberIds).toEqual([remoteMember.memberId]);
+
+    releasePendingPublicTurn?.();
+  } finally {
+    host.close();
+  }
+});
+
+it("lists, responds to, and passively writes back native Codex synchronous and async questions via room interactions RPCs", async () => {
+  const { fixture, call, create, post, read, nativeReply, nativeInitialize } = await setup();
+  await nativeInitialize();
+
+  // Create a room with an existing official Codex thread member.
+  const codexThreadId = hostThreadIdSchema.parse("codex-native-q-thread");
+  const creating = create(
+    [
+      {
+        kind: "existing",
+        threadId: codexThreadId,
+        handle: "codex",
+        displayName: "Codex",
+      },
+    ],
+    { unmentionedPolicy: "none" },
+  );
+  await nativeReply("thread/read", {
+    thread: {
+      id: codexThreadId,
+      cwd: "/synthetic",
+      status: { type: "idle" },
+      turns: [],
+    },
+  });
+  const room = await creating;
+  const member = room.members[0]!;
+
+  // Trigger a group turn on the official Codex member.
+  const postedPromise = post(
+    room.roomId,
+    `${formatGroupMemberMentionLink("Codex", member.memberId)} check plan`,
+  );
+  await nativeReply("thread/resume", {
+    thread: { id: codexThreadId, cwd: "/synthetic", status: { type: "idle" }, turns: [] },
+  });
+  await nativeReply("turn/start", { turn: { id: "native-turn-1", status: "inProgress" } });
+  await postedPromise;
+
+  // 1. Synchronous native item/tool/requestUserInput during active group flight.
+  writeRequest(fixture.official.stdout, {
+    id: 77,
+    method: "item/tool/requestUserInput",
+    params: {
+      threadId: codexThreadId,
+      turnId: "native-turn-1",
+      itemId: "item-sync-1",
+      isBlocking: true,
+      questions: [
+        {
+          id: "mode",
+          header: "Mode",
+          question: "Apply patch?",
+          isOther: false,
+          isSecret: false,
+          options: [{ label: "Apply now", description: "Write changes" }],
+        },
+      ],
+    },
+  });
+  let syncListed = groupsListInteractionsResultSchema.parse(
+    await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+  );
+  await vi.waitFor(async () => {
+    syncListed = groupsListInteractionsResultSchema.parse(
+      await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+    );
+    expect(syncListed.interactions).toHaveLength(1);
+  });
+  const syncEntry = syncListed.interactions[0]!;
+  expect(syncEntry.interaction.kind).toBe("question");
+
+  const respondingSync = call(GROUPS_RESPOND_INTERACTION_METHOD, {
+    roomId: room.roomId,
+    memberId: member.memberId,
+    requestId: syncEntry.interaction.requestId,
+    epoch: syncEntry.epoch,
+    result: { answers: { mode: { answers: ["Apply now"] } } },
+  });
+  expect(await readJsonLine(fixture.official.stdin)).toEqual({
+    id: 77,
+    result: { answers: { mode: { answers: ["Apply now"] } } },
+  });
+  await respondingSync;
+  await fixture.collector.waitFor(
+    (message) =>
+      message.method === "serverRequest/resolved" &&
+      messageParams(message).requestId === syncEntry.interaction.requestId,
+  );
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(msgs.some((m) => m.content === "已回答 Codex 的提问：Apply patch? → Apply now")).toBe(
+      true,
+    );
+  });
+
+  // 2. Native async question (request_user_input_async) delivered on turn completion (answered via sticky turn).
+  writeRequest(fixture.official.stdout, {
+    method: "item/completed",
+    params: {
+      threadId: codexThreadId,
+      turnId: "native-turn-1",
+      item: {
+        id: "async-item-1",
+        type: "agentMessage",
+        delivery: "async",
+        text: "Need one more detail.",
+        questions: [{ title: "Target branch?", options: ["main", "develop"] }],
+      },
+    },
+  });
+  writeRequest(fixture.official.stdout, {
+    method: "turn/completed",
+    params: {
+      threadId: codexThreadId,
+      turn: {
+        id: "native-turn-1",
+        status: "completed",
+        items: [{ id: "async-item-1", type: "agentMessage", text: "Need one more detail." }],
+      },
+    },
+  });
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(msgs.some((m) => m.content === "Need one more detail.")).toBe(true);
+  });
+
+  let asyncListed = groupsListInteractionsResultSchema.parse(
+    await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+  );
+  await vi.waitFor(async () => {
+    asyncListed = groupsListInteractionsResultSchema.parse(
+      await call(GROUPS_LIST_INTERACTIONS_METHOD, { roomId: room.roomId }),
+    );
+    expect(asyncListed.interactions).toHaveLength(1);
+  });
+  const asyncEntry = asyncListed.interactions[0]!;
+  expect(asyncEntry.interaction.request.method).toBe("request_user_input_async");
+  expect(asyncEntry.interaction.request.params).toMatchObject({ turnId: "native-turn-1" });
+  const asyncQId =
+    asyncEntry.interaction.interaction.type === "question"
+      ? asyncEntry.interaction.interaction.questions[0]!.id
+      : "";
+
+  const respondingAsync = call(GROUPS_RESPOND_INTERACTION_METHOD, {
+    roomId: room.roomId,
+    memberId: member.memberId,
+    requestId: asyncEntry.interaction.requestId,
+    epoch: asyncEntry.epoch,
+    result: { answers: { [asyncQId]: { answers: ["develop"] } } },
+  });
+  await nativeReply("thread/turns/list", {
+    data: [
+      {
+        id: "native-turn-1",
+        status: "completed",
+        items: [
+          {
+            id: "async-item-1",
+            type: "agentMessage",
+            delivery: "async",
+            questions: [{ title: "Target branch?", options: ["main", "develop"] }],
+          },
+        ],
+      },
+    ],
+  });
+  await nativeReply("thread/resume", {
+    thread: { id: codexThreadId, cwd: "/synthetic", status: { type: "idle" }, turns: [] },
+  });
+  await nativeReply("turn/start", { turn: { id: "native-turn-2", status: "inProgress" } });
+  await respondingAsync;
+
+  await vi.waitFor(async () => {
+    const msgs = await read(room.roomId);
+    expect(msgs.some((m) => m.content === "已回答 Codex 的提问：Target branch? → develop")).toBe(
+      true,
+    );
+  });
 });

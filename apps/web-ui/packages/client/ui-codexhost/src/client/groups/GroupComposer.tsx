@@ -65,6 +65,7 @@ import {
   VoiceNoticePanel,
 } from "../VoiceInput.tsx";
 import {
+  applyAutoReplyMentionDraft,
   applyPendingReplyPolicy,
   createLatestPolicyQueue,
   deriveGroupComposerReplyTarget,
@@ -72,6 +73,7 @@ import {
   reconcileMentionSpans,
   resolveReplyPolicySelectionId,
   serializeMentionDraft,
+  type AutoReplyMentionMarker,
   type ComposerMentionSpan,
   type LatestPolicyQueue,
   type MentionDraft,
@@ -95,6 +97,7 @@ export interface GroupComposerSendPayload {
   readonly attachments?: readonly GroupAttachment[];
   readonly annotations?: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number;
+  readonly replyToMemberId?: string;
   readonly private?: boolean;
 }
 
@@ -110,7 +113,8 @@ export interface GroupComposerProps {
   readonly runningMemberIds?: ReadonlySet<string> | undefined;
   readonly stoppingAll?: boolean | undefined;
   readonly queueDock?: ReactNode | undefined;
-  readonly willQueueForContent?: ((content: string) => boolean) | undefined;
+  readonly willQueueForContent?:
+    ((content: string, replyToMemberId?: string) => boolean) | undefined;
   readonly onStopAll?: (() => void) | undefined;
   readonly onClearReply: () => void;
   readonly onRevealAnnotation?: ((annotation: GroupDraftAnnotation) => void) | undefined;
@@ -380,9 +384,9 @@ export const GroupComposer = memo(function GroupComposer({
   const prevRoomIdRef = useRef(room.roomId);
   const lastHandledReplySeqRef = useRef(0);
   const textareaHeightDirtyRef = useRef(false);
+  const autoReplyMentionRef = useRef<AutoReplyMentionMarker | null>(null);
   const pendingReplyPrependRef = useRef<{
-    readonly name: string;
-    readonly targetId: string;
+    readonly targetMember: Pick<GroupMember, "memberId" | "displayName" | "status"> | null;
   } | null>(null);
   const pendingReplyFocusRef = useRef(false);
   const translateRef = useRef(t);
@@ -429,6 +433,7 @@ export const GroupComposer = memo(function GroupComposer({
     if (prevRoomIdRef.current === room.roomId) return;
     draftStoreRef.current.flushPersistence();
     prevRoomIdRef.current = room.roomId;
+    autoReplyMentionRef.current = null;
     pendingReplyPrependRef.current = null;
     pendingReplyFocusRef.current = false;
     if (textareaRef.current) textareaRef.current.style.height = "";
@@ -470,21 +475,37 @@ export const GroupComposer = memo(function GroupComposer({
   );
   const allToken = t("composer.all");
   const allLabel = allToken.replace(/^@/u, "");
+  const effectiveReplyToMemberId =
+    effectiveReplyTarget?.senderType === "agent" ? effectiveReplyTarget.senderMemberId : undefined;
   const content = useMemo(() => serializeMentionDraft(draft, room.members), [draft, room.members]);
   const effectiveReply = useMemo(
-    () => deriveGroupComposerReplyTarget({ room: displayRoom, content }),
-    [displayRoom, content],
+    () =>
+      deriveGroupComposerReplyTarget({
+        room: displayRoom,
+        content,
+        replyToMemberId: effectiveReplyToMemberId,
+      }),
+    [displayRoom, content, effectiveReplyToMemberId],
   );
   const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
 
-  const applyReplyMention = (name: string, targetId: string, baseText?: string): void => {
+  const applyReplyMention = (
+    targetMember: Pick<GroupMember, "memberId" | "displayName" | "status"> | null,
+    baseText?: string,
+  ): void => {
     updateDraft((prev) => {
       const synced =
         baseText !== undefined && baseText !== prev.text
           ? { text: baseText, spans: reconcileMentionSpans(prev.text, baseText, prev.spans) }
           : prev;
-      if (synced.spans.some((span) => span.target === targetId)) return synced;
-      return insertMentionInDraft(synced, 0, 0, name, targetId, false).draft;
+      const applied = applyAutoReplyMentionDraft({
+        draft: synced,
+        members: roomRef.current.members,
+        targetMember,
+        prevAutoMention: autoReplyMentionRef.current,
+      });
+      autoReplyMentionRef.current = applied.nextAutoMention;
+      return applied.draft;
     });
   };
 
@@ -521,12 +542,13 @@ export const GroupComposer = memo(function GroupComposer({
     }
   };
 
-  // Auto-prepend `@displayName ` mention span when user clicks Reply on an agent message.
+  // Auto-prepend `@displayName ` mention span when user clicks Reply on an active agent message.
   // Reads memberById via ref so background room.members refreshes never re-trigger focus/selection
   // jumps, ignores restored reply targets on room switch, and defers controlled value mutations
   // until compositionend if IME composition is active.
   useEffect(() => {
     if (effectiveReplyTarget === null) {
+      autoReplyMentionRef.current = null;
       pendingReplyPrependRef.current = null;
       pendingReplyFocusRef.current = false;
       return;
@@ -546,21 +568,18 @@ export const GroupComposer = memo(function GroupComposer({
       triggerMessage = effectiveReplyTarget;
     }
     const targetMember =
-      triggerMessage.senderMemberId !== undefined
-        ? memberByIdRef.current.get(triggerMessage.senderMemberId)
-        : undefined;
-    const name = targetMember?.displayName ?? triggerMessage.senderName;
-    const targetId = targetMember?.memberId ?? triggerMessage.senderMemberId;
+      triggerMessage.senderType === "agent" && triggerMessage.senderMemberId !== undefined
+        ? (memberByIdRef.current.get(triggerMessage.senderMemberId) ?? null)
+        : null;
+    const activeTargetMember = targetMember?.status === "active" ? targetMember : null;
     if (imeGuard.isActiveComposition()) {
-      pendingReplyPrependRef.current = name && targetId ? { name, targetId } : null;
+      pendingReplyPrependRef.current = { targetMember: activeTargetMember };
       pendingReplyFocusRef.current = true;
       return;
     }
     pendingReplyPrependRef.current = null;
     pendingReplyFocusRef.current = false;
-    if (name && targetId) {
-      applyReplyMention(name, targetId);
-    }
+    applyReplyMention(activeTargetMember);
     scheduleReplyFocus();
   }, [effectiveReplyTarget, hasExternalDraftStore, replyFocusRequest, room.roomId, imeGuard]);
 
@@ -821,7 +840,8 @@ export const GroupComposer = memo(function GroupComposer({
     : runningCount > 1
       ? t("composer.stopAll", { count: String(runningCount) })
       : t("composer.stop");
-  const willQueueDraft = hasDraft && willQueueForContent?.(content) === true;
+  const willQueueDraft =
+    hasDraft && willQueueForContent?.(content, effectiveReplyToMemberId) === true;
   const primaryLabel = showStopAll
     ? stopAllLabel
     : sending
@@ -858,6 +878,11 @@ export const GroupComposer = memo(function GroupComposer({
       )
         return;
       const bodyContent = serializeMentionDraft(currentDraft, targetMembers);
+      const currentReplyTarget = hasExternalDraftStoreRef.current
+        ? snapshot.replyTarget
+        : replyTargetRef.current;
+      const currentReplyToMemberId =
+        currentReplyTarget?.senderType === "agent" ? currentReplyTarget.senderMemberId : undefined;
       const targetRoom = roomRef.current;
       const sendPrivate =
         privateModeRef.current &&
@@ -867,6 +892,7 @@ export const GroupComposer = memo(function GroupComposer({
         const replyCheck = deriveGroupComposerReplyTarget({
           room: targetRoom,
           content: bodyContent,
+          replyToMemberId: currentReplyToMemberId,
         });
         if (!isValidPrivateReplyTarget(replyCheck)) {
           if (mountedRef.current && activeRoomRef.current === targetRoomId) {
@@ -889,9 +915,6 @@ export const GroupComposer = memo(function GroupComposer({
               bodyContent,
             )
           : bodyContent;
-      const currentReplyTarget = hasExternalDraftStoreRef.current
-        ? snapshot.replyTarget
-        : replyTargetRef.current;
       if (!store.beginSend(targetRoomId)) return;
       if (mountedRef.current && activeRoomRef.current === targetRoomId) {
         setLocalError(null);
@@ -905,10 +928,14 @@ export const GroupComposer = memo(function GroupComposer({
           ...(currentReadyAttachments.length > 0 ? { attachments: currentReadyAttachments } : {}),
           ...(currentAnnotations.length > 0 ? { annotations: currentAnnotations } : {}),
           ...(currentReplyTarget ? { replyToSeq: currentReplyTarget.seq } : {}),
+          ...(currentReplyToMemberId !== undefined
+            ? { replyToMemberId: currentReplyToMemberId }
+            : {}),
           ...(sendPrivate ? { private: true } : {}),
         });
         store.finishSendSuccess(targetRoomId);
         if (mountedRef.current && activeRoomRef.current === targetRoomId) {
+          autoReplyMentionRef.current = null;
           setPrivateMode(false);
           setMentionMatch(null);
           onClearReplyRef.current();
@@ -1084,11 +1111,15 @@ export const GroupComposer = memo(function GroupComposer({
     effectiveReply.kind === "all"
       ? t("composer.replyTooltipAll", { count: String(effectiveReply.members.length) })
       : effectiveReply.kind === "members"
-        ? t("composer.replyTooltipMembers", {
-            names: effectiveReply.members
-              .map((member) => member.displayName)
-              .join(t("timeline.nameSeparator")),
-          })
+        ? effectiveReply.source === "reply" && effectiveReply.members.length === 1
+          ? t("composer.replyTooltipReplyingMember", {
+              name: effectiveReply.members[0]!.displayName,
+            })
+          : t("composer.replyTooltipMembers", {
+              names: effectiveReply.members
+                .map((member) => member.displayName)
+                .join(t("timeline.nameSeparator")),
+            })
         : effectiveReply.reason === "no_last_speaker"
           ? t("composer.replyTooltipNoLastSpeaker")
           : effectiveReply.reason === "removed_mention"
@@ -1591,7 +1622,7 @@ export const GroupComposer = memo(function GroupComposer({
               pendingReplyPrependRef.current = null;
               pendingReplyFocusRef.current = false;
               if (pendingReply !== null) {
-                applyReplyMention(pendingReply.name, pendingReply.targetId, committedVal);
+                applyReplyMention(pendingReply.targetMember, committedVal);
                 setMentionMatch(null);
               } else {
                 const nextSpans = reconcileMentionSpans(draft.text, committedVal, draft.spans);
@@ -1617,7 +1648,7 @@ export const GroupComposer = memo(function GroupComposer({
               pendingReplyPrependRef.current = null;
               pendingReplyFocusRef.current = false;
               if (pendingReply !== null) {
-                applyReplyMention(pendingReply.name, pendingReply.targetId);
+                applyReplyMention(pendingReply.targetMember);
               }
             }}
             onKeyDown={handleKeyDown}

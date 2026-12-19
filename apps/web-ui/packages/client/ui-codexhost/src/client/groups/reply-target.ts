@@ -70,10 +70,15 @@ export interface LatestPolicyQueue {
   reset(): void;
 }
 
+export interface AutoReplyMentionMarker {
+  readonly target: string;
+  readonly token: string;
+}
+
 export type GroupReplyTargetResolution =
   | {
       readonly kind: "all" | "members";
-      readonly source: "explicit" | "default";
+      readonly source: "explicit" | "reply" | "default";
       readonly members: readonly GroupMember[];
     }
   | {
@@ -482,13 +487,109 @@ export function hasGroupSteerMention(content: string): boolean {
   );
 }
 
+/** True when the draft already explicitly mentions `targetId` (span or hand-typed prose). */
+export function draftExplicitlyMentionsMember(
+  draft: MentionDraft,
+  members: readonly GroupMember[],
+  targetId: string,
+): boolean {
+  if (draft.spans.some((span) => span.target === targetId)) return true;
+  if (!draft.text.includes("@")) return false;
+  const serialized = serializeMentionDraft(draft, members);
+  for (const segment of splitGroupMentionSegments(maskGroupMentionCode(serialized))) {
+    if (segment.kind === "mention" && segment.target === targetId) return true;
+  }
+  return false;
+}
+
+function stripLeadingAutoReplyMention(
+  draft: MentionDraft,
+  marker: AutoReplyMentionMarker | null,
+): MentionDraft {
+  if (marker === null || draft.spans.length === 0) return draft;
+  const first = draft.spans[0]!;
+  if (
+    first.start !== 0 ||
+    first.target !== marker.target ||
+    first.token !== marker.token ||
+    draft.text.slice(0, first.end) !== first.token
+  ) {
+    return draft;
+  }
+  const removeEnd = draft.text[first.end] === " " ? first.end + 1 : first.end;
+  const nextText = draft.text.slice(removeEnd);
+  const nextSpans: ComposerMentionSpan[] = [];
+  for (let i = 1; i < draft.spans.length; i += 1) {
+    const span = draft.spans[i]!;
+    if (span.start < removeEnd) continue;
+    nextSpans.push({
+      ...span,
+      start: span.start - removeEnd,
+      end: span.end - removeEnd,
+    });
+  }
+  return { text: nextText, spans: nextSpans };
+}
+
+/**
+ * Update the composer draft when the user clicks Reply on a message:
+ * - Replaces any previous untouched auto-inserted leading `@member ` instead of stacking `@B @A `.
+ * - Only auto-prepends when `targetMember` is an active member.
+ * - Skips inserting a duplicate when the draft already mentions that member (span or hand-typed).
+ */
+export function applyAutoReplyMentionDraft(input: {
+  readonly draft: MentionDraft;
+  readonly members: readonly GroupMember[];
+  readonly targetMember: Pick<GroupMember, "memberId" | "displayName" | "status"> | null;
+  readonly prevAutoMention: AutoReplyMentionMarker | null;
+}): {
+  readonly draft: MentionDraft;
+  readonly nextAutoMention: AutoReplyMentionMarker | null;
+} {
+  const { draft, members, targetMember, prevAutoMention } = input;
+  const base = stripLeadingAutoReplyMention(draft, prevAutoMention);
+  if (targetMember === null || targetMember.status !== "active") {
+    return { draft: base, nextAutoMention: null };
+  }
+  const cleanLabel = targetMember.displayName.trim().replace(/^@+/u, "");
+  if (!cleanLabel) {
+    return { draft: base, nextAutoMention: null };
+  }
+  if (draftExplicitlyMentionsMember(base, members, targetMember.memberId)) {
+    return { draft: base, nextAutoMention: null };
+  }
+  const token = `@${cleanLabel}`;
+  const inserted = `${token} `;
+  const nextText = `${inserted}${base.text}`;
+  const shiftedSpans: ComposerMentionSpan[] = [
+    {
+      start: 0,
+      end: token.length,
+      token,
+      label: cleanLabel,
+      target: targetMember.memberId,
+    },
+    ...base.spans.map((span) => ({
+      ...span,
+      start: span.start + inserted.length,
+      end: span.end + inserted.length,
+    })),
+  ];
+  return {
+    draft: { text: nextText, spans: shiftedSpans },
+    nextAutoMention: { target: targetMember.memberId, token },
+  };
+}
+
 /** Resolve the live indicator from the same serialized content that will be posted to the Host. */
 export function deriveGroupComposerReplyTarget({
   room,
   content,
+  replyToMemberId,
 }: {
   readonly room: ReplyTargetRoom;
   readonly content: string;
+  readonly replyToMemberId?: string | undefined;
 }): GroupReplyTargetResolution {
   const activeMembers = room.members.filter((member) => member.status === "active");
   const addressed = new Set<string>();
@@ -539,6 +640,12 @@ export function deriveGroupComposerReplyTarget({
           reason: hasRemovedMention && !hasMutedMention ? "removed_mention" : "muted_mention",
         };
   }
+  if (replyToMemberId !== undefined) {
+    const replyMember = activeMembers.find((member) => member.memberId === replyToMemberId);
+    if (replyMember !== undefined) {
+      return { kind: "members", source: "reply", members: [replyMember] };
+    }
+  }
   if (room.unmentionedMemberId !== undefined) {
     const member = room.members.find((member) => member.memberId === room.unmentionedMemberId);
     if (member?.status === "active") {
@@ -565,7 +672,11 @@ export function deriveGroupComposerReplyTarget({
   return { kind: "none", source: "default", members: [] };
 }
 
-/** True when the message explicitly @mentions at least one active member and never @all. */
+/** True when the message explicitly @mentions or replies to at least one active member and never @all. */
 export function isValidPrivateReplyTarget(reply: GroupReplyTargetResolution): boolean {
-  return reply.source === "explicit" && reply.kind === "members" && reply.members.length > 0;
+  return (
+    (reply.source === "explicit" || reply.source === "reply") &&
+    reply.kind === "members" &&
+    reply.members.length > 0
+  );
 }

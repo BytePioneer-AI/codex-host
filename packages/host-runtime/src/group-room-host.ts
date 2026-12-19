@@ -17,12 +17,15 @@ import {
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
   splitGroupMentionSegments,
+  type ClientInteraction,
   type GroupCliListEntry,
   type GroupCliListMember,
   type GroupCliListResult,
   type GroupCliRebindMemberParams,
   type GroupCliResetMemberParams,
+  type GroupInteractionQuestionAnswer,
   type GroupMember,
+  type GroupMemberInteractionEntry,
   type GroupMessage,
   type GroupPendingWake,
   type GroupResetEntry,
@@ -45,6 +48,8 @@ import {
   type GroupsInspectMemberConfigResult,
   type GroupsInspectUsageParams,
   type GroupsInspectUsageResult,
+  type GroupsListInteractionsParams,
+  type GroupsListInteractionsResult,
   type GroupsOpenLocalFileParams,
   type GroupsOpenLocalFileResult,
   type GroupsPostMessageParams,
@@ -55,11 +60,15 @@ import {
   type GroupsReadMessagesParams,
   type GroupsRebindMemberParams,
   type GroupsRebindMemberResult,
+  type GroupsRecordInteractionAnswerParams,
+  type GroupsRecordInteractionAnswerResult,
   type GroupsRemoveMemberParams,
   type GroupsResetMemberParams,
   type GroupsResetMemberResult,
   type GroupsResetMembersParams,
   type GroupsResetMembersResult,
+  type GroupsRespondInteractionParams,
+  type GroupsRespondInteractionResult,
   type GroupsStopParams,
   type GroupsStopResult,
   type GroupsUpdateMemberConfigParams,
@@ -88,6 +97,7 @@ import {
 } from "./delegation-worktree.js";
 import { resolvePathComparison, resolvePathComparisonKey } from "./delegation-worktree-paths.js";
 import { packGroupContextWithImages, type GroupMemberActivity } from "./group-context-packer.js";
+import { formatGroupQuestionAnswerMessage } from "./group-interactions.js";
 import { readGroupAttachmentImage, uploadGroupAttachment } from "./group-attachments.js";
 import { openGroupLocalFile, type GroupLocalFileOpener } from "./group-local-files.js";
 import {
@@ -144,6 +154,19 @@ export type GroupRoomStore = Pick<
   | "writeGroupMemory"
 >;
 
+export interface GroupMemberInteractionsAccess {
+  epoch(): string;
+  listForThread(
+    threadId: HostThreadId,
+  ): Promise<readonly ClientInteraction[]> | readonly ClientInteraction[];
+  respondForThread(input: {
+    readonly threadId: HostThreadId;
+    readonly requestId: string | number;
+    readonly epoch: string;
+    readonly result: unknown;
+  }): Promise<{ readonly resolved: boolean }>;
+}
+
 interface GroupRoomHostOptions extends GroupMemberThreads {
   store: GroupRoomStore;
   dataDir?: string | undefined;
@@ -184,6 +207,7 @@ interface GroupRoomHostOptions extends GroupMemberThreads {
   transientRetryDelaysMs?: readonly number[];
   memberConfig?: GroupMemberConfigAccess | undefined;
   memberUsage?: GroupMemberUsageAccess | undefined;
+  memberInteractions?: GroupMemberInteractionsAccess | undefined;
   /** Releases a local member's never-started draft Thread (no Native Session identity, no
    * Turns) when it leaves the roster; resolves false when the Thread must be kept. */
   discardUnstartedThread?(threadId: HostThreadId): Promise<boolean>;
@@ -237,6 +261,7 @@ interface StickyReplyTarget {
   readonly memberId: string;
   readonly bindingGeneration: number;
   readonly stopGeneration: number;
+  readonly turnId?: string | undefined;
   readonly isPrivate?: boolean | undefined;
 }
 interface PublishOptions {
@@ -440,6 +465,8 @@ export class GroupRoomHost {
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
   readonly #stickyReplies = new Map<string, StickyReplyTarget>();
+  readonly #recentRemoteTurns = new Map<string, StickyReplyTarget>();
+  readonly #recordedQuestionAnswers = new Set<string>();
   readonly #lastGroupWakeAtMs = new Map<string, number>();
   readonly #detachedStickyThreads = new Set<string>();
   readonly #directInputDetachedThreads = new Set<string>();
@@ -501,6 +528,8 @@ export class GroupRoomHost {
     this.#pending.clear();
     this.#flights.clear();
     this.#stickyReplies.clear();
+    this.#recentRemoteTurns.clear();
+    this.#recordedQuestionAnswers.clear();
     this.#lastGroupWakeAtMs.clear();
     this.#detachedStickyThreads.clear();
     this.#directInputDetachedThreads.clear();
@@ -593,6 +622,7 @@ export class GroupRoomHost {
 
   #detachStickyState(threadId: string): void {
     this.#stickyReplies.delete(threadId);
+    this.#recentRemoteTurns.delete(threadId);
     this.#clearCliPostedWithoutTurnForThread(threadId);
     this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
     this.#recordBoundedSet(this.#directInputDetachedThreads, threadId, MAX_DETACHED_STICKY_THREADS);
@@ -645,6 +675,7 @@ export class GroupRoomHost {
   forgetThread(threadId: string): void {
     if (this.#closed) return;
     this.#stickyReplies.delete(threadId);
+    this.#recentRemoteTurns.delete(threadId);
     this.#lastGroupWakeAtMs.delete(threadId);
     this.#clearCliPostedWithoutTurnForThread(threadId);
     this.#directInputDetachedThreads.delete(threadId);
@@ -658,6 +689,14 @@ export class GroupRoomHost {
   #invalidateStickyForRoomMember(roomId: string, memberId: string, threadId: string): void {
     this.#cliPostedWithoutTurn.delete(roomThreadKey(roomId, threadId));
     const existing = this.#stickyReplies.get(threadId);
+    const existingRemote = this.#recentRemoteTurns.get(threadId);
+    if (
+      existingRemote &&
+      existingRemote.roomId === roomId &&
+      existingRemote.memberId === memberId
+    ) {
+      this.#recentRemoteTurns.delete(threadId);
+    }
     if (existing !== undefined) {
       if (existing.roomId !== roomId || existing.memberId !== memberId) return;
       this.#stickyReplies.delete(threadId);
@@ -1323,6 +1362,192 @@ export class GroupRoomHost {
       line: input.line,
       column: input.column,
       opener: this.options.localFileOpener,
+    });
+  }
+
+  async listInteractions(
+    input: GroupsListInteractionsParams,
+  ): Promise<GroupsListInteractionsResult> {
+    const room = await this.#room(input.roomId);
+    const access = this.options.memberInteractions;
+    if (!access) return { roomId: room.roomId, interactions: [] };
+    const epoch = access.epoch();
+    const interactions: GroupMemberInteractionEntry[] = [];
+    for (const member of room.members) {
+      if (member.status === "removed" || member.hostId !== undefined) continue;
+      const pending = await access.listForThread(member.threadId);
+      for (const interaction of pending) {
+        interactions.push({
+          memberId: member.memberId,
+          threadId: member.threadId,
+          epoch,
+          interaction,
+        });
+      }
+    }
+    return { roomId: room.roomId, interactions };
+  }
+
+  async respondInteraction(
+    input: GroupsRespondInteractionParams,
+  ): Promise<GroupsRespondInteractionResult> {
+    const room = await this.#room(input.roomId);
+    const member = room.members.find(
+      (candidate) => candidate.memberId === input.memberId && candidate.status !== "removed",
+    );
+    if (!member) {
+      throw invalid("Target member is not an active seat in this Group Room");
+    }
+    if (member.hostId !== undefined) {
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        "Remote member interactions must be answered via their Peer host",
+      );
+    }
+    const access = this.options.memberInteractions;
+    if (!access) {
+      throw new DelegationControlError(
+        "UNSUPPORTED",
+        "Group interaction responses are unavailable on this Host",
+      );
+    }
+    return access.respondForThread({
+      threadId: member.threadId,
+      requestId: input.requestId,
+      epoch: input.epoch,
+      result: input.result,
+    });
+  }
+
+  async recordInteractionAnswer(
+    input: GroupsRecordInteractionAnswerParams,
+  ): Promise<GroupsRecordInteractionAnswerResult> {
+    const recorded = await this.recordQuestionAnswer({
+      threadKey: groupMemberThreadKey(input.hostId, input.threadId),
+      requestId: input.requestId,
+      ...(input.turnId !== undefined ? { turnId: input.turnId } : {}),
+      allowSticky: true,
+      items: input.items,
+    });
+    return { recorded };
+  }
+
+  #resolveQuestionWritebackTarget(
+    threadKey: string,
+    turnId: string | undefined,
+    allowSticky: boolean,
+    allowCompleting = false,
+  ): {
+    readonly roomId: string;
+    readonly memberId: string;
+    readonly bindingGeneration: number;
+    readonly stopGeneration: number;
+    readonly turnId?: string | undefined;
+    readonly isPrivate: boolean;
+  } | null {
+    if (allowSticky && turnId === undefined) return null;
+    const flight = this.#flights.get(threadKey);
+    if (flight) {
+      if (
+        flight.steered ||
+        flight.interrupted ||
+        (flight.completing && !allowCompleting) ||
+        this.#stoppingRooms.has(flight.wake.roomId) ||
+        this.#stopGeneration(flight.wake.roomId) !== flight.stopGeneration ||
+        this.#memberBindingGeneration(flight.wake.roomId, flight.wake.memberId) !==
+          flight.bindingGeneration
+      ) {
+        return null;
+      }
+      if (turnId === undefined || flight.turnId === turnId) {
+        return {
+          roomId: flight.wake.roomId,
+          memberId: flight.wake.memberId,
+          bindingGeneration: flight.bindingGeneration,
+          stopGeneration: flight.stopGeneration,
+          ...(flight.turnId !== undefined ? { turnId: flight.turnId } : {}),
+          isPrivate: flight.isPrivate === true,
+        };
+      }
+      if (!allowSticky) return null;
+    }
+    if (!allowSticky || !turnId || this.#detachedStickyThreads.has(threadKey)) {
+      return null;
+    }
+    const target = threadKey.includes("\0")
+      ? this.#validExplicitStickyTarget(threadKey, this.#recentRemoteTurns.get(threadKey))
+      : this.#validExplicitStickyTarget(threadKey);
+    if (!target || target.turnId !== turnId) return null;
+    return {
+      roomId: target.roomId,
+      memberId: target.memberId,
+      bindingGeneration: target.bindingGeneration,
+      stopGeneration: target.stopGeneration,
+      turnId: target.turnId,
+      isPrivate: target.isPrivate === true,
+    };
+  }
+
+  /**
+   * Passively records an answered member question into the Group Room timeline without waking
+   * any member or modifying relay/epoch state. Enforces active flight / sticky turn ownership,
+   * private visibility, and bounded idempotency.
+   */
+  async recordQuestionAnswer(input: {
+    readonly threadKey: string;
+    readonly requestId: string | number;
+    readonly turnId?: string | undefined;
+    readonly allowSticky?: boolean | undefined;
+    readonly items: readonly GroupInteractionQuestionAnswer[];
+  }): Promise<boolean> {
+    if (this.#closed) return false;
+    const match = this.#resolveQuestionWritebackTarget(
+      input.threadKey,
+      input.turnId,
+      input.allowSticky === true,
+    );
+    if (!match) return false;
+    const dedupeKey = JSON.stringify([match.roomId, input.threadKey, String(input.requestId)]);
+    if (this.#recordedQuestionAnswers.has(dedupeKey)) return false;
+    return this.#lock(match.roomId, async () => {
+      if (this.#closed || this.#recordedQuestionAnswers.has(dedupeKey)) return false;
+      const verified = this.#resolveQuestionWritebackTarget(
+        input.threadKey,
+        input.turnId ?? match.turnId,
+        true,
+        true,
+      );
+      if (
+        !verified ||
+        verified.roomId !== match.roomId ||
+        verified.memberId !== match.memberId ||
+        verified.bindingGeneration !== match.bindingGeneration ||
+        verified.stopGeneration !== match.stopGeneration ||
+        verified.isPrivate !== match.isPrivate ||
+        verified.turnId !== match.turnId
+      ) {
+        return false;
+      }
+      const room = await this.options.store.getGroupRoom(match.roomId);
+      const member = room?.members.find(
+        (candidate) =>
+          candidate.memberId === match.memberId &&
+          memberThreadKey(candidate) === input.threadKey &&
+          candidate.status !== "removed",
+      );
+      if (!room || !member) return false;
+      const content = formatGroupQuestionAnswerMessage(member.displayName, input.items);
+      if (!content) return false;
+      await this.#append(room, {
+        senderType: "user",
+        content,
+        mentionedMemberIds: [],
+        hopCount: 0,
+        ...(verified.isPrivate ? { visibleToMemberIds: [member.memberId] } : {}),
+      });
+      this.#recordBoundedSet(this.#recordedQuestionAnswers, dedupeKey, 512);
+      await this.#save(room);
+      return true;
     });
   }
 
@@ -3611,15 +3836,42 @@ export class GroupRoomHost {
     const mentioned = isPrivateAgentReply
       ? []
       : active.filter((m) => mentionAll || named.has(m.memberId));
-    if (isPrivateUserMessage && mentioned.length === 0) {
+    const hasExplicitTarget = mentionAll || parsed.addressed || input.targetMemberIds !== undefined;
+    let replyTargetMember: GroupMember | undefined;
+    if (!sender && !hasExplicitTarget && input.replyToSeq !== undefined) {
+      const { messages: replied } = await this.options.store.readGroupMessages(room.roomId, {
+        fromSeq: input.replyToSeq,
+        toSeq: input.replyToSeq,
+        limit: 1,
+      });
+      const repliedMessage = replied[0];
+      if (repliedMessage?.senderType === "agent" && repliedMessage.senderMemberId !== undefined) {
+        const candidate = active.find((m) => m.memberId === repliedMessage.senderMemberId);
+        if (
+          candidate &&
+          (!isPrivateUserMessage ||
+            isGroupMessageVisibleToMember(repliedMessage, candidate.memberId))
+        ) {
+          replyTargetMember = candidate;
+        }
+      }
+    }
+    const privateTargets = isPrivateUserMessage
+      ? mentioned.length > 0
+        ? mentioned
+        : replyTargetMember
+          ? [replyTargetMember]
+          : []
+      : [];
+    if (isPrivateUserMessage && privateTargets.length === 0) {
       throw invalid("Private messages must explicitly @mention at least one active member");
     }
     const visibleToMemberIds = isPrivateUserMessage
-      ? mentioned.map((m) => m.memberId)
+      ? privateTargets.map((m) => m.memberId)
       : isPrivateAgentReply && sender
         ? [sender.memberId]
         : undefined;
-    let targets = isPrivateAgentReply ? [] : mentioned;
+    let targets = isPrivateAgentReply ? [] : isPrivateUserMessage ? privateTargets : mentioned;
     if (
       !isPrivateAgentReply &&
       sender &&
@@ -3629,21 +3881,17 @@ export class GroupRoomHost {
       // In leader mode, non-leader members may only auto-wake the group leader (no peer-to-peer relays).
       targets = targets.filter((m) => m.memberId === room.leaderMemberId);
     }
-    if (
-      !sender &&
-      !isPrivateUserMessage &&
-      !mentionAll &&
-      !parsed.addressed &&
-      input.targetMemberIds === undefined
-    ) {
+    if (!sender && !isPrivateUserMessage && !hasExplicitTarget) {
       targets =
-        room.unmentionedMemberId !== undefined
-          ? active.filter((m) => m.memberId === room.unmentionedMemberId)
-          : room.unmentionedPolicy === "all"
-            ? active
-            : room.unmentionedPolicy === "last_speaker"
-              ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
-              : [];
+        replyTargetMember !== undefined
+          ? [replyTargetMember]
+          : room.unmentionedMemberId !== undefined
+            ? active.filter((m) => m.memberId === room.unmentionedMemberId)
+            : room.unmentionedPolicy === "all"
+              ? active
+              : room.unmentionedPolicy === "last_speaker"
+                ? active.filter((m) => m.memberId === room.lastSpeakerMemberId)
+                : [];
     }
     if (sender && !isPrivateAgentReply) {
       if (hasGroupNoReplyDirective(content)) {
@@ -4273,7 +4521,6 @@ export class GroupRoomHost {
         }
         delete flight.pendingSteerTurnIds;
         if (
-          prepared.member.hostId === undefined &&
           !this.#closed &&
           !flight.steered &&
           !flight.interrupted &&
@@ -4281,13 +4528,26 @@ export class GroupRoomHost {
           this.#stopGeneration(wake.roomId) === claimedStopGeneration &&
           this.#memberBindingGeneration(wake.roomId, wake.memberId) === prepared.bindingGeneration
         ) {
-          this.#bindStickyReply(threadId, {
+          const turnTarget: StickyReplyTarget = {
             roomId: wake.roomId,
             memberId: wake.memberId,
             bindingGeneration: prepared.bindingGeneration,
             stopGeneration: claimedStopGeneration,
+            turnId,
             ...(flight.isPrivate ? { isPrivate: true } : {}),
-          });
+          };
+          if (prepared.member.hostId === undefined) {
+            this.#bindStickyReply(threadId, turnTarget);
+          } else {
+            this.#detachedStickyThreads.delete(threadId);
+            this.#recentRemoteTurns.delete(threadId);
+            this.#recentRemoteTurns.set(threadId, turnTarget);
+            while (this.#recentRemoteTurns.size > MAX_STICKY_REPLIES) {
+              const oldest = this.#recentRemoteTurns.keys().next().value;
+              if (oldest === undefined) break;
+              this.#recentRemoteTurns.delete(oldest);
+            }
+          }
         }
         await this.#lock(wake.roomId, async () => {
           if (

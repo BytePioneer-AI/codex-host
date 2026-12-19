@@ -13,6 +13,7 @@ import {
   GROUPS_GET_METHOD,
   GROUPS_INSPECT_CWD_METHOD,
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -21,6 +22,7 @@ import {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_RESET_MEMBER_METHOD,
   GROUPS_RESET_MEMBERS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -33,6 +35,7 @@ import {
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import { DesktopChHostClient } from "../src/ch-host-client.ts";
+import { ChInteractions } from "../src/ch-interactions.ts";
 import { REMOTE_GROUPS_LIST_TIMEOUT_MS, WebGroups, remoteGroupRoomId } from "../src/groups.ts";
 import { PeerChHostClient } from "../src/peer-ch-host-client.ts";
 import { PeerHostClient } from "../src/peer-host-client.ts";
@@ -2427,4 +2430,281 @@ it("rejects private whispers targeting remote peer group rooms with groups/unsup
   } finally {
     groups.close();
   }
+});
+
+it("reconciles pending interactions for local and remote members on groups/get and proxies room interactions RPCs", async () => {
+  const HOST_ID = "remote-peer:int";
+  const REMOTE_MEMBER_ID = "33333333-3333-4333-8333-333333333333";
+  const mixedRoom: GroupRoom = {
+    ...ROOM,
+    members: [
+      MEMBER,
+      {
+        ...MEMBER,
+        memberId: REMOTE_MEMBER_ID,
+        hostId: HOST_ID,
+        threadId: "remote-thread-9",
+        handle: "remote-peer",
+        displayName: "Remote Peer",
+      },
+    ],
+  };
+  const reconciled: Array<{ hostId?: string | undefined; threadId: string }> = [];
+  const respondedCalls: Array<Record<string, unknown>> = [];
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async <T>(method: string, params?: Record<string, unknown>): Promise<T> => {
+        if (method === GROUPS_GET_METHOD) {
+          return { room: mixedRoom, messages: [], hasMore: false } as T;
+        }
+        if (method === GROUPS_LIST_INTERACTIONS_METHOD) {
+          return {
+            roomId: ROOM_ID,
+            interactions: [
+              {
+                memberId: MEMBER_ID,
+                threadId: "thread-1",
+                epoch: EPOCH,
+                interaction: {
+                  requestId: "req-1",
+                  threadId: "thread-1",
+                  kind: "question",
+                  interaction: {
+                    type: "question",
+                    questions: [
+                      {
+                        type: "choice",
+                        id: "q1",
+                        prompt: "Pick one?",
+                        multiple: false,
+                        allowOther: false,
+                        options: [{ value: "a", label: "Option A" }],
+                      },
+                    ],
+                  },
+                  request: { method: "item/tool/requestUserInput", params: {} },
+                },
+              },
+            ],
+          } as T;
+        }
+        if (method === GROUPS_RESPOND_INTERACTION_METHOD) {
+          respondedCalls.push(params ?? {});
+          return { resolved: true } as T;
+        }
+        throw new Error(`unexpected method: ${method}`);
+      },
+    },
+    { emit: () => undefined },
+    undefined,
+    {
+      reconcileMemberInteractions: (target) => reconciled.push(target),
+    },
+  );
+  groups.register(rpc);
+  try {
+    const got = await rpc.dispatch(GROUPS_GET_METHOD, { args: { roomId: ROOM_ID } });
+    assert.equal(got.ok, true);
+    assert.deepEqual(reconciled, [
+      { threadId: "thread-1" },
+      { hostId: HOST_ID, threadId: "remote-thread-9" },
+    ]);
+
+    const listed = await rpc.dispatch(GROUPS_LIST_INTERACTIONS_METHOD, {
+      args: { roomId: ROOM_ID },
+    });
+    assert.equal(listed.ok, true);
+    if (listed.ok) {
+      assert.equal((listed.value as { interactions: unknown[] }).interactions.length, 1);
+    }
+
+    const answered = await rpc.dispatch(GROUPS_RESPOND_INTERACTION_METHOD, {
+      args: {
+        roomId: ROOM_ID,
+        memberId: MEMBER_ID,
+        requestId: "req-1",
+        epoch: EPOCH,
+        result: { answers: { q1: { answers: ["Option A"] } } },
+      },
+    });
+    assert.equal(answered.ok, true);
+    assert.equal(respondedCalls.length, 1);
+  } finally {
+    groups.close();
+  }
+});
+
+it("invokes ChInteractions onQuestionAnswered only after successful non-cancelled question replies", async () => {
+  const events = new EventHub();
+  const captured: Array<{
+    sessionId: string;
+    threadId: string;
+    requestId: string | number;
+    turnId?: string | undefined;
+    items: readonly { prompt: string; answers: readonly string[]; skipped?: boolean | undefined }[];
+  }> = [];
+  const hostRespondCalls: unknown[] = [];
+  const pendingInvocations: Array<{
+    eventId: string;
+    event: string;
+    request: unknown;
+  }> = [];
+  const sink: StreamSink = {
+    id: "sink-1",
+    closed: false,
+    push(value: unknown) {
+      const record = value as {
+        type?: string;
+        eventId?: string;
+        event?: string;
+        request?: unknown;
+      };
+      if (record.type === "waterfall" && record.eventId && record.event) {
+        pendingInvocations.push({
+          eventId: record.eventId,
+          event: record.event,
+          request: record.request,
+        });
+      }
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+  };
+  events.handler({}, sink);
+  const interactions = new ChInteractions(
+    {
+      subscribe: () => () => {},
+      snapshot: async () => {
+        throw new Error("unexpected");
+      },
+      respond: async (payload) => {
+        hostRespondCalls.push(payload);
+      },
+      request: async () => ({}),
+    },
+    events,
+    () => {},
+    {
+      onQuestionAnswered: (event) => {
+        captured.push(event);
+      },
+    },
+  );
+  interactions.update(
+    {
+      cursor: { epoch: EPOCH, sequence: 1 },
+      activeTurnId: "turn-7",
+      thread: { id: "thread-r1", status: { type: "active" }, turns: [] },
+      turnsPage: { data: [], hasMore: false },
+      configuration: {},
+      queue: { items: [] },
+      interactions: [
+        {
+          requestId: "q-req-1",
+          threadId: "thread-r1",
+          kind: "question",
+          interaction: {
+            type: "question",
+            questions: [
+              {
+                type: "choice",
+                id: "q1",
+                prompt: "Choose color",
+                multiple: true,
+                allowOther: false,
+                options: [
+                  { value: "red", label: "Red" },
+                  { value: "blue", label: "Blue" },
+                ],
+              },
+            ],
+          },
+          request: {
+            method: "item/tool/requestUserInput",
+            params: { threadId: "thread-r1", turnId: "turn-7" },
+          },
+        },
+      ],
+    } as never,
+    "remote-session-1",
+  );
+  assert.equal(pendingInvocations.length, 1);
+  events.settle({
+    eventId: pendingInvocations[0]!.eventId,
+    outcome: {
+      kind: "resolved",
+      value: { answers: [{ id: "q1", selected: ["Red", "Blue"] }] },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(hostRespondCalls.length, 1);
+  assert.deepEqual(captured, [
+    {
+      sessionId: "remote-session-1",
+      threadId: "thread-r1",
+      requestId: "q-req-1",
+      turnId: "turn-7",
+      items: [{ prompt: "Choose color", answers: ["Red", "Blue"] }],
+    },
+  ]);
+  interactions.clear();
+});
+
+it("degrades gracefully when a legacy remote Peer returns -32601 for groups/interactions/list or respond", async () => {
+  const HOST_ID = "remote-peer:peer-legacy";
+  const REMOTE_ROOM_ID = "88888888-8888-4888-8888-888888888881";
+  const PROJECTED_ROOM_ID = remoteGroupRoomId(HOST_ID, REMOTE_ROOM_ID);
+  const peer = {
+    hostId: HOST_ID,
+    displayName: "Legacy Peer",
+    state: "connected",
+    online: true,
+    host: {
+      request: async () => {
+        const err = new Error("Unknown group room method") as Error & { code: number };
+        err.code = -32601;
+        throw err;
+      },
+    },
+  };
+  const rpc = new RpcRegistry();
+  const groups = new WebGroups(
+    {
+      request: async () => {
+        throw new Error("unexpected local call");
+      },
+    },
+    { emit: () => undefined },
+    {
+      peers: () => [peer],
+      peer: (hostId) => (hostId === HOST_ID ? peer : undefined),
+    },
+  );
+  groups.register(rpc);
+
+  const listResult = await rpc.dispatch(GROUPS_LIST_INTERACTIONS_METHOD, {
+    args: { roomId: PROJECTED_ROOM_ID },
+  });
+  assert.equal(listResult.ok, true);
+  if (listResult.ok) {
+    assert.deepEqual(listResult.value, { roomId: PROJECTED_ROOM_ID, interactions: [] });
+  }
+
+  const respondResult = await rpc.dispatch(GROUPS_RESPOND_INTERACTION_METHOD, {
+    args: {
+      roomId: PROJECTED_ROOM_ID,
+      memberId: MEMBER_ID,
+      requestId: "req-legacy",
+      epoch: "epoch-1",
+      result: { answers: {} },
+    },
+  });
+  assert.equal(respondResult.ok, false);
+  if (!respondResult.ok) {
+    assert.equal(respondResult.error.code, "groups/unsupported");
+    assert.match(respondResult.error.message, /Legacy Peer/);
+  }
+  groups.close();
 });

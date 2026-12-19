@@ -25,8 +25,11 @@ import {
   type GitHubStarPromptState,
   type GitHubStarState,
   GROUPS_CHANGED_EVENT,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
   GROUPS_RPC_METHODS,
   HOST_EXTENSIONS_RPC,
+  THREAD_QUESTIONS_UPDATED_METHOD,
   ROLES_AVATAR_METHOD,
   ROLES_CATALOG_METHOD,
   ROLES_CHANGED_EVENT,
@@ -511,6 +514,7 @@ export interface RendererModelClient extends Partial<RendererSessionImportClient
     params?: Record<string, unknown>,
   ): Promise<T>;
   subscribeGroupsChanged?(listener: (params: { roomId?: string }) => void): () => void;
+  subscribeInteractionsChanged?(listener: (params: { threadId?: string }) => void): () => void;
   subscribeRolesChanged?(listener: () => void): () => void;
   subscribeThreadTreeChanged?(listener: () => void): () => void;
 }
@@ -1514,6 +1518,29 @@ export function createRendererModelClient(
         listener(roomId !== undefined ? { roomId } : {});
       });
     },
+    subscribeInteractionsChanged(listener: (params: { threadId?: string }) => void): () => void {
+      const notifications = notificationTarget(source);
+      if (!notifications?.addNotificationCallback) return () => {};
+      const methods = [
+        THREAD_QUESTIONS_UPDATED_METHOD,
+        "item/tool/requestUserInput",
+        "serverRequest/resolved",
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "mcpServer/elicitation/request",
+      ];
+      const unsubscribers = methods.map((method) =>
+        notifications.addNotificationCallback!(method, (notification) => {
+          if (!isRecord(notification) || notification.method !== method) return;
+          const params = isRecord(notification.params) ? notification.params : {};
+          const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+          listener(threadId !== undefined ? { threadId } : {});
+        }),
+      );
+      return () => {
+        for (const unsubscribe of unsubscribers) unsubscribe();
+      };
+    },
     subscribeRolesChanged(listener: () => void): () => void {
       const notifications = notificationTarget(source);
       if (!notifications?.addNotificationCallback) return () => {};
@@ -1535,6 +1562,8 @@ export function createRendererModelClient(
 
 const ALLOWED_DESKTOP_SURFACE_METHODS: ReadonlySet<string> = new Set([
   ...GROUPS_RPC_METHODS,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
   HARNESS_INSPECT_METHOD,
   ROLES_LIST_METHOD,
   ROLES_GET_METHOD,

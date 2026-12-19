@@ -492,4 +492,52 @@ describe("workspace-controller thread section contracts", () => {
     expect(model.getSnapshot().threadSections).toEqual(sections);
     expect(model.getSnapshot().threadSectionsV1).toBe(true);
   });
+
+  it("omits scope on the wire for tree archives and applies the full returned archive set", async () => {
+    const schema = strictSchema(descriptor("archiveSession").parameters[0]!.codec);
+    const sent: unknown[] = [];
+    const parent = "parent" as SessionId;
+    const loadedChild = "loaded-child" as SessionId;
+    const unloadedChild = "unloaded-child" as SessionId;
+    const other = "other" as SessionId;
+    const model = new ClientWorkspaceModel({
+      archiveSession: async (request: unknown) => {
+        schema.parse(request);
+        sent.push(request);
+        return {
+          ok: true as const,
+          value: { archivedSessionIds: [parent, loadedChild, unloadedChild] },
+        };
+      },
+    } as unknown as WorkspaceRemote);
+    model.replacePinned([parent, loadedChild, other]);
+
+    const result = await model.archiveSession(parent, { scope: "tree" });
+    expect(result.ok).toBe(true);
+    expect(sent).toEqual([{ sessionId: parent }]);
+    expect(model.getSnapshot().archivedSessionIds).toEqual([parent, loadedChild, unloadedChild]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([other]);
+  });
+
+  it("keeps scope: single by default and only installs the requested session", async () => {
+    const schema = strictSchema(descriptor("archiveSession").parameters[0]!.codec);
+    const sent: unknown[] = [];
+    const parent = "parent" as SessionId;
+    const staleOther = "stale-other" as SessionId;
+    const model = new ClientWorkspaceModel({
+      archiveSession: async (request: unknown) => {
+        schema.parse(request);
+        sent.push(request);
+        return {
+          ok: true as const,
+          value: { archivedSessionIds: [parent, staleOther] },
+        };
+      },
+    } as unknown as WorkspaceRemote);
+
+    const result = await model.archiveSession(parent);
+    expect(result.ok).toBe(true);
+    expect(sent).toEqual([{ sessionId: parent, scope: "single" }]);
+    expect(model.getSnapshot().archivedSessionIds).toEqual([parent]);
+  });
 });

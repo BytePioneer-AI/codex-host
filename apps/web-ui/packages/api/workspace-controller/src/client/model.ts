@@ -241,26 +241,37 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    */
   archiveSession(
     sessionId: WorkspaceArchiveSessionRequest["sessionId"],
-    options: Pick<WorkspaceArchiveSessionRequest, "stopActivity"> = {},
+    options: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" } = {},
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
     const pending = this.pendingArchives.get(sessionId);
     if (pending !== undefined) return pending.promise;
     this.archiveRequestSeq++;
+    const scope = options.scope ?? "single";
     const request: { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> } = {
       observed: false,
       promise: Promise.resolve().then(async () => {
         try {
           const result = await this.remote.archiveSession({
             sessionId,
-            scope: "single",
+            ...(scope === "single" ? { scope: "single" } : {}),
             ...(options.stopActivity === true ? { stopActivity: true } : {}),
           });
           if (result.ok && this.pendingArchives.get(sessionId) === request && !request.observed) {
-            // Apply this write only: complete unary sets can predate other writes or frames.
-            if (result.value.archivedSessionIds.includes(sessionId)) {
-              this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+            if (scope === "tree") {
+              const returned = new Set(result.value.archivedSessionIds);
+              this.installArchived([
+                ...new Set([...this.archivedSessionIds, ...result.value.archivedSessionIds]),
+              ]);
+              this.installPinned(
+                this.pinnedSessionIds.filter((id) => id !== sessionId && !returned.has(id)),
+              );
+            } else {
+              // Apply this write only: complete unary sets can predate other writes or frames.
+              if (result.value.archivedSessionIds.includes(sessionId)) {
+                this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+              }
+              this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
             }
-            this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
           }
           return result;
         } finally {

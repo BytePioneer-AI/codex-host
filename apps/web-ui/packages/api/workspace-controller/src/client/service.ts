@@ -93,7 +93,7 @@ export interface IWorkspaces {
    */
   archiveSession(
     sessionId: SessionId,
-    options?: { readonly stopActivity?: boolean },
+    options?: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" },
   ): Promise<void>;
   /**
    * Unarchive a Session from the archived Session list.
@@ -196,7 +196,7 @@ export class WorkspaceController extends Service implements IWorkspaces {
 
   async archiveSession(
     sessionId: SessionId,
-    options: { readonly stopActivity?: boolean } = {},
+    options: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" } = {},
   ): Promise<void> {
     const result = await this.model.archiveSession(sessionId, options);
     if (!result.ok) throw new WorkspaceArchiveError(result.error);

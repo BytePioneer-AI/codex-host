@@ -187,7 +187,7 @@ export interface UiWorkspace {
    */
   archiveSession(
     sessionId: SessionId,
-    options?: { readonly stopActivity?: boolean },
+    options?: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" },
   ): Promise<void>;
   /**
    * Unarchive a Session, restoring it to its recorded Workspace position.
@@ -1141,10 +1141,35 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   async archiveSession(
     sessionId: SessionId,
-    options: { readonly stopActivity?: boolean } = {},
+    options: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" } = {},
   ): Promise<void> {
-    await this.workspaces.archiveSession(sessionId, options);
-    if (this.mainReference?.sessionId === sessionId) this.clearMain();
+    try {
+      await this.workspaces.archiveSession(sessionId, options);
+    } catch (error) {
+      if (
+        this.mainReference &&
+        error instanceof Error &&
+        error.name === "WorkspaceArchiveError" &&
+        (error as { rpcError?: { code?: unknown } }).rpcError?.code === "session/archive-partial" &&
+        (this.mainReference.sessionId === sessionId ||
+          this.workspaces.list
+            .getSnapshot()
+            .archivedSessionIds.includes(this.mainReference.sessionId))
+      ) {
+        this.clearMain();
+      }
+      throw error;
+    }
+    if (
+      this.mainReference &&
+      (this.mainReference.sessionId === sessionId ||
+        (options.scope === "tree" &&
+          this.workspaces.list
+            .getSnapshot()
+            .archivedSessionIds.includes(this.mainReference.sessionId)))
+    ) {
+      this.clearMain();
+    }
   }
 
   async unarchiveSession(sessionId: SessionId): Promise<void> {

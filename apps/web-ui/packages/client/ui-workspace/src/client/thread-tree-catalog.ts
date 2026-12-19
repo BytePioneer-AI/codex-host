@@ -58,6 +58,28 @@ export function archiveCandidates(
   return result;
 }
 
+/** Unarchived delegation-tree descendants reported by the server but not loaded into `list.byId`. */
+export function unloadedArchiveDescendantCount(
+  list: SessionListState,
+  parent: SessionId,
+  archived: ReadonlySet<SessionId>,
+): number {
+  const rawServerCount = list.byId[parent]?.projectionValues?.threadTreeDescendantCount;
+  if (
+    typeof rawServerCount !== "number" ||
+    !Number.isFinite(rawServerCount) ||
+    rawServerCount <= 0
+  ) {
+    return 0;
+  }
+  let loadedTreeCount = 0;
+  for (const descendant of sessionDescendantIds(list, parent, false)) {
+    const id = SessionId(descendant);
+    if (!archived.has(id) && list.byId[id]) loadedTreeCount++;
+  }
+  return Math.max(0, Math.floor(rawServerCount) - loadedTreeCount);
+}
+
 /**
  * Collect display-tree descendants for a parent deletion in post-order (deepest leaves first)
  * so deleting children before their parent leaves no dangling attachments.

@@ -2826,6 +2826,7 @@ export class ChSessions {
   private async setArchived(
     sessionId: string,
     archived: boolean,
+    options?: { refuseActive?: boolean },
   ): Promise<"archived" | "deleted" | "superseded"> {
     const id = this.id(sessionId);
     const operation = Symbol();
@@ -2840,6 +2841,9 @@ export class ChSessions {
         const { thread, harnessId } = await this.readThread(id);
         this.rows.set(id, thread);
         this.threads.setHarness(id, harnessId);
+      }
+      if (archived && options?.refuseActive && this.rows.get(id)?.status.type === "active") {
+        throw new RpcError("workspace/session-active", "Child Session is active.");
       }
       const owner = await this.readOwnership(id);
       if (this.archiveOperations.get(id) !== operation) {
@@ -4484,9 +4488,12 @@ export class ChSessions {
       ["session/unarchive", false],
     ] as const)
       rpc.register(method, async (args) => {
-        const { sessionId, scope } = requestOf<{ sessionId: string; scope?: "single" }>(args);
+        const { sessionId, scope } = requestOf<{
+          sessionId: string;
+          scope?: "single" | "tree";
+        }>(args);
         const id = this.id(sessionId);
-        if (scope !== undefined && scope !== "single")
+        if (scope !== undefined && scope !== "single" && scope !== "tree")
           throw new RpcError("session/archive-invalid", "Invalid archive scope.");
         this.archiveOperations.delete(id);
         try {
@@ -4506,7 +4513,9 @@ export class ChSessions {
               archived,
               new Set(this.workspaces.localArchivedSessionIds()),
               async (member) => {
-                await this.setArchived(member, archived);
+                await this.setArchived(member, archived, {
+                  refuseActive: archived && member !== id,
+                });
               },
             );
           }

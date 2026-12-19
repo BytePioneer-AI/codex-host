@@ -67,7 +67,8 @@ export function subagentIdentity(thread: object): SubagentIdentity {
   };
   const spawn = directSpawnSource(record.source);
   const nickname = nonEmptyString(record.agentNickname) ?? nonEmptyString(spawn?.agent_nickname);
-  const role = nonEmptyString(record.agentRole) ?? nonEmptyString(spawn?.agent_role);
+  const rawRole = nonEmptyString(record.agentRole) ?? nonEmptyString(spawn?.agent_role);
+  const role = rawRole !== undefined && rawRole.toLowerCase() !== "default" ? rawRole : undefined;
   const pathLabel = agentPathLeaf(record.agentPath) ?? agentPathLeaf(spawn?.agent_path);
   const parentThreadId =
     nonEmptyString(record.parentThreadId) ?? nonEmptyString(spawn?.parent_thread_id);

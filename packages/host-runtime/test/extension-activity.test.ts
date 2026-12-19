@@ -144,7 +144,7 @@ it("keeps the previous defaults when a native subagent identity is unavailable",
           modelProvider: "openai",
           name: null,
           agentNickname: null,
-          agentRole: null,
+          agentRole: "default",
           agentPath: null,
           source: { subAgent: { other: "subAgentOther" } },
         },
@@ -155,6 +155,34 @@ it("keeps the previous defaults when a native subagent identity is unavailable",
   activity.start();
   events.changed("anonymous-subagent", "turn/started");
   await expect.poll(() => activity.read().sessions[0]?.threadId).toBe("anonymous-subagent");
+  expect(activity.read().sessions[0]?.title).toBe("");
+  expect(activity.read().sessions[0]?.parentThreadId).toBeUndefined();
+  expect(activity.read().sessions[0]?.agentNickname).toBeUndefined();
+  expect(activity.read().sessions[0]?.agentRole).toBeUndefined();
+});
+
+it("does not expose subagent identity for an external codexhost session", async () => {
+  const events = new ClientChannelEvents();
+  const readSnapshot = vi.fn(
+    async () =>
+      ({
+        ...snapshot(true),
+        thread: {
+          ...snapshot(true).thread,
+          id: "external-subagent",
+          modelProvider: "codexhost",
+          name: null,
+          agentNickname: "Gauss",
+          agentRole: "reviewer",
+          parentThreadId: "parent-1",
+        },
+      }) as unknown as ClientThreadSnapshot,
+  );
+  const activity = new ExtensionActivity({ events, snapshot: readSnapshot });
+  cleanup.push(() => activity.close());
+  activity.start();
+  events.changed("external-subagent", "turn/started");
+  await expect.poll(() => activity.read().sessions[0]?.threadId).toBe("external-subagent");
   expect(activity.read().sessions[0]?.title).toBe("");
   expect(activity.read().sessions[0]?.parentThreadId).toBeUndefined();
   expect(activity.read().sessions[0]?.agentNickname).toBeUndefined();

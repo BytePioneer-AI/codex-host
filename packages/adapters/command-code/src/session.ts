@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type {
   CreateElicitationResponse,
@@ -46,7 +45,7 @@ import {
 import { COMMAND_CODE_HARNESS_ID } from "./command.js";
 import type { CommandCodeConnection } from "./connection.js";
 import { CommandCodeError, commandCodeError, rejected } from "./errors.js";
-import { findNewCommandCodeTurnKey, readCommandCodeTurnKeys } from "./history.js";
+import { CommandCodeTranscriptReader } from "./history.js";
 import { interceptCommandCodePermission } from "./interactions.js";
 import {
   commandCodeCapabilities,
@@ -117,6 +116,7 @@ export class CommandCodeSession implements HarnessSession {
   readonly #submitted = new Set<string>();
   readonly #environment: NodeJS.ProcessEnv;
   readonly #cwd: string;
+  readonly #transcript: CommandCodeTranscriptReader;
   readonly #onClose: () => void;
   #active: ActiveTurn | undefined;
   #configuring = false;
@@ -147,6 +147,11 @@ export class CommandCodeSession implements HarnessSession {
   ) {
     this.#environment = options.environment;
     this.#cwd = options.cwd;
+    this.#transcript = new CommandCodeTranscriptReader(
+      options.environment,
+      options.cwd,
+      connection.sessionId,
+    );
     this.#history = options.history;
     this.#onClose = options.onClose;
     this.initialState = {
@@ -309,30 +314,6 @@ export class CommandCodeSession implements HarnessSession {
     return { ok: true, value: { turnId: command.turnId } };
   }
 
-  async #waitForTurnKey(
-    baseline: ReadonlySet<string>,
-    timeoutMs: number,
-  ): Promise<string | undefined> {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      if (this.#closing) return undefined;
-      try {
-        const key = await findNewCommandCodeTurnKey(
-          this.#environment,
-          this.#cwd,
-          this.connection.sessionId,
-          baseline,
-        );
-        if (key) return key;
-      } catch {
-        // Transcript may be between writes; keep polling until the deadline.
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) return undefined;
-      await delay(Math.min(50, remaining));
-    }
-  }
-
   async #run(active: ActiveTurn): Promise<void> {
     const { turnId, input } = active.command;
     const emit = (event: HostEvent) => this.#emit(event);
@@ -349,13 +330,7 @@ export class CommandCodeSession implements HarnessSession {
       if (active.cancelled) {
         outcome = { status: "cancelled" };
       } else {
-        baseline = new Set(
-          await readCommandCodeTurnKeys(
-            this.#environment,
-            this.#cwd,
-            this.connection.sessionId,
-          ).catch(() => []),
-        );
+        baseline = new Set(await this.#transcript.currentKeys().catch(() => new Set<string>()));
         if (active.cancelled) {
           outcome = { status: "cancelled" };
         } else {
@@ -385,13 +360,18 @@ export class CommandCodeSession implements HarnessSession {
             };
           }
           if (outcome.status === "succeeded") {
-            identityKey = await this.#waitForTurnKey(
+            identityKey = await this.#transcript.waitForNewKey(
               baseline,
               isSlashCommandText(text) ? SLASH_IDENTITY_WAIT_MS : IDENTITY_WAIT_MS,
+              () => this.#closing !== undefined,
             );
             if (!identityKey && isSlashCommandText(text)) ephemeral = true;
           } else {
-            identityKey = await this.#waitForTurnKey(baseline, FAILED_IDENTITY_WAIT_MS);
+            identityKey = await this.#transcript.waitForNewKey(
+              baseline,
+              FAILED_IDENTITY_WAIT_MS,
+              () => this.#closing !== undefined,
+            );
           }
         }
       }
@@ -400,9 +380,9 @@ export class CommandCodeSession implements HarnessSession {
       if (this.connection.acp.isClosedOrFaulted && !this.#closing) fault = failure;
       outcome = active.cancelled ? { status: "cancelled" } : { status: "failed", error: failure };
       if (promptStarted) {
-        identityKey = await this.#waitForTurnKey(baseline, FAILED_IDENTITY_WAIT_MS).catch(
-          () => undefined,
-        );
+        identityKey = await this.#transcript
+          .waitForNewKey(baseline, FAILED_IDENTITY_WAIT_MS, () => this.#closing !== undefined)
+          .catch(() => undefined);
       }
     }
     this.#interactions.cancelAll();

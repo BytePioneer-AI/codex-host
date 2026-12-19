@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CommandCodeError,
+  CommandCodeTranscriptReader,
   findNewCommandCodeTurnKey,
   parseCommandCodeTranscript,
   readCommandCodeSnapshot,
@@ -279,6 +280,78 @@ describe("Command Code transcript history", () => {
     expect(second.completedAtMs).toBe(Date.parse("2026-01-01T00:00:10.000Z"));
   });
 
+  it("preserves failed tool_result outcomes from is_error", () => {
+    const lines = [
+      {
+        type: "session",
+        version: 3,
+        id: SESSION_ID,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        cwd: "C:\work\project",
+      },
+      {
+        type: "message",
+        id: "entry-u1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "fail" }],
+          meta: { source: "user", messageId: "user-fail" },
+        },
+      },
+      {
+        type: "message",
+        id: "entry-a1",
+        timestamp: "2026-01-01T00:00:01.000Z",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "shell-fail",
+              name: "shell_command",
+              input: { command: "exit 1" },
+            },
+          ],
+          meta: { source: "model", messageId: "assistant-fail" },
+        },
+      },
+      {
+        type: "message",
+        id: "entry-t1",
+        timestamp: "2026-01-01T00:00:02.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "shell-fail",
+              is_error: true,
+              content: [{ type: "text", text: "Exit code: 1\nboom" }],
+            },
+          ],
+          meta: { source: "tool", messageId: "tool-fail" },
+        },
+      },
+    ];
+    const snapshot = parseCommandCodeTranscript(
+      SESSION_ID,
+      `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+    );
+    const item = snapshot.turns[0]?.items[0];
+    expect(item).toMatchObject({
+      item: {
+        type: "commandExecution",
+        command: "exit 1",
+        output: "Exit code: 1\nboom",
+      },
+      outcome: {
+        status: "failed",
+        error: { code: "nativeFailure", message: expect.stringContaining("Exit code: 1") },
+      },
+    });
+  });
+
   it("rejects malformed headers and unsupported transcript versions", () => {
     expect(() => parseCommandCodeTranscript(SESSION_ID, "")).toThrow(CommandCodeError);
     expect(() =>
@@ -338,5 +411,22 @@ describe("Command Code transcript history", () => {
     expect(await findNewCommandCodeTurnKey(environment, cwd, SESSION_ID, baseline)).toBe(
       "u:user-3",
     );
+    const reader = new CommandCodeTranscriptReader(environment, cwd, SESSION_ID);
+    const readerBaseline = await reader.currentKeys();
+    expect([...readerBaseline]).toEqual(["u:user-1", "u:user-2", "u:user-3"]);
+    const appended = JSON.stringify({
+      type: "message",
+      id: "entry-u4",
+      timestamp: "2026-01-01T00:00:12.000Z",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "Fourth" }],
+        meta: { source: "user", messageId: "user-4" },
+      },
+    });
+    await appendFile(file, appended.slice(0, 20));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await appendFile(file, `${appended.slice(20)}\n`);
+    expect(await reader.waitForNewKey(readerBaseline, 1_000, () => false)).toBe("u:user-4");
   });
 });

@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
-import { readFile, readdir } from "node:fs/promises";
+import { open, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { acpFileChanges } from "@codexhost/adapter-acp";
 import {
   harnessModelRefSchema,
@@ -166,8 +167,22 @@ function snapshotToolItem(
   };
 }
 
-function withToolResult(snapshot: HostItemSnapshot, text: string | undefined): HostItemSnapshot {
+function withToolResult(
+  snapshot: HostItemSnapshot,
+  text: string | undefined,
+  isError = false,
+): HostItemSnapshot {
   const item = snapshot.item;
+  const outcome = isError
+    ? {
+        status: "failed" as const,
+        error: {
+          code: "nativeFailure" as const,
+          message: text?.trim() ? text.trim().slice(0, 512) : "Command Code tool failed",
+          retryable: false,
+        },
+      }
+    : ({ status: "succeeded" } as const);
   const output =
     text === undefined
       ? undefined
@@ -186,16 +201,16 @@ function withToolResult(snapshot: HostItemSnapshot, text: string | undefined): H
               outputTruncated: text.length > OUTPUT_LIMIT,
             }),
       },
-      outcome: { status: "succeeded" },
+      outcome,
     };
   }
   if (item.type === "toolExecution" || item.type === "mcpToolCall" || item.type === "webSearch") {
     return {
       item: { ...item, ...(output ? { output } : {}) },
-      outcome: { status: "succeeded" },
+      outcome,
     };
   }
-  return { item, outcome: { status: "succeeded" } };
+  return { item, outcome };
 }
 
 function messageMeta(value: unknown): Record<string, unknown> {
@@ -376,7 +391,11 @@ export function parseCommandCodeTranscript(sessionId: string, content: string): 
             if (!tool) continue;
             const snapshot = current.items[tool.index];
             if (!snapshot) continue;
-            current.items[tool.index] = withToolResult(snapshot, toolResultText(block.content));
+            current.items[tool.index] = withToolResult(
+              snapshot,
+              toolResultText(block.content),
+              block.is_error === true || block.isError === true,
+            );
             tool.resolved = true;
           }
         }
@@ -471,11 +490,41 @@ export interface CommandCodeTranscriptLocation {
   content: string;
 }
 
-export async function locateCommandCodeTranscript(
+async function transcriptHeaderMatches(
+  file: string,
+  sessionId: string,
+  cwd: string,
+): Promise<boolean> {
+  let handle;
+  try {
+    handle = await open(file, "r");
+  } catch {
+    return false;
+  }
+  try {
+    const buffer = Buffer.alloc(16 * 1024);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead <= 0) return false;
+    const first = buffer.subarray(0, bytesRead).toString("utf8").split(/\r?\n/u, 1)[0] ?? "";
+    let header: Record<string, unknown> | undefined;
+    try {
+      header = record(JSON.parse(first));
+    } catch {
+      return false;
+    }
+    if (!header || header.type !== "session" || header.id !== sessionId) return false;
+    const storedCwd = typeof header.cwd === "string" ? header.cwd : undefined;
+    return !cwd || Boolean(storedCwd && sameWorkspacePath(storedCwd, cwd));
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+export async function locateCommandCodeTranscriptFile(
   environment: NodeJS.ProcessEnv,
   cwd: string,
   sessionId: string,
-): Promise<CommandCodeTranscriptLocation | undefined> {
+): Promise<string | undefined> {
   if (!isSessionId(sessionId)) return undefined;
   const projects = path.join(commandCodeHome(environment), ".commandcode", "projects");
   let entries;
@@ -487,25 +536,23 @@ export async function locateCommandCodeTranscript(
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const file = path.join(projects, entry.name, `${sessionId}.jsonl`);
-    let content: string;
-    try {
-      content = await readFile(file, "utf8");
-    } catch {
-      continue;
-    }
-    const first = content.split(/\r?\n/u, 1)[0] ?? "";
-    let header: Record<string, unknown> | undefined;
-    try {
-      header = record(JSON.parse(first));
-    } catch {
-      continue;
-    }
-    if (!header || header.type !== "session" || header.id !== sessionId) continue;
-    const storedCwd = typeof header.cwd === "string" ? header.cwd : undefined;
-    if (cwd && (!storedCwd || !sameWorkspacePath(storedCwd, cwd))) continue;
-    return { file, content };
+    if (await transcriptHeaderMatches(file, sessionId, cwd)) return file;
   }
   return undefined;
+}
+
+export async function locateCommandCodeTranscript(
+  environment: NodeJS.ProcessEnv,
+  cwd: string,
+  sessionId: string,
+): Promise<CommandCodeTranscriptLocation | undefined> {
+  const file = await locateCommandCodeTranscriptFile(environment, cwd, sessionId);
+  if (!file) return undefined;
+  try {
+    return { file, content: await readFile(file, "utf8") };
+  } catch {
+    return undefined;
+  }
 }
 
 export async function readCommandCodeSnapshot(
@@ -573,4 +620,128 @@ export async function findNewCommandCodeTurnKey(
   const located = await locateCommandCodeTranscript(environment, cwd, sessionId);
   if (!located) return undefined;
   return userTurnKeys(located.content).find((key) => !baseline.has(key));
+}
+
+/** Incrementally reads appended native transcript bytes for one live Session. */
+export class CommandCodeTranscriptReader {
+  #file: string | undefined;
+  #offset = 0;
+  #pending = Buffer.alloc(0);
+  #keys = new Set<string>();
+  #usedKeys = new Set<string>();
+  #turnIndex = 0;
+  #sawHeader = false;
+
+  constructor(
+    readonly environment: NodeJS.ProcessEnv,
+    readonly cwd: string,
+    readonly sessionId: string,
+  ) {}
+
+  #reset(): void {
+    this.#offset = 0;
+    this.#pending = Buffer.alloc(0);
+    this.#keys = new Set();
+    this.#usedKeys = new Set();
+    this.#turnIndex = 0;
+    this.#sawHeader = false;
+  }
+
+  #consume(line: Buffer): void {
+    const text = line.toString("utf8").replace(/\r$/u, "").trim();
+    if (!text) return;
+    let entry: Record<string, unknown> | undefined;
+    try {
+      entry = record(JSON.parse(text));
+    } catch {
+      return;
+    }
+    if (!entry) return;
+    if (!this.#sawHeader) {
+      if (entry.type === "session" && entry.id === this.sessionId) this.#sawHeader = true;
+      return;
+    }
+    if (entry.type !== "message") return;
+    const message = record(entry.message);
+    if (!message) return;
+    const meta = messageMeta(message.meta);
+    if (meta.isMeta === true || meta.isSummary === true) return;
+    if (!isFreshUserMessage(message.role, message.content, meta)) return;
+    let key = userTurnKey(entry, meta, this.#turnIndex);
+    if (this.#usedKeys.has(key)) key = `${key}:${this.#turnIndex}`;
+    this.#usedKeys.add(key);
+    this.#keys.add(key);
+    this.#turnIndex += 1;
+  }
+
+  async #scan(): Promise<void> {
+    if (!this.#file) {
+      this.#file = await locateCommandCodeTranscriptFile(
+        this.environment,
+        this.cwd,
+        this.sessionId,
+      );
+      if (!this.#file) return;
+    }
+    let handle;
+    try {
+      handle = await open(this.#file, "r");
+    } catch {
+      return;
+    }
+    try {
+      const stats = await handle.stat();
+      if (stats.size < this.#offset) this.#reset();
+      if (stats.size === this.#offset) return;
+      const length = stats.size - this.#offset;
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, this.#offset);
+      if (bytesRead <= 0) return;
+      this.#offset += bytesRead;
+      const chunk = buffer.subarray(0, bytesRead);
+      const data = this.#pending.length ? Buffer.concat([this.#pending, chunk]) : chunk;
+      const lines: Buffer[] = [];
+      let start = 0;
+      for (let index = 0; index < data.length; index += 1) {
+        if (data[index] !== 10) continue;
+        lines.push(data.subarray(start, index));
+        start = index + 1;
+      }
+      this.#pending = Buffer.from(data.subarray(start));
+      for (const line of lines) this.#consume(line);
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+  }
+
+  async currentKeys(): Promise<Set<string>> {
+    await this.#scan();
+    return new Set(this.#keys);
+  }
+
+  async findNewKey(baseline: ReadonlySet<string>): Promise<string | undefined> {
+    await this.#scan();
+    for (const key of this.#keys) if (!baseline.has(key)) return key;
+    return undefined;
+  }
+
+  async waitForNewKey(
+    baseline: ReadonlySet<string>,
+    timeoutMs: number,
+    isClosing: () => boolean,
+  ): Promise<string | undefined> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      if (isClosing()) return undefined;
+      try {
+        const key = await this.findNewKey(baseline);
+        if (key) return key;
+      } catch {
+        // Transcript may be between writes; keep polling until the deadline.
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return undefined;
+      await delay(Math.min(50, remaining));
+    }
+  }
 }

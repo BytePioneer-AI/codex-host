@@ -22,7 +22,7 @@
 | A4 | 创建 Session | 必做 | P0 | 支持 | `src/command-code-adapter.ts`（`open`）、`src/connection.ts` | 真实 CLI `session/new` 返回 115 个 Model、5 个权限模式；夹具覆盖创建与配置应用 | ACP `session/new`；每个 Session 一个进程 |
 | A5 | 执行 Turn | 必做 | P0 | 支持 | `src/session.ts`（`#run`）、`src/projection.ts` | 夹具（合成 CLI + ACP）覆盖文本、思考、命令、文件变更、审批与提问；未在登录态完成真实 Model Turn | 文本/思考流、工具与 diff、`usage_update`；真实账号实测 Prompt 返回 `400 insufficient credits` 并映射为 `quotaExhausted` |
 | A6 | 取消 | 必做 | P0 | 支持 | `src/session.ts`（`#cancel`、`#run`） | 夹具覆盖写出 Prompt 前取消与流式输出中取消 | 发出前取消不发原生请求；进行中发送 `session/cancel`，10 秒未结算则关闭进程；已结算后取消不改变结果 |
-| A7 | 只读快照 | 必做 | P0 | 支持 | `src/history.ts`、`src/session.ts`（`readSnapshot`）、`src/command-code-adapter.ts`（`readSnapshot`） | `command-code-history.test.ts`；真实历史 `b01b985a…` 读取 4 个 Turn；夹具恢复后冷读一致 | 直接解析 `~/.commandcode/projects/<project>/<sessionId>.jsonl`（V3）；不启动 CLI |
+| A7 | 只读快照 | 必做 | P0 | 支持 | `src/history.ts`、`src/session.ts`（`readSnapshot`）、`src/command-code-adapter.ts`（`readSnapshot`） | `command-code-history.test.ts`；真实历史 `b01b985a…` 读取 4 个 Turn；夹具恢复后冷读一致 | 直接解析 `~/.commandcode/projects/<project>/<sessionId>.jsonl`（V3）；不启动 CLI；失败 `tool_result` 的 `is_error` 保留为失败 Item；实时身份读取使用增量偏移，不重复扫描全文件 |
 | A8 | 持久身份 + resume | 必做 | P0 | 支持 | `src/history.ts`、`src/session.ts`、`src/connection.ts` | 夹具关闭后 `session/resume` 并继续第二轮；真实历史隔离 `session/resume` 成功 | `nativeTurnKey = u:<首条可见 user 消息 meta.messageId>`；实时与冷读使用同一规则；旧于 V3 的转录明确拒绝 |
 | A9 | 错误与并发 | 必做 | P0 | 支持 | `src/errors.ts`、`src/session.ts`、`src/connection.ts` | 夹具覆盖配额、认证、最大轮次、忙碌与重复提交；真实 CLI 配额错误验证 | `-32000`/消息认证错误→`authenticationRequired`；credits/quota→`quotaExhausted`；429→`rateLimited`；-32602→`invalidRequest`；-32601→`unsupported`；Prompt 并发→`sessionBusy` |
 | A10 | 关闭 | 必做 | P0 | 支持 | `src/session.ts`（`close`）、`src/connection.ts`（`close`）、`AcpProcess` | 夹具关闭与幂等关闭 | 发送 `session/close`（声明时）后关闭子进程；结束输出流并释放交互 |
@@ -92,7 +92,7 @@
 
 | 层次 | 命令或方式 | 结果 |
 | --- | --- | --- |
-| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/command-code` | 通过（16 项）：流式文本/思考、命令/diff、审批与提问、取消、配置切换与确认、无人值守、配额/认证/最大轮次/忙碌错误、历史解析、恢复与冷读、API Key 槽位与环境注入 |
+| Adapter 公共行为 | `npx vitest run --config tests/vitest.config.js packages/adapters/command-code` | 通过（17 项）：流式文本/思考、命令/diff、审批与提问、取消、配置切换与确认、无人值守、配额/认证/最大轮次/忙碌错误、历史解析、恢复与冷读、API Key 槽位与环境注入 |
 | 真实 CLI 握手与配置 | Windows，`command-code@1.100.1`，隔离 `HOME`，Node 26 | 通过：availability/完整检查（115 Model、5 权限模式、中英文模式）、`session/new`、Model/Effort/权限模式切换与回执、`session/resume`、真实历史 `b01b985a…` 4 个 Turn 的 `readSnapshot` 与恢复；失败 Prompt 映射 `quotaExhausted` |
 | 类型、Lint、格式 | `npx tsc -b packages/adapters/command-code`、`npx eslint packages/adapters/command-code`、`npx prettier --check packages/adapters/command-code` | 通过 |
 | 预装构建与加载 | `npm run build:typescript`、`npx vitest run --config tests/vitest.config.js packages/host-runtime/test/installed-harness-plugins.test.ts` | 见交付记录 |

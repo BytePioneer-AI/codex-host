@@ -33,9 +33,11 @@ export { CommandCodeError, commandCodeError, rejected } from "./errors.js";
 export {
   findNewCommandCodeTurnKey,
   locateCommandCodeTranscript,
+  locateCommandCodeTranscriptFile,
   parseCommandCodeTranscript,
   readCommandCodeSnapshot,
   readCommandCodeTurnKeys,
+  CommandCodeTranscriptReader,
   type CommandCodeTranscriptLocation,
 } from "./history.js";
 export { interceptCommandCodePermission } from "./interactions.js";

@@ -243,6 +243,7 @@ export {
   subscribeRoleAvatars,
 } from "./role-avatars.ts";
 export type { RoleAvatarIdentity } from "./role-avatars.ts";
+export { groupAvatarUrl, setGroupAvatarUrlResolver } from "./group-avatars.ts";
 export { IconFileDiffOutlineRegular } from "./icons/file-diff.tsx";
 export { IconBellOutlineRegular } from "./icons/bell.tsx";
 export * from "./icons/index.tsx";

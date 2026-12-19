@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  groupAvatarUrl,
   harnessIconSources,
   harnessIconSourcesVersion,
   subscribeHarnessIconSources,
@@ -561,5 +562,30 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     } finally {
       stores.dispose();
     }
+  });
+
+  it("registers and cleans up the inlined built-in group avatar URL resolver on Desktop", () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+    vi.stubGlobal("__DESKTOP_BUILTIN_GROUP_AVATARS__", {
+      "otter-core-dev": "data:image/webp;base64,OTTER",
+      "studio-core-dev": "data:image/webp;base64,STUDIO",
+    });
+
+    const { adapter } = makeAdapter();
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      expect(groupAvatarUrl("builtin:otter-core-dev")).toBe("data:image/webp;base64,OTTER");
+      expect(groupAvatarUrl("builtin:studio-core-dev")).toBe("data:image/webp;base64,STUDIO");
+      expect(groupAvatarUrl("builtin:unknown-preset")).toBe("");
+      expect(groupAvatarUrl("mosaic")).toBe("");
+    } finally {
+      stores.dispose();
+    }
+
+    // After disposal, URL resolution falls back to the standard Web relative path.
+    expect(groupAvatarUrl("builtin:otter-core-dev")).toBe(
+      "group-avatars/builtin/otter-core-dev.webp?v=1",
+    );
   });
 });

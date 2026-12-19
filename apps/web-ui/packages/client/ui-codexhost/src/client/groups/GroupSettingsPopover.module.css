@@ -64,6 +64,11 @@
   flex-direction: column;
   gap: 11px;
   padding: 12px 14px 12px;
+  max-height: min(560px, calc(100dvh - 150px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-scrollbar-bg-l1) transparent;
 }
 
 .divider {

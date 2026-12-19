@@ -42,6 +42,7 @@ import {
 } from "./peer-ssh-tunnel.ts";
 import type { PeerLatestReleaseCache } from "./peer-latest-release.ts";
 import { PeerUpgradeCoordinator } from "./peer-upgrade-coordinator.ts";
+import { resolvePeerSwitchTarget } from "./peer-switch-target.ts";
 import { PeerThreadSource, type PeerThreadProjector } from "./peer-thread-source.ts";
 import { translateContentTextParts, translateThreadLinksFromPeer } from "./peer-thread-links.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
@@ -1524,12 +1525,28 @@ export class PeerHostManager {
             ? await this.latestRelease.resolve({ waitMs: 1_200, force: forceLatest })
             : undefined;
           const localVersion = c.formatRemotePeerVersion(this.localVersion);
+          const localHostname = options.localHostname?.trim().slice(0, 255);
           return {
+            ...(localHostname ? { localHostname } : {}),
             localPlatform: process.platform,
             ...(localVersion !== undefined ? { localVersion } : {}),
             ...(latestVersion !== undefined ? { latestVersion } : {}),
+            localClient: ctx.loopback === true && !ctx.relay,
             peers: [...this.clients.values()].map((p) => this.summarize(p)),
           };
+        }
+        if (action === "switchTarget") {
+          const { peerId } = c.remotePeerSwitchTargetParamsSchema.parse(input);
+          const client = this.clients.get(peerId);
+          if (!client) throw new RpcError("remote/not-found", "Remote peer not found");
+          return c.remotePeerSwitchTargetResultSchema.parse(
+            await resolvePeerSwitchTarget({
+              client,
+              tunnel: this.tunnels.get(peerId),
+              isLocalClient: ctx.loopback === true && !ctx.relay,
+              signal: ctx.signal,
+            }),
+          );
         }
         if (action === "listSshConfigHosts") {
           return c.remotePeerListSshConfigHostsResultSchema.parse({

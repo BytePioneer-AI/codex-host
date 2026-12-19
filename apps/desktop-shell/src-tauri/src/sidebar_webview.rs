@@ -423,7 +423,7 @@ impl SidebarBrowserManager {
             return Err("Native sidebar Webview is not supported on this platform".into());
         }
         validate_tab_id(&tab_id)?;
-        let app_login = shell.view.lock().unwrap().last_login.clone();
+        let app_login = shell.view.lock().unwrap().home_login.clone();
         let validated_initial = match initial_url {
             Some(raw) => Some(validate_sidebar_navigation_url(&raw, app_login.as_ref())?),
             None => None,
@@ -483,7 +483,7 @@ impl SidebarBrowserManager {
             .on_navigation(move |url| {
                 let login = nav_app
                     .try_state::<Shell>()
-                    .and_then(|shell| shell.view.lock().unwrap().last_login.clone());
+                    .and_then(|shell| shell.view.lock().unwrap().home_login.clone());
                 let loaded = nav_loaded.load(Ordering::Relaxed);
                 match classify_sidebar_navigation(url, login.as_ref(), loaded) {
                     SidebarNavigation::Allow => {
@@ -501,7 +501,7 @@ impl SidebarBrowserManager {
                 }
                 let login = load_app
                     .try_state::<Shell>()
-                    .and_then(|shell| shell.view.lock().unwrap().last_login.clone());
+                    .and_then(|shell| shell.view.lock().unwrap().home_login.clone());
                 if classify_sidebar_navigation(url, login.as_ref(), true)
                     != SidebarNavigation::Allow
                 {
@@ -539,7 +539,7 @@ impl SidebarBrowserManager {
             .on_new_window(move |popup_url, _| {
                 let login = popup_app
                     .try_state::<Shell>()
-                    .and_then(|shell| shell.view.lock().unwrap().last_login.clone());
+                    .and_then(|shell| shell.view.lock().unwrap().home_login.clone());
                 if classify_sidebar_navigation(&popup_url, login.as_ref(), true)
                     == SidebarNavigation::Allow
                 {
@@ -598,7 +598,7 @@ impl SidebarBrowserManager {
         raw_url: &str,
     ) -> Result<(), String> {
         validate_tab_id(tab_id)?;
-        let app_login = shell.view.lock().unwrap().last_login.clone();
+        let app_login = shell.view.lock().unwrap().home_login.clone();
         let target = validate_sidebar_navigation_url(raw_url, app_login.as_ref())?;
         let label = self
             .state

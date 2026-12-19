@@ -3,6 +3,7 @@ export const REMOTE_PEER_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/u;
 
 export const REMOTE_PEERS_METHODS = {
   list: "codexhost/remote-peers/list",
+  switchTarget: "codexhost/remote-peers/switchTarget",
   add: "codexhost/remote-peers/add",
   update: "codexhost/remote-peers/update",
   remove: "codexhost/remote-peers/remove",

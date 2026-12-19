@@ -66,9 +66,11 @@ export type RemotePeerTransportKindWithSsh = RemotePeerTransportKind;
 export type RemotePeerSummaryWithSsh = RemotePeerSummary;
 
 export interface RemotePeerListResultWithSsh {
+  localHostname?: string;
   localPlatform?: string;
   localVersion?: string;
   latestVersion?: string | null;
+  localClient?: boolean;
   peers: RemotePeerSummaryWithSsh[];
 }
 
@@ -579,6 +581,9 @@ export function parseRemotePeerListResultWithSsh(value: unknown): RemotePeerList
   if (!isRecord(value) || !Array.isArray(value.peers)) {
     throw new TypeError("Invalid remote peer list result");
   }
+  if (value.localHostname !== undefined && !isStringWithLength(value.localHostname, 0, 255)) {
+    throw new TypeError("Invalid remote peer list result");
+  }
   if (value.localPlatform !== undefined && !isStringWithLength(value.localPlatform, 0, 64)) {
     throw new TypeError("Invalid remote peer list result");
   }
@@ -592,12 +597,17 @@ export function parseRemotePeerListResultWithSsh(value: unknown): RemotePeerList
   ) {
     throw new TypeError("Invalid remote peer list result");
   }
+  if (value.localClient !== undefined && typeof value.localClient !== "boolean") {
+    throw new TypeError("Invalid remote peer list result");
+  }
   const peers = value.peers.map((item) => parseRemotePeerSummaryWithSsh(item));
   return {
     peers,
+    ...(value.localHostname !== undefined ? { localHostname: value.localHostname } : {}),
     ...(value.localPlatform !== undefined ? { localPlatform: value.localPlatform } : {}),
     ...(value.localVersion !== undefined ? { localVersion: value.localVersion } : {}),
     ...(value.latestVersion !== undefined ? { latestVersion: value.latestVersion } : {}),
+    ...(value.localClient !== undefined ? { localClient: value.localClient } : {}),
   };
 }
 

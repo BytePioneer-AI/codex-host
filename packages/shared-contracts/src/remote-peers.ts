@@ -266,12 +266,42 @@ export const remotePeerUpgradeResultSchema = z.object({
 export type RemotePeerUpgradeResult = z.infer<typeof remotePeerUpgradeResultSchema>;
 
 export const remotePeerListResultSchema = z.object({
+  localHostname: z.string().max(255).optional(),
   localPlatform: z.string().max(64).optional(),
   localVersion: z.string().max(128).optional(),
   latestVersion: z.string().max(128).nullable().optional(),
+  localClient: z.boolean().optional(),
   peers: z.array(remotePeerSummarySchema),
 });
 export type RemotePeerListResult = z.infer<typeof remotePeerListResultSchema>;
+
+export const remotePeerSwitchTargetParamsSchema = z.object({
+  peerId: remotePeerIdSchema,
+});
+export type RemotePeerSwitchTargetParams = z.infer<typeof remotePeerSwitchTargetParamsSchema>;
+
+export const remotePeerSwitchTargetUnavailableReasonSchema = z.enum([
+  "offline",
+  "disabled",
+  "auth-error",
+  "requires-remote-access",
+  "tunnel-unavailable",
+  "unsupported",
+]);
+export type RemotePeerSwitchTargetUnavailableReason = z.infer<
+  typeof remotePeerSwitchTargetUnavailableReasonSchema
+>;
+
+export const remotePeerSwitchTargetResultSchema = z.object({
+  ok: z.boolean(),
+  url: z.string().min(1).max(4096).optional(),
+  origin: z.string().min(1).max(2048).optional(),
+  transportKind: remotePeerTransportKindSchema.optional(),
+  viaLocalTunnel: z.boolean().optional(),
+  reason: remotePeerSwitchTargetUnavailableReasonSchema.optional(),
+  error: z.string().max(1000).optional(),
+});
+export type RemotePeerSwitchTargetResult = z.infer<typeof remotePeerSwitchTargetResultSchema>;
 
 export const remotePeerAddParamsSchema = z
   .object({

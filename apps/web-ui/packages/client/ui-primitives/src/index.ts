@@ -271,6 +271,8 @@ export { ReferenceIconMedium, ReferenceIconRegular, RoleBadgeGlyph } from "./Ref
 export type { ReferenceIconKind, ReferenceIconProps } from "./ReferenceIcon.tsx";
 export { LinkIconMedium, LinkIconRegular, classifyLinkPath } from "./LinkIcon.tsx";
 export type { LinkIconKind, LinkIconProps } from "./LinkIcon.tsx";
+export { OsPlatformIcon, normalizeOsPlatform } from "./OsPlatformIcon.tsx";
+export type { OsPlatformIconProps, OsPlatformKind } from "./OsPlatformIcon.tsx";
 export { FileTypeIcon, classifyFileType, fileExtension } from "./FileTypeIcon.tsx";
 export type {
   CodeFileType,

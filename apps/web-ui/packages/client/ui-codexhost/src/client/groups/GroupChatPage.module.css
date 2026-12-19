@@ -418,6 +418,14 @@
   display: inline-flex;
 }
 
+.headerActionsDivider {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--dsw-alias-border-l1);
+}
+
 .headerActionBtn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -731,6 +739,51 @@
 
 .memberStrip::-webkit-scrollbar {
   display: none;
+}
+
+.memberAddTooltipWrap {
+  display: inline-flex;
+  flex: none;
+}
+
+.memberAddBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--dsw-radius-pill);
+  border: 1px dashed var(--dsw-alias-border-l2);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  box-sizing: border-box;
+  -webkit-app-region: no-drag;
+  touch-action: manipulation;
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.memberAddBtn:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.memberAddBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.memberAddBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.memberAddBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .memberPill {
@@ -3535,6 +3588,16 @@
     inset-inline: -4px -8px;
   }
 
+  .memberAddBtn {
+    position: relative;
+  }
+
+  .memberAddBtn::after {
+    content: "";
+    position: absolute;
+    inset: -9px;
+  }
+
   .filterMenu [role="menuitem"],
   .filterMenu [role="menuitemcheckbox"] {
     min-height: 44px;
@@ -3570,6 +3633,7 @@
   .memberFilterGroup,
   .memberFilterBtn,
   .memberFilterClearBtn,
+  .memberAddBtn,
   .memberPill,
   .filterEmptyAction,
   .liveProgressToggleBtn,

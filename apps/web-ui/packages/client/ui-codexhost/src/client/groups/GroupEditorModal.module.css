@@ -821,6 +821,92 @@
   padding: 2px 14px 6px;
 }
 
+.rosterManageScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px 12px;
+}
+
+.rosterPendingHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 2px;
+}
+
+.rosterSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 4px;
+}
+
+.rosterSectionTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.worktreeNoticeInline {
+  margin: 0;
+}
+
+.rosterCurrentSection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rosterCurrentSectionSeparated {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ge-hairline);
+}
+
+.rosterResetBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--dsw-radius-sm);
+  border: 1px solid var(--ge-card-hairline);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: var(--dsw-font-ui-weight);
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.rosterResetBtn:hover:not(:disabled) {
+  background: var(--ge-surface-soft-hover);
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+
+.rosterResetBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rosterResetBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
 .selectedCard {
   display: flex;
   flex-direction: column;
@@ -1664,6 +1750,11 @@
 @media (max-width: 767px), (pointer: coarse) {
   .hostChip {
     min-height: 44px;
+  }
+
+  .rosterResetBtn {
+    min-height: 44px;
+    padding: 0 12px;
   }
 }
 

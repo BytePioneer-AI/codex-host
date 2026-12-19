@@ -6,10 +6,12 @@ import {
   GROUP_ATTACHMENT_RPC_MAX_BYTES,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
+  GROUPS_UPDATE_MEMBER_METHOD,
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   type GroupRoom,
 } from "@codexhost/shared-contracts";
 import {
+  groupAvatarUrl,
   harnessIconSources,
   harnessIconSourcesVersion,
   subscribeHarnessIconSources,
@@ -591,6 +593,31 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
     }
   });
 
+  it("registers and cleans up the inlined built-in group avatar URL resolver on Desktop", () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+    vi.stubGlobal("__DESKTOP_BUILTIN_GROUP_AVATARS__", {
+      "otter-core-dev": "data:image/webp;base64,OTTER",
+      "studio-core-dev": "data:image/webp;base64,STUDIO",
+    });
+
+    const { adapter } = makeAdapter();
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    try {
+      expect(groupAvatarUrl("builtin:otter-core-dev")).toBe("data:image/webp;base64,OTTER");
+      expect(groupAvatarUrl("builtin:studio-core-dev")).toBe("data:image/webp;base64,STUDIO");
+      expect(groupAvatarUrl("builtin:unknown-preset")).toBe("");
+      expect(groupAvatarUrl("mosaic")).toBe("");
+    } finally {
+      stores.dispose();
+    }
+
+    // After disposal, URL resolution falls back to the standard Web relative path.
+    expect(groupAvatarUrl("builtin:otter-core-dev")).toBe(
+      "group-avatars/builtin/otter-core-dev.webp?v=1",
+    );
+  });
+
   it("enables group attachments while keeping role avatar upload disabled, and routes Desktop openFile to GROUPS_OPEN_LOCAL_FILE_METHOD", async () => {
     vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
     vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
@@ -1011,6 +1038,107 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
         root1.unmount();
         root2.unmount();
       });
+    }
+  });
+
+  it("serializes rapid showInSidebar member visibility toggles and rolls back to the last confirmed value", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    const memberId = "22222222-2222-4222-8222-222222222222";
+    const baseRoom: GroupRoom = {
+      roomId,
+      title: "Visibility Room",
+      defaultCwd: "/workspace/default",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 5,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 0,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-06-01T10:00:00.000Z",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+      lastSeq: 1,
+      members: [
+        {
+          memberId,
+          threadId: "thread-m1",
+          handle: "m1",
+          displayName: "M1",
+          harnessId: "codex",
+          status: "active",
+          showInSidebar: true,
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+          createdAt: "2026-06-01T10:00:00.000Z",
+        },
+      ],
+    };
+    const roomWithVisibility = (showInSidebar: boolean): GroupRoom => ({
+      ...baseRoom,
+      members: [{ ...baseRoom.members[0]!, showInSidebar }],
+    });
+
+    const dispatched: Array<{
+      showInSidebar: boolean;
+      deferred: PromiseWithResolvers<unknown>;
+    }> = [];
+    const { adapter } = makeAdapter();
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    setGroupRpcTransport((method, args) => {
+      if (method === GROUPS_UPDATE_MEMBER_METHOD) {
+        const deferred = Promise.withResolvers<unknown>();
+        dispatched.push({
+          showInSidebar: Boolean(args.showInSidebar),
+          deferred,
+        });
+        return deferred.promise as Promise<never>;
+      }
+      return Promise.resolve({} as never);
+    });
+    const getVisible = () =>
+      stores.groupStore.store
+        .getSnapshot()
+        .rooms.find((r) => r.roomId === roomId)
+        ?.members.find((m) => m.memberId === memberId)?.showInSidebar;
+    try {
+      stores.groupStore.store.update((draft) => {
+        draft.rooms = [baseRoom];
+        draft.listStatus = "ready";
+      });
+
+      const p1 = stores.groupStore.updateMember({ roomId, memberId, showInSidebar: false });
+      expect(getVisible()).toBe(false);
+      const p2 = stores.groupStore.updateMember({ roomId, memberId, showInSidebar: true });
+      expect(getVisible()).toBe(true);
+      const p3 = stores.groupStore.updateMember({ roomId, memberId, showInSidebar: false });
+      expect(getVisible()).toBe(false);
+
+      // Only the first request is in flight until it settles.
+      expect(dispatched.map((d) => d.showInSidebar)).toEqual([false]);
+
+      dispatched[0]!.deferred.resolve({ room: roomWithVisibility(false) });
+      await p1;
+      expect(getVisible()).toBe(false); // Optimistic latest remains false.
+      await vi.waitFor(() => expect(dispatched).toHaveLength(2));
+      expect(dispatched[1]!.showInSidebar).toBe(true);
+
+      dispatched[1]!.deferred.resolve({ room: roomWithVisibility(true) });
+      await p2;
+      expect(getVisible()).toBe(false); // Optimistic latest remains false.
+      await vi.waitFor(() => expect(dispatched).toHaveLength(3));
+      expect(dispatched[2]!.showInSidebar).toBe(false);
+
+      // Third request fails: rollback restores true (last confirmed server state).
+      dispatched[2]!.deferred.reject(new Error("boom"));
+      await expect(p3).rejects.toThrow("boom");
+      expect(getVisible()).toBe(true);
+    } finally {
+      stores.dispose();
     }
   });
 });

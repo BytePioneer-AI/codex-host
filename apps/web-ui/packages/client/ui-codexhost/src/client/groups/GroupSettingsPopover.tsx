@@ -1,35 +1,28 @@
-/** Lightweight unmasked 384px anchored Group Settings popover with compact 2-tab layout. */
+/** Lightweight unmasked 384px anchored Group Settings popover. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
+import { ChevronRight, Users } from "lucide-react";
 import {
   MAX_GROUP_AGENT_HOPS,
   resolveGroupMaxAgentHops,
 } from "@codexhost/shared-contracts/group-chat";
 import type { GroupMember, GroupRoom } from "@codexhost/shared-contracts";
-import type { SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
-import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
-import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   IconCheckOutlineRegular,
   IconChevronDownOutlineRegular,
   IconPinFillRegular,
   IconPinOutlineRegular,
-  IconPlusOutlineRegular,
-  IconRefreshOutlineRegular,
   IconTrashOutlineRegular,
   IconWarningOutlineRegular,
   Menu,
   PortalContainerProvider,
-  SegmentedTabs,
   Switch,
-  Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
-import { parseGroupMaxAgentHopsInput, type RemotePeerSummaryLike } from "./derive.ts";
-import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
+import { canConfigureGroupRoomAvatar, parseGroupMaxAgentHopsInput } from "./derive.ts";
+import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
 import { useImeGuard } from "./ime-guard.ts";
-import { getRoomMemberConfigCache } from "./member-config-cache.ts";
 import {
   applyPendingReplyPolicy,
   createLatestPolicyQueue,
@@ -41,8 +34,6 @@ import {
 import type { GroupStore } from "./store.ts";
 import css from "./GroupSettingsPopover.module.css";
 
-type PopoverTab = "general" | "members";
-
 export interface GroupSettingsPopoverProps {
   readonly open: boolean;
   readonly anchor: ReactNode;
@@ -52,23 +43,11 @@ export interface GroupSettingsPopoverProps {
   readonly leaderModeSupported: boolean;
   readonly leaderError: string | null;
   readonly onSelectLeader: (nextLeaderId: string | null) => void;
-  readonly sessionList: SessionListState;
-  readonly sessionStatuses: SessionStatusSnapshot;
-  readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
-  readonly peersByHostId?: ReadonlyMap<string, RemotePeerSummaryLike> | undefined;
-  readonly reconnectingPeerIds?: ReadonlySet<string> | undefined;
-  readonly onReconnectPeer?: ((peerId: string) => Promise<void>) | undefined;
   readonly groupStore: GroupStore;
-  readonly harnessLabelOf: (harnessId: string) => string;
-  readonly memberSidebarVisibilitySupported: boolean;
-  readonly canAddMembers: boolean;
   readonly addMemberDisabled?: boolean | undefined;
   readonly addMemberDisabledReason?: string | undefined;
   readonly onOpenAddMember: () => void;
-  readonly onJumpMemberThread: (member: GroupMember) => void;
-  readonly onRequestRemoveMember: (member: GroupMember) => void;
   readonly onRequestDeleteRoom: () => void;
-  readonly onRequestResetAllMembers: () => void;
   readonly onNotify: (message: string) => void;
   readonly onClose: () => void;
   readonly t: TranslateNS<"codexhostGroups">;
@@ -83,30 +62,15 @@ export function GroupSettingsPopover({
   leaderModeSupported,
   leaderError,
   onSelectLeader,
-  sessionList,
-  sessionStatuses,
-  workspacesSnapshot,
-  peersByHostId,
-  reconnectingPeerIds,
-  onReconnectPeer,
   groupStore,
-  harnessLabelOf,
-  memberSidebarVisibilitySupported,
-  canAddMembers,
-  addMemberDisabled = false,
-  addMemberDisabledReason,
   onOpenAddMember,
-  onJumpMemberThread,
-  onRequestRemoveMember,
   onRequestDeleteRoom,
-  onRequestResetAllMembers,
   onNotify,
   onClose,
   t,
 }: GroupSettingsPopoverProps): ReactNode {
   const effectiveMaxAgentHops = resolveGroupMaxAgentHops(room);
-  const memberConfigCache = getRoomMemberConfigCache(groupStore);
-  const [activeTab, setActiveTab] = useState<PopoverTab>("general");
+  const [avatarPopoverOpen, setAvatarPopoverOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [popoverPortalHost, setPopoverPortalHost] = useState<HTMLDivElement | null>(null);
 
@@ -126,7 +90,6 @@ export function GroupSettingsPopover({
 
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
 
-  const tabsId = useId();
   const nameInputId = useId();
   const hopsInputId = useId();
   const hopsHintId = `${hopsInputId}-hint`;
@@ -154,7 +117,7 @@ export function GroupSettingsPopover({
     },
   });
 
-  const ime = useImeGuard(`${room.roomId}:${String(open)}:${activeTab}:${String(advancedOpen)}`);
+  const ime = useImeGuard(`${room.roomId}:${String(open)}:${String(advancedOpen)}`);
 
   useEffect(() => {
     setNameDraft(room.title);
@@ -170,22 +133,18 @@ export function GroupSettingsPopover({
 
   useEffect(() => {
     if (!open) {
-      setActiveTab("general");
+      setAvatarPopoverOpen(false);
       setAdvancedOpen(false);
       setNameError(null);
       setHopsError(null);
-      return;
     }
-    if (members.length > 0) {
-      memberConfigCache.prefetch(room.roomId);
-    }
-  }, [open, memberConfigCache, members.length, room.roomId]);
+  }, [open]);
 
   useEffect(() => {
     const roomChanged = prevRoomIdRef.current !== room.roomId;
     prevRoomIdRef.current = room.roomId;
     if (!roomChanged) return;
-    setActiveTab("general");
+    setAvatarPopoverOpen(false);
     setAdvancedOpen(false);
     setNameSavedFlash(false);
     setNameError(null);
@@ -311,21 +270,10 @@ export function GroupSettingsPopover({
 
   const handleClose = useCallback((): void => {
     flushPendingEdits();
-    setActiveTab("general");
+    setAvatarPopoverOpen(false);
     setAdvancedOpen(false);
     onClose();
   }, [flushPendingEdits, onClose]);
-
-  const handleTabChange = useCallback(
-    (nextTab: PopoverTab): void => {
-      if (nextTab === activeTab) return;
-      if (activeTab === "general") {
-        flushPendingEdits();
-      }
-      setActiveTab(nextTab);
-    },
-    [activeTab, flushPendingEdits],
-  );
 
   const replySummaryText = useMemo((): string => {
     if (isDefaultSyncedWithLeader) {
@@ -373,439 +321,355 @@ export function GroupSettingsPopover({
       <div
         ref={setPopoverPortalHost}
         className={css.popover}
-        data-group-settings-popover={activeTab}
+        data-group-settings-popover="general"
         onClick={(e) => e.stopPropagation()}
       >
         <PortalContainerProvider container={popoverPortalHost}>
-          <div className={css.tabsBar}>
-            <SegmentedTabs<PopoverTab>
-              label={t("settings.tabsLabel")}
-              value={activeTab}
-              onChange={handleTabChange}
-              className={css.compactTabs}
-              items={[
-                {
-                  value: "general",
-                  id: `${tabsId}-general`,
-                  panelId: `${tabsId}-panel-general`,
-                  label: <span className={css.tabLabel}>{t("settings.tab.general")}</span>,
-                },
-                {
-                  value: "members",
-                  id: `${tabsId}-members`,
-                  panelId: `${tabsId}-panel-members`,
-                  label: (
-                    <span className={css.tabLabel}>
-                      <span>{t("settings.tab.members")}</span>
-                      <span className={css.tabCount}>({members.length})</span>
+          <div className={css.generalBody}>
+            <div className={css.field}>
+              <div className={css.labelRow}>
+                <label className={css.label} htmlFor={nameInputId}>
+                  {t("settings.name")}
+                </label>
+                <div className={css.labelActions}>
+                  {nameSavedFlash && (
+                    <span className={css.savedBadge} role="status">
+                      <IconCheckOutlineRegular size={10} />
+                      <span>{t("settings.nameSaved")}</span>
                     </span>
-                  ),
-                },
-              ]}
-            />
-          </div>
-
-          {activeTab === "general" ? (
-            <div
-              id={`${tabsId}-panel-general`}
-              role="tabpanel"
-              aria-labelledby={`${tabsId}-general`}
-            >
-              <div className={css.generalBody}>
-                <div className={css.field}>
-                  <div className={css.labelRow}>
-                    <label className={css.label} htmlFor={nameInputId}>
-                      {t("settings.name")}
-                    </label>
-                    {nameSavedFlash && (
-                      <span className={css.savedBadge} role="status">
-                        <IconCheckOutlineRegular size={10} />
-                        <span>{t("settings.nameSaved")}</span>
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    id={nameInputId}
-                    type="text"
-                    className={css.textInput}
-                    value={nameDraft}
-                    onChange={(e) => {
-                      setNameDraft(e.target.value);
-                      setNameError(null);
-                    }}
-                    onCompositionStart={ime.onCompositionStart}
-                    onCompositionEnd={ime.onCompositionEnd}
-                    onBlur={() => {
-                      ime.onBlur();
+                  )}
+                  {canConfigureGroupRoomAvatar(room) && (
+                    <button
+                      type="button"
+                      className={clsx(
+                        css.avatarChangeBtn,
+                        avatarPopoverOpen && css.avatarChangeBtnActive,
+                      )}
+                      aria-expanded={avatarPopoverOpen}
+                      data-group-avatar-external-toggle=""
+                      onClick={() => setAvatarPopoverOpen((prev) => !prev)}
+                    >
+                      {t("settings.avatar.change")}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className={css.identityRow}>
+                {canConfigureGroupRoomAvatar(room) && (
+                  <GroupAvatarPopover
+                    room={room}
+                    members={members}
+                    groupStore={groupStore}
+                    variant="inline"
+                    side="left"
+                    align="start"
+                    open={avatarPopoverOpen}
+                    onOpenChange={setAvatarPopoverOpen}
+                    onSaved={triggerNameSavedFlash}
+                    onNotify={onNotify}
+                    t={t}
+                  />
+                )}
+                <input
+                  id={nameInputId}
+                  type="text"
+                  className={css.textInput}
+                  value={nameDraft}
+                  onChange={(e) => {
+                    setNameDraft(e.target.value);
+                    setNameError(null);
+                  }}
+                  onCompositionStart={ime.onCompositionStart}
+                  onCompositionEnd={ime.onCompositionEnd}
+                  onBlur={() => {
+                    ime.onBlur();
+                    commitRoomName();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !ime.isComposing(e)) {
+                      e.preventDefault();
                       commitRoomName();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !ime.isComposing(e)) {
-                        e.preventDefault();
-                        commitRoomName();
-                        e.currentTarget.blur();
-                      } else if (e.key === "Escape" && nameDraft !== room.title) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setNameDraft(room.title);
-                        setNameError(null);
-                      }
-                    }}
-                  />
-                  {nameError !== null && (
-                    <div className={css.errorText} role="alert">
-                      {nameError}
-                    </div>
-                  )}
-                </div>
-
-                <div className={css.divider} />
-
-                {leaderModeSupported && members.length > 0 && (
-                  <div className={css.field}>
-                    <span className={css.label}>{t("settings.leaderMode")}</span>
-                    <SelectField<string>
-                      size="sm"
-                      portal
-                      ariaLabel={t("settings.leaderMode")}
-                      value={effectiveLeaderMemberId ?? ""}
-                      options={[
-                        { value: "", label: t("settings.leaderMode.off") },
-                        ...members
-                          .filter(
-                            (member) =>
-                              member.status === "active" ||
-                              member.memberId === effectiveLeaderMemberId,
-                          )
-                          .map((member) => ({
-                            value: member.memberId,
-                            label: t(
-                              member.status === "muted"
-                                ? "settings.leaderMode.memberMuted"
-                                : "settings.leaderMode.member",
-                              { name: member.displayName },
-                            ),
-                          })),
-                      ]}
-                      onChange={(nextLeaderId) => {
-                        onSelectLeader(nextLeaderId === "" ? null : nextLeaderId);
-                      }}
-                    />
-                    <div className={css.hint}>
-                      {t(
-                        leaderModeActive
-                          ? "settings.leaderMode.hint"
-                          : "settings.leaderMode.offHint",
-                      )}
-                    </div>
-                    {effectiveLeaderMember?.status === "muted" && (
-                      <div className={css.cautionNote} role="note" data-group-leader-muted-note="">
-                        <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
-                        <span>{t("settings.leaderMode.mutedCaution")}</span>
-                      </div>
-                    )}
-                    {leaderError !== null && (
-                      <div className={css.errorText} role="alert" data-group-leader-error="">
-                        {leaderError}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div className={css.switchRow}>
-                  <div className={css.switchCopy}>
-                    <span className={css.label}>{allowMentionsLabel}</span>
-                    <div className={css.hint}>{allowMentionsDesc}</div>
-                  </div>
-                  <Switch
-                    checked={room.allowAgentMentions}
-                    label={allowMentionsLabel}
-                    onChange={(next) => {
-                      void groupStore
-                        .updateRoom({ roomId: room.roomId, allowAgentMentions: next })
-                        .catch(() => undefined);
-                    }}
-                  />
-                </div>
-
-                {leaderModeActive && !room.allowAgentMentions && (
-                  <div className={css.cautionNote} role="note" data-group-leader-relay-off-note="">
-                    <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
-                    <span>{t("settings.allowAgentMentions.leaderOffCaution")}</span>
-                  </div>
-                )}
-
-                <div className={css.disclosureBox}>
-                  <button
-                    type="button"
-                    className={css.disclosureTrigger}
-                    aria-expanded={advancedOpen}
-                    data-group-advanced-routing-toggle=""
-                    onClick={() => setAdvancedOpen((prev) => !prev)}
-                  >
-                    <span className={css.disclosureLeft}>
-                      <IconChevronDownOutlineRegular
-                        size={12}
-                        className={clsx(
-                          css.disclosureChevron,
-                          advancedOpen && css.disclosureChevronOpen,
-                        )}
-                      />
-                      <span className={css.disclosureTitle}>{t("settings.advancedRouting")}</span>
-                    </span>
-                    <span className={css.disclosureSummary} title={advancedSummary}>
-                      {showUnlimitedBadgeInCollapsed && (
-                        <IconWarningOutlineRegular size={12} className={css.disclosureWarnIcon} />
-                      )}
-                      <span className={css.disclosureSummaryText}>{advancedSummary}</span>
-                    </span>
-                  </button>
-
-                  <div
-                    className={css.disclosureCollapse}
-                    data-open={advancedOpen ? "true" : "false"}
-                    aria-hidden={!advancedOpen}
-                    inert={!advancedOpen || undefined}
-                  >
-                    <div className={css.disclosureCollapseInner}>
-                      <div className={css.disclosureBody}>
-                        <div className={css.field}>
-                          <div className={css.labelRow}>
-                            <span className={css.label}>{t("settings.unmentioned")}</span>
-                            {isDefaultSyncedWithLeader && (
-                              <span className={css.syncBadge} data-group-default-follows-leader="">
-                                {t("settings.unmentioned.followsLeader")}
-                              </span>
-                            )}
-                          </div>
-                          <SelectField<ReplyPolicySelectionId>
-                            size="sm"
-                            portal
-                            ariaLabel={t("settings.unmentioned")}
-                            value={selectedPolicyId}
-                            options={[
-                              { value: "policy:none", label: t("settings.unmentioned.none") },
-                              {
-                                value: "policy:last_speaker",
-                                label: t("settings.unmentioned.last_speaker"),
-                              },
-                              { value: "policy:all", label: t("settings.unmentioned.all") },
-                              ...members
-                                .filter(
-                                  (member) =>
-                                    member.status === "active" ||
-                                    member.memberId === defaultMemberId,
-                                )
-                                .map((member) => ({
-                                  value: `member:${member.memberId}` as const,
-                                  label: t(
-                                    member.status === "muted"
-                                      ? "settings.unmentioned.memberMuted"
-                                      : "settings.unmentioned.member",
-                                    { name: member.displayName },
-                                  ),
-                                })),
-                            ]}
-                            onChange={(next) => {
-                              policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
-                                await groupStore.updateRoom({ roomId: room.roomId, ...patch });
-                              });
-                            }}
-                          />
-                          {isDefaultSyncedWithLeader && (
-                            <div className={css.hint}>
-                              {t("settings.unmentioned.followsLeaderHint")}
-                            </div>
-                          )}
-                        </div>
-
-                        {room.allowAgentMentions && (
-                          <div className={css.field}>
-                            <div className={css.numberRow}>
-                              <div className={css.switchCopy}>
-                                <label className={css.label} htmlFor={hopsInputId}>
-                                  {t("settings.maxAgentHops")}
-                                </label>
-                                <div className={css.hint} id={hopsHintId}>
-                                  {t("settings.maxAgentHops.hint")}
-                                </div>
-                              </div>
-                              <input
-                                id={hopsInputId}
-                                aria-describedby={hopsHintId}
-                                type="number"
-                                min={0}
-                                max={MAX_GROUP_AGENT_HOPS}
-                                className={css.numberInput}
-                                value={hopsDraft}
-                                onChange={(e) => {
-                                  setHopsDraft(e.target.value);
-                                  setHopsError(null);
-                                }}
-                                onCompositionStart={ime.onCompositionStart}
-                                onCompositionEnd={ime.onCompositionEnd}
-                                onBlur={() => {
-                                  ime.onBlur();
-                                  commitHops();
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" && !ime.isComposing(e)) {
-                                    e.preventDefault();
-                                    commitHops();
-                                  }
-                                }}
-                              />
-                            </div>
-                            {hopsError !== null && (
-                              <div className={css.errorText} role="alert">
-                                {hopsError}
-                              </div>
-                            )}
-                            {effectiveMaxAgentHops === 0 && (
-                              <div className={css.cautionNote} role="note">
-                                <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
-                                <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className={css.footer}>
-                <button
-                  type="button"
-                  className={clsx(css.pinBtn, room.pinned && css.pinBtnActive)}
-                  aria-pressed={room.pinned}
-                  onClick={() => {
-                    void groupStore
-                      .updateRoom({ roomId: room.roomId, pinned: !room.pinned })
-                      .catch(() => undefined);
+                      e.currentTarget.blur();
+                    } else if (e.key === "Escape" && nameDraft !== room.title) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setNameDraft(room.title);
+                      setNameError(null);
+                    }
                   }}
-                >
-                  {room.pinned ? (
-                    <IconPinFillRegular size={13} />
-                  ) : (
-                    <IconPinOutlineRegular size={13} />
-                  )}
-                  <span>{room.pinned ? t("settings.unpin") : t("settings.pin")}</span>
-                </button>
-
-                <button
-                  type="button"
-                  className={css.dangerGhostBtn}
-                  onClick={() => {
-                    handleClose();
-                    onRequestDeleteRoom();
-                  }}
-                >
-                  <IconTrashOutlineRegular size={13} />
-                  <span>{t("settings.delete")}</span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div
-              id={`${tabsId}-panel-members`}
-              role="tabpanel"
-              aria-labelledby={`${tabsId}-members`}
-              className={css.membersTabPanel}
-            >
-              <div className={css.membersToolbar}>
-                <span className={css.membersCountText}>
-                  {t("settings.members.countSummary", { count: String(members.length) })}
-                </span>
-                <div className={css.membersToolbarActions}>
-                  {members.some((member) => member.status !== "removed") && (
-                    <Tooltip
-                      label={addMemberDisabledReason ?? t("member.resetAll")}
-                      side="bottom"
-                      align="end"
-                      disabled={!addMemberDisabled || !addMemberDisabledReason}
-                    >
-                      <button
-                        type="button"
-                        className={css.resetMembersBtn}
-                        disabled={addMemberDisabled}
-                        onClick={() => {
-                          if (addMemberDisabled) return;
-                          handleClose();
-                          onRequestResetAllMembers();
-                        }}
-                      >
-                        <IconRefreshOutlineRegular size={12} />
-                        <span>{t("member.resetAll")}</span>
-                      </button>
-                    </Tooltip>
-                  )}
-                  {canAddMembers && (
-                    <Tooltip
-                      label={addMemberDisabledReason ?? t("settings.members.add")}
-                      side="bottom"
-                      align="end"
-                      disabled={!addMemberDisabled || !addMemberDisabledReason}
-                    >
-                      <span className={css.addMemberBtnWrap}>
-                        <button
-                          type="button"
-                          className={css.addMemberBtn}
-                          data-group-members-add=""
-                          disabled={addMemberDisabled}
-                          onClick={() => {
-                            if (addMemberDisabled) return;
-                            handleClose();
-                            onOpenAddMember();
-                          }}
-                        >
-                          <IconPlusOutlineRegular size={12} />
-                          <span>{t("settings.members.add")}</span>
-                        </button>
-                      </span>
-                    </Tooltip>
-                  )}
-                </div>
-              </div>
-
-              <div className={css.membersScrollBody}>
-                <GroupMemberManagement
-                  room={room}
-                  members={members}
-                  effectiveLeaderMemberId={effectiveLeaderMemberId}
-                  sessionList={sessionList}
-                  sessionStatuses={sessionStatuses}
-                  workspacesSnapshot={workspacesSnapshot}
-                  peersByHostId={peersByHostId}
-                  reconnectingPeerIds={reconnectingPeerIds}
-                  onReconnectPeer={onReconnectPeer}
-                  groupStore={groupStore}
-                  harnessLabelOf={harnessLabelOf}
-                  active={open && activeTab === "members"}
-                  hideHeader
-                  memberSidebarVisibilitySupported={memberSidebarVisibilitySupported}
-                  canAddMembers={canAddMembers}
-                  addMemberDisabled={addMemberDisabled}
-                  addMemberDisabledReason={addMemberDisabledReason}
-                  onOpenAddMember={() => {
-                    if (addMemberDisabled) return;
-                    handleClose();
-                    onOpenAddMember();
-                  }}
-                  onJumpMemberThread={(member) => {
-                    handleClose();
-                    onJumpMemberThread(member);
-                  }}
-                  onRequestRemoveMember={(member) => {
-                    handleClose();
-                    onRequestRemoveMember(member);
-                  }}
-                  t={t}
                 />
               </div>
+              {nameError !== null && (
+                <div className={css.errorText} role="alert">
+                  {nameError}
+                </div>
+              )}
             </div>
-          )}
+
+            <div className={css.divider} />
+
+            {leaderModeSupported && members.length > 0 && (
+              <div className={css.field}>
+                <span className={css.label}>{t("settings.leaderMode")}</span>
+                <SelectField<string>
+                  size="sm"
+                  portal
+                  ariaLabel={t("settings.leaderMode")}
+                  value={effectiveLeaderMemberId ?? ""}
+                  options={[
+                    { value: "", label: t("settings.leaderMode.off") },
+                    ...members
+                      .filter(
+                        (member) =>
+                          member.status === "active" || member.memberId === effectiveLeaderMemberId,
+                      )
+                      .map((member) => ({
+                        value: member.memberId,
+                        label: t(
+                          member.status === "muted"
+                            ? "settings.leaderMode.memberMuted"
+                            : "settings.leaderMode.member",
+                          { name: member.displayName },
+                        ),
+                      })),
+                  ]}
+                  onChange={(nextLeaderId) => {
+                    onSelectLeader(nextLeaderId === "" ? null : nextLeaderId);
+                  }}
+                />
+                <div className={css.hint}>
+                  {t(leaderModeActive ? "settings.leaderMode.hint" : "settings.leaderMode.offHint")}
+                </div>
+                {effectiveLeaderMember?.status === "muted" && (
+                  <div className={css.cautionNote} role="note" data-group-leader-muted-note="">
+                    <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
+                    <span>{t("settings.leaderMode.mutedCaution")}</span>
+                  </div>
+                )}
+                {leaderError !== null && (
+                  <div className={css.errorText} role="alert" data-group-leader-error="">
+                    {leaderError}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className={css.switchRow}>
+              <div className={css.switchCopy}>
+                <span className={css.label}>{allowMentionsLabel}</span>
+                <div className={css.hint}>{allowMentionsDesc}</div>
+              </div>
+              <Switch
+                checked={room.allowAgentMentions}
+                label={allowMentionsLabel}
+                onChange={(next) => {
+                  void groupStore
+                    .updateRoom({ roomId: room.roomId, allowAgentMentions: next })
+                    .catch(() => undefined);
+                }}
+              />
+            </div>
+
+            {leaderModeActive && !room.allowAgentMentions && (
+              <div className={css.cautionNote} role="note" data-group-leader-relay-off-note="">
+                <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
+                <span>{t("settings.allowAgentMentions.leaderOffCaution")}</span>
+              </div>
+            )}
+
+            <div className={css.disclosureBox}>
+              <button
+                type="button"
+                className={css.disclosureTrigger}
+                aria-expanded={advancedOpen}
+                data-group-advanced-routing-toggle=""
+                onClick={() => setAdvancedOpen((prev) => !prev)}
+              >
+                <span className={css.disclosureLeft}>
+                  <IconChevronDownOutlineRegular
+                    size={12}
+                    className={clsx(
+                      css.disclosureChevron,
+                      advancedOpen && css.disclosureChevronOpen,
+                    )}
+                  />
+                  <span className={css.disclosureTitle}>{t("settings.advancedRouting")}</span>
+                </span>
+                <span className={css.disclosureSummary} title={advancedSummary}>
+                  {showUnlimitedBadgeInCollapsed && (
+                    <IconWarningOutlineRegular size={12} className={css.disclosureWarnIcon} />
+                  )}
+                  <span className={css.disclosureSummaryText}>{advancedSummary}</span>
+                </span>
+              </button>
+
+              <div
+                className={css.disclosureCollapse}
+                data-open={advancedOpen ? "true" : "false"}
+                aria-hidden={!advancedOpen}
+                inert={!advancedOpen || undefined}
+              >
+                <div className={css.disclosureCollapseInner}>
+                  <div className={css.disclosureBody}>
+                    <div className={css.field}>
+                      <div className={css.labelRow}>
+                        <span className={css.label}>{t("settings.unmentioned")}</span>
+                        {isDefaultSyncedWithLeader && (
+                          <span className={css.syncBadge} data-group-default-follows-leader="">
+                            {t("settings.unmentioned.followsLeader")}
+                          </span>
+                        )}
+                      </div>
+                      <SelectField<ReplyPolicySelectionId>
+                        size="sm"
+                        portal
+                        ariaLabel={t("settings.unmentioned")}
+                        value={selectedPolicyId}
+                        options={[
+                          { value: "policy:none", label: t("settings.unmentioned.none") },
+                          {
+                            value: "policy:last_speaker",
+                            label: t("settings.unmentioned.last_speaker"),
+                          },
+                          { value: "policy:all", label: t("settings.unmentioned.all") },
+                          ...members
+                            .filter(
+                              (member) =>
+                                member.status === "active" || member.memberId === defaultMemberId,
+                            )
+                            .map((member) => ({
+                              value: `member:${member.memberId}` as const,
+                              label: t(
+                                member.status === "muted"
+                                  ? "settings.unmentioned.memberMuted"
+                                  : "settings.unmentioned.member",
+                                { name: member.displayName },
+                              ),
+                            })),
+                        ]}
+                        onChange={(next) => {
+                          policyQueueRef.current?.select(next, savedPolicyId, async (patch) => {
+                            await groupStore.updateRoom({ roomId: room.roomId, ...patch });
+                          });
+                        }}
+                      />
+                      {isDefaultSyncedWithLeader && (
+                        <div className={css.hint}>
+                          {t("settings.unmentioned.followsLeaderHint")}
+                        </div>
+                      )}
+                    </div>
+
+                    {room.allowAgentMentions && (
+                      <div className={css.field}>
+                        <div className={css.numberRow}>
+                          <div className={css.switchCopy}>
+                            <label className={css.label} htmlFor={hopsInputId}>
+                              {t("settings.maxAgentHops")}
+                            </label>
+                            <div className={css.hint} id={hopsHintId}>
+                              {t("settings.maxAgentHops.hint")}
+                            </div>
+                          </div>
+                          <input
+                            id={hopsInputId}
+                            aria-describedby={hopsHintId}
+                            type="number"
+                            min={0}
+                            max={MAX_GROUP_AGENT_HOPS}
+                            className={css.numberInput}
+                            value={hopsDraft}
+                            onChange={(e) => {
+                              setHopsDraft(e.target.value);
+                              setHopsError(null);
+                            }}
+                            onCompositionStart={ime.onCompositionStart}
+                            onCompositionEnd={ime.onCompositionEnd}
+                            onBlur={() => {
+                              ime.onBlur();
+                              commitHops();
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !ime.isComposing(e)) {
+                                e.preventDefault();
+                                commitHops();
+                              }
+                            }}
+                          />
+                        </div>
+                        {hopsError !== null && (
+                          <div className={css.errorText} role="alert">
+                            {hopsError}
+                          </div>
+                        )}
+                        {effectiveMaxAgentHops === 0 && (
+                          <div className={css.cautionNote} role="note">
+                            <IconWarningOutlineRegular size={13} className={css.cautionIcon} />
+                            <span>{t("settings.maxAgentHops.unlimitedCaution")}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className={css.divider} />
+
+            <button
+              type="button"
+              className={css.membersEntryBtn}
+              data-group-members-manage=""
+              onClick={() => {
+                handleClose();
+                onOpenAddMember();
+              }}
+            >
+              <span className={css.membersEntryLeft}>
+                <Users
+                  size={14}
+                  strokeWidth={1.7}
+                  className={css.membersEntryIcon}
+                  aria-hidden="true"
+                />
+                <span className={css.membersEntryLabel}>{t("settings.members.manageEntry")}</span>
+                <span className={css.membersEntryCount}>{members.length}</span>
+              </span>
+              <span className={css.membersEntryRight}>
+                <span>{t("settings.members.manageAction")}</span>
+                <ChevronRight size={14} strokeWidth={1.7} aria-hidden="true" />
+              </span>
+            </button>
+          </div>
+
+          <div className={css.footer}>
+            <button
+              type="button"
+              className={clsx(css.pinBtn, room.pinned && css.pinBtnActive)}
+              aria-pressed={room.pinned}
+              onClick={() => {
+                void groupStore
+                  .updateRoom({ roomId: room.roomId, pinned: !room.pinned })
+                  .catch(() => undefined);
+              }}
+            >
+              {room.pinned ? <IconPinFillRegular size={13} /> : <IconPinOutlineRegular size={13} />}
+              <span>{room.pinned ? t("settings.unpin") : t("settings.pin")}</span>
+            </button>
+
+            <button
+              type="button"
+              className={css.dangerGhostBtn}
+              onClick={() => {
+                handleClose();
+                onRequestDeleteRoom();
+              }}
+            >
+              <IconTrashOutlineRegular size={13} />
+              <span>{t("settings.delete")}</span>
+            </button>
+          </div>
         </PortalContainerProvider>
       </div>
     </Menu>

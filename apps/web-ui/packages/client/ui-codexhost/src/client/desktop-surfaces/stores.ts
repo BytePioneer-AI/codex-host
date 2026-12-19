@@ -33,6 +33,7 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import {
   notifyHarnessIconSourcesChanged,
   publishRoleAvatars,
+  setGroupAvatarUrlResolver,
   setHarnessIconSourceResolver,
   setRoleAvatarUrlResolver,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -60,6 +61,7 @@ import type {
 } from "./types.ts";
 
 declare const __DESKTOP_BUILTIN_ROLE_AVATARS__: Readonly<Record<string, string>>;
+declare const __DESKTOP_BUILTIN_GROUP_AVATARS__: Readonly<Record<string, string>>;
 declare const __DESKTOP_CODEX_ICON_DATA_URL__: string;
 
 export interface DesktopStores {
@@ -254,6 +256,24 @@ export function resolveBuiltinRoleAvatarUrl(avatar: string): string {
   return builtinAvatars[id] ?? "";
 }
 
+export function resolveBuiltinGroupAvatarUrl(avatar: string): string {
+  if (!avatar.startsWith("builtin:")) return "";
+  const id = avatar.slice("builtin:".length);
+  const sharedAvatars = (
+    globalThis as { __codexhostBuiltinGroupAvatarsV1?: Readonly<Record<string, string>> }
+  ).__codexhostBuiltinGroupAvatarsV1;
+  if (sharedAvatars?.[id]) return sharedAvatars[id];
+  const rawBuiltinAvatars: unknown =
+    typeof __DESKTOP_BUILTIN_GROUP_AVATARS__ === "undefined"
+      ? undefined
+      : __DESKTOP_BUILTIN_GROUP_AVATARS__;
+  const builtinAvatars: Readonly<Record<string, string>> =
+    typeof rawBuiltinAvatars === "object" && rawBuiltinAvatars !== null
+      ? (rawBuiltinAvatars as Readonly<Record<string, string>>)
+      : {};
+  return builtinAvatars[id] ?? "";
+}
+
 export function createDesktopStores(
   adapter: DesktopSurfacesAdapter,
   options: { readonly enablePolling: boolean; readonly isGroupPanelActive?: () => boolean },
@@ -267,6 +287,7 @@ export function createDesktopStores(
     typeof rawCodexIcon === "string" && rawCodexIcon.length > 0 ? rawCodexIcon : undefined;
 
   setRoleAvatarUrlResolver((avatar) => resolveBuiltinRoleAvatarUrl(avatar));
+  setGroupAvatarUrlResolver((avatar) => resolveBuiltinGroupAvatarUrl(avatar));
 
   type StoredHarnessIcon = {
     readonly iconDataUrl?: string | undefined;
@@ -913,6 +934,7 @@ export function createDesktopStores(
       setGroupAttachmentsEnabled(true);
       setRoleAvatarUploadEnabled(true);
       setRoleAvatarUrlResolver(undefined);
+      setGroupAvatarUrlResolver(undefined);
       setHarnessIconSourceResolver(undefined);
     },
   };

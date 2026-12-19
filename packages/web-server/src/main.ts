@@ -566,10 +566,12 @@ if (!values["safe-mode"]) {
       diskBackedBuiltins: devWebUi === undefined,
       address: () => ({ host: listenHost, port: listeningPort }),
       reserved: [
-        ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars"].map((path) => ({
-          kind: "prefix" as const,
-          path,
-        })),
+        ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars", "/group-avatars"].map(
+          (path) => ({
+            kind: "prefix" as const,
+            path,
+          }),
+        ),
         ...[
           "/",
           "/index.html",
@@ -1248,6 +1250,7 @@ const server = createWebServer((request, response) => {
             groupSharedMemory: true,
             groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
+            groupRoomAvatar: true,
             selfUpdate: Boolean(chHost.realtime),
             portForward: auth !== undefined,
             nodeId: peerManager.selfNodeId(),
@@ -1494,6 +1497,19 @@ const server = createWebServer((request, response) => {
           return;
         }
       } else if (pathname.startsWith("/role-avatars/builtin/")) {
+        await send(
+          request,
+          response,
+          assets.dist(pathname),
+          url.includes("v=") ? IMMUTABLE_CACHE : undefined,
+        );
+        return;
+      }
+      response.writeHead(404, { "cache-control": "no-store" }).end();
+      return;
+    }
+    if (pathname.startsWith("/group-avatars/")) {
+      if (pathname.startsWith("/group-avatars/builtin/")) {
         await send(
           request,
           response,

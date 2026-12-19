@@ -2,7 +2,7 @@
 
 ## 当前范围
 
-设置 → 会话导入可登记 **Claude Code、Pi、Hermes、Cursor CLI ACP、Kiro CLI、Grok、CodeBuddy、WorkBuddy、OMP、Kimi Code、OpenCode（v2）、Qoder、Qoder CN** 和 **DSH** 的原生 Session（已验证 `0.1.7-rc.1` / `0.1.7-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` / `0.2.1-rc.1` / `0.2.1-rc.2` / `0.2.1-rc.3` / `0.2.1-rc.4` / `0.2.1-rc.5` / `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`；命令和限制见 [DSH 验证记录](../harnesses/deepseek/dsh-version-validation.md)）。普通导入建立 Host Thread 与原生 Session 的映射，打开后通过对应 Adapter 恢复历史；支持导入准备的 Adapter 可先恢复或原生派生会话，再提交实际身份。Host 不复制 Transcript、不转换 Harness、不发送用户 Turn。
+设置 → 会话导入可登记 **Claude Code、Pi、Hermes、Cursor CLI ACP、Kiro CLI、Grok、CodeBuddy、WorkBuddy、OMP、Kimi Code、MiniMax Code、OpenCode（v2）、Qoder、Qoder CN** 和 **DSH** 的原生 Session（已验证 `0.1.7-rc.1` / `0.1.7-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` / `0.2.1-rc.1` / `0.2.1-rc.2` / `0.2.1-rc.3` / `0.2.1-rc.4` / `0.2.1-rc.5` / `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`；命令和限制见 [DSH 验证记录](../harnesses/deepseek/dsh-version-validation.md)）。普通导入建立 Host Thread 与原生 Session 的映射，打开后通过对应 Adapter 恢复历史；支持导入准备的 Adapter 可先恢复或原生派生会话，再提交实际身份。Host 不复制 Transcript、不转换 Harness、不发送用户 Turn。
 
 - Desktop 设置页提供明确的 Host 选择器。未手动选择时使用可唯一确定的 Composer Host；多个本地/远程标签页导致归属不明确时，要求先选择 Host，不显示为协议不支持。手动选择后，刷新仍使用该 Host，不随 Composer 改变。每次加载列表时捕获目标客户端，导入、打开及导航重试始终使用该列表所属 Host；切换 Host 清空旧列表并使在途结果失效，导入和导航重试期间禁止切换。目标 Host 不可用时不回退本地。独立控制台仍使用其连接的本地 Host。
 - Web 侧栏导入页使用同一共享 Host 的公共契约；官方 Codex Thread 无需导入。来源、候选列表、提交结果分别使用 `{ harnesses }`、`{ candidates, total }`、`{ threadId }`；Harness 身份来自当前列表所属来源，不从候选行推断。分页、迟到响应和导入后重试约束见[独立 Web 应用](../product/standalone-web.md#原生会话导入)。
@@ -145,7 +145,7 @@ interface HarnessSessionImportSource {
 - 文件型存储在读取前后比对指纹，列表跳过正在变化的会话，提交导入时变化则拒绝。
 - 同一 Session ID 出现在多个位置时该会话不可导入，也不出现在列表中；不让整页失败，也不静默选其一。
 - 尽量复用 resume 自己使用的读取函数作为准入检查，使“能列出”与“能恢复”一致。
-- 项目目录必须仍然存在。除 OMP 外保留原生记录的路径而不解析为真实路径，因为这些 Harness 在 resume 时按该路径定位会话。
+- 项目目录必须仍然存在。除 OMP 和 MiniMax Code 外保留原生记录的路径而不解析为真实路径，因为这些 Harness 在 resume 时按该路径定位会话；OMP 与 MiniMax Code 的恢复读取器会按真实路径核对工作区，同时枚举到的符号链接仍不跟随。
 
 | Harness | 发现来源 | 候选条件 | 标题与时间 | `running` | 原生引用 |
 |---|---|---|---|---|---|
@@ -154,6 +154,7 @@ interface HarnessSessionImportSource {
 | CodeBuddy / WorkBuddy | `<配置根>/projects/<项目>/<id>.jsonl` | 含用户消息；通过恢复使用的 `codeBuddyNativeHistory` 校验（唯一文件、单一身份、单一目录；WorkBuddy 还要求位于项目主目录） | `custom-title` > `ai-title` > 首条用户文本；最后一条记录时间 | `<配置根>/sessions/<pid>.json` 中进程存活为 `true`，否则 `null` | 仅 ID，Harness 为各自产品 |
 | OMP | `~/.omp/agent/sessions/<项目>/*.jsonl`；沿用 `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR` | 有 `session` 头；最后 Entry 所在分支含用户消息；只展开一层，不进入 Subagent 子目录 | `title` 记录，否则首条用户文本；最后一条消息时间 | 始终 `null` | ID + `locator.sessionFile` |
 | Kimi Code | `<KIMI_CODE_HOME>/session_index.jsonl`（同一 ID 以最后一条为准，`deleted` 排除） | 通过恢复使用的 `locateKimiSession` 与 `readKimiSessionSnapshot`；活动分支含用户输入 | 状态文件的 `title`（若有），否则首条用户文本；Turn 时间，否则文件时间 | 始终 `null` | ID + `locator.cwd` |
+| MiniMax Code | 数据根（`MINIMAX_DATA_DIR` / `MAVIS_DATA_DIR`，默认 `~/.minimax`）下 `v2/sqlite/runtime-state.sqlite` 的 `local_runtime_sessions` 与 `v2/sessions/.../messages.jsonl` | 工作区真实路径仍是目录；通过恢复使用的 `readHistory` 校验；ID 唯一；排除 Subagent 行（`parent_session_id` 或 `session_kind`） | 首条用户文本；Turn 时间，否则 `messages.jsonl` 修改时间 | 始终 `null` | ID + `locator { kind: "mcode-data-root-v1", dataRoot }` |
 | OpenCode v2 | 私有启动的 v2 服务的 `session.list`（分页读完） | 顶层会话（无 `parentID`）、未归档 | 原生 `title`；`time.updated` | 本服务报告运行中为 `true`，否则 `null` | ID + `locator { protocol: 2, directory, executionPolicy: default }` |
 | Qoder / Qoder CN | 各自发行版 SDK 的 `listSessions()` / `getSessionInfo()` | 记录了绝对路径的工作目录 | `customTitle` > `summary` > `firstPrompt`；`lastModified` | 始终 `null` | 仅 ID，Harness 为各自发行版 |
 
@@ -162,7 +163,8 @@ interface HarnessSessionImportSource {
 - **OpenCode v1 不支持导入**：v1 服务只按项目返回会话，没有跨项目的原生列表。选中 v1 CLI 时返回 `unsupported`，不改走未验证的存储读取。v2 每次发现都会启动并关闭一个私有服务，不连接用户的共享服务。
 - **OpenCode v2 与 Qoder 不检查是否含用户消息**：原生列表不提供该信息，逐个读取历史代价过高。
 - **Kimi Code 不排除 `archived` 会话**；其状态文件的时间单位未见文档，因此不使用。
-- 权限：OpenCode 导入固定为 `executionPolicy: default`，与 Cursor 相同，原生历史不能证明此前使用过无人值守权限。
+- **MiniMax Code 按需解析数据根**：构造函数不访问文件系统，读取阶段才从环境解析数据根，出错表现为可重试的 `unavailable`；发现时要求按候选工作区解析出的数据根与读取使用的根一致，工作区 `cwd` 使用真实路径。
+- 权限：OpenCode 与 Cursor 导入固定为 `executionPolicy: default`，与 Cursor 相同，原生历史不能证明此前使用过无人值守权限。MiniMax Code 同样不保存权限声明，打开后由正常 ACP `session/load` 与连接设置决定。
 
 ## DSH 原生规则
 

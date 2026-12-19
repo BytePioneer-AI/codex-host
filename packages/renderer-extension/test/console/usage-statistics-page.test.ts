@@ -1114,4 +1114,107 @@ describe("usage statistics page performance & lifecycle", () => {
       dispose();
     }
   });
+
+  it("renders cold indexing card with in-place progress updates and switches to a warm sync bar once data arrives", async () => {
+    vi.useFakeTimers();
+    let call = 0;
+    const firstReply = deferred<UsageStatisticsResult>();
+    const request = vi.fn<RendererUsageStatisticsRequest>((method) => {
+      if (method === "codexhost/harness/plugins/list") {
+        return Promise.resolve({ plugins: [] });
+      }
+      call += 1;
+      if (call === 1) return firstReply.promise;
+      if (call === 2) {
+        return Promise.resolve(
+          makeResult({
+            reading: { complete: false, sources: 20, read: 14 },
+            totals: emptyTotals(),
+            daily: [],
+            hourly: [],
+            byHarness: [],
+            byModel: [],
+            byProject: [],
+            sessions: [],
+            recentSessions: [],
+          }),
+        );
+      }
+      if (call === 3) {
+        return Promise.resolve(
+          makeResult({
+            reading: { complete: false, sources: 20, read: 18 },
+            totals: totals(3, 4.5, 600),
+          }),
+        );
+      }
+      return Promise.resolve(
+        makeResult({
+          reading: { complete: true, sources: 20, read: 20 },
+          totals: totals(4, 6.0, 800),
+        }),
+      );
+    });
+
+    const { content, dispose } = mountPage(request);
+    try {
+      // Pre-response cold load: delayed skeleton + indeterminate indexing card.
+      const initialLoading = content.querySelector(".console-usage-loading");
+      const initialCard = content.querySelector(".console-usage-index-card");
+      expect(initialLoading?.classList.contains("is-delayed")).toBe(true);
+      expect(initialCard).not.toBeNull();
+      expect(content.querySelector(".console-usage-index-card__pct")?.hasAttribute("hidden")).toBe(
+        true,
+      );
+
+      // Call 1 returns empty totals with 25% indexing progress -> updates in-place without delay.
+      firstReply.resolve(
+        makeResult({
+          reading: { complete: false, sources: 20, read: 5 },
+          totals: emptyTotals(),
+          daily: [],
+          hourly: [],
+          byHarness: [],
+          byModel: [],
+          byProject: [],
+          sessions: [],
+          recentSessions: [],
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(content.querySelector(".console-usage-index-card")).toBe(initialCard);
+      expect(initialLoading?.classList.contains("is-delayed")).toBe(false);
+      expect(content.querySelector(".console-usage-index-card__pct-value")?.textContent).toBe("25");
+      expect(content.querySelector(".console-usage-index-card__meta")?.textContent).toContain(
+        "5 / 20",
+      );
+      expect(content.querySelector(".console-usage-notices .console-usage-sync")).toBeNull();
+
+      // Call 2 advances cold indexing to 70% with unchanged empty totals -> updates in-place.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(content.querySelector(".console-usage-index-card")).toBe(initialCard);
+      expect(content.querySelector(".console-usage-index-card__pct-value")?.textContent).toBe("70");
+      expect(
+        content.querySelectorAll('.console-usage-matrix__dot[data-state="done"]').length,
+      ).toBeGreaterThan(0);
+
+      // Call 3 returns real totals while still syncing (18/20 = 90%) -> dashboard + warm sync bar.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(content.querySelector(".console-usage-index-card")).toBeNull();
+      expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$4.50");
+      const syncBar = content.querySelector(".console-usage-notices .console-usage-sync");
+      expect(syncBar).not.toBeNull();
+      expect(syncBar?.textContent).toContain("18/20");
+      expect(syncBar?.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe(
+        "90",
+      );
+
+      // Call 4 completes reading -> sync bar disappears and dashboard remains intact.
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(content.querySelector(".console-usage-notices .console-usage-sync")).toBeNull();
+      expect(content.querySelector('[data-tile="cost"] strong')?.textContent).toBe("$6.00");
+    } finally {
+      dispose();
+    }
+  });
 });

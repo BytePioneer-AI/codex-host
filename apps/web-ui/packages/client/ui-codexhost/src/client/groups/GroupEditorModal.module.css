@@ -419,6 +419,12 @@
   --dsh-st-card: var(--ge-card-bg);
 }
 
+@media (pointer: coarse) {
+  .pickerToolbar .tabs[data-variant="tray"][data-size] {
+    --dsh-st-h: 50px;
+  }
+}
+
 .searchBox {
   position: relative;
   display: flex;

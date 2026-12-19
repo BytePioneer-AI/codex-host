@@ -1815,20 +1815,41 @@ function GroupEditorModalContent({
             ) : null)}
 
           <div className={css.pickerToolbar}>
-            <SlidingTabs
-              className={css.tabs}
-              variant="tray"
-              size="sm"
-              kind="tabs"
-              fullWidth
-              aria-label={t("editor.tab.roles")}
-              value={tab}
-              options={pickerTabOptions}
-              onChange={(key) => {
-                userTouchedTabRef.current = true;
-                setTab(key);
+            <div
+              style={{ display: "contents" }}
+              onPointerDownCapture={(event) => {
+                if (
+                  event.pointerType !== "touch" &&
+                  event.target instanceof Element &&
+                  event.target.closest("[data-st-opt]") !== null
+                ) {
+                  userTouchedTabRef.current = true;
+                }
               }}
-            />
+              onClickCapture={(event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest("[data-st-opt]") !== null
+                ) {
+                  userTouchedTabRef.current = true;
+                }
+              }}
+            >
+              <SlidingTabs
+                className={css.tabs}
+                variant="tray"
+                size="sm"
+                kind="tabs"
+                fullWidth
+                aria-label={t("editor.tab.roles")}
+                value={tab}
+                options={pickerTabOptions}
+                onChange={(key) => {
+                  userTouchedTabRef.current = true;
+                  setTab(key);
+                }}
+              />
+            </div>
             <div className={css.searchBox}>
               <IconSearchOutlineRegular size={13} className={css.searchIcon} />
               <input

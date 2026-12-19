@@ -2,6 +2,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -198,18 +199,20 @@ export function RoleEditorDrawer({
 }: RoleEditorDrawerProps): ReactNode {
   const open = target !== null;
   const lastTargetRef = useRef<RoleEditorTarget | null>(target);
-  if (target !== null) lastTargetRef.current = target;
   const { mounted, leaving } = usePresenceExit(open, DRAWER_EXIT_MS);
-  useEffect(() => {
-    if (!mounted) lastTargetRef.current = null;
-  }, [mounted]);
   const renderTarget = target ?? lastTargetRef.current;
   const portalContainer = usePortalContainer();
   const canUploadAvatar = isRoleAvatarUploadEnabled();
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const defaultHarnessIdRef = useRef(defaultHarnessId);
-  defaultHarnessIdRef.current = defaultHarnessId;
+  useLayoutEffect(() => {
+    if (target !== null) lastTargetRef.current = target;
+    defaultHarnessIdRef.current = defaultHarnessId;
+  }, [target, defaultHarnessId]);
+  useEffect(() => {
+    if (!mounted) lastTargetRef.current = null;
+  }, [mounted]);
   const editSessionRef = useRef(0);
   const nameInputId = useId();
   const descInputId = useId();
@@ -508,6 +511,8 @@ export function RoleEditorDrawer({
   };
 
   const handleSubmit = async (submitAfterSave = false) => {
+    if (!open || leaving) return;
+    const session = editSessionRef.current;
     const trimmedName = name.trim();
     if (trimmedName.length === 0) {
       setNameError(t("editor.nameRequired"));
@@ -541,23 +546,30 @@ export function RoleEditorDrawer({
         instructions,
       };
       const saved = await onSave(payload);
+      if (editSessionRef.current !== session) return;
       onClose();
       if (submitAfterSave) {
         onSaveAndSubmit?.(saved);
       }
     } catch (error: unknown) {
+      if (editSessionRef.current !== session) return;
       setSaveError(
         t("editor.saveFailed", {
           message: error instanceof Error ? error.message : String(error),
         }),
       );
     } finally {
-      setSaving(false);
+      if (editSessionRef.current === session) setSaving(false);
     }
   };
 
   return createPortal(
-    <div className={css.root} data-leaving={leaving ? "true" : undefined} role="presentation">
+    <div
+      className={css.root}
+      data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
+      role="presentation"
+    >
       <div
         className={css.mask}
         aria-hidden="true"
@@ -1025,7 +1037,7 @@ export function RoleEditorDrawer({
                     type="button"
                     className={css.submitShortcutButton}
                     data-role-editor-submit-shortcut=""
-                    disabled={saving || uploading}
+                    disabled={saving || uploading || leaving}
                     onClick={() => void handleSubmit(true)}
                   >
                     <SubmitUpIcon size={12.5} />
@@ -1053,7 +1065,7 @@ export function RoleEditorDrawer({
               variant="primary"
               size="sm"
               className={css.saveButton}
-              disabled={saving || uploading}
+              disabled={saving || uploading || leaving}
               onClick={() => void handleSubmit(false)}
             >
               {saving

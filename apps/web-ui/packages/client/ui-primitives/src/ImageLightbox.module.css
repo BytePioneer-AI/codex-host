@@ -45,7 +45,18 @@
   background: var(--dsw-specific-input-major);
   border: 0;
   box-shadow: var(--dsw-elevation-prominent);
-  animation: lightbox-zoom 220ms var(--dsw-ease-out) both;
+  animation: lightbox-zoom 220ms var(--dsw-ease-out) backwards;
+}
+
+.fallback {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+}
+
+.backdrop[data-leaving="true"] .fallback {
+  animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
 }
 
 .backdrop[data-leaving="true"] .image {
@@ -184,8 +195,10 @@
 @media (prefers-reduced-motion: reduce) {
   .mask,
   .image,
+  .fallback,
   .backdrop[data-leaving="true"] .mask,
   .backdrop[data-leaving="true"] .image,
+  .backdrop[data-leaving="true"] .fallback,
   .backdrop[data-leaving="true"] .close,
   .backdrop[data-leaving="true"] .navButton,
   .backdrop[data-leaving="true"] .counter {

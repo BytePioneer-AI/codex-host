@@ -208,10 +208,12 @@
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-/* Arrow navigation moves real focus, so the gliding indicator carries the row's
-   focus indication instead of the browser's default ring. */
+/* Keep an independent keyboard focus ring so focus remains visible even if the pointer
+   leaves the list or crosses a separator and hides SlidingListHighlight. */
 .item:focus-visible:not(:disabled) {
-  outline: none;
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
 
 .denseList .item {
@@ -346,7 +348,9 @@
 }
 
 .danger:focus-visible:not(:disabled) {
-  outline: none;
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
 }
 
 /* Heading row: non-interactive small grey text, padding aligned with items. */

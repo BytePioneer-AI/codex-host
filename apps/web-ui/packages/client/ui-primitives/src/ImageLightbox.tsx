@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { usePortalContainer } from "./PortalContainer.tsx";
@@ -162,14 +162,19 @@ export function ImageLightbox({
   const viewRef = useRef<HTMLDivElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
-  const returnFocusTargetRef = useRef<HTMLElement | null>(null);
-  returnFocusTargetRef.current = returnFocusTarget ?? null;
+  const returnFocusTargetRef = useRef<HTMLElement | null>(returnFocusTarget ?? null);
   const navigationRef = useRef(navigation);
-  navigationRef.current = navigation;
   const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
 
   const activeOpen = open && (src !== "" || fallback !== undefined);
+  const [prevActiveOpen, setPrevActiveOpen] = useState(activeOpen);
+  const [sessionId, setSessionId] = useState(activeOpen ? 1 : 0);
+  if (activeOpen !== prevActiveOpen) {
+    setPrevActiveOpen(activeOpen);
+    if (activeOpen) setSessionId((current) => current + 1);
+  }
+  const activeOpenRef = useRef(activeOpen);
+  const sessionIdRef = useRef(sessionId);
   const { mounted, leaving } = usePresenceExit(activeOpen, LIGHTBOX_EXIT_MS);
 
   interface LightboxSnapshot {
@@ -182,9 +187,16 @@ export function ImageLightbox({
   }
 
   const lastSnapshotRef = useRef<LightboxSnapshot | null>(null);
-  if (activeOpen) {
-    lastSnapshotRef.current = { src, alt, labels, annotate, navigation, fallback };
-  }
+  useLayoutEffect(() => {
+    returnFocusTargetRef.current = returnFocusTarget ?? null;
+    navigationRef.current = navigation;
+    onCloseRef.current = onClose;
+    activeOpenRef.current = activeOpen;
+    sessionIdRef.current = sessionId;
+    if (activeOpen) {
+      lastSnapshotRef.current = { src, alt, labels, annotate, navigation, fallback };
+    }
+  });
   useEffect(() => {
     if (!mounted) lastSnapshotRef.current = null;
   }, [mounted]);
@@ -205,6 +217,7 @@ export function ImageLightbox({
 
   useEffect(() => {
     if (!activeOpen) return;
+    const dialogElement = viewRef.current;
     const active = deepActiveElement(document);
     restoreRef.current = active instanceof HTMLElement ? active : null;
     if (closeRef.current !== null) focusWithoutRing(closeRef.current);
@@ -219,7 +232,7 @@ export function ImageLightbox({
       if (
         (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
         navigationRef.current !== undefined &&
-        !document.activeElement?.matches("[data-image-annotator-text-editor]")
+        !deepActiveElement(document)?.matches("[data-image-annotator-text-editor]")
       ) {
         event.preventDefault();
         event.stopPropagation();
@@ -242,7 +255,7 @@ export function ImageLightbox({
           (items[0] ?? closeRef.current)?.focus();
           return;
         }
-        const focused = document.activeElement;
+        const focused = deepActiveElement(document);
         const first = items[0]!;
         const last = items[items.length - 1]!;
         if (!(focused instanceof HTMLElement) || !root.contains(focused)) {
@@ -264,6 +277,13 @@ export function ImageLightbox({
     return () => {
       document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keydown", onKeyDown);
+      const currentActive = deepActiveElement(document);
+      const focusOwnedOrLost =
+        currentActive === null ||
+        currentActive === document.body ||
+        currentActive === document.documentElement ||
+        (dialogElement !== null && dialogElement.contains(currentActive));
+      if (!focusOwnedOrLost) return;
       const explicitTarget = returnFocusTargetRef.current;
       const target =
         explicitTarget !== null &&
@@ -292,6 +312,7 @@ export function ImageLightbox({
       aria-modal="true"
       aria-label={snapshot.labels.dialog}
       data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
       data-image-annotator-native={annotatable ? "" : undefined}
     >
       <div
@@ -299,8 +320,9 @@ export function ImageLightbox({
         aria-hidden="true"
         onMouseDown={() => {
           if (leaving) return;
-          if (document.activeElement?.matches("[data-image-annotator-text-editor]")) {
-            (document.activeElement as HTMLElement).blur();
+          const active = deepActiveElement(document);
+          if (active?.matches("[data-image-annotator-text-editor]")) {
+            (active as HTMLElement).blur();
             return;
           }
           onClose();
@@ -318,6 +340,7 @@ export function ImageLightbox({
           />
           {snapshot.annotate !== undefined && (
             <ImageAnnotatorOverlay
+              key={sessionId}
               imageRef={imageRef}
               dialogRef={viewRef}
               src={snapshot.src}
@@ -325,13 +348,17 @@ export function ImageLightbox({
               labels={snapshot.labels.annotator}
               onInsert={snapshot.annotate.onInsert}
               onReplace={snapshot.annotate.onReplace}
-              onClose={onClose}
+              onClose={() => {
+                if (activeOpenRef.current && sessionIdRef.current === sessionId) {
+                  onCloseRef.current();
+                }
+              }}
             />
           )}
         </>
-      ) : (
-        snapshot.fallback
-      )}
+      ) : snapshot.fallback !== undefined ? (
+        <div className={css.fallback}>{snapshot.fallback}</div>
+      ) : null}
       <button
         ref={closeRef}
         type="button"

@@ -815,6 +815,7 @@ export function Menu({
               : undefined
           }
           onClick={() => {
+            if (menuLeaving) return;
             if (hasSub) {
               setOpenSubmenuId((current) => (phoneView && current === entry.id ? null : entry.id));
               return;

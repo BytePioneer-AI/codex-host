@@ -3116,7 +3116,7 @@ function WorkspaceBrowserContent({
     workspaceStreamState,
   ]);
   const resetHostScope = (): void => {
-    updateHostScopeFilter(resetHostScopeFilter());
+    updateHostScopeFilter(resetHostScopeFilter(hostScopeFilter));
   };
   const hasRemote = useMemo(() => hasRemoteWorkspaces(orderedWorkspaces), [orderedWorkspaces]);
   const hasRemotePeers = useMemo(
@@ -3923,7 +3923,7 @@ function WorkspaceBrowserContent({
               t={t}
             />
           )}
-          {(!wide || activityViewOpen) && (directoryFlowAvailable || hasRemotePeers) && (
+          {!wide && (directoryFlowAvailable || hasRemotePeers) && (
             <Tooltip
               label={t("workspace.add")}
               shortcutKeys={addShortcut?.keys}
@@ -3938,7 +3938,7 @@ function WorkspaceBrowserContent({
                 aria-keyshortcuts={addShortcut?.aria}
                 onClick={openCreateWorkspace}
               >
-                <FolderPlus size={wide ? 14 : 17} strokeWidth={1.7} aria-hidden="true" />
+                <FolderPlus size={17} strokeWidth={1.7} aria-hidden="true" />
               </button>
             </Tooltip>
           )}

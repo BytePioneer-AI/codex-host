@@ -119,7 +119,11 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   /** In-flight archives overlay Host state until their writes settle. */
   private readonly pendingArchives = new Map<
     WorkspaceArchiveSessionRequest["sessionId"],
-    { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> }
+    {
+      scope: "single" | "tree";
+      observed: boolean;
+      promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
+    }
   >();
   /** Latest pin-set request; a later request or a pushed set supersedes it. */
   private pinRequestSeq = 0;
@@ -243,14 +247,25 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     sessionId: WorkspaceArchiveSessionRequest["sessionId"],
     options: { readonly stopActivity?: boolean; readonly scope?: "single" | "tree" } = {},
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
-    const pending = this.pendingArchives.get(sessionId);
-    if (pending !== undefined) return pending.promise;
-    this.archiveRequestSeq++;
     const scope = options.scope ?? "single";
-    const request: { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> } = {
+    const pending = this.pendingArchives.get(sessionId);
+    if (pending !== undefined && (scope === "single" || pending.scope === "tree")) {
+      return pending.promise;
+    }
+    this.archiveRequestSeq++;
+    const prior = pending?.promise;
+    const request: {
+      scope: "single" | "tree";
+      observed: boolean;
+      promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
+    } = {
+      scope,
       observed: false,
       promise: Promise.resolve().then(async () => {
         try {
+          if (prior !== undefined) {
+            await prior.catch(() => undefined);
+          }
           const result = await this.remote.archiveSession({
             sessionId,
             ...(scope === "single" ? { scope: "single" } : {}),

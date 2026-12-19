@@ -3788,6 +3788,15 @@ export class RemoteSessions {
     } catch (error) {
       if (updated.length === 0 && deleted.length === 0 && isMethodUnavailableError(error)) {
         await setMemberArchived(threadId);
+      } else if (
+        error instanceof RpcError &&
+        error.code === "session/archive-partial" &&
+        Array.isArray((error.details as { failedSessionIds?: unknown }).failedSessionIds)
+      ) {
+        const failedSessionIds = (
+          error.details as { failedSessionIds: unknown[] }
+        ).failedSessionIds.map((id) => (typeof id === "string" ? remoteSessionId(hostId, id) : id));
+        throw new RpcError(error.code, error.message, { ...error.details, failedSessionIds });
       } else {
         throw error;
       }

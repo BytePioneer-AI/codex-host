@@ -540,4 +540,30 @@ describe("workspace-controller thread section contracts", () => {
     expect(sent).toEqual([{ sessionId: parent, scope: "single" }]);
     expect(model.getSnapshot().archivedSessionIds).toEqual([parent]);
   });
+
+  it("does not swallow a tree archive behind an in-flight single archive for the same session", async () => {
+    const parent = "parent" as SessionId;
+    const child = "unloaded-child" as SessionId;
+    const singleReply =
+      Promise.withResolvers<RemoteResult<{ archivedSessionIds: readonly SessionId[] }>>();
+    const sent: unknown[] = [];
+    const model = new ClientWorkspaceModel({
+      archiveSession: async (request: { scope?: "single" }) => {
+        sent.push(request);
+        if (request.scope === "single") return singleReply.promise;
+        return {
+          ok: true as const,
+          value: { archivedSessionIds: [parent, child] },
+        };
+      },
+    } as unknown as WorkspaceRemote);
+
+    const first = model.archiveSession(parent, { scope: "single" });
+    const second = model.archiveSession(parent, { scope: "tree" });
+    singleReply.resolve({ ok: true, value: { archivedSessionIds: [parent] } });
+    await Promise.all([first, second]);
+
+    expect(sent).toEqual([{ sessionId: parent, scope: "single" }, { sessionId: parent }]);
+    expect(model.getSnapshot().archivedSessionIds).toEqual([parent, child]);
+  });
 });

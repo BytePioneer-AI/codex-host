@@ -1,5 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { Check, CheckCircle2, Copy, ExternalLink, KeyRound, Zap } from "lucide-react";
+import { Check, CheckCircle2, Copy, ExternalLink, KeyRound, Power, Zap } from "lucide-react";
 import { Button, DisclosureRow } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -71,6 +71,7 @@ export function RelayControl({
   onRefresh,
   onOpenV2Migration,
   v2MigrationPeerHint,
+  children,
   t,
 }: {
   kind: WebRelayKind;
@@ -82,6 +83,7 @@ export function RelayControl({
   onRefresh(): void;
   onOpenV2Migration?: (() => void) | undefined;
   v2MigrationPeerHint?: string | undefined;
+  children?: ReactNode;
   t: PropsLocale<"codexhostImport">["t"];
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
@@ -237,28 +239,12 @@ export function RelayControl({
         {showOfficialV2OffSummary && (
           <p className={css.notice}>{t("connectDevices.relay.v2Off")}</p>
         )}
-        {showStatusLine &&
-          (state.status !== "off" && usable ? (
-            <div className={css.relayStatusRow}>
-              <p className={css.ready} role="status">
-                <CheckCircle2 size={15} strokeWidth={1.7} />
-                <span>{message}</span>
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={() => onChange(false, { kind })}
-              >
-                {t("connectDevices.relay.disable")}
-              </Button>
-            </div>
-          ) : (
-            <p className={usable ? css.ready : css.notice} role="status">
-              {usable && <CheckCircle2 size={15} strokeWidth={1.7} />}
-              <span>{message}</span>
-            </p>
-          ))}
+        {showStatusLine && (
+          <p className={usable ? css.ready : css.notice} role="status">
+            {usable && <CheckCircle2 size={15} strokeWidth={1.7} />}
+            <span>{message}</span>
+          </p>
+        )}
         {quotaUntil !== undefined && (
           <p className={css.meta}>
             {t("connectDevices.relay.quotaUntil", { date: new Date(quotaUntil).toLocaleString() })}
@@ -624,7 +610,20 @@ export function RelayControl({
           </form>
         ) : (
           <>
-            {!usable && (
+            {children}
+            {usable ? (
+              <div className={css.relayFooterActions}>
+                <button
+                  type="button"
+                  className={css.quietDangerButton}
+                  disabled={busy}
+                  onClick={() => onChange(false, { kind })}
+                >
+                  <Power size={13} strokeWidth={1.7} aria-hidden="true" />
+                  <span>{t("connectDevices.relay.disable")}</span>
+                </button>
+              </div>
+            ) : (
               <div className={css.actions}>
                 <Button variant="outline" disabled={busy} onClick={onRefresh}>
                   {t("connectDevices.refresh")}

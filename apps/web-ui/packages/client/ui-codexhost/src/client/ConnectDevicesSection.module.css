@@ -266,16 +266,45 @@
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
 }
-.relayStatusRow {
+.relayFooterActions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  flex-wrap: wrap;
+  gap: 8px;
 }
-.relayStatusRow .ready {
-  flex: 1 1 200px;
-  min-width: 0;
+.quietDangerButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  cursor: pointer;
+  transition:
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+.quietDangerButton:hover:not(:disabled) {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+}
+.quietDangerButton:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+.quietDangerButton:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-secondary);
+  outline-offset: 2px;
+}
+.quietDangerButton:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .connectionMain {
   display: flex;
@@ -349,15 +378,29 @@
   display: block;
   padding: 8px;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 12px;
-  background: white;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
   overflow: hidden;
   line-height: 0;
+  transition:
+    border-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-normal) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+.qrFrame[data-revealed="true"] {
+  background: white;
+}
+.qrButton:hover:not(:disabled) .qrFrame[data-revealed="false"] {
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.qrButton:active:not(:disabled) .qrFrame {
+  transform: scale(var(--dsw-press-scale));
 }
 .qr {
   display: block;
-  width: 144px;
-  height: 144px;
+  width: 128px;
+  height: 128px;
   filter: blur(0);
   opacity: 1;
   pointer-events: none;
@@ -367,8 +410,8 @@
     opacity var(--dsw-duration-normal) var(--dsw-ease-out);
 }
 .qrObscured {
-  filter: blur(10px);
-  opacity: 0.35;
+  filter: blur(6px);
+  opacity: 0;
 }
 .qrCover {
   position: absolute;
@@ -377,23 +420,29 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   padding: 10px;
-  background: rgb(255 255 255 / 72%);
-  color: #171717;
-  font-size: 13px;
-  line-height: 18px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxs-strong-12-font-size);
+  font-weight: 500;
+  line-height: var(--dsw-font-xxs-strong-12-line-height);
   text-align: center;
   opacity: 1;
   transition: opacity var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+.qrCoverIcon {
+  color: var(--dsw-alias-label-secondary);
 }
 .qrCover[data-revealed="true"] {
   opacity: 0;
   pointer-events: none;
 }
 .qrCover small {
-  font-size: 11px;
-  line-height: 15px;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 400;
+  line-height: var(--dsw-font-xxxs-11-line-height);
+  color: var(--dsw-alias-label-tertiary);
 }
 .qrAction {
   font-size: 12px;
@@ -1446,7 +1495,8 @@
   .disclosureHeader,
   .moreMethodsRow,
   .v2ManualRow,
-  .v2CmdCopyBtn {
+  .v2CmdCopyBtn,
+  .quietDangerButton {
     min-height: 44px;
   }
 }
@@ -1460,12 +1510,14 @@
   }
 
   .qr,
+  .qrFrame,
   .qrCover,
   .chevron,
   .chevronOpen,
   .relayAccessLink,
   .methodCard,
-  .methodIcon {
+  .methodIcon,
+  .quietDangerButton {
     transition: none;
   }
 }

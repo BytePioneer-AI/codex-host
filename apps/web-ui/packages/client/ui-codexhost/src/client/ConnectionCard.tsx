@@ -191,10 +191,9 @@ export function ConnectionCard({
     : direct && background !== undefined && !background.lan && selected !== undefined;
   const primaryMethods: Kind[] = useMemo(
     () => [
-      ...(relay !== undefined ? (["relay"] as const) : []),
+      ...(relay !== undefined ? (["relay", "self-hosted-relay"] as const) : []),
       "lan",
       "tailscale-https",
-      ...(relay !== undefined ? (["self-hosted-relay"] as const) : []),
     ],
     [relay],
   );
@@ -319,6 +318,103 @@ export function ConnectionCard({
     );
   };
 
+  const addressBlock =
+    selected !== undefined || (relayV2Connected && link !== undefined) ? (
+      <div className={css.addressBlock}>
+        {ready && !isRelay(method) && hint === undefined && (
+          <p className={css.ready}>
+            <CheckCircle2 size={15} strokeWidth={1.7} />
+            <span>{t("connectDevices.readyHint")}</span>
+          </p>
+        )}
+        <div className={css.addressRow}>
+          {relayV2Connected && link !== undefined ? (
+            <a
+              aria-label={t("connectDevices.relay.openLink")}
+              className={`${css.input} ${css.relayAccessLink}`}
+              href={link}
+              target="_blank"
+              rel="noreferrer"
+              title={t("connectDevices.relay.openLink")}
+            >
+              <span className={css.relayAccessLinkText}>{formatRelayV2LinkDisplay(link)}</span>
+              <ExternalLink size={14} strokeWidth={1.7} />
+            </a>
+          ) : choices.length > 1 && selected !== undefined ? (
+            <Menu
+              open={addressMenu}
+              onClose={() => setAddressMenu(false)}
+              portal
+              className={css.addressMenu}
+              anchor={
+                <button
+                  aria-label={t("connectDevices.address")}
+                  type="button"
+                  className={`${css.input} ${css.addressTrigger}`}
+                  disabled={busy}
+                  aria-haspopup="menu"
+                  aria-expanded={addressMenu}
+                  onClick={() => setAddressMenu(!addressMenu)}
+                >
+                  <span>{new URL(selected.url).host}</span>
+                  <ChevronDown size={14} strokeWidth={1.7} />
+                </button>
+              }
+              items={choices.map((entry) => ({
+                id: entry.url,
+                label: new URL(entry.url).host,
+              }))}
+              selectedId={selected.url}
+              onSelect={(url) => {
+                setAddressMenu(false);
+                setSelectedUrl(url);
+              }}
+            />
+          ) : selected !== undefined ? (
+            <input
+              aria-label={t("connectDevices.address")}
+              className={css.input}
+              value={new URL(selected.url).host}
+              readOnly
+            />
+          ) : null}
+          {link !== undefined && (
+            <Button
+              variant="primary"
+              disabled={busy}
+              onClick={() => {
+                void adapter.copyText(link).then(
+                  () => setCopied("copied"),
+                  () => setCopied("failed"),
+                );
+              }}
+            >
+              <span
+                key={copied === "copied" ? "check" : "copy"}
+                className={css.copyIconPop}
+                aria-hidden="true"
+              >
+                {copied === "copied" ? (
+                  <Check size={14} strokeWidth={1.7} />
+                ) : (
+                  <Copy size={14} strokeWidth={1.7} />
+                )}
+              </span>
+              <span>
+                {t(
+                  copied === "copied"
+                    ? "connectDevices.copied"
+                    : copied === "failed"
+                      ? "connectDevices.copyFailed"
+                      : "connectDevices.copyLink",
+                )}
+              </span>
+            </Button>
+          )}
+        </div>
+      </div>
+    ) : null;
+
   return (
     <section className={css.connectionCard}>
       <div className={css.methodBar}>
@@ -351,14 +447,14 @@ export function ConnectionCard({
               disabled={busy}
               onClick={() => setRevealedLink(revealed ? undefined : link)}
             >
-              <span className={css.qrFrame}>
+              <span className={css.qrFrame} data-revealed={revealed}>
                 <QrCode
                   value={link}
                   label={t("connectDevices.qrLabel")}
                   className={revealed ? css.qr : `${css.qr} ${css.qrObscured}`}
                 />
                 <span className={css.qrCover} data-revealed={revealed} aria-hidden="true">
-                  <Shield size={20} strokeWidth={1.7} />
+                  <Shield size={18} strokeWidth={1.7} className={css.qrCoverIcon} />
                   <span>{t("connectDevices.viewQr")}</span>
                   <small>{t("connectDevices.qrSensitive")}</small>
                 </span>
@@ -405,7 +501,9 @@ export function ConnectionCard({
               onOpenV2Migration={onOpenV2Migration}
               v2MigrationPeerHint={v2MigrationPeerHint}
               t={t}
-            />
+            >
+              {addressBlock}
+            </RelayControl>
           )}
           {!isRelay(method) && (!ready || hint !== undefined) && (
             <div
@@ -503,103 +601,7 @@ export function ConnectionCard({
               )}
             </div>
           )}
-          {(selected !== undefined || (relayV2Connected && link !== undefined)) && (
-            <div className={css.addressBlock}>
-              {ready && !isRelay(method) && hint === undefined && (
-                <p className={css.ready}>
-                  <CheckCircle2 size={15} strokeWidth={1.7} />
-                  <span>{t("connectDevices.readyHint")}</span>
-                </p>
-              )}
-              <div className={css.addressRow}>
-                {relayV2Connected && link !== undefined ? (
-                  <a
-                    aria-label={t("connectDevices.relay.openLink")}
-                    className={`${css.input} ${css.relayAccessLink}`}
-                    href={link}
-                    target="_blank"
-                    rel="noreferrer"
-                    title={t("connectDevices.relay.openLink")}
-                  >
-                    <span className={css.relayAccessLinkText}>
-                      {formatRelayV2LinkDisplay(link)}
-                    </span>
-                    <ExternalLink size={14} strokeWidth={1.7} />
-                  </a>
-                ) : choices.length > 1 && selected !== undefined ? (
-                  <Menu
-                    open={addressMenu}
-                    onClose={() => setAddressMenu(false)}
-                    portal
-                    className={css.addressMenu}
-                    anchor={
-                      <button
-                        aria-label={t("connectDevices.address")}
-                        type="button"
-                        className={`${css.input} ${css.addressTrigger}`}
-                        disabled={busy}
-                        aria-haspopup="menu"
-                        aria-expanded={addressMenu}
-                        onClick={() => setAddressMenu(!addressMenu)}
-                      >
-                        <span>{new URL(selected.url).host}</span>
-                        <ChevronDown size={14} strokeWidth={1.7} />
-                      </button>
-                    }
-                    items={choices.map((entry) => ({
-                      id: entry.url,
-                      label: new URL(entry.url).host,
-                    }))}
-                    selectedId={selected.url}
-                    onSelect={(url) => {
-                      setAddressMenu(false);
-                      setSelectedUrl(url);
-                    }}
-                  />
-                ) : selected !== undefined ? (
-                  <input
-                    aria-label={t("connectDevices.address")}
-                    className={css.input}
-                    value={new URL(selected.url).host}
-                    readOnly
-                  />
-                ) : null}
-                {link !== undefined && (
-                  <Button
-                    variant="primary"
-                    disabled={busy}
-                    onClick={() => {
-                      void adapter.copyText(link).then(
-                        () => setCopied("copied"),
-                        () => setCopied("failed"),
-                      );
-                    }}
-                  >
-                    <span
-                      key={copied === "copied" ? "check" : "copy"}
-                      className={css.copyIconPop}
-                      aria-hidden="true"
-                    >
-                      {copied === "copied" ? (
-                        <Check size={14} strokeWidth={1.7} />
-                      ) : (
-                        <Copy size={14} strokeWidth={1.7} />
-                      )}
-                    </span>
-                    <span>
-                      {t(
-                        copied === "copied"
-                          ? "connectDevices.copied"
-                          : copied === "failed"
-                            ? "connectDevices.copyFailed"
-                            : "connectDevices.copyLink",
-                      )}
-                    </span>
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
+          {(!isRelay(method) || relay === undefined) && addressBlock}
           {method === "self-hosted-relay" &&
             relay !== undefined &&
             activeRelayProtocol !== "v2" && (

@@ -870,9 +870,7 @@ function GroupEditorModalContent({
         : effectiveRoles.filter((role) => {
             if (!query) return true;
             return (
-              role.name.toLowerCase().includes(query) ||
-              role.description.toLowerCase().includes(query) ||
-              role.harnessId.toLowerCase().includes(query)
+              role.name.toLowerCase().includes(query) || role.slug.toLowerCase().includes(query)
             );
           }),
     [activeHostOffline, effectiveRoles, query],

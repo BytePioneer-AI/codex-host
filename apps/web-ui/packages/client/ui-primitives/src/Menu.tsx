@@ -13,7 +13,10 @@ import { SearchField } from "./SearchField.tsx";
 import { ShortcutKeys } from "./ShortcutKeys.tsx";
 import { MenuSurface } from "./MenuSurface.tsx";
 import { PhoneSidebarView, usePhoneSidebar } from "./PhoneSidebarView.tsx";
+import { usePresenceExit } from "./usePresenceExit.ts";
 import css from "./Menu.module.css";
+
+const MENU_EXIT_MS = 140;
 
 /** Return the deepest focused element, piercing open Shadow Roots when mounted inside one. */
 function deepActiveElement(): Element | null {
@@ -345,6 +348,15 @@ export function Menu({
   } | null>(null);
   const fixedPlacementRef = useRef(fixedPlacement);
   fixedPlacementRef.current = fixedPlacement;
+  const lastPlacementRef = useRef(fixedPlacement);
+  if (fixedPlacement !== null) lastPlacementRef.current = fixedPlacement;
+  const { mounted: floatingMounted, leaving: menuLeaving } = usePresenceExit(
+    open && !phoneView,
+    MENU_EXIT_MS,
+  );
+  useEffect(() => {
+    if (!floatingMounted) lastPlacementRef.current = null;
+  }, [floatingMounted]);
   const { arm: armClose, cancel: cancelClose } = usePointerGrace(onClose);
   useBackDismiss(listRef, open && !phoneView, () => {
     if (openSubmenuId !== null) {
@@ -814,9 +826,16 @@ export function Menu({
   // this pre-render in the same commit, so the first painted frame is
   // already at the final position (with getAnchorRect returning null the
   // list simply stays hidden).
-  const list = open && (
+  const showList = phoneView ? open : floatingMounted;
+  const effectivePlacement = menuLeaving ? lastPlacementRef.current : fixedPlacement;
+  const effectiveSide = effectivePlacement?.side ?? resolvedSide;
+  const effectivePositioned = menuLeaving
+    ? effectivePlacement !== null || !anchoredPortal
+    : positioned;
+  const list = showList && (
     <MenuSurface
       compact={compact}
+      leaving={menuLeaving}
       ref={listRef}
       className={clsx(
         css.list,
@@ -829,12 +848,12 @@ export function Menu({
         align === "end" && !portal && css.alignEnd,
         phoneView && css.phoneList,
       )}
-      style={anchoredPortal ? (fixedPlacement?.style ?? MEASURE_STYLE) : undefined}
+      style={anchoredPortal ? (effectivePlacement?.style ?? MEASURE_STYLE) : undefined}
       role={hasSearch ? undefined : "menu"}
       data-menu-popup={hasSearch ? "" : undefined}
-      data-side={resolvedSide}
+      data-side={effectiveSide}
       data-align={align}
-      data-placed={positioned ? "true" : undefined}
+      data-placed={effectivePositioned ? "true" : undefined}
       // React portals bubble synthetic events through the REACT tree: without
       // this stop, an item click re-fires the anchor row's own onClick
       // (open/toggle) after onSelect. The same bubble is where every row's
@@ -842,12 +861,13 @@ export function Menu({
       // post-selection focus return is decided once here, after the row's
       // own handler ran; a submenu parent only opened its card.
       onClick={(e) => {
+        if (menuLeaving) return;
         e.stopPropagation();
         const row = e.target instanceof Element ? e.target.closest(MENU_ITEM_SELECTOR) : null;
         if (row !== null && row.getAttribute("aria-haspopup") !== "menu") refocusAfterSelection();
       }}
-      onMouseOver={collapseSubmenuFrom}
-      onFocus={collapseSubmenuFrom}
+      onMouseOver={menuLeaving ? undefined : collapseSubmenuFrom}
+      onFocus={menuLeaving ? undefined : collapseSubmenuFrom}
     >
       {search === undefined ? (
         rows
@@ -887,7 +907,7 @@ export function Menu({
 
   const portalContainer = usePortalContainer();
   if (anchoredPortal && anchor === null && getAnchorRect !== undefined) {
-    return open ? createPortal(list, portalContainer) : null;
+    return showList ? createPortal(list, portalContainer) : null;
   }
 
   // Pointer-leave dismissal watches the WRAPPER, not the list: React's

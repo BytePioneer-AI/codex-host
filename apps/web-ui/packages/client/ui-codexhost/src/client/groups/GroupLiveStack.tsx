@@ -386,6 +386,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                   <AgentMessageMarkdown
                     content={update.text}
                     streaming={false}
+                    roomId={roomId}
                     defaultCwd={defaultCwd}
                     isRemoteRoom={memberIsRemote}
                     remoteFilePreview={memberFilePreview}
@@ -488,6 +489,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                   <AgentMessageMarkdown
                     content={rawStreamingText}
                     streaming={!inGracePeriod}
+                    roomId={roomId}
                     defaultCwd={defaultCwd}
                     isRemoteRoom={memberIsRemote}
                     remoteFilePreview={memberFilePreview}
@@ -668,6 +670,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                       <AgentMessageMarkdown
                         content={rawStreamingText}
                         streaming={true}
+                        roomId={roomId}
                         defaultCwd={defaultCwd}
                         isRemoteRoom={memberIsRemote}
                         remoteFilePreview={memberFilePreview}

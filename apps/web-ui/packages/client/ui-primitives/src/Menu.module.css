@@ -60,6 +60,11 @@
   animation: menu-enter var(--dsw-duration-fast) var(--dsw-ease-snappy);
 }
 
+.list[data-leaving="true"]:not(.phoneList) {
+  pointer-events: none;
+  animation: menu-exit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
 /* Portal mode: fixed in the viewport, coordinates supplied inline from the
  * anchor rect (side/align resolved in JS, the in-place offset rules above
  * don't apply). Portaled lists must layer above modal overlays (z 1000) —
@@ -437,8 +442,16 @@
   }
 }
 
+@keyframes menu-exit {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .list[data-placed="true"]:not(.phoneList),
+  .list[data-leaving="true"]:not(.phoneList),
   .submenu {
     animation: none;
   }

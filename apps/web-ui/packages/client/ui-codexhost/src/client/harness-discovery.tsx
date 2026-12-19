@@ -5,7 +5,6 @@ import type {} from "@deepseek-ai/dsh-client-ui-model-selection/client";
 import type {} from "@deepseek-ai/dsh-client-ui-commands/client";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {
-  CandidateRequest,
   InputTriggerCandidate,
   InputTriggerPick,
 } from "@deepseek-ai/dsh-client-ui-input-trigger/client";
@@ -21,6 +20,7 @@ import {
 import { harnessCommandApi } from "./api.ts";
 import { HARNESS_COMMAND_SOURCE, harnessCommandReference } from "./harness-command-reference.ts";
 import { registerRemoteHostDelegation } from "./remote-host-delegation.tsx";
+import { SessionCatalogCache } from "./session-catalog-cache.ts";
 import type {} from "./HostConnectionStatus.tsx";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
@@ -30,22 +30,48 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
 }
 const AGENTS = "codexhost-delegation";
 
+type CommandSnapshot = {
+  catalog: HarnessCommandCatalog;
+  reserved: ReadonlySet<string>;
+};
+
+function commandSnapshotsEqual(left: CommandSnapshot, right: CommandSnapshot): boolean {
+  if (left.reserved.size !== right.reserved.size) return false;
+  for (const name of left.reserved) {
+    if (!right.reserved.has(name)) return false;
+  }
+  const a = left.catalog;
+  const b = right.catalog;
+  if (a.source !== b.source) return false;
+  const aWarnings = a.warnings ?? [];
+  const bWarnings = b.warnings ?? [];
+  if (aWarnings.length !== bWarnings.length) return false;
+  for (let i = 0; i < aWarnings.length; i++) {
+    if (aWarnings[i] !== bWarnings[i]) return false;
+  }
+  if (a.commands.length !== b.commands.length) return false;
+  for (let i = 0; i < a.commands.length; i++) {
+    const ca = a.commands[i];
+    const cb = b.commands[i];
+    if (
+      ca?.id !== cb?.id ||
+      ca?.invocation !== cb?.invocation ||
+      ca?.label !== cb?.label ||
+      ca?.description !== cb?.description ||
+      ca?.argumentMode !== cb?.argumentMode ||
+      ca?.kind !== cb?.kind
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function registerHarnessDiscovery(ctx: Context): void {
   const connection = ctx.get("connection") as ConnectionHandle;
-  const cache = new Map<
-    SessionId,
-    {
-      epoch: object | undefined;
-      generation: number;
-      connection: string | undefined;
-      harnessId: string | undefined;
-      blank: boolean;
-      promise: Promise<{ catalog: HarnessCommandCatalog; reserved: ReadonlySet<string> }>;
-    }
-  >();
   const selected = new WeakMap<
     InputTriggerCandidate,
-    { command: HarnessCommandDescriptor; entry: object }
+    { command: HarnessCommandDescriptor; token: object }
   >();
   const pending = new Set<SessionId>();
   let generation = 0;
@@ -126,32 +152,21 @@ export function registerHarnessDiscovery(ctx: Context): void {
     return scope?.get("conversation")?.input.for(scope);
   };
   const notify = (id: SessionId, text: string) => input(id)?.notify("error", text);
-  const read = (id: SessionId, req: CandidateRequest) => {
-    const harnessId = harnessIdOf(id);
+  const keyOf = (id: SessionId) => {
     const blank = Boolean(ctx.sessions.list.getSnapshot().byId[id]?.blank);
-    let entry = cache.get(id);
-    if (
-      !entry ||
-      entry.epoch !== req.menuEpoch ||
-      entry.generation !== generation ||
-      entry.harnessId !== harnessId ||
-      entry.blank !== blank
-    ) {
-      entry = {
-        epoch: req.menuEpoch,
-        generation,
-        connection: connectionStateOf(id),
-        harnessId,
-        blank,
-        promise: Promise.all([
-          harnessCommandApi.inspect(id),
-          ctx.commandUi.reservedNames({ sessionId: id }),
-        ]).then(([catalog, reserved]) => ({ catalog, reserved })),
-      };
-      cache.set(id, entry);
-    }
-    return entry;
+    return `${generation}\0${connectionStateOf(id) ?? ""}\0${harnessIdOf(id) ?? ""}\0${blank ? "1" : "0"}`;
   };
+  const cache = new SessionCatalogCache<CommandSnapshot>({
+    keyOf,
+    allowSwr: isLocal,
+    fetch: (id) =>
+      Promise.all([
+        harnessCommandApi.inspect(id),
+        ctx.commandUi.reservedNames({ sessionId: id }),
+      ]).then(([catalog, reserved]) => ({ catalog, reserved })),
+    equals: commandSnapshotsEqual,
+    onChange: changed,
+  });
   const subscribe = ({ sessionId }: { sessionId: SessionId }, listener: () => void) => {
     listeners.add(listener);
     const off = ctx.sessions.list.subscribe(listener);
@@ -177,9 +192,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
   ctx.effect(
     () =>
       ctx.remote.$on("codexhost/skills/changed", () => {
-        generation++;
-        cache.clear();
-        changed();
+        cache.markStale();
       }),
     "ui-codexhost: skills changed invalidation",
   );
@@ -187,19 +200,7 @@ export function registerHarnessDiscovery(ctx: Context): void {
   ctx.effect(
     () =>
       ctx.sessions.list.subscribe(() => {
-        const byId = ctx.sessions.list.getSnapshot().byId;
-        let invalidated = false;
-        for (const [id, entry] of cache) {
-          if (
-            entry.connection !== connectionStateOf(id) ||
-            entry.harnessId !== harnessIdOf(id) ||
-            entry.blank !== Boolean(byId[id]?.blank)
-          ) {
-            cache.delete(id);
-            invalidated = true;
-          }
-        }
-        if (invalidated) changed();
+        cache.reconcileKeys();
       }),
     "ui-codexhost: discovery connection generation",
   );
@@ -238,6 +239,77 @@ export function registerHarnessDiscovery(ctx: Context): void {
       });
   };
 
+  const buildCommandRows = (
+    sessionId: SessionId,
+    snapshot: CommandSnapshot,
+    snapshotToken: object,
+    query: string,
+    revalidateError?: unknown,
+  ): { rows: InputTriggerCandidate[]; matchCount: number } => {
+    const { catalog, reserved } = snapshot;
+    const codex = harnessIdOf(sessionId) === "codex";
+    const rows: InputTriggerCandidate[] = catalog.commands
+      .filter((command) =>
+        `${command.invocation} ${command.label}`.toLocaleLowerCase().includes(query),
+      )
+      .map((command) => {
+        const nativeCodexSkill = codex && command.kind === "skill";
+        const disabledReason = reserved.has(command.invocation)
+          ? t("discovery.conflict")
+          : isDirectCommand(command)
+            ? reason(sessionId)
+            : undefined;
+        const row: InputTriggerCandidate = {
+          name: command.invocation,
+          label: nativeCodexSkill ? command.label.replace(/^\/?skill:/iu, "") : command.label,
+          showAlias: !nativeCodexSkill,
+          value: command.id,
+          section: t(nativeCodexSkill ? "discovery.skills" : "discovery.commands"),
+          description: command.description,
+          ...(disabledReason ? { disabledReason } : {}),
+        };
+        selected.set(row, { command, token: snapshotToken });
+        return row;
+      });
+    const matchCount = rows.length;
+    if (revalidateError !== undefined)
+      rows.push({
+        name: t("discovery.retry"),
+        value: "retry",
+        section: t("discovery.commands"),
+        description: `${t("discovery.failed")} ${revalidateError instanceof Error ? revalidateError.message : String(revalidateError)}`,
+      });
+    if (catalog.warnings?.length && !query)
+      rows.push({
+        name: t("discovery.retry"),
+        value: "retry",
+        section: t("discovery.commands"),
+        description: catalog.warnings.join("\n"),
+      });
+    if (catalog.source === "static" && !query)
+      rows.push({
+        name: t("discovery.static"),
+        disabledReason: t("discovery.static"),
+        section: t("discovery.commands"),
+      });
+    if (!catalog.commands.length && !query && catalog.source !== "static")
+      rows.push({
+        name: t("discovery.empty"),
+        disabledReason: t("discovery.empty"),
+        section: t("discovery.commands"),
+      });
+    return {
+      rows: codex
+        ? rows.toSorted(
+            (a, b) =>
+              Number(a.section === t("discovery.skills")) -
+              Number(b.section === t("discovery.skills")),
+          )
+        : rows,
+      matchCount,
+    };
+  };
+
   ctx.effect(
     () =>
       ctx.inputTriggers.registerSource({
@@ -248,6 +320,10 @@ export function registerHarnessDiscovery(ctx: Context): void {
         launcher: "command",
         order: 20,
         showGroupTitle: false,
+        warm: ({ sessionId }) => {
+          if (!supported(sessionId) || !connection.generation.getSnapshot()) return;
+          cache.warm(sessionId);
+        },
         subscribeCandidates: subscribe,
         candidates: async ({ sessionId }, req) => {
           if (!supported(sessionId)) return [];
@@ -260,63 +336,62 @@ export function registerHarnessDiscovery(ctx: Context): void {
                 description: t("discovery.offline"),
               },
             ];
-          const entry = read(sessionId, req);
+          const query = req.query.toLocaleLowerCase();
+          const entry = cache.ensure(sessionId, req.menuEpoch);
+          const shouldRevalidate = cache.needsRevalidation(entry, req.menuEpoch);
+          if (entry.resolved !== undefined && entry.snapshotToken !== undefined) {
+            const { rows, matchCount } = buildCommandRows(
+              sessionId,
+              entry.resolved,
+              entry.snapshotToken,
+              query,
+              shouldRevalidate || entry.inFlight !== undefined ? undefined : entry.lastError?.error,
+            );
+            if (
+              query.length > 0 &&
+              matchCount === 0 &&
+              (shouldRevalidate || entry.inFlight !== undefined)
+            ) {
+              try {
+                const fresh = await cache.fetch(sessionId, entry, req.menuEpoch);
+                if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
+                return buildCommandRows(
+                  sessionId,
+                  fresh,
+                  entry.snapshotToken ?? {},
+                  query,
+                  entry.lastError?.error,
+                ).rows;
+              } catch (error) {
+                if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
+                return buildCommandRows(
+                  sessionId,
+                  entry.resolved,
+                  entry.snapshotToken,
+                  query,
+                  error,
+                ).rows;
+              }
+            }
+            if (shouldRevalidate) {
+              void cache.fetch(sessionId, entry, req.menuEpoch, true).catch(() => undefined);
+            } else if (entry.inFlight !== undefined) {
+              cache.notifyOnSettle(entry);
+            }
+            return rows;
+          }
           try {
-            const { catalog, reserved } = await entry.promise;
+            if (
+              entry.lastError &&
+              req.menuEpoch !== undefined &&
+              entry.lastError.epoch === req.menuEpoch &&
+              !entry.needsRevalidate
+            ) {
+              throw entry.lastError.error;
+            }
+            const fresh = await cache.fetch(sessionId, entry, req.menuEpoch);
             if (cache.get(sessionId) !== entry || !supported(sessionId)) return [];
-            const query = req.query.toLocaleLowerCase();
-            const codex = harnessIdOf(sessionId) === "codex";
-            const rows: InputTriggerCandidate[] = catalog.commands
-              .filter((command) =>
-                `${command.invocation} ${command.label}`.toLocaleLowerCase().includes(query),
-              )
-              .map((command) => {
-                const nativeCodexSkill = codex && command.kind === "skill";
-                const disabledReason = reserved.has(command.invocation)
-                  ? t("discovery.conflict")
-                  : isDirectCommand(command)
-                    ? reason(sessionId)
-                    : undefined;
-                const row: InputTriggerCandidate = {
-                  name: command.invocation,
-                  label: nativeCodexSkill
-                    ? command.label.replace(/^\/?skill:/iu, "")
-                    : command.label,
-                  showAlias: !nativeCodexSkill,
-                  value: command.id,
-                  section: t(nativeCodexSkill ? "discovery.skills" : "discovery.commands"),
-                  description: command.description,
-                  ...(disabledReason ? { disabledReason } : {}),
-                };
-                selected.set(row, { command, entry });
-                return row;
-              });
-            if (catalog.warnings?.length && !query)
-              rows.push({
-                name: t("discovery.retry"),
-                value: "retry",
-                section: t("discovery.commands"),
-                description: catalog.warnings.join("\n"),
-              });
-            if (catalog.source === "static" && !query)
-              rows.push({
-                name: t("discovery.static"),
-                disabledReason: t("discovery.static"),
-                section: t("discovery.commands"),
-              });
-            if (!catalog.commands.length && !query && catalog.source !== "static")
-              rows.push({
-                name: t("discovery.empty"),
-                disabledReason: t("discovery.empty"),
-                section: t("discovery.commands"),
-              });
-            return codex
-              ? rows.toSorted(
-                  (a, b) =>
-                    Number(a.section === t("discovery.skills")) -
-                    Number(b.section === t("discovery.skills")),
-                )
-              : rows;
+            return buildCommandRows(sessionId, fresh, entry.snapshotToken ?? {}, query).rows;
           } catch (error) {
             if (cache.get(sessionId) !== entry) return [];
             return [
@@ -339,18 +414,13 @@ export function registerHarnessDiscovery(ctx: Context): void {
             cache.delete(id);
             return "refresh";
           }
-          const entry = cache.get(id);
-          if (!entry || entry.generation !== generation) {
-            notify(id, t("discovery.stale"));
-            return "handled";
-          }
           // Rows carry stable IDs. Re-read the exact snapshot synchronously before any edit or write.
           const commandId = pick.candidate.value;
           if (!commandId) return "handled";
           if (pick.candidate.disabledReason) return "handled";
           // Descriptor metadata is retained alongside the row, never guessed from its label.
           const snapshot = selected.get(pick.candidate);
-          const command = snapshot?.entry === entry ? snapshot.command : undefined;
+          const command = cache.isCurrentToken(id, snapshot?.token) ? snapshot?.command : undefined;
           if (!command) {
             notify(id, t("discovery.stale"));
             return "handled";

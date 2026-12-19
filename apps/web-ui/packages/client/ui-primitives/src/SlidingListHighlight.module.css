@@ -1,0 +1,39 @@
+/*
+ * Soft vertical sliding hover/focus highlight adapted from AffectUI Dropdown Menu (Clean):
+ * Copyright (c) 2026 Florian Höller (adfects)
+ * Licensed under the MIT License
+ * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/dropdown-menu-clean.tsx
+ *
+ * Styled exclusively through CodexHost `--dsw-*` semantic tokens.
+ */
+
+.container {
+  position: relative;
+}
+
+.indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 0;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  background: var(--dsw-alias-interactive-bg-hover);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--dsw-duration-normal) var(--dsw-ease-out),
+    height var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.indicator[data-danger] {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .indicator {
+    transition: none;
+  }
+}

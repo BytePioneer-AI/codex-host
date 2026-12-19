@@ -157,8 +157,20 @@ function isSkippedColumnChild(element: Element): boolean {
  * siblings are hidden or empty, replacing the O(N) `:nth-child(1 of ...)`
  * selector with O(1) attribute matching and exact visual spacing parity.
  */
-export function syncFirstVisibleColumnChild(column: Element | null): void {
+const DOCUMENT_POSITION_FOLLOWING = 4;
+
+export function syncFirstVisibleColumnChild(column: Element | null, changed?: Element): void {
   if (column == null) return;
+  const prev = lastFirstVisibleByColumn.get(column) ?? null;
+  // Seat updates after the marked row cannot affect it. Structural commits still scan in full.
+  if (
+    changed !== undefined &&
+    prev?.parentElement === column &&
+    !isSkippedColumnChild(prev) &&
+    (prev.compareDocumentPosition(changed) & DOCUMENT_POSITION_FOLLOWING) !== 0
+  ) {
+    return;
+  }
   let firstVisible: Element | null = null;
   let sawSkippedBefore = false;
   for (let child = column.firstElementChild; child != null; child = child.nextElementSibling) {
@@ -170,7 +182,6 @@ export function syncFirstVisibleColumnChild(column: Element | null): void {
     break;
   }
   const target = sawSkippedBefore ? firstVisible : null;
-  const prev = lastFirstVisibleByColumn.get(column) ?? null;
   if (prev === target) return;
   if (prev !== null) {
     prev.removeAttribute(CHAT_FIRST_VISIBLE_ATTR);

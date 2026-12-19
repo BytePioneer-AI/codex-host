@@ -34,7 +34,7 @@ export const TAIL_HYDRATION_ANCHOR_BEFORE = 8;
 /** Entries mounted at/after a saved mid-history anchor on Frame 1. */
 export const TAIL_HYDRATION_ANCHOR_AFTER = 12;
 /** Fixed entries hydrated per rAF frame so long sessions never spike Frame 2–4. */
-export const TAIL_HYDRATION_BATCH_SIZE = 16;
+export const TAIL_HYDRATION_BATCH_SIZE = 8;
 
 export interface HydrationWindow {
   readonly startIndex: number;

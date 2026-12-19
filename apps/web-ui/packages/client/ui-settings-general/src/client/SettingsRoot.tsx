@@ -24,8 +24,10 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import {
   ConnectionIndicator,
+  SlidingListHighlight,
   Tooltip,
   useModalLayer,
+  usePresenceExit,
   IconCloseOutlineRegular,
   IconSettingsAboutOutline,
   IconSettingsAccountsOutline,
@@ -49,6 +51,7 @@ import css from "./SettingsRoot.module.css";
 import { DesktopUpdateIndicator } from "./DesktopUpdateIndicator.tsx";
 
 const RECOVERY_CONFIRMATION_MS = 2_000;
+const SETTINGS_MODAL_EXIT_MS = 140;
 
 /** Delay before showing the connecting pill so sub-second network blips stay quiet. */
 const CONNECTING_SHOW_DELAY_MS = 1_500;
@@ -154,6 +157,8 @@ function groupSections(
 }
 
 type PanelProps = {
+  open: boolean;
+  leaving: boolean;
   rows: readonly SettingsSectionRow[];
   t: SettingsRootComponentProps["t"];
   renderSlot: SettingsRootComponentProps["renderSlot"];
@@ -167,7 +172,16 @@ type PanelProps = {
  * header button, a mask click, and document-level Escape (mounted only while
  * open, so the listener lifetime is the panel's).
  */
-function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: PanelProps) {
+function SettingsPanel({
+  open,
+  leaving,
+  rows,
+  t,
+  renderSlot,
+  activeId,
+  onSelect,
+  onClose,
+}: PanelProps) {
   // Entries can unmount underneath the requested id, so the render-time
   // projection falls back to the first row when the id is gone.
   const groups = useMemo(() => groupSections(rows, t), [rows, t]);
@@ -181,7 +195,7 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
 
   const panel = useRef<HTMLDivElement>(null);
   const navList = useRef<HTMLDivElement>(null);
-  useModalLayer(panel, true, onClose);
+  useModalLayer(panel, open, onClose);
 
   useEffect(() => {
     const activeButton = navList.current?.querySelector<HTMLButtonElement>('[aria-current="true"]');
@@ -193,8 +207,13 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
   // chrome row that declares window drag after it would override its subtraction.
   // Beside the root, base.css's `body > :not(#root)` rule subtracts it instead.
   return createPortal(
-    <div className={css.overlay} role="presentation">
-      <div className={css.mask} aria-hidden="true" onClick={onClose} />
+    <div
+      className={css.overlay}
+      data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
+      role="presentation"
+    >
+      <div className={css.mask} aria-hidden="true" onClick={leaving ? undefined : onClose} />
       <div
         ref={panel}
         tabIndex={-1}
@@ -213,7 +232,12 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
           >
             {renderSlot("settings.header", {})}
           </div>
-          <div ref={navList} className={css.navList}>
+          <SlidingListHighlight
+            ref={navList}
+            className={css.navList}
+            indicatorClassName={css.navHighlight}
+            disabled={leaving}
+          >
             {groups.map((group) => (
               <div key={group.key} className={css.navGroup}>
                 {group.label !== undefined && (
@@ -225,6 +249,7 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
                   <button
                     key={row.id}
                     type="button"
+                    data-slide-item=""
                     className={clsx(css.navCell, row.id === active && css.active)}
                     aria-current={row.id === active ? "true" : undefined}
                     data-modal-autofocus={row.id === active ? "" : undefined}
@@ -239,20 +264,23 @@ function SettingsPanel({ rows, t, renderSlot, activeId, onSelect, onClose }: Pan
                 ))}
               </div>
             ))}
-          </div>
+          </SlidingListHighlight>
         </nav>
         <div className={css.content}>
           <div className={css.header}>
             <div className={css.actions}>{renderSlot("settings.action", {})}</div>
-            <button type="button" className={css.close} onClick={onClose}>
+            <button type="button" className={css.close} onClick={leaving ? undefined : onClose}>
               <IconCloseOutlineRegular size={14} />
               <span className={css.hiddenLabel}>{renderSlot("settings.close", {})}</span>
             </button>
           </div>
           <div className={css.options}>
             <GeneralItemRenderProvider value={renderGeneralItem}>
-              {active !== undefined &&
-                renderSlot("settings.section", { close: onClose }, { only: active })}
+              {active !== undefined && (
+                <div key={active} className={css.sectionStage}>
+                  {renderSlot("settings.section", { close: onClose }, { only: active })}
+                </div>
+              )}
             </GeneralItemRenderProvider>
           </div>
         </div>
@@ -284,6 +312,10 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
     useShortcuts,
   } = props;
   const { open, activeId } = useStore((state) => state);
+  const { mounted: panelMounted, leaving: panelLeaving } = usePresenceExit(
+    open,
+    SETTINGS_MODAL_EXIT_MS,
+  );
   const shortcut = useShortcuts((rows) => rows.find((row) => row.id === "settings.open"));
   const { close, openSection } = actions;
   useEffect(() => {
@@ -479,8 +511,10 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
           onOpen={openDesktopUpdate}
         />
       </div>
-      {open && (
+      {panelMounted && (
         <SettingsPanel
+          open={open}
+          leaving={panelLeaving}
           rows={rows}
           t={t}
           renderSlot={renderSlot}

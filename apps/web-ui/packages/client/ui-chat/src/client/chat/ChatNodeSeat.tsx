@@ -109,7 +109,7 @@ function syncSeatEmptyAttribute(
     changed = true;
   }
   if ((changed || forceSyncFirstVisible) && wrapper.parentElement?.hasAttribute("data-chat-flow")) {
-    syncFirstVisibleColumnChild(wrapper.parentElement);
+    syncFirstVisibleColumnChild(wrapper.parentElement, wrapper);
   }
 }
 
@@ -433,7 +433,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({
         element.removeAttribute(CHAT_EMPTY_ATTRIBUTE);
       }
       if (element.parentElement?.hasAttribute("data-chat-flow")) {
-        syncFirstVisibleColumnChild(element.parentElement);
+        syncFirstVisibleColumnChild(element.parentElement, element);
       }
       return;
     }

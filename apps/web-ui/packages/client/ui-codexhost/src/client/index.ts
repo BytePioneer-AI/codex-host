@@ -239,7 +239,7 @@ import { LazyHostSettingsSection } from "./LazyHostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
 import type { QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
 import { LazyQuotaFloatingOrb } from "./LazyQuotaFloatingOrb.tsx";
-import { AndroidHostSwitcherAction } from "./AndroidHostSwitcherAction.tsx";
+import { ComputerSwitcher, type ComputerSwitcherFace } from "./ComputerSwitcher.tsx";
 import { SidebarStarCard, type SidebarStarCardFace } from "./SidebarStarCard.tsx";
 import { getCodexDesktopBridge, type CodexDesktopRowFace } from "./codex-desktop-bridge.ts";
 import {
@@ -1988,11 +1988,18 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: "sidebar.footer.action",
-        id: "codexhost-android-host-switcher",
+        id: "codexhost-computer-switcher",
         order: 10,
         locale: NS,
+        inject: (): ComputerSwitcherFace => ({
+          connection: ctx.connection,
+          openConnectDevices: () => {
+            setConnectDevicesTab("peers");
+            openHostSettingsSection?.("codexhost-connect-devices");
+          },
+        }),
       },
-      AndroidHostSwitcherAction,
+      ComputerSwitcher,
     ),
   );
 

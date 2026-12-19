@@ -334,6 +334,7 @@ pub(crate) fn event_dispatch_script(event: &SidebarBrowserEvent) -> Option<Strin
 struct TabRecord {
     label: String,
     last_used: Instant,
+    visible: bool,
     has_loaded_http: Arc<AtomicBool>,
 }
 
@@ -361,6 +362,7 @@ impl RegistryState {
         tab_id: String,
         label: String,
         has_loaded_http: Arc<AtomicBool>,
+        visible: bool,
         now: Instant,
     ) -> Vec<(String, String)> {
         self.tabs.insert(
@@ -368,6 +370,7 @@ impl RegistryState {
             TabRecord {
                 label,
                 last_used: now,
+                visible,
                 has_loaded_http,
             },
         );
@@ -411,6 +414,15 @@ impl SidebarBrowserManager {
         }
     }
 
+    pub(crate) fn has_active_tab(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .tabs
+            .values()
+            .any(|tab| tab.visible)
+    }
+
     pub(crate) fn ensure(
         &self,
         app: &AppHandle,
@@ -436,7 +448,7 @@ impl SidebarBrowserManager {
             .get_label(&tab_id, Instant::now());
         if let Some(label) = existing_label {
             if let Some(child) = app.get_webview(&label) {
-                apply_bounds_and_visibility(app, shell, &child, bounds)?;
+                self.apply_bounds(app, shell, &tab_id, &child, bounds)?;
                 if let Some(url) = validated_initial {
                     if let Some(record) = self.state.lock().unwrap().tabs.get(&tab_id) {
                         record.has_loaded_http.store(true, Ordering::Relaxed);
@@ -580,6 +592,7 @@ impl SidebarBrowserManager {
             tab_id,
             label,
             has_loaded_http,
+            bounds.visible && rect.is_some(),
             Instant::now(),
         );
         for (evicted_tab_id, evicted_label) in evicted {
@@ -632,7 +645,22 @@ impl SidebarBrowserManager {
             self.state.lock().unwrap().remove(tab_id);
             return Ok(());
         };
-        apply_bounds_and_visibility(app, shell, &child, bounds)
+        self.apply_bounds(app, shell, tab_id, &child, bounds)
+    }
+
+    fn apply_bounds(
+        &self,
+        app: &AppHandle,
+        shell: &Shell,
+        tab_id: &str,
+        child: &tauri::Webview,
+        bounds: SidebarBrowserBounds,
+    ) -> Result<(), String> {
+        let visible = apply_bounds_and_visibility(app, shell, child, bounds)?;
+        if let Some(tab) = self.state.lock().unwrap().tabs.get_mut(tab_id) {
+            tab.visible = visible;
+        }
+        Ok(())
     }
 
     pub(crate) fn nav_action(
@@ -703,18 +731,14 @@ fn apply_bounds_and_visibility(
     shell: &Shell,
     child: &tauri::Webview,
     bounds: SidebarBrowserBounds,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let Some(main_window) = app.get_window(MAIN) else {
-        return Ok(());
+        return Ok(false);
     };
     let rect = resolve_window_logical_rect(&main_window, shell, bounds);
-    if !bounds.visible {
+    let Some(logical_rect) = rect.filter(|_| bounds.visible) else {
         let _ = child.hide();
-        return Ok(());
-    }
-    let Some(logical_rect) = rect else {
-        let _ = child.hide();
-        return Ok(());
+        return Ok(false);
     };
     child
         .set_bounds(logical_rect.into_tauri_rect())
@@ -722,7 +746,7 @@ fn apply_bounds_and_visibility(
     child
         .show()
         .map_err(|error| format!("Could not show sidebar Webview: {error}"))?;
-    Ok(())
+    Ok(true)
 }
 
 fn emit_event(app: &AppHandle, event: &SidebarBrowserEvent) {
@@ -1068,6 +1092,7 @@ mod tests {
                     "tab-1".into(),
                     "sidebar-browser-1".into(),
                     Arc::new(AtomicBool::new(false)),
+                    false,
                     base,
                 )
                 .is_empty()
@@ -1078,6 +1103,7 @@ mod tests {
                     "tab-2".into(),
                     "sidebar-browser-2".into(),
                     Arc::new(AtomicBool::new(false)),
+                    false,
                     base + Duration::from_secs(1),
                 )
                 .is_empty()
@@ -1092,6 +1118,7 @@ mod tests {
             "tab-3".into(),
             "sidebar-browser-3".into(),
             Arc::new(AtomicBool::new(false)),
+            true,
             base + Duration::from_secs(3),
         );
         assert_eq!(evicted, vec![("tab-2".into(), "sidebar-browser-2".into())]);

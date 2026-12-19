@@ -912,6 +912,53 @@ it("supports group list, member rebind, session reset, and system notices with r
     ]);
     expect(mutedWrite.code).not.toBe(0);
     expect(mutedWrite.error).toContain("FORBIDDEN");
+    const enable = ["group", "idle", room1.roomId, "on"];
+    for (const caller of [readEnv, aliceAgentEnv]) {
+      expect((await cli(caller, enable)).error).toContain("FORBIDDEN");
+    }
+    expect((await cli(dispatchEnv, [...enable, "--percent", "101"])).code).not.toBe(0);
+    const enabled = await cli(dispatchEnv, enable);
+    expect(enabled.code, enabled.error).toBe(0);
+    expect(JSON.parse(enabled.output)).toEqual({
+      roomId: room1.roomId,
+      idleCompaction: { minutes: 30, percent: 60 },
+    });
+    expect((await fixture.mappingStore.getGroupRoom(room2.roomId))?.idleCompaction).toBeUndefined();
+    await cli(dispatchEnv, [...enable, "--minutes", "90", "--percent", "75"]);
+    expect((await fixture.mappingStore.getGroupRoom(room1.roomId))?.idleCompaction).toEqual({
+      minutes: 90,
+      percent: 75,
+    });
+    await cli(dispatchEnv, ["group", "idle", room1.roomId, "off"]);
+    expect((await fixture.mappingStore.getGroupRoom(room1.roomId))?.idleCompaction).toBeUndefined();
+    const temporary = ["group", "memory", "temporary", room1.roomId, "--content", "preview only"];
+    expect((await cli(dispatchEnv, [...temporary, "--until", "invalid"])).error).toContain(
+      "INVALID_ARGUMENT",
+    );
+    expect((await cli(bobAgentEnv, temporary)).error).toContain("FORBIDDEN");
+    expect((await cli(readEnv, temporary)).error).toContain("FORBIDDEN");
+    expect((await cli(dispatchEnv, [...temporary, "--expected-version", "0"])).error).toContain(
+      "CONFLICT",
+    );
+    const appended = await cli(dispatchEnv, [...temporary, "--until", "2099-01-01T00:00:00Z"]);
+    expect(appended.code, appended.error).toBe(0);
+    expect(JSON.parse(appended.output).content).toBe(
+      `${JSON.parse(mutedRead.output).content}\n[[临时 2099-01-01T00:00:00Z]] preview only\n`,
+    );
+    const whisper = await fixture.host.handleClientRequest(GROUPS_POST_MESSAGE_METHOD, {
+      roomId: room1.roomId,
+      content: "whisper",
+      private: true,
+      targetMemberIds: [alice!.memberId],
+    });
+    if ("error" in whisper) throw new Error(whisper.error.message);
+    const projection = await cli(readEnv, ["group", "read", room1.roomId, "--public-only", "true"]);
+    expect(projection.code, projection.error).toBe(0);
+    expect(projection.output).not.toContain("whisper");
+    expect(JSON.parse(projection.output).messages.length).toBeGreaterThan(0);
+    for (const message of JSON.parse(projection.output).messages) {
+      expect(Object.keys(message).sort()).toEqual(["content", "senderType", "seq"]);
+    }
   } finally {
     await local?.close();
     await internal.close();
@@ -1166,6 +1213,7 @@ it("lets the active local leader reset an idle teammate session and rejects ever
 it("rejects unbound shared runtime token posting when multiple native Codex Threads are active", () => {
   const api = {
     listForThread: vi.fn(),
+    update: vi.fn(),
     read: vi.fn(),
     readMemoryFromCli: vi.fn(),
     updateMemoryFromCli: vi.fn(),
@@ -1321,6 +1369,14 @@ it("filters private whispers in agent group read while keeping full visibility f
 
     // Non-member agent calling group read also sees only public messages (all private messages filtered).
     const outsiderRead = await cli(agentEnv(outsiderThreadId), ["group", "read", roomId]);
+    const outsiderProjection = await cli(agentEnv(outsiderThreadId), [
+      "group",
+      "read",
+      roomId,
+      "--public-only",
+      "true",
+    ]);
+    expect(outsiderProjection.error).toContain("FORBIDDEN");
     expect(outsiderRead.code, outsiderRead.error).toBe(0);
     const outsiderContents = groupsReadMessagesResultSchema
       .parse(JSON.parse(outsiderRead.output))

@@ -186,6 +186,7 @@ import type {
   InspectedGroupMemberUsage,
 } from "./group-member-usage.js";
 import {
+  compactIdleGroupThread,
   createOfficialGroupThread,
   GroupWakeSuperseded,
   readOfficialGroupFinalResult,
@@ -2156,6 +2157,45 @@ export class AppServerHost {
             this.#pendingDelegationQuestions(id).length > 0,
       memberConfig: this.#groupMemberConfigAccess(),
       memberUsage: this.#groupMemberUsageAccess(),
+      idleCompaction: {
+        contextPercent: (threadId, turnId) =>
+          this.#observedSessionUsage.contextPercent(threadId, turnId),
+        start: (threadId, turnId, claim) =>
+          maintenanceOperation(async () => {
+            const start = () =>
+              compactIdleGroupThread({
+                threadId,
+                turnId,
+                claim,
+                request: (method, params, beforeSend) =>
+                  this.#requestOfficial(method, params, false, beforeSend),
+                busy: () =>
+                  this.#closeRequested ||
+                  owner.hasPendingTurnStart(threadId) ||
+                  owner.hasActiveTurn(threadId) ||
+                  owner.hasPendingServerRequest(threadId) ||
+                  this.#pendingOfficialDelegationThreads.has(threadId) ||
+                  [...this.#pendingOfficialTurnStarts.values()].some(
+                    (pending) => pending.threadId === threadId,
+                  ) ||
+                  this.#hasRunningSubagents(threadId) ||
+                  this.#questions.read(threadId).length > 0 ||
+                  this.#client.hasNativeInteractions(threadId) ||
+                  (this.#options.externalOnly === true &&
+                    this.#client.nativeChannel().hasPendingWork(threadId)),
+              });
+            try {
+              return await (this.#nativeIdleRelease
+                ? this.#nativeIdleRelease.runOperation(threadId, start, {
+                    waitForUnsubscribe: true,
+                  })
+                : start());
+            } catch (error) {
+              if (error instanceof GroupWakeSuperseded) return null;
+              throw error;
+            }
+          }),
+      },
       changed: (roomId) => {
         this.clientEvents.groupsChanged(roomId);
         void this.#writer
@@ -2206,6 +2246,7 @@ export class AppServerHost {
           // even if a SharedThreadBridge notification times out, fails, or hits an older peer.
           const unsubscribeClientRequests = owner.onClientRequestSent((method, params) => {
             if (typeof params.threadId !== "string" || params.threadId.length === 0) return;
+            if (method === "thread/compact/start") this.#groups.manualCompaction(params.threadId);
             if (isOfficialDirectInputMethod(method)) {
               const turnId =
                 method === "turn/steer" && typeof params.expectedTurnId === "string"
@@ -2286,9 +2327,11 @@ export class AppServerHost {
         ...(!groupProxy
           ? {
               groups: {
+                update: (input) => this.#groups.update(input),
                 listForThread: (threadId, callerThreadId) =>
                   this.#groups.listForThread(threadId, callerThreadId),
-                read: (input, callerThreadId) => this.#groups.read(input, callerThreadId),
+                read: (input, callerThreadId, requireMembership) =>
+                  this.#groups.read(input, callerThreadId, requireMembership),
                 readMemoryFromCli: (input, callerThreadId) =>
                   this.#groups.readMemoryFromCli(input, callerThreadId),
                 updateMemoryFromCli: (input, callerThreadId) =>
@@ -4895,7 +4938,15 @@ export class AppServerHost {
     // Don't delay the native protocol while the plugin is loading.
     void (this.#usagePluginsReady ?? Promise.resolve())
       .then(async () => {
-        for (const threadId of this.#observedSessionUsage.observe(value, observedAtMs)) {
+        const usageTurnId =
+          isRecord(value) && isRecord(value.params) && typeof value.params.turnId === "string"
+            ? value.params.turnId
+            : undefined;
+        for (const threadId of this.#observedSessionUsage.observe(
+          value,
+          observedAtMs,
+          usageTurnId,
+        )) {
           if (this.#options.externalOnly)
             this.clientEvents.changed(threadId, THREAD_USAGE_UPDATED_METHOD);
           else
@@ -5445,10 +5496,14 @@ export class AppServerHost {
           isRecord(params.item) &&
           params.item.type === "contextCompaction"))
     ) {
-      this.#groups.threadCompacted(params.threadId);
+      this.#groups.threadCompacted(
+        params.threadId,
+        typeof params.turnId === "string" ? params.turnId : undefined,
+      );
     }
     if (value.method === "turn/started" && typeof params.threadId === "string") {
       const turn = isRecord(params.turn) ? params.turn : null;
+      if (typeof turn?.id === "string") this.#groups.nativeTurnStarted(params.threadId, turn.id);
       if (
         turn &&
         typeof turn.id === "string" &&
@@ -9845,6 +9900,12 @@ export class AppServerHost {
       if (commandId === "compact" && instructions) {
         await this.#writer.json(
           rpcError(request, -32602, "Codex compact does not accept arguments"),
+        );
+        return;
+      }
+      if (commandId === "compact" && !this.#groups.manualCompaction(threadId)) {
+        await this.#writer.json(
+          rpcError(request, -32072, "Thread already has an active operation"),
         );
         return;
       }

@@ -272,6 +272,9 @@ export async function planGroupMember(
       : {}),
     showInSidebar: input.kind === "existing",
     ...(input.kind !== "existing" ? { threadCreatedByRoom: true } : {}),
+    ...(input.kind !== "existing" && targetHostId === undefined && thread.harnessId === "codex"
+      ? { dedicatedGroupThread: true }
+      : {}),
     joinedAtSeq: room.lastSeq,
     lastDeliveredSeq:
       input.kind === "existing" && input.includeRecentHistory !== false ? 0 : room.lastSeq,

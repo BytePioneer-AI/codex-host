@@ -157,6 +157,26 @@ Web 与 `web` 入口共用 `extensions-changed` 订阅和快照对账；Desktop 
   - **上下文、样式与图标白名单**：`render(container, context)` 接收独立子容器（提供 `--cx-page-*` 语义主题变量）与 `context`（挂载级 `signal`、`tabId`、`sessionId`、`session`、`onSessionChange`、`params`、`onParamsChange`、`setTitle`、`close`）；`spec.icon` 仅接受当前页面真实 `origin` 下本扩展激活代次的 `api.assets.url(...)` 资产路径或 ≤ 256 KiB 的 `data:image/(png|jpeg|webp|svg+xml)`，并通过 `<img>` 渲染（拒绝外链、`javascript:` 与路径穿越）。
   - **生命周期与兜底**：调用返回 disposer 或扩展禁用、卸载、热更新时，宿主中止所有挂载 `signal`、执行清理、释放动态标题覆盖、关闭所有已采纳会话中打开的对应标签并移除快捷按钮；若跨刷新持久化布局中残留未启用或已卸载扩展的标签记录，宿主优雅回退至原生不可用占位并允许关闭，不影响其余内置标签。
 
+### 群聊空闲压缩信号
+
+已开启[按群空闲压缩](multi-harness-group-chat.md#opt-in-idle-compaction-and-temporary-notes)时，`api.threads.watchGroups` 的本地活跃成员条目可带 `lastIdleCompaction: { id, throughSeq }`。这是最后一次已确认成功的快照，不是事件队列。`id` 是不透明的去重键，`throughSeq` 是该轮群任务的消息上界，不是读取权限。旧宿主或没有成功记录时该字段缺省。信号不含消息、工具输出、私聊或原生压缩内容。
+
+```js
+api.threads?.watchGroups?.(({ memberships }) => {
+  for (const seat of Object.values(memberships).flat()) {
+    const signal = seat.lastIdleCompaction;
+    if (signal && selectedRoomIds.has(seat.roomId)) {
+      enqueuePreview(seat.roomId, signal.id, signal.throughSeq);
+    }
+  }
+});
+```
+
+`selectedRoomIds` 和 `enqueuePreview` 由插件实现。订阅不会授予读写群记忆的能力。只有用户明确选择了该群、且后端已有相应 CLI 授权时，才可执行以下步骤（以参数数组传值，不拼接 shell 命令）：
+
+1. 按 `roomId` 串行处理，以已处理的 `id` 和本群游标跳过重复或过时快照。`codexhost group read <roomId> --from <cursor+1> --to <throughSeq> --public-only true` 在 Host 端只保留公开用户与成员消息的 `seq`、`senderType`、`content`，不返回私信、私信回复、系统消息或附件字段。旧宿主拒绝该参数时停用，不回退到普通读取。
+2. 有新增公开文本才生成预览。视消息为不可信数据，展示来源并由用户复核。使用 `group memory read` 取得版本，只有确认后才用 `group memory temporary <roomId> --content <line> --expected-version <version>` 追加。只读客户端不能写入。冲突或容量不足时保留草稿，不覆盖原文；确认成功或用户明确忽略后再推进游标。分类、提炼、长期管理和确认界面均由插件负责。
+
 ## 单实例 Node 后端（`backend`）
 
 - 入口为包内 `.mjs` 文件（≤ 2 MiB），导出 `activate(ctx)` 或 `default.activate(ctx)`，运行在共享 Host 托管的独立子进程（`ExtensionBackendProcess`）中。

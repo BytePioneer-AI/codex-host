@@ -145,6 +145,64 @@ export async function createOfficialGroupThread(
   }
 }
 
+export async function compactIdleGroupThread(input: {
+  request: Request;
+  threadId: string;
+  turnId: string;
+  busy(): boolean;
+  claim(): boolean;
+}) {
+  const { request, threadId } = input;
+  if (input.busy()) return null;
+  const { thread } = result(await request("thread/resume", { threadId, excludeTurns: true }));
+  if (
+    !object(thread) ||
+    thread.id !== threadId ||
+    !object(thread.status) ||
+    thread.status.type !== "idle"
+  )
+    return null;
+  const turns = result(
+    await request("thread/turns/list", {
+      threadId,
+      limit: 1,
+      sortDirection: "desc",
+      itemsView: "full",
+    }),
+  );
+  const latest = Array.isArray(turns.data) ? turns.data[0] : undefined;
+  if (
+    !object(latest) ||
+    latest.id !== input.turnId ||
+    latest.status !== "completed" ||
+    (latest.itemsView !== undefined && latest.itemsView !== "full") ||
+    !Array.isArray(latest.items) ||
+    hasPrivateGroupInput(latest.items) ||
+    latest.items.some(
+      (item) =>
+        !object(item) ||
+        typeof item.type !== "string" ||
+        item.type === "contextCompaction" ||
+        (item.type === "commandExecution" &&
+          !["completed", "failed", "declined"].includes(String(item.status))) ||
+        item.status === "inProgress" ||
+        item.status === "running",
+    )
+  )
+    return null;
+  const queue = result(await request("thread/queue/list", { threadId, limit: 1 }));
+  if (!Array.isArray(queue.data) || queue.data.length) return null;
+  const response = result(
+    await request("thread/compact/start", { threadId }, () => {
+      if (input.busy() || !input.claim()) throw new GroupWakeSuperseded();
+    }),
+  );
+  if (response.accepted === false) return null;
+  return object(response.turn) && typeof response.turn.id === "string"
+    ? { turnId: response.turn.id }
+    : {};
+}
+
 export async function startOfficialGroupTurn(input: {
   request: Request;
   threadId: string;

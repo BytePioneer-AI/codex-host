@@ -59,6 +59,8 @@ export class NavigationHistory {
   private entries: NavigationLocation[];
   private cursor = 0;
   private pending: number | undefined;
+  /** Maps entries collapsed into an adjacent duplicate to their surviving entry. */
+  private readonly mergedInto = new WeakMap<NavigationLocation, NavigationLocation>();
 
   constructor(
     initial: NavigationLocation,
@@ -111,11 +113,13 @@ export class NavigationHistory {
     }
     if (key === navigationLocationKey(this.current)) return;
     if (mode === "replace") {
+      this.mergedInto.delete(location);
       this.entries[this.cursor] = location;
       this.rebuild(() => true);
       return;
     }
     this.pending = undefined;
+    this.mergedInto.delete(location);
     this.entries.splice(this.cursor + 1);
     this.entries.push(location);
     if (this.entries.length > this.limit) {
@@ -181,7 +185,7 @@ export class NavigationHistory {
    * @returns false when the entry is gone or is the shown entry.
    */
   resume(target: NavigationLocation): boolean {
-    const index = this.entries.indexOf(target);
+    const index = this.entries.indexOf(this.resolve(target));
     if (index < 0 || index === this.cursor) return false;
     this.pending = index;
     return true;
@@ -206,6 +210,18 @@ export class NavigationHistory {
     return this.entries.length !== before || this.pending !== pending;
   }
 
+  private resolve(entry: NavigationLocation): NavigationLocation {
+    let resolved = entry;
+    const seen = new Set<NavigationLocation>();
+    while (!seen.has(resolved)) {
+      seen.add(resolved);
+      const next = this.mergedInto.get(resolved);
+      if (next === undefined) break;
+      resolved = next;
+    }
+    return resolved;
+  }
+
   /**
    * Keep the selected entries and merge adjacent duplicates, keeping the
    * cursor and pending target on the surviving entry.
@@ -216,22 +232,20 @@ export class NavigationHistory {
   ): (entry: NavigationLocation) => NavigationLocation {
     const current = this.current;
     const pending = this.pendingTarget;
-    const merged = new Map<NavigationLocation, NavigationLocation>();
     const next: NavigationLocation[] = [];
     for (const [index, entry] of this.entries.entries()) {
       if (!keep(entry, index)) continue;
       const last = next.at(-1);
       if (last !== undefined && navigationLocationKey(last) === navigationLocationKey(entry)) {
-        merged.set(entry, last);
+        if (entry !== last) this.mergedInto.set(entry, last);
         continue;
       }
       next.push(entry);
     }
-    const resolve = (entry: NavigationLocation): NavigationLocation => merged.get(entry) ?? entry;
     this.entries = next;
-    this.cursor = next.indexOf(resolve(current));
-    const pendingIndex = pending === undefined ? -1 : next.indexOf(resolve(pending));
+    this.cursor = next.indexOf(this.resolve(current));
+    const pendingIndex = pending === undefined ? -1 : next.indexOf(this.resolve(pending));
     this.pending = pendingIndex < 0 || pendingIndex === this.cursor ? undefined : pendingIndex;
-    return resolve;
+    return (entry) => this.resolve(entry);
   }
 }

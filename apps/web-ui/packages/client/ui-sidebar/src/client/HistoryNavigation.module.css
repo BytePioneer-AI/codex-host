@@ -23,9 +23,9 @@
   color: var(--dsw-alias-label-secondary);
   cursor: pointer;
   transition:
-    background-color 140ms ease,
-    color 140ms ease,
-    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .button:hover:not([aria-disabled="true"]) {

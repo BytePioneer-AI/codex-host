@@ -94,6 +94,47 @@ describe("NavigationHistory", () => {
     history.prune((location) => location.kind !== "panel");
     expect(keys(history)).toEqual(["session:a", "panel:gone"]);
   });
+
+  it("resumes an abandoned target after adjacent duplicates merge into an earlier entry", () => {
+    const history = new NavigationHistory(session("x"));
+    for (const next of [
+      panel("q"),
+      session("x"),
+      panel("p"),
+      session("x"),
+      session("cur"),
+      session("fwd"),
+    ])
+      history.commit(next, "push");
+    history.commit(
+      history.traverse(-1, () => true)!,
+      "push",
+    );
+    expect(navigationLocationKey(history.current)).toBe("session:cur");
+    expect(navigationLocationKey(history.traverse(-1, () => true)!)).toBe("session:x");
+    const target = history.cancelPending()!;
+
+    // Dropping both separating panels collapses all three X entries into the first.
+    expect(history.prune((location) => location.kind !== "panel" || location.panelId !== "p")).toBe(
+      true,
+    );
+    expect(history.prune((location) => location.kind !== "panel" || location.panelId !== "q")).toBe(
+      true,
+    );
+    expect(keys(history)).toEqual(["session:x", "session:cur", "session:fwd"]);
+    expect(history.resume(target)).toBe(true);
+    history.commit(session("x"), "push");
+    expect(history.index).toBe(0);
+    expect(keys(history)).toEqual(["session:x", "session:cur", "session:fwd"]);
+
+    // Once the surviving merged entry itself is pruned, resume returns false.
+    history.commit(
+      history.traverse(1, () => true)!,
+      "push",
+    );
+    expect(history.prune((location) => navigationLocationKey(location) !== "session:x")).toBe(true);
+    expect(history.resume(target)).toBe(false);
+  });
 });
 
 function createHarness(options: { reconciling?: () => boolean } = {}) {
@@ -292,6 +333,80 @@ describe("NavigationHistoryController", () => {
     expect(h.shown()).toBe("b");
     h.controller.goForward();
     expect(h.shown()).toBe("c");
+  });
+
+  it("retries a failed Back after pruning merges the target with an adjacent duplicate", async () => {
+    const h = createHarness();
+    h.userPanel("plugins");
+    await flush();
+    h.userOpen("a");
+    await flush();
+    h.userOpen("cur");
+    await flush();
+    h.userOpen("fwd");
+    await flush();
+    h.controller.goBack();
+    expect(h.shown()).toBe("cur");
+
+    // Back from cur to the second `a` fails; unloading `plugins` merges both `a` entries.
+    h.slow.add("a");
+    h.controller.goBack();
+    h.opening.set({ state: "error", sessionId: SessionId("a") });
+    h.panels.delete("plugins");
+    h.controller.prune();
+
+    expect(h.controller.retryFailedTraversal()).toBe(true);
+    h.pendingOpens[0]!.land();
+    await flush();
+    expect(h.shown()).toBe("a");
+    h.slow.clear();
+    h.controller.goForward();
+    expect(h.shown()).toBe("cur");
+    h.controller.goForward();
+    expect(h.shown()).toBe("fwd");
+  });
+
+  it("keeps a failed Forward retryable after a no-op Back at the oldest entry", async () => {
+    const h = createHarness();
+    for (const id of ["b", "c"]) {
+      h.userOpen(id);
+      await flush();
+    }
+    h.controller.goBack();
+    h.controller.goBack();
+    expect(h.shown()).toBe("a");
+
+    h.slow.add("b");
+    h.controller.goForward();
+    h.opening.set({ state: "error", sessionId: SessionId("b") });
+    // No earlier entry exists; pressing Back must not drop the failed Forward's retry ownership.
+    h.controller.goBack();
+    expect(h.shown()).toBe("a");
+
+    expect(h.controller.retryFailedTraversal()).toBe(true);
+    h.pendingOpens[0]!.land();
+    await flush();
+    expect(h.shown()).toBe("b");
+    h.slow.clear();
+    h.controller.goForward();
+    expect(h.shown()).toBe("c");
+  });
+
+  it("clears failed retry ownership once a traversal navigates elsewhere", async () => {
+    const h = createHarness();
+    for (const id of ["b", "c"]) {
+      h.userOpen(id);
+      await flush();
+    }
+    h.controller.goBack();
+    expect(h.shown()).toBe("b");
+    h.slow.add("c");
+    h.controller.goForward();
+    h.opening.set({ state: "error", sessionId: SessionId("c") });
+
+    h.controller.goBack();
+    expect(h.shown()).toBe("a");
+    expect(h.controller.retryFailedTraversal()).toBe(false);
   });
 
   it("leaves a plain open's retry to the caller", async () => {
@@ -608,6 +723,75 @@ describe("registerNavigationHistoryInput", () => {
       expect(goBack).not.toHaveBeenCalled();
       expect(press(null)).toBe("handled");
       expect(goBack).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("passes custom Web Back and Forward bindings through when disabled, even under a modal", () => {
+    const registry = new ShortcutRegistry("web", "macos");
+    const goBack = vi.fn();
+    const goForward = vi.fn();
+    let enabled = false;
+    vi.stubGlobal("window", new EventTarget());
+    try {
+      const ctx = { shortcuts: registry, effect: (run: () => unknown) => run() };
+      registerNavigationHistoryInput(
+        ctx as unknown as Context,
+        { goBack, goForward },
+        (direction) => direction,
+        () => enabled,
+      );
+      registry.configure({
+        status: "ready",
+        revision: 1,
+        document: {
+          schemaVersion: 2,
+          profiles: {
+            "web:macos": {
+              "navigation.back": { code: "BracketLeft", modifiers: ["primary", "shift"] },
+              "navigation.forward": { code: "BracketRight", modifiers: ["primary", "shift"] },
+            },
+          },
+        },
+      });
+      const press = (code: "BracketLeft" | "BracketRight", modal: string | null) => {
+        const consume = vi.fn();
+        const result = registry.dispatch(
+          {
+            code,
+            control: false,
+            alt: false,
+            shift: true,
+            meta: true,
+            repeat: false,
+            composing: false,
+            defaultPrevented: false,
+          },
+          { region: "page", modal, target: null },
+          consume,
+        );
+        return { status: result.status, consumed: consume.mock.calls.length };
+      };
+
+      // Disabled (mobile Web): pass through without consuming, whether or not a modal is open.
+      expect(press("BracketLeft", "dialog")).toEqual({ status: "pass", consumed: 0 });
+      expect(press("BracketRight", "dialog")).toEqual({ status: "pass", consumed: 0 });
+      expect(press("BracketLeft", null)).toEqual({ status: "pass", consumed: 0 });
+      expect(press("BracketRight", null)).toEqual({ status: "pass", consumed: 0 });
+      expect(goBack).not.toHaveBeenCalled();
+      expect(goForward).not.toHaveBeenCalled();
+
+      // Enabled: under a modal both keys are consumed and blocked; outside a modal both navigate.
+      enabled = true;
+      expect(press("BracketLeft", "dialog")).toEqual({ status: "blocked", consumed: 1 });
+      expect(press("BracketRight", "dialog")).toEqual({ status: "blocked", consumed: 1 });
+      expect(goBack).not.toHaveBeenCalled();
+      expect(goForward).not.toHaveBeenCalled();
+      expect(press("BracketLeft", null)).toEqual({ status: "handled", consumed: 1 });
+      expect(press("BracketRight", null)).toEqual({ status: "handled", consumed: 1 });
+      expect(goBack).toHaveBeenCalledOnce();
+      expect(goForward).toHaveBeenCalledOnce();
     } finally {
       vi.unstubAllGlobals();
     }

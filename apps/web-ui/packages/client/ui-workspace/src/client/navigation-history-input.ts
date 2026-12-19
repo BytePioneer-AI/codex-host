@@ -50,17 +50,17 @@ export function registerNavigationHistoryInput(
           // word movement is Ctrl+Arrow on Windows/Linux, Option+Arrow on macOS.
           regions: ["page", "editable"],
           modals: [],
+          enabled,
           // Desktop bindings skip the registry's modal filter, so the command
-          // blocks under a modal itself. Either way the key is consumed, so
-          // the WebView never treats it as its own Back, even with no target.
-          // Where the system gesture owns Back (mobile Web), a user binding
-          // passes the key through instead of navigating.
+          // blocks under a modal itself. Either way an enabled command consumes
+          // the key, so the WebView never treats it as its own Back, even with
+          // no target. Where the system gesture owns Back (mobile Web),
+          // `enabled` returns false so the registry passes the key through
+          // before modal filtering.
           resolve: (context) =>
-            !enabled()
-              ? { status: "pass" }
-              : context.modal === null
-                ? { status: "handled", run }
-                : { status: "blocked", reason: "modal" },
+            context.modal === null
+              ? { status: "handled", run }
+              : { status: "blocked", reason: "modal" },
         }),
       `ui-workspace: ${id}`,
     );

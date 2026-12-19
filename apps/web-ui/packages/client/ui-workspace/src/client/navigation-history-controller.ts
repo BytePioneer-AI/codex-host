@@ -223,7 +223,6 @@ export class NavigationHistoryController {
     if (history === undefined) return;
     // Commit anything observed but not yet flushed so the step starts from the shown entry.
     this.flush();
-    this.failedTarget = undefined;
     let strayed = false;
     for (let attempt = 0; attempt < NAVIGATION_HISTORY_LIMIT; attempt += 1) {
       const target = history.traverse(direction, (location) => this.isValid(location));
@@ -233,6 +232,7 @@ export class NavigationHistoryController {
         // Skipping a sub view may have changed the view; show the current entry
         // again so a slow or failed open leaves it on screen.
         if (strayed) this.restoreCurrent(history);
+        this.failedTarget = undefined;
         this.openTraversal(history, target);
         return;
       }
@@ -240,6 +240,7 @@ export class NavigationHistoryController {
       // Panel and empty-view targets apply synchronously.
       this.apply(target);
       if (navigationLocationKey(this.observe()) === navigationLocationKey(target)) {
+        this.failedTarget = undefined;
         this.flush();
         return;
       }

@@ -86,6 +86,7 @@ export class AgentRoleStore {
    * @returns the current Roles.
    */
   load(retryError = false): Promise<readonly AgentRole[]> {
+    if (this.inflight !== undefined && !this.stale) return this.inflight;
     const state = this.store.getSnapshot();
     if (state.status === "ready" && !this.stale) return Promise.resolve(state.roles);
     if (!retryError && state.status === "error" && !this.stale) return Promise.resolve(state.roles);

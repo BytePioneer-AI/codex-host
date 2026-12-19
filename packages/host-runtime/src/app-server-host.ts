@@ -230,6 +230,7 @@ import type {
 import {
   parseHarnessAccountBalance,
   parseHarnessAccountCredits,
+  nativeUsageForPublication,
   type HostEvent,
   type HostUsage,
 } from "@codexhost/harness-adapter";
@@ -2611,6 +2612,8 @@ export class AppServerHost {
         this.#forkExternalThread(request, source, fork),
       revertExternalThread: (request, thread, revert) =>
         this.#revertExternalThread(request, thread, revert),
+      rewindExternalThread: (request, thread, rewind) =>
+        this.#rewindExternalThread(request, thread, rewind),
       rollbackExternalThread: (request, derived, rollback) =>
         this.#rollbackExternalThread(request, derived, rollback),
       listExternalHistory: (request, thread, params, historyFresh) =>
@@ -3385,7 +3388,11 @@ export class AppServerHost {
       method === "thread/unarchive" ||
       method === "codexhost/thread/model/select" ||
       method === "codexhost/thread/thinking/select" ||
-      method === "codexhost/thread/permission-mode/select"
+      method === "codexhost/thread/permission-mode/select" ||
+      method === "codexhost/thread/rewind" ||
+      method === "thread/revert" ||
+      method === "thread/rollback" ||
+      method === "turn/start"
         ? requestThreadId
         : undefined;
     const passiveInspectThreadId = isPassiveThreadInspectMethod(method)
@@ -11587,6 +11594,35 @@ export class AppServerHost {
     await this.#writer.json({ method: "thread/reverted", params: { threadId: thread.id } });
   }
 
+  async #rewindExternalThread(
+    request: JsonRpcRequest,
+    thread: ExternalThread,
+    rewind: DecodedThreadRevertRequest,
+  ): Promise<void> {
+    if (thread.record.historyMode !== "paginated") {
+      await this.#writer.json(
+        rpcError(request, -32602, "External codexhost/thread/rewind requires paginated history"),
+      );
+      return;
+    }
+    const result = await executeExternalThreadRollback({
+      derived: thread,
+      rollback: { threadId: rewind.threadId, numTurns: 1 },
+      rewindBeforeTurnId: rewind.beforeTurnId,
+      hasQueuedItems: (threadId) => this.#externalQueue.has(threadId),
+      adapters: this.#externalAdapters,
+      repository: this.#repository,
+      runtime: this.#externalRuntime,
+      environment: this.#options.environment ?? process.env,
+    });
+    if (!result.ok) {
+      await this.#writer.json(rpcError(request, result.error.code, result.error.message));
+      return;
+    }
+    await this.#writer.json(rpcEnvelope(request, { result: threadRevertResult(result.thread) }));
+    await this.#writer.json({ method: "thread/reverted", params: { threadId: thread.id } });
+  }
+
   async #rollbackExternalThread(
     request: JsonRpcRequest,
     derived: ExternalThread,
@@ -14806,7 +14842,7 @@ export class AppServerHost {
       return usage;
     } catch (error) {
       this.#diagnose(error);
-      return thread.latestUsage;
+      return nativeUsageForPublication(thread.latestUsage);
     }
   }
 

@@ -201,17 +201,11 @@ export class ModelDirectoryResolver extends Service {
       await this.catalog.refreshModels(harnessId);
       return;
     }
-    let globalError: unknown;
-    try {
-      await this.catalog.refreshModels(harnessId);
-    } catch (error) {
-      globalError = error;
-    }
-    try {
-      await sessionCatalog.refreshModels(harnessId);
-    } catch (sessionError) {
-      throw sessionError ?? globalError;
-    }
+    const [, sessionResult] = await Promise.allSettled([
+      this.catalog.refreshModels(harnessId),
+      sessionCatalog.refreshModels(harnessId),
+    ]);
+    if (sessionResult.status === "rejected") throw sessionResult.reason;
   }
 
   async setFavorite(provider: string, modelId: string, enabled: boolean) {

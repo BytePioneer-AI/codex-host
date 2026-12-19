@@ -44,6 +44,7 @@ import { MessageIconActions } from "./MessageIconActions.tsx";
 import { clampMultiClickSelection } from "./response-selection.ts";
 import { useTurnMessageTime } from "./turn-message-time.ts";
 import { SentMessageEditor } from "./SentMessageEditor.tsx";
+import { MessageRewindControl } from "./MessageRewindControl.tsx";
 import { fileNativePath, sentFileOpenPath, sentFileSizeLabel } from "./sent-file-open.ts";
 import { useUserBubbleCollapse } from "./use-user-bubble-collapse.ts";
 import { userBubbleText } from "./user-bubble-text.ts";
@@ -612,6 +613,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   openFile,
   openSkill,
   messageEditing,
+  messageRewind,
   useProjection,
   links,
   sessionId,
@@ -646,21 +648,37 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
       actions={(text, sourceText) => (
         <MessageIconActions
           extraActions={
-            node.kind === "user" &&
-            sourceText !== null &&
-            messageEditing?.targetSeq === data.seq &&
-            !messageEditing.draft ? (
-              <button
-                type="button"
-                className={css.editAction}
-                aria-label={t("message.edit")}
-                title={t("message.edit")}
-                onClick={() =>
-                  messageEditing.begin(data.seq, sourceText, data.content, data.responseAnnotations)
-                }
-              >
-                <IconEditOutlineRegular />
-              </button>
+            node.kind === "user" ? (
+              <>
+                {messageRewind?.targets.has(data.seq) && (
+                  <MessageRewindControl
+                    seq={data.seq}
+                    fallbackText={sourceText ?? text}
+                    rewind={messageRewind}
+                    t={t}
+                  />
+                )}
+                {sourceText !== null &&
+                  messageEditing?.targetSeq === data.seq &&
+                  !messageEditing.draft && (
+                    <button
+                      type="button"
+                      className={css.editAction}
+                      aria-label={t("message.edit")}
+                      title={t("message.edit")}
+                      onClick={() =>
+                        messageEditing.begin(
+                          data.seq,
+                          sourceText,
+                          data.content,
+                          data.responseAnnotations,
+                        )
+                      }
+                    >
+                      <IconEditOutlineRegular />
+                    </button>
+                  )}
+              </>
             ) : null
           }
           text={text}

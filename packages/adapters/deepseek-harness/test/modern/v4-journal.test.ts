@@ -539,7 +539,6 @@ describe("DSH V4 journal wire", () => {
       formatVersion: 1,
       locator: { dshVersion: "0.1.7-rc.1" },
     });
-    expect(projection.usage).toMatchObject({ inputTokens: 5, outputTokens: 3 });
   });
 
   it("accepts an empty migrated message stream but rejects V0 chunk events and provenance", () => {

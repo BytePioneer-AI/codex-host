@@ -20,6 +20,8 @@ interface DraftViewGate {
   busyEnter: BusyEnterBehavior;
   intakeFiles: (files: readonly File[], directories?: DroppedDirectories) => void;
   uploadsFailed: boolean;
+  attachmentReplaceBlocked: boolean;
+  attachmentReplaceError: string | undefined;
   showToast: (text: string) => void;
   t: ComposerBarProps["t"];
   canAcceptDrop: boolean;
@@ -167,11 +169,16 @@ export function installDraftKeymap(
     canSubmit: () =>
       !gate.current.locked &&
       !gate.current.machineBusy &&
+      !gate.current.attachmentReplaceBlocked &&
       gate.current.primaryAction?.disabled !== true,
     submit: (accelerated) => {
       const g = gate.current;
       if (g.uploadsFailed) {
         g.showToast(g.t("file.retryOrRemove"));
+        return;
+      }
+      if (g.attachmentReplaceBlocked) {
+        if (g.attachmentReplaceError !== undefined) g.showToast(g.attachmentReplaceError);
         return;
       }
       if (g.primaryAction !== undefined) {

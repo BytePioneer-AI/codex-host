@@ -45,6 +45,10 @@ import {
 import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
 import { bindPhoneRightbarMotion } from "./phone-rightbar-motion.ts";
+import {
+  createPhoneStageCoordinator,
+  type PhoneStageCoordinator,
+} from "./phone-stage-coordinator.ts";
 import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
 import { useMobileWebBack } from "./use-mobile-web-back.ts";
 import { isMainPanelDismissibleByEscape, shouldDismissMainPanelOnEscape } from "./panel-escape.ts";
@@ -221,18 +225,27 @@ export function AppFrame({
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE;
   // Phone frames keep no icon rail: the sidebar opens as a drawer over the conversation.
   const phone = viewport < PHONE_BREAKPOINT;
+  const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0;
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const drawerBodyRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLButtonElement>(null);
+  const stageCoordinatorRef = useRef<PhoneStageCoordinator | null>(null);
+  stageCoordinatorRef.current ??= createPhoneStageCoordinator();
   const bindSwipeNavigation = useCallback<RightbarOwnerProps["bindSwipeNavigation"]>(
     (surface) => {
       const frame = frameRef.current;
       if (!phone || frame === null) return { setExpanded: () => {}, dispose: () => {} };
-      return bindPhoneRightbarMotion(frame, surface);
+      return bindPhoneRightbarMotion(
+        frame,
+        surface,
+        stageRef.current,
+        backdropRef.current,
+        stageCoordinatorRef.current ?? undefined,
+      );
     },
     [phone],
   );
-  const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0;
-  const drawerRef = useRef<HTMLDivElement>(null);
-  const drawerBodyRef = useRef<HTMLDivElement>(null);
-  const backdropRef = useRef<HTMLButtonElement>(null);
   const [phoneViewTarget, setPhoneViewTarget] = useState<HTMLDivElement | null>(null);
   const [phoneViewCount, setPhoneViewCount] = useState(0);
   const enterPhoneView = useCallback(() => {
@@ -241,29 +254,30 @@ export function AppFrame({
   }, []);
   const setPhoneOpen = useCallback(
     (open: boolean) => {
-      if (open === sidebarCollapsed) actions.toggleSidebar();
+      if (narrow) {
+        actions.setNarrowExpanded(open);
+      } else if (open === sidebarCollapsed) {
+        actions.toggleSidebar();
+      }
     },
-    [actions, sidebarCollapsed],
+    [actions, narrow, sidebarCollapsed],
   );
   const closePhoneSidebar = useCallback(() => setPhoneOpen(false), [setPhoneOpen]);
   const drawerPresent = usePhoneDrawerMotion(
     frameRef,
     drawerRef,
+    stageRef,
     backdropRef,
     phone,
     !sidebarCollapsed,
     setPhoneOpen,
-  );
-  useLayoutEffect(() => {
-    if (drawerBodyRef.current) drawerBodyRef.current.inert = !drawerPresent;
-  }, [drawerPresent, phone]);
-  useModalLayer(
-    drawerRef,
-    phone && drawerPresent && phoneViewCount === 0,
-    closePhoneSidebar,
-    false,
+    stageCoordinatorRef.current,
   );
   const leftDrawerOpen = phone && !sidebarCollapsed;
+  useLayoutEffect(() => {
+    if (drawerBodyRef.current) drawerBodyRef.current.inert = !leftDrawerOpen;
+  }, [leftDrawerOpen, phone]);
+  useModalLayer(drawerRef, leftDrawerOpen && phoneViewCount === 0, closePhoneSidebar, false);
   const activeMainPanelId = usePanelInfo((info) => info.activePanelId);
   useEffect(() => {
     if (!isMainPanelDismissibleByEscape(activeMainPanelId)) return;
@@ -434,9 +448,9 @@ export function AppFrame({
     cols.rightbar === 0
       ? 0
       : clampWidth(rightbarPreference, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO);
-  const drawerWidth = Math.min(320, Math.round(viewport * 0.86));
+  const drawerWidth = Math.min(316, Math.round(viewport * 0.81));
   const effectiveSidebarCollapsed = phone ? false : sidebarCollapsed;
-  const effectiveSidebarWidth = phone ? drawerWidth - 12 : cols.sidebar;
+  const effectiveSidebarWidth = phone ? drawerWidth - 8 : cols.sidebar;
   const sidebar = useMemo(
     () =>
       renderSlot("sidebar", {
@@ -445,17 +459,19 @@ export function AppFrame({
       }),
     [renderSlot, effectiveSidebarCollapsed, effectiveSidebarWidth],
   );
-  // Close the phone drawer once the user opens a session from it.
+  // Close the phone drawer idempotently before first paint so the compositor
+  // slide-out starts on Frame 0 and never double-toggles if a child effect
+  // (e.g. openRightbar) already collapsed narrowExpanded in the same commit.
   const currentSessionId = useSessions(
     (state) =>
       Object.values(state.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id,
   );
   const lastSessionId = useRef(currentSessionId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (lastSessionId.current === currentSessionId) return;
     lastSessionId.current = currentSessionId;
-    if (phone && !sidebarCollapsed) actions.toggleSidebar();
-  }, [actions, currentSessionId, phone, sidebarCollapsed]);
+    if (phone) actions.setNarrowExpanded(false);
+  }, [actions, currentSessionId, phone]);
   const main = useMemo(
     () => <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />,
     [usePanelInfo, renderSlot],
@@ -488,7 +504,7 @@ export function AppFrame({
       }}
       data-phone={phone || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
-      data-sidebar-hidden={sidebarHidden || undefined}
+      data-sidebar-hidden={(!phone && sidebarHidden) || undefined}
       data-sidebar-zero={(!phone && cols.sidebar === 0) || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
       data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}
@@ -501,14 +517,6 @@ export function AppFrame({
       {phone ? (
         <>
           <div className={css.phoneSidebarTrack} />
-          <button
-            ref={backdropRef}
-            type="button"
-            className={css.phoneBackdrop}
-            aria-label={t("close")}
-            tabIndex={-1}
-            onClick={() => setPhoneOpen(false)}
-          />
           <div
             ref={drawerRef}
             className={css.phoneDrawer}
@@ -541,29 +549,43 @@ export function AppFrame({
       ) : (
         <div className={css.sidebarCol}>{sidebar}</div>
       )}
-      <>
+      <div ref={stageRef} className={css.phoneStage} data-phone-stage>
         <CenterColumn>{main}</CenterColumn>
-        <RightbarColumn style={rightbarColumnStyle}>
-          {renderSlot("rightbar", {
-            width: normal.rightbar,
-            viewportWidth: viewport,
-            bindSwipeNavigation,
-            canShow: normal.rightbar > 0,
-            trackedCenterWidth: normal.center,
-          })}
-        </RightbarColumn>
-      </>
+        {leadingMounted && (
+          <div className={css.leadingSeat} data-shell-leading>
+            {leading}
+          </div>
+        )}
+        {phone && (
+          <button
+            ref={backdropRef}
+            type="button"
+            className={css.phoneBackdrop}
+            aria-label={t("close")}
+            tabIndex={-1}
+            onClick={() => {
+              if (stageRef.current?.getAttribute("data-phone-stage-active") !== "right") {
+                setPhoneOpen(false);
+              }
+            }}
+          />
+        )}
+      </div>
+      <RightbarColumn style={rightbarColumnStyle}>
+        {renderSlot("rightbar", {
+          width: normal.rightbar,
+          viewportWidth: viewport,
+          bindSwipeNavigation,
+          canShow: normal.rightbar > 0,
+          trackedCenterWidth: normal.center,
+        })}
+      </RightbarColumn>
       <div className={css.bottomRow} data-shell-bottom>
         {renderSlot("shell.bottom", {})}
       </div>
       <div className={css.overlayLayer} data-shell-overlay>
         {overlays}
       </div>
-      {leadingMounted && (
-        <div className={css.leadingSeat} data-shell-leading>
-          {leading}
-        </div>
-      )}
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
       {!sidebarCollapsed && (
         <DragHandle

@@ -1,7 +1,7 @@
 /** SSH remote peer connection fields, test feedback, and focused remote setup view. */
 import { useId, useState, type ReactNode } from "react";
 import type { RemotePeerColor } from "@codexhost/shared-contracts";
-import { SelectField } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Checkbox, SelectField } from "@deepseek-ai/dsh-client-ui-primitives";
 import { CheckMarkIcon } from "./RemoteHostIcon.tsx";
 import type { RemotePeersTranslate } from "./RemotePeerPairing.tsx";
 import type { RemotePeerSshConfigHost, RemotePeerSshTestResult } from "./ssh-peer-contracts.ts";
@@ -404,18 +404,18 @@ export function RemotePeerSshForm({
           onChange={(event) => onPasswordChange(event.target.value)}
         />
         {hasPassword && (
-          <label className={css.sshCheckboxRow}>
-            <input
-              type="checkbox"
-              className={css.projectCheckbox}
-              checked={installAuthorizedKey}
-              disabled={disabled}
-              onChange={(event) => onInstallAuthorizedKeyChange(event.target.checked)}
-            />
-            <span className={css.sshCheckboxLabel}>
-              {t("remotePeers.ssh.installAuthorizedKey")}
-            </span>
-          </label>
+          <Checkbox
+            size="sm"
+            checked={installAuthorizedKey}
+            disabled={disabled}
+            className={css.sshCheckboxRow}
+            onChange={onInstallAuthorizedKeyChange}
+            label={
+              <span className={css.sshCheckboxLabel}>
+                {t("remotePeers.ssh.installAuthorizedKey")}
+              </span>
+            }
+          />
         )}
       </div>
 
@@ -437,15 +437,19 @@ export function RemotePeerSshForm({
           )}
         </button>
 
-        {advancedOpen && (
-          <div id={advancedPanelId} className={css.sshAdvancedPanel}>
-            <div className={css.field}>
-              <label htmlFor={identityFileId} className={css.label}>
-                {t("remotePeers.ssh.identityFile")}
-              </label>
+        <div
+          id={advancedPanelId}
+          className={css.sshAdvancedCollapse}
+          data-open={advancedOpen ? "true" : "false"}
+          aria-hidden={!advancedOpen}
+          inert={!advancedOpen || undefined}
+        >
+          <div className={css.sshAdvancedCollapseInner}>
+            <div className={css.sshAdvancedPanel}>
               <input
                 id={identityFileId}
                 className={css.input}
+                aria-label={t("remotePeers.ssh.identityFile")}
                 value={identityFile}
                 disabled={disabled}
                 placeholder={t("remotePeers.ssh.identityFilePlaceholder")}
@@ -455,7 +459,7 @@ export function RemotePeerSshForm({
               />
             </div>
           </div>
-        )}
+        </div>
       </div>
 
       {testResult !== null && sshTestSummary !== null && (

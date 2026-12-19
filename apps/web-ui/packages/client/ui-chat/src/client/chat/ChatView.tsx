@@ -51,6 +51,7 @@ import {
 import type { NativeThreadProgress, ThreadHandoffMetadata } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
+import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
 import { SelectionActions } from "./SelectionActions.tsx";
 import { InlineFileHoverPreview } from "./InlineFileHoverPreview.tsx";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
@@ -258,6 +259,8 @@ export function ChatView({
   loadHandoffRoles,
   loadTurnDiffs,
   editMessage,
+  rewindMessage,
+  restoreRewoundPrompt,
   fileMentions,
   usePresentation,
   useHandoffRequest,
@@ -330,6 +333,47 @@ export function ChatView({
         failed: t("image.failed"),
         dialog: t("image.dialog"),
         close: t("image.close"),
+        annotator: {
+          toolbarAria: t("image.annotator.toolbarAria"),
+          toolsGroupAria: t("image.annotator.toolsGroupAria"),
+          historyGroupAria: t("image.annotator.historyGroupAria"),
+          exportGroupAria: t("image.annotator.exportGroupAria"),
+          stylePopoverAria: t("image.annotator.stylePopoverAria"),
+          colorsGroupAria: t("image.annotator.colorsGroupAria"),
+          sizesGroupAria: t("image.annotator.sizesGroupAria"),
+          view: t("image.annotator.view"),
+          rect: t("image.annotator.rect"),
+          ellipse: t("image.annotator.ellipse"),
+          arrow: t("image.annotator.arrow"),
+          pen: t("image.annotator.pen"),
+          highlighter: t("image.annotator.highlighter"),
+          text: t("image.annotator.text"),
+          number: t("image.annotator.number"),
+          mosaic: t("image.annotator.mosaic"),
+          style: t("image.annotator.style"),
+          undo: t("image.annotator.undo"),
+          redo: t("image.annotator.redo"),
+          clear: t("image.annotator.clear"),
+          copy: t("image.annotator.copy"),
+          save: t("image.annotator.save"),
+          insert: t("image.annotator.insert"),
+          insertTip: t("image.annotator.insertTip"),
+          replace: t("image.annotator.replace"),
+          replaceTip: t("image.annotator.replaceTip"),
+          addAsNewTip: t("image.annotator.addAsNewTip"),
+          sizeSmall: t("image.annotator.sizeSmall"),
+          sizeMedium: t("image.annotator.sizeMedium"),
+          sizeLarge: t("image.annotator.sizeLarge"),
+          textPlaceholder: t("image.annotator.textPlaceholder"),
+          toastInserted: t("image.annotator.toastInserted"),
+          toastReplaced: t("image.annotator.toastReplaced"),
+          toastCopied: t("image.annotator.toastCopied"),
+          toastSaved: t("image.annotator.toastSaved"),
+          toastFallbackCopy: t("image.annotator.toastFallbackCopy"),
+          toastCorsError: t("image.annotator.toastCorsError"),
+          toastExportError: t("image.annotator.toastExportError"),
+          toastTextTooTall: t("image.annotator.toastTextTooTall"),
+        },
       },
     }),
     [cwd, isRemote, remoteFilePreview, sessionId, t],
@@ -450,26 +494,6 @@ export function ChatView({
     [inbox],
   );
   const pendingSubmissions = useSession((s) => s.pendingSubmissions);
-  const editTarget = useProjection("sentMessageEdit");
-  const messageEditing = useSentMessageEditing(
-    editMessage,
-    editTarget?.seq ?? null,
-    openState !== "open" ||
-      running ||
-      pendingSubmissions.length > 0 ||
-      (inbox?.["next-turn"].length ?? 0) > 0,
-  );
-  const editNodeVisible =
-    messageEditing.draft &&
-    order.some((key) => {
-      const node = nodeStore.get(key);
-      return node?.kind === "user" && node.data.seq === messageEditing.draft?.seq;
-    });
-  // A local non-queued submission is visible immediately, before Host admission
-  // can report authoritative running state. Keep Stop tied to `running`, but do
-  // not leave the transcript looking idle during that round-trip.
-  const showRunningStatus =
-    running || pendingSubmissions.some((submission) => submission.placement !== "queued");
   // Submission echoes still awaiting their durable counterpart. `order` is the
   // recompute trigger: durable user material always arrives as an append, and
   // every append replaces the order array.
@@ -484,6 +508,43 @@ export function ChatView({
       observed.lastInputTurn,
     ] as const;
   }, [pendingSubmissions, order, nodeStore]);
+  const hasUnadmittedOrQueuedSubmissions =
+    (inbox?.["next-turn"].length ?? 0) > 0 ||
+    visibleSubmissions.length > 0 ||
+    pendingSubmissions.some((submission) => submission.placement === "queued");
+  const editTarget = useProjection("sentMessageEdit");
+  const rewindProjection = useProjection("messageRewind");
+  const [rewindPendingSeq, setRewindPendingSeq] = useState<number | null>(null);
+  const messageEditing = useSentMessageEditing(
+    editMessage,
+    editTarget?.seq ?? null,
+    openState !== "open" ||
+      running ||
+      pendingSubmissions.length > 0 ||
+      (inbox?.["next-turn"].length ?? 0) > 0 ||
+      rewindPendingSeq !== null,
+  );
+  const messageRewind = useMessageRewind({
+    sessionId,
+    rewindMessage,
+    restoreRewoundPrompt,
+    targets: rewindProjection?.targets,
+    unavailable: openState !== "open",
+    hasQueuedMessages: hasUnadmittedOrQueuedSubmissions,
+    hasActiveEdit: messageEditing.draft !== null,
+    onPendingSeqChange: setRewindPendingSeq,
+  });
+  const editNodeVisible =
+    messageEditing.draft &&
+    order.some((key) => {
+      const node = nodeStore.get(key);
+      return node?.kind === "user" && node.data.seq === messageEditing.draft?.seq;
+    });
+  // A local non-queued submission is visible immediately, before Host admission
+  // can report authoritative running state. Keep Stop tied to `running`, but do
+  // not leave the transcript looking idle during that round-trip.
+  const showRunningStatus =
+    running || pendingSubmissions.some((submission) => submission.placement !== "queued");
   const pendingInputs = useMemo(() => {
     const local = new Map(
       visibleSubmissions.map((submission) => [submission.requestId, submission]),
@@ -713,6 +774,7 @@ export function ChatView({
                 handoffAt={handoffEnabled ? openHandoffAt : undefined}
                 loadTurnDiffs={loadTurnDiffs}
                 messageEditing={messageEditing}
+                messageRewind={messageRewind}
                 loadImage={loadImage}
                 renderMessageImages={renderMessageImages}
                 fileMentions={fileMentions}
@@ -728,6 +790,7 @@ export function ChatView({
                 t={t}
               />
             )}
+            <MessageRewindErrorBanner rewind={messageRewind} t={t} />
             {showRunningStatus && (
               <RunningStatus
                 startTime={runningStartTime}

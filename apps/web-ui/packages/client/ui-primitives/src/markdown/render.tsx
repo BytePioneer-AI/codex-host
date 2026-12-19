@@ -26,6 +26,7 @@ import { normalizeUri } from "micromark-util-sanitize-uri";
 import type { CodeToolbarLabels } from "../CodeToolbar.tsx";
 import type { CodexFileCitationNode } from "./annotation-directives.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
+import { MarkdownTable } from "./MarkdownTable.tsx";
 import { MermaidBlock, type MermaidLabels } from "./MermaidBlock.tsx";
 import { isLocalFilePath, parseFileLink } from "./file-link.ts";
 import { linkContextMenuProps } from "./link-context-menu.ts";
@@ -44,6 +45,7 @@ import { responseAnnotationIndex } from "@codexhost/shared-contracts/annotations
 import { ResponseAnnotationLabel } from "../ResponseAnnotation.tsx";
 import type { ResponseAnnotationLabels, ResponseAnnotationView } from "../ResponseAnnotation.tsx";
 import { ImageLightbox } from "../ImageLightbox.tsx";
+import { routeAnnotatedFileToComposer } from "../image-annotator-core.ts";
 import { ImagePreview } from "../ImagePreview.tsx";
 import { IconLoadingOutlineRegular } from "../icons/index.tsx";
 import type { PositionedBlock } from "./incremental.ts";
@@ -687,27 +689,6 @@ function renderListItem(
   );
 }
 
-function WideTableScroll({
-  className,
-  children,
-}: {
-  readonly className: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  const { registerWideTable } = useMarkdownDelegate();
-  const ref = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (element === null || registerWideTable === undefined) return;
-    return registerWideTable(element);
-  }, [registerWideTable]);
-  return (
-    <div ref={ref} className={className} tabIndex={0}>
-      {children}
-    </div>
-  );
-}
-
 function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): ReactNode {
   const align = node.align ?? null;
   const [headRow, ...bodyRows] = node.children;
@@ -728,21 +709,15 @@ function renderTable(node: Md.Table, key: Key, context: MarkdownRenderContext): 
       )}
     </table>
   );
-  if (wide) {
-    // Wide tables rest with overflow-x hidden (the hover-revealed bar in
-    // MarkdownText.module.css), which drops Chromium's implicit scroller
-    // focusability — the explicit tabindex keeps them keyboard-reachable,
-    // and :focus-visible restores scrolling.
-    return (
-      <WideTableScroll key={key} className={clsx(css.tableScroll, "md-table-wide")}>
-        {table}
-      </WideTableScroll>
-    );
-  }
   return (
-    <div key={key} className={clsx(css.tableScroll, css.tableFill)}>
+    <MarkdownTable
+      key={key}
+      wide={wide}
+      copyLabel={context.labels?.code.copyLabel ?? "Copy"}
+      copiedLabel={context.labels?.code.copiedLabel ?? "Copied"}
+    >
       {table}
-    </div>
+    </MarkdownTable>
   );
 }
 
@@ -1165,9 +1140,21 @@ function LoadedMarkdownImage({
         {placeholder}
         {img}
       </button>
-      {open && (
-        <ImageLightbox src={effectiveSrc} alt={alt} labels={preview.labels} onClose={close} />
-      )}
+      <ImageLightbox
+        open={open}
+        src={effectiveSrc}
+        alt={alt}
+        labels={preview.labels}
+        onClose={close}
+        annotate={{
+          fileName: alt || destination,
+          onInsert:
+            preview.onInsertAnnotatedImage === null
+              ? undefined
+              : (preview.onInsertAnnotatedImage ??
+                ((file) => routeAnnotatedFileToComposer(file, imgRef.current))),
+        }}
+      />
     </>
   );
 }

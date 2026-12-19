@@ -157,8 +157,20 @@ function isSkippedColumnChild(element: Element): boolean {
  * siblings are hidden or empty, replacing the O(N) `:nth-child(1 of ...)`
  * selector with O(1) attribute matching and exact visual spacing parity.
  */
-export function syncFirstVisibleColumnChild(column: Element | null): void {
+const DOCUMENT_POSITION_FOLLOWING = 4;
+
+export function syncFirstVisibleColumnChild(column: Element | null, changed?: Element): void {
   if (column == null) return;
+  const prev = lastFirstVisibleByColumn.get(column) ?? null;
+  // Seat updates after the marked row cannot affect it. Structural commits still scan in full.
+  if (
+    changed !== undefined &&
+    prev?.parentElement === column &&
+    !isSkippedColumnChild(prev) &&
+    (prev.compareDocumentPosition(changed) & DOCUMENT_POSITION_FOLLOWING) !== 0
+  ) {
+    return;
+  }
   let firstVisible: Element | null = null;
   let sawSkippedBefore = false;
   for (let child = column.firstElementChild; child != null; child = child.nextElementSibling) {
@@ -170,7 +182,6 @@ export function syncFirstVisibleColumnChild(column: Element | null): void {
     break;
   }
   const target = sawSkippedBefore ? firstVisible : null;
-  const prev = lastFirstVisibleByColumn.get(column) ?? null;
   if (prev === target) return;
   if (prev !== null) {
     prev.removeAttribute(CHAT_FIRST_VISIBLE_ATTR);
@@ -222,6 +233,7 @@ export class ChatViewport {
   private scrollbarDragActive = false;
   private tailSettleFrame: number | null = null;
   private tailSettleRemaining = 0;
+  private tailSettleDeadline = 0;
   private anchorSettleFrame: number | null = null;
   private findListenerAttached = false;
 
@@ -585,19 +597,21 @@ export class ChatViewport {
     }
     this.tailSettleFrame = null;
     this.tailSettleRemaining = 0;
+    this.tailSettleDeadline = 0;
   }
 
   /**
-   * Re-pin to the true floor across a few settling frames after `scrollToBottom`
+   * Re-pin to the true floor across a short settling window after `scrollToBottom`
    * so asynchronous height growth (images, code blocks, collapsible bubbles) does
-   * not leave a tail-following view stranded short of the bottom. Yields
-   * immediately on any reader intent, explicit jump, width resize lock, or
+   * not leave a tail-following view stranded short of the bottom on 60–120Hz displays.
+   * Yields immediately on any reader intent, explicit jump, width resize lock, or
    * upward scroll movement.
    */
-  private armTailPin(follow: ScrollFollow, settleFrames = 4): void {
+  private armTailPin(follow: ScrollFollow, settleFrames = 4, maxDurationMs = 350): void {
     this.cancelTailSettle();
     if (typeof requestAnimationFrame !== "function" || settleFrames <= 0) return;
     this.tailSettleRemaining = settleFrames;
+    this.tailSettleDeadline = maxDurationMs > 0 ? this.now() + maxDurationMs : 0;
     const step = (): void => {
       this.tailSettleFrame = null;
       if (
@@ -609,12 +623,14 @@ export class ChatViewport {
         this.paging !== null
       ) {
         this.tailSettleRemaining = 0;
+        this.tailSettleDeadline = 0;
         return;
       }
       const scroller = this.elements.scroller;
       const metrics = scrollMetrics(scroller);
       if (metrics.top < this.observation.top - 0.5) {
         this.tailSettleRemaining = 0;
+        this.tailSettleDeadline = 0;
         return;
       }
       if (metrics.floor - metrics.top > 1) {
@@ -622,9 +638,14 @@ export class ChatViewport {
         this.observation = { top: landed.top, floor: landed.floor, landing: null };
         this.events?.tailSettled?.(landed);
       }
-      this.tailSettleRemaining -= 1;
-      if (this.tailSettleRemaining > 0) {
+      if (this.tailSettleRemaining > 0) this.tailSettleRemaining -= 1;
+      const withinWindow =
+        this.tailSettleRemaining > 0 ||
+        (this.tailSettleDeadline > 0 && this.now() < this.tailSettleDeadline);
+      if (withinWindow) {
         this.tailSettleFrame = requestAnimationFrame(step);
+      } else {
+        this.tailSettleDeadline = 0;
       }
     };
     this.tailSettleFrame = requestAnimationFrame(step);
@@ -1420,7 +1441,7 @@ export class ChatViewport {
     };
     this.observation = { top: landing.metrics.top, floor: landing.metrics.floor, landing };
     if (!this.scrollbarDragActive && !this.hasActiveWidthResizeLock()) {
-      this.armTailPin(follow, 4);
+      this.armTailPin(follow, 4, 350);
     }
     return landing;
   }

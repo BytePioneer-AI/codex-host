@@ -2311,6 +2311,58 @@ describe("OpenCode HarnessAdapter", () => {
       await adapter.close();
     });
   }
+
+  it("bypasses an in-flight inspection when refresh: true is requested", async () => {
+    const staleGate = Promise.withResolvers<ReturnType<typeof providerCatalog>>();
+    const initialTransport = new FakeOpenCodeTransport();
+    vi.spyOn(initialTransport, "providers").mockImplementation(() => staleGate.promise);
+    const refreshedCatalog = providerCatalog();
+    refreshedCatalog.all[0]!.models["model-2"] = {
+      ...refreshedCatalog.all[0]!.models["model-1"]!,
+      id: "model-2",
+      name: "Model Two",
+    };
+    const refreshedTransport = new FakeOpenCodeTransport();
+    vi.spyOn(refreshedTransport, "providers").mockResolvedValue(refreshedCatalog);
+    const createTransport = vi
+      .fn()
+      .mockReturnValueOnce(initialTransport)
+      .mockReturnValueOnce(refreshedTransport);
+    const adapter = new OpenCodeAdapter(
+      {},
+      {
+        createConnection: () => ({
+          stderrTail: "",
+          client: async () => ({}) as never,
+          close: async () => undefined,
+        }),
+        createTransport,
+        randomUUID: () => "uuid-1",
+      },
+    );
+    const stale = adapter.inspect({ cwd });
+    const refreshed = await adapter.inspect({ cwd, refresh: true });
+    expect(createTransport).toHaveBeenCalledTimes(2);
+    expect(refreshed).toMatchObject({
+      status: "ready",
+      catalog: {
+        models: expect.arrayContaining([
+          expect.objectContaining({ label: "Provider One / Model Two" }),
+        ]),
+      },
+    });
+    staleGate.resolve(providerCatalog());
+    await stale;
+    await expect(adapter.inspect({ cwd })).resolves.toMatchObject({
+      status: "ready",
+      catalog: {
+        models: expect.arrayContaining([
+          expect.objectContaining({ label: "Provider One / Model Two" }),
+        ]),
+      },
+    });
+    await adapter.close();
+  });
 });
 
 function adapterFor(transport: FakeOpenCodeTransport): OpenCodeAdapter {

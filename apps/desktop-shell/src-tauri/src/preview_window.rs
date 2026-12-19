@@ -21,7 +21,6 @@ pub(crate) fn is_preview_window_label(label: &str) -> bool {
     label.starts_with(PREVIEW_WINDOW_PREFIX)
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn has_open_preview_windows(app: &AppHandle) -> bool {
     app.webview_windows()
         .keys()

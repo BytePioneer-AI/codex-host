@@ -31,7 +31,9 @@ import {
   IconSearchOutlineRegular,
   IconSettingsOutlineRegular,
   Modal,
+  SlidingTabs,
   relativeTime,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import { useImeGuard } from "../groups/ime-guard.ts";
@@ -722,6 +724,21 @@ export function CommandPaletteModal({
 
   const renderSectionLabel = (category: CommandPaletteCategory): string => t(`section.${category}`);
 
+  const scopeTabOptions = useMemo<SlidingTabOption<CommandPaletteScope>[]>(
+    () =>
+      COMMAND_PALETTE_SCOPES.map((tab) => {
+        const count = result.counts[tab];
+        const showCount =
+          tab !== "all" && (normalizedQuery !== "" || tab !== "messages") && count > 0;
+        return {
+          value: tab,
+          label: t(`scope.${tab}`),
+          count: showCount ? count : undefined,
+        };
+      }),
+    [result.counts, normalizedQuery, t],
+  );
+
   return (
     <Modal
       open={open}
@@ -785,30 +802,20 @@ export function CommandPaletteModal({
           </button>
         </div>
 
-        <div className={css.scopeBar} role="tablist" aria-label={t("dialog.title")}>
-          {COMMAND_PALETTE_SCOPES.map((tab) => {
-            const active = scope === tab;
-            const count = result.counts[tab];
-            const showCount =
-              tab !== "all" && (normalizedQuery !== "" || tab !== "messages") && count > 0;
-            return (
-              <button
-                key={tab}
-                type="button"
-                role="tab"
-                tabIndex={-1}
-                aria-selected={active}
-                className={clsx(css.scopeTab, active && css.scopeTabActive)}
-                onClick={() => {
-                  setScope(tab);
-                  inputRef.current?.focus({ preventScroll: true });
-                }}
-              >
-                <span>{t(`scope.${tab}`)}</span>
-                {showCount && <span className={css.scopeCount}>{count}</span>}
-              </button>
-            );
-          })}
+        <div className={css.scopeBar} onMouseDown={(event) => event.preventDefault()}>
+          <SlidingTabs
+            className={css.scopeTabs}
+            variant="tray"
+            size="sm"
+            kind="tabs"
+            aria-label={t("dialog.title")}
+            value={scope}
+            options={scopeTabOptions}
+            onChange={(nextScope) => {
+              setScope(nextScope);
+              inputRef.current?.focus({ preventScroll: true });
+            }}
+          />
         </div>
 
         <div id={listboxId} className={css.body} role="listbox" aria-label={t("dialog.title")}>

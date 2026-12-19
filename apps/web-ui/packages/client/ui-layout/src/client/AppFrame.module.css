@@ -591,22 +591,125 @@
   pointer-events: auto;
 }
 
-/* ---- Phone frames: sidebar drawer over the conversation ---------------------------------- */
+/* ---- Phone frames: push / reveal sidebar drawer behind the main chat card ---------------- */
+
+/* Desktop frames keep the stage wrapper transparent to the three-column grid so
+   crossing the phone breakpoint never remounts the conversation subtree. */
+.phoneStage {
+  display: contents;
+}
 
 .phoneSidebarTrack {
   min-width: 0;
 }
 
+.frame[data-phone] {
+  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
+}
+
+.frame[data-phone] .phoneSidebarTrack {
+  grid-area: 1 / 1;
+}
+
+.frame[data-phone] .rightbarCol {
+  grid-area: 1 / 3;
+}
+
+.frame[data-phone] .phoneStage {
+  position: relative;
+  grid-area: 1 / 1 / -1 / -1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--dsw-alias-bg-base);
+  transform-origin: left center;
+}
+
+.frame[data-phone] .phoneStage > .centerCol {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+}
+
+/* Active left drawer elevates, rounds, and shadows the pushed chat card.
+   Active rightbar uses an iOS Navigation Push layout where the chat stage recedes
+   underneath the fullscreen rightbar without rounded-card chrome.
+   When settled closed, the owning motion clears transform and removes this
+   attribute so position: fixed descendants never trap inside a transformed block. */
+.frame[data-phone] .phoneStage[data-phone-stage-active="left"] {
+  z-index: 30;
+  border-radius: 22px;
+  corner-shape: round;
+  overflow: hidden;
+  will-change: transform;
+  box-shadow:
+    -10px 0 28px rgb(15 17 21 / 0.11),
+    -2px 0 8px rgb(15 17 21 / 0.06);
+}
+
+.frame[data-phone] .phoneStage[data-phone-stage-active="right"] {
+  z-index: 20;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+:global(body[data-ds-dark-theme]) .frame[data-phone] .phoneStage[data-phone-stage-active="left"] {
+  box-shadow:
+    -14px 0 38px rgb(0 0 0 / 0.44),
+    -3px 0 10px rgb(0 0 0 / 0.28);
+}
+
+.frame[data-phone] .phoneStage[data-phone-stage-active="left"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 41;
+  border-radius: inherit;
+  corner-shape: round;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px rgb(15 17 21 / 0.09);
+}
+
+:global(body[data-ds-dark-theme])
+  .frame[data-phone]
+  .phoneStage[data-phone-stage-active="left"]::after {
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.11),
+    inset 1px 0 0 rgb(255 255 255 / 0.08);
+}
+
+/* Tap-to-close dim veil rides inside .phoneStage so it scales and clips to the
+   card's rounded silhouette without a second transform layer. */
 .phoneBackdrop {
   position: absolute;
   inset: 0;
   z-index: 40;
   border: 0;
+  border-radius: inherit;
   padding: 0;
-  background: rgb(0 0 0 / 0.12);
+  background: rgb(15 17 21 / 0.13);
   -webkit-tap-highlight-color: transparent;
   visibility: hidden;
   opacity: 0;
+  will-change: opacity;
+}
+
+:global(body[data-ds-dark-theme]) .phoneBackdrop {
+  background: rgb(0 0 0 / 0.28);
+}
+
+.frame[data-phone] .phoneStage[data-phone-stage-active="right"] > .phoneBackdrop {
+  background: rgb(15 17 21 / 0.16);
+}
+
+:global(body[data-ds-dark-theme])
+  .frame[data-phone]
+  .phoneStage[data-phone-stage-active="right"]
+  > .phoneBackdrop {
+  background: rgb(0 0 0 / 0.36);
 }
 
 .phoneDrawer {
@@ -614,57 +717,35 @@
   top: 0;
   bottom: 0;
   left: 0;
-  z-index: 41;
+  z-index: 25;
   overflow: hidden;
+  contain: layout style;
   background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base));
-  border-radius: 0 28px 28px 0;
-  /* Round corners keep WebKit's backdrop blur aligned with the drawer despite its outer shadow. */
-  corner-shape: round;
-  --phone-drawer-highlight: color-mix(in srgb, var(--dsw-alias-bg-base) 80%, transparent);
-  box-shadow:
-    8px 12px 36px -12px rgb(0 0 0 / 0.24),
-    inset -1px 1px 0 var(--phone-drawer-highlight);
-  transform: translateX(-110%);
+  transform-origin: left center;
+  transform: translate3d(-110%, 0, 0);
+  opacity: 0;
   visibility: hidden;
   padding-top: env(safe-area-inset-top);
   padding-bottom: env(safe-area-inset-bottom);
   padding-left: env(safe-area-inset-left);
-  padding-right: 12px;
-  will-change: transform;
+  padding-right: 8px;
+  will-change: transform, opacity;
   box-sizing: border-box;
 }
 
 /* Keep the Windows caption bar and its bottom hairline clear above the phone
-   drawer and backdrop so the top separator stays continuous when toggled. */
-:global([data-windows-titlebar]) .phoneBackdrop,
+   drawer so the top separator stays continuous when toggled. */
 :global([data-windows-titlebar]) .phoneDrawer {
   top: var(--dsh-windows-titlebar-height);
-}
-
-/* Clip upward shadow bleed at the caption bar boundary without changing z-index
-   or window drag layering. */
-:global([data-windows-titlebar]) .phoneDrawer {
-  clip-path: inset(0 -64px -64px 0);
-}
-
-:global([data-ds-dark-theme]) .phoneDrawer {
-  --phone-drawer-highlight: color-mix(in srgb, var(--dsw-alias-label-primary) 18%, transparent);
-}
-
-@supports (backdrop-filter: blur(20px)) or (-webkit-backdrop-filter: blur(20px)) {
-  .phoneDrawer {
-    background: color-mix(in srgb, var(--dsw-specific-sidebar-fill) 54%, transparent);
-    -webkit-backdrop-filter: blur(20px) saturate(150%);
-    backdrop-filter: blur(20px) saturate(150%);
-  }
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   .phoneDrawer {
     background: var(--dsw-specific-sidebar-fill);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-    border-right: 1px solid var(--dsw-alias-label-primary);
+  }
+
+  .frame[data-phone] .phoneStage[data-phone-stage-active="left"]::after {
+    box-shadow: inset 0 0 0 1px var(--dsw-alias-label-primary);
   }
 }
 
@@ -698,7 +779,7 @@
 
 .phoneViews {
   position: absolute;
-  inset: env(safe-area-inset-top) 12px env(safe-area-inset-bottom) env(safe-area-inset-left);
+  inset: env(safe-area-inset-top) 8px env(safe-area-inset-bottom) env(safe-area-inset-left);
   pointer-events: none;
 }
 
@@ -725,10 +806,12 @@
 }
 
 :global([data-windows-titlebar]) .frame[data-phone] .leadingSeat {
-  top: calc(var(--dsh-windows-titlebar-height) + 4px);
+  top: 4px;
 }
 
-/* Phone: only the circular sidebar control sits on the leading edge; New Session moves to the right capsule. */
-.frame[data-phone][data-sidebar-hidden] {
+/* Phone: only the circular sidebar control sits on the leading edge; New Session moves to the right capsule.
+   Keep --dsh-frame-leading-clearance constant on phone so opening/closing the drawer never
+   triggers a full-subtree inherited custom-property style recalc. */
+.frame[data-phone] {
   --dsh-frame-leading-clearance: calc(var(--dsh-mac-lights-end, 0px) + 58px);
 }

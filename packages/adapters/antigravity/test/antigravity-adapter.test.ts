@@ -485,6 +485,140 @@ describe("Antigravity ACP Session", () => {
         ?.supportedThinkingOptionIds,
     ).toEqual(["low", "high"]);
   });
+  it("preserves per-model thinking efforts from availableModels, normalizes Extra to XHigh, and clamps on switch", async () => {
+    const { adapter, transports } = fixture();
+    const availableModels: AntigravityAcpAvailableModel[] = [
+      { modelId: "gemini-4-neon-low", name: "Gemini Neon (Low)" },
+      { modelId: "gemini-4-neon-medium", name: "Gemini Neon (Medium)" },
+      { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+      { modelId: "gemini-4-neon-xhigh", name: "Gemini Neon (XHigh)" },
+      { modelId: "gemini-4-carbon-low", name: "Gemini Carbon (Low)" },
+      { modelId: "gemini-4-carbon-medium", name: "Gemini Carbon (Medium)" },
+      { modelId: "gemini-4-carbon-high", name: "Gemini Carbon (High)" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    const modelChoices = [
+      { value: "gemini-4-neon", name: "Gemini Neon" },
+      { value: "gemini-4-carbon", name: "Gemini Carbon" },
+      { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+    ];
+    adapter.options.createTransport = (options) => {
+      const transport = new FakeTransport(options);
+      transport.availableModels = availableModels;
+      transport.config = [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          currentValue: "gemini-4-neon",
+          options: modelChoices,
+        },
+        {
+          id: "thought_level",
+          name: "Thinking",
+          currentValue: "xhigh",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "Extra" },
+          ],
+        },
+      ];
+      transports.push(transport);
+      return transport;
+    };
+
+    const { session } = await sessionOf(await adapter.open({ kind: "create", cwd: process.cwd() }));
+    const transport = await start(session, transports);
+
+    expect(session.initialState.availableThinkingOptions).toEqual([
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+      { id: "xhigh", label: "XHigh" },
+    ]);
+    expect(session.modelCatalog()).toMatchObject({
+      defaultModel: model("gemini-4-neon"),
+      defaultThinkingOptionId: "xhigh",
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "XHigh" },
+      ],
+    });
+    expect(session.modelCatalog()?.thinkingOptionsScope).toBeUndefined();
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-4-carbon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "medium", "high"]);
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-pro-orchestrator-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual([]);
+
+    // Switching from an xhigh model to a high-capped model clamps effectiveThinkingOptionId to high
+    // while keeping xhigh available on gemini-4-neon in the session catalog.
+    transport.setConfigOption.mockImplementation(async (id, value) => {
+      if (id === "model" && value === "gemini-4-carbon") {
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini-4-carbon",
+            options: modelChoices,
+          },
+          {
+            id: "thought_level",
+            name: "Thinking",
+            currentValue: "xhigh",
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ];
+      } else if (id === "thought_level") {
+        transport.config = transport.config.map((entry) =>
+          entry.id === "thought_level" ? { ...entry, currentValue: value } : entry,
+        );
+      } else if (id === "model" && value === "gemini-pro-orchestrator-neon") {
+        transport.config = [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            currentValue: "gemini-pro-orchestrator-neon",
+            options: modelChoices,
+          },
+        ];
+      }
+      return transport.config;
+    });
+
+    expect(
+      await session.execute({ type: "model.select", model: model("gemini-4-carbon") }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(session.initialState.effectiveModel).toEqual(model("gemini-4-carbon"));
+    expect(session.initialState.effectiveThinkingOptionId).toBe("high");
+    expect(
+      session.modelCatalog()?.models.find(({ ref }) => ref.id === "gemini-4-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "medium", "high", "xhigh"]);
+
+    expect(
+      await session.execute({
+        type: "model.select",
+        model: model("gemini-pro-orchestrator-neon"),
+      }),
+    ).toEqual({ ok: true, value: { completed: true } });
+    expect(session.initialState.effectiveModel).toEqual(model("gemini-pro-orchestrator-neon"));
+    expect(session.initialState.effectiveThinkingOptionId).toBeUndefined();
+    expect(session.initialState.availableThinkingOptions).toEqual([]);
+  });
   it("reconciles colon-delimited and grouped ACP model options via availableModels", async () => {
     const groupedConfig = (): AntigravityAcpConfigOption[] => [
       {

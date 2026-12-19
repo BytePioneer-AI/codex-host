@@ -12,12 +12,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
-import type {
-  GroupMember,
-  GroupMemberUsageSnapshot,
-  GroupRoom,
-  GroupsResetMembersResult,
-} from "@codexhost/shared-contracts";
+import type { GroupMember, GroupMemberUsageSnapshot, GroupRoom } from "@codexhost/shared-contracts";
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
@@ -44,7 +39,7 @@ import {
 import {
   canAccessGroupSharedMemory,
   canConfigureGroupLeaderMode,
-  canToggleMemberSidebarVisibility,
+  canConfigureGroupRoomAvatar,
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   isRemoteGroupPeerOffline,
@@ -53,6 +48,7 @@ import {
   visibleRoomMembers,
   type RemotePeerSummaryLike,
 } from "./derive.ts";
+import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import { CompactContextIcon, GroupUsagePopover } from "./GroupUsagePopover.tsx";
@@ -88,10 +84,10 @@ export interface GroupChatHeaderProps {
   readonly onReconnectPeer?: ((peerId: string) => Promise<void>) | undefined;
   readonly remotePeerOffline?: boolean | undefined;
   readonly onOpenAddMember: () => void;
+  readonly onRequestRemoveMember: (member: GroupMember) => void;
   readonly loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
   readonly onHandoffMember?:
     ((input: GroupMemberHandoffSubmitInput) => Promise<GroupMemberHandoffSubmitResult>) | undefined;
-  readonly supportsMemberSidebarVisibility?: boolean | undefined;
   readonly workspaceSidebarExpanded?: boolean | undefined;
   readonly onToggleWorkspaceSidebar?: (() => void) | undefined;
   readonly onOpenWorkspaceFiles?: (() => void) | undefined;
@@ -204,9 +200,9 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   onReconnectPeer,
   remotePeerOffline,
   onOpenAddMember,
+  onRequestRemoveMember,
   loadModelCatalog,
   onHandoffMember,
-  supportsMemberSidebarVisibility = false,
   workspaceSidebarExpanded = false,
   onToggleWorkspaceSidebar,
   onOpenWorkspaceFiles,
@@ -232,9 +228,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   const [editNote, setEditNote] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
   const [savingMember, setSavingMember] = useState(false);
-  const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
-  const [removingBusy, setRemovingBusy] = useState(false);
-  const [removeError, setRemoveError] = useState<string | null>(null);
   const [resettingMember, setResettingMember] = useState<{
     readonly roomId: string;
     readonly memberId: string;
@@ -242,13 +235,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
   } | null>(null);
   const [resettingBusy, setResettingBusy] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
-  const [resetAllRoomId, setResetAllRoomId] = useState<string | null>(null);
-  const [resetAllBusy, setResetAllBusy] = useState(false);
-  const [resetAllError, setResetAllError] = useState<string | null>(null);
-  const [resetAllResult, setResetAllResult] = useState<{
-    readonly skipped: GroupsResetMembersResult["skipped"];
-    readonly failed: GroupsResetMembersResult["failed"];
-  } | null>(null);
   const [handoffMemberSnapshot, setHandoffMemberSnapshot] = useState<GroupMember | null>(null);
   const handoffOpSeqRef = useRef(0);
   const activeHandoffOpRef = useRef<{
@@ -310,9 +296,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     // finishes against its own room and must not repaint the header of the room now shown.
     setResettingMember(null);
     setResetError(null);
-    setResetAllRoomId(null);
-    setResetAllError(null);
-    setResetAllResult(null);
     usageReqSeqRef.current += 1;
     setUsageSnapshotsByMemberId(new Map());
     setUsageError(null);
@@ -480,10 +463,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     () => deriveRoomDelegatedThreads(room, sessionList, sessionStatuses),
     [room, sessionList, sessionStatuses],
   );
-  const memberSidebarVisibilitySupported = canToggleMemberSidebarVisibility(
-    room,
-    supportsMemberSidebarVisibility,
-  );
   const workspaceName = workspaceTitleOf(room.defaultCwd) || room.defaultCwd;
   const filterMenuItems = useMemo<readonly MenuEntry[]>(() => {
     const entries: MenuEntry[] = [
@@ -598,20 +577,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     }
   };
 
-  const confirmRemoveMember = async (): Promise<void> => {
-    if (!removingMember || removingBusy) return;
-    setRemovingBusy(true);
-    setRemoveError(null);
-    try {
-      await groupStore.removeMember(room.roomId, removingMember.memberId);
-      setRemovingMember(null);
-    } catch (err: unknown) {
-      setRemoveError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRemovingBusy(false);
-    }
-  };
-
   const canHandoffMember =
     room.remote === undefined && loadModelCatalog !== undefined && onHandoffMember !== undefined;
 
@@ -632,37 +597,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
       // The in-flight flag is operation-scoped, not room-scoped: releasing it always is safe
       // because the confirmation itself was cleared when the room changed.
       setResettingBusy(false);
-    }
-  };
-
-  const confirmResetAllMembers = async (): Promise<void> => {
-    if (resetAllRoomId === null || resetAllBusy) return;
-    const targetRoomId = resetAllRoomId;
-    setResetAllBusy(true);
-    setResetAllError(null);
-    setResetAllResult(null);
-    try {
-      const result = await groupStore.resetMembers(targetRoomId);
-      if (activeRoomIdRef.current !== targetRoomId) return;
-      if (result.skipped.length > 0 || result.failed.length > 0) {
-        // Keep the confirmation open with the per-member outcome instead of a counts-only toast:
-        // the user needs to know who was skipped or failed, and why.
-        setResetAllResult({ skipped: result.skipped, failed: result.failed });
-        return;
-      }
-      setResetAllRoomId(null);
-      setJumpHint(
-        t("member.resetAllSucceeded", {
-          reset: String(result.reset.length),
-          skipped: String(result.skipped.length),
-          failed: String(result.failed.length),
-        }),
-      );
-    } catch (err: unknown) {
-      if (activeRoomIdRef.current !== targetRoomId) return;
-      setResetAllError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setResetAllBusy(false);
     }
   };
 
@@ -725,7 +659,20 @@ export const GroupChatHeader = memo(function GroupChatHeader({
     <header className={css.header} data-window-drag>
       <div className={css.headerRow1}>
         <div className={css.headerIdentity}>
-          <GroupAvatarStack members={room.members} size="md" />
+          {canConfigureGroupRoomAvatar(room) ? (
+            <GroupAvatarPopover
+              room={room}
+              members={members}
+              groupStore={groupStore}
+              variant="header"
+              side="bottom"
+              align="start"
+              onNotify={setJumpHint}
+              t={t}
+            />
+          ) : (
+            <GroupAvatarStack members={room.members} avatar={room.avatar} size="md" />
+          )}
           <div className={css.headerTitleBlock}>
             <h1 className={css.roomTitle} title={room.title}>
               {room.title}
@@ -851,22 +798,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             </Tooltip>
           )}
 
-          <Tooltip label={addMemberDisabledReason ?? t("header.addMember")} side="bottom">
-            <span className={css.headerActionTooltipWrap}>
-              <button
-                type="button"
-                className={clsx(css.headerActionBtn, css.headerPrimaryBtn)}
-                aria-label={t("header.addMember")}
-                disabled={addMemberDisabled}
-                data-group-header-add-member=""
-                onClick={onOpenAddMember}
-              >
-                <IconPlusOutlineRegular size={13} />
-                <span className={css.actionBtnLabel}>{t("header.addMember")}</span>
-              </button>
-            </span>
-          </Tooltip>
-
           <GroupSettingsPopover
             open={settingsOpen}
             room={room}
@@ -875,30 +806,11 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             leaderModeSupported={leaderModeSupported}
             leaderError={leaderError}
             onSelectLeader={selectLeader}
-            sessionList={sessionList}
-            sessionStatuses={sessionStatuses}
-            workspacesSnapshot={workspacesSnapshot}
-            peersByHostId={peersByHostId}
-            reconnectingPeerIds={reconnectingPeerIds}
-            onReconnectPeer={onReconnectPeer}
             groupStore={groupStore}
-            harnessLabelOf={harnessLabelOf}
-            memberSidebarVisibilitySupported={memberSidebarVisibilitySupported}
-            canAddMembers
             addMemberDisabled={addMemberDisabled}
             addMemberDisabledReason={addMemberDisabledReason}
             onOpenAddMember={onOpenAddMember}
-            onJumpMemberThread={handleJumpMemberThread}
-            onRequestRemoveMember={(member) => {
-              setRemoveError(null);
-              setRemovingMember(member);
-            }}
             onRequestDeleteRoom={() => groupStore.openDeleteModal(room.roomId)}
-            onRequestResetAllMembers={() => {
-              setResetAllError(null);
-              setResetAllResult(null);
-              setResetAllRoomId(room.roomId);
-            }}
             onNotify={setJumpHint}
             onClose={() => setSettingsOpen(false)}
             t={t}
@@ -906,16 +818,23 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               <Tooltip label={t("header.settings")} side="bottom" align="end">
                 <button
                   type="button"
-                  className={clsx(css.headerActionBtn, css.headerIconOnlyBtn)}
+                  className={clsx(css.headerActionBtn, settingsOpen && css.headerMemoryOpenBtn)}
                   aria-label={t("header.settings")}
                   aria-expanded={settingsOpen}
+                  data-group-header-settings=""
                   onClick={() => setSettingsOpen((prev) => !prev)}
                 >
-                  <IconSettingsOutlineRegular size={16} />
+                  <IconSettingsOutlineRegular size={14} />
+                  <span className={css.actionBtnLabel}>{t("header.settingsShort")}</span>
                 </button>
               </Tooltip>
             }
           />
+
+          {((showSummaryIslandToggle && onToggleSummaryIsland !== undefined) ||
+            canOpenWorkspaceSidebar) && (
+            <span className={css.headerActionsDivider} aria-hidden="true" />
+          )}
 
           {showSummaryIslandToggle && onToggleSummaryIsland !== undefined && (
             <SummaryIslandToggleButton
@@ -1388,8 +1307,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                     icon={<IconTrashOutlineRegular size={13} />}
                     onSelect={() => {
                       setOpenMemberMenuId(null);
-                      setRemoveError(null);
-                      setRemovingMember(member);
+                      onRequestRemoveMember(member);
                     }}
                   >
                     {t("member.remove")}
@@ -1398,6 +1316,20 @@ export const GroupChatHeader = memo(function GroupChatHeader({
               </div>
             );
           })}
+
+          <Tooltip label={t("header.manageMembers")} side="bottom">
+            <span className={css.memberAddTooltipWrap}>
+              <button
+                type="button"
+                className={css.memberAddBtn}
+                aria-label={t("header.manageMembers")}
+                data-group-header-add-member=""
+                onClick={onOpenAddMember}
+              >
+                <IconPlusOutlineRegular size={13} />
+              </button>
+            </span>
+          </Tooltip>
         </div>
       </div>
 
@@ -1475,52 +1407,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         </div>
       </Modal>
 
-      {/* Remove Member Confirmation Modal */}
-      <Modal
-        open={removingMember !== null}
-        onClose={() => {
-          if (!removingBusy) {
-            setRemoveError(null);
-            setRemovingMember(null);
-          }
-        }}
-        title={removingMember ? t("member.removeTitle", { name: removingMember.displayName }) : ""}
-        description={
-          removingMember ? t("member.removeDesc", { name: removingMember.displayName }) : undefined
-        }
-        closeLabel={t("close")}
-        footer={
-          <>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={removingBusy}
-              onClick={() => {
-                setRemoveError(null);
-                setRemovingMember(null);
-              }}
-            >
-              {t("cancel")}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className={css.dangerTextBtn}
-              disabled={removingBusy}
-              onClick={() => void confirmRemoveMember()}
-            >
-              {t("member.removeConfirm")}
-            </Button>
-          </>
-        }
-      >
-        {removeError !== null && (
-          <div className={css.modalError} role="alert">
-            {removeError}
-          </div>
-        )}
-      </Modal>
-
       {/* Reset Member Session Confirmation Modal */}
       <Modal
         open={resettingMember !== null}
@@ -1562,101 +1448,6 @@ export const GroupChatHeader = memo(function GroupChatHeader({
         {resetError !== null && (
           <div className={css.modalError} role="alert">
             {resetError}
-          </div>
-        )}
-      </Modal>
-
-      {/* Reset All Member Sessions Confirmation Modal */}
-      <Modal
-        open={resetAllRoomId === room.roomId}
-        onClose={() => {
-          if (!resetAllBusy) {
-            setResetAllError(null);
-            setResetAllResult(null);
-            setResetAllRoomId(null);
-          }
-        }}
-        title={
-          resetAllResult === null ? t("member.resetAllTitle") : t("member.resetAllPartialTitle")
-        }
-        description={
-          resetAllResult === null ? t("member.resetAllDesc") : t("member.resetAllPartialDesc")
-        }
-        closeLabel={t("close")}
-        footer={
-          resetAllResult !== null ? (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setResetAllResult(null);
-                setResetAllRoomId(null);
-              }}
-            >
-              {t("close")}
-            </Button>
-          ) : (
-            <>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={resetAllBusy}
-                onClick={() => {
-                  setResetAllError(null);
-                  setResetAllRoomId(null);
-                }}
-              >
-                {t("cancel")}
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={resetAllBusy}
-                onClick={() => void confirmResetAllMembers()}
-              >
-                {resetAllBusy ? t("member.resetting") : t("member.resetAllConfirm")}
-              </Button>
-            </>
-          )
-        }
-      >
-        {resetAllError !== null && (
-          <div className={css.modalError} role="alert">
-            {resetAllError}
-          </div>
-        )}
-        {resetAllResult !== null && (
-          <div className={css.resetResult}>
-            {resetAllResult.skipped.length > 0 && (
-              <section className={css.resetResultGroup}>
-                <h3 className={css.resetResultHeading}>
-                  {t("member.resetAllSkippedLabel")} · {resetAllResult.skipped.length}
-                </h3>
-                <ul className={css.resetResultList}>
-                  {resetAllResult.skipped.map((entry) => (
-                    <li key={entry.memberId} className={css.resetResultItem}>
-                      <span className={css.resetResultName}>{entry.displayName}</span>
-                      <span className={css.resetResultReason}>{entry.reason}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            {resetAllResult.failed.length > 0 && (
-              <section className={css.resetResultGroup}>
-                <h3 className={css.resetResultHeading}>
-                  {t("member.resetAllFailedLabel")} · {resetAllResult.failed.length}
-                </h3>
-                <ul className={css.resetResultList}>
-                  {resetAllResult.failed.map((entry) => (
-                    <li key={entry.memberId} className={css.resetResultItem}>
-                      <span className={css.resetResultName}>{entry.displayName}</span>
-                      <span className={css.resetResultFailure}>{entry.message}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
           </div>
         )}
       </Modal>

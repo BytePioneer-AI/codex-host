@@ -27,14 +27,18 @@ import {
   writeClipboard,
   type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import {
+  canUploadGroupAttachments,
   groupAttachmentDownloadUrl,
   groupAttachmentImageUrl,
+  hasCustomGroupRpcTransport,
   isDirectGroupAttachmentId,
   isGroupAttachmentsEnabled,
 } from "./api.ts";
+import { peekGroupAttachmentImage, type GroupAttachmentImageSource } from "./attachment-images.ts";
 import { remoteSessionHostIdOf, resolveMemberHost, type RemotePeerSummaryLike } from "./derive.ts";
-import type { GroupDraftAnnotation } from "./composer-drafts.ts";
+import { MAX_GROUP_COMPOSER_ATTACHMENTS, type GroupDraftAnnotation } from "./composer-drafts.ts";
 import {
   GroupAvatarStack,
   PLAIN_HARNESS_ACCENT,
@@ -63,7 +67,12 @@ import {
 } from "./GroupTimelineRow.tsx";
 import { formatGroupSystemNotice } from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
-import { groupAnnotationLabels, groupMarkdownLabels, groupSelectionLabels } from "./locales.ts";
+import {
+  groupAnnotationLabels,
+  groupImageAnnotatorLabels,
+  groupMarkdownLabels,
+  groupSelectionLabels,
+} from "./locales.ts";
 import { GroupFileOpenTimeoutError, GroupSidebarUnavailableError } from "./open-file.ts";
 import {
   buildAgentReplyAnnotationsMap,
@@ -689,6 +698,7 @@ export const GroupTimeline = memo(function GroupTimeline({
     },
     [groupStore, room.roomId],
   );
+  const annotatorLabels = useMemo(() => groupImageAnnotatorLabels(t), [t]);
   const imageLabels = useMemo(
     () => ({
       open: t("markdown.image.open"),
@@ -696,8 +706,25 @@ export const GroupTimeline = memo(function GroupTimeline({
       failed: t("markdown.image.failed"),
       dialog: t("markdown.image.dialog"),
       close: t("markdown.image.close"),
+      annotator: annotatorLabels,
     }),
-    [t],
+    [annotatorLabels, t],
+  );
+  const canInsertAnnotatedImage = canUploadGroupAttachments(room);
+  const insertAnnotatedImage = useCallback(
+    (file: File): boolean => {
+      if (!canInsertAnnotatedImage) return false;
+      const { added, limitExceeded } = groupStore.composerDrafts.enqueueFiles(room.roomId, [file]);
+      if (limitExceeded) {
+        showToast(t("composer.attachmentLimit", { max: String(MAX_GROUP_COMPOSER_ATTACHMENTS) }));
+      }
+      if (added > 0) {
+        showToast(t("image.annotator.toastInserted"));
+        return true;
+      }
+      return false;
+    },
+    [canInsertAnnotatedImage, groupStore, room.roomId, showToast, t],
   );
   const expandCodeLabel = useCallback(
     (count: number) => t("markdown.codeBlock.expand", { count }),
@@ -740,19 +767,46 @@ export const GroupTimeline = memo(function GroupTimeline({
     },
     [showToast, t],
   );
+  const isRemoteFileContext = useCallback(
+    (threadId?: string): boolean => {
+      if (isRemoteRoom) return true;
+      if (threadId === undefined) return false;
+      if (remoteSessionHostIdOf(threadId) !== undefined) return true;
+      const matchedMember = room.members.find((m) => m.threadId === threadId);
+      return (
+        matchedMember !== undefined &&
+        resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId).isRemote
+      );
+    },
+    [isRemoteRoom, room, workspacesSnapshot, peersByHostId],
+  );
   const openImageLightbox = useCallback(
     (path: string, effectiveCwd: string, threadId?: string): boolean => {
       if (!isInlinePreviewableImagePath(path)) return false;
-      const threadRemoteHostId = threadId ? remoteSessionHostIdOf(threadId) : undefined;
-      const isRemoteContext = isRemoteRoom || threadRemoteHostId !== undefined;
       const matchedMember =
         threadId !== undefined ? room.members.find((m) => m.threadId === threadId) : undefined;
+      const matchedMemberHost =
+        matchedMember !== undefined
+          ? resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId)
+          : undefined;
+      const threadRemoteHostId = threadId ? remoteSessionHostIdOf(threadId) : undefined;
+      const isRemoteContext =
+        isRemoteRoom || threadRemoteHostId !== undefined || matchedMemberHost?.isRemote === true;
+      if (hasCustomGroupRpcTransport() && !isRemoteContext) {
+        const resolvedPath = resolveWorkspacePath(effectiveCwd || room.defaultCwd, path);
+        if (!isSafeGroupFilePath(resolvedPath)) return false;
+        const rpcSource: GroupAttachmentImageSource = { roomId: room.roomId, path: resolvedPath };
+        const cachedUrl = peekGroupAttachmentImage(rpcSource);
+        setPreviewImage({
+          ...(cachedUrl !== undefined ? { url: cachedUrl } : {}),
+          rpcSource,
+          name: fileNameOfPath(path),
+        });
+        return true;
+      }
       const effectiveRemoteFilePreview = isRemoteRoom
         ? remoteFilePreview
-        : matchedMember !== undefined
-          ? resolveMemberHost(matchedMember, room, workspacesSnapshot, peersByHostId)
-              .filePreview === true
-          : false;
+        : matchedMemberHost?.filePreview === true;
       const imageUrl = resolveGroupFileImageUrl({
         baseUri: typeof document === "undefined" ? undefined : document.baseURI,
         room: {
@@ -797,7 +851,9 @@ export const GroupTimeline = memo(function GroupTimeline({
       const effectiveCwd = options?.cwd ?? room.defaultCwd;
       const effectiveExternal = effectiveHideLocalFileActions ? false : options?.external === true;
       const effectiveReveal = effectiveHideLocalFileActions ? false : options?.reveal === true;
-      if (canOpenFiles && onOpenFile !== undefined) {
+      const bypassHostLocalOpen =
+        hasCustomGroupRpcTransport() && isRemoteFileContext(options?.threadId);
+      if (canOpenFiles && onOpenFile !== undefined && !bypassHostLocalOpen) {
         void Promise.resolve(
           onOpenFile(path, {
             ...(options?.line === undefined ? {} : { line: options.line }),
@@ -835,6 +891,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       canOpenFiles,
       onOpenFile,
       openImageLightbox,
+      isRemoteFileContext,
       copyText,
       defaultMemberThreadId,
       reportOpenFileFailure,
@@ -849,7 +906,10 @@ export const GroupTimeline = memo(function GroupTimeline({
         return;
       }
       if (!canOpenFiles) return;
-      if (onOpenFile === undefined) {
+      if (
+        onOpenFile === undefined ||
+        (hasCustomGroupRpcTransport() && isRemoteFileContext(options?.threadId))
+      ) {
         copyText(path, t("markdown.fileOpen.copiedFallback"));
         return;
       }
@@ -871,6 +931,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       room.defaultCwd,
       effectiveHideLocalFileActions,
       onOpenFile,
+      isRemoteFileContext,
       copyText,
       defaultMemberThreadId,
       reportOpenFileFailure,
@@ -880,7 +941,9 @@ export const GroupTimeline = memo(function GroupTimeline({
   );
   const openAttachmentContextMenu = useCallback(
     (event: ReactMouseEvent<HTMLElement>, item: GroupAttachment) => {
+      const useCustomRpc = hasCustomGroupRpcTransport();
       const downloadUrl =
+        !useCustomRpc &&
         isGroupAttachmentsEnabled() &&
         isDirectGroupAttachmentId(item.attachmentId) &&
         (!isRemoteRoom || remoteAttachments)
@@ -889,7 +952,17 @@ export const GroupTimeline = memo(function GroupTimeline({
               name: item.name,
             })
           : undefined;
+      const previewImageSource: GroupAttachmentImageSource | undefined =
+        useCustomRpc && !isRemoteRoom && item.kind === "image"
+          ? item.attachmentId.startsWith("web-image:")
+            ? { roomId: room.roomId, attachmentId: item.attachmentId }
+            : isSafeGroupFilePath(item.path)
+              ? { roomId: room.roomId, path: item.path }
+              : undefined
+          : undefined;
       const previewImageUrl =
+        previewImageSource === undefined &&
+        !useCustomRpc &&
         item.kind === "image" &&
         isGroupAttachmentsEnabled() &&
         item.attachmentId.startsWith("web-image:") &&
@@ -904,7 +977,8 @@ export const GroupTimeline = memo(function GroupTimeline({
         isRemoteRoom &&
         !canOpenAttachment &&
         downloadUrl === undefined &&
-        previewImageUrl === undefined
+        previewImageUrl === undefined &&
+        previewImageSource === undefined
       ) {
         return;
       }
@@ -920,6 +994,7 @@ export const GroupTimeline = memo(function GroupTimeline({
         threadId: defaultMemberThreadId,
         cwd: room.defaultCwd,
         ...(previewImageUrl !== undefined ? { previewImageUrl } : {}),
+        ...(previewImageSource !== undefined ? { previewImageSource } : {}),
         ...(downloadUrl !== undefined ? { downloadUrl, downloadName: item.name } : {}),
       });
     },
@@ -2125,7 +2200,7 @@ export const GroupTimeline = memo(function GroupTimeline({
 
             {!isFilterActive && messages.length === 0 && !effectiveHasLiveEntries && (
               <div className={css.emptyTimeline}>
-                <GroupAvatarStack members={room.members} size="md" />
+                <GroupAvatarStack members={room.members} avatar={room.avatar} size="md" />
                 <h2 className={css.emptyTitle}>{t("timeline.emptyTitle")}</h2>
                 <p className={css.emptyBody}>{t("timeline.emptyBody")}</p>
               </div>
@@ -2285,6 +2360,9 @@ export const GroupTimeline = memo(function GroupTimeline({
                       : EMPTY_GROUP_ANNOTATIONS
                   }
                   imageLabels={imageLabels}
+                  onInsertAnnotatedImage={
+                    canInsertAnnotatedImage ? insertAnnotatedImage : undefined
+                  }
                   expandCodeLabel={expandCodeLabel}
                   collapseCodeLabel={collapseCodeLabel}
                   onJumpThread={onJumpThread}
@@ -2321,6 +2399,7 @@ export const GroupTimeline = memo(function GroupTimeline({
               onStopMember={onStopMember}
               mdLabels={mdLabels}
               imageLabels={imageLabels}
+              onInsertAnnotatedImage={canInsertAnnotatedImage ? insertAnnotatedImage : undefined}
               expandCodeLabel={expandCodeLabel}
               collapseCodeLabel={collapseCodeLabel}
               onOpenExternalLink={openExternalLink}
@@ -2337,7 +2416,14 @@ export const GroupTimeline = memo(function GroupTimeline({
             <GroupImageLightbox
               image={previewImage}
               closeLabel={t("close")}
+              loadingLabel={t("markdown.image.loading")}
+              failedLabel={t("markdown.image.failed")}
               onClose={closePreviewImage}
+              annotatorLabels={annotatorLabels}
+              annotate={{
+                fileName: previewImage.name,
+                onInsert: canInsertAnnotatedImage ? insertAnnotatedImage : undefined,
+              }}
             />
           )}
         </div>
@@ -2368,7 +2454,7 @@ export const GroupTimeline = memo(function GroupTimeline({
           remoteProxySessionId={remoteProxySessionId}
           canOpenFiles={canOpenFiles}
           hideLocalFileActions={effectiveHideLocalFileActions}
-          onOpenFile={onOpenFile}
+          onOpenFile={hasCustomGroupRpcTransport() && isRemoteRoom ? undefined : onOpenFile}
           onClose={closeLinkMenu}
           onPreviewImage={setPreviewImage}
           onOpenFileBypassLightbox={invokeOpenFileBypassLightbox}

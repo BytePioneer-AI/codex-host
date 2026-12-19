@@ -3,6 +3,7 @@ mod download;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 mod drop_paths;
 mod extension_window;
+mod hibernate;
 mod instance;
 mod launcher;
 #[cfg(target_os = "linux")]
@@ -91,17 +92,22 @@ struct WebAccessInfo {
 pub(crate) enum Page {
     Onboarding,
     Dormant,
+    Hibernated,
     Loading(Status, Option<String>),
     Web,
 }
 
 impl Page {
+    fn keep_shell_alive(&self, code: Option<i32>, stopping: bool) -> bool {
+        code.is_none() && !stopping && matches!(self, Self::Hibernated)
+    }
+
     fn accepts_web_events(&self) -> bool {
         matches!(self, Self::Loading(_, _) | Self::Web)
     }
 
     /// Whether launching CodexHost again should show the launch chooser here.
-    /// Only a dormant window has no page to lose; any page it shows is kept.
+    /// A hibernated Web session still owns the next launch.
     fn relaunch_shows_chooser(&self) -> bool {
         matches!(self, Self::Dormant)
     }
@@ -109,11 +115,65 @@ impl Page {
 
 struct View {
     page: Page,
+    idle: hibernate::IdleTimer,
+    wake_after_destroy: Option<Activation>,
+    memory_draft: bool,
+    pending_notification: Option<notifications::NotificationClickPayload>,
     last_login: Option<Url>,
     pending_route: Option<String>,
     web_content_recovery: WebContentRecovery,
 }
 
+impl View {
+    fn authorize_main_web(&self, label: &str, url: &Url) -> Result<(), String> {
+        if label != MAIN {
+            return Err("Desktop shell commands are only available on the main window".into());
+        }
+        authorize_web_command(&self.page, self.last_login.as_ref(), url)
+    }
+
+    fn take_notification_click(
+        &mut self,
+        label: &str,
+        url: &Url,
+    ) -> Result<Option<notifications::NotificationClickPayload>, String> {
+        self.authorize_main_web(label, url)?;
+        Ok(self.pending_notification.take())
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct TrafficLightGuard(*mut std::ffi::c_void);
+
+#[cfg(target_os = "macos")]
+unsafe impl Send for TrafficLightGuard {}
+
+#[cfg(target_os = "macos")]
+impl Drop for TrafficLightGuard {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn codexhost_macos_remove_traffic_lights(guard_ptr: *mut std::ffi::c_void);
+        }
+        if !self.0.is_null() {
+            unsafe { codexhost_macos_remove_traffic_lights(self.0) };
+            self.0 = std::ptr::null_mut();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn install_macos_traffic_lights(window: &tauri::WebviewWindow) -> Option<TrafficLightGuard> {
+    unsafe extern "C" {
+        fn codexhost_macos_install_traffic_lights(
+            ns_window_ptr: *mut std::ffi::c_void,
+            x: f64,
+            center_y: f64,
+        ) -> *mut std::ffi::c_void;
+    }
+    let guard =
+        unsafe { codexhost_macos_install_traffic_lights(window.ns_window().ok()?, 16.0, 24.0) };
+    (!guard.is_null()).then_some(TrafficLightGuard(guard))
+}
 struct Shell {
     launcher: Arc<Launcher>,
     view: Mutex<View>,
@@ -124,6 +184,8 @@ struct Shell {
     drop_path: Option<std::ffi::CString>,
     #[cfg(target_os = "macos")]
     occlusion_observer: Mutex<Option<visibility::macos_occlusion::OcclusionObserverGuard>>,
+    #[cfg(target_os = "macos")]
+    traffic_lights_guard: Mutex<Option<TrafficLightGuard>>,
     theme: Mutex<Option<Theme>>,
     visibility: Mutex<WindowVisibility>,
     window_state: Arc<window_state::Store>,
@@ -247,7 +309,7 @@ fn handle_web_content_process_terminate(webview: &tauri::Webview) {
     let Some(shell) = app.try_state::<Shell>() else {
         return;
     };
-    if shell.launcher.is_stopping() {
+    if shell.launcher.is_stopping() || matches!(shell.view.lock().unwrap().page, Page::Hibernated) {
         return;
     }
     let current_url = webview.url().ok();
@@ -578,6 +640,7 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
     let Some(window) = app.get_window(MAIN) else {
         return;
     };
+    hibernate::visibility_changed(app, visible);
     if visible {
         #[cfg(target_os = "macos")]
         {
@@ -590,7 +653,10 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
     } else {
-        app.state::<Shell>().window_state.set_shown(false);
+        let shell = app.state::<Shell>();
+        shell.window_state.capture(&window);
+        shell.window_state.flush();
+        shell.window_state.set_shown(false);
         let _ = window.hide();
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
@@ -633,12 +699,8 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false).shadow(true);
     #[cfg(target_os = "macos")]
-    const MACOS_TRAFFIC_LIGHT_POSITION: tauri::LogicalPosition<f64> =
-        tauri::LogicalPosition::new(16.0, 26.0);
-    #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .traffic_light_position(MACOS_TRAFFIC_LIGHT_POSITION)
         .hidden_title(true);
     let window = builder
         .on_permission_request(move |_, kind| {
@@ -658,6 +720,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
             if window.label() != MAIN || !matches!(payload.event(), PageLoadEvent::Started) {
                 return;
             }
+            hibernate::navigation_started(&page_load_app);
             #[cfg(target_os = "macos")]
             if let Err(error) = menu::set_accelerators_suppressed(&page_load_app, false) {
                 eprintln!("CodexHost: could not restore menu accelerators: {error}");
@@ -755,6 +818,7 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     {
         *shell.occlusion_observer.lock().unwrap() =
             visibility::macos_occlusion::observe_window(&window, app.clone());
+        *shell.traffic_lights_guard.lock().unwrap() = install_macos_traffic_lights(&window);
     }
     Ok(())
 }
@@ -765,13 +829,25 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
         return;
     }
     let has_window = app.get_window(MAIN).is_some();
+    // destroy() posts an event. Do not show the old window while Tauri still
+    // holds its label; replay the activation after Destroyed instead.
+    if has_window {
+        let mut view = shell.view.lock().unwrap();
+        if matches!(view.page, Page::Hibernated) {
+            if let Some(route) = route {
+                view.pending_route = Some(route.to_owned());
+            }
+            view.wake_after_destroy = Some(Activation::Show);
+            return;
+        }
+    }
     let current_url = if route.is_none() && has_window {
         app.get_webview(MAIN).and_then(|webview| webview.url().ok())
     } else {
         None
     };
     let mut view = shell.view.lock().unwrap();
-    let begin = matches!(view.page, Page::Dormant)
+    let begin = matches!(view.page, Page::Dormant | Page::Hibernated)
         || (matches!(view.page, Page::Onboarding) && route.is_some());
     let previous_page = if !has_window && begin {
         Some(std::mem::replace(
@@ -827,6 +903,10 @@ pub(crate) fn show_onboarding(app: &AppHandle) {
     }
     let has_window = app.get_window(MAIN).is_some();
     let mut view = shell.view.lock().unwrap();
+    if has_window && matches!(view.page, Page::Hibernated) {
+        view.wake_after_destroy = Some(Activation::Onboarding);
+        return;
+    }
     let previous_page = if !has_window {
         Some(std::mem::replace(&mut view.page, Page::Onboarding))
     } else {
@@ -863,7 +943,7 @@ fn relaunch_onboarding(app: &AppHandle) {
     if show_chooser {
         show_onboarding(app);
     } else {
-        set_visible(app, true);
+        show_main(app, None);
     }
 }
 
@@ -1201,12 +1281,38 @@ fn authorize_web_command(
 }
 
 fn require_live_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<(), String> {
-    if webview.label() != MAIN {
-        return Err("Desktop shell commands are only available on the main window".into());
-    }
-    let current_url = webview.url().map_err(|error| error.to_string())?;
-    let view = shell.view.lock().unwrap();
-    authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)
+    let url = webview.url().map_err(|error| error.to_string())?;
+    shell
+        .view
+        .lock()
+        .unwrap()
+        .authorize_main_web(webview.label(), &url)
+}
+
+#[tauri::command]
+fn window_set_memory_draft(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    active: bool,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|error| error.to_string())?;
+    let mut view = shell.view.lock().unwrap();
+    view.authorize_main_web(webview.label(), &url)?;
+    view.memory_draft = active;
+    Ok(())
+}
+
+#[tauri::command]
+fn notification_take_click(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<Option<notifications::NotificationClickPayload>, String> {
+    let url = webview.url().map_err(|error| error.to_string())?;
+    shell
+        .view
+        .lock()
+        .unwrap()
+        .take_notification_click(webview.label(), &url)
 }
 
 #[tauri::command]
@@ -1225,18 +1331,6 @@ async fn startup_diagnostic_report(
             eprintln!("{message}");
             message
         })
-}
-
-fn require_live_web_login_url(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
-    if webview.label() != MAIN {
-        return Err("Downloads are only available from the main window".into());
-    }
-    let current_url = webview.url().map_err(|error| error.to_string())?;
-    let view = shell.view.lock().unwrap();
-    authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)?;
-    view.last_login
-        .clone()
-        .ok_or_else(|| "Downloads require an authenticated Web origin".to_owned())
 }
 
 fn persist_latest_notifications(
@@ -1326,11 +1420,18 @@ async fn notification_set_enabled(
         notifications::ensure_windows_aumid();
     }
     let permission = query_notification_permission(&app).await;
-    let changed = shell
-        .notifications
-        .lock()
-        .unwrap()
-        .set_enabled(enabled, permission);
+    let changed = {
+        // Permission lookup can outlive the Web page that requested it.
+        let view = shell.view.lock().unwrap();
+        if !matches!(view.page, Page::Web) {
+            return Err("The desktop Web page is no longer active".into());
+        }
+        shell
+            .notifications
+            .lock()
+            .unwrap()
+            .set_enabled(enabled, permission)
+    };
     if changed {
         schedule_notification_persist(&shell);
         if !enabled {
@@ -1469,7 +1570,17 @@ async fn download_start(
     path: String,
     suggested_name: Option<String>,
 ) -> Result<(), String> {
-    let login_url = require_live_web_login_url(&webview, &shell)?;
+    if webview.label() != MAIN {
+        return Err("Downloads are only available from the main window".into());
+    }
+    let current_url = webview.url().map_err(|error| error.to_string())?;
+    // Keep authorization and active download registration atomic with hibernation.
+    let view = shell.view.lock().unwrap();
+    authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)?;
+    let login_url = view
+        .last_login
+        .clone()
+        .ok_or_else(|| "Downloads require an authenticated Web origin".to_owned())?;
     download::start_workspace_download(
         app,
         shell.downloads.clone(),
@@ -1655,6 +1766,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     Page::Loading(Status::Starting, None)
                 },
+                idle: hibernate::IdleTimer::default(),
+                wake_after_destroy: None,
+                memory_draft: false,
+                pending_notification: None,
                 last_login: None,
                 pending_route: options.route,
                 web_content_recovery: WebContentRecovery::new(),
@@ -1666,6 +1781,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             drop_path,
             #[cfg(target_os = "macos")]
             occlusion_observer: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            traffic_lights_guard: Mutex::new(None),
             theme: Mutex::new(None),
             visibility: Mutex::new(WindowVisibility::new(true)),
             window_state: window_state::Store::load(&launcher.data_dir),
@@ -1697,6 +1814,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_zoom_set,
             shortcut_recording_set,
             startup_diagnostic_report,
+            window_set_memory_draft,
+            notification_take_click,
             notification_get_state,
             notification_request_permission,
             notification_set_enabled,
@@ -1743,9 +1862,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
-                    let store = &window.state::<Shell>().window_state;
-                    store.capture(window);
-                    store.flush();
                     set_visible(window.app_handle(), false);
                 }
                 // Reconcile actual OS visibility/minimized state on resize or focus
@@ -1790,8 +1906,24 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         #[cfg(target_os = "macos")]
                         {
                             *shell.occlusion_observer.lock().unwrap() = None;
+                            *shell.traffic_lights_guard.lock().unwrap() = None;
                         }
                         shell.sidebar_browser.close_all(window.app_handle());
+                        let wake = {
+                            let mut view = shell.view.lock().unwrap();
+                            view.memory_draft = false;
+                            view.wake_after_destroy.take()
+                        };
+                        if let Some(wake) = wake {
+                            let app = window.app_handle().clone();
+                            tauri::async_runtime::spawn(async move {
+                                let handle = app.clone();
+                                let _ = app.run_on_main_thread(move || match wake {
+                                    Activation::Onboarding => show_onboarding(&handle),
+                                    _ => show_main(&handle, None),
+                                });
+                            });
+                        }
                     }
                 }
                 _ => (),
@@ -1857,6 +1989,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         })?;
     app.run(move |app, event| match event {
+        RunEvent::ExitRequested { api, code, .. } => {
+            let shell = app.state::<Shell>();
+            let mut view = shell.view.lock().unwrap();
+            if view
+                .page
+                .keep_shell_alive(code, shell.launcher.is_stopping())
+            {
+                api.prevent_exit();
+            } else {
+                view.idle.cancel();
+            }
+        }
         RunEvent::Exit => {
             #[cfg(target_os = "macos")]
             drop(drop_staging.take());
@@ -1864,7 +2008,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 #[cfg(target_os = "macos")]
                 {
                     *shell.occlusion_observer.lock().unwrap() = None;
+                    *shell.traffic_lights_guard.lock().unwrap() = None;
                 }
+                shell.view.lock().unwrap().idle.cancel();
                 shell.sidebar_browser.close_all(app);
                 shell.window_state.flush();
                 // Flush any queued or in-flight zoom update before exiting (no-op if unchanged).
@@ -2068,6 +2214,15 @@ mod tests {
     }
 
     #[test]
+    fn only_automatic_exit_after_hibernation_keeps_the_shell_alive() {
+        assert!(Page::Hibernated.keep_shell_alive(None, false));
+        assert!(!Page::Hibernated.keep_shell_alive(Some(0), false));
+        assert!(!Page::Hibernated.keep_shell_alive(None, true));
+        assert!(!Page::Web.keep_shell_alive(None, false));
+        assert!(!Page::Dormant.keep_shell_alive(None, false));
+    }
+
+    #[test]
     fn relaunch_keeps_every_page_except_a_dormant_window() {
         assert!(Page::Dormant.relaunch_shows_chooser());
         for page in [
@@ -2102,6 +2257,42 @@ mod tests {
             permission_response(&Page::Web, PermissionKind::Camera),
             PermissionResponse::Default
         );
+    }
+
+    #[test]
+    fn notification_click_survives_recreation_until_the_live_main_document_takes_it_once() {
+        let login = Url::parse("http://127.0.0.1:4400/?token=secret").unwrap();
+        let target = super::notifications::NotificationClickPayload {
+            session_id: Some("session-1".into()),
+            room_id: Some("room-1".into()),
+        };
+        let mut view = super::View {
+            page: Page::Hibernated,
+            idle: Default::default(),
+            wake_after_destroy: Some(super::Activation::Show),
+            memory_draft: false,
+            pending_notification: Some(target.clone()),
+            last_login: Some(login.clone()),
+            pending_route: None,
+            web_content_recovery: Default::default(),
+        };
+        assert!(view.take_notification_click(super::MAIN, &login).is_err());
+        view.wake_after_destroy = None;
+        view.page = Page::Loading(Status::Starting, None);
+        assert!(view.take_notification_click(super::MAIN, &login).is_err());
+        view.page = Page::Web;
+        assert!(view.take_notification_click("preview-1", &login).is_err());
+        assert!(
+            view.take_notification_click(super::MAIN, &embedded(LOADING))
+                .is_err()
+        );
+        let other = Url::parse("http://127.0.0.1:4401/").unwrap();
+        assert!(view.take_notification_click(super::MAIN, &other).is_err());
+        assert_eq!(
+            view.take_notification_click(super::MAIN, &login),
+            Ok(Some(target))
+        );
+        assert_eq!(view.take_notification_click(super::MAIN, &login), Ok(None));
     }
 
     #[test]

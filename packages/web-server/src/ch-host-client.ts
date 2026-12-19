@@ -140,6 +140,7 @@ const METHODS = new Set([
   "thread/read",
   "thread/turns/list",
   "thread/revert",
+  "codexhost/thread/rewind",
   "thread/start",
   "thread/resume",
   "thread/fork",
@@ -423,8 +424,8 @@ export async function createChHostClient(
       );
     }
   }
-  const request: ChHostClient["request"] = (method, params) =>
-    hostOperation(channel.request(method, params));
+  const request: ChHostClient["request"] = (method, params, timeoutMs) =>
+    hostOperation(channel.request(method, params, timeoutMs));
   const realtimeRequest = <T = unknown>(
     method: string,
     params: Record<string, unknown>,

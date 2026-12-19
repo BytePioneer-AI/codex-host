@@ -220,6 +220,108 @@
   accent-color: var(--dsw-alias-label-secondary);
 }
 
+.tableBlock {
+  position: relative;
+  width: 100%;
+}
+
+.tableActions {
+  position: absolute;
+  top: 4px;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+}
+
+.tableCopyButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-button-floating-fill);
+  color: var(--dsw-alias-label-secondary);
+  box-shadow: var(--dsw-control-shadow);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    opacity var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    background-color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    color var(--dsw-duration-fast) var(--dsw-ease-snappy),
+    transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
+}
+
+.tableCopyButton:hover {
+  background: var(--dsw-alias-button-floating-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.tableCopyButton:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.tableCopyButton[data-copied="true"] {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.tableCopyButton:focus-visible {
+  outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.tableCopiedIcon {
+  animation: table-copy-pop var(--dsw-duration-normal) var(--dsw-ease-spring);
+}
+
+@keyframes table-copy-pop {
+  from {
+    opacity: 0.4;
+    transform: scale(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (hover: hover) {
+  .tableActions {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dsw-duration-fast) var(--dsw-ease-snappy);
+  }
+
+  .tableBlock:hover .tableActions,
+  .tableBlock:focus-within .tableActions,
+  .tableBlock[data-copied="true"] .tableActions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (hover: none) {
+  /* Reserve space for the always-visible 28px copy button on touch devices. */
+  .markdown:not(.compact) .tableScroll.tableFill th:last-child {
+    padding-right: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tableActions,
+  .tableCopyButton {
+    transition: none;
+  }
+
+  .tableCopiedIcon {
+    animation: none;
+  }
+}
+
 .tableScroll {
   max-width: 100%;
   overflow-x: auto;
@@ -445,6 +547,10 @@
 .compact pre,
 .compact pre :is(code, span) {
   color: inherit !important;
+}
+
+.markdown.compact .tableActions {
+  display: none;
 }
 
 .markdown.compact .tableScroll {

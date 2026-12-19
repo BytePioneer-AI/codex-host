@@ -347,6 +347,7 @@ pub fn launch_stock_desktop(
         Some(appx_activation) => super::windows_desktop::activate_stock_desktop(
             &appx_activation.package_full_name,
             &appx_activation.app_user_model_id,
+            &installation.desktop_executable,
         ),
         None => {
             let child = stock_desktop_command(installation)?
@@ -653,6 +654,7 @@ pub fn launch_desktop_with_removed_environment(
             }
             super::windows_desktop::activate_packaged_desktop(
                 appx_activation,
+                &installation.desktop_executable,
                 owl,
                 additional_arguments,
                 &environment,

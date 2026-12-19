@@ -1248,7 +1248,7 @@ const server = createWebServer((request, response) => {
             groupSharedMemory: true,
             groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
-            groupRoomAvatar: true,
+            groupRoomAvatar: chHost.realtime?.groupRoomAvatarSupported?.() === true,
             selfUpdate: Boolean(chHost.realtime),
             portForward: auth !== undefined,
             nodeId: peerManager.selfNodeId(),

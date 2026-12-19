@@ -100,6 +100,14 @@ function current(fixture: ReturnType<typeof createFixture>) {
 }
 
 describe("public authenticated owner channel", () => {
+  it("advertises groupRoomAvatar in the owner channel descriptor", async () => {
+    const { server } = await setup({}, "service");
+    expect(server.descriptor.capabilities?.groupRoomAvatar).toBe(1);
+    const onDisk = JSON.parse(readFileSync(server.descriptorPath, "utf8")) as {
+      capabilities?: { groupRoomAvatar?: number };
+    };
+    expect(onDisk.capabilities?.groupRoomAvatar).toBe(1);
+  });
   it.each(["end", "error"])("reports independent follow stream %s", async (outcome) => {
     const { a } = await setup({}, "service");
     let stream!: ReadableStreamDefaultController<Uint8Array>;

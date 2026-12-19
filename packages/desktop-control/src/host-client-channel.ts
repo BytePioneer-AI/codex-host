@@ -343,6 +343,9 @@ export class HostClientChannel {
   get peerDelegationSupported(): boolean {
     return this.descriptor.capabilities?.peerDelegation === 1;
   }
+  get groupRoomAvatarSupported(): boolean {
+    return this.descriptor.capabilities?.groupRoomAvatar === 1;
+  }
   get epoch(): string {
     return this.descriptor.epoch;
   }

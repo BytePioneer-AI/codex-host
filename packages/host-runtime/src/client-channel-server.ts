@@ -314,15 +314,12 @@ export async function startClientChannelServer(options: {
     token,
     startedAt: Date.now(),
     epoch: options.target.clientEvents.epoch,
-    ...(followNativeThread || options.peerDelegation || options.nativeSession
-      ? {
-          capabilities: {
-            ...(followNativeThread ? { nativeThreadFollow: 1 as const } : {}),
-            ...(options.peerDelegation ? { peerDelegation: 1 as const } : {}),
-            ...(options.nativeSession ? { threadReferenceContext: 1 as const } : {}),
-          },
-        }
-      : {}),
+    capabilities: {
+      ...(followNativeThread ? { nativeThreadFollow: 1 as const } : {}),
+      ...(options.peerDelegation ? { peerDelegation: 1 as const } : {}),
+      ...(options.nativeSession ? { threadReferenceContext: 1 as const } : {}),
+      groupRoomAvatar: 1 as const,
+    },
   };
   try {
     await mkdir(directory, { recursive: true, mode: 0o700 });

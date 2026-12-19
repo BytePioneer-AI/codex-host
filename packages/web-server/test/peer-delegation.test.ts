@@ -306,6 +306,73 @@ it("enforces capability gate, hop limit, bridge auth/mode/Origin/413, error sani
   assert.equal(existsSync(bridge.descriptorPath), false);
 });
 
+it("exposes groupRoomAvatar support from the Host descriptor and advertises it in the peer manifest", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "group-room-avatar-cap-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const clientDir = join(root, "client-hosts");
+  const events = new ClientChannelEvents();
+  const server = await startClientChannelServer({
+    directory: clientDir,
+    environment: { ...process.env, CODEXHOST_DATA_DIR: root },
+    target: {
+      clientEvents: events,
+      handleClientRequest: async () => ({ error: { code: -32601, message: "Unsupported" } }),
+      clientSnapshot: async () => {
+        throw new Error("unused");
+      },
+      respondClient: async () => ({ resolved: true }),
+    },
+  });
+  const chHost = await createChHostClient({ directory: clientDir });
+  t.after(async () => {
+    chHost.close();
+    await server.close();
+  });
+  assert.equal(chHost.realtime?.groupRoomAvatarSupported?.(), true);
+
+  // A legacy descriptor written by an older Host omits the capability.
+  const legacyDir = join(root, "legacy-client-hosts");
+  mkdirSync(legacyDir, { recursive: true });
+  writeFileSync(
+    join(legacyDir, `host-${process.pid}-${events.epoch}.json`),
+    JSON.stringify({
+      version: server.descriptor.version,
+      owner: server.descriptor.owner,
+      pid: server.descriptor.pid,
+      port: server.descriptor.port,
+      token: server.descriptor.token,
+      startedAt: server.descriptor.startedAt,
+      epoch: server.descriptor.epoch,
+    }),
+    { mode: 0o600 },
+  );
+  const legacyHost = await createChHostClient({ directory: legacyDir });
+  t.after(() => legacyHost.close());
+  assert.equal(legacyHost.realtime?.groupRoomAvatarSupported?.(), false);
+
+  const ws = new Workspaces(new DataDir(join(root, "web")), root, true);
+  const rpc = new RpcRegistry();
+  const manifest = (supported: boolean) =>
+    peerEndpoint(
+      "GET",
+      new URL("http://127.0.0.1/api/peer/v1/manifest"),
+      {},
+      ws,
+      rpc,
+      events.epoch,
+      "0.26.1",
+      { groupRoomAvatar: supported },
+    );
+  const advertised = (await manifest(chHost.realtime?.groupRoomAvatarSupported?.() === true)) as {
+    capabilities?: { groupRoomAvatar?: number };
+  };
+  assert.equal(advertised.capabilities?.groupRoomAvatar, 1);
+  const omitted = (await manifest(legacyHost.realtime?.groupRoomAvatarSupported?.() === true)) as {
+    capabilities?: { groupRoomAvatar?: number };
+  };
+  assert.equal(omitted.capabilities?.groupRoomAvatar, undefined);
+});
+
 it("confirms Host Runtime peerDelegation capability before advertising or serving peer delegation (P2-2)", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "peer-delegation-cap-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

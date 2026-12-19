@@ -95,6 +95,8 @@ export interface ChHostClient {
     respond(input: ClientChannelResponse): Promise<{ resolved: boolean }>;
     /** True only when the connected Host Runtime descriptor advertises peer delegation support. */
     peerDelegationSupported?: () => boolean;
+    /** True only when the connected Host Runtime descriptor advertises group avatar support. */
+    groupRoomAvatarSupported?: () => boolean;
   };
 }
 
@@ -443,6 +445,7 @@ export async function createChHostClient(
       snapshot: (threadId, options) => hostOperation(channel.snapshot(threadId, options)),
       respond: (input) => hostOperation(channel.respond(input)),
       peerDelegationSupported: () => channel.peerDelegationSupported,
+      groupRoomAvatarSupported: () => channel.groupRoomAvatarSupported,
     },
     request,
     projects: (ids) =>

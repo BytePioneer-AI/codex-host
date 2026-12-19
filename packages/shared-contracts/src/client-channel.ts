@@ -820,6 +820,7 @@ export const clientChannelDescriptorSchema = z.object({
       nativeThreadFollow: z.literal(1).optional(),
       peerDelegation: z.literal(1).optional(),
       threadReferenceContext: z.literal(1).optional(),
+      groupRoomAvatar: z.literal(1).optional(),
     })
     .optional(),
 });

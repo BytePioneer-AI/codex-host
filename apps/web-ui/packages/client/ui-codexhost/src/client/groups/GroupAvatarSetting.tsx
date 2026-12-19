@@ -41,6 +41,13 @@ export interface GroupAvatarSettingProps {
 
 type PickerMode = "monogram" | "emoji";
 
+/** Return the deepest focused element, piercing open Shadow Roots when mounted inside one. */
+function deepActiveElement(doc: Document): Element | null {
+  let active: Element | null = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
 export function GroupAvatarSetting({
   open,
   room,
@@ -60,6 +67,9 @@ export function GroupAvatarSetting({
   const pickerId = useId();
   const savingRef = useRef(false);
   const opSeqRef = useRef(0);
+  const chooseButtonRef = useRef<HTMLButtonElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
+  const restoreFocusRef = useRef(false);
   const roomIdRef = useRef(room.roomId);
   const roomAvatarRef = useRef(room.avatar);
   const notifyRef = useRef(onNotify);
@@ -101,8 +111,17 @@ export function GroupAvatarSetting({
     translateRef.current = t;
   });
 
+  // Restore focus to the choose button when a keyboard action inside the picker closes it.
+  useLayoutEffect(() => {
+    if (pickerOpen) return;
+    const shouldRestore = restoreFocusRef.current;
+    restoreFocusRef.current = false;
+    if (shouldRestore) chooseButtonRef.current?.focus();
+  }, [pickerOpen]);
+
   useEffect(() => {
     if (open) return;
+    restoreFocusRef.current = false;
     setPickerOpen(false);
     setError(null);
   }, [open]);
@@ -110,6 +129,7 @@ export function GroupAvatarSetting({
   useEffect(() => {
     opSeqRef.current += 1;
     savingRef.current = false;
+    restoreFocusRef.current = false;
     setPickerOpen(false);
     setSaving(false);
     setError(null);
@@ -121,12 +141,14 @@ export function GroupAvatarSetting({
     (nextAvatar: string | null): void => {
       if (!supported) return;
       if ((roomAvatarRef.current ?? null) === nextAvatar) {
+        restoreFocusRef.current = pickerRef.current?.contains(deepActiveElement(document)) === true;
         setPickerOpen(false);
         setError(null);
         resetDrafts();
         return;
       }
       if (savingRef.current) return;
+      const restoreFocusOnClose = pickerRef.current?.contains(deepActiveElement(document)) === true;
       const targetRoomId = roomIdRef.current;
       const opSeq = ++opSeqRef.current;
       savingRef.current = true;
@@ -136,6 +158,21 @@ export function GroupAvatarSetting({
         .updateRoom({ roomId: targetRoomId, avatar: nextAvatar })
         .then(() => {
           if (opSeqRef.current !== opSeq || roomIdRef.current !== targetRoomId) return;
+          const active = deepActiveElement(document);
+          const focusLostInShadowRoot =
+            active !== null &&
+            active === document.activeElement &&
+            active.shadowRoot !== null &&
+            active.shadowRoot.activeElement === null;
+          if (
+            restoreFocusOnClose &&
+            (active === null ||
+              active === document.body ||
+              pickerRef.current?.contains(active) === true ||
+              focusLostInShadowRoot)
+          ) {
+            restoreFocusRef.current = true;
+          }
           savingRef.current = false;
           setSaving(false);
           setPickerOpen(false);
@@ -181,6 +218,7 @@ export function GroupAvatarSetting({
           <GroupAvatarStack members={members} avatar={previewAvatar} size="md" />
         </span>
         <button
+          ref={chooseButtonRef}
           type="button"
           className={css.avatarChooseBtn}
           aria-expanded={pickerOpen}
@@ -188,6 +226,7 @@ export function GroupAvatarSetting({
           disabled={saving}
           onClick={() => {
             setError(null);
+            restoreFocusRef.current = false;
             if (pickerOpen) {
               setPickerOpen(false);
               return;
@@ -204,6 +243,7 @@ export function GroupAvatarSetting({
       </div>
       {pickerOpen && (
         <div
+          ref={pickerRef}
           id={pickerId}
           className={css.avatarPicker}
           role="group"

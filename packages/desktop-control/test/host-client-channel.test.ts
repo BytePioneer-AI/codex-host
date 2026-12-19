@@ -15,7 +15,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function fixture() {
+async function fixture(capabilities?: ClientChannelDescriptor["capabilities"]) {
   const directory = await mkdtemp(path.join(tmpdir(), "codexhost-client-channel-"));
   cleanup.push(() => rm(directory, { recursive: true, force: true }));
   const descriptor: ClientChannelDescriptor = {
@@ -26,6 +26,7 @@ async function fixture() {
     startedAt: Date.now(),
     epoch: randomUUID(),
     owner: "service",
+    ...(capabilities ? { capabilities } : {}),
   };
   await writeFile(path.join(directory, `host-${descriptor.pid}.json`), JSON.stringify(descriptor), {
     mode: 0o600,
@@ -209,4 +210,12 @@ it("requests liveDeltaV1=1 and routes item-delta only to opt-in subscribers whil
     true,
   );
   controller.close();
+});
+
+it("reports group avatar support only when the Host descriptor advertises it", async () => {
+  const legacy = await fixture();
+  expect(legacy.channel.groupRoomAvatarSupported).toBe(false);
+
+  const modern = await fixture({ groupRoomAvatar: 1 });
+  expect(modern.channel.groupRoomAvatarSupported).toBe(true);
 });

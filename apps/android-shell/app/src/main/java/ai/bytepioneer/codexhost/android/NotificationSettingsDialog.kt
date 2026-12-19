@@ -235,7 +235,7 @@ internal class NotificationSettingsDialog(private val activity: NativeActivity) 
                             .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName),
                         requestAccess = true,
                     )
-                    else -> TaskNotifications.enable(this, true)
+                    else -> TaskNotifications.confirmAndEnable(this)
                 }
                 refreshPanel?.invoke()
             }

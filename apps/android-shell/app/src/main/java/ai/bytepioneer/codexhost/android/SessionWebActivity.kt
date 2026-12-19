@@ -369,7 +369,10 @@ internal class SessionWebActivity : NativeActivity() {
         switcherSheet.dismiss()
         if (targetId == id && !revoked && !failed) {
             if (intent.data?.scheme != "codexhost") return
-            if (notifications.open(intent)) return
+            if (notifications.open(intent)) {
+                if (!notifications.supportsReceipt) clearNotificationTarget()
+                return
+            }
         }
         if (targetId != id && intent.getStringExtra(EXTRA_ID) != targetId) clearNotificationTarget()
         if (notifications.resumed) notifications.resume(targetId)
@@ -487,6 +490,7 @@ internal class SessionWebActivity : NativeActivity() {
                         selected,
                         intent.getStringExtra(DirectNotificationService.SESSION),
                         intent.getStringExtra(DirectNotificationService.ROOM),
+                        notifications.beginDelivery(intent),
                     ).toString()
                 browser.loadUrl(targetUrl)
             } catch (cancelled: CancellationException) {
@@ -523,9 +527,7 @@ internal class SessionWebActivity : NativeActivity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
         }
-        notifications.install(view, selected, { web === view }) { target ->
-            if (target == notifications.destination(intent)) clearNotificationTarget()
-        }
+        notifications.install(view, selected, { web === view }, ::clearNotificationTarget)
         view.addJavascriptInterface(AndroidHostSwitcherBridge(view, themeGeneration), BRIDGE_NAME)
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {

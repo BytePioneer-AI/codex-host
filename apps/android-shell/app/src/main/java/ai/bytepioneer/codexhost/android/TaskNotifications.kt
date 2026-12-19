@@ -38,8 +38,13 @@ internal object TaskNotifications {
     private fun network(context: Context) = context.getSystemService(ConnectivityManager::class.java)?.activeNetwork
     fun needsConfirmation(context: Context) = current?.let { httpNetworks.needsConfirmation(it, network(context)) } == true
 
+    // Permission callbacks must never authorize a different HTTP network.
+    fun confirmAndEnable(context: Context) {
+        current?.let { httpNetworks.confirm(it, network(context)) }
+        enable(context, true)
+    }
+
     fun enable(context: Context, value: Boolean) {
-        if (value) current?.let { httpNetworks.confirm(it, network(context)) }
         prefs(context).edit().putBoolean("enabled", value).apply()
         follow(context, current)
     }

@@ -31,10 +31,11 @@ internal object DirectEvents {
             .header("Origin", origin.address).header("Authorization", "Bearer $token").build()
     }
 
-    fun destination(origin: Origin, session: String?, room: String?): HttpUrl {
+    fun destination(origin: Origin, session: String?, room: String?, deliveryId: String? = null): HttpUrl {
         val url = origin.url.newBuilder()
         if (!room.isNullOrBlank()) url.addQueryParameter("room", room)
         else if (!session.isNullOrBlank()) url.addQueryParameter("session", session)
+        if (deliveryId != null) url.addQueryParameter("notificationClick", deliveryId)
         return url.build()
     }
 

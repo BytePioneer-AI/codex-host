@@ -764,7 +764,7 @@ export function apply(ctx: ClientContext): void {
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
     onUnavailable?: (offline?: { message: string }) => void,
-    receipt?: () => void,
+    receipt?: (cancelled?: boolean) => void,
     retryOffline = true,
   ): void => {
     const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
@@ -798,13 +798,13 @@ export function apply(ctx: ClientContext): void {
             unsubscribe();
             window.clearTimeout(timer);
             signal.removeEventListener("abort", finish);
-            if (signal.aborted) receipt();
+            if (signal.aborted) receipt(true);
             else navigateRelated(input, navigation, undefined, receipt, false);
           };
           const retry = () => {
             if (state.getSnapshot() === "connected") finish();
           };
-          const timer = window.setTimeout(retry, 1500);
+          const timer = window.setTimeout(finish, 1500);
           const unsubscribe = state.subscribe(retry);
           signal.addEventListener("abort", finish, { once: true });
           return;
@@ -817,7 +817,7 @@ export function apply(ctx: ClientContext): void {
         showRelatedUnavailable(offline);
       },
     }).then(() => {
-      if (!retrying) receipt?.();
+      if (!retrying) receipt?.(signal.aborted);
     });
   };
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
@@ -2395,9 +2395,10 @@ export function apply(ctx: ClientContext): void {
     "ui-codexhost: release announcement",
   );
   const androidPort = getAndroidNotificationPort();
-  androidPort?.postMessage("receipts");
-  const openAndroidTarget = (target: string): void => {
-    const receipt = () => androidPort?.postMessage("received:" + target);
+  androidPort?.postMessage("receipts:v2");
+  const openAndroidTarget = (target: string, deliveryId: string): void => {
+    const receipt = (cancelled = false) =>
+      androidPort?.postMessage((cancelled ? "cancelled:" : "received:") + deliveryId);
     if (target.startsWith("room:") && target.length > 5) {
       openNotification({ roomId: target.slice(5) });
       receipt();
@@ -2430,6 +2431,8 @@ export function apply(ctx: ClientContext): void {
       }
       return;
     }
+    const deliveryId = androidPort && url.searchParams.get("notificationClick");
+    if (deliveryId) url.searchParams.delete("notificationClick");
     url.searchParams.delete("room");
     url.searchParams.delete("session");
     url.searchParams.delete("relatedKind");
@@ -2444,7 +2447,7 @@ export function apply(ctx: ClientContext): void {
     }
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
     if (parsed.kind === "room") {
-      if (androidPort) openAndroidTarget("room:" + parsed.roomId);
+      if (deliveryId) openAndroidTarget("room:" + parsed.roomId, deliveryId);
       else openGroupRoom(parsed.roomId);
       return;
     }
@@ -2456,14 +2459,20 @@ export function apply(ctx: ClientContext): void {
       showRelatedUnavailable(false);
       return;
     }
-    if (androidPort) openAndroidTarget("session:" + parsed.sessionId);
+    if (deliveryId) openAndroidTarget("session:" + parsed.sessionId, deliveryId);
     else navigateRelated(parsed.sessionId);
   };
   openFromUrl();
   ctx.effect(() => {
     const port = androidPort;
     if (!port) return () => {};
-    port.onmessage = ({ data }) => openAndroidTarget(data);
+    port.onmessage = ({ data }) => {
+      const separator = data.indexOf(":", 6);
+      if (data.startsWith("click:") && separator > 6) {
+        openAndroidTarget(data.slice(separator + 1), data.slice(6, separator));
+      } else if (data.startsWith("room:")) openNotification({ roomId: data.slice(5) });
+      else if (data.startsWith("session:")) openNotification({ sessionId: data.slice(8) });
+    };
     port.postMessage("listen");
     return () => {
       port.postMessage("unlisten");

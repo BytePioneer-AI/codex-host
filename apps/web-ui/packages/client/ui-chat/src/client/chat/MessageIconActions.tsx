@@ -30,6 +30,8 @@ export interface MessageIconActionsProps {
   onHandoff?: (() => void) | undefined;
   /** The message is not a completed transcript tail, so handoff stays visible but unavailable. */
   handoffUnavailable?: boolean | undefined;
+  /** Append this completed reply into the parent main session draft; omission hides the action. */
+  onBringToMain?: (() => boolean) | undefined;
   /** Parent layout class composed onto the actions row. */
   className?: string | undefined;
   /**
@@ -39,6 +41,26 @@ export interface MessageIconActionsProps {
   extraActions?: ReactNode;
   /** The owning view's locale seat, passed down as a plain prop. */
   t: ChatViewSlotProps["t"];
+}
+
+function BringToMainIcon() {
+  return (
+    <svg
+      width={16}
+      height={16}
+      viewBox="0 0 16 16"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      stroke="currentColor"
+      strokeWidth="1.35"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M13.5 2.75v5.5a2 2 0 0 1-2 2h-9" />
+      <path d="M6 6.75l-3.5 3.5 3.5 3.5" />
+    </svg>
+  );
 }
 
 /**
@@ -54,6 +76,7 @@ export function MessageIconActions({
   branchUnavailable = false,
   onHandoff,
   handoffUnavailable = false,
+  onBringToMain,
   className,
   extraActions,
   t,
@@ -67,11 +90,14 @@ export function MessageIconActions({
   const copyPending = useRef(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyEpoch = useRef(0);
+  const [bringState, setBringState] = useState<"idle" | "added" | "failed">("idle");
+  const bringTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
       copyEpoch.current += 1;
       copyPending.current = false;
       if (copyTimer.current !== null) clearTimeout(copyTimer.current);
+      if (bringTimer.current !== null) clearTimeout(bringTimer.current);
     },
     [],
   );
@@ -90,6 +116,22 @@ export function MessageIconActions({
       }, 1000);
     });
   }, [copied, text]);
+  const handleBringToMain = useCallback(() => {
+    if (onBringToMain === undefined || bringState === "added") return;
+    const ok = onBringToMain();
+    setBringState(ok ? "added" : "failed");
+    if (bringTimer.current !== null) clearTimeout(bringTimer.current);
+    bringTimer.current = window.setTimeout(() => {
+      bringTimer.current = null;
+      setBringState("idle");
+    }, 1000);
+  }, [bringState, onBringToMain]);
+  const bringLabel =
+    bringState === "added"
+      ? t("message.bringToMainAdded")
+      : bringState === "failed"
+        ? t("message.bringToMainFailed")
+        : t("message.bringToMain");
   const clockEl =
     time === undefined ? null : (
       <span className={clock === "start" ? css.timeStart : css.timeEnd}>
@@ -120,6 +162,27 @@ export function MessageIconActions({
           </span>
         </button>
       </Tooltip>
+      {onBringToMain !== undefined && (
+        <Tooltip label={bringLabel} side="bottom" portal>
+          <button
+            type="button"
+            className={css.action}
+            data-copied={bringState === "added" || undefined}
+            data-action-bring-to-main=""
+            aria-label={bringLabel}
+            onClick={handleBringToMain}
+          >
+            <span className={css.copyGlyphStack} aria-hidden="true">
+              <span className={css.copyGlyph}>
+                <BringToMainIcon />
+              </span>
+              <span className={css.checkGlyph}>
+                <IconCheckOutlineRegular />
+              </span>
+            </span>
+          </button>
+        </Tooltip>
+      )}
       {extraActions}
       {onBranch !== undefined && (
         <Tooltip

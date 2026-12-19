@@ -55,12 +55,32 @@ function setup(measurementScope?: string) {
     bridge,
     read,
     diagnose,
-    observe: (value: HarnessSessionUsageObservation, at: number) => {
+    observe: (value: HarnessSessionUsageObservation, at: number, turnId?: string) => {
       observation = value;
-      return bridge.observe({}, at);
+      return bridge.observe({}, at, turnId);
     },
   };
 }
+
+it("admits context usage only for the completed Turn that produced the live counters", () => {
+  const { bridge, observe } = setup();
+  try {
+    const sessionId = "seat";
+    observe({ sessionId, turn: { id: "work", phase: "started" } }, 1000);
+    const usage = { contextUsedTokens: 600, contextWindowTokens: 1000 };
+    observe({ sessionId, usage }, 1100, "work");
+    expect(bridge.contextPercent(sessionId, "work")).toBeUndefined();
+    observe({ sessionId, turn: { id: "work", phase: "completed" } }, 1200);
+    expect(bridge.contextPercent(sessionId, "work")).toBe(60);
+    expect(bridge.contextPercent(sessionId, "another")).toBeUndefined();
+    observe({ sessionId, turn: { id: "next", phase: "started" } }, 1300);
+    observe({ sessionId, usage }, 1350, "work");
+    observe({ sessionId, turn: { id: "next", phase: "completed" } }, 1400);
+    expect(bridge.contextPercent(sessionId, "next")).toBeUndefined();
+  } finally {
+    bridge.close();
+  }
+});
 
 it("uses generic plugin facts for cost, deduplication and TTFT without waiting for turn completion", async () => {
   const { bridge, observe } = setup();

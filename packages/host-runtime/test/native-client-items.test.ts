@@ -179,6 +179,8 @@ it("projects native compaction notifications into snapshots and never reopens a 
   };
   const original = structuredClone(started);
   channel.observeMessage(started);
+  expect(channel.hasPendingWork("thread")).toBe(true);
+  expect(channel.hasPendingWork("another")).toBe(false);
   expect((await channel.snapshot("thread", {})).turnsPage.data[0]?.items).toEqual([
     user("opening", 10),
     { ...compaction(), status: "inProgress", startedAtMs: 20 },
@@ -190,6 +192,7 @@ it("projects native compaction notifications into snapshots and never reopens a 
     params: { threadId: "thread", turnId: "turn", item: compaction(), completedAtMs: 30 },
   });
   channel.observeMessage(started);
+  expect(channel.hasPendingWork("thread")).toBe(false);
   const snapshot = await channel.snapshot("thread", {});
   expect(snapshot.turnsPage.data[0]).toMatchObject({
     status: "inProgress",

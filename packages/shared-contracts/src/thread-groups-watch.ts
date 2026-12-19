@@ -15,6 +15,7 @@ export interface ThreadGroupMembership {
   readonly status: GroupMemberStatus;
   readonly showInSidebar?: boolean;
   readonly isLeader?: boolean;
+  readonly lastIdleCompaction?: { readonly id: string; readonly throughSeq: number };
 }
 
 /** Read-only reference to a Group Chat seat previously bound to a Thread before reset/rebind. */
@@ -68,6 +69,9 @@ export function buildThreadGroupsSnapshot(rooms: readonly GroupRoom[]): ThreadGr
           ? { showInSidebar: member.showInSidebar }
           : {}),
         isLeader: room.leaderMemberId === member.memberId,
+        ...(room.idleCompaction && member.status === "active" && member.lastIdleCompaction
+          ? { lastIdleCompaction: { ...member.lastIdleCompaction } }
+          : {}),
       });
       for (const formerThreadId of member.formerThreadIds ?? []) {
         if (formerThreadId === member.threadId) continue;

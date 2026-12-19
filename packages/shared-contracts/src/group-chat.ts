@@ -126,6 +126,14 @@ const maxAgentHopsSchema = nonnegativeInteger.max(MAX_GROUP_AGENT_HOPS);
 const memoryMaxBytesSchema = z.int().min(GROUP_MEMORY_MIN_BYTES).max(GROUP_MEMORY_HARD_MAX_BYTES);
 const nonblankString = z.string().refine((value) => value.trim().length > 0);
 const timestamp = z.iso.datetime();
+export const groupIdleCompactionSchema = z.strictObject({
+  minutes: z.int().min(1).max(1440).default(30),
+  percent: z.int().min(1).max(100).default(60),
+});
+export const groupIdleSettingsSchema = z.strictObject({
+  roomId: z.uuidv4(),
+  idleCompaction: groupIdleCompactionSchema.nullable(),
+});
 const optionalMemberEdits = {
   handle: groupMemberHandleSchema.optional(),
   displayName: nonblankString.optional(),
@@ -169,6 +177,7 @@ export const groupMemberSchema = z.object({
   /** The room's creation flow made this member's Thread; absent for members added from
    * existing Threads and for rooms written by older releases (treated as not room-created). */
   threadCreatedByRoom: z.boolean().optional(),
+  dedicatedGroupThread: z.literal(true).optional(),
   joinedAtSeq: nonnegativeInteger,
   lastDeliveredSeq: nonnegativeInteger,
   /** Out-of-order group inputs reserved against replay until a known refusal or the next normal wake. */
@@ -176,6 +185,8 @@ export const groupMemberSchema = z.object({
   lastDeliveredPrivate: z.boolean().optional(),
   lastRosterVersion: nonnegativeInteger,
   lastMemoryVersion: nonnegativeInteger.default(0),
+  nextMemoryExpiryMs: nonnegativeInteger.optional(),
+  lastIdleCompaction: z.object({ id: z.uuidv4(), throughSeq: nonnegativeInteger }).optional(),
   createdAt: timestamp,
 });
 
@@ -232,6 +243,7 @@ const groupRoomObjectSchema = z
       .regex(/^[0-9a-f]{64}$/u)
       .optional(),
     memoryMaxBytes: memoryMaxBytesSchema.optional(),
+    idleCompaction: groupIdleCompactionSchema.optional(),
     humanEpoch: nonnegativeInteger,
     relayPaused: z.boolean(),
     pinned: z.boolean(),
@@ -381,6 +393,7 @@ export const groupsUpdateParamsSchema = z
   .strictObject({
     ...roomIdentity,
     ...roomEdits,
+    idleCompaction: groupIdleCompactionSchema.nullable().optional(),
     unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
     leaderMemberId: groupMemberIdSchema.nullable().optional(),
     pinned: z.boolean().optional(),

@@ -29,6 +29,12 @@ interface TrackedNativeItem {
 export class NativeClientItems {
   readonly #items = new Map<string, TrackedNativeItem>();
 
+  hasRunning(threadId: string): boolean {
+    return [...this.#items.values()].some(
+      (entry) => entry.threadId === threadId && entry.item.status === "inProgress",
+    );
+  }
+
   #materializeItem(entry: TrackedNativeItem): JsonObject {
     const chunks = entry.outputChunks;
     if (chunks !== undefined) {

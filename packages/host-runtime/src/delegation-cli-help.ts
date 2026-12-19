@@ -9,7 +9,7 @@ Text messages output starts with totalTurns/from/to, then Thread metadata and --
 const COMMAND_HELP = {
   "group list": `usage: codexhost group list [--thread <threadId>] [--format text|json|compact]
 List Group Rooms without message bodies. With --thread, list only rooms where that Thread is a non-removed member and include its member metadata. Managed member sessions see only their own rooms.`,
-  "group read": `usage: codexhost group read <roomId> [--from <seq>] [--to <seq>] [--limit <n>] [--format text|json|compact]
+  "group read": `usage: codexhost group read <roomId> [--from <seq>] [--to <seq>] [--limit <n>] [--public-only true] [--format text|json|compact]
 Read public messages in ascending sequence order. Ranges are inclusive. With no range or limit, reads the latest 50 messages.`,
   "group post": `usage: codexhost group post <roomId> [--to @handle]... [--notice] (--message <text> | --message-file <path|->) [--format text|json|compact]
 Post a public message as the calling member Thread, or as a human from the local CLI. With --notice (non-agent callers only; cannot be combined with --to; max 2000 chars), append a system notice without waking members or changing humanEpoch/relayPaused. Use --message-file - for stdin.`,
@@ -19,6 +19,10 @@ Bind an existing non-removed member seat to another native Thread while preservi
 Replace a member's session with a new empty Thread that keeps the seat (memberId, handle, displayName, Role), the Harness, Model, reasoning effort, Permission Mode and the unread cursor and shared room memory. Local seats without an explicit cwd/worktree use the room's current defaultCwd; seats created with an explicit cwd or worktree and legacy linked worktrees of the room repository keep their checkout, and remote seats keep their remote workspace and cwd. No handoff summary is written; group rules and shared memory are injected again on the next wake. --member accepts @handle, @name (the display name shown in <roster>, case-insensitive; handles win when both match), or memberId. Returns THREAD_BUSY while the member is running a Turn. Requires dispatch scope, or, in a Leader Mode room, the current active leader may reset an idle non-leader member session of the same room. A managed member session cannot reset its own session, cannot call this without being that leader, and a read-scope client stays forbidden. The previous Thread is not deleted or archived.`,
   "group reset": `usage: codexhost group reset <roomId> [--format text|json|compact]
 Reset the session of every non-removed member in the room, one at a time, as group member reset does. Members running a Turn are skipped; other failures are reported per member. Requires dispatch scope (forbidden for managed member sessions).`,
+  "group idle": `usage: codexhost group idle <roomId> on|off [--minutes 30] [--percent 60]
+Opt in to native compaction of dedicated local Codex group members. Requires dispatch scope and may consume model quota. Defaults to off.`,
+  "group memory temporary": `usage: codexhost group memory temporary <roomId> --content <line> [--until <ISO timestamp with zone>] [--expected-version <n>]
+Append a temporary note with version checking. It expires after 48 hours by default. The original remains editable.`,
   "group memory read": `usage: codexhost group memory read <roomId> [--format text|json|compact]
 Read the shared room memory document (Markdown/plain text, per-room UTF-8 byte limit: default 4096 bytes / 4 KiB, configurable 1024–262144 bytes / 1–256 KiB) and its current memoryVersion. Readable by room members, local CLI, and read-scope external clients.`,
   "group memory update": `usage: codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>] [--format text|json|compact]
@@ -194,6 +198,8 @@ export const DELEGATION_HELP = `usage:
   codexhost group member rebind <roomId> --member <@handle|memberId> --thread <threadId>
   codexhost group member reset <roomId> --member <@handle|memberId>
   codexhost group reset <roomId>
+  codexhost group idle <roomId> on|off [--minutes 30] [--percent 60]
+  codexhost group memory temporary <roomId> --content <line> [--until <timestamp>]
   codexhost group memory read <roomId>
   codexhost group memory update <roomId> (--content <text> | --content-file <path|-> | --clear) [--expected-version <n>]
   codexhost role list [--format text|json|compact]

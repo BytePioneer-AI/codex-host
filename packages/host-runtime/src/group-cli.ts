@@ -6,6 +6,7 @@ import {
   groupCliListResultSchema,
   groupCliRebindMemberParamsSchema,
   groupCliResetMemberParamsSchema,
+  groupIdleSettingsSchema,
   groupMemberHandleSchema,
   groupMemberIdSchema,
   groupRoomIdSchema,
@@ -36,8 +37,10 @@ import { parseDelegationArguments, parseDelegationTurnRange } from "./delegation
 import { resolveCliTextInput } from "./delegation-cli-text-input.js";
 import { DelegationControlError, type DelegationCallerAuthContext } from "./delegation-types.js";
 import type { GroupRoomHost } from "./group-room-host.js";
+import { projectGroupMemory, temporaryMemoryLine } from "./group-temporary-memory.js";
 
 export const GROUP_CLI_LIST = "/v1/group/list";
+export const GROUP_CLI_IDLE = "/v1/group/idle";
 export const GROUP_CLI_READ = "/v1/group/read";
 export const GROUP_CLI_POST = "/v1/group/post";
 export const GROUP_CLI_RESET = "/v1/group/reset";
@@ -48,6 +51,7 @@ export const GROUP_CLI_MEMORY_UPDATE = "/v1/group/memory/update";
 export type GroupCliApi = Pick<
   GroupRoomHost,
   | "listForThread"
+  | "update"
   | "read"
   | "readMemoryFromCli"
   | "updateMemoryFromCli"
@@ -151,6 +155,17 @@ export function routeGroupCliRequest(
 ) {
   if (!api)
     throw new DelegationControlError("UNSUPPORTED", "Group Rooms are unavailable on this Host");
+  if (route === GROUP_CLI_IDLE) {
+    if (auth?.kind === "agent") {
+      throw new DelegationControlError("FORBIDDEN", "Only operators can configure idle compaction");
+    }
+    const parsed = groupIdleSettingsSchema.safeParse(body);
+    if (!parsed.success) throw invalid("Invalid idle compaction settings");
+    return api.update(parsed.data).then(({ room }) => ({
+      roomId: room.roomId,
+      idleCompaction: room.idleCompaction ?? null,
+    }));
+  }
   if (route === GROUP_CLI_LIST) {
     const { callerThreadId, ...list } = body;
     const parsed = groupCliListParamsSchema.safeParse(list);
@@ -160,12 +175,22 @@ export function routeGroupCliRequest(
     return api.listForThread(parsed.data.threadId, agentThreadId);
   }
   if (route === GROUP_CLI_READ) {
-    const { callerThreadId, ...readParams } = body;
+    const { callerThreadId, publicOnly, ...readParams } = body;
+    if (publicOnly !== undefined && publicOnly !== true) throw invalid("Invalid public-only flag");
     const parsed = groupsReadMessagesParamsSchema.safeParse(readParams);
     if (!parsed.success) throw invalid("Invalid group read parameters");
     const agentThreadId =
       auth?.kind === "agent" ? resolveAgentThreadId(api, auth, callerThreadId, "read") : undefined;
-    return api.read(parsed.data, agentThreadId);
+    const read = api.read(parsed.data, agentThreadId, publicOnly === true);
+    if (!publicOnly) return read;
+    return read.then(({ roomId, messages }) => ({
+      roomId,
+      messages: messages
+        .filter(
+          (message) => message.visibleToMemberIds === undefined && message.senderType !== "system",
+        )
+        .map(({ seq, senderType, content }) => ({ seq, senderType, content })),
+    }));
   }
   if (route === GROUP_CLI_MEMBER_REBIND) {
     if (auth?.kind === "agent") {
@@ -344,6 +369,36 @@ export async function runGroupCli(input: {
     return renderOutput(format, result, result.rooms.map(formatRoomEntry).join("\n"));
   }
 
+  if (input.command === "idle") {
+    const { positionals, options } = parseDelegationArguments(input.arguments);
+    const [roomId, mode] = positionals;
+    if (positionals.length !== 2 || (mode !== "on" && mode !== "off")) {
+      throw invalid("Use group idle <roomId> on|off");
+    }
+    assertAllowedOptions(options, new Set(mode === "on" ? ["--minutes", "--percent"] : []));
+    const format = parseFormat(options);
+    const parsed = groupIdleSettingsSchema.safeParse({
+      roomId,
+      idleCompaction:
+        mode === "off"
+          ? null
+          : {
+              minutes: options.has("--minutes") ? Number(options.get("--minutes")) : undefined,
+              percent: options.has("--percent") ? Number(options.get("--percent")) : undefined,
+            },
+    });
+    if (!parsed.success)
+      throw invalid("Provide a local room UUID, 1–1440 minutes and 1–100 percent");
+    const result = groupIdleSettingsSchema.parse(await input.request(GROUP_CLI_IDLE, parsed.data));
+    const settings = result.idleCompaction;
+    return renderOutput(
+      format,
+      result,
+      settings
+        ? `Idle compaction after ${settings.minutes} min at ${settings.percent}%`
+        : "Idle compaction off",
+    );
+  }
   if (input.command === "reset") {
     const { positionals, options } = parseDelegationArguments(input.arguments);
     const roomId = groupRoomIdSchema.safeParse(positionals[0]);
@@ -409,8 +464,8 @@ export async function runGroupCli(input: {
 
   if (input.command === "memory") {
     const [subcommand, ...subArgs] = input.arguments;
-    if (subcommand !== "read" && subcommand !== "update") {
-      throw invalid("Use group memory read or group memory update; see group memory --help");
+    if (subcommand !== "read" && subcommand !== "update" && subcommand !== "temporary") {
+      throw invalid("Use group memory read, update or temporary");
     }
     const { positionals, options } = parseDelegationArguments(subArgs);
     const roomId = groupRoomIdSchema.safeParse(positionals[0]);
@@ -428,7 +483,12 @@ export async function runGroupCli(input: {
     }
     assertAllowedOptions(
       options,
-      new Set(["--content", "--content-file", "--clear", "--expected-version"]),
+      new Set([
+        "--content",
+        "--content-file",
+        subcommand === "temporary" ? "--until" : "--clear",
+        "--expected-version",
+      ]),
     );
     const rawClear = options.get("--clear");
     if (rawClear !== undefined && rawClear !== "true" && rawClear !== "false") {
@@ -467,6 +527,35 @@ export async function runGroupCli(input: {
       }
       expectedVersion = parsedVersion;
     }
+    if (subcommand === "temporary") {
+      let line: string;
+      try {
+        line = temporaryMemoryLine(content, options.get("--until"));
+      } catch (error) {
+        throw invalid(error instanceof Error ? error.message : "Invalid temporary note");
+      }
+      const previous = groupsReadMemoryResultSchema.parse(
+        await input.request(GROUP_CLI_MEMORY_READ, {
+          roomId: roomId.data,
+          ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+        }),
+      );
+      if (expectedVersion !== undefined && expectedVersion !== previous.memoryVersion) {
+        throw new DelegationControlError("CONFLICT", "Shared room memory version mismatch", {
+          expectedVersion,
+          actualVersion: previous.memoryVersion,
+        });
+      }
+      expectedVersion = previous.memoryVersion;
+      content =
+        previous.content +
+        (previous.content && !previous.content.endsWith("\n") ? "\n" : "") +
+        line +
+        "\n";
+      if (projectGroupMemory(content, Infinity).content.endsWith(line + "\n")) {
+        throw invalid("Close the open Markdown code fence before appending a temporary note");
+      }
+    }
     const result = groupsUpdateMemoryResultSchema.parse(
       await input.request(GROUP_CLI_MEMORY_UPDATE, {
         roomId: roomId.data,
@@ -493,7 +582,9 @@ export async function runGroupCli(input: {
   assertAllowedOptions(
     options,
     new Set(
-      post ? ["--to", "--notice", "--message", "--message-file"] : ["--from", "--to", "--limit"],
+      post
+        ? ["--to", "--notice", "--message", "--message-file"]
+        : ["--from", "--to", "--limit", "--public-only"],
     ),
   );
 
@@ -541,11 +632,31 @@ export async function runGroupCli(input: {
         : (limit ?? (from === undefined && to === undefined ? 50 : undefined)),
   });
   if (!params.success) throw invalid("--limit must be a positive integer");
-  const result = groupsReadMessagesResultSchema.parse(
-    await input.request(GROUP_CLI_READ, {
-      ...params.data,
-      ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
-    }),
-  );
+  if (options.has("--public-only") && options.get("--public-only") !== "true")
+    throw invalid("Use --public-only true");
+  const publicOnly = options.has("--public-only");
+  const response = await input.request(GROUP_CLI_READ, {
+    ...params.data,
+    ...(publicOnly ? { publicOnly } : {}),
+    ...(input.callerThreadId ? { callerThreadId: input.callerThreadId } : {}),
+  });
+  if (publicOnly) {
+    const projection = groupsReadMessagesResultSchema
+      .pick({ roomId: true })
+      .strict()
+      .extend({
+        messages: groupsReadMessagesResultSchema.shape.messages.element
+          .pick({ seq: true, senderType: true, content: true })
+          .strict()
+          .array(),
+      })
+      .parse(response);
+    return renderOutput(
+      format,
+      projection,
+      projection.messages.map(({ content }) => content).join("\n"),
+    );
+  }
+  const result = groupsReadMessagesResultSchema.parse(response);
   return renderOutput(format, result, result.messages.map(formatMessage).join("\n"));
 }

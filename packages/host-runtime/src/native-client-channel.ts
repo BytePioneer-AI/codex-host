@@ -107,6 +107,7 @@ const isJsonObject = (value: unknown): value is JsonObject => isRecord(value);
 
 const requestKey = (id: string | number): string => JSON.stringify([typeof id, id]);
 const NATIVE_REQUEST_PREFIX = "codexhost:native-interaction:";
+const RELEASED_IDLE_SUBAGENT = Symbol("released idle subagent");
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -502,7 +503,7 @@ export class NativeClientChannel {
   readonly #settingsListeners = new Set<(value: JsonValue) => void>();
   readonly #changingMode = new Set<string>();
   readonly #sending = new Map<string, number>();
-  readonly #knownRuntimeStatus = new Map<string, string>();
+  readonly #knownRuntimeStatus = new Map<string, string | typeof RELEASED_IDLE_SUBAGENT>();
   readonly #knownQueueEmpty = new Set<string>();
   readonly #items = new NativeClientItems();
   readonly #deltaTracker = new ItemDeltaOffsetTracker();
@@ -524,6 +525,39 @@ export class NativeClientChannel {
     this.#host = host;
     this.#ownsAsyncQuestions = host.asyncQuestions === undefined;
     this.#asyncQuestions = host.asyncQuestions ?? new NativeAsyncQuestions();
+  }
+
+  hasPendingWork(threadId: string): boolean {
+    for (const [childId, relation] of this.#relatedChildren) {
+      if (relation.parentId !== threadId || relation.kind !== "subagent") continue;
+      const status = this.#knownRuntimeStatus.get(childId);
+      if (
+        (this.#knownThreads.has(childId) &&
+          status !== "idle" &&
+          status !== RELEASED_IDLE_SUBAGENT) ||
+        this.#hasLocalWork(childId) ||
+        this.interactions(childId).length > 0
+      )
+        return true;
+    }
+    return this.#hasLocalWork(threadId);
+  }
+
+  #hasLocalWork(threadId: string): boolean {
+    return (
+      this.#items.hasRunning(threadId) ||
+      this.#sending.has(threadId) ||
+      this.#goalWrites.has(threadId) ||
+      this.#reverts.has(threadId)
+    );
+  }
+
+  #releaseRuntimeStatus(threadId: string): void {
+    const status = this.#knownRuntimeStatus.get(threadId);
+    if (status === RELEASED_IDLE_SUBAGENT) return;
+    if (status === "idle" && this.#relatedChildren.get(threadId)?.kind === "subagent")
+      this.#knownRuntimeStatus.set(threadId, RELEASED_IDLE_SUBAGENT);
+    else this.#knownRuntimeStatus.delete(threadId);
   }
 
   noteThread(threadId: string): void {
@@ -549,6 +583,8 @@ export class NativeClientChannel {
       }
       this.noteThread(threadId);
       if (value.method === "thread/started" && isRecord(params.thread)) {
+        if (this.#knownRuntimeStatus.get(threadId) === RELEASED_IDLE_SUBAGENT)
+          this.#knownRuntimeStatus.delete(threadId);
         const related = relatedRelationFromNativeThread(params.thread);
         if (related) {
           this.#relatedChildren.set(threadId, related);
@@ -565,33 +601,20 @@ export class NativeClientChannel {
         }
       }
       if (value.method === "thread/started") this.#startedThreads.add(threadId);
-      if (
-        value.method === "thread/status/changed" &&
-        isRecord(params.status) &&
-        typeof params.status.type === "string"
-      ) {
-        this.#knownRuntimeStatus.set(threadId, params.status.type);
-      }
+      const status =
+        value.method === "thread/status/changed" && isRecord(params.status)
+          ? params.status.type
+          : undefined;
+      const statusUnloaded = status === "notLoaded";
+      if (value.method === "thread/closed" || statusUnloaded)
+        this.observeThreadUnsubscribed(threadId);
+      else if (typeof status === "string") this.#knownRuntimeStatus.set(threadId, status);
       if (value.method.startsWith("thread/queue/")) {
         if (Array.isArray(params.data) && params.data.length === 0) {
           this.#knownQueueEmpty.add(threadId);
         } else {
           this.#knownQueueEmpty.delete(threadId);
         }
-      }
-      const statusUnloaded =
-        value.method === "thread/status/changed" &&
-        isRecord(params.status) &&
-        params.status.type === "notLoaded";
-      if (value.method === "thread/closed" || statusUnloaded) {
-        this.#collaborationModes.delete(threadId);
-        this.#unconfirmedModes.delete(threadId);
-        this.#resumedThreads.delete(threadId);
-        this.#startedThreads.delete(threadId);
-        this.#configuration.delete(threadId);
-        this.#knownRuntimeStatus.delete(threadId);
-        this.#knownQueueEmpty.delete(threadId);
-        this.#deltaTracker.clearThread(threadId);
       }
       const completedTurn =
         value.method === "turn/completed" && isRecord(params.turn) ? params.turn : undefined;
@@ -768,7 +791,13 @@ export class NativeClientChannel {
       if (opensThread) this.#resumedThreads.add(thread.id);
       if (method === "thread/start") this.#startedThreads.add(thread.id);
       if (isRecord(thread.status) && typeof thread.status.type === "string") {
-        this.#knownRuntimeStatus.set(thread.id, thread.status.type);
+        if (thread.status.type === "notLoaded") this.#releaseRuntimeStatus(thread.id);
+        else this.#knownRuntimeStatus.set(thread.id, thread.status.type);
+      } else if (
+        opensThread &&
+        this.#knownRuntimeStatus.get(thread.id) === RELEASED_IDLE_SUBAGENT
+      ) {
+        this.#knownRuntimeStatus.delete(thread.id);
       }
       const related = relatedRelationFromNativeThread(thread);
       if (related) {
@@ -800,17 +829,13 @@ export class NativeClientChannel {
       if (method === "turn/start" || method === "thread/queue/start") {
         this.#knownRuntimeStatus.set(threadId, "active");
       }
-      if (method === "thread/archive" || method === "thread/unsubscribe") {
+      if (method === "thread/unsubscribe") this.observeThreadUnsubscribed(threadId);
+      if (method === "thread/archive") {
         this.#resumedThreads.delete(threadId);
         this.#startedThreads.delete(threadId);
-        this.#knownRuntimeStatus.delete(threadId);
+        this.#releaseRuntimeStatus(threadId);
         this.#knownQueueEmpty.delete(threadId);
         this.#deltaTracker.clearThread(threadId);
-        if (method === "thread/unsubscribe") {
-          this.#configuration.delete(threadId);
-          this.#collaborationModes.delete(threadId);
-          this.#unconfirmedModes.delete(threadId);
-        }
       }
     }
     const configuredThreadId =
@@ -1846,7 +1871,7 @@ export class NativeClientChannel {
     this.#resumedThreads.delete(threadId);
     this.#startedThreads.delete(threadId);
     this.#configuration.delete(threadId);
-    this.#knownRuntimeStatus.delete(threadId);
+    this.#releaseRuntimeStatus(threadId);
     this.#knownQueueEmpty.delete(threadId);
     this.#deltaTracker.clearThread(threadId);
   }

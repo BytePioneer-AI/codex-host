@@ -12,6 +12,7 @@ interface State {
   history: HostUsage | null;
   revision: number;
   activeTurnId: string | null;
+  usageTurnId?: string | null;
 }
 
 const MAX_OBSERVED_SESSION_STATES = 128;
@@ -34,6 +35,7 @@ export class ObservedSessionUsage {
     for (const state of this.#states.values()) {
       state.meter.resetTurnTiming();
       state.activeTurnId = null;
+      state.usageTurnId = null;
     }
     for (const provider of this.providers()) {
       try {
@@ -74,7 +76,7 @@ export class ObservedSessionUsage {
     return true;
   }
 
-  observe(message: unknown, now = Date.now()): string[] {
+  observe(message: unknown, now = Date.now(), usageTurnId?: string): string[] {
     if (this.#abort.signal.aborted) return [];
     const changed = new Set<string>();
     for (const provider of this.providers()) {
@@ -85,6 +87,7 @@ export class ObservedSessionUsage {
         if (state.provider !== provider) continue;
         if (observation.usage) {
           state.live = parseHostUsage(observation.usage);
+          state.usageTurnId = usageTurnId === state.activeTurnId ? usageTurnId : null;
           state.revision++;
         }
         const turn = observation.turn;
@@ -149,6 +152,15 @@ export class ObservedSessionUsage {
       }
     }
     return [...changed];
+  }
+
+  contextPercent(sessionId: string, turnId: string): number | undefined {
+    const state = this.#states.get(sessionId);
+    if (state?.usageTurnId !== turnId || state.activeTurnId !== null) return undefined;
+    const used = state.live?.contextUsedTokens;
+    const window = state.live?.contextWindowTokens;
+    if (used === undefined || !window || used > window) return undefined;
+    return (used * 100) / window;
   }
 
   async read(sessionId: string): Promise<HostUsage | null> {

@@ -615,23 +615,28 @@ export class GitWorkbenchStore {
         }
 
         const repos = discovered.repos;
-        const statusResults = await Promise.all(
-          repos.map(async (repo) => {
+        const statusResults = new Array<WebGitStatusResult | undefined>(repos.length);
+        let nextIndex = 0;
+        const readStatuses = async (): Promise<void> => {
+          while (nextIndex < repos.length) {
+            const index = nextIndex++;
+            const repoPath = repos[index]!.repoRoot;
             try {
-              const st = await this.api.status({ sessionId, repoPath: repo.repoRoot });
-              return { repoRoot: repo.repoRoot, status: st };
+              statusResults[index] = await this.api.status({ sessionId, repoPath });
             } catch {
-              return { repoRoot: repo.repoRoot, status: undefined };
+              statusResults[index] = undefined;
             }
-          }),
-        );
+          }
+        };
+        await Promise.all([readStatuses(), readStatuses()]);
 
         record.lastStatusFetchAt = this.now();
         const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {};
         const nextLoadingByRepo: Record<string, boolean> = {};
-        for (const item of statusResults) {
-          if (item.status) nextStatusByRepo[item.repoRoot] = item.status;
-          nextLoadingByRepo[item.repoRoot] = false;
+        for (const [index, repo] of repos.entries()) {
+          const status = statusResults[index];
+          if (status) nextStatusByRepo[repo.repoRoot] = status;
+          nextLoadingByRepo[repo.repoRoot] = false;
         }
 
         const latest = this.ensureRecord(sessionId);

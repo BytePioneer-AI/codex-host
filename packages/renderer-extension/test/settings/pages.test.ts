@@ -3753,6 +3753,7 @@ it("recovers the Inspector switch and groups disabled Agents below the active li
 
 describe("Renderer Sponsor and About pages", () => {
   it("renders the standalone sponsor page with cost items, QR code, and WeChat copy action", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
     const messages = rendererSettingsMessages("zh-CN");
     const page = createDefaultRendererSettingsPages(messages).find((item) => item.id === "sponsor");
     assert(page);
@@ -3843,6 +3844,7 @@ describe("Renderer Sponsor and About pages", () => {
     } finally {
       cleanup?.();
       scope.dispose();
+      fetchSpy.mockRestore();
     }
   });
 
@@ -3865,6 +3867,11 @@ describe("Renderer Sponsor and About pages", () => {
             name: "RemoteBuilder",
             tier: "community",
             amount: "¥120",
+          },
+          {
+            name: "😀OverlongHandle",
+            tier: "coffee",
+            github: `@${"a".repeat(40)}`,
           },
         ],
       }),
@@ -3894,7 +3901,17 @@ describe("Renderer Sponsor and About pages", () => {
         expect(text).toContain("Keep shipping");
         expect(text).toContain("RemoteBuilder");
         expect(text).toContain("共建伙伴");
+        expect(text).toContain("😀OverlongHandle");
       });
+      const overlongHandleLink = descendants(content).find(
+        (el) => el.tagName === "a" && visibleText(el).includes("a".repeat(39)),
+      );
+      expect(overlongHandleLink).toBeUndefined();
+      const emojiInitial = descendants(content).find(
+        (el) =>
+          el.className.split(/\s+/).includes("sponsor-avatar-initial") && visibleText(el) === "😀",
+      );
+      expect(emojiInitial).toBeDefined();
       expect(fetchImpl).toHaveBeenCalledTimes(1);
     } finally {
       cleanup?.();

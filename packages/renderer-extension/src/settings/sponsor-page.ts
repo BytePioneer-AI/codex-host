@@ -209,7 +209,7 @@ async function copyTextToClipboard(document: Document, value: string): Promise<b
 
 function initialForCredit(entry: SponsorCreditEntry): string {
   const raw = (entry.name || entry.github || "?").trim();
-  return raw.slice(0, 1).toUpperCase();
+  return (Array.from(raw)[0] ?? "?").toUpperCase();
 }
 
 function avatarHueForKey(key: string): number {
@@ -774,6 +774,7 @@ export function createSponsorSettingsPage(
         creditsPanel.hidden = !expanded;
         creditsShell.classList.toggle("is-expanded", expanded);
         creditsToggle.setAttribute("aria-expanded", String(expanded));
+        if (expanded) syncTierLinkage();
       });
 
       creditsShell.append(creditsToggle, creditsPanel);
@@ -951,6 +952,13 @@ export function createSponsorSettingsPage(
 
       // ================= Interactive Cost-Gauge & Tier-Ledger Hover Linkages =================
       const cleanups: Array<() => void> = [];
+      if (typeof ResizeObserver === "function") {
+        const resizeObserver = new ResizeObserver(() => {
+          syncTierLinkage();
+        });
+        resizeObserver.observe(tierLegend);
+        cleanups.push(() => resizeObserver.disconnect());
+      }
       for (const node of costNodes) {
         const enter = (): void => {
           focusedCostId = node.item.id;

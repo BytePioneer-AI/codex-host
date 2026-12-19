@@ -8,11 +8,6 @@
   --sp-shell-ring: light-dark(rgb(15 23 42 / 7%), rgb(255 255 255 / 8%));
 
   --sp-panel-bg: light-dark(#ffffff, #1b1c20);
-  --sp-panel-shadow: light-dark(
-    0 0 0 0.5px rgb(15 23 42 / 8%),
-    0 0 0 0.5px rgb(255 255 255 / 9.5%),
-    0 1px 2px rgb(0 0 0 / 32%)
-  );
   --sp-panel-elevated-shadow: light-dark(
     0 0 0 0.5px rgb(15 23 42 / 8%),
     0 0 0 0.5px rgb(255 255 255 / 9.5%)
@@ -847,6 +842,11 @@
 }
 
 .sponsor-credit-name {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 13.5px;
   font-weight: 600;
   line-height: 19px;
@@ -892,6 +892,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
   padding: 1px 7px 1px 6px;
   border-radius: 6px;
   background: var(--sp-inset-bg);
@@ -907,6 +909,12 @@
     background-color 140ms ease,
     color 140ms ease,
     box-shadow 140ms ease;
+}
+
+.sponsor-credit-github > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sponsor-credit-github:hover {

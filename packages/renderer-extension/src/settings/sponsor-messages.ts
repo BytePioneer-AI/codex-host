@@ -88,6 +88,12 @@ function normalizeOptionalString(raw: unknown, maxLength: number): string | unde
   return trimmed.slice(0, maxLength);
 }
 
+function normalizeGithubHandle(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().replace(/^@/, "");
+  return GITHUB_HANDLE_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
 /** Parses and validates a remote `sponsors.json` payload; returns null when invalid. */
 export function parseSponsorCreditsPayload(payload: unknown): readonly SponsorCreditEntry[] | null {
   const list = Array.isArray(payload)
@@ -104,8 +110,7 @@ export function parseSponsorCreditsPayload(payload: unknown): readonly SponsorCr
     if (!item || typeof item !== "object") continue;
     const record = item as Record<string, unknown>;
     const name = normalizeOptionalString(record.name, 80);
-    const rawGithub = normalizeOptionalString(record.github, 40)?.replace(/^@/, "");
-    const github = rawGithub && GITHUB_HANDLE_PATTERN.test(rawGithub) ? rawGithub : undefined;
+    const github = normalizeGithubHandle(record.github);
     if (!name && !github) continue;
 
     const amount = normalizeOptionalString(record.amount, 32);

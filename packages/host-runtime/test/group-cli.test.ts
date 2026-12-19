@@ -28,7 +28,12 @@ import { boundDelegationToken } from "../src/bearer-token.js";
 import { cliCredentialsPath } from "../src/cli-credentials.js";
 import { runDelegationCli } from "../src/delegation-cli.js";
 import { DelegationControlRegistry } from "../src/delegation-control-registry.js";
-import { GROUP_CLI_MEMBER_RESET, GROUP_CLI_POST, routeGroupCliRequest } from "../src/group-cli.js";
+import {
+  GROUP_CLI_MEMBER_RESET,
+  GROUP_CLI_POST,
+  routeGroupCliRequest,
+  runGroupCli,
+} from "../src/group-cli.js";
 import { startDelegationControlServer } from "../src/delegation-control-server.js";
 import { externalClientRouter } from "../src/external-client-routes.js";
 import {
@@ -2097,6 +2102,179 @@ it("validates group create/member/delete CLI inputs, stdin memory, and help text
     ]);
     expect(emptyJson.code).not.toBe(0);
     expect(emptyJson.error).toContain("requires kind");
+
+    // Mixed --thread / --member order preserves CLI order for numeric --leader index.
+    const mixedOrderRes = await cli(environment, [
+      "group",
+      "create",
+      "--name",
+      "Mixed Order Room",
+      "--cwd",
+      "/synthetic",
+      "--thread",
+      existingId,
+      "--member",
+      "@worker=harness:pi",
+      "--leader",
+      "0",
+    ]);
+    expect(mixedOrderRes.code, mixedOrderRes.error).toBe(0);
+    const mixedRoom = groupsCreateResultSchema.parse(JSON.parse(mixedOrderRes.output)).room;
+    expect(mixedRoom.members[0]?.threadId).toBe(existingId);
+    expect(mixedRoom.members[1]?.handle).toBe("worker");
+    expect(mixedRoom.leaderMemberId).toBe(mixedRoom.members[0]?.memberId);
+
+    // Remote member --cwd is forwarded verbatim without local path.resolve mangling.
+    let capturedRemoteBody: Record<string, unknown> | undefined;
+    await runGroupCli({
+      command: "member",
+      arguments: [
+        "add",
+        stdinRoom.roomId,
+        "--member-json",
+        JSON.stringify({ kind: "harness", harnessId: "pi", hostId: "remote-peer:win" }),
+        "--cwd",
+        "D:\\remote\\repo",
+      ],
+      cwd: "/home/local/project",
+      stdin: undefined,
+      callerThreadId: undefined,
+      request: async (_route, body) => {
+        capturedRemoteBody = body;
+        return {
+          room: stdinRoom,
+          member: stdinRoom.members[0],
+        };
+      },
+    });
+    expect((capturedRemoteBody?.member as { cwd?: string } | undefined)?.cwd).toBe(
+      "D:\\remote\\repo",
+    );
+  } finally {
+    await local?.close();
+    await stopFixture(fixture);
+  }
+});
+
+it("archives and discards official Codex room members on a normal Desktop Host via --archive-threads", async () => {
+  const registry = new DelegationControlRegistry();
+  const fixture = createFixture({
+    onDelegationApi: (api) => registry.register(api, { harnessCatalog: true }),
+  });
+  const environment = {
+    HOME: fixture.mappingStoreDirectory,
+    CODEXHOST_DATA_DIR: fixture.mappingStoreDirectory,
+  };
+  const localToken = `chc_${"g".repeat(43)}`;
+  let local: Awaited<ReturnType<typeof startExternalClientServer>> | undefined;
+  let officialStartedCount = 0;
+  let officialBuf = "";
+  const archivedCalls: string[] = [];
+  fixture.official.stdin.on("data", (chunk: Buffer | string) => {
+    officialBuf += chunk.toString();
+    let newline = officialBuf.indexOf("\n");
+    while (newline >= 0) {
+      const line = officialBuf.slice(0, newline);
+      officialBuf = officialBuf.slice(newline + 1);
+      if (line.trim()) {
+        const msg = JSON.parse(line) as {
+          id?: string | number;
+          method?: string;
+          params?: Record<string, unknown>;
+        };
+        if (msg.id !== undefined && msg.method === "thread/start") {
+          officialStartedCount += 1;
+          const id = `codex-room-member-${officialStartedCount}`;
+          fixture.official.stdout.write(
+            `${JSON.stringify({
+              id: msg.id,
+              result: {
+                thread: {
+                  id,
+                  preview: "",
+                  ephemeral: false,
+                  modelProvider: "openai",
+                  createdAt: 1,
+                  updatedAt: 1,
+                  status: { type: "idle" },
+                  path: null,
+                  cwd: typeof msg.params?.cwd === "string" ? msg.params.cwd : "/synthetic",
+                  cliVersion: "0.0.0",
+                  source: "appServer",
+                  agentNickname: null,
+                  agentRole: null,
+                  gitInfo: null,
+                  name: null,
+                  turns: [],
+                },
+                model: "gpt-5.4",
+                modelProvider: "openai",
+                serviceTier: null,
+                cwd: typeof msg.params?.cwd === "string" ? msg.params.cwd : "/synthetic",
+                approvalPolicy: "on-request",
+                approvalsReviewer: "user",
+                sandbox: { type: "workspaceWrite" },
+                reasoningEffort: null,
+              },
+            })}\n`,
+          );
+        } else if (msg.id !== undefined && msg.method === "thread/name/set") {
+          fixture.official.stdout.write(`${JSON.stringify({ id: msg.id, result: {} })}\n`);
+        } else if (msg.id !== undefined && msg.method === "thread/archive") {
+          const tid = String(msg.params?.threadId ?? "");
+          archivedCalls.push(tid);
+          const result = tid === "codex-room-member-2" ? { deleted: true } : {};
+          fixture.official.stdout.write(`${JSON.stringify({ id: msg.id, result })}\n`);
+        }
+      }
+      newline = officialBuf.indexOf("\n");
+    }
+  });
+  try {
+    local = await startExternalClientServer({
+      port: 0,
+      route: externalClientRouter({ api: registry }),
+      descriptorPath: externalClientDescriptorPath(environment),
+      clients: new ExternalClientRegistry(
+        path.join(fixture.mappingStoreDirectory, "clients.json"),
+        localToken,
+      ),
+      cliCredentials: { path: cliCredentialsPath(environment), token: localToken },
+    });
+    await fixture.ready;
+
+    const createdRes = await cli(environment, [
+      "group",
+      "create",
+      "--name",
+      "Codex Members Room",
+      "--cwd",
+      "/synthetic",
+      "--member",
+      "@codex1=harness:codex",
+      "--member",
+      "@codex2=harness:codex",
+    ]);
+    expect(createdRes.code, createdRes.error).toBe(0);
+    const createdRoom = groupsCreateResultSchema.parse(JSON.parse(createdRes.output)).room;
+    expect(createdRoom.members.map((m) => m.threadId)).toEqual([
+      "codex-room-member-1",
+      "codex-room-member-2",
+    ]);
+
+    const deletedRes = await cli(environment, [
+      "group",
+      "delete",
+      createdRoom.roomId,
+      "--archive-threads",
+    ]);
+    expect(deletedRes.code, deletedRes.error).toBe(0);
+    const deleted = groupCliDeleteResultSchema.parse(JSON.parse(deletedRes.output));
+    expect(deleted.deleted).toBe(true);
+    expect(deleted.failedThreads).toEqual([]);
+    expect(deleted.archivedThreadIds).toEqual(["codex-room-member-1"]);
+    expect(deleted.discardedThreadIds).toEqual(["codex-room-member-2"]);
+    expect(archivedCalls.sort()).toEqual(["codex-room-member-1", "codex-room-member-2"]);
   } finally {
     await local?.close();
     await stopFixture(fixture);

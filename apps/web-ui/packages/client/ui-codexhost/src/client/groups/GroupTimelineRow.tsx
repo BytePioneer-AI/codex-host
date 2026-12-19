@@ -144,6 +144,7 @@ export function formatGroupPrivateVisibilityLabel(
 
 export interface GroupTimelineRowProps {
   readonly msg: GroupMessage;
+  readonly deliveryReceiptLabel?: string | undefined;
   readonly privateVisibilityLabel?: string | undefined;
   readonly systemNotice?: FormattedGroupSystemNotice | undefined;
   readonly memberVisual: GroupTimelineMemberVisual | undefined;
@@ -185,6 +186,7 @@ export interface GroupTimelineRowProps {
 
 export const GroupTimelineRow = memo(function GroupTimelineRow({
   msg,
+  deliveryReceiptLabel,
   privateVisibilityLabel,
   systemNotice,
   memberVisual,
@@ -295,7 +297,9 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
     );
   }
 
-  const clock = formatMessageClock(msg.createdAt);
+  const clock = [formatMessageClock(msg.createdAt), deliveryReceiptLabel]
+    .filter(Boolean)
+    .join(" · ");
   const replyQuoteNode =
     msg.replyToSeq !== undefined && replyToSender !== undefined ? (
       <div className={css.replyQuote}>

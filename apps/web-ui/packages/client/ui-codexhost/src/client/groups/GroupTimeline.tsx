@@ -62,7 +62,11 @@ import {
   GroupTimelineRow,
   type GroupTimelineMemberVisual,
 } from "./GroupTimelineRow.tsx";
-import { formatGroupSystemNotice } from "./group-system-notice.ts";
+import {
+  collectInlineSteerReceipts,
+  extractInlineSteerReceipt,
+  formatGroupSystemNotice,
+} from "./group-system-notice.ts";
 import type { GroupLiveMemberEntry, GroupLiveObserver } from "./live-observer.ts";
 import {
   groupAnnotationLabels,
@@ -1012,6 +1016,11 @@ export const GroupTimeline = memo(function GroupTimeline({
   }, [room, isRemoteRoom, workspacesSnapshot, peersByHostId]);
 
   const messageBySeq = useMemo(() => new Map(messages.map((m) => [m.seq, m])), [messages]);
+  const inlineSteerReceipts = useMemo(() => collectInlineSteerReceipts(messages), [messages]);
+  const visibleSeqSet = useMemo(
+    () => new Set(visibleMessages.map((row) => row.seq)),
+    [visibleMessages],
+  );
 
   useLayoutEffect(() => {
     if (!isFilterActive) return;
@@ -2193,6 +2202,10 @@ export const GroupTimeline = memo(function GroupTimeline({
             )}
 
             {visibleMessages.map((msg) => {
+              const inlineReceipt = extractInlineSteerReceipt(msg);
+              if (inlineReceipt !== null && visibleSeqSet.has(inlineReceipt.targetSeq)) {
+                return null;
+              }
               const member = msg.senderMemberId ? memberById.get(msg.senderMemberId) : undefined;
               const memberVisual = msg.senderMemberId
                 ? memberVisualById.get(msg.senderMemberId)
@@ -2279,6 +2292,7 @@ export const GroupTimeline = memo(function GroupTimeline({
                 <GroupTimelineRow
                   key={msg.messageId}
                   msg={msg}
+                  deliveryReceiptLabel={inlineSteerReceipts.get(msg.seq)}
                   privateVisibilityLabel={privateVisibilityLabel}
                   systemNotice={systemNotice}
                   memberVisual={memberVisual}

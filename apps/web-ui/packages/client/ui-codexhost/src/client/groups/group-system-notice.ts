@@ -3,7 +3,7 @@
  * Localizes host-generated offline / disconnect / hop-limit notices into the active UI locale
  * and resolves internal `remote-peer:<id>` identifiers to human-readable host display names.
  */
-import type { GroupRoom } from "@codexhost/shared-contracts";
+import type { GroupMessage, GroupRoom } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { remotePeerIdFromHostId, type RemotePeerSummaryLike } from "./derive.ts";
@@ -142,4 +142,41 @@ export function formatGroupSystemNotice(
     text: sanitized,
     isError: GENERIC_ERROR_NOTICE_RE.test(trimmed),
   };
+}
+
+export interface InlineSteerReceipt {
+  readonly targetSeq: number;
+  readonly text: string;
+}
+
+/**
+ * Extract an inline-foldable steer delivery receipt from a `#<seq> → ...` system notice.
+ * Returns null for ordinary system notices or empty receipt text.
+ */
+export function extractInlineSteerReceipt(
+  msg: Pick<GroupMessage, "senderType" | "replyToSeq" | "content">,
+): InlineSteerReceipt | null {
+  if (msg.senderType !== "system" || msg.replyToSeq === undefined) return null;
+  const prefix = `#${String(msg.replyToSeq)} → `;
+  if (!msg.content.startsWith(prefix)) return null;
+  const text = msg.content.slice(prefix.length).replaceAll("\u3000", " ").trim();
+  if (!text) return null;
+  return { targetSeq: msg.replyToSeq, text };
+}
+
+/**
+ * Collect inline steer delivery receipts keyed by their target message `seq`.
+ * Multiple receipts targeting the same message are joined with ` · `.
+ */
+export function collectInlineSteerReceipts(
+  messages: readonly Pick<GroupMessage, "senderType" | "replyToSeq" | "content">[],
+): Map<number, string> {
+  const map = new Map<number, string>();
+  for (const msg of messages) {
+    const receipt = extractInlineSteerReceipt(msg);
+    if (receipt === null) continue;
+    const prev = map.get(receipt.targetSeq);
+    map.set(receipt.targetSeq, prev ? `${prev} · ${receipt.text}` : receipt.text);
+  }
+  return map;
 }

@@ -446,21 +446,17 @@ export function RemotePeerSshForm({
         >
           <div className={css.sshAdvancedCollapseInner}>
             <div className={css.sshAdvancedPanel}>
-              <div className={css.field}>
-                <label htmlFor={identityFileId} className={css.label}>
-                  {t("remotePeers.ssh.identityFile")}
-                </label>
-                <input
-                  id={identityFileId}
-                  className={css.input}
-                  value={identityFile}
-                  disabled={disabled}
-                  placeholder={t("remotePeers.ssh.identityFilePlaceholder")}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => onIdentityFileChange(event.target.value)}
-                />
-              </div>
+              <input
+                id={identityFileId}
+                className={css.input}
+                aria-label={t("remotePeers.ssh.identityFile")}
+                value={identityFile}
+                disabled={disabled}
+                placeholder={t("remotePeers.ssh.identityFilePlaceholder")}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => onIdentityFileChange(event.target.value)}
+              />
             </div>
           </div>
         </div>

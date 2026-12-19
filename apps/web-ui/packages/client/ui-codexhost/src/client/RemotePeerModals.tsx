@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -12,8 +13,9 @@ import {
   Button,
   Checkbox,
   Modal,
-  SegmentedControl,
+  SlidingTabs,
   Switch,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import {
@@ -113,7 +115,7 @@ export function AddPeerModal({
   existingPeers,
   onClose,
   onAdded,
-  onOpenShareTab,
+  onOpenShareTab: _onOpenShareTab,
   t,
 }: {
   suggestedColor?: RemotePeerColor;
@@ -125,6 +127,13 @@ export function AddPeerModal({
 }): ReactNode {
   const { remotePeers: peersApi } = useConnectDevicesAdapter();
   const [connectionTab, setConnectionTab] = useState<AddConnectionTab>("standard");
+  const addConnectionTabOptions = useMemo<SlidingTabOption<AddConnectionTab>[]>(
+    () => [
+      { value: "standard", label: t("remotePeers.ssh.tabStandard") },
+      { value: "ssh", label: t("remotePeers.ssh.tabSsh") },
+    ],
+    [t],
+  );
   const [mode, setMode] = useState<AddMode>("link");
   const [connectionUrl, setConnectionUrl] = useState("");
   const [origin, setOrigin] = useState("");
@@ -822,16 +831,16 @@ export function AddPeerModal({
         />
       ) : (
         <form id={formId} className={css.modalForm} onSubmit={(event) => void handleAdd(event)}>
-          <SegmentedControl<AddConnectionTab>
-            id={tabControlId}
-            label={t("remotePeers.ssh.tabLabel")}
+          <SlidingTabs<AddConnectionTab>
+            aria-label={t("remotePeers.ssh.tabLabel")}
+            variant="tray"
+            size="md"
+            kind="tabs"
+            fullWidth
             value={connectionTab}
             disabled={modalBusy}
             className={css.addModeSegmented}
-            options={[
-              { value: "standard", label: t("remotePeers.ssh.tabStandard") },
-              { value: "ssh", label: t("remotePeers.ssh.tabSsh") },
-            ]}
+            options={addConnectionTabOptions}
             onChange={handleTabChange}
           />
 
@@ -1088,55 +1097,38 @@ export function AddPeerModal({
             </div>
           )}
 
-          {!isSshTab && (
+          {!isSshTab && !targetUnsupported && (hasSelfShare || meshCandidates.length > 0) && (
             <div className={css.pairingSection}>
-              <div className={css.pairingSwitchRow}>
-                <div className={css.switchText}>
-                  <span className={css.switchTitle}>{t("remotePeers.pairing.pairBack")}</span>
-                  <span className={css.hint}>{t("remotePeers.pairing.pairBackHint")}</span>
-                </div>
-                <Switch
-                  checked={effectivePairBack}
-                  disabled={adding || targetUnsupported || !hasSelfShare}
-                  label={t("remotePeers.pairing.pairBack")}
-                  onChange={setPairBack}
-                />
-              </div>
+              {hasSelfShare && (
+                <>
+                  <div className={css.pairingSwitchRow}>
+                    <div className={css.switchText}>
+                      <span className={css.switchTitle}>{t("remotePeers.pairing.pairBack")}</span>
+                      <span className={css.hint}>{t("remotePeers.pairing.pairBackHint")}</span>
+                    </div>
+                    <Switch
+                      checked={effectivePairBack}
+                      disabled={adding}
+                      label={t("remotePeers.pairing.pairBack")}
+                      onChange={setPairBack}
+                    />
+                  </div>
 
-              {targetUnsupported ? (
-                <p className={css.pairingWarning}>{t("remotePeers.pairing.unsupportedTarget")}</p>
-              ) : selfState.status === "loading" ? (
-                <p className={css.pairingNotice}>{t("remotePeers.pairing.checkingSelf")}</p>
-              ) : !hasSelfShare ? (
-                <div className={css.pairingNoticeRow}>
-                  <span className={css.pairingNotice}>{t("remotePeers.pairing.noSelfShare")}</span>
-                  <button
-                    type="button"
-                    className={css.inlineLinkButton}
-                    disabled={adding}
-                    onClick={() => {
-                      closeAndClearSecrets();
-                      onOpenShareTab();
-                    }}
-                  >
-                    {t("remotePeers.pairing.goToShare")}
-                  </button>
-                </div>
-              ) : (
-                effectivePairBack && (
-                  <SelfOriginPicker
-                    origins={selfState.origins}
-                    value={effectiveSelfOrigin}
-                    onChange={setSelectedSelfOrigin}
-                    disabled={adding}
-                    t={t}
-                  />
-                )
+                  {effectivePairBack && (
+                    <SelfOriginPicker
+                      origins={selfState.origins}
+                      value={effectiveSelfOrigin}
+                      onChange={setSelectedSelfOrigin}
+                      disabled={adding}
+                      t={t}
+                    />
+                  )}
+                </>
               )}
 
-              {meshCandidates.length > 0 && !targetUnsupported && (
+              {meshCandidates.length > 0 && (
                 <>
-                  <div className={css.pairingDivider} />
+                  {hasSelfShare && <div className={css.pairingDivider} />}
                   <div className={css.meshInlineBlock}>
                     <div className={css.meshBoxHeader}>
                       <span className={css.meshInlineTitle}>

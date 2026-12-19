@@ -28,6 +28,12 @@ import {
   sameUsageReading,
 } from "../usage/snapshot-equal.js";
 import { costWithCredits, indexUsageCredits, type UsageCreditsIndex } from "../usage/credits.js";
+import {
+  createHostLoadingStatus,
+  createUsageColdLoadingView,
+  createUsageSyncBar,
+  type UsageColdLoadingView,
+} from "../usage/loading.js";
 import { summaryTiles } from "../usage/summary.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
@@ -593,7 +599,19 @@ export function createUsageStatisticsPage(
         projectCombo.element,
         chipSlot,
       );
-      const notices = h(document, "div", { className: "console-usage-notices" });
+      const hostStatusSlot = h(document, "div", { className: "console-usage-slot" });
+      const syncBarSlot = h(document, "div", { className: "console-usage-slot" });
+      const failureNoticeSlot = h(document, "div", { className: "console-usage-slot" });
+      const notices = h(
+        document,
+        "div",
+        { className: "console-usage-notices" },
+        hostStatusSlot,
+        syncBarSlot,
+        failureNoticeSlot,
+      );
+      const syncBar = createUsageSyncBar(document, messages);
+      let coldLoading: UsageColdLoadingView | null = null;
       const body = h(document, "div", { className: "console-usage" });
       const summarySlot = h(document, "div", { className: "console-usage-slot" });
       const trendSlot = h(document, "div", { className: "console-usage-slot" });
@@ -764,16 +782,29 @@ export function createUsageStatisticsPage(
         renderSessionsPanel(data);
       }
 
+      function showColdLoading(
+        reading: UsageStatisticsResult["reading"] | null,
+        delayReveal: boolean,
+      ): void {
+        coldLoading ??= createUsageColdLoadingView(document, messages, locale);
+        coldLoading.update({ reading, range: view.range, delayReveal });
+        if (body.childNodes.length !== 1 || body.firstChild !== coldLoading.element) {
+          body.replaceChildren(coldLoading.element);
+        }
+      }
+
       function renderBody(data: UsageStatisticsResult): void {
         projectLimitDirty = false;
         if (data.totals.requests === 0) {
           abortChartControllers();
           hasDashboardLayout = false;
+          // While the first read or remote hosts are still in flight, show live indexing progress.
+          if (!data.reading.complete || pendingHostIds.length > 0) {
+            showColdLoading(data.reading.complete ? null : data.reading, false);
+            return;
+          }
           rebuildKeepingFocus(body, [
-            // While the first read or remote hosts are still in flight, no usage yet is not "no usage".
-            data.reading.complete && pendingHostIds.length === 0
-              ? h(document, "p", { className: "console-muted" }, messages.empty)
-              : h(document, "span", {}),
+            h(document, "p", { className: "console-muted" }, messages.empty),
           ]);
           return;
         }
@@ -800,15 +831,16 @@ export function createUsageStatisticsPage(
           rebuildKeepingFocus(chipSlot, []);
           modelCombo.element.hidden = true;
           projectCombo.element.hidden = true;
-          notices.replaceChildren();
-          body.replaceChildren(
-            h(
-              document,
-              "p",
-              { className: "console-muted", role: error ? "alert" : "status" },
-              error ?? messages.loading,
-            ),
-          );
+          hostStatusSlot.replaceChildren();
+          syncBarSlot.replaceChildren();
+          failureNoticeSlot.replaceChildren();
+          if (error) {
+            body.replaceChildren(
+              h(document, "p", { className: "console-muted", role: "alert" }, error),
+            );
+            return;
+          }
+          showColdLoading(null, true);
           return;
         }
         const data = result;
@@ -899,34 +931,29 @@ export function createUsageStatisticsPage(
       }
 
       function renderNotices(data: UsageStatisticsResult): void {
-        notices.replaceChildren(
+        hostStatusSlot.replaceChildren(
           ...(pendingHostIds.length > 0
             ? [
-                h(
+                createHostLoadingStatus(
                   document,
-                  "p",
-                  { className: "console-muted", role: "status" },
                   fill(messages.hostLoading, {
                     hosts: pendingHostIds.map(hostName).join(", "),
                   }),
                 ),
               ]
             : []),
-          ...(data.reading.complete
-            ? []
-            : [
-                h(
-                  document,
-                  "p",
-                  { className: "console-muted", role: "status" },
-                  data.reading.sources > 0
-                    ? fill(messages.reading, {
-                        read: data.reading.read,
-                        sources: data.reading.sources,
-                      })
-                    : messages.readingStart,
-                ),
-              ]),
+        );
+        // Cold-start indexing progress lives in the main indexing card; warm incremental sync
+        // stays as a compact progress strip above the live dashboard without hiding charts.
+        if (!data.reading.complete && data.totals.requests > 0) {
+          syncBar.update(data.reading);
+          if (syncBarSlot.childNodes.length !== 1 || syncBarSlot.firstChild !== syncBar.element) {
+            syncBarSlot.replaceChildren(syncBar.element);
+          }
+        } else if (syncBarSlot.childNodes.length > 0) {
+          syncBarSlot.replaceChildren();
+        }
+        failureNoticeSlot.replaceChildren(
           ...hostFailures.map((failure) =>
             h(
               document,
@@ -1793,12 +1820,19 @@ export function createUsageStatisticsPage(
             !sameHostFailures(prevFailures, failures) ||
             !sameStringList(prevPending, pending);
           if (noticesChanged) renderNotices(merged);
-          if (
-            merged.totals.requests === 0 &&
-            (prevResult.reading.complete && prevPending.length === 0) !==
-              (merged.reading.complete && pending.length === 0)
-          ) {
-            renderBody(merged);
+          if (merged.totals.requests === 0) {
+            if (
+              prevResult.reading.complete !== merged.reading.complete ||
+              (prevResult.reading.complete && prevPending.length === 0) !==
+                (merged.reading.complete && pending.length === 0)
+            ) {
+              renderBody(merged);
+            } else if (
+              !merged.reading.complete &&
+              !sameUsageReading(prevResult.reading, merged.reading)
+            ) {
+              showColdLoading(merged.reading, false);
+            }
           }
           return;
         }

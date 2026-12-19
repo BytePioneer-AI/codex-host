@@ -55,16 +55,24 @@ export function createPluginsNavigation(doc: Document, selectPanel: () => void) 
     }
   };
 
+  // Nonzero while a Host snapshot, not the user, sets the selection: restoring
+  // the page selected before a reload, or leaving a page that was disabled.
+  let reconcilingDepth = 0;
   const reconcile = (pages: readonly HostExtensionInstallation[]) => {
     const { hasUpdates } = store.getSnapshot();
     const selectedPage = pages.find((page) => page.id === selectedPageId) ?? null;
     selectedPageId = selectedPage?.id ?? null;
     saveSelectedPageId(selectedPageId);
-    store.set({
-      pages,
-      selectedPage,
-      hasUpdates,
-    });
+    reconcilingDepth += 1;
+    try {
+      store.set({
+        pages,
+        selectedPage,
+        hasUpdates,
+      });
+    } finally {
+      reconcilingDepth -= 1;
+    }
   };
 
   const checkUpdates = async (): Promise<void> => {
@@ -146,6 +154,9 @@ export function createPluginsNavigation(doc: Document, selectPanel: () => void) 
 
   return {
     store,
+    get reconciling() {
+      return reconcilingDepth > 0;
+    },
     selectPage,
     setHasUpdates,
     open: (page: HostExtensionInstallation | null = null) => {

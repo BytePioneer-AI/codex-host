@@ -13,6 +13,7 @@ import {
   groupUtf8ByteLength,
   normalizeGroupFormerThreadIds,
   resolveGroupMaxAgentHops,
+  resolveGroupRoomAvatar,
 } from "./group-chat-pure.js";
 import {
   harnessConfigurationStateSchema,
@@ -232,7 +233,10 @@ const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
     title: nonblankString,
-    avatar: groupRoomAvatarSchema.optional(),
+    avatar: z
+      .string()
+      .transform((value) => resolveGroupRoomAvatar(value))
+      .optional(),
     defaultCwd: nonblankString,
     projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),

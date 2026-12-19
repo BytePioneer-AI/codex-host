@@ -279,7 +279,7 @@ button.crumb:hover {
 }
 
 :global([data-split-pane="true"]) .body .composerSeat {
-  --dsh-composer-card-max-width: min(calc(100% - 20px), 952px);
+  --dsh-composer-card-max-width: min(calc(100% - 20px), 780px);
 }
 
 :global([data-split-pane="true"]) .widthHandle {
@@ -853,7 +853,7 @@ button.crumb:hover {
      the seat because it is the chain's only shared ancestor — fallback and
      elected overlay are siblings — and custom properties inherit down to
      whichever entry is mounted. */
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
+  --dsh-composer-card-max-width: min(calc(var(--dsh-chat-content-width) - 16px), 780px);
   --dsh-composer-text-max-height: 336px;
 }
 
@@ -926,7 +926,7 @@ button.crumb:hover {
 }
 
 .embeddedBody .composerSeat {
-  --dsh-composer-card-max-width: min(calc(100% - 16px), 952px);
+  --dsh-composer-card-max-width: min(calc(100% - 16px), 780px);
 }
 
 .scrollBody {

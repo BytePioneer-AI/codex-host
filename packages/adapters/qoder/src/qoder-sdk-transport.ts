@@ -273,7 +273,9 @@ export class QoderSession implements HarnessSession {
     this.#sessionId = options.sessionId;
     this.#cwd = options.cwd;
     this.#catalog = options.catalog;
-    this.#getSessionMessages = options.getSessionMessages ?? runtime.sdk.getSessionMessages;
+    this.#getSessionMessages =
+      options.getSessionMessages ??
+      (async (...args) => (await runtime.loadSdk()).getSessionMessages(...args));
     this.#onClosed = options.onClosed;
 
     const nativeRef: NativeSessionRef = nativeSessionRefSchema.parse({

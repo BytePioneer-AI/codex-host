@@ -1,13 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
-import {
-  Button,
-  IconCheckCircleOutlineRegular,
-  IconCheckOutlineRegular,
-  IconChevronRightOutlineRegular,
-  IconCopyOutlineRegular,
-  IconRightUpOutlineRegular,
-  SegmentedControl,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { Check, CheckCircle2, Copy, ExternalLink, KeyRound, Power, Zap } from "lucide-react";
+import { Button, DisclosureRow } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   webRelayHostSchema,
@@ -72,12 +65,13 @@ export function RelayControl({
   kind,
   relay,
   protocol,
-  onProtocolChange,
+  onProtocolChange: _onProtocolChange,
   busy,
   onChange,
   onRefresh,
   onOpenV2Migration,
   v2MigrationPeerHint,
+  children,
   t,
 }: {
   kind: WebRelayKind;
@@ -89,6 +83,7 @@ export function RelayControl({
   onRefresh(): void;
   onOpenV2Migration?: (() => void) | undefined;
   v2MigrationPeerHint?: string | undefined;
+  children?: ReactNode;
   t: PropsLocale<"codexhostImport">["t"];
 }): ReactNode {
   const adapter = useConnectDevicesAdapter();
@@ -100,7 +95,6 @@ export function RelayControl({
   const hostname = official ? relay.officialHostname : relay.customHostname;
   const quotaUntil = current ? relay.quotaUntil : undefined;
   const blocked = relay.enabled && !current;
-  const protocolControlId = useId();
 
   // Relay v1 self-hosted & official fields
   const savedDomain = relay.customHost?.startsWith("relay.")
@@ -138,7 +132,6 @@ export function RelayControl({
   const v2UrlInputId = useId();
   const v2UrlHint = useId();
   const v2PinHint = useId();
-  const v2ManualPanelId = useId();
 
   useEffect(() => {
     if (installCmdCopied === "idle") return;
@@ -159,7 +152,12 @@ export function RelayControl({
     isIpLiteralUrl(parsedV2?.relayUrl ?? trimmedV2Url);
   const v2ManualExpanded =
     v2ManualOpen || invalidV2Pin || (state.status === "off" && state.reason === "unauthorized");
-  const showSelfHostedV2Steps = isV2 && !official && state.status === "off";
+  const showOfficialV2OffSummary =
+    isV2 &&
+    official &&
+    state.status === "off" &&
+    state.reason === undefined &&
+    quotaUntil === undefined;
   const showStatusLine =
     !isV2 || state.status !== "off" || state.reason !== undefined || quotaUntil !== undefined;
 
@@ -231,39 +229,19 @@ export function RelayControl({
       data-relay-status={state.status}
       data-relay-protocol={protocol}
     >
-      <div className={css.protocolSwitchRow}>
-        <SegmentedControl<WebRelayProtocol>
-          id={protocolControlId}
-          label={t("connectDevices.relay.protocolLabel")}
-          value={protocol}
-          disabled={busy || relay.enabled}
-          className={css.protocolControl}
-          options={[
-            { value: "v2", label: t("connectDevices.relay.protocolV2") },
-            { value: "v1", label: t("connectDevices.relay.protocolV1") },
-          ]}
-          onChange={onProtocolChange}
-        />
-        <p className={css.meta}>
-          {t(isV2 ? "connectDevices.relay.protocolV2Desc" : "connectDevices.relay.protocolV1Desc")}
-        </p>
-      </div>
-
-      <div
-        id={`${protocolControlId}-${protocol}-panel`}
-        role="tabpanel"
-        aria-labelledby={`${protocolControlId}-${protocol}`}
-        className={css.connectionHelp}
-      >
+      <div className={css.connectionHelp}>
         {activeAddressLabel && (
           <p className={css.meta}>
             {t("connectDevices.selfRelay.address", { host: activeAddressLabel })}
           </p>
         )}
         {blocked && <p className={css.notice}>{t("connectDevices.relay.closeFirst")}</p>}
+        {showOfficialV2OffSummary && (
+          <p className={css.notice}>{t("connectDevices.relay.v2Off")}</p>
+        )}
         {showStatusLine && (
           <p className={usable ? css.ready : css.notice} role="status">
-            {usable && <IconCheckCircleOutlineRegular />}
+            {usable && <CheckCircle2 size={15} strokeWidth={1.7} />}
             <span>{message}</span>
           </p>
         )}
@@ -333,11 +311,17 @@ export function RelayControl({
                         );
                       }}
                     >
-                      {installCmdCopied === "copied" ? (
-                        <IconCheckOutlineRegular size={13} />
-                      ) : (
-                        <IconCopyOutlineRegular size={13} />
-                      )}
+                      <span
+                        key={installCmdCopied === "copied" ? "check" : "copy"}
+                        className={css.copyIconPop}
+                        aria-hidden="true"
+                      >
+                        {installCmdCopied === "copied" ? (
+                          <Check size={13} strokeWidth={1.7} />
+                        ) : (
+                          <Copy size={13} strokeWidth={1.7} />
+                        )}
+                      </span>
                       <span>
                         {t(
                           installCmdCopied === "copied"
@@ -390,12 +374,18 @@ export function RelayControl({
                       disabled={busy || blocked || !validV2Url || invalidV2Pin}
                       aria-busy={busy}
                     >
-                      {t(busy ? "connectDevices.preparing" : "connectDevices.relay.enable")}
+                      {t(
+                        busy
+                          ? "connectDevices.preparing"
+                          : official
+                            ? "connectDevices.relay.enableOfficial"
+                            : "connectDevices.relay.enable",
+                      )}
                     </Button>
                   </div>
                   {v2ParsedFromLink && !invalidV2Url && (
                     <p className={css.ready}>
-                      <IconCheckCircleOutlineRegular />
+                      <CheckCircle2 size={15} strokeWidth={1.7} />
                       <span>{t("connectDevices.selfRelay.v2LinkParsed")}</span>
                     </p>
                   )}
@@ -404,24 +394,18 @@ export function RelayControl({
                       {t("connectDevices.selfRelay.v2InvalidUrl")}
                     </p>
                   )}
-                  <div className={css.v2ManualDisclosure}>
-                    <button
-                      type="button"
-                      className={css.v2ManualToggle}
-                      aria-expanded={v2ManualExpanded}
-                      aria-controls={v2ManualPanelId}
-                      onClick={() => setV2ManualOpen((open) => !open)}
-                      data-self-relay-manual-toggle=""
+                  <div className={css.v2ManualDisclosure} data-self-relay-manual-toggle="">
+                    <DisclosureRow
+                      icon={<KeyRound size={13} strokeWidth={1.7} />}
+                      title={t("connectDevices.selfRelay.v2ManualKeyToggle")}
+                      open={v2ManualExpanded}
+                      expandable
+                      expandOnRowClick
+                      onToggle={() => setV2ManualOpen((open) => !open)}
+                      rowClassName={css.v2ManualRow}
+                      titleClassName={css.v2ManualTitle}
                     >
-                      <IconChevronRightOutlineRegular
-                        size={13}
-                        className={v2ManualExpanded ? css.v2ManualChevronOpen : css.v2ManualChevron}
-                        aria-hidden="true"
-                      />
-                      <span>{t("connectDevices.selfRelay.v2ManualKeyToggle")}</span>
-                    </button>
-                    {v2ManualExpanded && (
-                      <div id={v2ManualPanelId} className={css.v2ManualFields}>
+                      <div className={css.v2ManualFields}>
                         <label className={`${css.relayField} ${css.notice}`}>
                           {t("connectDevices.selfRelay.v2AccessKey")}
                           <input
@@ -470,7 +454,7 @@ export function RelayControl({
                           </>
                         )}
                       </div>
-                    )}
+                    </DisclosureRow>
                   </div>
                 </div>
               </div>
@@ -613,23 +597,42 @@ export function RelayControl({
                   }
                   aria-busy={busy}
                 >
-                  {t(busy ? "connectDevices.preparing" : "connectDevices.relay.enable")}
+                  {t(
+                    busy
+                      ? "connectDevices.preparing"
+                      : official
+                        ? "connectDevices.relay.enableOfficial"
+                        : "connectDevices.relay.enable",
+                  )}
                 </Button>
               </div>
             )}
           </form>
         ) : (
           <>
-            <div className={css.actions}>
-              {!usable && (
+            {children}
+            {usable ? (
+              <div className={css.relayFooterActions}>
+                <button
+                  type="button"
+                  className={css.quietDangerButton}
+                  disabled={busy}
+                  onClick={() => onChange(false, { kind })}
+                >
+                  <Power size={13} strokeWidth={1.7} aria-hidden="true" />
+                  <span>{t("connectDevices.relay.disable")}</span>
+                </button>
+              </div>
+            ) : (
+              <div className={css.actions}>
                 <Button variant="outline" disabled={busy} onClick={onRefresh}>
                   {t("connectDevices.refresh")}
                 </Button>
-              )}
-              <Button variant="outline" disabled={busy} onClick={() => onChange(false, { kind })}>
-                {t("connectDevices.relay.disable")}
-              </Button>
-            </div>
+                <Button variant="outline" disabled={busy} onClick={() => onChange(false, { kind })}>
+                  {t("connectDevices.relay.disable")}
+                </Button>
+              </div>
+            )}
             {current &&
               relay.enabled &&
               !isV2 &&
@@ -637,20 +640,12 @@ export function RelayControl({
               onOpenV2Migration !== undefined && (
                 <div className={css.v2UpgradeCard} data-relay-v2-upgrade-card="">
                   <div className={css.v2UpgradeHeader}>
-                    <svg
-                      width={15}
-                      height={15}
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                    <Zap
+                      size={15}
+                      strokeWidth={1.7}
                       className={css.v2UpgradeIcon}
                       aria-hidden="true"
-                    >
-                      <path d="M13 2L4 14h7l-1 8 10-12h-7l0-8z" />
-                    </svg>
+                    />
                     <span>{t("connectDevices.relay.v2Upgrade.title")}</span>
                   </div>
                   <p className={css.v2UpgradeDescription}>
@@ -662,7 +657,7 @@ export function RelayControl({
                   <div className={css.v2UpgradeActions}>
                     <Button variant="outline" size="sm" disabled={busy} onClick={onOpenV2Migration}>
                       <span>{t("connectDevices.relay.v2Upgrade.cta")}</span>
-                      <IconRightUpOutlineRegular size={13} />
+                      <ExternalLink size={13} strokeWidth={1.7} />
                     </Button>
                   </div>
                 </div>

@@ -1,12 +1,16 @@
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: 1020;
   display: grid;
   place-items: center;
   padding: 40px;
   overflow: hidden;
   touch-action: none;
+}
+
+.backdrop[data-leaving="true"] {
+  pointer-events: none;
 }
 
 .backdropAnnotatable {
@@ -25,7 +29,11 @@
   inset: 0;
   background: var(--dsw-alias-bg-mask-1);
   backdrop-filter: var(--dsw-mask-blur);
-  animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out);
+  animation: lightbox-fade var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.backdrop[data-leaving="true"] .mask {
+  animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
 }
 
 .image {
@@ -37,20 +45,35 @@
   background: var(--dsw-specific-input-major);
   border: 0;
   box-shadow: var(--dsw-elevation-prominent);
-  animation: lightbox-zoom 220ms var(--dsw-ease-out);
+  animation: lightbox-zoom 220ms var(--dsw-ease-out) backwards;
 }
 
-.close {
+.fallback {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+}
+
+.backdrop[data-leaving="true"] .fallback {
+  animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
+}
+
+.backdrop[data-leaving="true"] .image {
+  animation: lightbox-zoom-out 160ms var(--dsw-ease-in) both;
+}
+
+.close,
+.navButton {
   position: fixed;
-  top: 20px;
-  right: 20px;
   z-index: 6;
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
+  padding: 0;
   border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
-  border-radius: 999px;
+  border-radius: var(--dsw-radius-pill);
   corner-shape: round;
   background: var(--dsw-specific-input-major);
   color: var(--dsw-alias-label-primary);
@@ -62,15 +85,61 @@
     transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
 }
 
+.close {
+  top: max(20px, env(safe-area-inset-top, 20px));
+  right: 20px;
+}
+
+.navButton {
+  top: 50%;
+  width: 38px;
+  height: 38px;
+  transform: translateY(-50%);
+}
+
+.navPrev {
+  left: 20px;
+}
+
+.navNext {
+  right: 20px;
+}
+
+.counter {
+  position: fixed;
+  bottom: max(20px, env(safe-area-inset-bottom, 20px));
+  left: 50%;
+  z-index: 6;
+  padding: 5px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2-darkmode-thin);
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-specific-input-major);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsw-font-xxs-12-font-size);
+  line-height: var(--dsw-font-xxs-12-line-height);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--dsw-elevation-panel);
+  transform: translateX(-50%);
+}
+
+.backdrop[data-leaving="true"] .close,
+.backdrop[data-leaving="true"] .navButton,
+.backdrop[data-leaving="true"] .counter {
+  animation: lightbox-fade-out 160ms var(--dsw-ease-in) both;
+}
+
 @media (pointer: coarse) {
-  .close {
+  .close,
+  .navButton {
     width: 44px;
     height: 44px;
   }
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .close:hover {
+  .close:hover,
+  .navButton:hover {
     background: var(--dsw-alias-interactive-bg-hover-solid);
   }
 }
@@ -79,7 +148,12 @@
   transform: scale(var(--dsw-press-scale-sm));
 }
 
-.close:focus-visible {
+.navButton:active {
+  transform: translateY(-50%) scale(var(--dsw-press-scale-sm));
+}
+
+.close:focus-visible,
+.navButton:focus-visible {
   outline: var(--dsw-focus-ring-width) solid
     var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 3px;
@@ -94,6 +168,12 @@
   }
 }
 
+@keyframes lightbox-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
 @keyframes lightbox-zoom {
   from {
     opacity: 0;
@@ -105,13 +185,28 @@
   }
 }
 
+@keyframes lightbox-zoom-out {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mask,
-  .image {
+  .image,
+  .fallback,
+  .backdrop[data-leaving="true"] .mask,
+  .backdrop[data-leaving="true"] .image,
+  .backdrop[data-leaving="true"] .fallback,
+  .backdrop[data-leaving="true"] .close,
+  .backdrop[data-leaving="true"] .navButton,
+  .backdrop[data-leaving="true"] .counter {
     animation: none;
   }
 
-  .close {
+  .close,
+  .navButton {
     transition: none;
   }
 }

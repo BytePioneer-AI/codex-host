@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type RefObject } from "react";
+import { ChevronRight, EyeOff, RefreshCw } from "lucide-react";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
-import { DisclosureRow, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
+import { DisclosureRow, MenuSurface, Switch } from "@deepseek-ai/dsh-client-ui-primitives";
 import {
   formatAccountCreditBalance,
   formatAccountCreditsCompactCountdown,
@@ -18,6 +19,8 @@ import css from "./QuotaFloatingOrb.module.css";
 type QuotaOrbPopoverProps = Pick<PropsLocale<"codexhostImport">, "t"> & {
   /** Anchored, viewport-clamped position assigned by the parent dock layout. */
   readonly style: CSSProperties;
+  readonly animateSide: "top" | "bottom" | "left" | "right";
+  readonly leaving?: boolean;
   readonly popoverRef: RefObject<HTMLDivElement | null>;
   readonly locale: string;
   readonly nowMs: number;
@@ -57,6 +60,8 @@ function accountHeadingDetail(
 export function QuotaOrbPopover({
   t,
   style,
+  animateSide,
+  leaving = false,
   popoverRef,
   locale,
   nowMs,
@@ -73,9 +78,12 @@ export function QuotaOrbPopover({
 }: QuotaOrbPopoverProps) {
   const [hiddenSectionOpen, setHiddenSectionOpen] = useState(false);
   return (
-    <div
+    <MenuSurface
       ref={popoverRef}
       className={css.popover}
+      animateSide={animateSide}
+      animateAlign="center"
+      leaving={leaving}
       data-quota-orb-popover=""
       role="dialog"
       aria-label={t("opsStrip.popoverTitle")}
@@ -96,15 +104,11 @@ export function QuotaOrbPopover({
             disabled={refreshing}
             onClick={() => runFetch({ refresh: true })}
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.61M13.5 2.75v2.75h-2.75" />
-            </svg>
+            <RefreshCw size={13} strokeWidth={1.7} aria-hidden="true" />
           </button>
           <button type="button" className={css.linkAction} onClick={openAccounts}>
             <span>{t("opsStrip.manageAccounts")}</span>
-            <svg className={css.chevron} viewBox="0 0 12 12" aria-hidden="true">
-              <path d="M4.5 2.75L7.75 6 4.5 9.25" />
-            </svg>
+            <ChevronRight size={12} strokeWidth={1.7} className={css.chevron} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -215,11 +219,12 @@ export function QuotaOrbPopover({
           <div className={css.hiddenSection} data-quota-orb-hidden-section="">
             <DisclosureRow
               icon={
-                <svg className={css.hiddenSectionIcon} viewBox="0 0 16 16" aria-hidden="true">
-                  <path d="M1.75 8S4.05 3.75 8 3.75 14.25 8 14.25 8 11.95 12.25 8 12.25 1.75 8 1.75 8Z" />
-                  <circle cx="8" cy="8" r="1.9" />
-                  <path d="M2.5 2.5l11 11" />
-                </svg>
+                <EyeOff
+                  size={13}
+                  strokeWidth={1.7}
+                  className={css.hiddenSectionIcon}
+                  aria-hidden="true"
+                />
               }
               title={t("opsStrip.orbHiddenSection")}
               // With every account hidden this section is the only content, so it opens
@@ -259,6 +264,6 @@ export function QuotaOrbPopover({
           {t("opsStrip.orbHide")}
         </button>
       </div>
-    </div>
+    </MenuSurface>
   );
 }

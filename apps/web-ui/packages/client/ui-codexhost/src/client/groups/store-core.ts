@@ -399,6 +399,7 @@ export class GroupStoreCore {
     string,
     { readonly seq: number; readonly showInSidebar: boolean; baseline: boolean }
   >();
+  private readonly memberVisibilityChains = new Map<string, Promise<void>>();
   private memberVisibilitySeq = 0;
   /** Per-room reading scroll memory so revisiting a group restores where the reader left off. */
   private scrollStateByRoom = new Map<string, GroupScrollState>();
@@ -1012,7 +1013,26 @@ export class GroupStoreCore {
       baseline,
     });
     this.patchMemberVisibilityLocal(params.roomId, params.memberId, params.showInSidebar);
+
+    const prevChain = this.memberVisibilityChains.get(key);
+    let releaseChain!: () => void;
+    const currentChain = new Promise<void>((resolve) => {
+      releaseChain = resolve;
+    });
+    const nextChain = prevChain !== undefined ? prevChain.then(() => currentChain) : currentChain;
+    this.memberVisibilityChains.set(key, nextChain);
+
+    if (prevChain !== undefined) {
+      await prevChain;
+    }
     try {
+      if (this.deletedRoomIds.has(params.roomId)) {
+        const latest = this.pendingMemberVisibility.get(key);
+        if (latest !== undefined && latest.seq === seq) {
+          this.pendingMemberVisibility.delete(key);
+        }
+        throw new Error("Group room was deleted");
+      }
       const { room } = await groupsApi.updateMember(params);
       const latest = this.pendingMemberVisibility.get(key);
       if (latest !== undefined) {
@@ -1034,6 +1054,11 @@ export class GroupStoreCore {
         this.patchMemberVisibilityLocal(params.roomId, params.memberId, latest.baseline);
       }
       throw error;
+    } finally {
+      releaseChain();
+      if (this.memberVisibilityChains.get(key) === nextChain) {
+        this.memberVisibilityChains.delete(key);
+      }
     }
   }
 
@@ -1795,6 +1820,9 @@ export class GroupStoreCore {
     this.deletedRoomIds.add(roomId);
     for (const key of this.pendingMemberVisibility.keys()) {
       if (key.startsWith(`${roomId}\0`)) this.pendingMemberVisibility.delete(key);
+    }
+    for (const key of this.memberVisibilityChains.keys()) {
+      if (key.startsWith(`${roomId}\0`)) this.memberVisibilityChains.delete(key);
     }
     this.chatRuntime?.leaderQueue.clearRoom(roomId);
     this.leaderErrorRawByRoom.delete(roomId);

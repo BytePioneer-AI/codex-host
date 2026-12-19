@@ -65,6 +65,7 @@ export interface GroupMemberManagementProps {
   readonly canAddMembers: boolean;
   readonly addMemberDisabled?: boolean | undefined;
   readonly addMemberDisabledReason?: string | undefined;
+  readonly actionsDisabled?: boolean | undefined;
   readonly onOpenAddMember: () => void;
   readonly onJumpMemberThread: (member: GroupMember) => void;
   readonly onRequestRemoveMember: (member: GroupMember) => void;
@@ -234,6 +235,7 @@ export function GroupMemberManagement({
   canAddMembers,
   addMemberDisabled = false,
   addMemberDisabledReason,
+  actionsDisabled = false,
   onOpenAddMember,
   onJumpMemberThread,
   onRequestRemoveMember,
@@ -257,6 +259,7 @@ export function GroupMemberManagement({
   const [memberErrors, setMemberErrors] = useState<Record<string, string>>({});
 
   const inspectSeqRef = useRef(0);
+  const visibilityToggleSeqRef = useRef<Map<string, number>>(new Map());
   const savedTimersRef = useRef<Map<string, number>>(new Map());
   const activeRoomIdRef = useRef(room.roomId);
   activeRoomIdRef.current = room.roomId;
@@ -406,17 +409,37 @@ export function GroupMemberManagement({
     if (!memberSidebarVisibilitySupported || savingNameId === member.memberId) {
       return;
     }
+    const targetRoomId = room.roomId;
+    const seq = (visibilityToggleSeqRef.current.get(member.memberId) ?? 0) + 1;
+    visibilityToggleSeqRef.current.set(member.memberId, seq);
     setMemberErrors((prev) => {
       const { [member.memberId]: _cleared, ...rest } = prev;
       return rest;
     });
     try {
       await groupStore.updateMember({
-        roomId: room.roomId,
+        roomId: targetRoomId,
         memberId: member.memberId,
         showInSidebar: !isGroupMemberVisibleInSidebar(member),
       });
+      if (
+        activeRoomIdRef.current !== targetRoomId ||
+        visibilityToggleSeqRef.current.get(member.memberId) !== seq
+      ) {
+        return;
+      }
+      setMemberErrors((prev) => {
+        if (!(member.memberId in prev)) return prev;
+        const { [member.memberId]: _cleared, ...rest } = prev;
+        return rest;
+      });
     } catch (err: unknown) {
+      if (
+        activeRoomIdRef.current !== targetRoomId ||
+        visibilityToggleSeqRef.current.get(member.memberId) !== seq
+      ) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       setMemberErrors((prev) => ({ ...prev, [member.memberId]: message }));
     }
@@ -820,7 +843,11 @@ export function GroupMemberManagement({
                         className={css.actionIconBtn}
                         aria-label={t("member.openThread")}
                         data-member-open-thread={member.memberId}
-                        onClick={() => onJumpMemberThread(member)}
+                        disabled={actionsDisabled}
+                        onClick={() => {
+                          if (actionsDisabled) return;
+                          onJumpMemberThread(member);
+                        }}
                       >
                         <OpenThreadIcon />
                       </button>

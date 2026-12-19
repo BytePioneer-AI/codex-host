@@ -14,7 +14,7 @@ describe.runIf(process.env.CODEXHOST_COPILOT_NATIVE_TEST === "1")(
     it("offers Auto without a concrete model list, rejects unavailable settings, and keeps native configuration across resume", async () => {
       const cwd = await realpath(await mkdtemp(path.join(os.tmpdir(), "copilot-model-native-")));
       const adapter = new CopilotAdapter({ ...process.env });
-      const inspector = createCopilotClient({ cwd, environment: process.env });
+      const inspector = await createCopilotClient({ cwd, environment: process.env });
       let nativeId: string | undefined;
       try {
         await inspector.start();

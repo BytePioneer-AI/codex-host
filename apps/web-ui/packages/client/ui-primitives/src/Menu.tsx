@@ -13,7 +13,12 @@ import { SearchField } from "./SearchField.tsx";
 import { ShortcutKeys } from "./ShortcutKeys.tsx";
 import { MenuSurface } from "./MenuSurface.tsx";
 import { PhoneSidebarView, usePhoneSidebar } from "./PhoneSidebarView.tsx";
+import { SlidingListHighlight } from "./SlidingListHighlight.tsx";
+import { usePresenceExit } from "./usePresenceExit.ts";
 import css from "./Menu.module.css";
+
+const MENU_EXIT_MS = 140;
+const SUBMENU_EXIT_MS = 120;
 
 /** Return the deepest focused element, piercing open Shadow Roots when mounted inside one. */
 function deepActiveElement(): Element | null {
@@ -130,6 +135,7 @@ export function MenuItemButton({
         type="button"
         role="menuitem"
         className={clsx(css.item, danger && css.danger)}
+        data-danger={danger ? "" : undefined}
         disabled={disabled}
         aria-keyshortcuts={shortcut?.aria}
         onClick={onSelect}
@@ -156,11 +162,105 @@ function isLabel(entry: MenuEntry): entry is MenuLabel {
 
 const MENU_ITEM_SELECTOR =
   'button[role="menuitem"], button[role="menuitemcheckbox"], button[role="menuitemradio"]';
+const MAIN_SLIDE_ITEM_SELECTOR =
+  'button[role="menuitem"]:not([data-menu-submenu-item]), button[role="menuitemcheckbox"]:not([data-menu-submenu-item]), button[role="menuitemradio"]:not([data-menu-submenu-item])';
+const SUBMENU_SLIDE_ITEM_SELECTOR =
+  'button[role="menuitem"][data-menu-submenu-item], button[role="menuitemcheckbox"][data-menu-submenu-item], button[role="menuitemradio"][data-menu-submenu-item]';
 const ENABLED_MENU_ITEM_SELECTOR =
   'button[role="menuitem"]:not(:disabled), button[role="menuitemcheckbox"]:not(:disabled), button[role="menuitemradio"]:not(:disabled)';
 
 function isMenuItemRole(role: string | null): boolean {
   return role === "menuitem" || role === "menuitemcheckbox" || role === "menuitemradio";
+}
+
+function MenuSubmenu({
+  open,
+  items,
+  compact,
+  dense,
+  phoneView,
+  side,
+  selectedId,
+  selectedIds,
+  selection,
+  onSelect,
+  onAfterSelect,
+}: {
+  open: boolean;
+  items: readonly MenuItem[];
+  compact: boolean;
+  dense: boolean;
+  phoneView: boolean;
+  side: "bottom" | "top" | "right";
+  selectedId: string | undefined;
+  selectedIds: readonly string[] | undefined;
+  selection: "check" | "fill";
+  onSelect: ((id: string) => void) | undefined;
+  onAfterSelect: () => void;
+}) {
+  const { mounted, leaving } = usePresenceExit(open && !phoneView, SUBMENU_EXIT_MS);
+  const show = phoneView ? open : mounted;
+  if (!show) return null;
+
+  return (
+    <MenuSurface
+      compact={compact}
+      animateSide={phoneView ? undefined : "right"}
+      animateAlign={phoneView ? undefined : side === "top" ? "end" : "start"}
+      leaving={phoneView ? false : leaving}
+      className={clsx(css.submenu, dense && css.denseList, compact && css.compactList)}
+      role="menu"
+      onPointerOver={(event) => event.stopPropagation()}
+      onPointerMove={(event) => event.stopPropagation()}
+    >
+      <SlidingListHighlight
+        className={css.submenuRows}
+        role="presentation"
+        itemSelector={SUBMENU_SLIDE_ITEM_SELECTOR}
+        indicatorClassName={css.slideIndicator}
+        disabled={phoneView || leaving}
+      >
+        {items.map((sub) => {
+          const subSelected = sub.id === selectedId || selectedIds?.includes(sub.id) === true;
+          const subRole = sub.role ?? "menuitem";
+          const subCheckable = subRole === "menuitemcheckbox" || subRole === "menuitemradio";
+          return (
+            <button
+              key={sub.id}
+              type="button"
+              role={subRole}
+              data-menu-submenu-item=""
+              data-danger={sub.danger === true ? "" : undefined}
+              className={clsx(
+                css.item,
+                subSelected && (selection === "fill" ? css.selectedFill : css.selected),
+                sub.danger === true && css.danger,
+              )}
+              disabled={sub.disabled}
+              aria-checked={subCheckable ? subSelected : undefined}
+              aria-keyshortcuts={sub.shortcut?.aria}
+              onClick={() => {
+                if (leaving) return;
+                onSelect?.(sub.id);
+                onAfterSelect();
+              }}
+            >
+              {sub.icon !== undefined && <span className={css.itemIcon}>{sub.icon}</span>}
+              <span className={css.itemLabel}>{sub.label}</span>
+              {sub.shortcut !== undefined && (
+                <span aria-hidden="true" className={css.shortcut}>
+                  <ShortcutKeys keys={sub.shortcut.keys} className={css.shortcutKeys} />
+                </span>
+              )}
+              {subSelected && selection === "check" && (
+                <IconCheckOutlineRegular className={css.check} />
+              )}
+            </button>
+          );
+        })}
+      </SlidingListHighlight>
+    </MenuSurface>
+  );
 }
 
 /** Unplaced portal list: hidden but laid out at a fixed origin so offsetWidth/offsetHeight are real. */
@@ -345,6 +445,15 @@ export function Menu({
   } | null>(null);
   const fixedPlacementRef = useRef(fixedPlacement);
   fixedPlacementRef.current = fixedPlacement;
+  const lastPlacementRef = useRef(fixedPlacement);
+  if (fixedPlacement !== null) lastPlacementRef.current = fixedPlacement;
+  const { mounted: floatingMounted, leaving: menuLeaving } = usePresenceExit(
+    open && !phoneView,
+    MENU_EXIT_MS,
+  );
+  useEffect(() => {
+    if (!floatingMounted) lastPlacementRef.current = null;
+  }, [floatingMounted]);
   const { arm: armClose, cancel: cancelClose } = usePointerGrace(onClose);
   useBackDismiss(listRef, open && !phoneView, () => {
     if (openSubmenuId !== null) {
@@ -692,6 +801,7 @@ export function Menu({
             selected && (selection === "fill" ? css.selectedFill : css.selected),
             entry.danger === true && css.danger,
           )}
+          data-danger={entry.danger === true ? "" : undefined}
           disabled={entry.disabled}
           aria-checked={checkable ? selected : undefined}
           aria-keyshortcuts={entry.shortcut?.aria}
@@ -705,6 +815,7 @@ export function Menu({
               : undefined
           }
           onClick={() => {
+            if (menuLeaving) return;
             if (hasSub) {
               setOpenSubmenuId((current) => (phoneView && current === entry.id ? null : entry.id));
               return;
@@ -731,48 +842,20 @@ export function Menu({
             <IconCheckOutlineRegular className={css.check} />
           )}
         </button>
-        {subOpen && entry.submenu !== undefined && (
-          <MenuSurface
+        {hasSub && entry.submenu !== undefined && (
+          <MenuSubmenu
+            open={subOpen}
+            items={entry.submenu}
             compact={compact}
-            className={clsx(css.submenu, dense && css.denseList, compact && css.compactList)}
-            role="menu"
-          >
-            {entry.submenu.map((sub) => {
-              const subSelected = sub.id === selectedId || selectedIds?.includes(sub.id) === true;
-              const subRole = sub.role ?? "menuitem";
-              const subCheckable = subRole === "menuitemcheckbox" || subRole === "menuitemradio";
-              return (
-                <button
-                  key={sub.id}
-                  type="button"
-                  role={subRole}
-                  className={clsx(
-                    css.item,
-                    subSelected && (selection === "fill" ? css.selectedFill : css.selected),
-                    sub.danger === true && css.danger,
-                  )}
-                  disabled={sub.disabled}
-                  aria-checked={subCheckable ? subSelected : undefined}
-                  aria-keyshortcuts={sub.shortcut?.aria}
-                  onClick={() => {
-                    onSelect?.(sub.id);
-                    refocusAfterSelection();
-                  }}
-                >
-                  {sub.icon !== undefined && <span className={css.itemIcon}>{sub.icon}</span>}
-                  <span className={css.itemLabel}>{sub.label}</span>
-                  {sub.shortcut !== undefined && (
-                    <span aria-hidden="true" className={css.shortcut}>
-                      <ShortcutKeys keys={sub.shortcut.keys} className={css.shortcutKeys} />
-                    </span>
-                  )}
-                  {subSelected && selection === "check" && (
-                    <IconCheckOutlineRegular className={css.check} />
-                  )}
-                </button>
-              );
-            })}
-          </MenuSurface>
+            dense={dense}
+            phoneView={phoneView}
+            side={effectiveSide}
+            selectedId={selectedId}
+            selectedIds={selectedIds}
+            selection={selection}
+            onSelect={onSelect}
+            onAfterSelect={refocusAfterSelection}
+          />
         )}
       </div>
     );
@@ -795,17 +878,37 @@ export function Menu({
     search?.onChange(value);
   };
 
+  const showList = phoneView ? open : floatingMounted;
+  const effectivePlacement = menuLeaving ? lastPlacementRef.current : fixedPlacement;
+  const effectiveSide = effectivePlacement?.side ?? resolvedSide;
+  const effectivePositioned = menuLeaving
+    ? effectivePlacement !== null || !anchoredPortal
+    : positioned;
+
   const rows = (
     <>
-      <div ref={viewportRef} className={css.viewport} role="presentation">
+      <SlidingListHighlight
+        ref={viewportRef}
+        className={css.viewport}
+        role="presentation"
+        itemSelector={MAIN_SLIDE_ITEM_SELECTOR}
+        indicatorClassName={css.slideIndicator}
+        disabled={phoneView || menuLeaving}
+      >
         {phoneView && phoneSidebarDetails}
         {items.map(renderEntry)}
         {children}
-      </div>
+      </SlidingListHighlight>
       {footer !== undefined && footer.length > 0 && (
-        <div className={css.footer} role="presentation">
+        <SlidingListHighlight
+          className={css.footer}
+          role="presentation"
+          itemSelector={MAIN_SLIDE_ITEM_SELECTOR}
+          indicatorClassName={css.slideIndicator}
+          disabled={phoneView || menuLeaving}
+        >
           {footer.map(renderEntry)}
-        </div>
+        </SlidingListHighlight>
       )}
     </>
   );
@@ -814,9 +917,10 @@ export function Menu({
   // this pre-render in the same commit, so the first painted frame is
   // already at the final position (with getAnchorRect returning null the
   // list simply stays hidden).
-  const list = open && (
+  const list = showList && (
     <MenuSurface
       compact={compact}
+      leaving={menuLeaving}
       ref={listRef}
       className={clsx(
         css.list,
@@ -829,12 +933,12 @@ export function Menu({
         align === "end" && !portal && css.alignEnd,
         phoneView && css.phoneList,
       )}
-      style={anchoredPortal ? (fixedPlacement?.style ?? MEASURE_STYLE) : undefined}
+      style={anchoredPortal ? (effectivePlacement?.style ?? MEASURE_STYLE) : undefined}
       role={hasSearch ? undefined : "menu"}
       data-menu-popup={hasSearch ? "" : undefined}
-      data-side={resolvedSide}
+      data-side={effectiveSide}
       data-align={align}
-      data-placed={positioned ? "true" : undefined}
+      data-placed={effectivePositioned ? "true" : undefined}
       // React portals bubble synthetic events through the REACT tree: without
       // this stop, an item click re-fires the anchor row's own onClick
       // (open/toggle) after onSelect. The same bubble is where every row's
@@ -842,12 +946,13 @@ export function Menu({
       // post-selection focus return is decided once here, after the row's
       // own handler ran; a submenu parent only opened its card.
       onClick={(e) => {
+        if (menuLeaving) return;
         e.stopPropagation();
         const row = e.target instanceof Element ? e.target.closest(MENU_ITEM_SELECTOR) : null;
         if (row !== null && row.getAttribute("aria-haspopup") !== "menu") refocusAfterSelection();
       }}
-      onMouseOver={collapseSubmenuFrom}
-      onFocus={collapseSubmenuFrom}
+      onMouseOver={menuLeaving ? undefined : collapseSubmenuFrom}
+      onFocus={menuLeaving ? undefined : collapseSubmenuFrom}
     >
       {search === undefined ? (
         rows
@@ -887,7 +992,7 @@ export function Menu({
 
   const portalContainer = usePortalContainer();
   if (anchoredPortal && anchor === null && getAnchorRect !== undefined) {
-    return open ? createPortal(list, portalContainer) : null;
+    return showList ? createPortal(list, portalContainer) : null;
   }
 
   // Pointer-leave dismissal watches the WRAPPER, not the list: React's

@@ -24,10 +24,7 @@
   background: transparent;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .triggerHeader {
@@ -54,11 +51,12 @@
 }
 
 .trigger:active {
-  transform: scale(0.95);
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .triggerActive {
   border-color: var(--dsw-alias-state-business-primary);
+  /* ui-style-allow: active avatar trigger focus halo */
   box-shadow: 0 0 0 1.5px
     color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent);
 }
@@ -83,10 +81,7 @@
   color: var(--dsw-alias-label-secondary);
   box-shadow: var(--dsw-control-shadow);
   pointer-events: none;
-  transition:
-    opacity var(--dsw-duration-fast) var(--dsw-ease-out),
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out);
+  transition: opacity var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .trigger:hover .triggerEditBadge,
@@ -184,35 +179,35 @@
 @keyframes popIn {
   from {
     opacity: 0;
-    transform: scale(0.96) translateY(-4px);
+    transform: scale(var(--dsw-enter-scale)) translateY(calc(-1 * var(--dsw-enter-offset)));
   }
 }
 
 @keyframes popInUp {
   from {
     opacity: 0;
-    transform: scale(0.96) translateY(4px);
+    transform: scale(var(--dsw-enter-scale)) translateY(var(--dsw-enter-offset));
   }
 }
 
 @keyframes popInRight {
   from {
     opacity: 0;
-    transform: scale(0.96) translateX(-4px);
+    transform: scale(var(--dsw-enter-scale)) translateX(calc(-1 * var(--dsw-enter-offset)));
   }
 }
 
 @keyframes popInLeft {
   from {
     opacity: 0;
-    transform: scale(0.96) translateX(4px);
+    transform: scale(var(--dsw-enter-scale)) translateX(var(--dsw-enter-offset));
   }
 }
 
 @keyframes popOut {
   to {
     opacity: 0;
-    transform: scale(0.97) translateY(-2px);
+    transform: scale(var(--dsw-enter-scale)) translateY(calc(-0.5 * var(--dsw-enter-offset)));
   }
 }
 
@@ -274,10 +269,7 @@
   text-align: left;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 :global(body[data-ds-dark-theme]) .modeCard {
@@ -290,7 +282,7 @@
 }
 
 .modeCard:active {
-  transform: scale(0.985);
+  transform: scale(var(--dsw-press-scale));
 }
 
 .modeCard:focus-visible {
@@ -386,16 +378,14 @@
   width: 100%;
   aspect-ratio: 1;
   padding: 0;
+  /* ui-style-allow: squircle preset tile geometry */
   border-radius: 24%;
   border: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-2);
   overflow: hidden;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    box-shadow var(--dsw-duration-fast) var(--dsw-ease-out),
-    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .presetBtn:hover {
@@ -404,7 +394,7 @@
 }
 
 .presetBtn:active {
-  transform: scale(0.96);
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .presetBtn:focus-visible {
@@ -414,6 +404,7 @@
 
 .presetBtnActive {
   border-color: var(--dsw-alias-state-business-primary);
+  /* ui-style-allow: selected preset ring */
   box-shadow: 0 0 0 2px var(--dsw-alias-state-business-primary);
 }
 
@@ -474,7 +465,7 @@
   }
 
   .tabs [role="tab"] {
-    min-height: 34px;
+    min-height: 44px;
   }
 
   .modeCard {

@@ -217,7 +217,7 @@ export function GroupChatPage({
   loadMoreSessions,
   loadModelCatalog,
   handoffMember,
-  supportsMemberSidebarVisibility,
+  supportsMemberSidebarVisibility = false,
   openFile,
   workspaceSidebarExpanded,
   openWorkspaceSidebar,

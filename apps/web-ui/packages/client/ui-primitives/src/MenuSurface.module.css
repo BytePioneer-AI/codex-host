@@ -1,3 +1,10 @@
+/*
+ * Directional enter/exit overlay motion adapted from AffectUI Popover & Dropdown Menu (Clean):
+ * Copyright (c) 2026 Florian Höller (adfects)
+ * Licensed under the MIT License
+ * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/popover-clean.tsx
+ */
+
 .surface,
 .backing {
   border-radius: var(--dsw-radius-lg);
@@ -14,6 +21,87 @@
 
 .surface {
   anchor-name: var(--dsh-menu-anchor);
+}
+
+/* Optional directional enter animation: grows from the edge attached to its trigger. */
+.surface[data-animate-side] {
+  --dsh-surface-enter-x: 0px;
+  --dsh-surface-enter-y: calc(-1 * var(--dsw-enter-offset));
+  transform-origin: top left;
+  animation: menuSurfaceEnter var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
+}
+
+.surface[data-animate-side="bottom"][data-animate-align="center"] {
+  transform-origin: top center;
+}
+
+.surface[data-animate-side="bottom"][data-animate-align="end"] {
+  transform-origin: top right;
+}
+
+.surface[data-animate-side="top"] {
+  --dsh-surface-enter-y: var(--dsw-enter-offset);
+  transform-origin: bottom left;
+}
+
+.surface[data-animate-side="top"][data-animate-align="center"] {
+  transform-origin: bottom center;
+}
+
+.surface[data-animate-side="top"][data-animate-align="end"] {
+  transform-origin: bottom right;
+}
+
+.surface[data-animate-side="right"] {
+  --dsh-surface-enter-x: calc(-1 * var(--dsw-enter-offset));
+  --dsh-surface-enter-y: 0px;
+  transform-origin: top left;
+}
+
+.surface[data-animate-side="right"][data-animate-align="center"] {
+  transform-origin: center left;
+}
+
+.surface[data-animate-side="right"][data-animate-align="end"] {
+  transform-origin: bottom left;
+}
+
+.surface[data-animate-side="left"] {
+  --dsh-surface-enter-x: var(--dsw-enter-offset);
+  --dsh-surface-enter-y: 0px;
+  transform-origin: top right;
+}
+
+.surface[data-animate-side="left"][data-animate-align="center"] {
+  transform-origin: center right;
+}
+
+.surface[data-animate-side="left"][data-animate-align="end"] {
+  transform-origin: bottom right;
+}
+
+.surface[data-leaving="true"] {
+  pointer-events: none;
+  animation: menuSurfaceExit var(--dsw-duration-fast) var(--dsw-ease-in) both;
+}
+
+@keyframes menuSurfaceEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--dsh-surface-enter-x, 0px), var(--dsh-surface-enter-y, -4px), 0)
+      scale(var(--dsw-enter-scale));
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes menuSurfaceExit {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
 }
 
 /* Filtering only the background keeps nested menus and fixed overlays free of
@@ -53,5 +141,12 @@
     z-index: -1;
     background: var(--dsw-alias-bg-base);
     pointer-events: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surface[data-animate-side],
+  .surface[data-leaving="true"] {
+    animation: none;
   }
 }

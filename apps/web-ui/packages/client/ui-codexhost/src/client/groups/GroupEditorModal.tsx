@@ -46,8 +46,10 @@ import {
   Modal,
   PermissionIconFullAccessRegular,
   RoleBadgeGlyph,
+  SlidingTabs,
   Switch,
   Tooltip,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -355,6 +357,14 @@ function GroupEditorModalContent({
     Readonly<Record<string, GroupEditorCwdInspection>>
   >({});
   const [tab, setTab] = useState<PickerTab>("roles");
+  const pickerTabOptions = useMemo<SlidingTabOption<PickerTab>[]>(
+    () =>
+      (["roles", "harnesses", "existing"] as const).map((key) => ({
+        value: key,
+        label: t(`editor.tab.${key}`),
+      })),
+    [t],
+  );
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
   const [remoteCatalogByHost, setRemoteCatalogByHost] = useState<
@@ -893,9 +903,7 @@ function GroupEditorModalContent({
         : effectiveRoles.filter((role) => {
             if (!query) return true;
             return (
-              role.name.toLowerCase().includes(query) ||
-              role.description.toLowerCase().includes(query) ||
-              role.harnessId.toLowerCase().includes(query)
+              role.name.toLowerCase().includes(query) || role.slug.toLowerCase().includes(query)
             );
           }),
     [activeHostOffline, effectiveRoles, query],
@@ -1842,22 +1850,40 @@ function GroupEditorModalContent({
             ) : null)}
 
           <div className={css.pickerToolbar}>
-            <div className={css.tabs} role="tablist">
-              {(["roles", "harnesses", "existing"] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === key}
-                  className={clsx(css.tab, tab === key && css.tabActive)}
-                  onClick={() => {
-                    userTouchedTabRef.current = true;
-                    setTab(key);
-                  }}
-                >
-                  {t(`editor.tab.${key}`)}
-                </button>
-              ))}
+            <div
+              style={{ display: "contents" }}
+              onPointerDownCapture={(event) => {
+                if (
+                  event.pointerType !== "touch" &&
+                  event.target instanceof Element &&
+                  event.target.closest("[data-st-opt]") !== null
+                ) {
+                  userTouchedTabRef.current = true;
+                }
+              }}
+              onClickCapture={(event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest("[data-st-opt]") !== null
+                ) {
+                  userTouchedTabRef.current = true;
+                }
+              }}
+            >
+              <SlidingTabs
+                className={css.tabs}
+                variant="tray"
+                size="sm"
+                kind="tabs"
+                fullWidth
+                aria-label={t("editor.tab.roles")}
+                value={tab}
+                options={pickerTabOptions}
+                onChange={(key) => {
+                  userTouchedTabRef.current = true;
+                  setTab(key);
+                }}
+              />
             </div>
             <div className={css.searchBox}>
               <IconSearchOutlineRegular size={13} className={css.searchIcon} />
@@ -2661,7 +2687,7 @@ function GroupEditorModalContent({
                     <div className={css.rosterEmpty}>
                       <Users
                         size={28}
-                        strokeWidth={1.5}
+                        strokeWidth={1.7}
                         className={css.rosterEmptyIcon}
                         aria-hidden="true"
                       />
@@ -2686,8 +2712,12 @@ function GroupEditorModalContent({
                         memberManagement.memberSidebarVisibilitySupported
                       }
                       canAddMembers={false}
+                      actionsDisabled={submitting}
                       onOpenAddMember={() => undefined}
-                      onJumpMemberThread={memberManagement.onJumpMemberThread}
+                      onJumpMemberThread={(member) => {
+                        if (submitting) return;
+                        memberManagement.onJumpMemberThread(member);
+                      }}
                       onRequestRemoveMember={memberManagement.onRequestRemoveMember}
                       t={t}
                     />

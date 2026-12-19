@@ -246,14 +246,20 @@ describe("release Host and independent plugin Bundles", () => {
         .filter(({ manifest }) => manifest.surfaces?.includes("desktop") ?? true)
         .map(({ manifest }) => manifest.id);
       expect(pluginAudits.map(({ id }) => id)).toEqual(expectedIds);
-      expect(pluginAudits.find(({ id }) => id === "claude-code").runtimePackages).toContain(
-        "@anthropic-ai/claude-agent-sdk",
-      );
+      for (const [id, packages] of Object.entries({
+        "claude-code": ["@anthropic-ai/claude-agent-sdk"],
+        opencode: ["@opencode-ai/sdk", "@opencode/client"],
+        "qwen-code": ["@qwen-code/sdk"],
+        copilot: ["@microsoft/copilot-sdk"],
+        qoder: ["@qoder-ai/qoder-agent-sdk"],
+        "qoder-cn": ["@qodercn-ai/qodercn-agent-sdk"],
+      })) {
+        const audit = pluginAudits.find((plugin) => plugin.id === id);
+        expect(audit.runtimePackages).toEqual(expect.arrayContaining(packages));
+        for (const sdk of packages) expect(audit.eagerRuntimePackages).not.toContain(sdk);
+      }
       expect(pluginAudits.find(({ id }) => id === "grok").runtimePackages).toContain(
         "@agentclientprotocol/sdk",
-      );
-      expect(pluginAudits.find(({ id }) => id === "opencode").runtimePackages).toEqual(
-        expect.arrayContaining(["@opencode-ai/sdk", "@opencode/client"]),
       );
       expect(pluginAudits.find(({ id }) => id === "deepseek-harness").runtimePackages).toEqual([
         "diff",
@@ -261,9 +267,13 @@ describe("release Host and independent plugin Bundles", () => {
         "zod",
       ]);
       const source = await readFile(path.join(app, "host-runtime.mjs"), "utf8");
-      expect(source).not.toContain("class ClaudeCodeAdapter");
-      expect(source).not.toContain("Claude Code is not installed");
-      expect(source).not.toContain("claude-agent-sdk");
+      expect(source).toMatch(/import\("\.\/host-chunk-/u);
+      for (const file of (await readdir(app)).filter((name) => name.startsWith("host-"))) {
+        const code = await readFile(path.join(app, file), "utf8");
+        expect(code).not.toContain("class ClaudeCodeAdapter");
+        expect(code).not.toContain("Claude Code is not installed");
+        expect(code).not.toContain("claude-agent-sdk");
+      }
       await mkdir(path.dirname(relocated), { recursive: true });
       await rename(app, relocated);
       const requests = [

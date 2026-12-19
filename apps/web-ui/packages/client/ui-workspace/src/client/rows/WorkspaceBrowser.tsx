@@ -125,7 +125,11 @@ import {
 } from "./group-member-tree.ts";
 import { ThreadTreeRows, GroupThreadTreeBranch } from "./ThreadTreeControls.tsx";
 import { AnimatedRows } from "./AnimatedRows.tsx";
-import { navigateSidebar, scheduleSidebarTabStop, syncSidebarTabStop } from "./sidebar-keyboard.ts";
+import {
+  focusSidebarTabStop,
+  navigateSidebar,
+  scheduleSidebarTabStop,
+} from "./sidebar-keyboard.ts";
 import { PinnedSection, type SectionDragInteraction } from "./PinnedSection.tsx";
 import { SessionListError } from "./SessionListError.tsx";
 import { SessionListExpansion } from "./SessionListExpansion.tsx";
@@ -2515,7 +2519,7 @@ function SearchResults({
           role="tree"
           aria-label={t("search.results.aria")}
           ref={treeRef}
-          onFocusCapture={() => syncSidebarTabStop(treeRef.current)}
+          onFocusCapture={(event) => focusSidebarTabStop(treeRef.current, event.target)}
           onKeyDown={navigateSidebar}
         >
           {results.items.map((result) => (
@@ -2683,18 +2687,9 @@ function WorkspaceBrowserContent({
   const mainSessionId = Object.values(list.byId).find(
     (session) => (session.retainedBy.mainView ?? 0) > 0,
   )?.id;
-  const [pendingSelected, setPendingSelected] = useState<
-    { readonly id: SessionId; readonly token: number } | undefined
-  >(undefined);
-  const pendingTokenRef = useRef(0);
-  const pendingOpenFrameRef = useRef<number | null>(null);
-  const lastDispatchedOpenIdRef = useRef<SessionId | undefined>(undefined);
-  const cancelPendingOpen = useCallback(() => {
-    if (pendingOpenFrameRef.current !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(pendingOpenFrameRef.current);
-      pendingOpenFrameRef.current = null;
-    }
-  }, []);
+  const [pendingSelected, setPendingSelected] = useState<{ readonly id: SessionId } | undefined>(
+    undefined,
+  );
   const pendingSelectedId =
     pendingSelected !== undefined &&
     !(mainSessionId === pendingSelected.id && !panelActive) &&
@@ -2720,46 +2715,30 @@ function WorkspaceBrowserContent({
     prevMainSessionRef.current = mainSessionId;
     prevPanelActiveRef.current = panelActive;
     if (pendingSelected === undefined) return;
-    if (mainSessionId === pendingSelected.id && !panelActive) {
-      if (lastDispatchedOpenIdRef.current === pendingSelected.id) {
-        lastDispatchedOpenIdRef.current = undefined;
-      }
+    if (
+      (mainSessionId === pendingSelected.id && !panelActive) ||
+      archivedSessionIds.includes(pendingSelected.id) ||
+      (!prevPanelActive && panelActive) ||
+      (prevMain !== mainSessionId && mainSessionId !== pendingSelected.id)
+    ) {
       setPendingSelected((current) => (current === pendingSelected ? undefined : current));
-      return;
     }
-    if (archivedSessionIds.includes(pendingSelected.id) || (!prevPanelActive && panelActive)) {
-      cancelPendingOpen();
-      setPendingSelected((current) => (current === pendingSelected ? undefined : current));
-      return;
-    }
-    if (prevMain !== mainSessionId && mainSessionId !== pendingSelected.id) {
-      const isStaleDispatchedSettling =
-        pendingOpenFrameRef.current !== null && mainSessionId === lastDispatchedOpenIdRef.current;
-      if (!isStaleDispatchedSettling) {
-        cancelPendingOpen();
-        setPendingSelected((current) => (current === pendingSelected ? undefined : current));
-      }
-    }
-  }, [archivedSessionIds, cancelPendingOpen, mainSessionId, panelActive, pendingSelected]);
-  useEffect(() => () => cancelPendingOpen(), [cancelPendingOpen]);
+  }, [archivedSessionIds, mainSessionId, panelActive, pendingSelected]);
   useEffect(() => {
     if (pendingSelected === undefined) return;
     const timer = window.setTimeout(() => {
-      cancelPendingOpen();
       setPendingSelected((current) => (current === pendingSelected ? undefined : current));
     }, 2_000);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [cancelPendingOpen, pendingSelected]);
+  }, [pendingSelected]);
   const guardedStartSession = useCallback(
     (workspaceId?: WorkspaceId, options?: { readonly sectionId?: string }): void => {
-      cancelPendingOpen();
-      lastDispatchedOpenIdRef.current = undefined;
       setPendingSelected(undefined);
       startSession(workspaceId, options);
     },
-    [cancelPendingOpen, startSession],
+    [startSession],
   );
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating. Read live deps through
@@ -2767,21 +2746,17 @@ function WorkspaceBrowserContent({
   const guardedOpenDepsRef = useRef({
     acknowledgeCompletionsRead,
     archivedSessionIds,
-    mainSessionId,
     notifyArchivedNotOpenable,
     open,
     openGroupMemberThread,
-    panelActive,
     threadView,
   });
   guardedOpenDepsRef.current = {
     acknowledgeCompletionsRead,
     archivedSessionIds,
-    mainSessionId,
     notifyArchivedNotOpenable,
     open,
     openGroupMemberThread,
-    panelActive,
     threadView,
   };
   const guardedOpen = useCallback(
@@ -2793,38 +2768,15 @@ function WorkspaceBrowserContent({
       }
       deps.threadView.selectSidebarRow(sessionId);
       deps.acknowledgeCompletionsRead([sessionId]);
-      // On phone, close the drawer and open the session in ONE React 19 batch so
-      // Frame 0 commits both the new session and the compositor drawer slide-out
-      // without paying for two separate commits + an extra rAF frame.
-      if (phoneSidebar !== null && options?.split !== true) {
-        cancelPendingOpen();
-        lastDispatchedOpenIdRef.current = undefined;
-        setPendingSelected(undefined);
-        phoneSidebar.close();
-        deps.open(sessionId, options);
-        return;
-      }
-      if (
-        options?.split === true ||
-        typeof requestAnimationFrame !== "function" ||
-        (sessionId === deps.mainSessionId && !deps.panelActive)
-      ) {
-        cancelPendingOpen();
-        lastDispatchedOpenIdRef.current = undefined;
-        setPendingSelected(undefined);
-        deps.open(sessionId, options);
-        return;
-      }
-      cancelPendingOpen();
-      const token = ++pendingTokenRef.current;
-      setPendingSelected({ id: sessionId, token });
-      pendingOpenFrameRef.current = requestAnimationFrame(() => {
-        pendingOpenFrameRef.current = null;
-        lastDispatchedOpenIdRef.current = sessionId;
-        guardedOpenDepsRef.current.open(sessionId, options);
-      });
+      if (options?.split !== true) phoneSidebar?.close();
+      const result = deps.open(sessionId, options);
+      setPendingSelected(
+        result === "pending" && options?.split !== true && phoneSidebar === null
+          ? { id: sessionId }
+          : undefined,
+      );
     },
-    [cancelPendingOpen, phoneSidebar],
+    [phoneSidebar],
   );
   const guardedOpenMemberThread = useCallback(
     (roomId: string, sessionId: SessionId, options?: SessionOpenOptions): void => {
@@ -2839,8 +2791,6 @@ function WorkspaceBrowserContent({
       }
       deps.threadView.selectSidebarRow(sessionId);
       deps.acknowledgeCompletionsRead([sessionId]);
-      cancelPendingOpen();
-      lastDispatchedOpenIdRef.current = undefined;
       setPendingSelected(undefined);
       phoneSidebar?.close();
       if (deps.openGroupMemberThread !== undefined) {
@@ -2849,7 +2799,7 @@ function WorkspaceBrowserContent({
         deps.open(sessionId, options);
       }
     },
-    [cancelPendingOpen, guardedOpen, phoneSidebar],
+    [guardedOpen, phoneSidebar],
   );
   const leaveArchivedOnly = (): void => {
     actions.setArchivedFilter("default");
@@ -3116,7 +3066,7 @@ function WorkspaceBrowserContent({
     workspaceStreamState,
   ]);
   const resetHostScope = (): void => {
-    updateHostScopeFilter(resetHostScopeFilter());
+    updateHostScopeFilter(resetHostScopeFilter(hostScopeFilter));
   };
   const hasRemote = useMemo(() => hasRemoteWorkspaces(orderedWorkspaces), [orderedWorkspaces]);
   const hasRemotePeers = useMemo(
@@ -3513,8 +3463,6 @@ function WorkspaceBrowserContent({
     setRevealSessionId(sessionId);
     setQuery("");
     setSearchExpanded(false);
-    cancelPendingOpen();
-    lastDispatchedOpenIdRef.current = undefined;
     setPendingSelected(undefined);
     threadView.reveal(sessionId);
     open(sessionId, options);

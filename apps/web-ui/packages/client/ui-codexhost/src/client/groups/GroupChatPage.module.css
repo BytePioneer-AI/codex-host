@@ -54,6 +54,7 @@
     clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
   );
   --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
+  --dsh-composer-card-max-width: min(calc(var(--dsh-chat-content-width) - 16px), 780px);
   --dsh-composer-side-clearance: 16px;
 }
 
@@ -761,11 +762,7 @@
   box-sizing: border-box;
   -webkit-app-region: no-drag;
   touch-action: manipulation;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    color var(--dsw-duration-fast) var(--dsw-ease-out),
-    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
 }
 
 .memberAddBtn:hover:not(:disabled) {
@@ -776,7 +773,7 @@
 }
 
 .memberAddBtn:active:not(:disabled) {
-  transform: scale(0.94);
+  transform: scale(var(--dsw-press-scale-sm));
 }
 
 .memberAddBtn:focus-visible {
@@ -2348,7 +2345,6 @@
 /* ==================== Bottom Composer (Mirrors Native InputBar) ==================== */
 
 .composerDock {
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -2392,7 +2388,7 @@
   padding: 4px;
   border-radius: var(--dsw-radius-lg, 12px);
   border: 0.5px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+  --dsw-menu-surface-fill: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
   box-shadow: var(--dsw-elevation-panel);
   z-index: 20;
   display: flex;
@@ -2405,6 +2401,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.mentionHighlight {
+  border-radius: var(--dsw-radius-md);
 }
 
 .mentionEmpty {
@@ -2430,6 +2430,8 @@
 }
 
 .mentionOption {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2449,8 +2451,7 @@
   font-weight: 550;
 }
 
-.mentionOption:hover,
-.mentionOptionActive {
+.mentionList[data-highlight-disabled] .mentionOptionActive {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -3419,9 +3420,6 @@
 @media (max-width: 720px) {
   .pageMain {
     --dsh-chat-content-width: 100%;
-  }
-
-  .composerDock {
     --dsh-composer-card-max-width: 100%;
   }
 

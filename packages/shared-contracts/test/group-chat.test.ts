@@ -1109,6 +1109,38 @@ describe("Group Chat contracts", () => {
       }).success,
     ).toBe(false);
 
+    // Read schemas stay forward-compatible: unknown preset IDs degrade to "mosaic".
+    const baseRoom = {
+      roomId,
+      title: "Future Peer Room",
+      defaultCwd: "/workspace/demo",
+      unmentionedPolicy: "none" as const,
+      allowAgentMentions: true,
+      maxAgentHops: 10,
+      lastSeq: 0,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 0,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-12-19T00:00:00.000Z",
+      updatedAt: "2026-12-19T00:00:00.000Z",
+      members: [],
+    };
+    expect(
+      contracts.groupsListResultSchema.parse({
+        rooms: [{ ...baseRoom, avatar: "builtin:otter-future" }],
+      }).rooms[0]?.avatar,
+    ).toBe("mosaic");
+    expect(
+      contracts.groupsGetResultSchema.parse({
+        room: { ...baseRoom, avatar: "builtin:studio-future" },
+        messages: [],
+        hasMore: false,
+      }).room?.avatar,
+    ).toBe("mosaic");
+    expect(contracts.groupRoomSchema.parse(baseRoom).avatar).toBeUndefined();
+
     expect(
       contracts.remotePeerCapabilitiesSchema.parse({ groupRoomAvatar: 1, futureCap: 1 }),
     ).toEqual({ groupRoomAvatar: 1 });

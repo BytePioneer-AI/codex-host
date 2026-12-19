@@ -342,6 +342,31 @@
   color: var(--dsw-alias-state-warn-primary);
 }
 
+.disclosureCollapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--dsw-duration-normal) var(--dsw-ease-out),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.disclosureCollapse[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.disclosureCollapseInner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(calc(-1 * var(--dsw-enter-offset)));
+  transition: transform var(--dsw-duration-normal) var(--dsw-ease-out);
+}
+
+.disclosureCollapse[data-open="true"] .disclosureCollapseInner {
+  transform: translateY(0);
+}
+
 .disclosureBody {
   display: flex;
   flex-direction: column;
@@ -458,9 +483,6 @@
   font-family: inherit;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
-    border-color var(--dsw-duration-fast) var(--dsw-ease-out);
 }
 
 .membersEntryBtn:hover:not(:disabled) {
@@ -491,9 +513,9 @@
 }
 
 .membersEntryLabel {
-  font-size: 12.5px;
+  font-size: var(--dsw-font-xs-13-font-size);
   line-height: 17px;
-  font-weight: 500;
+  font-weight: var(--dsw-font-ui-weight);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -504,7 +526,7 @@
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  border-radius: var(--dsw-radius-full);
+  border-radius: var(--dsw-radius-pill);
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-secondary);
   font-size: var(--dsw-font-xxxs-11-font-size);
@@ -517,8 +539,8 @@
   align-items: center;
   gap: 2px;
   flex: none;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: var(--dsw-font-ui-weight);
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -553,7 +575,8 @@
   .disclosureBox,
   .disclosureTrigger,
   .disclosureChevron,
-  .membersEntryBtn,
+  .disclosureCollapse,
+  .disclosureCollapseInner,
   .pinBtn,
   .dangerGhostBtn {
     transition: none;

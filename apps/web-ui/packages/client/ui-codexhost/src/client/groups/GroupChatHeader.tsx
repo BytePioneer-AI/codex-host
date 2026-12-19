@@ -1317,13 +1317,12 @@ export const GroupChatHeader = memo(function GroupChatHeader({
             );
           })}
 
-          <Tooltip label={addMemberDisabledReason ?? t("header.manageMembers")} side="bottom">
+          <Tooltip label={t("header.manageMembers")} side="bottom">
             <span className={css.memberAddTooltipWrap}>
               <button
                 type="button"
                 className={css.memberAddBtn}
                 aria-label={t("header.manageMembers")}
-                disabled={addMemberDisabled}
                 data-group-header-add-member=""
                 onClick={onOpenAddMember}
               >

@@ -50,23 +50,175 @@ export const OVERLAPPING_LIBRARIES = new Map([
 ]);
 
 const COLOR_LITERAL = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(/iu;
-const LENGTH_LITERAL = /(?<![\w-])(?:\d*\.)?\d+(?:px|rem|pt)\b/u;
+const NONZERO_FONT_LENGTH = /(?<![\w-])(?:\d*\.\d*[1-9]|\d*[1-9]\d*(?:\.\d+)?)(?:px|rem|pt)\b/u;
 const NONZERO_LENGTH = /(?<![\w-])(?:\d*\.\d*[1-9]|\d*[1-9]\d*(?:\.\d+)?)px\b/u;
 const NONZERO_DURATION = /(?<![\w-])(?:\d*\.\d*[1-9]|\d*[1-9]\d*(?:\.\d+)?)m?s\b/u;
-const KEYWORD_SHADOW = /^(?:none|0|inherit|initial|unset|revert)$/u;
+const KEYWORD_SHADOW =
+  /^(?:none|0|inherit|initial|unset|revert|(?:inset\s+)?0(?:px)?(?:\s+0(?:px)?){1,3}\s+transparent)$/iu;
+const MASK_PROPERTY = /^(?:-webkit-)?mask(?:-image)?$/u;
 
-/** Replaces comments with spaces (keeping newlines) and returns the line of each allow marker. */
-function stripCssComments(text) {
+/** Replaces CSS comments, quoted strings, and url(...) bodies with spaces (preserving newlines). */
+function stripCssNonValues(text) {
   const allowedLines = new Set();
-  const stripped = text.replace(/\/\*[\s\S]*?\*\//gu, (comment, offset) => {
-    if (comment.includes(ALLOW_MARKER)) {
-      const startLine = lineAt(text, offset);
-      const endLine = startLine + (comment.match(/\n/gu)?.length ?? 0);
-      for (let line = startLine; line <= endLine; line += 1) allowedLines.add(line);
+  const out = [];
+  let line = 1;
+  let i = 0;
+
+  while (i < text.length) {
+    const ch = text[i];
+
+    // Block comment: /* ... */
+    if (ch === "/" && text[i + 1] === "*") {
+      const start = i;
+      const startLine = line;
+      out.push(" ", " ");
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) {
+        if (text[i] === "\n") {
+          line += 1;
+          out.push("\n");
+        } else {
+          out.push(" ");
+        }
+        i += 1;
+      }
+      if (i < text.length) {
+        out.push(" ", " ");
+        i += 2;
+      }
+      if (text.slice(start, i).includes(ALLOW_MARKER)) {
+        for (let l = startLine; l <= line; l += 1) allowedLines.add(l);
+      }
+      continue;
     }
-    return comment.replace(/[^\n]/gu, " ");
-  });
-  return { stripped, allowedLines };
+
+    // Quoted string: "..." or '...'
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out.push(quote);
+      i += 1;
+      while (i < text.length) {
+        const cur = text[i];
+        if (cur === "\\") {
+          out.push(" ");
+          i += 1;
+          if (i < text.length) {
+            if (text[i] === "\n") {
+              line += 1;
+              out.push("\n");
+            } else {
+              out.push(" ");
+            }
+            i += 1;
+          }
+          continue;
+        }
+        if (cur === quote) {
+          out.push(quote);
+          i += 1;
+          break;
+        }
+        if (cur === "\n") {
+          line += 1;
+          out.push("\n");
+        } else {
+          out.push(" ");
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    // url(...) — fragment IDs (#abc) and data URIs are not color tokens
+    if (
+      (ch === "u" || ch === "U") &&
+      (i === 0 || !/[\w-]/u.test(text[i - 1])) &&
+      /^url\(/iu.test(text.slice(i, i + 4))
+    ) {
+      out.push("u", "r", "l", "(");
+      i += 4;
+      let quote = null;
+      while (i < text.length) {
+        const cur = text[i];
+        if (cur === "\\") {
+          out.push(" ");
+          i += 1;
+          if (i < text.length) {
+            if (text[i] === "\n") {
+              line += 1;
+              out.push("\n");
+            } else {
+              out.push(" ");
+            }
+            i += 1;
+          }
+          continue;
+        }
+        if (quote) {
+          if (cur === quote) quote = null;
+          if (cur === "\n") {
+            line += 1;
+            out.push("\n");
+          } else {
+            out.push(" ");
+          }
+          i += 1;
+          continue;
+        }
+        if (cur === '"' || cur === "'") {
+          quote = cur;
+          out.push(" ");
+          i += 1;
+          continue;
+        }
+        if (cur === ")") {
+          out.push(")");
+          i += 1;
+          break;
+        }
+        if (cur === "\n") {
+          line += 1;
+          out.push("\n");
+        } else {
+          out.push(" ");
+        }
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "\n") line += 1;
+    out.push(ch);
+    i += 1;
+  }
+
+  return { stripped: out.join(""), allowedLines };
+}
+
+/** Replaces var(...) calls (including arbitrarily nested fallback expressions) with var(). */
+function stripVarCalls(value) {
+  let result = "";
+  let i = 0;
+  while (i < value.length) {
+    if (
+      (value[i] === "v" || value[i] === "V") &&
+      (i === 0 || !/[\w-]/u.test(value[i - 1])) &&
+      /^var\(/iu.test(value.slice(i, i + 4))
+    ) {
+      let depth = 1;
+      i += 4;
+      while (i < value.length && depth > 0) {
+        if (value[i] === "(") depth += 1;
+        else if (value[i] === ")") depth -= 1;
+        i += 1;
+      }
+      result += "var()";
+      continue;
+    }
+    result += value[i];
+    i += 1;
+  }
+  return result;
 }
 
 function lineAt(text, offset) {
@@ -79,19 +231,18 @@ function cssRulesFor(property, value) {
   const rules = [];
   const usesToken = value.includes("var(");
   // A literal fallback inside var(--token, ...) only applies when the token is missing.
-  const withoutFallbacks = value.replace(
-    /var\(\s*--[\w-]+\s*,[^()]*(?:\([^()]*\)[^()]*)*\)/gu,
-    "var()",
-  );
-  if (COLOR_LITERAL.test(withoutFallbacks)) rules.push("color");
-  if (property === "font-size" && !usesToken && LENGTH_LITERAL.test(value)) rules.push("font-size");
+  const withoutVarCalls = stripVarCalls(value);
+  if (!MASK_PROPERTY.test(property) && COLOR_LITERAL.test(withoutVarCalls)) rules.push("color");
+  if (property === "font-size" && !usesToken && NONZERO_FONT_LENGTH.test(value)) {
+    rules.push("font-size");
+  }
   if (/^border(?:-[a-z]+)*-radius$/u.test(property) && !usesToken && NONZERO_LENGTH.test(value)) {
     rules.push("radius");
   }
   if (property === "box-shadow" && !usesToken && !KEYWORD_SHADOW.test(value)) rules.push("shadow");
   if (
     (property === "transition" || property === "transition-duration") &&
-    NONZERO_DURATION.test(value.replace(/var\([^)]*\)/gu, ""))
+    NONZERO_DURATION.test(withoutVarCalls)
   ) {
     rules.push("duration");
   }
@@ -100,28 +251,173 @@ function cssRulesFor(property, value) {
 
 /** Returns one finding per declaration and rule that bypasses the theme tokens. */
 export function scanCss(text) {
-  const { stripped, allowedLines } = stripCssComments(text);
+  const { stripped, allowedLines } = stripCssNonValues(text);
   const findings = [];
   // A declaration ends at `;` or `}`; selectors and at-rule preludes end at `{` and never match.
   const declaration = /([-\w]+)\s*:\s*([^;{}]*)(?=[;}])/gu;
   for (const match of stripped.matchAll(declaration)) {
-    const line = lineAt(stripped, match.index);
-    if (allowedLines.has(line) || allowedLines.has(line - 1)) continue;
+    const startLine = lineAt(stripped, match.index);
+    const endLine = lineAt(stripped, match.index + match[0].length);
+    let allowed = false;
+    for (let line = startLine - 1; line <= endLine; line += 1) {
+      if (allowedLines.has(line)) {
+        allowed = true;
+        break;
+      }
+    }
+    if (allowed) continue;
     const property = match[1].toLowerCase();
     const value = match[2].trim();
-    for (const rule of cssRulesFor(property, value)) findings.push({ rule, line });
+    for (const rule of cssRulesFor(property, value)) findings.push({ rule, line: startLine });
   }
   return findings;
 }
 
+/** Strips TSX comments and string/template literals (preserving newlines) and records allow lines. */
+function stripTsxNonCode(text) {
+  const allowedLines = new Set();
+  const out = [];
+  let line = 1;
+  let i = 0;
+
+  while (i < text.length) {
+    const ch = text[i];
+
+    // Block / JSDoc / JSX comment: /* ... */
+    if (ch === "/" && text[i + 1] === "*") {
+      const start = i;
+      const startLine = line;
+      out.push(" ", " ");
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) {
+        if (text[i] === "\n") {
+          line += 1;
+          out.push("\n");
+        } else {
+          out.push(" ");
+        }
+        i += 1;
+      }
+      if (i < text.length) {
+        out.push(" ", " ");
+        i += 2;
+      }
+      if (text.slice(start, i).includes(ALLOW_MARKER)) {
+        for (let l = startLine; l <= line; l += 1) allowedLines.add(l);
+      }
+      continue;
+    }
+
+    // Line comment: // ...
+    if (ch === "/" && text[i + 1] === "/") {
+      const start = i;
+      while (i < text.length && text[i] !== "\n") {
+        out.push(" ");
+        i += 1;
+      }
+      if (text.slice(start, i).includes(ALLOW_MARKER)) allowedLines.add(line);
+      continue;
+    }
+
+    // Single-line JS/attribute string literals ("..." / '...'), skipping JSX text quotes
+    if (
+      (ch === '"' || ch === "'") &&
+      /(?:^|[=([,:{?+!&|;]\s*|\b(?:return|case|throw|import|from|export)\s+)$/u.test(
+        text.slice(Math.max(0, i - 16), i),
+      )
+    ) {
+      const quote = ch;
+      let j = i + 1;
+      let closed = false;
+      while (j < text.length && text[j] !== "\n") {
+        if (text[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (text[j] === quote) {
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (closed) {
+        out.push(quote);
+        for (let k = i + 1; k < j; k += 1) out.push(" ");
+        out.push(quote);
+        i = j + 1;
+        continue;
+      }
+    }
+
+    // Static template literal chunks (`...`), preserving ${...} expressions
+    if (ch === "`") {
+      out.push("`");
+      i += 1;
+      let braceDepth = 0;
+      while (i < text.length) {
+        const cur = text[i];
+        if (braceDepth === 0) {
+          if (cur === "\\") {
+            out.push(" ");
+            i += 1;
+            if (i < text.length) {
+              if (text[i] === "\n") {
+                line += 1;
+                out.push("\n");
+              } else {
+                out.push(" ");
+              }
+              i += 1;
+            }
+            continue;
+          }
+          if (cur === "`") {
+            out.push("`");
+            i += 1;
+            break;
+          }
+          if (cur === "$" && text[i + 1] === "{") {
+            out.push("$", "{");
+            braceDepth = 1;
+            i += 2;
+            continue;
+          }
+          if (cur === "\n") {
+            line += 1;
+            out.push("\n");
+          } else {
+            out.push(" ");
+          }
+          i += 1;
+        } else {
+          if (cur === "{") braceDepth += 1;
+          else if (cur === "}") braceDepth -= 1;
+          if (cur === "\n") line += 1;
+          out.push(cur);
+          i += 1;
+        }
+      }
+      continue;
+    }
+
+    if (ch === "\n") line += 1;
+    out.push(ch);
+    i += 1;
+  }
+
+  return { stripped: out.join(""), allowedLines };
+}
+
 /** Returns inline icons and native selects that bypass ui-primitives. */
 export function scanTsx(text) {
+  const { stripped, allowedLines } = stripTsxNonCode(text);
   const findings = [];
-  const lines = text.split("\n");
+  const lines = stripped.split("\n");
   lines.forEach((content, index) => {
-    if (content.includes(ALLOW_MARKER) || lines[index - 1]?.includes(ALLOW_MARKER)) return;
-    if (/<svg[\s>]/u.test(content)) findings.push({ rule: "inline-svg", line: index + 1 });
-    if (/<select[\s>]/u.test(content)) findings.push({ rule: "native-select", line: index + 1 });
+    const line = index + 1;
+    if (allowedLines.has(line) || allowedLines.has(line - 1)) return;
+    if (/<svg[\s>]/u.test(content)) findings.push({ rule: "inline-svg", line });
+    if (/<select[\s>]/u.test(content)) findings.push({ rule: "native-select", line });
   });
   return findings;
 }

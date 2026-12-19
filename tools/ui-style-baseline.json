@@ -37,8 +37,7 @@
       "duration": 2
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/ChatGroupSeat.module.css": {
-      "duration": 2,
-      "color": 3
+      "duration": 2
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/ChatMarkdown.module.css": {
       "color": 1,
@@ -84,7 +83,6 @@
       "duration": 3
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/MessageItem.module.css": {
-      "color": 2,
       "duration": 6,
       "radius": 2,
       "font-size": 2
@@ -108,7 +106,6 @@
       "duration": 3
     },
     "apps/web-ui/packages/client/ui-chat/src/client/chat/TurnNavigator.module.css": {
-      "color": 3,
       "radius": 2,
       "duration": 2,
       "font-size": 2
@@ -410,9 +407,6 @@
       "radius": 3,
       "duration": 1
     },
-    "apps/web-ui/packages/client/ui-codexhost/src/client/git/GitDiffToolbar.tsx": {
-      "native-select": 1
-    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/git/GitDiffView.module.css": {
       "color": 13,
       "font-size": 22,
@@ -465,7 +459,7 @@
       "duration": 30,
       "radius": 49,
       "font-size": 72,
-      "color": 28,
+      "color": 26,
       "shadow": 2
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/groups/GroupChatsVisibilityRow.module.css": {
@@ -585,8 +579,7 @@
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/related-threads/CollabToolRow.module.css": {
       "duration": 5,
-      "radius": 3,
-      "color": 2
+      "radius": 3
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/related-threads/RelatedThreadViewer.module.css": {
       "radius": 11,
@@ -663,7 +656,7 @@
       "duration": 1
     },
     "apps/web-ui/packages/client/ui-codexhost/src/client/summary-island/FloatingSummaryIsland.module.css": {
-      "color": 8,
+      "color": 4,
       "radius": 3,
       "duration": 7,
       "font-size": 12
@@ -705,8 +698,8 @@
     "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/ConversationRoot.module.css": {
       "font-size": 5,
       "duration": 6,
-      "color": 13,
       "radius": 4,
+      "color": 11,
       "shadow": 4
     },
     "apps/web-ui/packages/client/ui-conversation/src/client/skeleton/HeroShell.module.css": {
@@ -803,7 +796,6 @@
     },
     "apps/web-ui/packages/client/ui-plugin-manager/src/client/PluginManagerPage.module.css": {
       "font-size": 52,
-      "shadow": 1,
       "duration": 2,
       "radius": 1
     },
@@ -912,9 +904,6 @@
     "apps/web-ui/packages/client/ui-primitives/src/Tag.module.css": {
       "radius": 1,
       "font-size": 1
-    },
-    "apps/web-ui/packages/client/ui-primitives/src/TextShimmer.module.css": {
-      "color": 1
     },
     "apps/web-ui/packages/client/ui-primitives/src/Textarea.module.css": {
       "font-size": 2
@@ -1181,7 +1170,7 @@
       "duration": 1
     },
     "apps/web-ui/packages/client/ui-workspace/src/client/rows/Rows.module.css": {
-      "color": 26,
+      "color": 24,
       "font-size": 16,
       "duration": 9,
       "radius": 2
@@ -1217,7 +1206,7 @@
       "color": 1
     },
     "apps/web-ui/packages/client/web/src/boot-page.module.css": {
-      "color": 12,
+      "color": 10,
       "font-size": 4
     }
   }

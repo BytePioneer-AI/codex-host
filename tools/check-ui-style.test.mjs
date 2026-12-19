@@ -15,12 +15,28 @@ describe("UI style scanning", () => {
     ["literal color", ".a { color: #fff; }", ["color"]],
     ["literal color in a local custom property", ".a { --tint: rgb(0 0 0 / 4%); }", ["color"]],
     ["fallback inside var()", ".a { color: var(--dsw-static-neutral-00, #fff); }", []],
+    [
+      "nested fallback inside var()",
+      ".a { color: var(--a, color-mix(in srgb, var(--b, #fff) 50%, #000)); transition: opacity var(--a, 140ms var(--b)); }",
+      [],
+    ],
+    ["url fragment ID and CSS strings", '.a { fill: url(#fade); content: "#abc"; }', []],
+    ["@import URL with fragment", '@import url("https://example.com/a.css#abc");', []],
+    [
+      "alpha mask gradients",
+      ".a { -webkit-mask-image: linear-gradient(to bottom, #000, transparent); mask: radial-gradient(transparent, rgb(0 0 0 / 50%)); }",
+      [],
+    ],
     ["literal font size", ".a { font-size: 12.5px; }", ["font-size"]],
-    ["relative font size", ".a { font-size: 0.9em; }", []],
+    ["zero and relative font size", ".a { font-size: 0px; font-size: 0.9em; }", []],
     ["literal radius", ".a { border-radius: 0 9999px 9999px 0; }", ["radius"]],
     ["zero and percentage radius", ".a { border-radius: 0; border-top-left-radius: 50%; }", []],
     ["literal shadow", ".a { box-shadow:\n  0 1px 2px black; }", ["shadow"]],
-    ["keyword shadow", ".a { box-shadow: none; }", []],
+    [
+      "keyword and zero transparent shadow",
+      "@keyframes pulse { 100% { box-shadow: 0 0 0 0 transparent; } } .a { box-shadow: none; }",
+      [],
+    ],
     ["literal transition", ".a { transition: opacity 120ms ease; }", ["duration"]],
     [
       "token transition",
@@ -29,6 +45,11 @@ describe("UI style scanning", () => {
     ],
     ["selectors and at-rule preludes", "@media (max-width: 600px) { a:hover { top: 0; } }", []],
     ["allow marker", ".a {\n  /* ui-style-allow: brand */\n  color: #ff5500;\n}", []],
+    [
+      "allow marker on closing line of multiline declaration",
+      ".a {\n  background: linear-gradient(\n    #111,\n    #222\n  ); /* ui-style-allow: expressive */\n}",
+      [],
+    ],
   ])("%s", (_name, css, expected) => {
     expect(rulesOf(scanCss(css))).toEqual(expected);
   });
@@ -37,16 +58,20 @@ describe("UI style scanning", () => {
     expect(scanCss(".a {\n  top: 0;\n  color: #000;\n}")).toEqual([{ rule: "color", line: 3 }]);
   });
 
-  it("flags inline icons and native selects unless allowed", () => {
+  it("flags inline icons and native selects unless allowed or in comments/strings", () => {
     const source = [
-      "<svg viewBox='0 0 16 16'>",
-      "<select value={v}>",
+      "/** zero native `<select>` — uses SelectField */",
+      "// never inline <svg> here",
+      'const sample = "<svg width=16></svg>";',
+      "const note = `avoid <select> elements`;",
+      "<p>Don't</p><select value={v}><option>can't</option></select>",
+      "<svg viewBox='0 0 16 16' xmlns=\"http://www.w3.org/2000/svg\">",
       "{/* ui-style-allow: chart canvas */}",
       "<svg width={4} />",
     ].join("\n");
     expect(scanTsx(source)).toEqual([
-      { rule: "inline-svg", line: 1 },
-      { rule: "native-select", line: 2 },
+      { rule: "native-select", line: 5 },
+      { rule: "inline-svg", line: 6 },
     ]);
   });
 

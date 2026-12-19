@@ -1,17 +1,12 @@
 import { randomUUID } from "node:crypto";
 
-import {
-  isSDKAssistantMessage,
-  isSDKPartialAssistantMessage,
-  isSDKResultMessage,
-  isSDKSystemMessage,
-  isSDKUserMessage,
+import type {
   query,
-  type CanUseTool,
-  type PermissionResult,
-  type Query,
-  type SDKMessage,
-  type SDKUserMessage,
+  CanUseTool,
+  PermissionResult,
+  Query,
+  SDKMessage,
+  SDKUserMessage,
 } from "@qwen-code/sdk";
 import { withNodeRuntimeOnPath } from "@codexhost/harness-discovery";
 import type { HarnessPermissionModeId } from "@codexhost/shared-contracts";
@@ -19,6 +14,9 @@ import type { HarnessPermissionModeId } from "@codexhost/shared-contracts";
 import { decodeQwenCodePermissionModeId } from "./permission-modes.js";
 import { resolveQwenCodeExecutable } from "./command.js";
 import { qwenCodeToolKind } from "./qwen-tool-output.js";
+
+type QwenSdk = typeof import("@qwen-code/sdk");
+let sdk: Promise<QwenSdk> | undefined;
 
 export type QwenCodeTransportFaultKind =
   "notInstalled" | "authenticationRequired" | "unavailable" | "protocolError" | "processExited";
@@ -312,7 +310,6 @@ export class QwenCodeSdkTransport {
     }
     const inputStream = new PushableInput();
     const abortController = new AbortController();
-    const queryFactory = this.#options.queryFactory ?? query;
     const sessionId = resumeSessionId ?? randomUUID();
     const permissionMode = decodeQwenCodePermissionModeId(input.permissionMode);
     const environment = this.#environment();
@@ -321,6 +318,10 @@ export class QwenCodeSdkTransport {
         ...(this.#options.command ? { command: this.#options.command } : {}),
         ...(this.#options.environment ? { environment: this.#options.environment } : {}),
       });
+      const api = await (sdk ??= import("@qwen-code/sdk"));
+      if (this.#closed || this.#query)
+        throw new Error("Qwen Code SDK Transport cannot be opened twice");
+      const queryFactory = this.#options.queryFactory ?? api.query;
       const session = queryFactory({
         prompt: inputStream,
         options: {
@@ -342,7 +343,7 @@ export class QwenCodeSdkTransport {
       this.#input = inputStream;
       this.#query = session;
       this.#sessionId = sessionId;
-      void this.#consume(session);
+      void this.#consume(session, api);
       await session.initialized;
       if (this.#failure) throw this.#failure;
       const initializedSessionId = session.getSessionId();
@@ -442,9 +443,9 @@ export class QwenCodeSdkTransport {
     return { currentModelId, availableModels };
   }
 
-  async #consume(session: Query): Promise<void> {
+  async #consume(session: Query, api: QwenSdk): Promise<void> {
     try {
-      for await (const message of session) this.#message(message);
+      for await (const message of session) this.#message(message, api);
       if (!this.#closed) {
         this.#fault(
           new QwenCodeTransportError("processExited", "Qwen Code SDK stream ended unexpectedly"),
@@ -455,7 +456,14 @@ export class QwenCodeSdkTransport {
     }
   }
 
-  #message(message: SDKMessage): void {
+  #message(message: SDKMessage, api: QwenSdk): void {
+    const {
+      isSDKAssistantMessage,
+      isSDKPartialAssistantMessage,
+      isSDKResultMessage,
+      isSDKSystemMessage,
+      isSDKUserMessage,
+    } = api;
     if (isSDKSystemMessage(message)) {
       if (message.model) this.#modelId = message.model;
       if (

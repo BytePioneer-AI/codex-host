@@ -1,5 +1,5 @@
-import * as globalSdk from "@qoder-ai/qoder-agent-sdk";
-import * as cnSdk from "@qodercn-ai/qodercn-agent-sdk";
+let globalSdk: Promise<typeof import("@qoder-ai/qoder-agent-sdk")> | undefined;
+let cnSdk: Promise<typeof import("@qodercn-ai/qodercn-agent-sdk")> | undefined;
 
 export type QoderVariant = "global" | "cn";
 
@@ -8,14 +8,14 @@ export type QoderVariant = "global" | "cn";
 export const QODER_RUNTIMES = {
   global: {
     harnessId: "qoder",
-    sdk: globalSdk,
+    loadSdk: () => (globalSdk ??= import("@qoder-ai/qoder-agent-sdk")),
     commandEnvironmentVariable: "CODEXHOST_QODER_COMMAND",
     accessTokenEnvironmentVariable: "QODER_PERSONAL_ACCESS_TOKEN",
     exposeTokenUsageEnvironmentVariable: "QODER_EXPOSE_TOKEN_USAGE",
   },
   cn: {
     harnessId: "qoder-cn",
-    sdk: cnSdk,
+    loadSdk: () => (cnSdk ??= import("@qodercn-ai/qodercn-agent-sdk")),
     commandEnvironmentVariable: "CODEXHOST_QODERCN_COMMAND",
     accessTokenEnvironmentVariable: "QODERCN_PERSONAL_ACCESS_TOKEN",
     exposeTokenUsageEnvironmentVariable: "QODERCN_EXPOSE_TOKEN_USAGE",
@@ -26,8 +26,8 @@ export function qoderAuthForEnvironment(
   variant: QoderVariant,
   environment: Record<string, string | undefined>,
 ) {
-  const runtime = QODER_RUNTIMES[variant];
-  return environment[runtime.accessTokenEnvironmentVariable]
-    ? runtime.sdk.accessTokenFromEnv()
-    : runtime.sdk.qodercliAuth();
+  const envVar = QODER_RUNTIMES[variant].accessTokenEnvironmentVariable;
+  return environment[envVar]
+    ? ({ type: "accessToken", accessToken: { envVar } } as const)
+    : ({ type: "qodercli" } as const);
 }

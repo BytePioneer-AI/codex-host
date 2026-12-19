@@ -71,6 +71,10 @@
   max-width: 100%;
 }
 
+.root.compact {
+  --dsh-sidebar-inline-padding: 6px;
+}
+
 /* Rail geometry (figma rail spec): 36x36 control boxes centered in the 56px
    rail (10px side padding), 12px vertical rhythm, 18px from the rail top to
    the whale's box (24px to the 24-wide whale glyph itself). */
@@ -224,20 +228,25 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  height: 42px;
+  min-height: 42px;
+  flex-wrap: wrap;
   box-sizing: border-box;
   margin: -6px calc(-1 * var(--dsh-sidebar-inline-padding)) 0;
   padding: 6px 12px 0;
+}
+
+/* At low zoom the native window controls can span the narrow column.
+   Wrap the toggle below their reserved area when it no longer fits. */
+:global([data-tauri-shell]:not([data-fullscreen])) .topStrip::before {
+  content: "";
+  flex: 0 0 calc(var(--dsh-mac-lights-end) - 8px);
+  height: calc(var(--dsh-mac-lights-bottom) - 6px);
 }
 
 /* Window fullscreen hides the traffic lights (html[data-fullscreen], desktop
    preload): the toggle takes their spot at the strip's left edge. */
 :global([data-fullscreen]) .topStrip {
   justify-content: flex-start;
-}
-
-.topStrip + .logoRow {
-  margin-top: max(0px, var(--dsh-mac-lights-bottom, 32px) - 32px);
 }
 
 /* Logo row (figma pad (4,8,4,8)): expanded keeps the panel toggle at the
@@ -542,6 +551,7 @@
 
 .newSessionLabel {
   max-width: 200px;
+  text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
 }
@@ -554,9 +564,11 @@
   flex: 1;
   min-width: 0;
 }
-.newSession:is(:hover, :focus-visible) .newSessionLabelMask:has(+ .newSessionShortcut) {
-  overflow: hidden;
-  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+@container (width >= 120px) {
+  .newSession:is(:hover, :focus-visible) .newSessionLabelMask:has(+ .newSessionShortcut) {
+    overflow: hidden;
+    mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  }
 }
 .newSessionContent {
   display: flex;
@@ -597,6 +609,12 @@
   transition:
     opacity 130ms ease,
     transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@container (width < 120px) {
+  .newSessionShortcut {
+    display: none;
+  }
 }
 
 .newSession:is(:hover, :focus-visible) .newSessionShortcut {

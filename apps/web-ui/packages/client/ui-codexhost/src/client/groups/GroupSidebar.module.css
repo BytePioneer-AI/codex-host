@@ -84,6 +84,12 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
+  /* Invisible actions should not truncate the heading in a narrow sidebar. */
+  .heading:not(:hover, :focus-within) .headingActions {
+    max-width: 0;
+    overflow: hidden;
+  }
+
   .addButton {
     opacity: 0;
     pointer-events: none;

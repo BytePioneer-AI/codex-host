@@ -1631,6 +1631,62 @@ it("legacy createThread rejects older Peers without automatic directory support 
   );
 });
 
+it("legacy createThread keeps the original error when a legacy Peer rejects an unrelated -32602 parameter", async () => {
+  const requests: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const res = await handlePeerGroupMemberBridgeRequest(
+    {
+      operation: "createThread",
+      hostId: "remote-peer:peer-old-params" as RemotePeerHostId,
+      input: { harnessId: "opencode", title: "Legacy Params" },
+    },
+    {
+      peerManager: {
+        client: () =>
+          ({
+            record: { enabled: true, name: "Old Params Peer" },
+            isHttpReady: true,
+            manifest: {
+              homeDir: "/home/old-params-peer",
+              projects: [{ path: "/srv/old-params-peer/project" }],
+            },
+          }) as never,
+        peerHost: () =>
+          ({
+            request: async (method: string, params: Record<string, unknown>) => {
+              requests.push({ method, params });
+              if (method === GROUPS_CREATE_MEMBER_THREAD_METHOD) {
+                throw Object.assign(new Error("Method not found"), { code: -32601 });
+              }
+              if (method === "thread/start") {
+                throw new RpcError(
+                  "remote/request-failed",
+                  "Invalid params: unknown field permissions",
+                  { hostCode: -32602 },
+                );
+              }
+              return {};
+            },
+          }) as never,
+      },
+    } as never,
+  );
+
+  assert.equal(res.ok, false);
+  if (!res.ok) {
+    assert.equal(res.error.code, "DELEGATION_FAILED");
+    assert.match(res.error.message, /Invalid params: unknown field permissions/);
+    assert.doesNotMatch(res.error.message, /isolated directories|explicit workspace/i);
+  }
+  const threadStarts = requests.filter((entry) => entry.method === "thread/start");
+  assert.equal(threadStarts.length, 1);
+  assert.equal("cwd" in threadStarts[0]!.params, false);
+  assert.ok(threadStarts[0]!.params.projectlessWorkspace);
+  assert.equal(
+    requests.some((entry) => entry.method === "codexhost/thread/inspect"),
+    false,
+  );
+});
+
 it("startTurn with attachments returns confirmed turnId or accepted:true instead of forcing unknown error (#16)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "codexhost-att-ok-"));
   try {

@@ -241,6 +241,7 @@ interface StickyReplyTarget {
 }
 interface PublishOptions {
   readonly viaCli?: boolean;
+  readonly directTurn?: boolean;
   readonly stickyReply?: boolean;
   readonly privateReply?: boolean;
   readonly suppressMemberIds?: ReadonlySet<string>;
@@ -3463,16 +3464,29 @@ export class GroupRoomHost {
         !flight.completing &&
         !flight.steered &&
         flight.wake.roomId === room.roomId;
-      if (
-        member &&
+      const directTurn =
         threadKey !== undefined &&
         !hasActiveRoomFlight &&
-        this.#directInputDetachedThreads.has(threadKey)
-      ) {
-        throw new DelegationControlError(
-          "FORBIDDEN",
-          "This Thread is currently in a 1:1 direct chat session and cannot post to the group room. Reply directly in the 1:1 conversation instead; wait for an @mention in the group or a group-initiated turn before posting to the group.",
-        );
+        this.#directInputDetachedThreads.has(threadKey);
+      if (directTurn) {
+        // A 1:1 steer on a group Turn does not grant a new public dispatch.
+        if (
+          member?.status !== "active" ||
+          member.memberId !== room.leaderMemberId ||
+          flight ||
+          this.#handoffPausedThreads.has(threadKey) ||
+          !this.options.activeTurn(threadKey)
+        ) {
+          throw new DelegationControlError(
+            "FORBIDDEN",
+            "This Thread is currently in a 1:1 direct chat session and cannot post to the group room. Reply directly in the 1:1 conversation instead; wait for an @mention in the group or a group-initiated turn before posting to the group.",
+          );
+        }
+        if (room.relayPaused)
+          throw new DelegationControlError(
+            "FORBIDDEN",
+            "Group relay is paused. Wait for a human to resume relay before posting from 1:1.",
+          );
       }
       const targets = handles
         .filter((handle) => handle !== "all")
@@ -3491,7 +3505,7 @@ export class GroupRoomHost {
         member,
         flight,
         undefined,
-        { viaCli: true },
+        { viaCli: true, directTurn },
       );
     });
   }
@@ -3714,6 +3728,7 @@ export class GroupRoomHost {
       ...(input.attachments?.length ? { attachments: input.attachments } : {}),
       mentionedMemberIds: mentioned.map((m) => m.memberId),
       hopCount: hop,
+      ...(publishOptions?.directTurn ? { source: "direct_turn" as const } : {}),
       ...(mentionAll ? { mentionAll: true } : {}),
       ...(visibleToMemberIds !== undefined ? { visibleToMemberIds } : {}),
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),

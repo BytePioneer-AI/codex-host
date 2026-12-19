@@ -76,6 +76,7 @@ export const MenuSurface = forwardRef<HTMLDivElement, MenuSurfaceProps>(function
         data-animate-side={hiddenByStyle ? undefined : animateSide}
         data-animate-align={animateAlign}
         data-leaving={leaving ? "true" : undefined}
+        inert={leaving || undefined}
         className={clsx(css.surface, compact && css.compact, !translucent && css.solid, className)}
         style={anchorStyle === undefined ? style : { ...style, ...anchorStyle }}
       >

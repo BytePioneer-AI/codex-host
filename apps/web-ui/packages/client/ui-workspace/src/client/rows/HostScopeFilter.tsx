@@ -545,9 +545,10 @@ export function HostScopeFilter({
                       css.hostRowPinned,
                       effective.selectedHost === "all" && css.hostRowSelected,
                     )}
-                    onClick={() => {
+                    onClick={(event) => {
                       onChange(selectHostScope(effective, "all"));
                       setOpen(false);
+                      if (event.detail === 0) triggerRef.current?.focus({ preventScroll: true });
                     }}
                   >
                     <span className={css.hostName}>{t("hostScope.allHosts")}</span>
@@ -615,9 +616,12 @@ export function HostScopeFilter({
                               selected && css.hostRowSelected,
                             )}
                             title={title}
-                            onClick={() => {
+                            onClick={(event) => {
                               onChange(selectHostScope(effective, host.key));
                               setOpen(false);
+                              if (event.detail === 0) {
+                                triggerRef.current?.focus({ preventScroll: true });
+                              }
                             }}
                           >
                             {isRemote && (

@@ -111,6 +111,7 @@ export function Modal({
     <div
       className={css.root}
       data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
       role="presentation"
       onKeyDownCapture={leaving ? undefined : onKeyDownCapture}
     >

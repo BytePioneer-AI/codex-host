@@ -207,7 +207,12 @@ function SettingsPanel({
   // chrome row that declares window drag after it would override its subtraction.
   // Beside the root, base.css's `body > :not(#root)` rule subtracts it instead.
   return createPortal(
-    <div className={css.overlay} data-leaving={leaving ? "true" : undefined} role="presentation">
+    <div
+      className={css.overlay}
+      data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
+      role="presentation"
+    >
       <div className={css.mask} aria-hidden="true" onClick={leaving ? undefined : onClose} />
       <div
         ref={panel}

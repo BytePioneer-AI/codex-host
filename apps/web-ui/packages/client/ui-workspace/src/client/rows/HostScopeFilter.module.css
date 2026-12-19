@@ -708,24 +708,28 @@
 
   .hostRow,
   .footerAction {
-    min-height: 38px;
+    min-height: 44px;
+  }
+
+  .dragHandle,
+  .dragHandlePlaceholder {
+    width: 44px;
+    height: 44px;
   }
 
   .dragHandle {
-    width: 24px;
-    height: 38px;
     opacity: 0.52;
   }
 
   .expandTrigger {
-    min-width: 34px;
-    height: 34px;
+    min-width: 44px;
+    height: 44px;
     opacity: 0.72;
   }
 
   .hostRowPinned {
-    padding-left: 29px;
-    padding-right: 40px;
+    padding-left: 49px;
+    padding-right: 51px;
   }
 
   .workspaceOption {

@@ -151,7 +151,9 @@
 @media (prefers-reduced-motion: reduce) {
   .box,
   .tick,
-  .dash {
+  .dash,
+  .input:checked:not(:indeterminate) + .box .tick,
+  .input:indeterminate + .box .dash {
     transition: none;
   }
 

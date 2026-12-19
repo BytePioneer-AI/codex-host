@@ -58,7 +58,7 @@
   border-radius: var(--dsw-radius-panel);
   background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-prominent);
-  animation: modalEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+  animation: modalEnter var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
 }
 
 .root[data-leaving="true"] .dialog {
@@ -235,7 +235,7 @@
     );
     padding: 0;
     border-radius: 24px;
-    animation: modalCardEnter var(--dsw-duration-slow) var(--dsw-ease-out) both;
+    animation: modalCardEnter var(--dsw-duration-slow) var(--dsw-ease-out) backwards;
   }
 
   .root[data-leaving="true"] .dialog {

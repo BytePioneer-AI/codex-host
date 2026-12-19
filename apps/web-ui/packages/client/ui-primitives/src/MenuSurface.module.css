@@ -28,7 +28,7 @@
   --dsh-surface-enter-x: 0px;
   --dsh-surface-enter-y: calc(-1 * var(--dsw-enter-offset));
   transform-origin: top left;
-  animation: menuSurfaceEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+  animation: menuSurfaceEnter var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
 }
 
 .surface[data-animate-side="bottom"][data-animate-align="center"] {

@@ -130,7 +130,7 @@
   overflow: hidden;
   background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-prominent);
-  animation: settingsPanelEnter var(--dsw-duration-normal) var(--dsw-ease-out) both;
+  animation: settingsPanelEnter var(--dsw-duration-normal) var(--dsw-ease-out) backwards;
   /* Elevated surface: the scrollbar thumb takes the l2 elevation tokens.
      Declared on the panel rather than the scrolling `.options` child so the
      elevation choice sits with the surface; the custom properties inherit

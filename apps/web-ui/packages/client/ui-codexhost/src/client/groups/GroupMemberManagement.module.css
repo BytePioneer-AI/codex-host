@@ -74,15 +74,15 @@
   gap: 6px;
   padding: 9px 11px;
   border-radius: 11px;
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  background: var(--dsw-alias-bg-module-platform);
+  border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
   transition:
     border-color 140ms ease,
     background-color 140ms ease;
 }
 
 :global(body[data-ds-dark-theme]) .card {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3.8%, var(--dsw-alias-bg-layer-1));
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 4.2%, var(--dsw-alias-bg-layer-1));
 }
 
 .card:hover,

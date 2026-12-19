@@ -4315,4 +4315,180 @@ describe("Renderer binding Host-scoped Claude catalogs", () => {
       probe.dispose();
     }
   });
+
+  it("shows newly refreshed readyInspection models on a locked Thread even when sessionCatalog still holds the older snapshot", async () => {
+    installFakeBrowser();
+    const modelA = harnessModelRefSchema.parse({ id: "gemini-3.1-pro" });
+    const modelB = harnessModelRefSchema.parse({ id: "claude-opus-4-6" });
+    const modelC = harnessModelRefSchema.parse({ id: "gemini-4-neon" });
+    const staleSessionCatalog: HarnessModelCatalog = {
+      models: [
+        { ref: modelA, label: "Gemini 3.1 Pro" },
+        { ref: modelB, label: "Claude Opus 4.6" },
+      ],
+      defaultModel: modelA,
+      thinkingOptions: [],
+    };
+    let upgraded = false;
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "antigravity",
+            name: "Antigravity CLI",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => ({
+        status: "ready" as const,
+        catalog: {
+          models: [
+            { ref: modelA, label: "Gemini 3.1 Pro" },
+            { ref: modelB, label: "Claude Opus 4.6" },
+            ...(upgraded ? [{ ref: modelC, label: "Gemini 4 Neon" }] : []),
+          ],
+          defaultModel: modelA,
+          thinkingOptions: [],
+        },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live" as const,
+          },
+          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+        },
+      })),
+      inspectThread: vi.fn(async () => ({
+        owner: "external" as const,
+        locked: true as const,
+        harnessId: harnessIdSchema.parse("antigravity"),
+        transportModelId: "codexhost/antigravity-native",
+        effectiveModel: modelA,
+        catalog: staleSessionCatalog,
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+      })),
+      selectThreadModel: vi.fn(async ({ model }: { threadId: string; model: typeof modelB }) => ({
+        effectiveModel: model,
+      })),
+      inspectThreadCommands: vi.fn(async () => ({ commands: [] })),
+      inspectThreadUsage: vi.fn(async () => ({ threadId: "thread-a", usage: null })),
+      subscribeThreadUsage: () => () => undefined,
+      sendDesktopSurfaceRequest: vi.fn(async () => ({ roles: [] })),
+    };
+
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "antigravity"],
+      defaultAgent: "codex",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+
+    try {
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+        ]);
+      });
+
+      upgraded = true;
+      assert(testState.refreshModels);
+      testState.refreshModels();
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.refreshing).not.toBe(true);
+        expect(last?.status).toBe("ready");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+          "gemini-4-neon",
+        ]);
+      });
+
+      // Selecting modelB when inspectThread still returns the stale 2-model session catalog keeps modelC.
+      assert(testState.selectModel);
+      testState.selectModel(harnessModelRefKey(modelB));
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("ready");
+        expect(last?.selected?.id).toBe("claude-opus-4-6");
+        expect(last?.catalog?.models.map((m) => m.ref.id)).toEqual([
+          "gemini-3.1-pro",
+          "claude-opus-4-6",
+          "gemini-4-neon",
+        ]);
+      });
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  it("renders empty status when a ready inspection returns an empty model catalog with selectModel enabled", async () => {
+    installFakeBrowser();
+    testState.modelTarget = ["default"];
+    const localClient = {
+      listHarnessPlugins: vi.fn(async () => ({
+        plugins: [
+          harnessPluginDescriptorSchema.parse({
+            id: "kimi",
+            name: "Kimi",
+            version: "1.0.0",
+          }),
+        ],
+      })),
+      inspectHarness: vi.fn(async () => ({
+        status: "ready" as const,
+        catalog: { models: [], thinkingOptions: [] },
+        capabilities: {
+          configuration: {
+            selectModel: true,
+            selectThinkingOption: false,
+            selectPermissionMode: false,
+            permissionModeScope: "live" as const,
+          },
+          history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+        },
+      })),
+    };
+    const { installRendererBindingProbe } = await import("../src/renderer-binding-probe.js");
+    const probe = installRendererBindingProbe({
+      enabledAgents: ["codex", "kimi"],
+      defaultAgent: "kimi",
+    });
+    probe.setAdapter(
+      { state: "ready", reason: "ready", modelUpdates: 0, hook: "request-bridge" },
+      undefined,
+      () => true,
+      {
+        ...localClient,
+        currentHostId: () => "local",
+        knownHostIds: () => ["local"],
+        clientForHost: () => localClient,
+      } as never,
+    );
+    try {
+      await vi.waitFor(() => {
+        const last = testState.renderedModelViews.at(-1);
+        expect(last?.status).toBe("empty");
+        expect(last?.catalog).toEqual({ models: [], thinkingOptions: [] });
+      });
+    } finally {
+      probe.dispose();
+    }
+  });
 });

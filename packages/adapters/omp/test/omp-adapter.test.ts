@@ -1501,6 +1501,26 @@ describe("OMP Adapter inspection", () => {
     await adapter.close();
   });
 
+  it("bypasses an in-flight inspection for the same cwd when refresh: true is requested", async () => {
+    const pending = Promise.withResolvers<null>();
+    const oldTransport = new FakeOmpTransport();
+    vi.spyOn(oldTransport, "getAvailableThinkingLevels").mockReturnValueOnce(pending.promise);
+    const createTransport = vi.fn(() => new FakeOmpTransport()).mockReturnValueOnce(oldTransport);
+    const adapter = new OmpAdapter({}, { createTransport });
+    const stale = adapter.inspect({ cwd: "/synthetic" });
+
+    const refreshed = await adapter.inspect({ cwd: "/synthetic", refresh: true });
+    expect(createTransport).toHaveBeenCalledTimes(2);
+    expect(refreshed).toMatchObject({
+      status: "ready",
+      capabilities: { configuration: { selectThinkingOption: true } },
+    });
+    pending.resolve(null);
+    await stale;
+    await expect(adapter.inspect({ cwd: "/synthetic" })).resolves.toBe(refreshed);
+    await adapter.close();
+  });
+
   it.each([
     [
       "No models available. Use /login or set an API key environment variable. Then use /model to select a model.",

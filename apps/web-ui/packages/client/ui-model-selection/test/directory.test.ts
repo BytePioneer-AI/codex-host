@@ -290,6 +290,63 @@ describe("ModelDirectory non-blank projection handling", () => {
 
     directory.dispose();
   });
+
+  it("refreshes the session catalog after switching models on a non-blank session, but not on effort-only changes or blank drafts", async () => {
+    const refreshBound = vi.fn();
+    const boundCatalog = Object.assign(makeCatalog(), { refresh: refreshBound });
+    const boundProjection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+      next: { provider: "codex", model: "gpt-6.2-sol", reasoningEffort: "medium" },
+    });
+    const boundDir = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: undefined }) },
+      SessionId("thread-bound-refresh"),
+      () => true,
+      boundCatalog,
+      boundProjection,
+      () => false,
+    );
+
+    // Effort-only update on the same model must not trigger a catalog refresh.
+    await boundDir.select({
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      reasoningEffort: "high",
+    });
+    expect(refreshBound).not.toHaveBeenCalled();
+
+    // Switching to another model on a non-blank session refreshes the session catalog.
+    await boundDir.select({
+      provider: "codex",
+      model: "gpt-6.3-pro",
+      reasoningEffort: "high",
+    });
+    expect(refreshBound).toHaveBeenCalledTimes(1);
+    boundDir.dispose();
+
+    // Switching models on a blank draft must not trigger a catalog refresh.
+    const refreshDraft = vi.fn();
+    const draftCatalog = Object.assign(makeCatalog(), { refresh: refreshDraft });
+    const draftProjection = createSnapshotStore<ModelSelectionProjection | undefined>({
+      lastUsed: null,
+      next: null,
+    });
+    const draftDir = new ModelDirectory(
+      { selectModel: async () => ({ ok: true, value: undefined }) },
+      SessionId("draft-refresh"),
+      () => true,
+      draftCatalog,
+      draftProjection,
+      () => true,
+    );
+    await draftDir.select({
+      provider: "antigravity-cli",
+      model: "gemini-4-neon",
+      reasoningEffort: "xhigh",
+    });
+    expect(refreshDraft).not.toHaveBeenCalled();
+    draftDir.dispose();
+  });
 });
 
 describe("ModelDirectoryResolver per-session catalog isolation", () => {

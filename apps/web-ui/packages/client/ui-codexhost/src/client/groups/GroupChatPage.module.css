@@ -1833,8 +1833,11 @@
 
 .userMeta {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
+  max-width: 100%;
   padding-right: 4px;
   font-size: 11.5px;
   color: var(--dsw-alias-label-tertiary);

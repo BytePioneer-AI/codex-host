@@ -235,11 +235,22 @@ export function extractInlineSteerReceipt(
   return { targetSeq: msg.replyToSeq, text };
 }
 
+const STEER_STATUS_RANK: Readonly<Record<GroupSteerStatus, number>> = {
+  queued: 1,
+  inserted: 2,
+  unconfirmed: 3,
+};
+
 /**
  * Collect inline steer delivery receipts keyed by their target message `seq`, combining:
  * - client-recorded `steerResults` / `steerWake` outcomes (`inserted` / `queued` / `unconfirmed`),
  * - active `room.members[].steeredSeqs` (`inserted`, visible across clients/reloads while running),
  * - foldable system notices (`STEER_UNCONFIRMED_RE` and `#<seq> → ...`).
+ *
+ * When multiple sources describe the same `(seq, member)`, they merge into a single receipt
+ * using priority `unconfirmed > inserted > queued`, so a reload with a retained `steeredSeqs`
+ * reservation plus an unconfirmed notice never renders contradictory receipts, and a stale
+ * local `queued` receipt upgrades cleanly to `inserted` when another client steers.
  */
 export function collectInlineSteerReceipts(input: {
   readonly messages: readonly Pick<GroupMessage, "senderType" | "replyToSeq" | "content">[];
@@ -250,21 +261,49 @@ export function collectInlineSteerReceipts(input: {
 }): Map<number, InlineSteerReceiptSummary> {
   const { messages, room, recordedReceiptsBySeq, t } = input;
   const memberNameById = new Map<string, string>();
+  const memberIdByAlias = new Map<string, string | null>();
+  const registerAlias = (alias: string, memberId: string): void => {
+    const trimmed = alias.trim();
+    if (!trimmed) return;
+    const existing = memberIdByAlias.get(trimmed);
+    if (existing === undefined) {
+      memberIdByAlias.set(trimmed, memberId);
+    } else if (existing !== memberId) {
+      memberIdByAlias.set(trimmed, null);
+    }
+  };
   for (const member of room.members) {
     const label = member.displayName.trim() || member.handle.trim() || member.memberId;
     memberNameById.set(member.memberId, label);
+    registerAlias(label, member.memberId);
+    registerAlias(member.displayName, member.memberId);
+    registerAlias(member.handle, member.memberId);
+    registerAlias(member.memberId, member.memberId);
   }
 
-  const partsBySeq = new Map<number, InlineSteerReceiptPart[]>();
-  const seenStatusKeys = new Set<string>();
-  const pushPart = (seq: number, text: string, isError: boolean): void => {
-    const list = partsBySeq.get(seq);
-    if (list) {
-      if (!list.some((item) => item.text === text && item.isError === isError)) {
-        list.push({ text, isError });
-      }
-    } else {
-      partsBySeq.set(seq, [{ text, isError }]);
+  const statusBySeqAndMember = new Map<
+    number,
+    Map<string, { name: string; status: GroupSteerStatus }>
+  >();
+  const freeformPartsBySeq = new Map<number, InlineSteerReceiptPart[]>();
+  const upsertMemberStatus = (
+    seq: number,
+    memberKey: string,
+    name: string,
+    status: GroupSteerStatus,
+  ): void => {
+    let byMember = statusBySeqAndMember.get(seq);
+    if (!byMember) {
+      byMember = new Map();
+      statusBySeqAndMember.set(seq, byMember);
+    }
+    const existing = byMember.get(memberKey);
+    if (!existing) {
+      byMember.set(memberKey, { name, status });
+      return;
+    }
+    if (STEER_STATUS_RANK[status] > STEER_STATUS_RANK[existing.status]) {
+      existing.status = status;
     }
   };
 
@@ -274,13 +313,7 @@ export function collectInlineSteerReceipts(input: {
       if (!Number.isSafeInteger(seq) || seq <= 0) continue;
       for (const entry of entries) {
         const name = memberNameById.get(entry.memberId) ?? entry.memberId;
-        seenStatusKeys.add(`${String(seq)}:${entry.memberId}`);
-        seenStatusKeys.add(`${String(seq)}:${entry.status}:${name}`);
-        pushPart(
-          seq,
-          formatSteerReceiptStatus(entry.status, name, t),
-          entry.status === "unconfirmed",
-        );
+        upsertMemberStatus(seq, entry.memberId, name, entry.status);
       }
     }
   }
@@ -289,28 +322,60 @@ export function collectInlineSteerReceipts(input: {
     if (!member.steeredSeqs?.length) continue;
     const name = memberNameById.get(member.memberId) ?? member.memberId;
     for (const seq of member.steeredSeqs) {
-      if (seenStatusKeys.has(`${String(seq)}:${member.memberId}`)) continue;
-      seenStatusKeys.add(`${String(seq)}:${member.memberId}`);
-      seenStatusKeys.add(`${String(seq)}:inserted:${name}`);
-      pushPart(seq, formatSteerReceiptStatus("inserted", name, t), false);
+      upsertMemberStatus(seq, member.memberId, name, "inserted");
     }
   }
 
   for (const msg of messages) {
     const receipt = extractInlineSteerReceipt(msg, t);
     if (receipt === null) continue;
-    if (
-      receipt.status !== undefined &&
-      receipt.memberName !== undefined &&
-      seenStatusKeys.has(`${String(receipt.targetSeq)}:${receipt.status}:${receipt.memberName}`)
-    ) {
+    if (receipt.status !== undefined && receipt.memberName !== undefined) {
+      const resolvedMemberId = memberIdByAlias.get(receipt.memberName);
+      const memberKey =
+        typeof resolvedMemberId === "string" ? resolvedMemberId : `name:${receipt.memberName}`;
+      const displayName =
+        typeof resolvedMemberId === "string"
+          ? (memberNameById.get(resolvedMemberId) ?? receipt.memberName)
+          : receipt.memberName;
+      upsertMemberStatus(receipt.targetSeq, memberKey, displayName, receipt.status);
       continue;
     }
-    pushPart(receipt.targetSeq, receipt.text, receipt.isError === true);
+    const list = freeformPartsBySeq.get(receipt.targetSeq);
+    const part: InlineSteerReceiptPart = {
+      text: receipt.text,
+      isError: receipt.isError === true,
+    };
+    if (list) {
+      if (!list.some((item) => item.text === part.text && item.isError === part.isError)) {
+        list.push(part);
+      }
+    } else {
+      freeformPartsBySeq.set(receipt.targetSeq, [part]);
+    }
   }
 
+  const allSeqs = new Set<number>([...statusBySeqAndMember.keys(), ...freeformPartsBySeq.keys()]);
   const result = new Map<number, InlineSteerReceiptSummary>();
-  for (const [seq, parts] of partsBySeq) {
+  for (const seq of allSeqs) {
+    const parts: InlineSteerReceiptPart[] = [];
+    const byMember = statusBySeqAndMember.get(seq);
+    if (byMember) {
+      for (const { name, status } of byMember.values()) {
+        const text = formatSteerReceiptStatus(status, name, t);
+        const isError = status === "unconfirmed";
+        if (!parts.some((item) => item.text === text && item.isError === isError)) {
+          parts.push({ text, isError });
+        }
+      }
+    }
+    const freeform = freeformPartsBySeq.get(seq);
+    if (freeform) {
+      for (const part of freeform) {
+        if (!parts.some((item) => item.text === part.text && item.isError === part.isError)) {
+          parts.push(part);
+        }
+      }
+    }
     if (parts.length > 0) {
       result.set(seq, {
         parts,

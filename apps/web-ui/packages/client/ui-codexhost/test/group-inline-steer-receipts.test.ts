@@ -157,6 +157,43 @@ describe("inline steer delivery receipts", () => {
     });
   });
 
+  it("merges per (seq, member) with unconfirmed > inserted > queued across reloads and clients", () => {
+    // Reload / cross-client case: recordedReceiptsBySeq is empty, host retained steeredSeqs=[10]
+    // for replay protection, and persisted an unconfirmed system notice for Alice.
+    const afterReloadUnconfirmed = collectInlineSteerReceipts({
+      messages: [
+        {
+          senderType: "system",
+          content:
+            "Could not confirm delivery of #10 to Alice. Check the member's Turn before resending.",
+        },
+      ],
+      room: sampleRoom,
+      t,
+    });
+    expect(afterReloadUnconfirmed.get(10)).toEqual({
+      parts: [{ text: "Steer unconfirmed (Alice)", isError: true }],
+      text: "Steer unconfirmed (Alice)",
+      isError: true,
+    });
+
+    // Cross-client upgrade: client A still holds a local queued receipt, while room.members[].steeredSeqs
+    // now reflects that client B successfully steered Alice on #10.
+    const upgradedFromQueued = collectInlineSteerReceipts({
+      messages: [],
+      room: sampleRoom,
+      recordedReceiptsBySeq: {
+        10: [{ memberId: "m-alice", status: "queued" }],
+      },
+      t,
+    });
+    expect(upgradedFromQueued.get(10)).toEqual({
+      parts: [{ text: "Steered Alice", isError: false }],
+      text: "Steered Alice",
+      isError: false,
+    });
+  });
+
   it("extracts host unconfirmed steer notices and #seq -> system notices while ignoring non-receipts", () => {
     expect(
       mergeSteerReceiptsForSeq(

@@ -71,6 +71,7 @@ export const WATCH_SETS_CHANGED_EVENT = "codexhost/watch-sets-changed" as const;
 export const RELATED_THREAD_HIDDEN_ERROR_CODE = "session/related-thread-hidden" as const;
 export const RELATED_THREAD_IMAGE_PATH = "/api/codexhost/related-threads/image" as const;
 export const NATIVE_CODEX_GOAL_MAX_OBJECTIVE_CHARS = 4_000;
+export const COMPOSER_SUGGESTION_PATH = "/api/session/composer-suggestion";
 
 export const THREAD_SECTION_CAPABILITY = "threadSectionsV1";
 export const GROUP_ROOMS_CAPABILITY = "groupRoomsV1";

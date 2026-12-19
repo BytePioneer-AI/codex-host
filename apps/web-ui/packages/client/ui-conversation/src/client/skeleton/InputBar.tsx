@@ -213,6 +213,21 @@ export const InputBar = memo(function InputBar({
   const draftBlank = pendingCreation ? pendingDraftBlank : inputDraftBlank;
   const startsWithSlash = pendingCreation ? pendingStartsWithSlash : inputStartsWithSlash;
   const editor = pendingCreation ? pendingDraft.editor : (keyboard?.editor ?? null);
+  const shortcut = useRef<((key: "Tab" | "Escape") => boolean) | null>(null);
+  const bindKeys = useCallback((handle: (key: "Tab" | "Escape") => boolean) => {
+    shortcut.current = handle;
+    return () => {
+      if (shortcut.current === handle) shortcut.current = null;
+    };
+  }, []);
+  const suggestionKey = (key: "Tab" | "Escape") => shortcut.current?.(key) ?? false;
+  const composing = useCallback(
+    () =>
+      editor === null ||
+      editor.isComposing() ||
+      editor.getRootElement()?.hasAttribute("data-composer-composing") !== false,
+    [editor],
+  );
   const attachments = useMemo(
     () =>
       inputAttachmentIds === undefined || resolveDraftAttachments === undefined
@@ -576,6 +591,7 @@ export const InputBar = memo(function InputBar({
   // registration survives re-renders without re-arming per keystroke.
   const gate = useRef({
     locked,
+    suggestionKey,
     canPasteText: editable,
     machineBusy,
     primaryAction,
@@ -591,6 +607,7 @@ export const InputBar = memo(function InputBar({
   });
   gate.current = {
     locked,
+    suggestionKey,
     canPasteText: editable,
     machineBusy,
     primaryAction,
@@ -1094,6 +1111,26 @@ export const InputBar = memo(function InputBar({
             onWorkspaceKeyDown={onWorkspaceKeyDown}
             hint={hint}
             showPlaceholder={!hasDraftText && attachments.length === 0 && !claimActive}
+            suggestion={
+              sessionId && live && variant === "composer" && subagent === null
+                ? renderSlot("conversation.input.suggestion", {
+                    locked:
+                      locked ||
+                      preparingDraft ||
+                      activity ||
+                      (codexPlanMode ?? planActive) ||
+                      inputPhase !== "plain" ||
+                      primaryAction !== undefined ||
+                      hasQueuedMessages ||
+                      hasDraftText ||
+                      (inputAttachmentIds?.length ?? 0) > 0 ||
+                      responseAnnotations.length > 0,
+                    menuOpen: commandMenuOpen,
+                    bindKeys,
+                    composing,
+                  })
+                : null
+            }
           />
           <div
             ref={rowRef}

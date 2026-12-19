@@ -78,6 +78,7 @@ import {
 } from "./tailscale-serve.ts";
 import {
   HARNESS_ACCOUNTS_CHANGED_METHOD,
+  COMPOSER_SUGGESTION_PATH,
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
   RELATED_THREAD_IMAGE_PATH,
@@ -164,6 +165,7 @@ import {
   serveRoleAvatarUpload,
 } from "./role-avatars-http.ts";
 import { registerVoiceStatus, serveVoiceTranscription } from "./voice-http.ts";
+import { serveComposerSuggestion } from "./composer-suggestion.ts";
 import { defaultWebDataDirectory, resolveWebBundledPluginSource } from "./data-paths.ts";
 import { snapshotPackagedHost } from "./packaged-host.ts";
 import {
@@ -959,9 +961,9 @@ const HARNESS_ICON_CACHE =
 async function readBody(
   request: IncomingMessage,
   response: ServerResponse,
+  // 50 MiB of image bytes plus base64/JSON overhead by default.
+  limit = 72 * 1024 * 1024,
 ): Promise<string | undefined> {
-  // 50 MiB of image bytes plus base64/JSON overhead. Reject before parsing or saving.
-  const limit = 72 * 1024 * 1024;
   const reject = () => {
     response
       .writeHead(413, { "content-type": "text/plain", "cache-control": "no-store" })
@@ -1303,6 +1305,16 @@ const server = createWebServer((request, response) => {
       }
       if (pathname === DESKTOP_SCREENSHOT_DISPLAYS_PATH) {
         await desktopScreenshots.serveDisplays(request, response);
+        return;
+      }
+      if (pathname === COMPOSER_SUGGESTION_PATH) {
+        if (!requestAuth || values["safe-mode"]) {
+          response.writeHead(403, { "cache-control": "no-store" }).end();
+          return;
+        }
+        const body = await readBody(request, response, 4096);
+        if (body !== undefined)
+          await serveComposerSuggestion(chHost, remoteSessions, body, response);
         return;
       }
       if (pathname === "/api/voice/transcribe") {

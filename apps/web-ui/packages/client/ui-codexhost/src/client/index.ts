@@ -147,6 +147,7 @@ import { watchLocalRemoteAccessShortcut } from "./local-web-access.ts";
 import type {} from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionHarnessIcon, SessionRoleBadge } from "./SessionHarnessIcon.tsx";
 import { NativeGoalBar } from "./NativeGoalBar.tsx";
+import { ComposerSuggestion, SuggestionSetting } from "./ComposerSuggestion.tsx";
 import { HostConnectionStatus } from "./HostConnectionStatus.tsx";
 import { RelayMigrationBanner } from "./RelayMigrationBanner.tsx";
 import {
@@ -884,6 +885,16 @@ export function apply(ctx: ClientContext): void {
     scope.effect(() => () => screenshot.close(), "ui-codexhost: release desktop screenshot");
     const registerSource: VoiceButtonFace["registerSource"] = (source) =>
       scope.inputTriggers.registerSource(source);
+    scope.slots.inject("conversation.input.suggestion", () =>
+      scope.slots.register(
+        {
+          name: "conversation.input.suggestion",
+          locale: NS,
+          inject: () => ({ registerSource }),
+        },
+        ComposerSuggestion,
+      ),
+    );
     const screenshotButton: DesktopScreenshotButtonFace = {
       screenshot,
       drafts,
@@ -1878,6 +1889,17 @@ export function apply(ctx: ClientContext): void {
         inject: (): RemotePeerSshAuthModalFace => ({ controller: sshAuthController }),
       },
       LazyRemotePeerSshAuthModal,
+    ),
+  );
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "codexhost.composer-suggestions",
+        order: 22,
+        locale: NS,
+      },
+      SuggestionSetting,
     ),
   );
   ctx.slots.inject("conversation.input.left", () =>

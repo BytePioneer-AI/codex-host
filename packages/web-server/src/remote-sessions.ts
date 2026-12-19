@@ -12,6 +12,9 @@ import { z } from "zod";
 import { nativePermissionView } from "@codexhost/session-runtime/session-presentation";
 import {
   DROPPED_FOLDER_RESOLVE_METHOD,
+  COMPOSER_SUGGESTION_METHOD,
+  COMPOSER_SUGGESTION_TIMEOUT_MS,
+  type ComposerSuggestionInput,
   harnessConfigurationStateSchema,
   harnessInspectParamsSchema,
   harnessModelRefFromKey,
@@ -4541,6 +4544,40 @@ export class RemoteSessions {
     const peerSource = this.requireOnlinePeerSource(draft.target.hostId);
     return peerSource.inspectHarnessCommands(harnessId, draft.target.cwd);
   }
+  async composerSuggestion(id: string, input: ComposerSuggestionInput): Promise<unknown> {
+    const identity = remoteSessionIdentity(id);
+    if (
+      !identity?.hostId.startsWith(REMOTE_PEER_HOST_ID_PREFIX) ||
+      identity.threadId !== input.threadId
+    )
+      return { status: "unsupported" };
+    const source = await this.peerCommandThread(id, identity.hostId);
+    const target = this.entries.get(id);
+    if (!target || viewHarnessId(target) !== "codex") return { status: "unsupported" };
+    const epoch = source.host.manifestEpoch();
+    const resetRevision = this.peerResetRevisions.get(identity.hostId) ?? 0;
+    const current = () => {
+      const entry = this.entries.get(id);
+      return (
+        epoch &&
+        (this.peerResetRevisions.get(identity.hostId) ?? 0) === resetRevision &&
+        entry?.online &&
+        entry.epoch === epoch &&
+        isEditableThread(entry) &&
+        viewHarnessId(entry) === "codex" &&
+        this.requireOnlinePeerSource(identity.hostId) === source &&
+        source.host.manifestEpoch() === epoch
+      );
+    };
+    if (!current()) return { status: "stale" };
+    const result = await source.host.request(
+      COMPOSER_SUGGESTION_METHOD,
+      input,
+      COMPOSER_SUGGESTION_TIMEOUT_MS,
+    );
+    return current() ? result : { status: "stale" };
+  }
+
   private async peerCommandThread(id: string, hostId: string): Promise<PeerThreadSource> {
     let source = this.requireOnlinePeerSource(hostId);
     let entry = this.entries.get(id);

@@ -1,0 +1,72 @@
+.settingText {
+  min-width: 0;
+  flex: 1 1 160px;
+  display: grid;
+  gap: 4px;
+}
+
+.ghost {
+  min-width: 0;
+  padding: 4px 8px 8px 14px;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.accept {
+  display: inline-flex;
+  vertical-align: middle;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  margin-inline-start: 3px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.accept kbd {
+  font: inherit;
+}
+
+.accept span {
+  display: none;
+}
+
+.accept:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (pointer: coarse) {
+  .ghost {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .accept {
+    min-width: 44px;
+    min-height: 44px;
+    flex: none;
+    border: none;
+    margin-block: -4px;
+    color: var(--dsw-alias-state-business-primary);
+    font-size: 14px;
+  }
+
+  .accept kbd {
+    display: none;
+  }
+
+  .accept span {
+    display: inline;
+  }
+}

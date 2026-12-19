@@ -11,6 +11,7 @@ import { registerComposerKeymap } from "./keymap.ts";
 
 interface DraftViewGate {
   locked: boolean;
+  suggestionKey: (key: "Tab" | "Escape") => boolean;
   canPasteText: boolean;
   machineBusy: boolean;
   primaryAction: ComposerPrimaryAction | undefined;
@@ -151,6 +152,8 @@ export function installDraftKeymap(
   gate: MutableRefObject<DraftViewGate>,
 ): () => void {
   return registerComposerKeymap(editor, {
+    suggestionKey: (key) =>
+      !gate.current.locked && !gate.current.machineBusy && gate.current.suggestionKey(key),
     arbitrate: (key, composing) =>
       key === "enter" && gate.current.primaryAction !== undefined
         ? "pass"

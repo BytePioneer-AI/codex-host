@@ -3,6 +3,7 @@ import {
   HARNESS_ENABLEMENT_SET_METHOD,
 } from "./harness-enablement.js";
 import { jsonObjectSchema } from "./json-value.js";
+import { COMPOSER_SUGGESTION_METHOD } from "./composer-suggestion.js";
 import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
@@ -213,6 +214,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "thread/start",
   "thread/inject_items",
   "thread/name/set",
+  COMPOSER_SUGGESTION_METHOD,
   "codexhost/thread/title/generate",
   "thread/archive",
   THREAD_ARCHIVE_CONFIRM_METHOD,

@@ -343,6 +343,19 @@
   content: none;
 }
 
+/* The suggestion can wrap, but is never part of Lexical's document or selection. */
+.grow:has([data-composer-suggestion]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.grow:has([data-composer-suggestion]) > .input,
+.grow [data-composer-suggestion] {
+  grid-area: 1 / 1;
+}
+
+.grow:has([data-composer-suggestion]) > .placeholder,
+.grow:has(.input[data-composer-composing]) [data-composer-suggestion],
 .input[data-composer-composing] + .placeholder {
   visibility: hidden;
 }

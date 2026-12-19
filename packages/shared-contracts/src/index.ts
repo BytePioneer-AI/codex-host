@@ -40,6 +40,7 @@ export * from "./thread-prewarm.js";
 export * from "./thread-questions.js";
 export {
   THREAD_HANDOFF_METHOD,
+  COMPOSER_SUGGESTION_PATH,
   WEB_ACTIVE_TURN_PROJECTION,
   WEB_CONNECT_DEVICES_ALLOWED_METHODS,
   WEB_CONNECT_DEVICES_METHOD,
@@ -680,6 +681,15 @@ export {
   threadTitleResultSchema,
   type ThreadTitleInput,
 } from "./thread-title.js";
+
+export {
+  COMPOSER_SUGGESTION_METHOD,
+  COMPOSER_SUGGESTION_TIMEOUT_MS,
+  composerSuggestionInputSchema,
+  composerSuggestionSchema,
+  type ComposerSuggestion,
+  type ComposerSuggestionInput,
+} from "./composer-suggestion.js";
 
 export {
   persistedThreadUsageValuesSchema,

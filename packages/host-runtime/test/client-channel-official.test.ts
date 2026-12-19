@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { hostThreadIdSchema, NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
+import {
+  hostThreadIdSchema,
+  NATIVE_CODEX_GOAL_METHOD,
+  COMPOSER_SUGGESTION_METHOD,
+} from "@codexhost/shared-contracts";
 import { ClientChannelHost } from "../src/client-channel-host.js";
 import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
 import { NativeThreadIdleRelease } from "../src/native-thread-idle-release.js";
@@ -92,6 +96,24 @@ it("routes official and external fork, metadata, queue, configuration, command, 
       action: "get",
     }),
   ).toMatchObject({ error: { code: -32078 } });
+  for (const [threadId, status] of [
+    ["official", "empty"],
+    [external, "unsupported"],
+  ]) {
+    expect(
+      await host.handleClientRequest(COMPOSER_SUGGESTION_METHOD, { threadId, action: "status" }),
+    ).toEqual({ result: { status } });
+  }
+  expect(
+    await host.handleClientRequest(COMPOSER_SUGGESTION_METHOD, {
+      threadId: "official",
+      action: "status",
+      prompt: "override",
+    }),
+  ).toMatchObject({ error: { code: -32602 } });
+  expect(await host.handleClientRequest("thread/sample", { threadId: "official" })).toMatchObject({
+    error: { code: -32601 },
+  });
   const goalInput = [{ type: "text", text: "/goal test", text_elements: [] }];
   expect(
     await host.handleClientRequest("turn/start", { threadId: "official", input: goalInput }),

@@ -168,10 +168,17 @@ import { defaultWebDataDirectory, resolveWebBundledPluginSource } from "./data-p
 import { snapshotPackagedHost } from "./packaged-host.ts";
 import {
   publicAccessUrl,
+  readLocalComputerName,
   readServiceOptions,
+  saveLocalComputerName,
   saveServiceOptions,
   SETTINGS_CHANGED_EXIT_CODE,
 } from "./background-service.ts";
+import {
+  resolveDefaultLocalComputerName,
+  resolveLocalComputerNameState,
+  type LocalComputerNameStore,
+} from "./local-computer-name.ts";
 
 declare const CODEXHOST_RELEASE_WEB: boolean;
 declare const CODEXHOST_SERVER_VERSION: string;
@@ -754,8 +761,14 @@ const peerManager = new PeerHostManager(
     },
   },
 );
+const defaultLocalComputerName = resolveDefaultLocalComputerName();
+const localComputerNameStore: LocalComputerNameStore = {
+  get: () => resolveLocalComputerNameState(readLocalComputerName(data), defaultLocalComputerName),
+  set: (name) =>
+    resolveLocalComputerNameState(saveLocalComputerName(data, name), defaultLocalComputerName),
+};
 peerManager.register(rpc, {
-  localHostname: hostname(),
+  localNameStore: localComputerNameStore,
   localDelegationAvailable: () =>
     process.env.CODEXHOST_DISABLE_PEER_DELEGATION !== "1" &&
     chHost.realtime?.peerDelegationSupported?.() === true,

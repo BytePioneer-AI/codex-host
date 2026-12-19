@@ -268,6 +268,15 @@ export function parseRelayV2SetupLink(raw: string): ParsedRelayV2SetupLink {
   };
 }
 
+export function toNavigableRelayWebEntryUrl(raw: string): string {
+  const validated = webRelayUrlSchema.parse(raw);
+  const httpRaw = validated.replace(/^wss:/iu, "https:").replace(/^ws:/iu, "http:");
+  const url = new URL(httpRaw);
+  url.hash = "";
+  const pathname = url.pathname.replace(/\/+$/u, "");
+  return `${url.origin}${pathname}${url.search}`;
+}
+
 export function formatRelayV2AccessUrl(options: {
   webEntryUrl: string;
   relayUrl: string;
@@ -277,8 +286,9 @@ export function formatRelayV2AccessUrl(options: {
   name?: string | undefined;
   compact?: boolean | undefined;
 }): string {
-  const entry = new URL(normalizeRelayV2BaseUrl(options.webEntryUrl));
+  const entry = new URL(toNavigableRelayWebEntryUrl(options.webEntryUrl));
   const basePath = entry.pathname.replace(/\/+$/u, "");
+  const search = entry.search;
   const normalizedRelay = normalizeRelayV2BaseUrl(options.relayUrl);
   const useCompact =
     options.key !== undefined && (options.compact ?? isOfficialRelayBaseUrl(normalizedRelay));
@@ -292,7 +302,7 @@ export function formatRelayV2AccessUrl(options: {
       name: options.name,
     });
     if (compactFragment !== undefined) {
-      return `${entry.origin}${basePath}/#${compactFragment}`;
+      return `${entry.origin}${basePath}/${search}#${compactFragment}`;
     }
   }
   const params = new URLSearchParams();
@@ -302,7 +312,7 @@ export function formatRelayV2AccessUrl(options: {
   if (options.key) params.set("key", options.key);
   if (options.pin) params.set("pin", options.pin);
   if (options.name?.trim()) params.set("name", options.name.trim());
-  return `${entry.origin}${basePath}/#${params.toString()}`;
+  return `${entry.origin}${basePath}/${search}#${params.toString()}`;
 }
 
 export interface ParsedRelayV2PeerLink {

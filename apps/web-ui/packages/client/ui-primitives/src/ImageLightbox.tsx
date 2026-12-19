@@ -1,13 +1,20 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { usePortalContainer } from "./PortalContainer.tsx";
 import { focusWithoutRing } from "./focus.ts";
-import { IconCloseOutlineRegular } from "./icons/index.tsx";
+import {
+  IconChevronLeftOutlineRegular,
+  IconChevronRightOutlineRegular,
+  IconCloseOutlineRegular,
+} from "./icons/index.tsx";
 import { ImageAnnotatorOverlay } from "./ImageAnnotatorOverlay.tsx";
 import type { ImageAnnotatorLabels, ImageLightboxAnnotateProps } from "./image-annotator-core.ts";
 import { useBackDismiss } from "./useModalLayer.ts";
+import { usePresenceExit } from "./usePresenceExit.ts";
 import css from "./ImageLightbox.module.css";
+
+const LIGHTBOX_EXIT_MS = 160;
 
 /** Lightbox strings the owner resolves from its own locale namespace. */
 export interface ImageLightboxLabels {
@@ -17,6 +24,26 @@ export interface ImageLightboxLabels {
   close: string;
   /** Optional localized strings for the inline image annotator toolbar. */
   annotator?: Partial<ImageAnnotatorLabels> | undefined;
+}
+
+/** Optional multi-image gallery navigation controls rendered inside the lightbox. */
+export interface ImageLightboxNavigation {
+  /** Accessible label for the previous-image button. */
+  previousLabel: string;
+  /** Accessible label for the next-image button. */
+  nextLabel: string;
+  /** Optional index counter text (e.g. "1 / 3"). */
+  counter?: string | undefined;
+  onPrevious: () => void;
+  onNext: () => void;
+}
+
+function deepActiveElement(doc: Document): Element | null {
+  let active: Element | null = doc.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
 }
 
 const TABBABLE_SELECTOR =
@@ -89,51 +116,128 @@ function bindTouchZoom(view: HTMLElement, image: HTMLImageElement): () => void {
 /**
  * Document-level original-image preview opened by clicking a thumbnail.
  * Closes on Escape, backdrop press, or the close control, and restores focus
- * to the opener on unmount. Rendered through a body portal: an opener inside
+ * to the opener when closed. Rendered through a body portal: an opener inside
  * a transformed or filtered ancestor would otherwise trap the fixed backdrop
  * in that ancestor's box instead of covering the viewport.
  *
+ * Pass controlled `open` to retain the last displayed frame during the 160ms
+ * zoom/fade-out exit animation; omitting `open` defaults to `true` for
+ * conditional-mount callers.
+ *
+ * @param props.open - whether the lightbox is open (defaults to `true`).
  * @param props.src - the original image URL.
  * @param props.alt - the image's alt text.
  * @param props.labels - dialog and close-control strings.
  * @param props.onClose - dismiss callback owned by the opener.
- * @returns the modal preview dialog.
+ * @param props.annotate - optional inline image annotator configuration.
+ * @param props.navigation - optional previous/next gallery controls and keyboard shortcuts.
+ * @param props.returnFocusTarget - optional explicit element to receive focus on close.
+ * @param props.onImageError - optional error handler on the rendered `<img>`.
+ * @returns the modal preview dialog, or null when closed and exit has finished.
  */
 export function ImageLightbox({
+  open = true,
   src,
   alt,
   labels,
   onClose,
   annotate,
+  navigation,
+  fallback,
+  returnFocusTarget,
+  onImageError,
 }: {
+  open?: boolean | undefined;
   src: string;
   alt: string;
   labels: ImageLightboxLabels;
   onClose: () => void;
   annotate?: ImageLightboxAnnotateProps | undefined;
+  navigation?: ImageLightboxNavigation | undefined;
+  fallback?: ReactNode | undefined;
+  returnFocusTarget?: HTMLElement | null | undefined;
+  onImageError?: (() => void) | undefined;
 }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const viewRef = useRef<HTMLDivElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
-  const annotatable = annotate !== undefined;
-  useBackDismiss(closeRef, true, onClose);
+  const returnFocusTargetRef = useRef<HTMLElement | null>(returnFocusTarget ?? null);
+  const navigationRef = useRef(navigation);
+  const onCloseRef = useRef(onClose);
+
+  const activeOpen = open && (src !== "" || fallback !== undefined);
+  const [prevActiveOpen, setPrevActiveOpen] = useState(activeOpen);
+  const [sessionId, setSessionId] = useState(activeOpen ? 1 : 0);
+  if (activeOpen !== prevActiveOpen) {
+    setPrevActiveOpen(activeOpen);
+    if (activeOpen) setSessionId((current) => current + 1);
+  }
+  const activeOpenRef = useRef(activeOpen);
+  const sessionIdRef = useRef(sessionId);
+  const { mounted, leaving } = usePresenceExit(activeOpen, LIGHTBOX_EXIT_MS);
+
+  interface LightboxSnapshot {
+    readonly src: string;
+    readonly alt: string;
+    readonly labels: ImageLightboxLabels;
+    readonly annotate: ImageLightboxAnnotateProps | undefined;
+    readonly navigation: ImageLightboxNavigation | undefined;
+    readonly fallback: ReactNode | undefined;
+  }
+
+  const lastSnapshotRef = useRef<LightboxSnapshot | null>(null);
+  useLayoutEffect(() => {
+    returnFocusTargetRef.current = returnFocusTarget ?? null;
+    navigationRef.current = navigation;
+    onCloseRef.current = onClose;
+    activeOpenRef.current = activeOpen;
+    sessionIdRef.current = sessionId;
+    if (activeOpen) {
+      lastSnapshotRef.current = { src, alt, labels, annotate, navigation, fallback };
+    }
+  });
+  useEffect(() => {
+    if (!mounted) lastSnapshotRef.current = null;
+  }, [mounted]);
+
+  const snapshot = activeOpen
+    ? { src, alt, labels, annotate, navigation, fallback }
+    : lastSnapshotRef.current;
+  const annotatable = snapshot?.annotate !== undefined && snapshot.src !== "";
+
+  useBackDismiss(closeRef, activeOpen, onClose);
 
   useEffect(() => {
+    if (!mounted) return;
     // Keep the gesture state when a thumbnail is replaced by the original image.
     if (viewRef.current && imageRef.current)
       return bindTouchZoom(viewRef.current, imageRef.current);
-  }, []);
+  }, [mounted, snapshot?.src]);
 
   useEffect(() => {
-    restoreRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!activeOpen) return;
+    const dialogElement = viewRef.current;
+    const active = deepActiveElement(document);
+    restoreRef.current = active instanceof HTMLElement ? active : null;
     if (closeRef.current !== null) focusWithoutRing(closeRef.current);
     const onKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.key === "Escape") {
+        event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (
+        (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+        navigationRef.current !== undefined &&
+        !deepActiveElement(document)?.matches("[data-image-annotator-text-editor]")
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "ArrowLeft") navigationRef.current.onPrevious();
+        else navigationRef.current.onNext();
         return;
       }
       if (event.key === "Tab") {
@@ -151,73 +255,143 @@ export function ImageLightbox({
           (items[0] ?? closeRef.current)?.focus();
           return;
         }
-        const active = document.activeElement;
+        const focused = deepActiveElement(document);
         const first = items[0]!;
         const last = items[items.length - 1]!;
-        if (!(active instanceof HTMLElement) || !root.contains(active)) {
+        if (!(focused instanceof HTMLElement) || !root.contains(focused)) {
           event.preventDefault();
           (event.shiftKey ? last : first).focus();
-        } else if (event.shiftKey && active === first) {
+        } else if (event.shiftKey && focused === first) {
           event.preventDefault();
           last.focus();
-        } else if (!event.shiftKey && active === last) {
+        } else if (!event.shiftKey && focused === last) {
           event.preventDefault();
           first.focus();
         }
       }
     };
+    // Run on document capture (after window-capture annotator shortcuts, before Modal's
+    // document-bubble Escape handler) plus window bubble for synthetic window-targeted events.
+    document.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keydown", onKeyDown);
-      if (restoreRef.current?.isConnected) {
-        focusWithoutRing(restoreRef.current, { preventScroll: true });
+      const currentActive = deepActiveElement(document);
+      const focusOwnedOrLost =
+        currentActive === null ||
+        currentActive === document.body ||
+        currentActive === document.documentElement ||
+        (dialogElement !== null && dialogElement.contains(currentActive));
+      if (!focusOwnedOrLost) return;
+      const explicitTarget = returnFocusTargetRef.current;
+      const target =
+        explicitTarget !== null &&
+        explicitTarget.isConnected &&
+        !explicitTarget.matches(":disabled")
+          ? explicitTarget
+          : restoreRef.current?.isConnected
+            ? restoreRef.current
+            : null;
+      if (target !== null) {
+        focusWithoutRing(target, { preventScroll: true });
       }
     };
-  }, [onClose]);
+  }, [activeOpen]);
 
   const portalContainer = usePortalContainer();
+  if (!mounted || snapshot === null) return null;
+
+  const nav = snapshot.navigation;
+
   return createPortal(
     <div
       ref={viewRef}
       className={clsx(css.backdrop, annotatable && css.backdropAnnotatable)}
       role="dialog"
       aria-modal="true"
-      aria-label={labels.dialog}
+      aria-label={snapshot.labels.dialog}
+      data-leaving={leaving ? "true" : undefined}
+      inert={leaving || undefined}
       data-image-annotator-native={annotatable ? "" : undefined}
     >
       <div
         className={css.mask}
         aria-hidden="true"
         onMouseDown={() => {
-          if (document.activeElement?.matches("[data-image-annotator-text-editor]")) {
-            (document.activeElement as HTMLElement).blur();
+          if (leaving) return;
+          const active = deepActiveElement(document);
+          if (active?.matches("[data-image-annotator-text-editor]")) {
+            (active as HTMLElement).blur();
             return;
           }
           onClose();
         }}
       />
-      <img ref={imageRef} className={css.image} src={src} alt={alt} draggable={false} />
-      {annotate !== undefined && (
-        <ImageAnnotatorOverlay
-          imageRef={imageRef}
-          dialogRef={viewRef}
-          src={src}
-          fileName={annotate.fileName ?? alt}
-          labels={labels.annotator}
-          onInsert={annotate.onInsert}
-          onReplace={annotate.onReplace}
-          onClose={onClose}
-        />
-      )}
+      {snapshot.src !== "" ? (
+        <>
+          <img
+            ref={imageRef}
+            className={css.image}
+            src={snapshot.src}
+            alt={snapshot.alt}
+            draggable={false}
+            onError={leaving ? undefined : onImageError}
+          />
+          {snapshot.annotate !== undefined && (
+            <ImageAnnotatorOverlay
+              key={sessionId}
+              imageRef={imageRef}
+              dialogRef={viewRef}
+              src={snapshot.src}
+              fileName={snapshot.annotate.fileName ?? snapshot.alt}
+              labels={snapshot.labels.annotator}
+              onInsert={snapshot.annotate.onInsert}
+              onReplace={snapshot.annotate.onReplace}
+              onClose={() => {
+                if (activeOpenRef.current && sessionIdRef.current === sessionId) {
+                  onCloseRef.current();
+                }
+              }}
+            />
+          )}
+        </>
+      ) : snapshot.fallback !== undefined ? (
+        <div className={css.fallback}>{snapshot.fallback}</div>
+      ) : null}
       <button
         ref={closeRef}
         type="button"
         className={css.close}
-        aria-label={labels.close}
-        onClick={onClose}
+        aria-label={snapshot.labels.close}
+        title={snapshot.labels.close}
+        onClick={leaving ? undefined : onClose}
       >
         <IconCloseOutlineRegular size={16} />
       </button>
+      {nav !== undefined && (
+        <>
+          <button
+            type="button"
+            className={clsx(css.navButton, css.navPrev)}
+            aria-label={nav.previousLabel}
+            title={nav.previousLabel}
+            onClick={leaving ? undefined : nav.onPrevious}
+          >
+            <IconChevronLeftOutlineRegular size={18} />
+          </button>
+          <button
+            type="button"
+            className={clsx(css.navButton, css.navNext)}
+            aria-label={nav.nextLabel}
+            title={nav.nextLabel}
+            onClick={leaving ? undefined : nav.onNext}
+          >
+            <IconChevronRightOutlineRegular size={18} />
+          </button>
+          {nav.counter !== undefined && <span className={css.counter}>{nav.counter}</span>}
+        </>
+      )}
     </div>,
     portalContainer,
   );

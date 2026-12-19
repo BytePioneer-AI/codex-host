@@ -33,11 +33,18 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import {
   notifyHarnessIconSourcesChanged,
   publishRoleAvatars,
+  setGroupAvatarUrlResolver,
   setHarnessIconSourceResolver,
   setRoleAvatarUrlResolver,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
-import { setGroupAttachmentsEnabled, setGroupRpcTransport } from "../groups/api.ts";
+import {
+  isAbsoluteWorkspacePath,
+  resolveWorkspacePath,
+  workspaceTitleOf,
+} from "@deepseek-ai/dsh-util-workspace-path";
+import { groupsApi, setGroupAttachmentsEnabled, setGroupRpcTransport } from "../groups/api.ts";
+import { memberRemoteHostIdOf, remoteSessionHostIdOf } from "../groups/derive.ts";
+import { isSafeGroupFilePath, type GroupOpenFileHandler } from "../groups/GroupMessageMarkdown.tsx";
 import type {
   GroupMemberHandoffSubmitInput,
   GroupMemberHandoffSubmitResult,
@@ -54,6 +61,7 @@ import type {
 } from "./types.ts";
 
 declare const __DESKTOP_BUILTIN_ROLE_AVATARS__: Readonly<Record<string, string>>;
+declare const __DESKTOP_BUILTIN_GROUP_AVATARS__: Readonly<Record<string, string>>;
 declare const __DESKTOP_CODEX_ICON_DATA_URL__: string;
 
 export interface DesktopStores {
@@ -72,6 +80,7 @@ export interface DesktopStores {
   loadModelCatalog(): Promise<ModelCatalog>;
   readonly handoffMember?:
     ((input: GroupMemberHandoffSubmitInput) => Promise<GroupMemberHandoffSubmitResult>) | undefined;
+  readonly openFile: GroupOpenFileHandler;
   stopMemberTurn(input: GroupStopMemberTurnInput): Promise<boolean>;
   setGroupPanelActive(active: boolean): void;
   refreshThreadsAndWorkspaces(): Promise<void>;
@@ -247,12 +256,30 @@ export function resolveBuiltinRoleAvatarUrl(avatar: string): string {
   return builtinAvatars[id] ?? "";
 }
 
+export function resolveBuiltinGroupAvatarUrl(avatar: string): string {
+  if (!avatar.startsWith("builtin:")) return "";
+  const id = avatar.slice("builtin:".length);
+  const sharedAvatars = (
+    globalThis as { __codexhostBuiltinGroupAvatarsV1?: Readonly<Record<string, string>> }
+  ).__codexhostBuiltinGroupAvatarsV1;
+  if (sharedAvatars?.[id]) return sharedAvatars[id];
+  const rawBuiltinAvatars: unknown =
+    typeof __DESKTOP_BUILTIN_GROUP_AVATARS__ === "undefined"
+      ? undefined
+      : __DESKTOP_BUILTIN_GROUP_AVATARS__;
+  const builtinAvatars: Readonly<Record<string, string>> =
+    typeof rawBuiltinAvatars === "object" && rawBuiltinAvatars !== null
+      ? (rawBuiltinAvatars as Readonly<Record<string, string>>)
+      : {};
+  return builtinAvatars[id] ?? "";
+}
+
 export function createDesktopStores(
   adapter: DesktopSurfacesAdapter,
   options: { readonly enablePolling: boolean; readonly isGroupPanelActive?: () => boolean },
 ): DesktopStores {
   setGroupRpcTransport((method, args) => adapter.rpc(method, args));
-  setGroupAttachmentsEnabled(false);
+  setGroupAttachmentsEnabled(true);
   setRoleAvatarUploadEnabled(false);
 
   const rawCodexIcon: unknown = __DESKTOP_CODEX_ICON_DATA_URL__;
@@ -260,6 +287,7 @@ export function createDesktopStores(
     typeof rawCodexIcon === "string" && rawCodexIcon.length > 0 ? rawCodexIcon : undefined;
 
   setRoleAvatarUrlResolver((avatar) => resolveBuiltinRoleAvatarUrl(avatar));
+  setGroupAvatarUrlResolver((avatar) => resolveBuiltinGroupAvatarUrl(avatar));
 
   type StoredHarnessIcon = {
     readonly iconDataUrl?: string | undefined;
@@ -814,6 +842,51 @@ export function createDesktopStores(
     }
   };
 
+  const openFile: GroupOpenFileHandler = async (rawPath, openOptions) => {
+    if (disposed) throw new Error("Desktop stores are disposed");
+    if (!isSafeGroupFilePath(rawPath)) {
+      throw new Error("Unsupported file path.");
+    }
+    const snap = groupStore.store.getSnapshot();
+    const room = snap.rooms.find((r) => r.roomId === snap.activeRoomId);
+    if (room === undefined) {
+      throw new Error("No active Group Chat room.");
+    }
+    if (room.remote !== undefined) {
+      throw new Error("Opening Host files requires a local room.");
+    }
+    if (openOptions?.threadId !== undefined) {
+      if (remoteSessionHostIdOf(openOptions.threadId) !== undefined) {
+        throw new Error("Opening Host files requires a local member.");
+      }
+      const member = room.members.find((m) => m.threadId === openOptions.threadId);
+      if (member !== undefined && memberRemoteHostIdOf(member, room) !== undefined) {
+        throw new Error("Opening Host files requires a local member.");
+      }
+    }
+    const sessionCwd =
+      openOptions?.threadId !== undefined
+        ? sessionsList.getSnapshot().byId[openOptions.threadId]?.cwd
+        : undefined;
+    const effectiveCwd = openOptions?.cwd ?? sessionCwd ?? room.defaultCwd;
+    const absolutePath = resolveWorkspacePath(effectiveCwd, rawPath);
+    if (!isSafeGroupFilePath(absolutePath) || !isAbsoluteWorkspacePath(absolutePath)) {
+      throw new Error("Unsupported file path.");
+    }
+    const line =
+      openOptions?.line !== undefined &&
+      Number.isSafeInteger(openOptions.line) &&
+      openOptions.line > 0
+        ? openOptions.line
+        : undefined;
+    await groupsApi.openLocalFile({
+      roomId: room.roomId,
+      path: absolutePath,
+      mode: openOptions?.reveal === true ? "reveal" : "open",
+      ...(line !== undefined ? { line } : {}),
+    });
+  };
+
   void loadRoles().catch(() => undefined);
   reschedulePoll();
 
@@ -832,6 +905,7 @@ export function createDesktopStores(
     deleteRole,
     loadModelCatalog,
     ...(handoffMember !== undefined ? { handoffMember } : {}),
+    openFile,
     stopMemberTurn,
     setGroupPanelActive,
     refreshThreadsAndWorkspaces,
@@ -860,6 +934,7 @@ export function createDesktopStores(
       setGroupAttachmentsEnabled(true);
       setRoleAvatarUploadEnabled(true);
       setRoleAvatarUrlResolver(undefined);
+      setGroupAvatarUrlResolver(undefined);
       setHarnessIconSourceResolver(undefined);
     },
   };

@@ -46,6 +46,22 @@ export function scheduleSidebarTabStop(tree: HTMLElement | null): void {
   });
 }
 
+/** Move an initialized tree's Tab entry without checking visibility on unrelated rows. */
+export function focusSidebarTabStop(tree: HTMLElement | null, target: EventTarget | null): void {
+  if (!tree) return;
+  const row = target instanceof Element ? target.closest<HTMLElement>(rowSelector) : null;
+  if (row && tree.contains(row) && row.hasAttribute("tabindex") && isNavigableRow(row)) {
+    const entries = tree.querySelectorAll<HTMLElement>(`${rowSelector}[tabindex="0"]`);
+    if (entries.length === 1) {
+      const previous = entries[0]!;
+      if (previous !== row) previous.tabIndex = -1;
+      if (row.tabIndex !== 0) row.tabIndex = 0;
+      return;
+    }
+  }
+  syncSidebarTabStop(tree);
+}
+
 /** One Tab entry per tree. Tab within a focused row still reaches its actions. */
 export function syncSidebarTabStop(tree: HTMLElement | null): void {
   if (!tree) return;

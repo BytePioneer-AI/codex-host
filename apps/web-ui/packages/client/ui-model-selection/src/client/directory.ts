@@ -178,6 +178,9 @@ export class ModelDirectory {
       s.error = null;
     });
     this.syncInputs();
+    if (!this.isBlank() && previous?.model !== selection.model) {
+      this.catalog.refresh?.();
+    }
     return { ok: true, value: undefined };
   }
 

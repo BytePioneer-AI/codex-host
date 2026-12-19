@@ -411,6 +411,10 @@ impl SidebarBrowserManager {
         }
     }
 
+    pub(crate) fn has_active_tab(&self) -> bool {
+        !self.state.lock().unwrap().tabs.is_empty()
+    }
+
     pub(crate) fn ensure(
         &self,
         app: &AppHandle,
@@ -708,11 +712,7 @@ fn apply_bounds_and_visibility(
         return Ok(());
     };
     let rect = resolve_window_logical_rect(&main_window, shell, bounds);
-    if !bounds.visible {
-        let _ = child.hide();
-        return Ok(());
-    }
-    let Some(logical_rect) = rect else {
+    let Some(logical_rect) = rect.filter(|_| bounds.visible) else {
         let _ = child.hide();
         return Ok(());
     };
@@ -1098,6 +1098,23 @@ mod tests {
         assert_eq!(registry.tabs.len(), 2);
         assert!(registry.tabs.contains_key("tab-1"));
         assert!(registry.tabs.contains_key("tab-3"));
+    }
+
+    #[test]
+    fn reports_active_tab_whenever_any_sidebar_tab_is_open() {
+        let manager = SidebarBrowserManager::new();
+        assert!(!manager.has_active_tab());
+
+        manager.state.lock().unwrap().record_insert(
+            "tab-1".into(),
+            "sidebar-browser-1".into(),
+            Arc::new(AtomicBool::new(false)),
+            Instant::now(),
+        );
+        assert!(manager.has_active_tab());
+
+        manager.state.lock().unwrap().remove("tab-1");
+        assert!(!manager.has_active_tab());
     }
 
     #[test]

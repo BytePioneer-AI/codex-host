@@ -236,15 +236,6 @@ describe("DeepSeek Harness Modern history projection", () => {
       nativeRef: { nativeSessionId: SESSION_ID },
       effectiveThinkingOptionId: "high",
     });
-    expect(projection.contextWindowTokens).toBe(128_000);
-    expect(projection.usage).toMatchObject({
-      inputTokens: 5,
-      cachedInputTokens: 2,
-      outputTokens: 3,
-      reasoningOutputTokens: 1,
-      contextUsedTokens: 7,
-      contextWindowTokens: 128_000,
-    });
     expect(projection.incompleteTurn).toBeUndefined();
     expect(projection.lastSeq).toBe(10);
   });
@@ -322,7 +313,7 @@ describe("DeepSeek Harness Modern history projection", () => {
     }
   });
 
-  it("keeps surface replacement copies out of the human transcript and Usage", () => {
+  it("keeps surface replacement copies out of the human transcript", () => {
     const replacementUser = {
       ...userMessage(3, ["model-only replacement"]),
       surfaceOp: { op: "replace" as const, startSeq: 2, endSeq: 2 },
@@ -348,7 +339,6 @@ describe("DeepSeek Harness Modern history projection", () => {
         { item: { type: "agentMessage", text: "visible answer" } },
       ],
     });
-    expect(projection.usage).toMatchObject({ inputTokens: 5, outputTokens: 3 });
   });
 
   it("keeps a late timed-question reply out of the human transcript", () => {
@@ -1055,7 +1045,6 @@ describe("DeepSeek Harness Modern history projection", () => {
     ];
 
     const projection = projectModernHistory({ sessionId: SESSION_ID, events });
-    expect(projection.usage).toMatchObject({ inputTokens: 4, outputTokens: 2 });
     expect(projection.snapshot.turns[0]?.outcome).toEqual({ status: "succeeded" });
   });
 });

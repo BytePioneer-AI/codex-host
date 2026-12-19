@@ -6,11 +6,13 @@ import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { performance } from "node:perf_hooks";
 
 import { describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 
 import { killDeepSeekProcessTree } from "../../src/executable.js";
+import { ModernControlStore } from "../../src/modern/control-store.js";
 import {
   ModernRemoteConnection,
   type ModernRemoteConnectionDependencies,
@@ -934,6 +936,78 @@ describe("DeepSeek Harness Modern Web Remote connection", () => {
     expect(socket?.sent[1]?.streamId).toBe(socket?.sent[0]?.streamId);
     await connection.close();
   });
+
+  it.each([8_000, 10_000])(
+    "excludes close handshake time from control recovery health: %i",
+    async (duration) => {
+      let now = 0;
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+      const sockets: FakeWebSocket[] = [];
+      const { connection } = harness(
+        vi.fn(() => Promise.resolve(authResponse())),
+        {
+          connectionOptions: { closeTimeoutMs: 1 },
+          createWebSocket: () => {
+            if (sockets.length >= 3) {
+              throw new Error("probe connection bound");
+            }
+            const generation = sockets.length + 1;
+            const socket = new FakeWebSocket((message) => {
+              if (message.type === "open") {
+                queueMicrotask(() =>
+                  socket.server(
+                    {
+                      type: "item",
+                      value: {
+                        type: "baseline",
+                        value: {
+                          projections: {
+                            loaded: { asOfSeq: generation, values: { key: generation } },
+                          },
+                        },
+                      },
+                    },
+                    String(message.streamId),
+                  ),
+                );
+              }
+            }, false);
+            const close = socket.close.bind(socket);
+            socket.close = () => {
+              now += 3_000;
+              close();
+            };
+            sockets.push(socket);
+            queueMicrotask(() => socket.open());
+            return socket;
+          },
+        },
+      );
+      const store = new ModernControlStore(connection);
+      try {
+        store.attach("loaded", { asOfSeq: 0, values: { key: 0 } });
+        await store.start();
+        const end = (socket: FakeWebSocket) =>
+          socket.server({ type: "end" }, String(socket.sent[0]!.streamId));
+        end(sockets[0]!);
+        await vi.waitFor(() => expect(store.snapshot("loaded")?.key.value).toBe(2));
+        now += duration;
+        end(sockets[1]!);
+        await vi.waitFor(() => expect(Boolean(store.fault) || sockets.length === 3).toBe(true));
+        if (duration < 10_000) {
+          expect(store.fault?.code).toBe("unavailable");
+          expect(store.snapshot("loaded")?.key.value).toBe(2);
+        } else {
+          await vi.waitFor(() => expect(store.snapshot("loaded")?.key.value).toBe(3));
+          expect(store.fault).toBeUndefined();
+        }
+      } finally {
+        await store.close();
+        await connection.close();
+        clock.mockRestore();
+      }
+    },
+  );
 
   it("terminates each completed stream whose close handshake exceeds the bound", async () => {
     const sockets: FakeWebSocket[] = [];

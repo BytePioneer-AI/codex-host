@@ -1,10 +1,11 @@
 /** Remote peer host management: pair, test, reconnect, edit, and remove remote CodexHost peers. */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Globe, Link2, Network, Terminal } from "lucide-react";
 import {
   Button,
+  DisclosureRow,
   IconEditOutlineRegular,
   IconEllipsisOutlineRegular,
-  IconGlobeOutlineRegular,
   IconLoadingOutlineRegular,
   IconPlusOutlineRegular,
   IconRefreshOutlineRegular,
@@ -231,8 +232,9 @@ export function RemotePeersPanel({
       : { kind: "loading" },
   );
   const [refreshing, setRefreshing] = useState(false);
-  const [addOpen, setAddOpen] = useState(false);
+  const [addModalTab, setAddModalTab] = useState<"standard" | "ssh" | null>(null);
   const [syncMeshOpen, setSyncMeshOpen] = useState(false);
+  const [topologyExpanded, setTopologyExpanded] = useState(false);
   const [openMenuPeerId, setOpenMenuPeerId] = useState<string | null>(null);
 
   const [reconnectingIds, setReconnectingIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -651,13 +653,17 @@ export function RemotePeersPanel({
     }
   };
 
-  const hasEnabledPeers = view.kind === "ready" && view.peers.some((peer) => peer.enabled);
+  const enabledPeers = view.kind === "ready" ? view.peers.filter((peer) => peer.enabled) : [];
+  const hasEnabledPeers = enabledPeers.length > 0;
+  const hasMutualTopology = enabledPeers.some(
+    (peer) => peer.pairedBack === true || (peer.linkedPeerIds?.length ?? 0) > 0,
+  );
+  const showTopologyDirectly = enabledPeers.length >= 2 || hasMutualTopology;
 
   return (
     <div className={css.panel} data-remote-peers-panel>
       <header className={css.header}>
         <div className={css.headerText}>
-          <h2 className={css.title}>{t("remotePeers.title")}</h2>
           <p className={css.description}>{t("remotePeers.subtitle")}</p>
         </div>
         <div className={css.headerActions}>
@@ -692,7 +698,7 @@ export function RemotePeersPanel({
             variant="primary"
             size="sm"
             icon={<IconPlusOutlineRegular size={14} />}
-            onClick={() => setAddOpen(true)}
+            onClick={() => setAddModalTab("standard")}
           >
             {t("remotePeers.add")}
           </Button>
@@ -733,18 +739,27 @@ export function RemotePeersPanel({
       ) : view.peers.length === 0 ? (
         <div className={css.surface}>
           <div className={css.emptyState}>
-            <IconGlobeOutlineRegular size={22} className={css.emptyIcon} />
+            <Globe size={22} strokeWidth={1.7} className={css.emptyIcon} aria-hidden="true" />
             <p className={css.emptyTitle}>{t("remotePeers.emptyTitle")}</p>
             <p className={css.emptyDescription}>{t("remotePeers.emptyDescription")}</p>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<IconPlusOutlineRegular size={14} />}
-              className={css.emptyAction}
-              onClick={() => setAddOpen(true)}
-            >
-              {t("remotePeers.add")}
-            </Button>
+            <div className={css.emptyActions}>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Link2 size={14} strokeWidth={1.7} />}
+                onClick={() => setAddModalTab("standard")}
+              >
+                {t("remotePeers.emptyAddLink")}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                icon={<Terminal size={14} strokeWidth={1.7} />}
+                onClick={() => setAddModalTab("ssh")}
+              >
+                {t("remotePeers.emptyAddSsh")}
+              </Button>
+            </div>
           </div>
         </div>
       ) : (
@@ -1135,17 +1150,42 @@ export function RemotePeersPanel({
         </section>
       )}
 
-      {view.kind === "ready" && hasEnabledPeers && (
-        <RemotePeersTopology
-          peers={view.peers}
-          {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
-          recentEdgeKeys={recentEdgeKeys}
-          t={t}
-        />
-      )}
+      {view.kind === "ready" &&
+        hasEnabledPeers &&
+        (showTopologyDirectly ? (
+          <RemotePeersTopology
+            peers={view.peers}
+            {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
+            recentEdgeKeys={recentEdgeKeys}
+            t={t}
+          />
+        ) : (
+          <section className={css.topologyDisclosure} data-remote-peers-topology-disclosure>
+            <DisclosureRow
+              icon={<Network size={15} strokeWidth={1.7} />}
+              title={t("remotePeers.topology.title")}
+              open={topologyExpanded}
+              expandable
+              expandOnRowClick
+              onToggle={() => setTopologyExpanded((open) => !open)}
+              rowClassName={css.topologyDisclosureHeader}
+              titleClassName={css.topologyDisclosureTitle}
+            >
+              <div className={css.topologyDisclosureBody}>
+                <RemotePeersTopology
+                  peers={view.peers}
+                  {...(view.localPlatform ? { localPlatform: view.localPlatform } : {})}
+                  recentEdgeKeys={recentEdgeKeys}
+                  t={t}
+                />
+              </div>
+            </DisclosureRow>
+          </section>
+        ))}
 
-      {addOpen && (
+      {addModalTab !== null && (
         <AddPeerModal
+          initialTab={addModalTab}
           suggestedColor={
             view.kind === "ready"
               ? (REMOTE_PEER_COLORS.find(
@@ -1155,7 +1195,7 @@ export function RemotePeersPanel({
           }
           existingPeers={view.kind === "ready" ? view.peers : []}
           t={t}
-          onClose={() => setAddOpen(false)}
+          onClose={() => setAddModalTab(null)}
           onOpenShareTab={openShareTab}
           onAdded={async (pairing) => {
             if (pairing !== undefined && pairing.results.length > 0) {

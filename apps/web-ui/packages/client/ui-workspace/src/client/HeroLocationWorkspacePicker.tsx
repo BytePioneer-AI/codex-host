@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -25,9 +26,11 @@ import {
   IconSettingsOutlineRegular,
   MenuSurface,
   Modal,
+  SlidingListHighlight,
   useAnchoredPosition,
   useDismissOnOutsidePointer,
   usePhoneSidebar,
+  usePresenceExit,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { WorkspaceId } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
@@ -52,6 +55,7 @@ const REMOTE_PEERS_UPDATED_EVENT = "codexhost:remote-peers-updated";
 const REMOTE_WORKSPACE_CREATED_EVENT = "codexhost:remote-workspace-created";
 const REMOTE_PEERS_LIST_METHOD = "codexhost/remote-peers/list";
 const NO_PROJECT_ID = "::no-project";
+const POPOVER_EXIT_MS = 140;
 
 interface PendingRemoteCreateTarget {
   readonly hostId: string;
@@ -183,6 +187,12 @@ export function HeroLocationWorkspacePicker({
   const [projectQuery, setProjectQuery] = useState("");
   const [locationHighlight, setLocationHighlight] = useState(-1);
   const [projectHighlight, setProjectHighlight] = useState(-1);
+  const [locationKeyboardNav, setLocationKeyboardNav] = useState(false);
+  const [projectKeyboardNav, setProjectKeyboardNav] = useState(false);
+  const hoveredLocationIndexRef = useRef(-1);
+  const hoveredProjectIndexRef = useRef(-1);
+  const lastLocationPosRef = useRef<CSSProperties | null>(null);
+  const lastProjectPosRef = useRef<CSSProperties | null>(null);
 
   const [flowOpen, setFlowOpen] = useState(false);
   const [pickingFolder, setPickingFolder] = useState(false);
@@ -429,6 +439,27 @@ export function HeroLocationWorkspacePicker({
     margin: 12,
   });
 
+  const { mounted: locationMounted, leaving: locationLeaving } = usePresenceExit(
+    locationOpen,
+    POPOVER_EXIT_MS,
+  );
+  const { mounted: projectMounted, leaving: projectLeaving } = usePresenceExit(
+    projectOpen,
+    POPOVER_EXIT_MS,
+  );
+  if (locationPos !== null) lastLocationPosRef.current = locationPos;
+  if (projectPos !== null) lastProjectPosRef.current = projectPos;
+  const effectiveLocationPos = locationLeaving ? lastLocationPosRef.current : locationPos;
+  const effectiveProjectPos = projectLeaving ? lastProjectPosRef.current : projectPos;
+
+  useEffect(() => {
+    if (!locationMounted) lastLocationPosRef.current = null;
+  }, [locationMounted]);
+
+  useEffect(() => {
+    if (!projectMounted) lastProjectPosRef.current = null;
+  }, [projectMounted]);
+
   useDismissOnOutsidePointer(rootRef, locationOpen, setLocationOpen, locationPanelRef);
   useDismissOnOutsidePointer(
     rootRef,
@@ -447,6 +478,8 @@ export function HeroLocationWorkspacePicker({
     if (!locationOpen) return;
     setLocationQuery("");
     setLocationHighlight(-1);
+    setLocationKeyboardNav(false);
+    hoveredLocationIndexRef.current = -1;
     const frame = requestAnimationFrame(() => {
       locationSearchRef.current?.focus({ preventScroll: true });
     });
@@ -457,11 +490,27 @@ export function HeroLocationWorkspacePicker({
     if (!projectOpen) return;
     setProjectQuery("");
     setProjectHighlight(-1);
+    setProjectKeyboardNav(false);
+    hoveredProjectIndexRef.current = -1;
     const frame = requestAnimationFrame(() => {
       projectSearchRef.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [projectOpen]);
+
+  useEffect(() => {
+    if (!locationOpen || !locationKeyboardNav || locationHighlight < 0) return;
+    locationPanelRef.current
+      ?.querySelector<HTMLElement>(`[data-hero-row-index="${locationHighlight}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [locationOpen, locationKeyboardNav, locationHighlight]);
+
+  useEffect(() => {
+    if (!projectOpen || !projectKeyboardNav || projectHighlight < 0) return;
+    projectPanelRef.current
+      ?.querySelector<HTMLElement>(`[data-hero-row-index="${projectHighlight}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [projectOpen, projectKeyboardNav, projectHighlight]);
 
   // Escape closes whichever popover is open.
   useEffect(() => {
@@ -515,12 +564,18 @@ export function HeroLocationWorkspacePicker({
     setLocationHighlight((prev) =>
       filteredLocations.length === 0 ? -1 : prev >= filteredLocations.length ? 0 : prev,
     );
+    if (hoveredLocationIndexRef.current >= filteredLocations.length) {
+      hoveredLocationIndexRef.current = -1;
+    }
   }, [filteredLocations.length]);
 
   useEffect(() => {
     setProjectHighlight((prev) =>
       projectRows.length === 0 ? -1 : prev >= projectRows.length ? 0 : prev,
     );
+    if (hoveredProjectIndexRef.current >= projectRows.length) {
+      hoveredProjectIndexRef.current = -1;
+    }
   }, [projectRows.length]);
 
   const hasRemoteLocations = locations.length > 1;
@@ -645,17 +700,27 @@ export function HeroLocationWorkspacePicker({
     if (filteredLocations.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setLocationHighlight((i) => (i < 0 ? 0 : (i + 1) % filteredLocations.length));
+      const base = locationKeyboardNav ? locationHighlight : hoveredLocationIndexRef.current;
+      setLocationKeyboardNav(true);
+      setLocationHighlight(base < 0 ? 0 : (base + 1) % filteredLocations.length);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setLocationHighlight((i) =>
-        i < 0
+      const base = locationKeyboardNav ? locationHighlight : hoveredLocationIndexRef.current;
+      setLocationKeyboardNav(true);
+      setLocationHighlight(
+        base < 0
           ? filteredLocations.length - 1
-          : (i - 1 + filteredLocations.length) % filteredLocations.length,
+          : (base - 1 + filteredLocations.length) % filteredLocations.length,
       );
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const target = filteredLocations[locationHighlight >= 0 ? locationHighlight : 0];
+      const idx =
+        locationKeyboardNav && locationHighlight >= 0
+          ? locationHighlight
+          : hoveredLocationIndexRef.current >= 0
+            ? hoveredLocationIndexRef.current
+            : 0;
+      const target = filteredLocations[idx] ?? filteredLocations[0];
       if (target !== undefined) handleSelectLocation(target);
     }
   };
@@ -664,15 +729,25 @@ export function HeroLocationWorkspacePicker({
     if (projectRows.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setProjectHighlight((i) => (i < 0 ? 0 : (i + 1) % projectRows.length));
+      const base = projectKeyboardNav ? projectHighlight : hoveredProjectIndexRef.current;
+      setProjectKeyboardNav(true);
+      setProjectHighlight(base < 0 ? 0 : (base + 1) % projectRows.length);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setProjectHighlight((i) =>
-        i < 0 ? projectRows.length - 1 : (i - 1 + projectRows.length) % projectRows.length,
+      const base = projectKeyboardNav ? projectHighlight : hoveredProjectIndexRef.current;
+      setProjectKeyboardNav(true);
+      setProjectHighlight(
+        base < 0 ? projectRows.length - 1 : (base - 1 + projectRows.length) % projectRows.length,
       );
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const target = projectRows[projectHighlight >= 0 ? projectHighlight : 0];
+      const idx =
+        projectKeyboardNav && projectHighlight >= 0
+          ? projectHighlight
+          : hoveredProjectIndexRef.current >= 0
+            ? hoveredProjectIndexRef.current
+            : 0;
+      const target = projectRows[idx] ?? projectRows[0];
       if (target !== undefined) handleSelectProject(target.id);
     }
   };
@@ -731,7 +806,7 @@ export function HeroLocationWorkspacePicker({
         <span className={css.triggerLabel}>{projectTriggerLabel}</span>
       </button>
 
-      {locationOpen &&
+      {locationMounted &&
         createPortal(
           <MenuSurface
             ref={locationPanelRef}
@@ -739,7 +814,10 @@ export function HeroLocationWorkspacePicker({
             role="dialog"
             aria-label={t("heroPicker.location.placeholder")}
             className={clsx(css.popover, css.popoverLocation)}
-            style={locationPos ?? { visibility: "hidden", left: 0, top: 0 }}
+            animateSide={effectiveLocationPos !== null ? "bottom" : undefined}
+            animateAlign="start"
+            leaving={locationLeaving}
+            style={effectiveLocationPos ?? { visibility: "hidden", left: 0, top: 0 }}
             data-hero-location-popover=""
             onClick={(event) => {
               event.stopPropagation();
@@ -757,8 +835,10 @@ export function HeroLocationWorkspacePicker({
                 spellCheck={false}
                 autoComplete="off"
                 onChange={(event) => {
+                  const hasQuery = event.target.value.trim() !== "";
                   setLocationQuery(event.target.value);
-                  setLocationHighlight(event.target.value.trim() === "" ? -1 : 0);
+                  setLocationKeyboardNav(hasQuery);
+                  setLocationHighlight(hasQuery ? 0 : -1);
                 }}
                 onKeyDown={handleLocationSearchKeyDown}
               />
@@ -766,11 +846,20 @@ export function HeroLocationWorkspacePicker({
 
             <div className={css.divider} role="separator" />
 
-            <div
+            <SlidingListHighlight
               className={css.list}
+              indicatorClassName={css.listHighlight}
+              disabled={locationLeaving || locationKeyboardNav}
               role="listbox"
               aria-label={t("heroPicker.location.placeholder")}
-              onMouseLeave={() => setLocationHighlight(-1)}
+              onPointerMove={(event) => {
+                if (event.pointerType !== "touch" && locationKeyboardNav) {
+                  setLocationKeyboardNav(false);
+                }
+              }}
+              onPointerLeave={() => {
+                hoveredLocationIndexRef.current = -1;
+              }}
             >
               {filteredLocations.length === 0 ? (
                 <div className={css.emptyState}>{t("heroPicker.location.empty")}</div>
@@ -785,8 +874,15 @@ export function HeroLocationWorkspacePicker({
                       type="button"
                       role="option"
                       aria-selected={selected}
-                      className={clsx(css.row, index === locationHighlight && css.rowActive)}
-                      onMouseEnter={() => setLocationHighlight(index)}
+                      data-slide-item=""
+                      data-hero-row-index={index}
+                      className={clsx(
+                        css.row,
+                        locationKeyboardNav && index === locationHighlight && css.rowActive,
+                      )}
+                      onMouseEnter={() => {
+                        hoveredLocationIndexRef.current = index;
+                      }}
                       onClick={() => handleSelectLocation(location)}
                     >
                       <span className={css.rowIcon}>
@@ -805,7 +901,7 @@ export function HeroLocationWorkspacePicker({
                   );
                 })
               )}
-            </div>
+            </SlidingListHighlight>
 
             <div className={css.footerDivider} role="separator" />
 
@@ -827,7 +923,7 @@ export function HeroLocationWorkspacePicker({
           document.body,
         )}
 
-      {projectOpen &&
+      {projectMounted &&
         createPortal(
           <MenuSurface
             ref={projectPanelRef}
@@ -835,7 +931,10 @@ export function HeroLocationWorkspacePicker({
             role="dialog"
             aria-label={t("heroPicker.project.placeholder")}
             className={clsx(css.popover, css.popoverProject)}
-            style={projectPos ?? { visibility: "hidden", left: 0, top: 0 }}
+            animateSide={effectiveProjectPos !== null ? "bottom" : undefined}
+            animateAlign="start"
+            leaving={projectLeaving}
+            style={effectiveProjectPos ?? { visibility: "hidden", left: 0, top: 0 }}
             data-hero-project-popover=""
             onClick={(event) => {
               event.stopPropagation();
@@ -853,8 +952,10 @@ export function HeroLocationWorkspacePicker({
                 spellCheck={false}
                 autoComplete="off"
                 onChange={(event) => {
+                  const hasQuery = event.target.value.trim() !== "";
                   setProjectQuery(event.target.value);
-                  setProjectHighlight(event.target.value.trim() === "" ? -1 : 0);
+                  setProjectKeyboardNav(hasQuery);
+                  setProjectHighlight(hasQuery ? 0 : -1);
                 }}
                 onKeyDown={handleProjectSearchKeyDown}
               />
@@ -862,11 +963,20 @@ export function HeroLocationWorkspacePicker({
 
             <div className={css.divider} role="separator" />
 
-            <div
+            <SlidingListHighlight
               className={css.list}
+              indicatorClassName={css.listHighlight}
+              disabled={projectLeaving || projectKeyboardNav}
               role="listbox"
               aria-label={t("heroPicker.project.placeholder")}
-              onMouseLeave={() => setProjectHighlight(-1)}
+              onPointerMove={(event) => {
+                if (event.pointerType !== "touch" && projectKeyboardNav) {
+                  setProjectKeyboardNav(false);
+                }
+              }}
+              onPointerLeave={() => {
+                hoveredProjectIndexRef.current = -1;
+              }}
             >
               {workspaceSnapshot.phase === "pending" && projectRows.length === 0 ? (
                 <div className={css.emptyState} role="status">
@@ -894,9 +1004,16 @@ export function HeroLocationWorkspacePicker({
                       type="button"
                       role="option"
                       aria-selected={selected}
-                      className={clsx(css.row, index === projectHighlight && css.rowActive)}
+                      data-slide-item=""
+                      data-hero-row-index={index}
+                      className={clsx(
+                        css.row,
+                        projectKeyboardNav && index === projectHighlight && css.rowActive,
+                      )}
                       title={entry.workspace?.path || label}
-                      onMouseEnter={() => setProjectHighlight(index)}
+                      onMouseEnter={() => {
+                        hoveredProjectIndexRef.current = index;
+                      }}
                       onClick={() => handleSelectProject(entry.id)}
                     >
                       <span className={css.rowIcon}>
@@ -913,7 +1030,7 @@ export function HeroLocationWorkspacePicker({
                   );
                 })
               )}
-            </div>
+            </SlidingListHighlight>
 
             {canCreateProjectOnActiveHost && (
               <>

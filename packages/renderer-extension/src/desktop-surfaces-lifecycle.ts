@@ -51,6 +51,22 @@ const SIDEBAR_SCROLL_SELECTOR = "[data-app-action-sidebar-scroll]";
 const MAIN_SURFACE_SELECTOR = "main[data-app-shell-main-surface]";
 const SURFACE_BACKING_SELECTOR = "[data-app-shell-surface-backing]";
 const TITLEBAR_SELECTOR = "header[data-app-shell-titlebar]";
+const TITLEBAR_START_SLOT_SELECTOR = '[data-app-shell-header-slot="start"]';
+const TITLEBAR_END_SLOT_SELECTOR = '[data-app-shell-header-slot="end"]';
+const TITLEBAR_WINDOW_CONTROLS_SELECTOR =
+  '[data-window-controls], [data-app-shell-window-controls], [class*="window-controls"]';
+const WINDOW_CONTROL_LABEL_RE =
+  /\b(?:minimize|maximize|unmaximize|restore|close(?:\s+window)?)\b|最小化|最大化|还原|关闭窗口/iu;
+const SURFACE_BASE_Z_INDEX = 40;
+const SURFACE_MAX_Z_INDEX = 2147482700;
+const MAC_TRAFFIC_LIGHTS_FALLBACK_WIDTH = 78;
+const MAC_COLLAPSED_LEADING_FALLBACK_WIDTH = 148;
+const NON_MAC_COLLAPSED_LEADING_FALLBACK_WIDTH = 52;
+const COLLAPSED_SIDEBAR_THRESHOLD_PX = 160;
+const WINDOWS_CONTROLS_FALLBACK_WIDTH = 138;
+const DEFAULT_TITLEBAR_CUTOUT_HEIGHT = 44;
+const TITLEBAR_LEADING_GAP_PX = 8;
+const TITLEBAR_TRAILING_GAP_PX = 8;
 const ACTIVE_PAGE_SELECTOR = '[data-app-shell-active-page="true"]';
 const INACTIVE_PAGE_SELECTOR =
   '[data-app-shell-active-page="false"], [hidden], [inert], [aria-hidden="true"]';
@@ -401,6 +417,297 @@ function resolveTitlebarBottom(
     top = Math.max(top, dockedLeftPanel.getBoundingClientRect().top);
   }
   return top;
+}
+
+type DesktopPlatform = "macos" | "windows" | "linux" | "unknown";
+
+interface WindowControlsOverlayLike {
+  readonly visible?: boolean;
+  getTitlebarAreaRect?(): DOMRect;
+  addEventListener?(type: string, listener: EventListener): void;
+  removeEventListener?(type: string, listener: EventListener): void;
+}
+
+interface WindowControlsOverlayMetrics {
+  readonly leftInset: number;
+  readonly rightInset: number;
+  readonly height: number;
+}
+
+function detectDesktopPlatform(ownerWindow: Window, doc: Document): DesktopPlatform {
+  const attr = doc.documentElement?.getAttribute("data-platform")?.trim().toLowerCase();
+  if (attr === "darwin" || attr === "macos" || attr === "mac") return "macos";
+  if (attr === "win32" || attr === "windows" || attr === "win") return "windows";
+  if (attr === "linux") return "linux";
+
+  const nav = ownerWindow.navigator as
+    (Navigator & { readonly userAgentData?: { readonly platform?: string } }) | undefined;
+  const rawPlatform = (nav?.userAgentData?.platform || nav?.platform || "").toLowerCase();
+  const ua = (nav?.userAgent || "").toLowerCase();
+
+  if (
+    rawPlatform.includes("mac") ||
+    rawPlatform.includes("darwin") ||
+    ua.includes("macintosh") ||
+    ua.includes("mac os x") ||
+    /\bdarwin\b/u.test(ua)
+  ) {
+    return "macos";
+  }
+  if (/\bwin(?:32|64|dows)?\b/u.test(rawPlatform) || /\b(?:windows|win32|win64)\b/u.test(ua)) {
+    return "windows";
+  }
+  if (
+    rawPlatform.includes("linux") ||
+    rawPlatform.includes("x11") ||
+    (/\blinux\b/u.test(ua) && !/\bandroid\b/u.test(ua))
+  ) {
+    return "linux";
+  }
+  return "unknown";
+}
+
+function getWindowControlsOverlay(ownerWindow: Window): WindowControlsOverlayLike | null {
+  const nav = ownerWindow.navigator as
+    (Navigator & { readonly windowControlsOverlay?: WindowControlsOverlayLike }) | undefined;
+  return nav?.windowControlsOverlay ?? null;
+}
+
+function readWindowControlsOverlay(
+  ownerWindow: Window,
+  viewportWidth: number,
+): WindowControlsOverlayMetrics | null {
+  const wco = getWindowControlsOverlay(ownerWindow);
+  if (!wco?.visible || typeof wco.getTitlebarAreaRect !== "function") return null;
+  try {
+    const area = wco.getTitlebarAreaRect();
+    if (!area || !(area.width > 0) || !(area.height > 0)) return null;
+    const effectiveViewportWidth = Math.max(viewportWidth, Math.round(area.x + area.width));
+    return {
+      leftInset: Math.max(0, Math.round(area.x)),
+      rightInset: Math.max(0, Math.round(effectiveViewportWidth - (area.x + area.width))),
+      height: Math.max(0, Math.round(area.y + area.height)),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolveSurfaceZIndex(
+  doc: Document,
+  ownerWindow: Window,
+  titlebar: HTMLElement | null,
+): number {
+  if (!titlebar || typeof ownerWindow.getComputedStyle !== "function") {
+    return SURFACE_BASE_Z_INDEX;
+  }
+  let titlebarZ = 0;
+  for (
+    let el: Element | null = titlebar;
+    el && el !== doc.body && el !== doc.documentElement;
+    el = el.parentElement
+  ) {
+    const parsed = Number.parseInt(ownerWindow.getComputedStyle(el).zIndex, 10);
+    if (Number.isFinite(parsed) && parsed > titlebarZ) {
+      titlebarZ = parsed;
+    }
+  }
+  if (titlebarZ <= 0) return SURFACE_BASE_Z_INDEX;
+  return Math.min(SURFACE_MAX_Z_INDEX, Math.max(SURFACE_BASE_Z_INDEX, titlebarZ + 1));
+}
+
+function measureTitlebarLeadingControlsEnd(
+  titlebar: HTMLElement,
+  titlebarRect: DOMRect,
+  viewportWidth: number,
+): number {
+  const maxSlotRight = Math.min(320, viewportWidth * 0.45);
+  const maxButtonLeft = Math.min(220, viewportWidth * 0.35);
+  const maxButtonRight = Math.min(260, viewportWidth * 0.4);
+  let maxRight = 0;
+
+  for (const startSlot of titlebar.querySelectorAll<HTMLElement>(TITLEBAR_START_SLOT_SELECTOR)) {
+    if (!isVisible(startSlot)) continue;
+    const slotRect = startSlot.getBoundingClientRect();
+    if (slotRect.top <= titlebarRect.bottom + 4 && slotRect.right <= maxSlotRight) {
+      maxRight = Math.max(maxRight, slotRect.right);
+    }
+  }
+
+  for (const button of titlebar.querySelectorAll<HTMLButtonElement>("button")) {
+    if (!isVisible(button)) continue;
+    if (
+      button.closest(CODEXHOST_SIDEBAR_TRIGGER_SELECTOR) ||
+      button.closest(`[${RETURN_TO_GROUP_BANNER_ATTRIBUTE}]`) ||
+      button.closest(TITLEBAR_END_SLOT_SELECTOR) ||
+      button.closest("[data-control-group]")
+    ) {
+      continue;
+    }
+    const btnRect = button.getBoundingClientRect();
+    if (
+      btnRect.top <= titlebarRect.bottom + 4 &&
+      btnRect.left >= 0 &&
+      btnRect.left < maxButtonLeft &&
+      btnRect.right <= maxButtonRight &&
+      btnRect.width <= 120
+    ) {
+      maxRight = Math.max(maxRight, btnRect.right);
+    }
+  }
+
+  return Math.round(maxRight);
+}
+
+function measureTitlebarWindowControlsWidth(
+  titlebar: HTMLElement,
+  titlebarRect: DOMRect,
+  viewportWidth: number,
+): number {
+  if (viewportWidth <= 0) return 0;
+  let maxWidth = 0;
+
+  for (const container of titlebar.querySelectorAll<HTMLElement>(
+    TITLEBAR_WINDOW_CONTROLS_SELECTOR,
+  )) {
+    if (!isVisible(container)) continue;
+    const rect = container.getBoundingClientRect();
+    if (
+      rect.top <= titlebarRect.bottom + 4 &&
+      rect.right >= viewportWidth - 24 &&
+      rect.left >= viewportWidth - 240 &&
+      rect.width > 0 &&
+      rect.width <= 240
+    ) {
+      maxWidth = Math.max(maxWidth, viewportWidth - rect.left);
+    }
+  }
+
+  let leftmostButton = Number.POSITIVE_INFINITY;
+  let rightmostButton = 0;
+  for (const button of titlebar.querySelectorAll<HTMLButtonElement>("button")) {
+    if (!isVisible(button)) continue;
+    if (
+      button.closest(CODEXHOST_SIDEBAR_TRIGGER_SELECTOR) ||
+      button.closest(`[${RETURN_TO_GROUP_BANNER_ATTRIBUTE}]`)
+    ) {
+      continue;
+    }
+    const label = [
+      button.getAttribute("aria-label") ?? "",
+      button.getAttribute("title") ?? "",
+      button.getAttribute("data-testid") ?? "",
+    ].join(" ");
+    if (!WINDOW_CONTROL_LABEL_RE.test(label)) continue;
+    const btnRect = button.getBoundingClientRect();
+    if (
+      btnRect.top <= titlebarRect.bottom + 4 &&
+      btnRect.left >= viewportWidth - 240 &&
+      btnRect.right <= viewportWidth + 4
+    ) {
+      leftmostButton = Math.min(leftmostButton, btnRect.left);
+      rightmostButton = Math.max(rightmostButton, btnRect.right);
+    }
+  }
+  if (Number.isFinite(leftmostButton) && rightmostButton >= viewportWidth - 24) {
+    maxWidth = Math.max(maxWidth, viewportWidth - leftmostButton);
+  }
+
+  return Math.round(maxWidth);
+}
+
+function resolveLeadingControlsEnd({
+  platform,
+  wco,
+  titlebar,
+  titlebarRect,
+  dockedLeftPanel,
+  hostLeft,
+  viewportWidth,
+}: {
+  readonly platform: DesktopPlatform;
+  readonly wco: WindowControlsOverlayMetrics | null;
+  readonly titlebar: HTMLElement | null;
+  readonly titlebarRect: DOMRect | null;
+  readonly dockedLeftPanel: HTMLElement | null;
+  readonly hostLeft: number;
+  readonly viewportWidth: number;
+}): number {
+  const isSidebarCollapsed = !dockedLeftPanel || hostLeft < COLLAPSED_SIDEBAR_THRESHOLD_PX;
+  if (!isSidebarCollapsed) {
+    return wco?.leftInset ?? 0;
+  }
+
+  const measuredEnd =
+    titlebar && titlebarRect
+      ? measureTitlebarLeadingControlsEnd(titlebar, titlebarRect, viewportWidth)
+      : 0;
+
+  if (platform === "macos") {
+    const trafficLightsEnd = Math.max(MAC_TRAFFIC_LIGHTS_FALLBACK_WIDTH, wco?.leftInset ?? 0);
+    if (measuredEnd > 0) {
+      return Math.max(trafficLightsEnd, measuredEnd + TITLEBAR_LEADING_GAP_PX);
+    }
+    return Math.max(trafficLightsEnd, MAC_COLLAPSED_LEADING_FALLBACK_WIDTH);
+  }
+
+  if (measuredEnd > 0) {
+    return Math.max(wco?.leftInset ?? 0, measuredEnd + TITLEBAR_LEADING_GAP_PX);
+  }
+  if (wco && wco.leftInset > 0) {
+    return wco.leftInset;
+  }
+  if (!dockedLeftPanel && titlebar && hostLeft < NON_MAC_COLLAPSED_LEADING_FALLBACK_WIDTH) {
+    return NON_MAC_COLLAPSED_LEADING_FALLBACK_WIDTH;
+  }
+  return 0;
+}
+
+function resolveTrailingControlsWidth({
+  platform,
+  wco,
+  titlebar,
+  titlebarRect,
+  viewportWidth,
+}: {
+  readonly platform: DesktopPlatform;
+  readonly wco: WindowControlsOverlayMetrics | null;
+  readonly titlebar: HTMLElement | null;
+  readonly titlebarRect: DOMRect | null;
+  readonly viewportWidth: number;
+}): number {
+  if (wco && wco.rightInset > 0) {
+    return wco.rightInset;
+  }
+  if (titlebar && titlebarRect) {
+    const domWidth = measureTitlebarWindowControlsWidth(titlebar, titlebarRect, viewportWidth);
+    if (domWidth > 0) return domWidth;
+  }
+  if (platform === "windows") {
+    return WINDOWS_CONTROLS_FALLBACK_WIDTH;
+  }
+  return 0;
+}
+
+function buildTitlebarCutoutClipPath(
+  leadingCutout: number,
+  trailingCutout: number,
+  cutoutHeight: number,
+  hostWidth: number,
+): string {
+  if (cutoutHeight <= 0 || (leadingCutout <= 0 && trailingCutout <= 0)) {
+    return "";
+  }
+  if (hostWidth > 0 && leadingCutout + trailingCutout >= hostWidth) {
+    return `inset(${cutoutHeight}px 0px 0px 0px)`;
+  }
+  if (leadingCutout > 0 && trailingCutout > 0) {
+    return `polygon(${leadingCutout}px 0px, calc(100% - ${trailingCutout}px) 0px, calc(100% - ${trailingCutout}px) ${cutoutHeight}px, 100% ${cutoutHeight}px, 100% 100%, 0px 100%, 0px ${cutoutHeight}px, ${leadingCutout}px ${cutoutHeight}px)`;
+  }
+  if (leadingCutout > 0) {
+    return `polygon(${leadingCutout}px 0px, 100% 0px, 100% 100%, 0px 100%, 0px ${cutoutHeight}px, ${leadingCutout}px ${cutoutHeight}px)`;
+  }
+  return `polygon(0px 0px, calc(100% - ${trailingCutout}px) 0px, calc(100% - ${trailingCutout}px) ${cutoutHeight}px, 100% ${cutoutHeight}px, 100% 100%, 0px 100%)`;
 }
 
 function readColorScheme(doc: Document | undefined): "light" | "dark" {
@@ -800,17 +1107,28 @@ export function installDesktopSurfacesLifecycle(
     const dockedLeftPanel = findDockedLeftPanel(doc);
     const surfaceBacking = findSurfaceBacking(doc);
     const rail = doc.querySelector<HTMLElement>(NAVIGATION_RAIL_SELECTOR);
+    const titlebar = pickVisibleElement(doc, TITLEBAR_SELECTOR);
     const titlebarBottom = resolveTitlebarBottom(doc, rail, dockedLeftPanel);
-    const observeTargets = [main, dockedLeftPanel, surfaceBacking].filter(
+    const observeTargets = [main, dockedLeftPanel, surfaceBacking, titlebar].filter(
       (element): element is HTMLElement => element !== null,
     );
     syncResizeObservers(observeTargets);
 
+    if (activeKind !== "group-modal") {
+      hostContainer.style.zIndex = String(resolveSurfaceZIndex(doc, ownerWindow, titlebar));
+    }
+
+    let left: number;
+    let hostRight = 0;
+    let hasMainBounds = false;
+    const top = 0;
+
     if (main) {
       const rect = main.getBoundingClientRect();
-      const left = Math.round(rect.left);
-      const top = Math.round(Math.max(rect.top, titlebarBottom));
-      const width = Math.max(0, Math.round(rect.right) - left);
+      left = Math.round(rect.left);
+      hostRight = Math.round(rect.right);
+      hasMainBounds = true;
+      const width = Math.max(0, hostRight - left);
       const height = Math.max(0, Math.round(rect.bottom) - top);
       const cornerSource = surfaceBacking ?? main;
       const computedCorner = cornerSource
@@ -822,32 +1140,93 @@ export function installDesktopSurfacesLifecycle(
       hostContainer.style.height = `${height}px`;
       hostContainer.style.right = "auto";
       hostContainer.style.bottom = "auto";
-      hostContainer.style.borderTopLeftRadius =
-        top <= Math.round(rect.top) ? (computedCorner?.borderTopLeftRadius ?? "") : "0px";
+      hostContainer.style.borderTopLeftRadius = "0px";
       hostContainer.style.borderBottomLeftRadius = computedCorner?.borderBottomLeftRadius ?? "";
-      hostContainer.style.setProperty("--codexhost-surface-inset-left", `${left}px`);
-      hostContainer.style.setProperty("--codexhost-surface-inset-top", `${top}px`);
+    } else {
+      const railRect = rail && isVisible(rail) ? rail.getBoundingClientRect() : null;
+      const asideRect = dockedLeftPanel?.getBoundingClientRect() ?? null;
+      const backingRect = surfaceBacking?.getBoundingClientRect() ?? null;
+      left = Math.round(
+        Math.max(railRect?.right ?? 0, asideRect?.right ?? 0, backingRect?.left ?? 0),
+      );
+      hostContainer.style.left = `${left}px`;
+      hostContainer.style.top = `${top}px`;
+      hostContainer.style.right = "0";
+      hostContainer.style.bottom = "0";
+      hostContainer.style.width = "auto";
+      hostContainer.style.height = "auto";
+      hostContainer.style.borderTopLeftRadius = "0px";
+      hostContainer.style.borderBottomLeftRadius = "";
+    }
+
+    hostContainer.style.setProperty("--codexhost-surface-inset-left", `${left}px`);
+    hostContainer.style.setProperty("--codexhost-surface-inset-top", `${top}px`);
+
+    if (activeKind === "group-modal") {
+      hostContainer.style.clipPath = "";
+      hostContainer.style.setProperty("--codexhost-surface-leading-clearance", "0px");
+      hostContainer.style.setProperty("--codexhost-surface-trailing-clearance", "0px");
+      hostContainer.style.setProperty("--codexhost-surface-titlebar-height", "0px");
       return;
     }
 
-    const railRect = rail && isVisible(rail) ? rail.getBoundingClientRect() : null;
-    const asideRect = dockedLeftPanel?.getBoundingClientRect() ?? null;
-    const backingRect = surfaceBacking?.getBoundingClientRect() ?? null;
-    const fallbackLeft = Math.round(
-      Math.max(railRect?.right ?? 0, asideRect?.right ?? 0, backingRect?.left ?? 0),
+    const titlebarRect = titlebar ? titlebar.getBoundingClientRect() : null;
+    const viewportWidth = Math.max(
+      ownerWindow.innerWidth || 0,
+      doc.documentElement?.clientWidth || 0,
+      Math.round(titlebarRect?.right ?? 0),
+      hostRight,
     );
-    const fallbackTop = Math.round(titlebarBottom);
-    hostContainer.style.left = `${fallbackLeft}px`;
-    hostContainer.style.top = `${fallbackTop}px`;
-    hostContainer.style.right = "0";
-    hostContainer.style.bottom = "0";
-    hostContainer.style.width = "auto";
-    hostContainer.style.height = "auto";
-    hostContainer.style.setProperty("--codexhost-surface-inset-left", `${fallbackLeft}px`);
-    hostContainer.style.setProperty("--codexhost-surface-inset-top", `${fallbackTop}px`);
+    const effectiveHostRight = hasMainBounds ? hostRight : viewportWidth;
+    const effectiveHostWidth = Math.max(0, effectiveHostRight - left);
+    const platform = detectDesktopPlatform(ownerWindow, doc);
+    const wco = readWindowControlsOverlay(ownerWindow, viewportWidth);
+    const leadingEnd = resolveLeadingControlsEnd({
+      platform,
+      wco,
+      titlebar,
+      titlebarRect,
+      dockedLeftPanel,
+      hostLeft: left,
+      viewportWidth,
+    });
+    const trailingWidth = resolveTrailingControlsWidth({
+      platform,
+      wco,
+      titlebar,
+      titlebarRect,
+      viewportWidth,
+    });
+    const leadingCutout = leadingEnd > 0 ? Math.max(0, Math.round(leadingEnd - left)) : 0;
+    const trailingCutout =
+      trailingWidth > 0
+        ? Math.max(0, Math.round(effectiveHostRight - (viewportWidth - trailingWidth)))
+        : 0;
+    const cutoutHeight =
+      leadingCutout > 0 || trailingCutout > 0
+        ? Math.round(Math.max(titlebarBottom, wco?.height ?? 0) || DEFAULT_TITLEBAR_CUTOUT_HEIGHT)
+        : 0;
+
+    hostContainer.style.clipPath = buildTitlebarCutoutClipPath(
+      leadingCutout,
+      trailingCutout,
+      cutoutHeight,
+      effectiveHostWidth,
+    );
+    hostContainer.style.setProperty(
+      "--codexhost-surface-leading-clearance",
+      `${leadingCutout > 0 ? leadingCutout + TITLEBAR_LEADING_GAP_PX : 0}px`,
+    );
+    hostContainer.style.setProperty(
+      "--codexhost-surface-trailing-clearance",
+      `${trailingCutout > 0 ? trailingCutout + TITLEBAR_TRAILING_GAP_PX : 0}px`,
+    );
+    hostContainer.style.setProperty("--codexhost-surface-titlebar-height", `${cutoutHeight}px`);
   };
 
   ownerWindow.addEventListener("resize", syncHostBounds);
+  const windowControlsOverlay = getWindowControlsOverlay(ownerWindow);
+  windowControlsOverlay?.addEventListener?.("geometrychange", syncHostBounds);
 
   // Clicking any native thread row, rail destination, or New Thread button in Codex's left panel
   // dismisses our Main-pane surface so the user lands directly on the native destination.
@@ -1803,12 +2182,21 @@ export function installDesktopSurfacesLifecycle(
     const container = doc.createElement("div");
     container.setAttribute(DESKTOP_SURFACE_HOST_ATTRIBUTE, kind);
     container.style.position = "fixed";
-    // Rail pages share the Settings layer so native rail tooltips can overlap them.
-    container.style.zIndex = kind === "group-modal" ? "2147482900" : "40";
+    // Right-pane surfaces sit strictly above Codex's native titlebar so the injected top bar
+    // owns the full right-pane height while modals, settings, toasts, and banners stay above.
+    container.style.zIndex =
+      kind === "group-modal"
+        ? "2147482900"
+        : String(
+            resolveSurfaceZIndex(doc, ownerWindow, pickVisibleElement(doc, TITLEBAR_SELECTOR)),
+          );
     container.style.display = "block";
     container.style.overflow = "hidden";
     container.style.background =
       kind === "group-modal" ? "transparent" : "var(--color-background-default, Canvas)";
+    if (kind !== "group-modal") {
+      container.style.setProperty("-webkit-app-region", "no-drag");
+    }
     const shadow = container.attachShadow({ mode: "open" });
     doc.body.append(container);
 
@@ -1933,6 +2321,7 @@ export function installDesktopSurfacesLifecycle(
       if (disposed) return;
       disposed = true;
       ownerWindow.removeEventListener("resize", syncHostBounds);
+      windowControlsOverlay?.removeEventListener?.("geometrychange", syncHostBounds);
       ownerWindow.removeEventListener("popstate", onWindowPopState);
       ownerWindow.removeEventListener(HARNESS_PREFERENCES_UPDATED_EVENT, syncShowGroupsFromPrefs);
       doc.removeEventListener("click", onDocumentClickCapture, true);

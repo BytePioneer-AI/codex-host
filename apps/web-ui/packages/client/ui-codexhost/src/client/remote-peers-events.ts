@@ -86,6 +86,7 @@ export function persistAndDispatchHostScopeWorkspaceSelection(
     const raw = window.localStorage.getItem(storageKey);
     let selectedHost = "all";
     const perHost: Record<string, { mode: "all" | "selected"; workspaceIds: string[] }> = {};
+    let hostOrder: string[] | undefined;
     if (raw !== null && raw !== "") {
       const parsed: unknown = JSON.parse(raw);
       if (isPlainObject(parsed)) {
@@ -106,10 +107,28 @@ export function persistAndDispatchHostScopeWorkspaceSelection(
             perHost[key] = { mode: entry.mode, workspaceIds: ids };
           }
         }
+        if (Array.isArray(parsed.hostOrder)) {
+          const dedupedOrder = [
+            ...new Set(
+              parsed.hostOrder.filter(
+                (key): key is string =>
+                  typeof key === "string" && key.trim() !== "" && key !== "all",
+              ),
+            ),
+          ];
+          if (dedupedOrder.length > 0) hostOrder = dedupedOrder;
+        }
       }
     }
     perHost[hostId] = { mode: "selected", workspaceIds: dedupedIds };
-    window.localStorage.setItem(storageKey, JSON.stringify({ selectedHost, perHost }));
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        selectedHost,
+        perHost,
+        ...(hostOrder !== undefined ? { hostOrder } : {}),
+      }),
+    );
   } catch {
     // Ignore storage quota or privacy-mode failures.
   }

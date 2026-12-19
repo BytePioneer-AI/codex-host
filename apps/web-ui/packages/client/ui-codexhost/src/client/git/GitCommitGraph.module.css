@@ -538,3 +538,16 @@
     min-height: 44px;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .commitRow,
+  .copyShaBtn,
+  .fileRow,
+  .loadMoreBtn {
+    transition: none;
+  }
+
+  .skeletonLine {
+    animation: none;
+  }
+}

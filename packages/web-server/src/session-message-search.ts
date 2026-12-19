@@ -50,10 +50,23 @@ export interface SessionMessageSearchHit {
   readonly snippet: string;
   readonly role: IndexedMessageRole;
   readonly messageId?: string;
+  readonly seq?: number;
   readonly matchKind: "message";
   readonly sessionTitle?: string;
   readonly archived?: boolean;
   readonly updatedAt?: number;
+}
+
+export interface SessionFindInMessageHit {
+  readonly seq: number;
+  readonly messageId?: string;
+  readonly role: IndexedMessageRole;
+  readonly matchCount: number;
+}
+
+export interface SessionFindInResult {
+  readonly items: readonly SessionFindInMessageHit[];
+  readonly totalMatches: number;
 }
 
 export interface SessionMessageSearchResult {
@@ -83,6 +96,20 @@ export function normalizeMessageBody(raw: string): string {
 /** Lowercased, whitespace-folded search representation shared by indexing and querying. */
 export function foldSearchText(raw: string): string {
   return normalizeMessageBody(raw).toLowerCase();
+}
+
+/** Count non-overlapping case-insensitive literal substring occurrences in folded text. */
+export function countLiteralMatches(foldedBody: string, foldedNeedle: string): number {
+  if (foldedNeedle.length === 0 || foldedBody.length < foldedNeedle.length) return 0;
+  let count = 0;
+  let pos = 0;
+  while (pos <= foldedBody.length - foldedNeedle.length) {
+    const idx = foldedBody.indexOf(foldedNeedle, pos);
+    if (idx < 0) break;
+    count += 1;
+    pos = idx + foldedNeedle.length;
+  }
+  return count;
 }
 
 /**
@@ -425,12 +452,20 @@ function verifyExistingSchema(db: DatabaseSync): boolean {
 interface QueryCandidateRow {
   readonly session_id: string;
   readonly message_id: string | null;
+  readonly seq: number;
   readonly role: string;
   readonly body: string;
   readonly created_at: number;
   readonly session_title: string;
   readonly archived: number;
   readonly updated_at: number;
+}
+
+interface SingleSessionMessageRow {
+  readonly seq: number;
+  readonly message_id: string | null;
+  readonly role: string;
+  readonly folded: string;
 }
 
 export class SessionMessageSearchIndex {
@@ -982,7 +1017,7 @@ export class SessionMessageSearchIndex {
             JOIN source s ON s.session_id = m.session_id
             WHERE ${clauses}
           )
-          SELECT session_id, message_id, role, body, created_at, session_title, archived, updated_at
+          SELECT session_id, message_id, seq, role, body, created_at, session_title, archived, updated_at
           FROM ranked
           WHERE rn = 1
           ORDER BY created_at DESC, seq DESC
@@ -1019,7 +1054,7 @@ export class SessionMessageSearchIndex {
           JOIN source s ON s.session_id = m.session_id
           WHERE message_fts MATCH ? ${shortClauses}
         )
-        SELECT session_id, message_id, role, body, created_at, session_title, archived, updated_at
+        SELECT session_id, message_id, seq, role, body, created_at, session_title, archived, updated_at
         FROM ranked
         WHERE rn = 1
         ORDER BY rank ASC, created_at DESC, seq DESC
@@ -1070,6 +1105,7 @@ export class SessionMessageSearchIndex {
             ...(typeof row.message_id === "string" && row.message_id.length > 0
               ? { messageId: row.message_id }
               : {}),
+            ...(Number.isFinite(row.seq) ? { seq: row.seq } : {}),
             matchKind: "message",
             ...(typeof row.session_title === "string" && row.session_title.length > 0
               ? { sessionTitle: row.session_title }
@@ -1095,6 +1131,86 @@ export class SessionMessageSearchIndex {
     }
 
     return { items: hits, hasMore };
+  }
+
+  /**
+   * Check whether a session has been completely indexed via `replaceSession` (not just a
+   * partial tail `mergeSession`).
+   */
+  isSessionFullyIndexed(sessionId: string): boolean {
+    if (this.closed || sessionId.length === 0) return false;
+    if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) {
+      return false;
+    }
+    const db = this.ensureDb();
+    if (db === undefined) return false;
+    try {
+      const row = db
+        .prepare("SELECT content_hash FROM source WHERE session_id = ?")
+        .get(sessionId) as { content_hash?: unknown } | undefined;
+      return typeof row?.content_hash === "string" && !row.content_hash.startsWith("merge:");
+    } catch (error) {
+      if (isCorruptionError(error)) {
+        this.warn("rebuilding after session index check corruption", error);
+        this.resetForCorruption();
+        return false;
+      }
+      this.warn(`session index check failed for ${sessionId}`, error);
+      return false;
+    }
+  }
+
+  /**
+   * Find all case-insensitive literal substring matches within a single session in ascending
+   * `seq` order, returning per-message occurrence counts and the session-wide total.
+   */
+  findInSession(sessionId: string, query: string): SessionFindInResult {
+    if (this.closed || sessionId.length === 0) return { items: [], totalMatches: 0 };
+    if (this.db === undefined && !this.isMemory && !existsSync(this.dbPath)) {
+      return { items: [], totalMatches: 0 };
+    }
+    const needle = foldSearchText(query);
+    if (needle.length === 0) return { items: [], totalMatches: 0 };
+
+    const db = this.ensureDb();
+    if (db === undefined) return { items: [], totalMatches: 0 };
+
+    try {
+      const rows = db
+        .prepare(
+          `SELECT seq, message_id, role, folded
+           FROM message
+           WHERE session_id = ?
+           ORDER BY seq ASC`,
+        )
+        .all(sessionId) as unknown as SingleSessionMessageRow[];
+
+      const items: SessionFindInMessageHit[] = [];
+      let totalMatches = 0;
+      for (const row of rows) {
+        const matchCount = countLiteralMatches(row.folded, needle);
+        if (matchCount <= 0) continue;
+        const role: IndexedMessageRole = row.role === "user" ? "user" : "assistant";
+        items.push({
+          seq: row.seq,
+          ...(typeof row.message_id === "string" && row.message_id.length > 0
+            ? { messageId: row.message_id }
+            : {}),
+          role,
+          matchCount,
+        });
+        totalMatches += matchCount;
+      }
+      return { items, totalMatches };
+    } catch (error) {
+      if (isCorruptionError(error)) {
+        this.warn("rebuilding after single-session find corruption", error);
+        this.resetForCorruption();
+        return { items: [], totalMatches: 0 };
+      }
+      this.warn(`single-session find failed for ${sessionId}`, error);
+      return { items: [], totalMatches: 0 };
+    }
   }
 
   /** Close the underlying SQLite handle cleanly (required before deleting temp dirs on Windows). */

@@ -49,6 +49,11 @@ import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
+import {
+  countLiteralMatches,
+  extractIndexableMessages,
+  foldSearchText,
+} from "./session-message-search.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
 import { ChThreadView, type ChThread } from "./ch-thread-view.ts";
 import type { PeerThreadSource } from "./peer-thread-source.ts";
@@ -4443,6 +4448,45 @@ export class RemoteSessions {
           entry = this.entries.get(threadId);
         }
         return entry && selectableRemotePermissionModes(entry) ? [permissionCommand] : [];
+      }
+      if (method === "session/findIn") {
+        const query =
+          typeof (request as { query?: unknown }).query === "string"
+            ? (request as { query: string }).query
+            : "";
+        const needle = foldSearchText(query);
+        if (needle.length === 0 || (draft && !draft.canonicalId)) {
+          return { items: [], totalMatches: 0 };
+        }
+        const threadId = draft?.canonicalId ?? id;
+        let entry = this.entries.get(threadId);
+        if (!entry?.view && entry?.reading) {
+          await entry.reading.catch(() => undefined);
+          entry = this.entries.get(threadId);
+        }
+        if (!entry?.view) {
+          return { items: [], totalMatches: 0 };
+        }
+        const messages = extractIndexableMessages(entry.view.log.events);
+        const items: Array<{
+          seq: number;
+          messageId?: string;
+          role: "user" | "assistant";
+          matchCount: number;
+        }> = [];
+        let totalMatches = 0;
+        for (const msg of messages) {
+          const matchCount = countLiteralMatches(foldSearchText(msg.body), needle);
+          if (matchCount <= 0) continue;
+          items.push({
+            seq: msg.seq,
+            ...(msg.messageId !== undefined ? { messageId: msg.messageId } : {}),
+            role: msg.role,
+            matchCount,
+          });
+          totalMatches += matchCount;
+        }
+        return { items, totalMatches };
       }
       if (method === "session/openWorkspacePath") {
         throw new RpcError(

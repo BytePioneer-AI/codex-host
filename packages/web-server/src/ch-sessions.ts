@@ -227,6 +227,8 @@ export const PEER_PROMPT_INCLUDE_TURN_ID = Symbol("codexhost.peerPromptIncludeTu
 export class ChSessions {
   private readonly fileReferences: WebFileReferences;
   private readonly messageSearch: SessionMessageSearchIndex;
+  private readonly fullyIndexedSessions = new Set<string>();
+  private readonly indexingSessions = new Map<string, Promise<void>>();
   readonly catalog: ChHarnessCatalog;
   private readonly historyMutationBusy = new Set<string>();
   private readonly editing = new ChThreadEditing(this.historyMutationBusy);
@@ -497,8 +499,10 @@ export class ChSessions {
   private syncMessageSearch(view: ChThreadHistory): void {
     if (this.closed || !view.isLoaded) return;
     const id = view.thread.id;
+    if (this.threads.view(id) !== view) return;
     const row = this.rows.get(id) ?? view.thread;
     if (!this.isIndexableMainThread(row) || !this.isIndexableMainThread(view.thread)) {
+      this.fullyIndexedSessions.delete(id);
       this.messageSearch.deleteSession(id);
       return;
     }
@@ -515,7 +519,62 @@ export class ChSessions {
       this.messageSearch.mergeSession(id, messages, threadRecencyMs(row), metadata);
     } else {
       this.messageSearch.replaceSession(id, messages, threadRecencyMs(row), metadata);
+      this.fullyIndexedSessions.add(id);
     }
+  }
+
+  /**
+   * Index a single session's complete history on demand without cold-scanning any other session.
+   * Concurrent calls for the same session share one in-flight indexing promise.
+   */
+  private async ensureSessionFullyIndexed(id: string): Promise<void> {
+    if (this.closed) return;
+    if (this.fullyIndexedSessions.has(id)) {
+      const loaded = this.threads.view(id);
+      if (loaded?.isLoaded && !loaded.hasMoreHistory) {
+        this.syncMessageSearch(loaded);
+      }
+      return;
+    }
+    const inFlight = this.indexingSessions.get(id);
+    if (inFlight !== undefined) {
+      await inFlight;
+      return;
+    }
+
+    const run = (async () => {
+      const existingView = this.threads.view(id);
+      const view = existingView?.isLoaded
+        ? existingView
+        : await this.view(id, true, { deferUsage: true });
+      const isLive = (): boolean =>
+        !this.closed && this.rows.has(id) && this.threads.view(id) === view;
+      if (!isLive()) return;
+
+      const MAX_ON_DEMAND_INDEX_PAGES = 500;
+      let pages = 0;
+      while (view.hasMoreHistory && pages < MAX_ON_DEMAND_INDEX_PAGES) {
+        if (!isLive()) return;
+        try {
+          await view.loadOlder();
+        } catch (error) {
+          if (!isLive()) return;
+          throw error;
+        }
+        pages += 1;
+      }
+      if (!isLive()) return;
+      this.syncMessageSearch(view);
+      if (!view.hasMoreHistory && isLive()) {
+        this.fullyIndexedSessions.add(id);
+      }
+    })().finally(() => {
+      if (this.indexingSessions.get(id) === run) {
+        this.indexingSessions.delete(id);
+      }
+    });
+    this.indexingSessions.set(id, run);
+    await run;
   }
 
   private buildCountNodes(
@@ -2839,6 +2898,8 @@ export class ChSessions {
     const pinned = this.workspaces.localPinnedSessionIds();
     if (pinned.includes(id)) this.workspaces.setReferencePins(pinned.filter((item) => item !== id));
     this.workspaces.forgetSession(id);
+    this.indexingSessions.delete(id);
+    this.fullyIndexedSessions.delete(id);
     this.messageSearch.deleteSession(id);
     this.publishedCatalog?.delete(id);
     this.headCatalog?.headIds.delete(id);
@@ -3255,6 +3316,7 @@ export class ChSessions {
           const historyShortened =
             confirmedRewind || previousTurnIds.some((turnId) => !currentTurnIds.has(turnId));
           if (historyShortened && reopened.hasMoreHistory) {
+            this.fullyIndexedSessions.delete(id);
             this.messageSearch.deleteSession(id);
             this.syncMessageSearch(reopened);
           }
@@ -4482,6 +4544,7 @@ export class ChSessions {
             snippet: hit.snippet,
             role: hit.role,
             ...(hit.messageId !== undefined ? { messageId: hit.messageId } : {}),
+            ...(hit.seq !== undefined ? { seq: hit.seq } : {}),
             matchKind: "message",
             ...(messagesOnly
               ? {
@@ -4496,6 +4559,7 @@ export class ChSessions {
           queueMicrotask(() => {
             if (this.closed) return;
             for (const ghostId of ghostIds) {
+              this.fullyIndexedSessions.delete(ghostId);
               this.messageSearch.deleteSession(ghostId);
             }
           });
@@ -4528,6 +4592,49 @@ export class ChSessions {
         items: combined.slice(0, limit),
         hasMore: messageHasMore || combined.length > limit,
       };
+    });
+    rpc.register("session/findIn", async (args) => {
+      const req = requestOf<{ sessionId?: unknown; query?: unknown }>(args);
+      if (typeof req.sessionId !== "string" || req.sessionId.trim().length === 0) {
+        throw new RpcError("session/find-invalid", "sessionId must be a non-empty string.");
+      }
+      if (typeof req.query !== "string") {
+        throw new RpcError("session/find-invalid", "query must be a string.");
+      }
+      const draft = this.drafts.get(req.sessionId);
+      if (draft && !draft.canonicalId) {
+        return { items: [], totalMatches: 0 };
+      }
+      const id = this.id(req.sessionId);
+      if (id.startsWith("draft-")) {
+        throw new RpcError("session/not-found", "Draft Session is no longer available.");
+      }
+      const hiddenVisibility =
+        (await this.ensureHiddenGroupVisibility?.()) ?? this.hiddenGroupVisibilityProvider?.();
+      if (hiddenVisibility?.hiddenIds.has(id) === true) {
+        throw new RpcError("session/not-found", "Session is not available.");
+      }
+      let row = this.rows.get(id);
+      if (row === undefined) {
+        const read = await this.readThread(id);
+        guardHiddenDirectSessionLookup(read.thread);
+        if (!this.isIndexableMainThread(read.thread)) {
+          throw new RpcError("session/not-found", "Session is not available.");
+        }
+        this.rows.set(read.thread.id, read.thread);
+        this.threads.setHarness(read.thread.id, read.harnessId);
+        row = read.thread;
+      } else {
+        guardHiddenDirectSessionLookup(row);
+        if (!this.isIndexableMainThread(row)) {
+          throw new RpcError("session/not-found", "Session is not available.");
+        }
+      }
+      if (req.query.trim().length === 0) {
+        return { items: [], totalMatches: 0 };
+      }
+      await this.ensureSessionFullyIndexed(id);
+      return this.messageSearch.findInSession(id, req.query);
     });
     rpc.register("session/projections", async (args) => {
       const { sessionId } = requestOf<{ sessionId: string }>(args);

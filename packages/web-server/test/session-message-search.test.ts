@@ -1315,3 +1315,259 @@ it("keeps trailing characters in buildMatchSnippet at end of long text and rebui
   );
   assert.equal(activeIndex.search("rebuilt").items[0]?.sessionId, "seed-2");
 });
+
+it("findInSession counts exact case-insensitive literal substrings in ascending seq order and search exposes seq", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-msg-find-in-"));
+  const dbPath = join(root, SEARCH_INDEX_FILENAME);
+  const index = new SessionMessageSearchIndex(dbPath);
+  t.after(() => {
+    index.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  index.mergeSession(
+    "s-1",
+    [
+      {
+        seq: 10,
+        role: "user",
+        messageId: "m-10",
+        body: "Check foo.bar === FOO.BAR on 127.0.0.1 and 中间测试中文",
+        createdAt: 1000,
+      },
+    ],
+    1000,
+  );
+  assert.equal(index.isSessionFullyIndexed("s-1"), false);
+
+  index.replaceSession(
+    "s-1",
+    [
+      {
+        seq: 2,
+        role: "user",
+        messageId: "m-2",
+        body: "Early foo.bar === 1",
+        createdAt: 500,
+      },
+      {
+        seq: 10,
+        role: "assistant",
+        messageId: "m-10",
+        body: "Check foo.bar === FOO.BAR on 127.0.0.1 and 中间测试中文",
+        createdAt: 1000,
+      },
+    ],
+    1000,
+  );
+  assert.equal(index.isSessionFullyIndexed("s-1"), true);
+
+  const fooRes = index.findInSession("s-1", "FOO.BAR");
+  assert.equal(fooRes.totalMatches, 3);
+  assert.deepEqual(fooRes.items, [
+    { seq: 2, messageId: "m-2", role: "user", matchCount: 1 },
+    { seq: 10, messageId: "m-10", role: "assistant", matchCount: 2 },
+  ]);
+
+  const eqRes = index.findInSession("s-1", "===");
+  assert.equal(eqRes.totalMatches, 2);
+  assert.equal(eqRes.items.length, 2);
+
+  const ipRes = index.findInSession("s-1", "127.0.0.1");
+  assert.equal(ipRes.totalMatches, 1);
+  assert.equal(ipRes.items[0]?.seq, 10);
+
+  const cjkRes = index.findInSession("s-1", "中");
+  assert.equal(cjkRes.totalMatches, 2);
+  assert.equal(cjkRes.items[0]?.seq, 10);
+
+  const globalHit = index.search("127.0.0.1");
+  assert.equal(globalHit.items[0]?.seq, 10);
+});
+
+it("session/findIn indexes one paginated session on demand, excludes non-body blocks, and guards hidden sessions", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ch-rpc-find-in-"));
+  const host = new FakeChHost();
+
+  const longThread = host.add("long-sess", root, "Long Paginated Session");
+  for (let i = 0; i < 60; i += 1) {
+    longThread.turns.push({
+      id: `turn-${i}`,
+      status: "completed",
+      items: [
+        {
+          id: `u-${i}`,
+          type: "userMessage",
+          content: [
+            {
+              type: "text",
+              text:
+                i === 0
+                  ? 'Ancient alpha_needle and <msg private="true">secret_whisper</msg>'
+                  : i === 59
+                    ? "Recent alpha_needle twice alpha_needle"
+                    : `Regular user turn ${i}`,
+            },
+          ],
+        },
+        {
+          id: `r-${i}`,
+          type: "reasoning",
+          summary: ["alpha_needle in reasoning must be excluded"],
+        },
+        {
+          id: `a-${i}`,
+          type: "agentMessage",
+          text: i === 25 ? "Middle assistant alpha_needle" : `Assistant reply ${i}`,
+        },
+      ],
+    });
+  }
+
+  const otherThread = host.add("other-sess", root, "Other Cold Session");
+  otherThread.turns.push({
+    id: "other-t-1",
+    status: "completed",
+    items: [
+      {
+        id: "other-u-1",
+        type: "userMessage",
+        content: [{ type: "text", text: "alpha_needle in untouched session" }],
+      },
+    ],
+  });
+
+  const hiddenThread = host.add("hidden-sess", root, "Hidden Session");
+  hiddenThread.ephemeral = true;
+  hiddenThread.turns.push({
+    id: "hidden-t-1",
+    status: "completed",
+    items: [
+      {
+        id: "hidden-u-1",
+        type: "userMessage",
+        content: [{ type: "text", text: "alpha_needle in hidden session" }],
+      },
+    ],
+  });
+
+  const readCalls: string[] = [];
+  const origRequest = host.request.bind(host);
+  host.request = async (method, params) => {
+    if (
+      (method === "codexhost/thread/history/read" || method === "thread/read") &&
+      typeof (params as { threadId?: unknown })?.threadId === "string"
+    ) {
+      readCalls.push((params as { threadId: string }).threadId);
+    }
+    return origRequest(method, params);
+  };
+
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  sessions.setHiddenGroupVisibilityProvider(() => ({
+    hiddenIds: new Set(["group-hidden-sess"]),
+    memberToGroup: new Map(),
+  }));
+  t.after(async () => {
+    await sessions.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  streams.routeSessions = () => {};
+  sessions.register(rpc, streams);
+
+  await rpc.dispatch("session/list", { args: {} });
+  readCalls.length = 0;
+
+  const findRes = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "long-sess", query: "alpha_needle" } },
+  });
+  assert.ok(findRes.ok);
+  const val = findRes.value as {
+    items: Array<{ seq: number; messageId?: string; role: string; matchCount: number }>;
+    totalMatches: number;
+  };
+  assert.equal(val.totalMatches, 4);
+  assert.equal(val.items.length, 3);
+  assert.equal(val.items[0]?.role, "user");
+  assert.equal(val.items[0]?.matchCount, 1);
+  assert.equal(val.items[1]?.role, "assistant");
+  assert.equal(val.items[1]?.matchCount, 1);
+  assert.equal(val.items[2]?.role, "user");
+  assert.equal(val.items[2]?.matchCount, 2);
+  const [item0, item1, item2] = val.items;
+  assert.ok(item0 && item1 && item2 && item0.seq < item1.seq && item1.seq < item2.seq);
+
+  // Private group whispers are excluded
+  const whisperRes = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "long-sess", query: "secret_whisper" } },
+  });
+  assert.ok(whisperRes.ok);
+  assert.equal((whisperRes.value as { totalMatches: number }).totalMatches, 0);
+
+  // Only `long-sess` was read on demand; `other-sess` was never cold-scanned
+  assert.equal(readCalls.includes("other-sess"), false);
+
+  // Hidden / ephemeral sessions are rejected
+  const hiddenRes = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "hidden-sess", query: "alpha_needle" } },
+  });
+  assert.equal(hiddenRes.ok, false);
+
+  const hiddenGroupRes = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "group-hidden-sess", query: "alpha_needle" } },
+  });
+  assert.equal(hiddenGroupRes.ok, false);
+
+  // Concurrent deletion while on-demand pagination is in flight must not resurrect ghost index entries
+  const deleteRaceThread = host.add("delete-race-sess", root, "Delete Race Session");
+  for (let i = 1; i <= 120; i += 1) {
+    deleteRaceThread.turns.push({
+      id: `dr-t-${String(i)}`,
+      status: "completed",
+      items: [
+        {
+          id: `dr-u-${String(i)}`,
+          type: "userMessage",
+          content: [{ type: "text", text: i === 5 ? "ghost_race_needle" : `filler ${String(i)}` }],
+        },
+      ],
+    });
+  }
+  await rpc.dispatch("session/list", { args: {} });
+  let deletedDuringLoad = false;
+  const prevRequest = host.request.bind(host);
+  host.request = async (method, params) => {
+    const res = await prevRequest(method, params);
+    if (
+      !deletedDuringLoad &&
+      method === "thread/turns/list" &&
+      (params as { threadId?: unknown })?.threadId === "delete-race-sess" &&
+      typeof (params as { cursor?: unknown })?.cursor === "string"
+    ) {
+      deletedDuringLoad = true;
+      await rpc.dispatch("session/delete", {
+        args: { request: { sessionId: "delete-race-sess" } },
+      });
+    }
+    return res;
+  };
+  const raceRes = await rpc.dispatch("session/findIn", {
+    args: { request: { sessionId: "delete-race-sess", query: "ghost_race_needle" } },
+  });
+  assert.equal(deletedDuringLoad, true);
+  assert.ok(raceRes.ok);
+  assert.equal((raceRes.value as { totalMatches: number }).totalMatches, 0);
+  const internal = sessions as unknown as {
+    messageSearch: SessionMessageSearchIndex;
+    fullyIndexedSessions: Set<string>;
+  };
+  assert.equal(internal.messageSearch.search("ghost_race_needle").items.length, 0);
+  assert.equal(internal.fullyIndexedSessions.has("delete-race-sess"), false);
+});

@@ -388,6 +388,14 @@ export const zh = {
   "json.truncated": "… 已截断，共 {total} 字符",
   "clock.md": "{m}月{d}日",
   "clock.ymd": "{y}年{m}月{d}日",
+  "find.ariaLabel": "在当前对话中查找",
+  "find.placeholder": "在对话中查找…",
+  "find.searching": "查找中…",
+  "find.fallbackLabel": "仅已加载",
+  "find.fallbackHint": "全文索引暂不可用，当前仅匹配已加载消息",
+  "find.prev": "上一个匹配项",
+  "find.next": "下一个匹配项",
+  "find.close": "关闭查找栏",
 } satisfies Record<string, string>;
 
 /** Chat dictionary key union. */
@@ -784,4 +792,12 @@ export const en = {
   "json.truncated": "… truncated, {total} characters total",
   "clock.md": "{m}/{d}",
   "clock.ymd": "{y}-{m}-{d}",
+  "find.ariaLabel": "Find in conversation",
+  "find.placeholder": "Find in conversation…",
+  "find.searching": "Searching…",
+  "find.fallbackLabel": "Loaded only",
+  "find.fallbackHint": "Full-history index unavailable; matching loaded messages only",
+  "find.prev": "Previous match",
+  "find.next": "Next match",
+  "find.close": "Close find bar",
 } satisfies Record<ChatKey, string>;

@@ -73,6 +73,7 @@ import { HandoffDivider } from "./HandoffDivider.tsx";
 import { HandoffHistory } from "./HandoffHistory.tsx";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { useNearViewport } from "./near-viewport.ts";
+import { ChatFindBar, useChatFind } from "./find/ChatFindBar.tsx";
 import css from "./ChatView.module.css";
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
@@ -982,6 +983,18 @@ export function ChatView({
     totalSize - ((lastItem?.end ?? scroll.scrollMargin) - scroll.scrollMargin),
   );
 
+  const find = useChatFind({
+    sessionId,
+    openState,
+    hasMore,
+    firstSeq,
+    renderedCount: virtualItems.length,
+    scopeRef: frameRef,
+    columnRef: scroll.columnRef,
+    loadThrough,
+    flushTailHydration: () => {},
+  });
+
   return (
     <ImageLightboxGalleryProvider
       scopeKey={sessionId}
@@ -992,7 +1005,13 @@ export function ChatView({
       onInsertAnnotatedImage={canAnnotate ? undefined : null}
     >
       <ChatVirtualStateContext.Provider value={virtualUiState}>
-        <div ref={frameRef} className={css.frame} data-chat-virtualized="">
+        <div
+          ref={frameRef}
+          className={css.frame}
+          data-chat-virtualized=""
+          data-chat-find-scope=""
+        >
+          <ChatFindBar find={find} t={t} />
           {scroll.initialized && (
             <TurnNavigator
               variant="primary"

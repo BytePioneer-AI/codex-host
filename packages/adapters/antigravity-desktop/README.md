@@ -1,0 +1,67 @@
+# Antigravity Desktop 独立插件
+
+`antigravity-desktop` 在 CodexHost 普通线程里使用已登录的 Windows Antigravity App。适合文本问答和需要在原对话里连续讨论的任务。每条 Host 线程第一次发送时创建一条专用的 App 对话，后续消息回到同一对话。现有 `antigravity` 插件继续使用 `agy acp`。两个插件可以并存。
+
+## 安装和启用
+
+实测环境为 Windows、Node 24.22、CodexHost 0.48.0 / 0.48.1 和 Antigravity App 2.41.1（普通收发）、2.42.0（模型目录）。使用默认的当前用户安装路径，要求 App 能从 PATH 找到 `node`。本插件需要 App 的 [Sidecar](https://antigravity.google/docs/sidecars/#agentapi) 和 [Stop Hook](https://antigravity.google/docs/hooks/#stop)。只有在信任该插件、机器和本地账户的情况下启用。发出的文本会交给 App 当前登录的账户处理。
+
+1. 使用发布包时，直接把压缩包内的 `antigravity-desktop` 文件夹放到 CodexHost 用户插件根目录，默认是 `~/.codexhost/plugins/`。若已自定义插件目录，请沿用该目录。使用源码时，在已安装依赖的仓库根执行 `npm run build --workspace=@codexhost/adapter-antigravity-desktop`，将本包 `bundle/` 的内容放到上述 `antigravity-desktop/` 文件夹。
+2. 在安装后的插件目录运行下面的命令，将示例目录换成默认 Host 工作目录。可追加其他绝对目录参数，App 已登记的本地工作区也能新建线程。脚本只输出配置片段。输出最外层的键是目标文件名。
+   ```powershell
+   node .\config-example.mjs 'D:\projects\example'
+   ```
+3. 创建输出里指定的 `sidecars/codexhost-desktop/sidecar.json`。在 `~/.gemini/config/hooks.json` 合入独立的 `codexhost-desktop` 钩子，在同目录的 `config.json` 合入对应的 `sidecars` 条目。保留已有配置和权限。App 会为 Sidecar 分配项目，保留 App 写入的 `projectId`。
+4. 在插件根目录 `enabled.json` 的 `enabled` 数组中追加 `antigravity-desktop`，保留其他已启用 ID。Host 在下一次启动时加载插件。请等当前任务结束再安排重启。实测 App 可以热加载 Sidecar 和 Hook。
+5. 在允许的目录验证 `codexhost harness inspect antigravity-desktop --cwd "$PWD" --refresh true`。预期 `ready`。这一步检查连接、项目和 Hook 配置，模型登录及额度由首次发送验证。缺少 Sidecar、项目未就绪、目录不符或 Hook 被禁用时，检查会报告不可用。
+
+**目录与权限**　配置里的工作目录用于核对 Host 请求。App 的专用项目有自己的资源和权限。配置 Host 目录不会把仓库挂载给 Gemini，也不会授权文件操作。请先用纯文本任务验收。在 App 内管理工具、审批、提问和停止。当前版本仅支持本机 Windows，使用 `%LOCALAPPDATA%\Programs\antigravity\resources\bin\language_server.exe agentapi`，直接传递参数。
+
+## 模型目录
+
+Sidecar 按父进程匹配本机 Desktop Hub，使用本机的 GetCascadeModelConfigData 读取排序、型号和档位。Orchestrator 规划模型按原版角色配置筛选，缺少角色字段时从 GetMendelFlags 读取。每次 Host 刷新目录都会重新查询。旧版 agy 缓存和手动列表已停用。升级时一并重载 Sidecar。目录不可用时检查原版 App、版本和 Sidecar 日志。
+
+CodexHost 的模型和思考强度分别对应原版型号和档位。默认选择参考 App 上次保存的型号，同系列使用对应档位，其余系列优先 Medium。Orchestrator 在强度菜单中组合显示规划模型和档位，执行模型按 Desktop 角色顺序使用首个可用系列的 High 档。暂未同步单独指定的执行模型偏好。旧线程仍识别历史快捷档。
+
+普通请求通过 agentapi 传递具体 ID。Orchestrator 通过 Desktop Hub 的 StartCascade 和 SendUserCascadeMessage 传入规划和执行模型，沿用原项目与 Stop 回执。该路径只做了离线请求测试。Hub 接口属于 App 内部接口，版本更新后需核对兼容性。
+
+## 收发和监听
+
+在已启用插件的 Host 中用 `Antigravity Desktop` 创建普通线程。先从允许的目录按线程 ID 核对目标。以下示例会向该线程发送一条实际消息。
+
+```powershell
+codexhost thread list --cwd "$PWD" --format compact
+codexhost thread send <thread-id> --message "请只回复 READY，勿调用工具。" --watch true
+codexhost thread wait <thread-id> --timeout-ms 30000 --format json
+codexhost thread read <thread-id> --view messages --format json
+```
+
+受管线程发起 `--watch true` 时，CodexHost 负责把完成通知投递给调用线程。以外部客户端提交时，通知进入其事件日志，使用 `codexhost events` 或对应客户端的 `events_poll` 查看。正文通过 `thread read` 读取。立即返回 `alreadyTerminal` 时直接取结果。目标正忙时可用本机 `--mailbox true` 等空闲。使用 CodexHost 自带的委派和信箱规则。
+
+- `delegate start` 对外部 Harness 固定请求无人值守全权限。App 无法确认这项权限，插件会明确拒绝。先建普通线程，再使用 `thread send`。
+- 仅传递文本。每轮提交时使用当前选择的模型。每条提示末尾会附上一行可见的随机请求标记。每轮最多 24,000 个 UTF-16 码元，保留 `[codexhost:` 前缀。回执包含最终文本。活动轮次按可见日志增量展示工具名称，结束后上报已记录的请求级用量，历史读取会合并在 App 中直接追加的消息。
+- 开始后无需保持 Host 界面聚焦。请让 App 和 Sidecar 保持运行，避免同时在原生对话里插话。遇到用户取消或失败，按 Stop 事件报告。关闭插件或等待超时只结束本地等待。原生没有远程取消命令。
+- 在设置的聊天记录导入页选择 Antigravity Desktop，可按标题查找本机原生主对话。导入恢复用户输入和最终回答，工具调用前的进度文本不计入回答。已有回执的轮次沿用 Stop 记录的正文与终态，续聊写回选中的原生对话。没有工作目录的聊天归入 Sidecar 的第一个配置目录。已保存的本机历史支持离线读取。它可以把新线程或已有插件线程加入 CodexHost 群聊，按成员 @ 参与接力。主动向其他 Harness 派活、工具流、跨目录、模型切换及历史分支等能力见 [能力清单](CAPABILITIES.md)。
+
+## 加入群聊
+
+在 CodexHost 的「群聊 → 新建群聊」或群内「添加成员」中选择成员来源。Codex Desktop 需要打开「在侧边栏显示群聊」。
+
+- 选「原生 Harness → Antigravity Desktop」，将工作目录设为配置里允许的目录。首次接收消息时，App 会新建专用对话。
+- 选「已有会话」，按标题找到这台 Host 上由本插件创建的线程。加入时可关闭最近历史共享。移出群聊后仍能单独打开原线程。
+
+把 Codex 和 Desktop 成员分别命名为 Atlas 和 Nova。在群里输入 `@`，从候选列表选择 Nova，再发送「请让 Atlas 算一下 48 加 25，回复时用 @ 点名他」。开启成员间互相提及、允许至少一次接力，并让两位成员都处于活动状态。Nova 的公开回复中出现 `@Atlas` 时，Host 按房间规则唤醒 Atlas。两人的回答分别保存在自己的线程和群记录中。静音、群主模式和接力上限会影响唤醒。
+
+## 回传、恢复和隐私
+
+Host 插件通过带有单次启动密钥的本机命名管道调用 Sidecar。触发首次 `new-conversation` 后记录原生会话 ID。续聊先核对 App 项目、请求目录和前一轮终态，再调用 `send-message --as-user`。每次提交在本地保存请求标记和提交前的消息位置。
+
+全局 Stop Hook 会收到其他会话的结束事件。它只在顶层会话 ID 与待处理记录匹配后读取该对话的 `transcript.jsonl`。App 2.41 上报的 `transcript_full.jsonl` 用于验证路径，插件仍从可见记录中提取结果。完成时核对本轮标记、消息来源和结束原因，写入一次终态。插件把它转成公共的 `turn.completed` 事件，后续监听和通知由 Host 处理。
+
+`~/.gemini/antigravity/sidecar_data/codexhost-desktop/data/` 中的 `sessions`、`pending`、`completed` 用于记录对话、处理中请求和结果。内容包括目录、明文提示和回复。`endpoint` 含本次启动密钥。仅让本地账户访问这些文件，勿提交或分享它们。原版 App 另有自己的对话历史与 Sidecar 日志。
+
+无法核对回复时不会猜测结果或自动重发。等待 30 分钟后本地报告失败，仍缺终态的会话会保持忙碌。请先在 App 查看是否需要审批或停止任务，待终态写入后可恢复原会话。若事件已丢失，请保留原生记录并新建线程，不要重复执行有副作用的任务。
+
+## 停用
+
+先完成或在 App 内停止未完成任务。移除 `enabled.json` 中本插件的 ID、`hooks.json` 与 `config.json` 中本插件对应的条目和专用 Sidecar 定义。Host 下次启动时不再加载此插件。保留其余配置。需要恢复历史时保留 App 项目和本地记录。

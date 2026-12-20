@@ -1,0 +1,333 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  access,
+  readdir,
+  mkdir,
+  readFile,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import {
+  conversation,
+  failure,
+  pipeName,
+  sameDirectory,
+  type Conversation,
+  type Receipt,
+  type Start,
+} from "./bridge.js";
+import { localHub, orchestrate, readMenu, type HubCall } from "./desktop-hub.js";
+import { result } from "./receipt.js";
+import { findSource } from "./native-import.js";
+import { dataRoot, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
+
+const execute = promisify(execFile);
+const maxPrompt = 24000; // Leave space for escaping under CreateProcess's 32K limit.
+type NativeApi = (args: string[]) => Promise<unknown>;
+
+async function publish(file: string, body: string) {
+  const tmp = file + "." + randomUUID() + ".tmp";
+  try {
+    await writeFile(tmp, body, { flag: "wx", mode: 0o600 });
+    await rename(tmp, file);
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+}
+
+async function lastStep(file: string) {
+  const lines = (await readFile(file, "utf8")).trimEnd().split("\n");
+  const index = JSON.parse(lines.at(-1) ?? "").step_index;
+  if (!Number.isSafeInteger(index) || index < 0) throw failure("protocolError");
+  return { afterStep: index as number, afterLines: lines.filter((line) => line.trim()).length };
+}
+
+function createdId(value: unknown) {
+  const created = (value as { newConversation?: Record<string, unknown> })?.newConversation;
+  const id = created?.conversationId ?? created?.cascadeId ?? created?.id;
+  if (!isId(id)) throw failure("protocolError");
+  return id;
+}
+
+// The App is the only process that supplies agentapi's connection. Never copy
+// shell credentials into the App or execute user text through cmd.exe.
+async function nativeApi(): Promise<NativeApi> {
+  const dir = process.env.LOCALAPPDATA;
+  if (!dir || !process.env.ANTIGRAVITY_LS_ADDRESS) throw failure("unavailable");
+  const executable = join(
+    dir,
+    "Programs",
+    "antigravity",
+    "resources",
+    "bin",
+    "language_server.exe",
+  );
+  await access(executable);
+  return async (args) => {
+    const { stdout } = await execute(executable, ["agentapi", ...args], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 15000,
+    });
+    const response = JSON.parse(stdout);
+    if (response.error || !response.response) throw failure("nativeFailure");
+    return response.response;
+  };
+}
+
+async function checkApp(home: string) {
+  const cfg = join(home, ".gemini", "config");
+  const config = JSON.parse(await readFile(join(cfg, "config.json"), "utf8")).sidecars?.[sidecarId];
+  const hooks = JSON.parse(await readFile(join(cfg, "hooks.json"), "utf8"));
+  const entries = hooks[sidecarId]?.Stop;
+  if (
+    !config?.enabled ||
+    !isId(config.projectId) ||
+    hooks[sidecarId]?.enabled === false ||
+    !Array.isArray(entries) ||
+    !entries.some(
+      (h) =>
+        h?.type === "command" && typeof h.command === "string" && h.command.includes("stop.mjs"),
+    )
+  ) {
+    throw failure("configurationRequired");
+  }
+  const project = JSON.parse(
+    await readFile(join(cfg, "projects", config.projectId + ".json"), "utf8"),
+  );
+  if (project.sidecar?.sidecarId !== sidecarId || project.id !== config.projectId)
+    throw failure("configurationRequired");
+  return config.projectId as string;
+}
+
+// Treat existing local App workspaces as Host folders. The App still owns file grants.
+async function knownWorkspace(home: string, requested: string) {
+  if (typeof requested !== "string" || !isAbsolute(requested)) return false;
+  const projects = join(home, ".gemini", "config", "projects");
+  for (const file of await readdir(projects)) {
+    if (!file.endsWith(".json") || !isId(file.slice(0, -5))) continue;
+    const project = await readFile(join(projects, file), "utf8")
+      .then((raw) => JSON.parse(raw))
+      .catch(() => null);
+    if (
+      project?.id !== file.slice(0, -5) ||
+      project.sidecar ||
+      !Array.isArray(project.projectResources?.resources)
+    )
+      continue;
+    for (const resource of project.projectResources.resources) {
+      try {
+        const uri = new URL(resource.folderUri);
+        if (
+          uri.protocol === "file:" &&
+          !uri.hostname &&
+          sameDirectory(requested, fileURLToPath(uri)) &&
+          (await stat(requested)).isDirectory()
+        )
+          return true;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return false;
+}
+
+export async function serve(
+  home: string,
+  cwd: string,
+  api: NativeApi,
+  additional: string[] = [],
+  hub?: HubCall,
+) {
+  async function allowed(path: string) {
+    return (
+      sameDirectory(path, cwd) ||
+      additional.some((dir) => sameDirectory(path, dir)) ||
+      knownWorkspace(home, path)
+    );
+  }
+  if (!isAbsolute(cwd) || !(await stat(cwd)).isDirectory()) throw failure("configurationRequired");
+  const root = dataRoot(home);
+  for (const child of ["sessions", "pending", "completed"])
+    await mkdir(join(root, child), { recursive: true, mode: 0o700 });
+  const sending = new Set<string>();
+
+  async function submit(input: Start, projectId: string): Promise<Receipt> {
+    const { text, conversationId } = input;
+    const imported =
+      input.imported && conversationId ? await findSource(home, conversationId) : null;
+    if (input.imported && !imported) throw failure("sessionNotFound");
+    if (imported?.candidate.running) throw failure("sessionBusy");
+    const targetCwd = imported?.candidate.cwd ?? input.cwd;
+    if (!imported && !(await allowed(input.cwd))) throw failure("configurationRequired");
+    if (input.model !== undefined && !isModelId(input.model)) throw failure("invalidRequest");
+    if (
+      (input.model === "orchestrator") !== (input.planner !== undefined) ||
+      (input.planner !== undefined && !isModelId(input.planner))
+    )
+      throw failure("invalidRequest");
+    const model = input.model ? ["--model=" + input.model] : [];
+    if (
+      !sameDirectory(input.cwd, targetCwd) ||
+      typeof text !== "string" ||
+      !text.trim() ||
+      text.includes("\0") ||
+      text.length > maxPrompt ||
+      text.includes("[codexhost:") ||
+      (conversationId !== undefined && !isId(conversationId))
+    )
+      throw failure("invalidRequest");
+    const requestId = randomUUID();
+    const marker = "[codexhost:" + requestId + "]";
+    const prompt = text + "\n\n" + marker;
+    if (conversationId && sending.has(conversationId)) throw failure("sessionBusy");
+    if (conversationId) sending.add(conversationId);
+    const pending = join(root, "pending", requestId + ".json");
+    let accepted = false;
+    try {
+      let session: Conversation = { cwd: targetCwd, turns: [] };
+      let boundary = { afterStep: -1, afterLines: 0 };
+      if (conversationId) {
+        if (
+          !imported ||
+          (await stat(join(root, "sessions", conversationId + ".json")).catch(() => null))
+        ) {
+          session = await conversation(root, conversationId, targetCwd);
+          const last = session.turns.at(-1)!;
+          if (!(await result(root, { conversationId, requestId: last.requestId }, last.text)))
+            throw failure("sessionBusy");
+        }
+        const meta = (await api(["get-conversation-metadata", conversationId])) as {
+          conversationMetadata?: { metadata?: { projectId?: string } };
+        };
+        if (meta?.conversationMetadata?.metadata?.projectId !== (imported?.projectId ?? projectId))
+          throw failure("sessionNotFound");
+        boundary = await lastStep(transcriptPath(home, conversationId));
+      }
+      const bind = { requestId, marker, ...boundary, conversationId };
+      await publish(pending, JSON.stringify(bind));
+      const response = input.planner
+        ? await orchestrate(
+            hub ?? (await localHub(home)),
+            home,
+            input.planner,
+            projectId,
+            prompt,
+            conversationId,
+          )
+        : await api(
+            conversationId
+              ? ["send-message", "--as-user", ...model, conversationId, prompt]
+              : [
+                  "new-conversation",
+                  ...model,
+                  "--title=CodexHost " + requestId.slice(0, 8),
+                  "--",
+                  prompt,
+                ],
+          );
+      const id = conversationId ?? createdId(response);
+      accepted = true;
+      if (!conversationId) await publish(pending, JSON.stringify({ ...bind, conversationId: id }));
+      session.turns.push({ text, requestId });
+      await publish(join(root, "sessions", id + ".json"), JSON.stringify(session));
+      return { conversationId: id, requestId };
+    } finally {
+      if (!accepted) await unlink(pending).catch(() => {});
+      if (conversationId) sending.delete(conversationId);
+    }
+  }
+
+  // An unpredictable, per-process named pipe keeps this local. No TCP listener
+  // or generic agentapi proxy; callers may only start a managed text request.
+  const key = randomUUID();
+  const server = createServer(async (req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.headers.authorization !== "Bearer " + key) {
+      res.writeHead(403).end(JSON.stringify({ code: "unavailable" }));
+      return;
+    }
+    try {
+      if (req.method !== "POST" || !["/ping", "/start"].includes(req.url ?? ""))
+        throw failure("invalidRequest");
+      let raw = "";
+      for await (const chunk of req.setEncoding("utf8")) {
+        raw += chunk;
+        if (raw.length > 160000) throw failure("invalidRequest");
+      }
+      const data = JSON.parse(raw);
+      const projectId = await checkApp(home);
+      if (
+        req.url === "/ping" &&
+        data.cwd !== undefined &&
+        !(await allowed(data.cwd)) &&
+        !(
+          isId(data.importedId) &&
+          sameDirectory(data.cwd, (await findSource(home, data.importedId))?.candidate.cwd ?? "")
+        )
+      )
+        throw failure("configurationRequired");
+      const output =
+        req.url === "/ping"
+          ? { version: 2, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
+          : await submit(data, projectId);
+      res.end(JSON.stringify(output));
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      res.statusCode = 400;
+      res.end(
+        JSON.stringify({
+          code:
+            code &&
+            [
+              "sessionBusy",
+              "sessionNotFound",
+              "invalidRequest",
+              "configurationRequired",
+              "protocolError",
+            ].includes(code)
+              ? code
+              : "nativeFailure",
+        }),
+      );
+    }
+  });
+  const endpoint = join(root, "endpoint");
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(pipeName(key), () => resolve());
+  });
+  try {
+    await publish(endpoint, key);
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+  return async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if ((await readFile(endpoint, "utf8").catch(() => "")) === key)
+      await unlink(endpoint).catch(() => {});
+  };
+}
+
+if (import.meta.main) {
+  const home = homedir();
+  if (
+    process.platform !== "win32" ||
+    !sameDirectory(dataRoot(home), process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR ?? "")
+  ) {
+    throw failure("configurationRequired");
+  }
+  const close = await serve(home, process.argv[2] ?? "", await nativeApi(), process.argv.slice(3));
+  process.once("SIGTERM", () => void close());
+  process.once("SIGINT", () => void close());
+}

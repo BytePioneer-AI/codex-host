@@ -1,0 +1,312 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+
+import { connect, pipeName } from "../src/bridge.js";
+import { dataRoot, sidecarId, transcriptPath } from "../src/paths.js";
+import { serve } from "../src/sidecar.js";
+import { handleStop } from "../src/stop.js";
+
+let home: string;
+let close: () => Promise<void>;
+let hooks: string;
+const app = randomUUID(),
+  projectId = randomUUID();
+const prompts: string[] = [];
+const nativeCommands: string[][] = [];
+beforeEach(async () => {
+  home = await realpath(await mkdtemp(join(tmpdir(), "ch-agd-")));
+  prompts.length = 0;
+  nativeCommands.length = 0;
+  const cfg = join(home, ".gemini", "config");
+  await mkdir(join(cfg, "projects"), { recursive: true });
+  hooks = join(cfg, "hooks.json");
+  await writeFile(
+    hooks,
+    JSON.stringify({ [sidecarId]: { Stop: [{ type: "command", command: "node stop.mjs" }] } }),
+  );
+  await writeFile(
+    join(cfg, "config.json"),
+    JSON.stringify({ sidecars: { [sidecarId]: { enabled: true, projectId } } }),
+  );
+  await writeFile(
+    join(cfg, "projects", projectId + ".json"),
+    JSON.stringify({ id: projectId, sidecar: { sidecarId } }),
+  );
+  close = await startSidecar();
+});
+
+const requests: object[] = [];
+function startSidecar() {
+  requests.length = 0;
+  return serve(
+    home,
+    home,
+    async (args) => {
+      nativeCommands.push(args);
+      if (args[0] === "get-conversation-metadata")
+        return { conversationMetadata: { metadata: { projectId } } };
+      if (args[0] === "new-conversation") {
+        prompts.push(args.at(-1)!);
+        return { newConversation: { conversationId: app } };
+      }
+      if (args[0] === "send-message" && args[1] === "--as-user" && args.at(-2) === app) {
+        prompts.push(args.at(-1)!);
+        return { sendMessage: { recipientId: app } };
+      }
+      throw Error("Unexpected agentapi command");
+    },
+    [],
+    async (method, body) => {
+      if (method === "GetCascadeModelConfigData")
+        return {
+          clientModelConfigs: [
+            ["helium-high", "Helium", "execute"],
+            ["gemini-pro-orchestrator-neon", "Orchestrator", "orch"],
+            ["opus-low", "Opus", "planner"],
+            ["other", "Hidden", "unused"],
+          ].map(([modelId, label, model]) => ({ modelId, label, modelOrAlias: { model } })),
+          clientModelSorts: [{ groups: [{ modelLabels: ["Helium", "Orchestrator", "Opus"] }] }],
+          groupedModels: {
+            helium: {
+              displayName: "Gemini Helium",
+              supportedThinkingLevels: [{ thinkingSuffix: "high", thinkingDisplayName: "High" }],
+            },
+            opus: {
+              displayName: "Claude Opus",
+              supportedThinkingLevels: [{ thinkingSuffix: "low", thinkingDisplayName: "Low" }],
+            },
+          },
+        };
+      if (method === "GetMendelFlags")
+        return {
+          experimentConfig: {
+            experiments: [
+              {
+                keyString: "orchestrator-model-roles",
+                string: JSON.stringify({ orchestrators: ["opus"], executors: ["helium"] }),
+              },
+            ],
+          },
+        };
+      requests.push({ method, body });
+      return method === "StartCascade" ? body : {};
+    },
+  );
+}
+afterEach(async () => {
+  await close();
+  await rm(home, { recursive: true, force: true });
+});
+
+async function finish() {
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  const logs = prompts.flatMap((content, index) => [
+    { step_index: index * 2, source: "USER_EXPLICIT", type: "USER_INPUT", content },
+    {
+      step_index: index * 2 + 1,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      content: "answer " + index,
+      status: "DONE",
+    },
+  ]);
+  await writeFile(file, logs.map((row) => JSON.stringify(row)).join("\n"));
+  await handleStop(home, {
+    conversationId: app,
+    rootConversationId: app,
+    transcriptPath: file,
+    hookEventName: "Stop",
+    fullyIdle: true,
+    terminationReason: "NO_TOOL_CALL",
+  });
+}
+
+it("filters the planner menu and sends Desktop's plan and execution models in one turn", async () => {
+  const client = await connect(home, home);
+  const { rows } = await client.ping();
+  expect(rows.map((r) => [r.base, r.level])).toEqual([
+    ["helium", "high"],
+    ["orchestrator", "opus-low"],
+    ["opus", "low"],
+  ]);
+  const input = { cwd: home, text: "test", model: "orchestrator" };
+  const signal = AbortSignal.timeout(3000);
+  await expect(client.start({ ...input, planner: "helium-high" }, signal)).rejects.toThrow();
+  const { conversationId: cascadeId } = await client.start(
+    { ...input, planner: "opus-low" },
+    signal,
+  );
+  expect(requests).toMatchObject([
+    {
+      method: "StartCascade",
+      body: { cascadeId, projectEnvConfig: { projectId }, requestedModel: "orch" },
+    },
+    {
+      method: "SendUserCascadeMessage",
+      body: {
+        cascadeId,
+        items: [{ text: expect.stringContaining("test") }],
+        cascadeConfig: {
+          plannerConfig: { planModel: "planner", planExecuteConfig: { executionModel: "execute" } },
+        },
+        customAgentSpec: { builtinAgent: { defaultAgent: { planExecute: true } } },
+      },
+    },
+  ]);
+});
+
+it("passes concrete IDs through both agentapi commands and rejects malformed IDs", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(3000);
+  const input = { cwd: home, text: "First" };
+  await expect(client.start({ ...input, model: "--bad flag" }, signal)).rejects.toMatchObject({
+    code: "invalidRequest",
+  });
+  await client.start({ ...input, model: "gemini-4-carbon-low" }, signal);
+  expect(nativeCommands.at(-1)).toContain("--model=gemini-4-carbon-low");
+  await finish();
+  await client.start({ ...input, conversationId: app, model: "claude-opus-5-5-low" }, signal);
+  expect(nativeCommands.at(-1)?.slice(0, 4)).toEqual([
+    "send-message",
+    "--as-user",
+    "--model=claude-opus-5-5-low",
+    app,
+  ]);
+  await finish();
+});
+
+it("continues after a client disconnect before Stop and a Sidecar restart between turns", async () => {
+  const first = await connect(home, home);
+  await first.ping();
+  const signal = AbortSignal.timeout(2500);
+  const receipt = await first.start({ cwd: home, text: "First" }, signal);
+  expect(receipt.conversationId).toBe(app);
+  const next = await connect(home, home);
+  const follow = { conversationId: app, cwd: home, text: "Next" };
+  await expect(next.start(follow, signal)).rejects.toMatchObject({ code: "sessionBusy" });
+  await finish();
+  await expect(
+    readFile(join(dataRoot(home), "pending", receipt.requestId + ".json")),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  await close();
+  close = await startSidecar();
+  const second = await next.start({ ...follow, model: "pro" }, signal);
+  expect(nativeCommands.at(-1)?.slice(0, 4)).toEqual([
+    "send-message",
+    "--as-user",
+    "--model=pro",
+    app,
+  ]);
+  await finish();
+  expect(await next.wait(second.requestId, signal)).toMatchObject({ reply: "answer 1" });
+  expect((await next.history(app, home)).map((t) => [t.text, t.reply])).toEqual([
+    ["First", "answer 0"],
+    ["Next", "answer 1"],
+  ]);
+});
+
+it("accepts a configured native workspace, keeps its binding and includes App-side turns", async () => {
+  const dir = join(home, "second");
+  await mkdir(dir);
+  const id = randomUUID();
+  await writeFile(
+    join(home, ".gemini", "config", "projects", id + ".json"),
+    JSON.stringify({
+      id,
+      projectResources: { resources: [{ folderUri: pathToFileURL(dir).href }] },
+    }),
+  );
+  const client = await connect(home, dir);
+  await client.ping();
+  await client.start({ cwd: dir, text: "test", model: "flash" }, AbortSignal.timeout(2000));
+  expect(nativeCommands[0]).toContain("--model=flash");
+  await finish();
+  const path = transcriptPath(home, app);
+  const extra = [
+    { type: "USER_INPUT", source: "USER_EXPLICIT", content: "manual", step_index: 2 },
+    {
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      content: "from App",
+      status: "DONE",
+      step_index: 3,
+    },
+  ];
+  await writeFile(
+    path,
+    (await readFile(path, "utf8")) + "\n" + extra.map((s) => JSON.stringify(s)).join("\n"),
+  );
+  expect((await client.history(app, dir)).map((t) => t.text)).toEqual(["test", "manual"]);
+  await expect(client.history(app, home)).rejects.toMatchObject({ code: "sessionNotFound" });
+});
+
+it("publishes live tool names only for the pending request before Stop", async () => {
+  const bridge = await connect(home, home);
+  const signal = AbortSignal.timeout(3500);
+  const receipt = await bridge.start({ cwd: home, text: "test", model: "flash_lite" }, signal);
+  const file = transcriptPath(home, app);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(
+    file,
+    [
+      { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: prompts[0] },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        thinking: "private",
+        tool_calls: [{ name: "search", args: { query: "private" } }],
+      },
+    ]
+      .map((x) => JSON.stringify(x))
+      .join("\n"),
+  );
+  const names: string[] = [];
+  const pending = bridge.wait(receipt.requestId, signal, (name) => names.push(name));
+  try {
+    await expect.poll(() => names, { timeout: 1500 }).toEqual(["search"]);
+  } finally {
+    await finish();
+    await pending;
+  }
+});
+
+it("rejects a pipe request without the per-launch secret", async () => {
+  const key = await readFile(join(dataRoot(home), "endpoint"), "utf8");
+  const status = await new Promise<number | undefined>((resolve, reject) => {
+    const req = request({ socketPath: pipeName(key), method: "POST", path: "/ping" }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on("error", reject);
+    req.end("{}");
+  });
+  expect(status).toBe(403);
+});
+
+it("rejects a different workspace, unknown session and disabled hooks before sending", async () => {
+  const wrong = await connect(home, join(home, "elsewhere"));
+  await expect(wrong.ping()).rejects.toMatchObject({ code: "configurationRequired" });
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(2000);
+  await expect(
+    client.start({ conversationId: randomUUID(), cwd: home, text: "hello" }, signal),
+  ).rejects.toMatchObject({ code: "sessionNotFound" });
+  await writeFile(
+    hooks,
+    JSON.stringify({
+      [sidecarId]: { enabled: false, Stop: [{ type: "command", command: "node stop.mjs" }] },
+    }),
+  );
+  await expect(client.start({ cwd: home, text: "blocked" }, signal)).rejects.toMatchObject({
+    code: "configurationRequired",
+  });
+  expect(prompts).toEqual([]);
+});

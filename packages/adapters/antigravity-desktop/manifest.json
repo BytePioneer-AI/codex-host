@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 1,
+  "id": "antigravity-desktop",
+  "name": "Antigravity Desktop",
+  "version": "0.1.6",
+  "adapterApiVersion": 1,
+  "entry": "./dist/plugin.js",
+  "links": {
+    "website": "https://antigravity.google/",
+    "installation": "https://antigravity.google/docs/sidecars/"
+  },
+  "installation": {
+    "commands": [],
+    "before": {
+      "en": "Requires the signed-in Windows app, the codexhost-desktop Sidecar and Stop hook. Use configured folders or local Antigravity workspaces. The App uses its own project and permissions.",
+      "zh-CN": "需要已登录的 Windows App、codexhost-desktop Sidecar 和 Stop Hook。支持已配置目录和 App 本机工作区，App 使用独立项目与原生权限。"
+    },
+    "downloads": [
+      {
+        "label": "Antigravity",
+        "url": "https://antigravity.google/download"
+      }
+    ]
+  }
+}

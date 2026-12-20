@@ -1,0 +1,129 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, rm, writeFile, realpath } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { expect, it } from "vitest";
+import { connect } from "../src/bridge.js";
+import { visibleHistory } from "../src/native-import.js";
+import { dataRoot, transcriptPath } from "../src/paths.js";
+
+it("restores visible messages and preserves the live turn key on a fresh read", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
+  try {
+    const id = randomUUID(),
+      key = randomUUID();
+    const file = transcriptPath(home, id),
+      completed = join(dataRoot(home), "completed");
+    await mkdir(dirname(file), { recursive: true });
+    await mkdir(completed, { recursive: true });
+    await writeFile(
+      join(completed, key + ".json"),
+      JSON.stringify({ requestId: key, conversationId: id, status: "succeeded", reply: "answer" }),
+    );
+    const content =
+      "<USER_REQUEST>\nhello\n\n[codexhost:" +
+      key +
+      "]\n</USER_REQUEST>\n<ADDITIONAL_METADATA>native metadata</ADDITIONAL_METADATA>";
+    const rows = [
+      { step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        content: "progress",
+        tool_calls: [{ name: "search" }],
+      },
+      { step_index: 2, type: "TOOL_RESULT", content: "private" },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        content: "answer",
+        thinking: "private",
+        model: "native-model",
+        input_tokens: 10,
+        cache_read_tokens: 7,
+        output_tokens: 5,
+      },
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        content:
+          "<USER_REQUEST>\nfollow-up\n</USER_REQUEST>\n<ADDITIONAL_METADATA>metadata</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>settings</USER_SETTINGS_CHANGE>",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        content: "checking",
+        tool_calls: [{ name: "read" }],
+      },
+      { step_index: 2, type: "TOOL_RESULT", content: "private" },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        content: "second",
+      },
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        content:
+          "App preamble\n<USER_REQUEST>\nthird\n</USER_REQUEST>\n<ADDITIONAL_METADATA>metadata</ADDITIONAL_METADATA>",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        content: "third answer",
+      },
+    ];
+    await writeFile(file, rows.map((s) => JSON.stringify(s)).join("\n"));
+    const imported = await connect(home, home, id);
+    expect(await imported.history(id, home)).toEqual([
+      {
+        requestId: key,
+        text: "hello",
+        reply: "answer",
+        status: "succeeded",
+        tools: ["search"],
+        requests: [
+          {
+            requestId: key + "/0",
+            model: "native-model",
+            inputTokens: 17,
+            cachedInputTokens: 7,
+            outputTokens: 5,
+          },
+        ],
+      },
+      {
+        requestId: "step-0",
+        text: "follow-up",
+        tools: ["read"],
+        reply: "second",
+        status: "succeeded",
+      },
+      { requestId: "step-0-2", text: "third", reply: "third answer", status: "succeeded" },
+    ]);
+    await writeFile(
+      join(completed, key + ".json"),
+      JSON.stringify({ requestId: key, conversationId: id, status: "cancelled", reply: "" }),
+    );
+    expect((await visibleHistory(home, id))[0]).toMatchObject({
+      requestId: key,
+      status: "cancelled",
+      reply: "",
+      tools: ["search"],
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

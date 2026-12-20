@@ -1,0 +1,296 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import type {
+  HarnessOutput,
+  HarnessResult,
+  HostEvent,
+  TurnStartCommand,
+} from "@codexhost/harness-adapter";
+import {
+  harnessIdSchema,
+  harnessInspectionSchema,
+  harnessModelRefSchema,
+  hostTurnIdSchema,
+  type NativeSessionRef,
+} from "@codexhost/shared-contracts";
+
+import type { Bridge, DesktopTurn } from "../src/bridge.js";
+import { DesktopAdapter } from "../src/plugin.js";
+
+const cwd = process.cwd();
+const context = { environment: { USERPROFILE: cwd }, platform: "win32", managedRemoteHost: false };
+const prompt: TurnStartCommand = {
+  type: "turn.start",
+  turnId: hostTurnIdSchema.parse("host-1"),
+  input: [{ type: "text", text: "Hello" }],
+};
+
+function accepted<T>(result: HarnessResult<T>): T {
+  if (!result.ok) throw new Error(result.error.message);
+  return result.value;
+}
+
+async function events(iterator: AsyncIterator<HarnessOutput>): Promise<HostEvent[]> {
+  const result: HostEvent[] = [];
+  for (;;) {
+    const next = await iterator.next();
+    if (next.done || next.value.kind !== "event") throw new Error("Missing Turn result");
+    result.push(next.value.event);
+    if (next.value.event.type === "turn.completed") return result;
+  }
+}
+
+// The native process is the only external boundary. Persist its accepted request IDs over resume.
+function desktop(home = cwd) {
+  const conversationId = randomUUID();
+  const history: DesktopTurn[] = [];
+  const submissions: Parameters<Bridge["start"]>[0][] = [];
+  const pending = Promise.withResolvers<Pick<DesktopTurn, "reply" | "status">>();
+  const bridge: Bridge = {
+    async ping() {
+      return {
+        selected: "claude-high",
+        rows: [
+          { id: "neon-low", base: "neon", label: "Gemini Neon", level: "low", effort: "Low" },
+          {
+            id: "neon-medium",
+            base: "neon",
+            label: "Gemini Neon",
+            level: "medium",
+            effort: "Medium",
+          },
+          {
+            id: "claude-high",
+            base: "claude",
+            label: "Claude Opus",
+            level: "high",
+            effort: "High",
+          },
+          {
+            id: "orchestrator",
+            base: "orchestrator",
+            label: "Orchestrator",
+            level: "claude-high",
+            effort: "Claude Opus High",
+          },
+        ],
+      };
+    },
+    async start(input) {
+      submissions.push(input);
+      return { conversationId, requestId: randomUUID() };
+    },
+    async wait(requestId, signal) {
+      const result = await pending.promise;
+      signal.throwIfAborted();
+      const turn = { requestId, text: submissions.at(-1)!.text, ...result };
+      history.push(turn);
+      return turn;
+    },
+    async history(id, directory) {
+      if (id !== conversationId || directory !== cwd) {
+        throw Object.assign(new Error("Unknown pairing"), { code: "sessionNotFound" });
+      }
+      return history;
+    },
+  };
+  const adapter = new DesktopAdapter(
+    { ...context, environment: { USERPROFILE: home } },
+    async () => bridge,
+  );
+  const ref: NativeSessionRef = {
+    nativeSessionId: conversationId,
+    harnessId: adapter.harnessId,
+    formatVersion: 1,
+  };
+  return { bridge, adapter, conversationId, ref, submissions, pending };
+}
+
+describe("Antigravity Desktop public session", () => {
+  it("projects the native grouped picker and routes explicit and legacy levels", async () => {
+    const { adapter, submissions, pending } = desktop();
+    const inspection = harnessInspectionSchema.parse(await adapter.inspect({ cwd }));
+    expect(inspection.catalog?.models.map((m) => m.label)).toEqual([
+      "Gemini Neon",
+      "Claude Opus",
+      "Orchestrator",
+    ]);
+    expect(inspection.catalog?.defaultModel).toEqual({ id: "claude" });
+    const session = accepted(await adapter.open({ kind: "create", cwd, model: { id: "neon" } }));
+    expect(session.initialState.effectiveThinkingOptionId).toBe("medium");
+    pending.resolve({ status: "succeeded", reply: "OK" });
+    const out = session.outputs[Symbol.asyncIterator]();
+    accepted(await session.execute({ type: "thinking.select", thinkingOptionId: "low" }));
+    accepted(await session.execute(prompt));
+    await events(out);
+    accepted(await session.execute({ type: "model.select", model: { id: "claude-high" } }));
+    expect(
+      await session.execute({ type: "thinking.select", thinkingOptionId: "low" }),
+    ).toMatchObject({ error: { code: "unsupported" } });
+    accepted(await session.execute({ ...prompt, turnId: hostTurnIdSchema.parse("second") }));
+    await events(out);
+    accepted(await session.execute({ type: "model.select", model: { id: "orchestrator" } }));
+    accepted(await session.execute({ ...prompt, turnId: hostTurnIdSchema.parse("third") }));
+    await events(out);
+    expect(submissions.map((s) => [s.model, s.planner])).toEqual([
+      ["neon-low", undefined],
+      ["claude-high", undefined],
+      ["orchestrator", "claude-high"],
+    ]);
+    await adapter.close();
+  });
+  it("binds lazily and projects a single final reply identically across resume", async () => {
+    const { adapter, ref, submissions, pending } = desktop();
+    expect(harnessInspectionSchema.parse(await adapter.inspect({ cwd }))).toMatchObject({
+      status: "ready",
+      catalog: {
+        models: [
+          { ref: { id: "neon" }, supportedThinkingOptionIds: ["medium", "low"] },
+          { ref: { id: "claude" } },
+          { ref: { id: "orchestrator" } },
+        ],
+        defaultModel: { id: "claude" },
+      },
+      capabilities: { configuration: { selectModel: true }, history: { fork: false } },
+    });
+    const session = accepted(
+      await adapter.open({
+        kind: "create",
+        cwd,
+        prewarm: true,
+        model: harnessModelRefSchema.parse({ id: "default" }),
+      }),
+    );
+    expect(accepted(await session.readSnapshot()).turns).toEqual([]);
+    expect(submissions).toEqual([]);
+    const output = session.outputs[Symbol.asyncIterator]();
+    const first = session.execute(prompt);
+    expect(await session.execute(prompt)).toMatchObject({ error: { code: "sessionBusy" } });
+    expect(accepted(await first).turnId).toBe(prompt.turnId);
+    expect(await session.execute({ type: "turn.cancel", turnId: prompt.turnId })).toMatchObject({
+      error: { code: "unsupported" },
+    });
+    pending.resolve({ status: "succeeded", reply: "Hi" });
+    const live = await events(output);
+    const snapshot = accepted(await session.readSnapshot());
+    const turn = snapshot.turns[0]!;
+    expect(turn.input).toEqual(prompt.input);
+    expect(live).toMatchObject([
+      { type: "turn.started", turnId: prompt.turnId },
+      { type: "session.state.changed", state: { nativeRef: ref } },
+      { type: "item.started", item: { text: "" } },
+      { type: "item.updated", update: { type: "text.append", text: "Hi" } },
+      { type: "item.completed", snapshot: turn.items[0] },
+      {
+        type: "turn.completed",
+        outcome: { status: "succeeded" },
+        nativeTurnRef: turn.nativeTurnRef,
+      },
+    ]);
+    await session.close();
+    const resume = {
+      kind: "resume" as const,
+      nativeRef: ref,
+      cwd,
+      knownTurnRefs: [turn.nativeTurnRef],
+    };
+    const reopened = accepted(await adapter.open({ ...resume, model: { id: "default" } }));
+    expect(accepted(await reopened.readSnapshot())).toEqual(snapshot);
+    const second = { ...prompt, turnId: hostTurnIdSchema.parse("host-2") };
+    accepted(
+      await reopened.execute({
+        type: "model.select",
+        model: harnessModelRefSchema.parse({ id: "flash" }),
+      }),
+    );
+    accepted(await reopened.execute(second));
+    const next = await events(reopened.outputs[Symbol.asyncIterator]());
+    expect(next[0]).toMatchObject({
+      type: "session.state.changed",
+      state: { effectiveModel: { id: "flash" } },
+    });
+    expect(next[1]).toMatchObject({ type: "turn.started", turnId: second.turnId });
+    expect(submissions).toEqual([
+      { cwd, text: "Hello" },
+      { cwd, text: "Hello", model: "flash", conversationId: ref.nativeSessionId },
+    ]);
+    const history = accepted(await reopened.readSnapshot());
+    expect(new Set(history.turns.map((row) => row.nativeTurnRef.nativeTurnKey)).size).toBe(2);
+    await adapter.close();
+  });
+
+  it("rejects unsupported operations, malformed input and unrelated identities before submission", async () => {
+    const { adapter, ref, submissions } = desktop();
+    const create = { kind: "create", cwd } as const;
+    expect(
+      await adapter.open({
+        ...create,
+        model: harnessModelRefSchema.parse({ id: "unknown-model" }),
+      }),
+    ).toMatchObject({
+      error: { code: "unsupported" },
+    });
+    expect(
+      await adapter.open({ ...create, executionPolicy: "unattended-full-access" }),
+    ).toMatchObject({
+      error: { code: "unsupported" },
+    });
+    const resume = { kind: "resume", cwd, nativeRef: ref } as const;
+    expect(
+      await adapter.open({
+        ...resume,
+        nativeRef: { ...ref, harnessId: harnessIdSchema.parse("antigravity") },
+      }),
+    ).toMatchObject({ error: { code: "invalidRequest" } });
+    expect(await adapter.open({ ...resume, cwd: join(cwd, "other") })).toMatchObject({
+      error: { code: "sessionNotFound" },
+    });
+    const session = accepted(await adapter.open(create));
+    expect(await session.execute({ ...prompt, input: [] })).toMatchObject({
+      error: { code: "invalidRequest" },
+    });
+    expect(
+      await session.execute({ type: "model.select", model: { id: "unknown-model" } }),
+    ).toMatchObject({
+      error: { code: "unsupported" },
+    });
+    await adapter.close();
+    expect(await session.outputs[Symbol.asyncIterator]().next()).toMatchObject({ done: true });
+    expect(submissions).toEqual([]);
+  });
+
+  it("preserves native cancellation and ends a failed wait with a redacted diagnostic", async () => {
+    const { adapter, bridge, pending } = desktop();
+    const session = accepted(await adapter.open({ kind: "create", cwd }));
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    accepted(await session.execute(prompt));
+    pending.resolve({ status: "cancelled", reply: "" });
+    expect((await events(iterator)).at(-1)).toMatchObject({ outcome: { status: "cancelled" } });
+    bridge.wait = async () => {
+      throw new Error("Bearer PRIVATE");
+    };
+    accepted(await session.execute({ ...prompt, turnId: hostTurnIdSchema.parse("retry") }));
+    expect((await events(iterator)).at(-1)).toMatchObject({
+      outcome: { status: "failed", error: { message: "Bearer [redacted]" } },
+    });
+    await adapter.close();
+  });
+
+  it("ends the stream once on close without claiming cancellation or publishing a late reply", async () => {
+    const { adapter, pending } = desktop();
+    const session = accepted(await adapter.open({ kind: "create", cwd }));
+    accepted(await session.execute(prompt));
+    await Promise.all([adapter.close(), session.close()]);
+    pending.resolve({ status: "succeeded", reply: "late" });
+    const iterator = session.outputs[Symbol.asyncIterator]();
+    expect(await events(iterator)).toMatchObject([
+      { type: "turn.started" },
+      { type: "session.state.changed" },
+      { type: "turn.completed", outcome: { status: "failed", error: { code: "invalidState" } } },
+    ]);
+    expect(await iterator.next()).toMatchObject({ done: true });
+    expect(await session.execute(prompt)).toMatchObject({ error: { code: "invalidState" } });
+  });
+});

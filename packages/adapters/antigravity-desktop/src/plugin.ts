@@ -1,0 +1,245 @@
+import { execFile } from "node:child_process";
+import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+
+import type {
+  HarnessAdapter,
+  HarnessInspection,
+  HarnessResult,
+  HarnessSession,
+  InspectHarnessInput,
+  ReadThreadSnapshotInput,
+  HostThreadSnapshot,
+  OpenSessionInput,
+} from "@codexhost/harness-adapter";
+import type { HarnessPluginContext } from "@codexhost/harness-adapter/plugin";
+import { nativeSessionRefSchema, type HarnessInstallationState } from "@codexhost/shared-contracts";
+
+import { DesktopImport, findSource, transcriptLocator } from "./native-import.js";
+import { connect, sameDirectory, type Bridge, type DesktopTurn } from "./bridge.js";
+import { isId } from "./paths.js";
+import { DesktopModels } from "./model-catalog.js";
+import {
+  projectTurn,
+  bridgeError,
+  capabilities,
+  DesktopSession,
+  failure,
+  harnessId,
+} from "./session.js";
+
+export class DesktopAdapter implements HarnessAdapter {
+  readonly harnessId = harnessId;
+  readonly #sessions = new Set<DesktopSession>();
+  #closed = false;
+
+  readonly sessionImport?: DesktopImport;
+
+  constructor(
+    private readonly context: HarnessPluginContext,
+    private readonly connectBridge: typeof connect = connect,
+  ) {
+    const home = context.environment.USERPROFILE ?? context.environment.HOME;
+    if (context.platform === "win32" && !context.managedRemoteHost && home && isAbsolute(home))
+      this.sessionImport = new DesktopImport(home);
+  }
+
+  async installation(_action: "check" | "update"): Promise<HarnessInstallationState> {
+    const env = this.context.environment;
+    const root = env.SystemRoot ?? env.SYSTEMROOT;
+    let currentVersion = "Unknown";
+    // The CLI ships with the Windows app. Read PE metadata without launching it.
+    if (
+      !this.context.managedRemoteHost &&
+      this.context.platform === "win32" &&
+      root &&
+      env.LOCALAPPDATA
+    ) {
+      const result = await promisify(execFile)(
+        join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "(Get-Item -LiteralPath $env:APP_EXE).VersionInfo.ProductVersion",
+        ],
+        {
+          windowsHide: true,
+          timeout: 5000,
+          encoding: "utf8",
+          env: {
+            SystemRoot: root,
+            APP_EXE: join(env.LOCALAPPDATA, "Programs", "antigravity", "Antigravity.exe"),
+          },
+        },
+      ).catch(() => undefined);
+      const version = result?.stdout.trim();
+      if (version && /^\d+(\.\d+){2,3}$/u.test(version)) currentVersion = version;
+    }
+    return {
+      currentVersion,
+      latestVersion: "Unknown",
+      latestVersionKind: "unknown",
+      versionKind: "application",
+      canUpdate: false,
+      updateAvailable: false,
+      manualUpdateUrl: "https://antigravity.google/download",
+      notice: {
+        en: "Check for updates in Antigravity Desktop.",
+        "zh-CN": "请在原版 Antigravity Desktop 中检查更新。",
+      },
+    };
+  }
+
+  async #connect(
+    cwd?: string,
+    environment?: Record<string, string | undefined>,
+    importedId?: string,
+  ): Promise<HarnessResult<{ bridge: Bridge; models: DesktopModels }>> {
+    if (this.#closed) return failure("invalidState", "Antigravity Desktop adapter is closed.");
+    if (this.context.managedRemoteHost || this.context.platform !== "win32") {
+      return failure("unsupported", "Antigravity Desktop requires a local Windows Host.");
+    }
+    if (cwd !== undefined && !isAbsolute(cwd)) {
+      return failure("invalidRequest", "The workspace path must be absolute.");
+    }
+    const base = this.context.environment;
+    const home = environment?.USERPROFILE ?? environment?.HOME ?? base.USERPROFILE ?? base.HOME;
+    if (!home || !isAbsolute(home)) {
+      return failure("configurationRequired", "Set USERPROFILE for Antigravity Desktop.");
+    }
+    try {
+      const bridge = await this.connectBridge(home, cwd, importedId);
+      const models = new DesktopModels(await bridge.ping());
+      if (this.#closed) return failure("invalidState", "Antigravity Desktop adapter is closed.");
+      return { ok: true, value: { bridge, models } };
+    } catch (cause) {
+      return { ok: false, error: bridgeError(cause) };
+    }
+  }
+
+  async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
+    const probe = await this.#connect(input.cwd);
+    if (!probe.ok) {
+      return {
+        status: probe.error.code === "notInstalled" ? "notInstalled" : "unavailable",
+        error: probe.error,
+      };
+    }
+    return {
+      status: "ready",
+      catalog: probe.value.models.catalog,
+      capabilities,
+    };
+  }
+
+  async readSnapshot(input: ReadThreadSnapshotInput): Promise<HarnessResult<HostThreadSnapshot>> {
+    const { nativeRef: ref, cwd } = input;
+    if (this.#closed) return failure("invalidState", "Desktop adapter is closed.");
+    const env = this.context.environment;
+    const home = env.USERPROFILE ?? env.HOME;
+    if (
+      !this.sessionImport ||
+      !home ||
+      ref.harnessId !== harnessId ||
+      !isId(ref.nativeSessionId) ||
+      (ref.locator !== undefined && ref.locator !== transcriptLocator)
+    )
+      return failure("unsupported", "Unsupported Desktop session.");
+    try {
+      const imported = ref.locator === transcriptLocator;
+      if (imported) {
+        const source = await findSource(home, ref.nativeSessionId);
+        if (!source || !sameDirectory(source.candidate.cwd, cwd))
+          return failure("sessionNotFound", "Desktop workspace changed.");
+        if (source.candidate.running)
+          return failure("sessionBusy", "The native conversation is active.", true);
+      }
+      const bridge = await this.connectBridge(
+        home,
+        cwd,
+        imported ? ref.nativeSessionId : undefined,
+      );
+      const history = await bridge.history(ref.nativeSessionId, cwd);
+      return {
+        ok: true,
+        value: { turns: history.map((turn) => projectTurn(ref, turn)), state: { nativeRef: ref } },
+      };
+    } catch (err) {
+      return { ok: false, error: bridgeError(err) };
+    }
+  }
+
+  async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
+    if (this.#closed) return failure("invalidState", "Antigravity Desktop adapter is closed.");
+    if (input.kind !== "create" && input.kind !== "resume") {
+      return failure("unsupported", "agentapi cannot fork or roll back a conversation.");
+    }
+    if (input.kind === "create" && input.executionPolicy === "unattended-full-access") {
+      return failure("unsupported", "Antigravity Desktop retains its own approval policy.");
+    }
+    if (input.permissionModeId) {
+      return failure("unsupported", "Manage model and permission settings in Antigravity Desktop.");
+    }
+    const ref = input.kind === "resume" ? input.nativeRef : undefined;
+    if (
+      input.kind === "resume" &&
+      (!nativeSessionRefSchema.safeParse(ref).success ||
+        ref?.harnessId !== harnessId ||
+        !isId(ref.nativeSessionId) ||
+        (ref.locator !== undefined && ref.locator !== transcriptLocator))
+    ) {
+      return failure("invalidRequest", "Invalid Antigravity Desktop conversation reference.");
+    }
+    const connected = await this.#connect(
+      input.cwd,
+      input.environment,
+      ref?.locator === transcriptLocator ? ref.nativeSessionId : undefined,
+    );
+    if (!connected.ok) return connected;
+    const { bridge, models } = connected.value;
+    const selection = models.resolve(input.model, input.thinkingOptionId);
+    if (!selection) return failure("unsupported", "Unknown Desktop model or effort.");
+    let turns: DesktopTurn[] = [];
+    if (input.kind === "resume") {
+      try {
+        turns = await bridge.history(input.nativeRef.nativeSessionId, input.cwd);
+        const keys = new Set(turns.map((turn) => turn.requestId));
+        if (
+          input.knownTurnRefs?.some(
+            (turn) =>
+              turn.harnessId !== harnessId ||
+              turn.nativeSessionId !== input.nativeRef.nativeSessionId ||
+              !keys.has(turn.nativeTurnKey),
+          )
+        ) {
+          return failure("protocolError", "Desktop history is missing a mapped Turn.");
+        }
+      } catch (cause) {
+        return { ok: false, error: bridgeError(cause) };
+      }
+    }
+    if (this.#closed) return failure("invalidState", "Antigravity Desktop adapter is closed.");
+    const session = new DesktopSession(
+      bridge,
+      input.cwd,
+      ref,
+      () => this.#sessions.delete(session),
+      models,
+      selection,
+      turns,
+    );
+    this.#sessions.add(session);
+    return { ok: true, value: session };
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    await this.sessionImport?.scope.close();
+    await Promise.all([...this.#sessions].map((session) => session.close()));
+  }
+}
+
+export function createHarnessAdapter(context: HarnessPluginContext): HarnessAdapter {
+  return new DesktopAdapter(context);
+}

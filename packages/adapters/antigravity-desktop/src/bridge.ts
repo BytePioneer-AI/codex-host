@@ -1,0 +1,273 @@
+import type { HostUsageRequest } from "@codexhost/harness-adapter";
+import { createHash } from "node:crypto";
+import { readFile, stat, realpath, open } from "node:fs/promises";
+import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join, relative, isAbsolute } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import type { Menu } from "./desktop-hub.js";
+import { result } from "./receipt.js";
+import { visibleHistory } from "./native-import.js";
+import { dataRoot, isId, transcriptPath } from "./paths.js";
+
+export type DesktopTurn = {
+  requestId: string;
+  text: string;
+  reply: string;
+  status: "succeeded" | "failed" | "cancelled";
+  error?: string;
+  requests?: HostUsageRequest[];
+  tools?: string[];
+  incompleteUsage?: boolean;
+};
+
+export type Start = {
+  conversationId?: string;
+  cwd: string;
+  text: string;
+  model?: string;
+  planner?: string;
+  imported?: boolean;
+};
+export type Receipt = { conversationId: string; requestId: string };
+export type Conversation = { cwd: string; turns: Pick<DesktopTurn, "requestId" | "text">[] };
+
+export interface Bridge {
+  ping(): Promise<Menu>;
+  start(input: Start, signal: AbortSignal): Promise<Receipt>;
+  wait(
+    requestId: string,
+    signal: AbortSignal,
+    onTool?: (name: string) => void,
+  ): Promise<DesktopTurn>;
+  history(conversationId: string, cwd: string): Promise<DesktopTurn[]>;
+}
+
+export function failure(code: string) {
+  return Object.assign(new Error("Antigravity Desktop: " + code), { code });
+}
+
+export function pipeName(key: string) {
+  if (!isId(key)) throw failure("unavailable");
+  const name = createHash("sha256").update(key).digest("hex").slice(0, 32);
+  return process.platform === "win32"
+    ? "\\\\.\\pipe\\codexhost-desktop-" + name
+    : join(tmpdir(), "ch-ag-" + name + ".sock");
+}
+
+export function sameDirectory(a: string, b: string) {
+  return (
+    typeof a === "string" &&
+    typeof b === "string" &&
+    isAbsolute(a) &&
+    isAbsolute(b) &&
+    relative(a, b) === ""
+  );
+}
+
+export async function conversation(root: string, id: string, cwd: string): Promise<Conversation> {
+  if (!isId(id)) throw failure("sessionNotFound");
+  const file = join(root, "sessions", id + ".json");
+  const data: Conversation = JSON.parse(
+    await readFile(file, "utf8").catch(() => {
+      throw failure("sessionNotFound");
+    }),
+  );
+  if (
+    !sameDirectory(data.cwd, cwd) ||
+    !Array.isArray(data.turns) ||
+    !data.turns.length ||
+    data.turns.some((t) => !isId(t.requestId) || typeof t.text !== "string")
+  ) {
+    throw failure("sessionNotFound");
+  }
+  return data;
+}
+
+// Only start and availability cross the pipe. Replies are durable even after the
+// native process exits, and reading a snapshot never sends a prompt to the App.
+async function call(
+  root: string,
+  path: string,
+  payload: object,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  // The App can restart its Sidecar between turns. Resolve the pipe once per request,
+  // without replaying a submission whose delivery is uncertain.
+  const key = await readFile(join(root, "endpoint"), "utf8").catch(() => {
+    throw failure("unavailable");
+  });
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        socketPath: pipeName(key),
+        method: "POST",
+        path,
+        agent: false,
+        signal,
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          body += chunk;
+          if (body.length > (path === "/ping" ? 128 * 1024 : 2048))
+            res.destroy(new Error("Oversized reply"));
+        });
+        res.on("error", () => reject(failure("unavailable")));
+        res.on("end", () => {
+          try {
+            const response = JSON.parse(body);
+            if (res.statusCode === 200) resolve(response);
+            else reject(failure(response.code || "nativeFailure"));
+          } catch {
+            reject(failure("protocolError"));
+          }
+        });
+      },
+    );
+    req.setTimeout(path === "/ping" ? 3000 : 40000, () =>
+      req.destroy(new Error("Sidecar timeout")),
+    );
+    req.on("error", () => reject(failure("unavailable")));
+    req.end(JSON.stringify(payload));
+  });
+}
+
+// Stop owns completion. Observe only tool names after this request's unique marker.
+// A partial last line is retried on the next append. Skip very large old histories.
+function toolProgress(path: string, id: string, notify: (name: string) => void) {
+  let offset = 0;
+  let matched = false;
+  const marker = "[codexhost:" + id + "]";
+  return async () => {
+    const { size } = await stat(path);
+    if (size <= offset || relative(path, await realpath(path))) return;
+    const start = Math.max(offset, size - 1024 * 1024);
+    const file = await open(path, "r");
+    try {
+      const { buffer, bytesRead } = await file.read(
+        Buffer.alloc(size - start),
+        0,
+        size - start,
+        start,
+      );
+      const raw = buffer.subarray(0, bytesRead);
+      let from = 0;
+      if (start > offset) {
+        matched = false;
+        from = raw.indexOf(10) + 1;
+        if (!from) return;
+      }
+      while (from < raw.length) {
+        const end = raw.indexOf(10, from);
+        const line = raw.subarray(from, end === -1 ? raw.length : end).toString("utf8");
+        from = end === -1 ? raw.length : end + 1;
+        let step;
+        try {
+          step = JSON.parse(line);
+        } catch {
+          if (end === -1) return;
+          offset = start + from;
+          continue;
+        }
+        offset = start + from;
+        if (step?.type === "USER_INPUT" || step?.type === "SYSTEM_MESSAGE") {
+          matched =
+            typeof step.content === "string" &&
+            step.content.split(/\r?\n/u).some((part: string) => part.trim() === marker);
+        } else if (
+          matched &&
+          step?.type === "PLANNER_RESPONSE" &&
+          step.source === "MODEL" &&
+          Array.isArray(step.tool_calls)
+        ) {
+          for (const call of step.tool_calls)
+            if (typeof call?.name === "string" && call.name.trim()) notify(call.name);
+        }
+      }
+    } finally {
+      await file.close();
+    }
+  };
+}
+
+export async function connect(home: string, cwd?: string, importedId?: string): Promise<Bridge> {
+  const root = dataRoot(home);
+  const live = new Map<string, { conversationId: string; text: string }>();
+  return {
+    async ping() {
+      const response = await call(root, "/ping", { cwd, importedId });
+      const ping = response as { version?: number; menu?: Menu };
+      if (ping?.version !== 2 || !ping.menu?.rows?.length) throw failure("protocolError");
+      return ping.menu;
+    },
+    async start(input, signal) {
+      const receipt = (await call(
+        root,
+        "/start",
+        importedId === input.conversationId && importedId ? { ...input, imported: true } : input,
+        signal,
+      )) as Receipt;
+      if (
+        !isId(receipt?.conversationId) ||
+        !isId(receipt.requestId) ||
+        (input.conversationId !== undefined && input.conversationId !== receipt.conversationId)
+      ) {
+        throw failure("protocolError");
+      }
+      live.set(receipt.requestId, { conversationId: receipt.conversationId, text: input.text });
+      return receipt;
+    },
+    async wait(requestId, signal, onTool) {
+      const active = live.get(requestId);
+      if (!active) throw failure("invalidState");
+      try {
+        const progress = onTool
+          ? toolProgress(transcriptPath(home, active.conversationId), requestId, onTool)
+          : undefined;
+        const end = Date.now() + 30 * 60_000;
+        while (Date.now() < end) {
+          signal.throwIfAborted();
+          const turn = await result(
+            root,
+            { requestId, conversationId: active.conversationId },
+            active.text,
+          );
+          if (turn) {
+            const visible = await visibleHistory(home, active.conversationId).catch(() => []);
+            const native = visible.find((item) => item.requestId === requestId);
+            return native ? { ...native, ...turn } : turn;
+          }
+          if (progress) await progress().catch(() => {});
+          await delay(300, undefined, { signal });
+        }
+        throw failure("unavailable");
+      } finally {
+        live.delete(requestId);
+      }
+    },
+    async history(conversationId, workspace) {
+      if (importedId === conversationId) return visibleHistory(home, conversationId);
+      const data = await conversation(root, conversationId, workspace);
+      const history: DesktopTurn[] = [];
+      for (const turn of data.turns) {
+        const done = await result(root, { conversationId, requestId: turn.requestId }, turn.text);
+        if (!done) throw failure("sessionBusy");
+        history.push(done);
+      }
+      // A Sidecar-only profile can read receipts without access to the App log.
+      const visible = await visibleHistory(home, conversationId).catch(
+        (err: NodeJS.ErrnoException) => {
+          if (err.code === "ENOENT") return [];
+          throw err;
+        },
+      );
+      const receipts = new Map(history.map((turn) => [turn.requestId, turn]));
+      const keys = new Set(visible.map((turn) => turn.requestId));
+      if (history.some((turn) => !keys.has(turn.requestId))) return history;
+      return visible.map((turn) => ({ ...turn, ...receipts.get(turn.requestId) }));
+    },
+  };
+}

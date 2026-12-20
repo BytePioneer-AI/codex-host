@@ -57,6 +57,7 @@
 | 文档 | 内容与阅读时机 |
 | --- | --- |
 | [`harnesses/antigravity/antigravity-tool-approval.md`](harnesses/antigravity/antigravity-tool-approval.md) | `agy acp` 权限模式、原生 `session/request_permission` 工具审批与 `elicitation/create` 提问边界；修改权限或交互时阅读。 |
+| [Antigravity Desktop 独立插件](../packages/adapters/antigravity-desktop/README.md) | 原版 Windows App 的 Sidecar、Stop Hook、文本回传、线程恢复和跨 Harness 群聊，含独立安装和权限限制。 |
 | [`harnesses/antigravity/antigravity-subagents.md`](harnesses/antigravity/antigravity-subagents.md) | `agy acp` 原生 Subagent 生命周期、`conversation_summaries.db` 状态观测、Transcript 和公共投影；修改 Subagent 支持时阅读。 |
 | [`harnesses/antigravity/antigravity-question-interaction-postmortem.md`](harnesses/antigravity/antigravity-question-interaction-postmortem.md) | 历史归档：早期 PrintMode 下 Ask Question 失败复盘与旧 Hook 桥记录（现行实现已改用原生 ACP `elicitation/create`）。 |
 

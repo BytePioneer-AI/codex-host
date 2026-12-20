@@ -68,6 +68,10 @@ Pi 当前 Model 同时具备 Codex OAuth、Codex API 和本地 `priority` 元数
 
 依据：[Pi 官方 README](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/README.md) 的 Philosophy 与 Extensions，以及本机 `pi --help` / RPC 文档。官方核心不提供 permission popups，允许通过扩展自定义确认流程；permission-gate / plan-mode 扩展示例分别采用命令匹配和工具过滤，不是核心权限模式。
 
+## Antigravity Desktop 独立插件
+
+可选插件 [`antigravity-desktop`](../../packages/adapters/antigravity-desktop/README.md) 使用本地 Windows App 分配的 Sidecar 项目。Host 目录是请求来源限制，App 项目保留自己的文件、模型和权限。插件创建文本对话，按原生 ID 续聊，用 Stop Hook 对齐本轮可见回复和终态。可在设置中导入本机主对话。普通线程重读时合并 App 追加的消息。支持已配置的目录和 App 已登记的本地工作区，工作目录不会自动授予文件权限。模型选择随每轮发送，日志中可用的模型请求提供用量和工具名称。普通 Thread 支持 `thread send` 和完成监听。群聊支持新建成员、添加已有插件线程、定向 @、跨 Harness 接力、静音、恢复及移出。群消息按 Host 的接力规则唤醒普通线程。需要无人值守全权限的 `delegate start` 会被拒绝，停止、工具审批及交互留在 App。该插件按需安装，已有 `antigravity` 继续使用下述 ACP 能力。
+
 ## Antigravity ACP 审批、派生、压缩与空闲唤醒
 
 Antigravity 通过官方 `agy acp`（要求 `agy >= 1.5.8`，已用本机 `1.5.9` 与 `1.5.16` 实测）接入：

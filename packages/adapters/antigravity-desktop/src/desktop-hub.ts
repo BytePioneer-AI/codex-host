@@ -1,0 +1,230 @@
+import { randomUUID } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { request } from "node:http";
+import { isModelId } from "./paths.js";
+
+export type Row = { base: string; label: string; id: string; level?: string; effort?: string };
+export type Menu = { rows: Row[]; selected?: string };
+type Roles = { orchestrators: string[]; executors: string[] };
+type Config = {
+  clientModelConfigs: {
+    modelId: string;
+    label: string;
+    disabled?: boolean;
+    modelOrAlias?: { model: string };
+  }[];
+  clientModelSorts?: { groups: { modelLabels: string[] }[] }[];
+  groupedModels?: Record<
+    string,
+    {
+      displayName: string;
+      supportedThinkingLevels: { thinkingSuffix: string; thinkingDisplayName: string }[];
+    }
+  >;
+  orchestratorModelRoles?: Roles;
+};
+type Method =
+  "GetCascadeModelConfigData" | "GetMendelFlags" | "StartCascade" | "SendUserCascadeMessage";
+export type HubCall = (method: Method, body?: object) => Promise<unknown>;
+
+// The Sidecar is a child of the Desktop hub. Ignore stale discovery files and CLI hubs.
+export async function localHub(home: string): Promise<HubCall> {
+  const dir = join(home, ".gemini", "antigravity", "daemon");
+  for (const file of await readdir(dir)) {
+    if (!/^hub_\d+\.json$/u.test(file)) continue;
+    const h = await readFile(join(dir, file), "utf8")
+      .then((s) => JSON.parse(s))
+      .catch(() => null);
+    if (
+      h?.pid !== process.ppid ||
+      h.subclientType !== "hub" ||
+      !Number.isInteger(h.httpPort) ||
+      file !== "hub_" + h.httpPort + ".json" ||
+      !h.csrfToken
+    )
+      continue;
+    return (method, body = {}) =>
+      new Promise((resolve, reject) => {
+        const fail = () => reject(new Error("Desktop hub request failed."));
+        const req = request(
+          {
+            hostname: "127.0.0.1",
+            port: h.httpPort,
+            agent: false,
+            method: "POST",
+            path: "/exa.language_server_pb.LanguageServerService/" + method,
+            headers: {
+              "Content-Type": "application/json",
+              "Connect-Protocol-Version": "1",
+              "x-codeium-csrf-token": h.csrfToken,
+            },
+          },
+          (res) => {
+            let raw = "";
+            res.setEncoding("utf8").on("data", (chunk) => {
+              raw += chunk;
+              if (raw.length > 4_000_000) res.destroy(new Error("Oversized response"));
+            });
+            res.on("error", fail);
+            res.on("end", () => {
+              if (res.statusCode !== 200) return fail();
+              try {
+                resolve(JSON.parse(raw));
+              } catch {
+                fail();
+              }
+            });
+          },
+        );
+        req.on("error", fail);
+        req.setTimeout(method.startsWith("Get") ? 1200 : 15000, () =>
+          req.destroy(new Error("Timeout")),
+        );
+        req.end(JSON.stringify(body));
+      });
+  }
+  throw new Error("Desktop hub is unavailable.");
+}
+
+async function rolesOf(config: Config, call: HubCall): Promise<Roles | undefined> {
+  if (
+    config.orchestratorModelRoles?.orchestrators?.length &&
+    config.orchestratorModelRoles.executors?.length
+  )
+    return config.orchestratorModelRoles;
+  const flags = (await call("GetMendelFlags")) as {
+    experimentConfig?: { experiments: { keyString: string; string?: string }[] };
+  };
+  const value = flags.experimentConfig?.experiments.find(
+    (x) => x.keyString === "orchestrator-model-roles",
+  )?.string;
+  if (value) return JSON.parse(value);
+}
+
+export async function readMenu(home: string, call: HubCall) {
+  const data = (await call("GetCascadeModelConfigData")) as Config;
+  const byLabel = new Map(
+    data.clientModelConfigs
+      .filter((c) => !c.disabled && isModelId(c.modelId))
+      .map((c) => [c.label, c]),
+  );
+  const order = data.clientModelSorts?.flatMap((s) => s.groups.flatMap((g) => g.modelLabels)) ?? [];
+  const configs = [...new Set(order.length ? order : byLabel.keys())].flatMap(
+    (name) => byLabel.get(name) ?? [],
+  );
+  const models = new Map(configs.map((c) => [c.modelId, c.modelOrAlias?.model]));
+  const grouped = new Map<string, Row[]>();
+  for (const [base, group] of Object.entries(data.groupedModels ?? {})) {
+    const rows = group.supportedThinkingLevels.flatMap(
+      ({ thinkingSuffix: level, thinkingDisplayName: effort }) => {
+        const id = [base + "-" + level, base + "-" + level + "-effort"].find((key) =>
+          models.has(key),
+        );
+        return id ? [{ base, label: group.displayName, id, level, effort }] : [];
+      },
+    );
+    for (const row of rows) grouped.set(row.id, rows);
+  }
+  const rows: Row[] = [];
+  const seen = new Set<string>();
+  const coordinator = configs.find((c) =>
+    /^gemini-pro-(?:coordinator|orchestrator)(?:-|$)/u.test(c.modelId),
+  );
+  let executor: string | undefined;
+  const planners = new Map<string, string>();
+  for (const { modelId: id, label } of configs) {
+    if (coordinator && /^gemini-pro-(?:coordinator|orchestrator)(?:-|$)/u.test(id)) {
+      if (id !== coordinator.modelId) continue;
+      const roles = await rolesOf(data, call);
+      const families = [...new Set(grouped.values())];
+      const choices = (ids: string[]) =>
+        ids
+          .flatMap((base) => families.find((group) => group[0]?.base === base) ?? [])
+          .filter((x) => models.get(x.id));
+      const candidates = choices(roles?.orchestrators ?? []);
+      const executors = choices(roles?.executors ?? []);
+      const preferred = (list: Row[]) =>
+        list.find((x) => x.base === list[0]?.base && x.level === "high") ?? list[0];
+      executor = models.get(preferred(executors)?.id ?? "");
+      const first = preferred(candidates);
+      if (executor && first) {
+        for (const row of candidates) {
+          planners.set(row.id, models.get(row.id)!);
+          rows.push({
+            base: "orchestrator",
+            label: "Orchestrator",
+            id: "orchestrator",
+            level: row.id,
+            effort: row.label + " " + row.effort,
+          });
+        }
+        continue;
+      }
+    }
+    const group = grouped.get(id);
+    if (!group) {
+      rows.push({ base: id, id, label });
+      continue;
+    }
+    const base = group[0]!.base;
+    if (!seen.has(base)) rows.push(...group);
+    seen.add(base);
+  }
+  if (!rows.length) throw new Error("Desktop model list unavailable.");
+  const state = await readFile(
+    join(home, ".gemini", "antigravity", "antigravity_state.pbtxt"),
+    "utf8",
+  ).catch(() => "");
+  const last = /^last_selected_agent_model:\s*(MODEL_\w+)/mu.exec(state)?.[1];
+  const selected = last ? configs.find((c) => c.modelOrAlias?.model === last)?.modelId : undefined;
+  const menu: Menu = {
+    rows,
+    ...(selected
+      ? { selected: selected === coordinator?.modelId && planners.size ? "orchestrator" : selected }
+      : {}),
+  };
+  return { menu, executor, planners, requestedModel: coordinator?.modelOrAlias?.model };
+}
+
+// Desktop passes separate planner and executor enums. agentapi's single --model cannot represent both.
+export async function orchestrate(
+  call: HubCall,
+  home: string,
+  planner: string,
+  projectId: string,
+  prompt: string,
+  conversationId?: string,
+) {
+  const { executor, planners, requestedModel } = await readMenu(home, call);
+  const planModel = planners.get(planner);
+  if (!executor || !planModel || !requestedModel)
+    throw new Error("Unavailable Orchestrator selection.");
+  const cascadeId = conversationId ?? randomUUID();
+  if (!conversationId) {
+    const response = (await call("StartCascade", {
+      cascadeId,
+      requestedModel,
+      source: "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT",
+      projectEnvConfig: { projectId, defaultProjectEnvironment: {} },
+    })) as { cascadeId?: string };
+    if (response.cascadeId !== cascadeId) throw new Error("Desktop conversation mismatch.");
+  }
+  const separate = planModel !== executor;
+  await call("SendUserCascadeMessage", {
+    cascadeId,
+    items: [{ text: prompt }],
+    cascadeConfig: {
+      plannerConfig: {
+        planModel,
+        ...(separate ? { planExecuteConfig: { executionModel: executor } } : {}),
+      },
+    },
+    customAgentSpec: {
+      builtinAgent: {
+        defaultAgent: { isInteractive: true, surface: "AGENT_SURFACE_HUB", planExecute: separate },
+      },
+    },
+  });
+  return { newConversation: { conversationId: cascadeId } };
+}

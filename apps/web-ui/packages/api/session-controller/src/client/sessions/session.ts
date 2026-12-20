@@ -314,7 +314,10 @@ export class Session implements SessionFace {
         : "queued"
       : "transcript";
     const submissionTime = Date.now();
-    if (placement === "transcript" && this.localRunStartTime === undefined) {
+    const hasPendingTranscript = this.pendingSubmissions.some(
+      (submission) => submission.placement === "transcript",
+    );
+    if (placement === "transcript" && (this.localRunStartTime === undefined || !hasPendingTranscript)) {
       this.localRunStartTime = submissionTime;
     }
     this.pendingSubmissions = [

@@ -7,6 +7,7 @@ import { consoleMessages } from "../console/messages.js";
 import { createRemoteConnectionsPage } from "./remote-connections-page.js";
 import { createMobileWebPage, type RendererMobileWebClient } from "./mobile-web-page.js";
 import { createSponsorSettingsPage } from "./sponsor-page.js";
+import { createAboutSettingsPage } from "./about-page.js";
 import type { RemoteConnectionsControl } from "../remote-connections-control.js";
 import type {
   ReleaseAnnouncement,
@@ -29,11 +30,7 @@ import {
   type RendererSettingsPageMountContext,
   type RendererSettingsPageRegistry,
 } from "./core.js";
-import {
-  createRendererSettingsBrandGlyph,
-  createRendererSettingsIcon,
-  type RendererSettingsIconName,
-} from "./icons.js";
+import { createRendererSettingsIcon, type RendererSettingsIconName } from "./icons.js";
 import { createRendererColoredBrandMark } from "../renderer-brand-mark.js";
 import {
   DEFAULT_RENDERER_SETTINGS_MESSAGES,
@@ -323,183 +320,15 @@ function consoleSection(
   return row;
 }
 
-function createAboutLinkRow(
-  document: Document,
-  options: {
-    title: string;
-    description: string;
-    href: string;
-    meta?: string;
-  },
-): HTMLElement {
-  const link = document.createElement("a");
-  link.className = "settings-about-link-row settings-about-link-row--interactive";
-  link.href = options.href;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  const text = document.createElement("div");
-  text.className = "settings-about-link-row__text";
-  const title = document.createElement("span");
-  title.className = "settings-about-link-row__title";
-  title.textContent = options.title;
-  const desc = document.createElement("span");
-  desc.className = "settings-about-link-row__desc";
-  desc.textContent = options.description;
-  text.append(title, desc);
-  const trailing = document.createElement("span");
-  trailing.className = "settings-about-link-row__trailing";
-  if (options.meta) {
-    const code = document.createElement("code");
-    code.textContent = options.meta;
-    trailing.append(code);
-  }
-  trailing.append(createRendererSettingsIcon("external-link", 14));
-  link.append(text, trailing);
-  return link;
-}
-
 function aboutPage(
   messages: RendererSettingsMessages,
   getClient: () => RendererUpdateClient | null = () => null,
 ): RendererSettingsPageDefinition {
-  return Object.freeze({
-    id: "about",
-    label: messages.pageLabels.about,
-    icon: "about",
-    mount(context: RendererSettingsPageMountContext) {
-      const document = context.content.ownerDocument;
-      const page = document.createElement("div");
-      page.className = "settings-about-page";
-
-      const header = document.createElement("header");
-      header.className = "settings-about-header";
-      const headerCopy = document.createElement("div");
-      const heading = document.createElement("h1");
-      heading.className = "settings-section-label";
-      heading.textContent = messages.pageLabels.about;
-      const description = document.createElement("p");
-      description.className = "settings-page-description";
-      description.textContent = messages.aboutDescription;
-      headerCopy.append(heading, description);
-      header.append(headerCopy);
-
-      const panel = document.createElement("section");
-      panel.className = "settings-about-panel";
-
-      const brand = document.createElement("div");
-      brand.className = "settings-about-brand";
-      const mark = document.createElement("span");
-      mark.className = "settings-about-brand__mark";
-      mark.append(createRendererSettingsBrandGlyph(24));
-      const brandMeta = document.createElement("div");
-      brandMeta.className = "settings-about-brand__meta";
-      const titleRow = document.createElement("div");
-      titleRow.className = "settings-about-brand__title-row";
-      const product = document.createElement("strong");
-      product.className = "settings-about-product";
-      product.textContent = "CodexHost";
-      const versionBadge = document.createElement("span");
-      versionBadge.className = "settings-version-pill";
-      versionBadge.hidden = true;
-      titleRow.append(product, versionBadge);
-      const tagline = document.createElement("p");
-      tagline.className = "settings-about-tagline";
-      tagline.textContent = messages.aboutTagline;
-      brandMeta.append(titleRow, tagline);
-      const client = getClient();
-      const brandActions = createGitHubStarControl(
-        document,
-        messages,
-        client,
-        context.signal,
-        true,
-      );
-      if (context.navigateToPage) {
-        const navigateToSponsor = context.navigateToPage;
-        const sponsorButton = document.createElement("button");
-        sponsorButton.type = "button";
-        sponsorButton.className = "settings-github-pill";
-        const heartWrap = document.createElement("span");
-        heartWrap.style.display = "inline-flex";
-        heartWrap.style.alignItems = "center";
-        heartWrap.style.color = "light-dark(#e11d48, #fb7185)";
-        heartWrap.setAttribute("aria-hidden", "true");
-        heartWrap.append(createRendererSettingsIcon("heart", 14));
-        const sponsorLabel = document.createElement("span");
-        sponsorLabel.textContent = messages.aboutSponsorButton;
-        sponsorButton.append(heartWrap, sponsorLabel);
-        sponsorButton.addEventListener("click", () => {
-          navigateToSponsor("sponsor");
-        });
-        brandActions.append(sponsorButton);
-      }
-      brand.append(mark, brandMeta, brandActions);
-
-      const introduction = document.createElement("div");
-      introduction.className = "settings-about-copy";
-      for (const paragraphText of messages.aboutParagraphs) {
-        const paragraph = document.createElement("p");
-        paragraph.textContent = paragraphText;
-        introduction.append(paragraph);
-      }
-      const starCallout = document.createElement("p");
-      starCallout.className = "settings-about-star-callout";
-      const starCalloutWrap = document.createElement("span");
-      starCalloutWrap.style.display = "inline-flex";
-      starCalloutWrap.style.alignItems = "center";
-      starCalloutWrap.style.flex = "none";
-      starCalloutWrap.setAttribute("aria-hidden", "true");
-      starCalloutWrap.append(createRendererSettingsIcon("star-filled", 14));
-      const starCalloutText = document.createElement("span");
-      starCalloutText.textContent = messages.aboutStarCallout;
-      starCallout.append(starCalloutWrap, starCalloutText);
-      panel.append(brand, introduction, starCallout);
-
-      const linksGroup = document.createElement("section");
-      linksGroup.className = "settings-about-links-section";
-      const linksTitle = document.createElement("h2");
-      linksTitle.className = "settings-about-links-title";
-      linksTitle.textContent = messages.aboutLinksTitle;
-      const linksCard = document.createElement("div");
-      linksCard.className = "settings-about-links-card";
-      linksCard.append(
-        createAboutLinkRow(document, {
-          title: messages.aboutRepository,
-          description: messages.aboutRepositoryDescription,
-          href: CODEXHOST_GITHUB_REPOSITORY_URL,
-          meta: "BytePioneer-AI/codex-host",
-        }),
-        createAboutLinkRow(document, {
-          title: messages.aboutReleases,
-          description: messages.aboutReleasesDescription,
-          href: CODEXHOST_RELEASES_URL,
-        }),
-        createAboutLinkRow(document, {
-          title: messages.aboutIssues,
-          description: messages.aboutIssuesDescription,
-          href: CODEXHOST_ISSUES_URL,
-        }),
-      );
-      const consoleEntry = consoleSection(document, messages, client);
-      if (consoleEntry) linksCard.append(consoleEntry);
-      linksGroup.append(linksTitle, linksCard);
-
-      page.append(header, panel, linksGroup);
-      context.content.append(page);
-
-      if (client) {
-        void runBoundedRendererUpdateRequest(() => client.checkUpdate(), context.signal)
-          .then((result) => {
-            if (context.signal.aborted || !result?.currentVersion) return;
-            versionBadge.textContent = `v${result.currentVersion}`;
-            versionBadge.hidden = false;
-          })
-          .catch(() => {
-            // Version badge is optional enhancement on About.
-          });
-      }
-      return undefined;
-    },
+  return createAboutSettingsPage(messages, getClient, {
+    repositoryUrl: CODEXHOST_GITHUB_REPOSITORY_URL,
+    releasesUrl: CODEXHOST_RELEASES_URL,
+    issuesUrl: CODEXHOST_ISSUES_URL,
+    createConsoleRow: consoleSection,
   });
 }
 

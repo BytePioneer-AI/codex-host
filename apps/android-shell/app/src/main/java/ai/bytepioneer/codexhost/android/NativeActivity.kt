@@ -142,7 +142,11 @@ internal abstract class NativeActivity : AppCompatActivity() {
         }
     }
 
-    protected fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
+    private val notificationSettings = NotificationSettingsDialog(this)
+
+    internal fun showNotificationSettings() = notificationSettings.show()
+
+    internal fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     internal fun tell(text: Int) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 

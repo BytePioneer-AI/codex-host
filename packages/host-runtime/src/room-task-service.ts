@@ -341,6 +341,33 @@ export class RoomTaskService {
     );
   }
 
+  /**
+   * Runs `deliver` under the room task lock, only while `taskId` is still assigned to
+   * `ownerThreadId` at `revision`. Reassignment cannot interleave with the delivery.
+   * Returns null without calling `deliver` when the assignment changed or tasks are read-only.
+   */
+  deliverWhileAssigned<T>(
+    roomId: string,
+    taskId: string,
+    ownerThreadId: string,
+    revision: number,
+    deliver: () => Promise<T>,
+  ): Promise<T | null> {
+    return this.#store.withRoom(roomId, async () => {
+      const state = await this.#store.load(roomId);
+      if (state.newerFormat || readOnlyRollback() || (await this.#store.readOnly())) return null;
+      const task = state.tasks.find((item) => item.id === taskId);
+      if (
+        state.revision !== revision ||
+        !task ||
+        task.status === "stopped" ||
+        task.ownerThreadId !== ownerThreadId
+      )
+        return null;
+      return deliver();
+    });
+  }
+
   async #refresh(
     state: RoomTaskState,
     params: Extract<RoomTasksParams, { action: "refresh" }>,

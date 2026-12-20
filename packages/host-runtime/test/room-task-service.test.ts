@@ -398,6 +398,21 @@ describe("RoomTaskService", () => {
     expect(await list()).toMatchObject({ readOnly: false, revision: 1 });
   });
 
+  it("delivers feedback only while the task keeps its owner Thread and revision", async () => {
+    const task = (await create(0, draft(ALICE))).tasks[0]!;
+    const deliver = vi.fn(async () => "sent");
+    const via = (thread: string, revision: number) =>
+      service.deliverWhileAssigned(ROOM, task.id, thread, revision, deliver);
+    expect(await via("thread-alice", 1)).toBe("sent");
+    const edited = await editTask(task.id, 1, draft(BOB));
+    expect(await via("thread-alice", 1)).toBeNull();
+    expect(await via("thread-alice", edited.revision)).toBeNull();
+    expect(await via("thread-bob", edited.revision)).toBe("sent");
+    await writeFile(path.join(directory, "READ_ONLY"), "");
+    expect(await via("thread-bob", edited.revision)).toBeNull();
+    expect(deliver).toHaveBeenCalledTimes(2);
+  });
+
   it("only lists a newer store when the room and complete board are readable", async () => {
     const board = await create(0, draft(ALICE));
     const newer = { ...board, formatVersion: 99 };

@@ -2154,8 +2154,10 @@ export class AppServerHost {
       },
     });
     this.#roomFeedback = new RoomFeedbackService({
-      rooms: () => this.#repository.listGroupRooms(),
+      rooms: () => this.#repository.listGroupRoomsStrict(),
       board: (roomId) => this.#roomTasks.execute({action:"list",roomId}),
+      deliver: (roomId, taskId, ownerThreadId, revision, send) =>
+        this.#roomTasks.deliverWhileAssigned(roomId, taskId, ownerThreadId, revision, send),
       api: {
         send: (input) => this.#delegationApi.send(input),
         read: (input) => this.#delegationApi.read(input),

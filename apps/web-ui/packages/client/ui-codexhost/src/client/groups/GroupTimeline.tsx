@@ -2197,6 +2197,8 @@ export const GroupTimeline = memo(function GroupTimeline({
         innerRef.current?.querySelector<HTMLElement>(`[data-group-msg-seq="${String(seq)}"]`) ??
         null;
       if (scrollEl === null || row === null) return false;
+      // An explicit jump supersedes history-prepend anchoring, as other explicit navigation does.
+      clearPrependGuard();
       const scrollTopEdge = scrollEl.getBoundingClientRect().top;
       const targetTop = Math.max(
         0,
@@ -2222,7 +2224,7 @@ export const GroupTimeline = memo(function GroupTimeline({
       }, 1_400);
       return true;
     },
-    [groupStore, room.roomId, updateFollowingTail],
+    [clearPrependGuard, groupStore, room.roomId, updateFollowingTail],
   );
 
   useEffect(() => {

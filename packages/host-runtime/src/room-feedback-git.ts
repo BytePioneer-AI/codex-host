@@ -19,15 +19,23 @@ function gitEnvironment() {
 // Read only the effective line policies. Keep hooks, filters and other user
 // configuration out of the commands that process repository content.
 async function linePolicy(root: string, key: "core.autocrlf" | "diff.suppressBlankEmpty"): Promise<string> {
-  const { stdout } = await run("git", ["config", "--default", "false", "--get", key], {
-    cwd: root,
-    env: gitEnvironment(),
-    windowsHide: true,
-    timeout: 3_000,
-    maxBuffer: 128,
-  });
+  // Let Git canonicalize its own boolean spellings (valueless entries, integers, yes/on...).
+  // core.autocrlf additionally accepts the string "input".
+  const type = key === "core.autocrlf" ? "bool-or-str" : "bool";
+  const { stdout } = await run(
+    "git",
+    ["config", `--type=${type}`, "--default", "false", "--get", key],
+    {
+      cwd: root,
+      env: gitEnvironment(),
+      windowsHide: true,
+      timeout: 3_000,
+      maxBuffer: 128,
+    },
+  );
   const value = stdout.trim().toLowerCase();
-  if (!/^(?:true|false|input|yes|no|on|off|1|0)$/u.test(value)) throw new Error("Invalid Git line policy");
+  const allowed = type === "bool" ? /^(?:true|false)$/u : /^(?:true|false|input)$/u;
+  if (!allowed.test(value)) throw new Error("Invalid Git line policy");
   return key + "=" + value;
 }
 

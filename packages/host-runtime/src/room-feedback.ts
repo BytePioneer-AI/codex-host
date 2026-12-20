@@ -21,8 +21,17 @@ interface Pending {
   outcome?: Promise<RoomFeedbackResult>;
 }
 interface Options {
+  /** Every local room; must throw rather than omit a room it cannot read. */
   rooms(): Promise<GroupRoom[]>;
   board(roomId: string): Promise<RoomTasksResult>;
+  /** Runs `send` only while the task keeps this owner Thread at this board revision. */
+  deliver<T>(
+    roomId: string,
+    taskId: string,
+    ownerThreadId: string,
+    revision: number,
+    send: () => Promise<T>,
+  ): Promise<T | null>;
   api: Pick<DelegationControlApi, "read" | "send">;
 }
 const key = (text: string) => (process.platform === "win32" ? text.toLowerCase() : text);
@@ -53,7 +62,10 @@ export class RoomFeedbackService {
       return item.outcome;
     }
     const previewId = randomUUID();
-    const match = await this.#resolve(command.selection, previewId);
+    // An unreadable room or board may hold a competing claim, so no recipient is provable.
+    const match = await this.#resolve(command.selection, previewId).catch((): Match => ({
+      status: "unavailable",
+    }));
     if ("status" in match) return match;
     if (this.#pending.size >= 64) this.#pending.delete(this.#pending.keys().next().value!);
     this.#pending.set(previewId, {
@@ -73,7 +85,8 @@ export class RoomFeedbackService {
       )
         continue;
       const board = await this.options.board(room.roomId);
-      if (board.readOnly || board.roomId !== room.roomId) continue;
+      // A board that cannot be confirmed may hold a competing claim: refuse instead of skipping it.
+      if (board.readOnly || board.roomId !== room.roomId) return { status: "unavailable" };
       for (const task of board.tasks) {
         if (task.status === "stopped" || !claims(task, file)) continue;
         const member = room.members.find((m) => m.memberId === task.ownerId);
@@ -149,13 +162,21 @@ export class RoomFeedbackService {
       JSON.stringify(current.preview) !== JSON.stringify(item.preview)
     )
       return { status: "stale" };
+    const { roomId, taskId, threadId, message } = current.preview;
+    let delivered = false;
     try {
-      const { threadId, message } = current.preview;
-      const sent = await this.options.api.send({ threadId, message });
+      // Bind the send to the live assignment: a reassignment after the checks above cannot
+      // interleave with delivery to the previous owner.
+      const sent = await this.options.deliver(roomId, taskId, threadId, item.revision, () => {
+        delivered = true;
+        return this.options.api.send({ threadId, message });
+      });
+      if (sent === null) return { status: "stale" };
       if (sent.threadId === threadId && (!sent.hostId || sent.hostId === "local") && sent.turnId)
         return { status: "sent", threadId, turnId: sent.turnId };
     } catch {
       // A transport failure cannot prove that the owner did not receive the message.
+      if (!delivered) return { status: "stale" };
     }
     return { status: "unknown" };
   }

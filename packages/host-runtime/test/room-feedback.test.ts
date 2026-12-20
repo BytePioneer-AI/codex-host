@@ -59,8 +59,19 @@ function fixture() {
     result: { availability: "available" as const, text: "PRIVATE" },
   };
   const opts = {
-    rooms: async () => [room],
+    rooms: async (): Promise<(typeof room)[]> => [room],
     board: async () => board,
+    // Mirrors RoomTaskService.deliverWhileAssigned against the live board.
+    deliver: async <T>(
+      _roomId: string,
+      taskId: string,
+      ownerThreadId: string,
+      revision: number,
+      run: () => Promise<T>,
+    ) => {
+      const live = board.tasks.find((t) => t.id === taskId);
+      return board.revision === revision && live?.ownerThreadId === ownerThreadId ? run() : null;
+    },
     api: { read: async () => thread, send },
   };
   const service = new RoomFeedbackService(opts);
@@ -123,6 +134,26 @@ it.each(["version", "removed", "moved", "reassigned", "diff", "readOnly", "new h
     expect(f.send).not.toHaveBeenCalled();
   },
 );
+it("refuses a recipient when another room cannot be read", async () => {
+  const f = fixture();
+  f.opts.rooms = async () => {
+    throw new Error("unreadable room");
+  };
+  expect((await f.preview()).status).toBe("unavailable");
+  expect(f.send).not.toHaveBeenCalled();
+});
+it("does not deliver to an owner reassigned while the send is being confirmed", async () => {
+  const f = fixture();
+  const request = await f.prepare();
+  // The board is re-read before this check; reassign during the later diff verification.
+  vi.mocked(verifyFeedbackDiff).mockImplementationOnce(async () => {
+    f.task.ownerThreadId = "thread-new-owner";
+    f.board.revision++;
+    return "verified line";
+  });
+  expect(await f.service.execute(request)).toEqual({ status: "stale" });
+  expect(f.send).not.toHaveBeenCalled();
+});
 it("does not send twice after a lost acknowledgement", async () => {
   const f = fixture();
   const request = await f.prepare();

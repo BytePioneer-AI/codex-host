@@ -68,24 +68,28 @@ function fixture() {
   return { root, git, path, write, select, middle };
 }
 
-it("counts empty context lines with diff.suppressBlankEmpty enabled", async () => {
-  const { root, git, path, write, select } = fixture();
-  vi.stubEnv("HOME", root);
-  vi.stubEnv("XDG_CONFIG_HOME", root);
-  writeFileSync(join(root, ".gitconfig"), "[diff]\n\tsuppressBlankEmpty = true\n");
-  write("first\n\noriginal\n");
-  git("add", "--", path);
-  write("first\n\nreplacement\n");
-  const patch = git("-c", "diff.suppressBlankEmpty=true", "diff", "-U3", "--", path);
-  const selection = { ...select("unstaged"), patch, lineStart: 3, lineEnd: 3 };
-  expect(await verifyFeedbackDiff(root, selection)).toBe("replacement");
-});
+// Git reads a valueless entry and any non-zero integer as true.
+it.each(["suppressBlankEmpty = true", "suppressBlankEmpty", "suppressBlankEmpty = 2"])(
+  "counts empty context lines with diff.%s",
+  async (entry) => {
+    const { root, git, path, write, select } = fixture();
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("XDG_CONFIG_HOME", root);
+    writeFileSync(join(root, ".gitconfig"), `[diff]\n\t${entry}\n`);
+    write("first\n\noriginal\n");
+    git("add", "--", path);
+    write("first\n\nreplacement\n");
+    const patch = git("-c", "diff.suppressBlankEmpty=true", "diff", "-U3", "--", path);
+    const selection = { ...select("unstaged"), patch, lineStart: 3, lineEnd: 3 };
+    expect(await verifyFeedbackDiff(root, selection)).toBe("replacement");
+  },
+);
 
-it("matches Web Git when the user enables automatic CRLF conversion", async () => {
+it.each(["true", "2"])("matches Web Git when core.autocrlf = %s", async (value) => {
   const { root, git, path, write, select, middle } = fixture();
   vi.stubEnv("HOME", root);
   vi.stubEnv("XDG_CONFIG_HOME", root);
-  writeFileSync(join(root, ".gitconfig"), "[core]\n\tautocrlf = true\n");
+  writeFileSync(join(root, ".gitconfig"), `[core]\n\tautocrlf = ${value}\n`);
   write(("first\nreplacement\n" + middle + "last").replaceAll("\n", "\r\n"));
   const patch = git("-c", "core.autocrlf=true", "diff", "-U3", "--", path);
   expect(await verifyFeedbackDiff(root, { ...select("unstaged"), patch })).toBe("replacement");

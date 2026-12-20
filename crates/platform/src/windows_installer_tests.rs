@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -56,11 +55,7 @@ impl Process {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        // Restart Manager shuts down console fixtures with CTRL_C_EVENT. Give each
-        // fixture its own console so the signal cannot reach the test runner or the
-        // unrelated fixture in the other installation directory.
-        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-        command.creation_flags(CREATE_NEW_CONSOLE);
+        crate::configure_background_command(&mut command);
         let mut process = Self(command.spawn().unwrap());
         let started = Instant::now();
         while !ready.exists() {

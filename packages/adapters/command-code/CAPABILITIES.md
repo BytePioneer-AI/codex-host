@@ -82,7 +82,6 @@
 | `package-lock.json` | 新增 Workspace 插件记录 |
 | `packages/host-runtime/test/installed-harness-plugins.test.ts` | 预装集合与显式命令覆盖 |
 | `tests/platform-tests.mjs` | 新 Adapter 测试加入跨平台共享清单 |
-| `crates/platform/src/windows_installer.rs`、`crates/platform/src/windows_installer_tests.rs` | Windows Restart Manager 关闭控制台目标时发送 `CTRL_C_EVENT`；调用期间保护调用进程，测试夹具使用独立控制台，避免 Windows CI 的 `codexhost-platform` 测试进程被终止 |
 | `docs/harnesses/command-code/command-code-harness-integration.md` | 新增接入文档 |
 | `docs/index.md`、`docs/harnesses/capability-boundaries.md`、`docs/architecture/harness-plugin-runtime.md`、`docs/architecture/harness-in-app-auth.md`、`docs/operations/environment-variables.md` | 文档索引、能力边界、安装更新表、认证矩阵与环境变量 |
 | `README.md`、`docs/project/README.zh-CN.md` | 支持的 Agent 徽章行加入 Command Code |

@@ -523,13 +523,13 @@
   .navCell.active,
   :global(body[data-ds-dark-theme]) .navCell.active {
     background: var(--dsw-alias-label-primary);
-    color: var(--dsw-alias-label-primary-foreground);
+    color: var(--dsw-alias-label-primary-inverted);
     font-weight: 600;
     box-shadow: none;
   }
 
   .navCell.active .navIcon {
-    color: var(--dsw-alias-label-primary-foreground);
+    color: var(--dsw-alias-label-primary-inverted);
   }
 
   .content {

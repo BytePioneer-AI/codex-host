@@ -114,6 +114,12 @@ function normalizeRelayUrl(raw: string): string {
   return raw.trim().replace(/\/+$/u, "").toLowerCase();
 }
 
+function formatSwitchErrorDetail(error: unknown): string {
+  if (error instanceof Error) return error.message.trim();
+  if (typeof error === "string") return error.trim();
+  return "";
+}
+
 function appendReturnFragment(
   targetUrl: string,
   meta: { readonly origin: string; readonly name?: string; readonly platform?: string },
@@ -409,8 +415,13 @@ export function ComputerSwitcher({
         setSwitching(true);
         void desktopBridge
           ?.returnHome?.()
-          .catch(() => {
-            showError(t("computerSwitcher.switchFailed"));
+          .catch((error: unknown) => {
+            const detail = formatSwitchErrorDetail(error);
+            showError(
+              detail
+                ? t("computerSwitcher.switchFailedDetail", { detail })
+                : t("computerSwitcher.switchFailed"),
+            );
           })
           .finally(() => setSwitching(false));
         return;
@@ -466,7 +477,7 @@ export function ComputerSwitcher({
             window.location.assign(nextUrl);
           })
           .catch((error: unknown) => {
-            const detail = error instanceof Error ? error.message : "";
+            const detail = formatSwitchErrorDetail(error);
             showError(
               detail
                 ? t("computerSwitcher.switchFailedDetail", { detail })

@@ -49,12 +49,19 @@ pub(crate) fn install(
 pub(crate) fn add_document_start_script(
     controller: &ICoreWebView2Controller,
     script: &str,
+    on_complete: impl FnOnce() + Send + 'static,
 ) -> windows::core::Result<()> {
     unsafe {
         let webview = controller.CoreWebView2()?;
         let js = HSTRING::from(script);
+        let mut on_complete = Some(on_complete);
         let handler =
-            AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(())));
+            AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| {
+                if let Some(done) = on_complete.take() {
+                    done();
+                }
+                Ok(())
+            }));
         webview.AddScriptToExecuteOnDocumentCreated(&js, &handler)
     }
 }

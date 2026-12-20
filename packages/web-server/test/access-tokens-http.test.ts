@@ -752,4 +752,14 @@ it("isolates loopback cookies across SSH tunnel ports without breaking legacy se
   assert.equal(legacyRes.status, 200);
   applySetCookies(legacyRes.headers["set-cookie"]);
   assert.equal(jar.has(localCookieName!), true);
+
+  // 7. Non-loopback LAN hosts with an explicit port keep the standard `codexhost_token` cookie
+  // for existing Android/mobile clients, while still accepting any previously scoped cookie.
+  const lanLogin = await send(remoteHost.base, "/api/auth/login", {
+    method: "POST",
+    headers: { host: "192.168.1.5:4400" },
+    body: JSON.stringify({ token: remoteAccess.secret }),
+  });
+  assert.equal(lanLogin.status, 200);
+  assert.match(String(lanLogin.headers["set-cookie"]), /^codexhost_token=/u);
 });

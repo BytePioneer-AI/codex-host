@@ -125,9 +125,10 @@ function parseCookies(header: string | undefined): Map<string, string> {
 }
 
 /**
- * Browsers scope cookies by host without considering port. Loopback and explicit-port plain HTTP
- * origins (such as `127.0.0.1:<localPort>` alongside `127.0.0.1:<sshTunnelPort>`) would otherwise
- * overwrite each other's `codexhost_token`.
+ * Browsers scope cookies by host without considering port. Plain-HTTP loopback origins (such as
+ * `127.0.0.1:<localPort>` alongside `127.0.0.1:<sshTunnelPort>`) would otherwise overwrite each
+ * other's `codexhost_token`. Keep non-loopback LAN hosts (like `192.168.x.x:4400`) on the standard
+ * `codexhost_token` cookie so native mobile clients remain compatible.
  */
 function shouldScopeCookieToInstance(request: IncomingMessage, secure: boolean): boolean {
   if (secure) return false;
@@ -136,7 +137,6 @@ function shouldScopeCookieToInstance(request: IncomingMessage, secure: boolean):
   try {
     const parsed = new URL(`http://${host}`);
     return (
-      parsed.port !== "" ||
       parsed.hostname === "127.0.0.1" ||
       parsed.hostname === "localhost" ||
       parsed.hostname === "[::1]"
@@ -162,13 +162,14 @@ export class AccessAuth {
       .slice(0, COOKIE_SCOPE_HEX_LEN);
   }
 
-  private cookieNames(request: IncomingMessage): { primary: string; legacy: string } {
+  private cookieNames(request: IncomingMessage): { primary: string; fallback?: string } {
     const secure = this.trust.secure(request);
-    const legacy = baseCookieName(secure);
-    const primary = shouldScopeCookieToInstance(request, secure)
-      ? `${legacy}_${this.instanceScope}`
-      : legacy;
-    return { primary, legacy };
+    const base = baseCookieName(secure);
+    if (secure) return { primary: base };
+    const scoped = `${base}_${this.instanceScope}`;
+    return shouldScopeCookieToInstance(request, secure)
+      ? { primary: scoped, fallback: base }
+      : { primary: base, fallback: scoped };
   }
 
   private presentedToken(request: IncomingMessage): PresentedToken | undefined {
@@ -176,14 +177,14 @@ export class AccessAuth {
     if (typeof header === "string" && header.startsWith("Bearer "))
       return { token: header.slice("Bearer ".length).trim(), source: "bearer" };
     const cookies = parseCookies(request.headers.cookie);
-    const { primary, legacy } = this.cookieNames(request);
+    const { primary, fallback } = this.cookieNames(request);
     const primaryToken = cookies.get(primary);
     if (primaryToken !== undefined)
       return { token: primaryToken, source: "cookie", cookieName: primary };
-    if (primary !== legacy) {
-      const legacyToken = cookies.get(legacy);
-      if (legacyToken !== undefined)
-        return { token: legacyToken, source: "cookie", cookieName: legacy };
+    if (fallback !== undefined) {
+      const fallbackToken = cookies.get(fallback);
+      if (fallbackToken !== undefined)
+        return { token: fallbackToken, source: "cookie", cookieName: fallback };
     }
     return undefined;
   }
@@ -365,12 +366,15 @@ export class AccessAuth {
     const sameOrigin = this.trust.sameOrigin(request);
     let setCookie: string | string[] | undefined;
     if (sameOrigin) {
-      const { primary, legacy } = this.cookieNames(request);
+      const { primary, fallback } = this.cookieNames(request);
       const clearPrimary = this.cookie(request, "", 0, primary);
-      if (primary !== legacy) {
-        const legacyToken = parseCookies(request.headers.cookie).get(legacy);
-        if (legacyToken !== undefined && this.credentialFor(legacyToken, request) !== undefined) {
-          setCookie = [clearPrimary, this.cookie(request, "", 0, legacy)];
+      if (fallback !== undefined) {
+        const fallbackToken = parseCookies(request.headers.cookie).get(fallback);
+        if (
+          fallbackToken !== undefined &&
+          this.credentialFor(fallbackToken, request) !== undefined
+        ) {
+          setCookie = [clearPrimary, this.cookie(request, "", 0, fallback)];
         } else {
           setCookie = clearPrimary;
         }

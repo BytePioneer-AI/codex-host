@@ -4,10 +4,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { THREAD_TREE_DETACH_METHOD } from "@codexhost/shared-contracts";
 import { ChSessions } from "../src/ch-sessions.ts";
 import { THREAD_TREE_ANCESTOR_LIMIT } from "../src/ch-thread-tree.ts";
 import { DataDir } from "../src/store.ts";
-import { EventHub, RpcError, RpcRegistry, StreamRegistry } from "../src/transport.ts";
+import {
+  EventHub,
+  RpcError,
+  RpcRegistry,
+  StreamRegistry,
+  type StreamHandler,
+  type StreamSink,
+} from "../src/transport.ts";
 import { Workspaces } from "../src/workspaces.ts";
 import { FakeChChannel } from "./support/ch-channel.ts";
 import { nativeCodex } from "./support/native-codex.ts";
@@ -27,6 +35,18 @@ class TreeHost extends FakeChChannel {
         ),
         ...(params.includeHandoffs === true ? { handoffs: this.handoffs } : {}),
       } as T;
+    }
+    if (method === THREAD_TREE_DETACH_METHOD) {
+      this.requests.push({ method, params: structuredClone(params) });
+      const id = String(params.threadId);
+      if (this.failures.has(id)) {
+        throw new RpcError("host/rejected", "Remote peer-originated Threads cannot be detached.", {
+          hostCode: -32078,
+        });
+      }
+      const previous = this.parents[id] ?? null;
+      if (previous !== null) delete this.parents[id];
+      return { detached: previous !== null, previousParentThreadId: previous } as T;
     }
     if (
       (method === "thread/archive" || method === "thread/unarchive") &&
@@ -76,7 +96,14 @@ function fixture(t: TestContext) {
   const workspaces = new Workspaces(new DataDir(directory), directory);
   const sessions = new ChSessions(host, workspaces, events);
   const rpc = new RpcRegistry();
-  sessions.register(rpc, new StreamRegistry());
+  const handlers = new Map<string, StreamHandler>();
+  const streams = new StreamRegistry();
+  const origRegister = streams.register.bind(streams);
+  streams.register = (endpoint, handler) => {
+    handlers.set(endpoint, handler);
+    origRegister(endpoint, handler);
+  };
+  sessions.register(rpc, streams);
   t.after(async () => {
     await sessions.close();
     rmSync(directory, { recursive: true, force: true });
@@ -94,7 +121,19 @@ function fixture(t: TestContext) {
     host.requests.filter(
       (request) => request.method === "thread/archive" || request.method === "thread/unarchive",
     );
-  return { host, events, workspaces, sessions, rpc, dispatch, call, list, add, mutations };
+  return {
+    host,
+    events,
+    workspaces,
+    sessions,
+    rpc,
+    handlers,
+    dispatch,
+    call,
+    list,
+    add,
+    mutations,
+  };
 }
 async function wait(check: () => boolean) {
   const deadline = Date.now() + 3000;
@@ -735,4 +774,174 @@ it("paginates local descendants stably across archived discoveries without skipp
   if (!failed.ok) {
     assert.equal(failed.error.code, "host/disconnected");
   }
+});
+
+it("detaches a delegated child via codexhost/detachThreadParent, pushes live control projections, and maps Host errors", async (t) => {
+  const { host, sessions, handlers, dispatch, call, list, add } = fixture(t);
+  const parent = add("parent");
+  const child = add("child");
+  const grandchild = add("grandchild");
+  const peerChild = add("peer-child");
+  host.parents = {
+    [child.id]: parent.id,
+    [grandchild.id]: child.id,
+    [peerChild.id]: parent.id,
+  };
+
+  const before = new Map(
+    (await list()).items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(before.get(child.id)?.threadTreeParent, parent.id);
+  assert.equal(before.get(grandchild.id)?.threadTreeParent, child.id);
+  assert.equal(before.get(parent.id)?.threadTreeDescendantCount, 3);
+  assert.equal(before.get(child.id)?.threadTreeDescendantCount, 1);
+
+  const pushed: Array<{ sessionId?: string; key?: string; value?: unknown }> = [];
+  const sink: StreamSink = {
+    id: "detach-sink",
+    push(event: unknown) {
+      pushed.push(event as { sessionId?: string; key?: string; value?: unknown });
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+    closed: false,
+  };
+  const control = handlers.get("session/control");
+  assert.ok(control);
+  await control({}, sink);
+  await call("session/page", {
+    address: { sessionId: child.id },
+    throughSeq: Number.MAX_SAFE_INTEGER,
+  });
+
+  // A catalog refresh already captured the old tree when the mutation arrives.
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const request = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    const result = await request<T>(method, params);
+    if (method === "codexhost/thread/tree/read") {
+      captured.resolve();
+      await release.promise;
+    }
+    return result;
+  };
+  const pending = sessions.refreshProjects();
+  await captured.promise;
+  const moving = call<{ detached: boolean; previousParentThreadId: string | null }>(
+    "codexhost/detachThreadParent",
+    { sessionId: child.id },
+  );
+  await wait(() => !Object.hasOwn(host.parents, child.id));
+  release.resolve();
+  await pending;
+  const detached = await moving;
+  host.request = request;
+  assert.deepEqual(detached, { detached: true, previousParentThreadId: parent.id });
+
+  // Live control stream must receive threadTreeParent=null during detach's refresh before any session/list call.
+  assert.equal(
+    pushed.findLast((entry) => entry.sessionId === child.id && entry.key === "threadTreeParent")
+      ?.value,
+    null,
+  );
+
+  const after = new Map(
+    (await list()).items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(after.get(child.id)?.threadTreeParent, null);
+  assert.equal(after.get(grandchild.id)?.threadTreeParent, child.id);
+  assert.equal(after.get(child.id)?.threadTreeDescendantCount, 1);
+  assert.equal(after.get(parent.id)?.threadTreeDescendantCount, 1);
+
+  // Remote-peer refusal maps to session/detach-peer-forbidden.
+  host.failures.add(peerChild.id);
+  const peerRefused = await dispatch("codexhost/detachThreadParent", { sessionId: peerChild.id });
+  assert.equal(peerRefused.ok, false);
+  if (!peerRefused.ok) {
+    assert.equal(peerRefused.error.code, "session/detach-peer-forbidden");
+  }
+
+  // Legacy Host (-32601) maps to session/detach-unsupported.
+  const origRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === THREAD_TREE_DETACH_METHOD) {
+      throw new RpcError("host/rejected", "Method not found", { hostCode: -32601 });
+    }
+    return origRequest(method, params);
+  };
+  const unsupported = await dispatch("codexhost/detachThreadParent", { sessionId: grandchild.id });
+  assert.equal(unsupported.ok, false);
+  if (!unsupported.ok) {
+    assert.equal(unsupported.error.code, "session/detach-unsupported");
+  }
+});
+
+it("publishes top-level summaries when detaching unopened non-first-page native and external children", async (t) => {
+  const { host, events, workspaces, sessions, call, list, add } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const nativeChild = add("native-offpage-child");
+  const nativeGrandchild = add("native-offpage-grandchild");
+  const externalChild = add("external-offpage-child");
+  const externalGrandchild = add("external-offpage-grandchild");
+  host.parents = {
+    [nativeChild.id]: parent.id,
+    [nativeGrandchild.id]: nativeChild.id,
+    [externalChild.id]: parent.id,
+    [externalGrandchild.id]: externalChild.id,
+  };
+  // Only the parent is on the head catalog page; children enter solely through parent expansion.
+  host.pageIds = new Set([parent.id]);
+
+  const head = await list();
+  assert.deepEqual(
+    head.items.map((item) => item.sessionId),
+    [parent.id],
+  );
+  const childrenPage = await list({ parentSessionId: parent.id, limit: 20 });
+  const loadedChildren = new Map(
+    childrenPage.items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(loadedChildren.get(nativeChild.id)?.threadTreeParent, parent.id);
+  assert.equal(loadedChildren.get(externalChild.id)?.threadTreeParent, parent.id);
+
+  // Detach both children without ever opening them via session/page.
+  const emitted = t.mock.method(events, "emit");
+  for (const child of [nativeChild, externalChild]) {
+    const start = emitted.mock.calls.length;
+    const result = await call<{ detached: boolean; previousParentThreadId: string | null }>(
+      "codexhost/detachThreadParent",
+      { sessionId: child.id },
+    );
+    assert.deepEqual(result, { detached: true, previousParentThreadId: parent.id });
+    const added = emitted.mock.calls
+      .slice(start)
+      .filter(
+        ({ arguments: [event, value] }) =>
+          event === "api-session/added" && (value as Summary).sessionId === child.id,
+      )
+      .map(({ arguments: [, value] }) => value as Summary);
+    assert.equal(added.length, 1);
+    assert.equal(added[0]?.projections.values.threadTreeParent, null);
+    assert.equal(added[0]?.projections.values.threadTreeDescendantCount, 1);
+    assert.ok(
+      workspaces.list().some((workspace) => workspace.sessionIds.includes(child.id)),
+      `Detached child ${child.id} should stay assigned to its workspace`,
+    );
+  }
+
+  // Subsequent catalog refresh must not emit spurious removals for detached off-page rows.
+  const beforeRefresh = emitted.mock.calls.length;
+  await sessions.refreshProjects();
+  assert.equal(
+    emitted.mock.calls
+      .slice(beforeRefresh)
+      .some(
+        ({ arguments: [event, id] }) =>
+          event === "api-session/removed" && (id === nativeChild.id || id === externalChild.id),
+      ),
+    false,
+  );
 });

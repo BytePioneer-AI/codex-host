@@ -79,7 +79,10 @@ export interface ExternalThreadStore extends GroupRoomStore {
   listSubagentThreads?(parentHostThreadId?: HostThreadId): Promise<StoredThreadSummaryV1[]>;
   getThreadByCreateRequest(createRequestId: string): Promise<StoredThreadRecordV1 | null>;
   getDelegation(delegationId: HostThreadId): Promise<StoredDelegationRecordV1 | null>;
-  getDelegationByChild(childHostThreadId: HostThreadId): Promise<StoredDelegationRecordV1 | null>;
+  getDelegationByChild(
+    childHostThreadId: HostThreadId,
+    options?: { includeDetached?: boolean },
+  ): Promise<StoredDelegationRecordV1 | null>;
   findDelegationByRequest(requestId: string): Promise<StoredDelegationRecordV1 | null>;
   findRecentDelegation(input: FindRecentDelegationInput): Promise<StoredDelegationRecordV1 | null>;
   listDelegations(
@@ -91,6 +94,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
     delegationId: HostThreadId,
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1>;
+  detachDelegation(delegationId: HostThreadId): Promise<boolean>;
   removeDelegation(delegationId: HostThreadId): Promise<void>;
   createProvisional(input: CreateProvisionalThreadInput): Promise<StoredThreadRecordV1>;
   commitReady(input: CommitReadyThreadInput): Promise<StoredThreadRecordV1>;
@@ -512,8 +516,11 @@ export class ExternalThreadRepository {
     return this.store.getDelegation(delegationId);
   }
 
-  getDelegationByChild(childHostThreadId: HostThreadId): Promise<StoredDelegationRecordV1 | null> {
-    return this.store.getDelegationByChild(childHostThreadId);
+  getDelegationByChild(
+    childHostThreadId: HostThreadId,
+    options?: { includeDetached?: boolean },
+  ): Promise<StoredDelegationRecordV1 | null> {
+    return this.store.getDelegationByChild(childHostThreadId, options);
   }
 
   findDelegationByRequest(requestId: string): Promise<StoredDelegationRecordV1 | null> {
@@ -537,6 +544,10 @@ export class ExternalThreadRepository {
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1> {
     return this.store.setDelegationStatus(delegationId, status);
+  }
+
+  detachDelegation(delegationId: HostThreadId): Promise<boolean> {
+    return this.store.detachDelegation(delegationId);
   }
 
   removeDelegation(delegationId: HostThreadId): Promise<void> {

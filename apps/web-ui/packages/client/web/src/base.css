@@ -34,12 +34,13 @@ body {
     Arial,
     sans-serif
   );
-  /* Grayscale antialiasing over subpixel rendering: WebKit/Blink and the
-     Firefox macOS equivalent; other engines ignore both lines. */
+  font-weight: var(--dsw-font-ui-weight, 430);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  color: var(--dsw-alias-label-primary, #0f1115);
-  background: var(--dsw-alias-bg-base, #fff);
+  text-rendering: auto;
+  font-synthesis-weight: none;
+  color: var(--dsw-alias-label-primary, #1a1c1f);
+  background: var(--dsw-alias-bg-base, #ffffff);
   /* Supporting browsers insert CJK/Latin spacing in inherited prose. */
   text-autospace: normal;
 }

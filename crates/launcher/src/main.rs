@@ -2229,6 +2229,16 @@ fn is_delegation_host_command(arguments: &[String]) -> bool {
 
 fn main() -> ExitCode {
     let arguments = env::args().skip(1).collect::<Vec<_>>();
+    #[cfg(target_os = "macos")]
+    if arguments.len() == 2 && arguments[0] == codexhost_platform::DETACHED_GUI_SPAWN_ARGUMENT {
+        return match codexhost_platform::run_detached_gui_spawn_helper(Path::new(&arguments[1])) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("codexhost launcher: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(synopsis) = cli_help::subcommand_usage(&arguments) {
         println!("usage: {synopsis}");
         return ExitCode::SUCCESS;

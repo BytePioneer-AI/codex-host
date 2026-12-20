@@ -290,6 +290,23 @@ export class FakeChHost implements ChHostClient {
         row.updatedAt++;
         value = { thread: { ...structuredClone(row), turns: [] } };
         break;
+      case "codexhost/thread/rewind": {
+        if (!row || row.historyMode !== "paginated" || row.status.type === "active")
+          throw new Error("External Rewind boundary is unavailable");
+        const targetIndex = row.turns.findIndex((turn) => turn.id === params.beforeTurnId);
+        if (targetIndex < 0) throw new Error("External Rewind boundary is unavailable");
+        const turnsToDrop = row.turns.length - targetIndex;
+        const allowed =
+          turnsToDrop === 1
+            ? this.inspection.capabilities.history.rollbackLastTurn ||
+              this.inspection.capabilities.history.fork
+            : this.inspection.capabilities.history.fork;
+        if (!allowed) throw new Error("External Harness does not support rewinding history");
+        row.turns.splice(targetIndex);
+        row.updatedAt++;
+        value = { thread: { ...structuredClone(row), turns: [] } };
+        break;
+      }
       case "turn/start": {
         if (!row) throw new Error("Missing CH Thread");
         const id = "turn-" + (row.turns.length + 1);

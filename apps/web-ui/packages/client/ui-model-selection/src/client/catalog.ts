@@ -74,17 +74,17 @@ export class ModelCatalogDirectory {
         const target = this.hostRefreshes.values().next();
         if (!target.done) this.hostRefreshes.delete(target.value);
         try {
-          const response = await (this.sessionId === undefined
-            ? // The pinned gateway requires one argument slot; undefined is omitted on the wire.
-              this.ctx.remote.session.modelCatalog(
-                target.done
-                  ? undefined
-                  : {
-                      refresh: true,
-                      ...(target.value === undefined ? {} : { harnessId: target.value }),
-                    },
-              )
-            : this.ctx.remote.session.modelCatalog({ sessionId: this.sessionId }));
+          const request = target.done
+            ? this.sessionId === undefined
+              ? undefined
+              : { sessionId: this.sessionId }
+            : {
+                ...(this.sessionId === undefined ? {} : { sessionId: this.sessionId }),
+                refresh: true as const,
+                ...(target.value === undefined ? {} : { harnessId: target.value }),
+              };
+          // The pinned gateway requires one argument slot; undefined is omitted on the wire.
+          const response = await this.ctx.remote.session.modelCatalog(request);
           if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`);
           result = { value: response.value };
         } catch (error) {

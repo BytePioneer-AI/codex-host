@@ -7,8 +7,11 @@ import type {
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
   ThreadHandoffHistoryPage,
+  ThreadHandoffInFlightWatch,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReboundWatch,
+  ThreadHandoffWatchRebindFailure,
 } from "@codexhost/shared-contracts";
 import type { ModelCatalog, RemoteResult } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
@@ -20,6 +23,7 @@ import type {
   CommandNode,
   CompactionSummaryNode,
   ConversationLocationDataStore,
+  ConversationMessageRevealRequest,
   ConversationTurnDataMap,
   ConversationGroupData,
   GroupKey,
@@ -95,7 +99,7 @@ export interface OpenFileOptions {
 export interface TurnTailOwnerProps {
   turn: TurnLocation;
   seq: number;
-  openFile: (path: string) => void;
+  openFile: (path: string, options?: OpenFileOptions) => void;
 }
 
 /** Owner currency of finalized-assistant actions. */
@@ -220,6 +224,31 @@ export interface SentMessageEditReceipt {
   status: "accepted" | "rejected" | "unconfirmed" | "reverted";
   message?: string;
 }
+export interface MessageRewindTarget {
+  readonly seq: number;
+  readonly turnsToDrop: number;
+  readonly active: boolean;
+}
+export interface MessageRewindReceipt {
+  readonly status: "rewound" | "rejected" | "unconfirmed";
+  readonly text?: string | undefined;
+  readonly rpcId?: string | undefined;
+  readonly interrupted?: boolean | undefined;
+  readonly turnsRemoved?: number | undefined;
+  readonly message?: string | undefined;
+}
+export interface MessageRewindController {
+  readonly targets: ReadonlyMap<number, MessageRewindTarget>;
+  readonly openSeq: number | null;
+  readonly pendingSeq: number | null;
+  readonly blockedReason: "queue" | "editing" | null;
+  readonly error: string | null;
+  readonly sessionError: string | null;
+  open(seq: number): void;
+  close(): void;
+  dismissError(): void;
+  confirm(seq: number, fallbackText: string): void;
+}
 export interface SentMessageEditing {
   targetSeq: number | null;
   draft: {
@@ -250,6 +279,7 @@ export interface ChatHandoffInput {
   /** Configured Role to hand off to; the Host applies its Harness, Model, and instructions. */
   readonly targetRoleSlug?: string;
   readonly rebindGroupMembers?: boolean;
+  readonly rebindWatches?: boolean;
   readonly expectedGroupMember?: ThreadHandoffExpectedGroupMember;
 }
 
@@ -262,6 +292,9 @@ export interface ChatHandoffResult {
   readonly handoff: ThreadHandoffMetadata;
   readonly reboundGroups?: readonly ThreadHandoffReboundGroup[];
   readonly groupRebindFailures?: readonly ThreadHandoffGroupRebindFailure[];
+  readonly reboundWatches?: readonly ThreadHandoffReboundWatch[];
+  readonly inFlightWatches?: readonly ThreadHandoffInFlightWatch[];
+  readonly watchRebindFailures?: readonly ThreadHandoffWatchRebindFailure[];
 }
 
 export interface ChatHandoffGroupBinding {
@@ -298,6 +331,9 @@ declare module "@deepseek-ai/cordis" {
     chatMessageEditing: {
       send(sessionId: string, atSeq: number, text: string): Promise<SentMessageEditReceipt>;
     };
+    chatMessageRewind: {
+      rewind(sessionId: string, atSeq: number): Promise<MessageRewindReceipt>;
+    };
     chatHandoff: {
       handoff(request: ChatHandoffRequest): Promise<ChatHandoffResult>;
       history?(sessionId: string, beforeTurn?: number): Promise<ThreadHandoffHistoryPage>;
@@ -313,6 +349,7 @@ declare module "@deepseek-ai/cordis" {
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {
     sentMessageEdit: { seq: number | null };
+    messageRewind: { readonly targets: readonly MessageRewindTarget[] };
   }
 }
 
@@ -333,6 +370,11 @@ export interface ReadOnlyChatOwnerProps {
     Record<string, { readonly start: number | null; readonly end: number | null }>
   >;
   readonly turnChanges?: Readonly<Record<string, readonly unknown[]>>;
+  /** Load full diffs for one displayed Turn when its summary omits inline hunks. */
+  readonly loadTurnDiffs?:
+    ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
+  /** Append one completed assistant reply to the parent session's main draft without sending. */
+  readonly bringToMain?: ((text: string) => boolean) | undefined;
   readonly loadImage: MessageImageLoader;
   readonly topBanner?: ReactNode;
   readonly hasOlder?: boolean;
@@ -356,8 +398,10 @@ export interface ChatNodeOwnerProps {
   inspectCall: ((callId: ToolCallId) => void) | undefined;
   forkAt?: ((seq: number) => Promise<void>) | undefined;
   handoffAt?: ((seq: number) => void) | undefined;
+  bringToMain?: ((text: string) => boolean) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   messageEditing?: SentMessageEditing | undefined;
+  messageRewind?: MessageRewindController | undefined;
   /**
    * Session-authorized image loader, down-threaded from the Chat view so a
    * chat-node renderer can render the attachment presentation slot directly
@@ -414,11 +458,10 @@ export type CommandRowProps = PropsRuntime<"conversation.chat.commandview">;
 /** Shared Chat store handle. */
 export type ChatStore = ReturnType<typeof createChatStore>;
 
-/** In-memory reader position resilient to transcript reflow. */
+/** In-memory row-level reader position (`null` in the store means following tail). */
 export interface ChatScrollPosition {
   readonly anchorKey: string;
-  readonly anchorTop: number;
-  readonly scrollTop: number;
+  readonly offsetInRow: number;
 }
 
 /** Business callbacks injected into the Chat view. */
@@ -431,6 +474,8 @@ export interface ChatViewInjected {
     browserAvailable: ObservableSnapshot<boolean>;
     /** Pending cross-Harness handoff modal open request initiated outside ChatView. */
     handoffRequest: ObservableSnapshot<ChatHandoffModalRequest | null>;
+    /** Pending semantic message-reveal request (e.g. from Global Search). */
+    messageRevealRequest: ObservableSnapshot<ConversationMessageRevealRequest | null>;
   };
   keyedHooks: {
     /** Resolve the stable source for one Chat Node key. */
@@ -477,9 +522,13 @@ export interface ChatViewInjected {
   handoffGroupBindings?: (() => ChatHandoffGroupBindingsState) | undefined;
   loadHandoffGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   clearHandoffRequest: (seq: number) => void;
+  clearMessageRevealRequest: (seq: number) => void;
   loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
   loadHandoffRoles?: (() => Promise<readonly AgentRole[]>) | undefined;
   editMessage?: ((seq: number, text: string) => Promise<SentMessageEditReceipt>) | undefined;
+  rewindMessage?: ((seq: number) => Promise<MessageRewindReceipt>) | undefined;
+  restoreRewoundPrompt?:
+    ((input: { readonly text: string; readonly rpcId?: string }) => void) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   fileMentions: (owner: TurnTailOwnerProps) => MarkdownFileMentions | undefined;
 }

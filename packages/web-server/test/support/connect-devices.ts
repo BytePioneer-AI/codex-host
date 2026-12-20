@@ -17,7 +17,7 @@ import { nodeCommand } from "./node-command.ts";
 type Replies = {
   "codexhost/accessTokenGet": WebAccessState;
   "codexhost/tailscaleServeSet": { state: WebTailscaleState; error?: string };
-  "codexhost/lanSet": { changed: boolean };
+  "codexhost/lanSet": { changed: boolean; restarting?: boolean };
   "codexhost/publicUrlGet": { publicUrl?: string; trustedProxies?: string };
   "codexhost/publicUrlSet": { changed: boolean; publicUrl?: string; trustedProxies?: string };
   "codexhost/autostartSet": WebBackgroundState["autostart"];
@@ -139,6 +139,7 @@ else fs.writeFileSync(${JSON.stringify(autostart)}, action);
     call,
     data,
     exits,
+    pid: () => current?.pid,
     access: async (): Promise<WebAccessState> => (await call("codexhost/accessTokenGet")).value,
     restarted: () => restarted,
     stop: async () => {

@@ -75,11 +75,12 @@ export class CopilotAccount {
         this.client = undefined;
       }
       const environment = this.getEnvironment();
-      client = createCopilotClient({
+      client = await createCopilotClient({
         cwd: environment.HOME ?? environment.USERPROFILE ?? os.homedir(),
         environment,
       });
       this.client = client;
+      if (this.closed) return null;
       await bounded(client.start(), 8_000);
       if (this.closed) return null;
       const before = await bounded(client.getAuthStatus(), 3_000);
@@ -159,7 +160,7 @@ export class CopilotAccount {
     }
     if (!this.pendingDrafts.size) return;
     const environment = this.getEnvironment();
-    const client = createCopilotClient({
+    const client = await createCopilotClient({
       cwd: environment.HOME ?? environment.USERPROFILE ?? os.homedir(),
       environment,
     });

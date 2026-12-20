@@ -20,6 +20,7 @@ import {
   type RebindSubagentSessionInput,
   type ReplaceReadySessionAfterLastTurnInput,
   type ReplaceReadySessionInput,
+  type ReplaceReadySessionPrefixInput,
   type SectionDefinitionPatch,
   type StoredDelegationRecordV1,
   type StoredSectionPlacementV1,
@@ -100,6 +101,7 @@ export interface ExternalThreadStore extends GroupRoomStore {
   replaceReadySessionAfterLastTurn(
     input: ReplaceReadySessionAfterLastTurnInput,
   ): Promise<StoredThreadRecordV1>;
+  replaceReadySessionPrefix?(input: ReplaceReadySessionPrefixInput): Promise<StoredThreadRecordV1>;
   saveUsageMeasurements?(
     hostThreadId: HostThreadId,
     expectedNativeSessionRef: NativeSessionRef,
@@ -860,7 +862,91 @@ export class ExternalThreadRepository {
       turnMappings: mappings,
     });
     const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
-    return this.#projectSnapshot(nextRecord, snapshot, current);
+    const projection = await projectExternalSnapshot(
+      this.store,
+      nextRecord,
+      snapshot,
+      current,
+      this.onSubagentChanged,
+    );
+    return {
+      record: await this.#updatePreviewBestEffort(
+        nextRecord,
+        ownTurns(nextRecord, projection.turns),
+        true,
+        nextRecord.failedTurns ?? [],
+      ),
+      ...projection,
+    };
+  }
+
+  async commitTurnPrefixRollback(
+    current: StoredThreadRecordV1,
+    nativeSessionRef: NativeSessionRef,
+    snapshot: HostThreadSnapshot,
+    expectedRetainedCount: number,
+  ): Promise<AlignedExternalSnapshot> {
+    if (
+      current.state !== "ready" ||
+      !current.nativeSessionRef ||
+      nativeSessionRef.harnessId !== current.harnessId ||
+      expectedRetainedCount < 0 ||
+      expectedRetainedCount >= current.turnMappings.length ||
+      snapshot.turns.length !== expectedRetainedCount
+    ) {
+      throw new Error("Prefix rollback is not an exact ready Session replacement");
+    }
+    const mappings = snapshot.turns.map((turn, index): StoredTurnMappingV1 => {
+      const previous = current.turnMappings[index];
+      if (
+        !previous ||
+        turn.nativeTurnRef.harnessId !== current.harnessId ||
+        turn.nativeTurnRef.nativeSessionId !== nativeSessionRef.nativeSessionId ||
+        (turn.checkpoint &&
+          (turn.checkpoint.harnessId !== current.harnessId ||
+            turn.checkpoint.nativeSessionId !== nativeSessionRef.nativeSessionId))
+      ) {
+        throw new Error("Prefix rollback Snapshot identity is invalid");
+      }
+      return {
+        hostTurnId: previous.hostTurnId,
+        ...(previous.liveOutcome ? { liveOutcome: previous.liveOutcome } : {}),
+        nativeTurnRef: turn.nativeTurnRef,
+        ...(turn.checkpoint ? { nativeCheckpointRef: turn.checkpoint } : {}),
+      };
+    });
+    const replacePrefix = this.store.replaceReadySessionPrefix
+      ? this.store.replaceReadySessionPrefix.bind(this.store)
+      : expectedRetainedCount === current.turnMappings.length - 1
+        ? this.store.replaceReadySessionAfterLastTurn.bind(this.store)
+        : undefined;
+    if (!replacePrefix) {
+      throw new Error("Mapping store does not support multi-turn prefix Session replacement");
+    }
+    const replaced = await replacePrefix({
+      hostThreadId: current.hostThreadId,
+      expectedRevision: current.revision,
+      expectedNativeSessionRef: current.nativeSessionRef,
+      nativeSessionRef,
+      turnMappings: mappings,
+    });
+    const nextRecord = await this.#syncTurnTimes(replaced, snapshot);
+    const projection = await projectExternalSnapshot(
+      this.store,
+      nextRecord,
+      snapshot,
+      current,
+      this.onSubagentChanged,
+    );
+    return {
+      record: await this.#updatePreviewBestEffort(
+        nextRecord,
+        ownTurns(nextRecord, projection.turns),
+        true,
+        nextRecord.failedTurns ?? [],
+      ),
+      ...projection,
+    };
   }
 
   async sessionTreeId(record: StoredThreadRecordV1): Promise<string> {
@@ -1116,6 +1202,20 @@ export class ExternalThreadRepository {
     if (!this.store.saveTurnTimes || Object.keys(timings).length === 0) return record;
     try {
       return await this.store.saveTurnTimes(record.hostThreadId, timings);
+    } catch (error) {
+      this.diagnose?.(error);
+      return record;
+    }
+  }
+
+  async #updatePreviewBestEffort(
+    record: StoredThreadRecordV1,
+    turns: readonly JsonObject[],
+    clearMissing = false,
+    failures: readonly FailedTurn[] = record.failedTurns ?? [],
+  ): Promise<StoredThreadRecordV1> {
+    try {
+      return await this.updatePreview(record, turns, clearMissing, failures);
     } catch (error) {
       this.diagnose?.(error);
       return record;

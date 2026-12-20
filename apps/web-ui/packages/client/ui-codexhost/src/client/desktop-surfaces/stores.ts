@@ -2,12 +2,20 @@
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type {
   AgentRole,
+  GroupsListInteractionsResult,
+  GroupsRespondInteractionResult,
+  HarnessId,
   HarnessPluginDescriptor,
+  HostThreadId,
   RolesCatalogResult,
   RolesLikeResult,
   RolesListResult,
   SaveAgentRoleInput,
 } from "@codexhost/shared-contracts";
+import {
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+} from "@codexhost/shared-contracts/group-chat";
 import {
   ROLES_CATALOG_METHOD,
   ROLES_DELETE_METHOD,
@@ -31,14 +39,32 @@ import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/c
 import {
   notifyHarnessIconSourcesChanged,
   publishRoleAvatars,
+  setGroupAvatarUrlResolver,
   setHarnessIconSourceResolver,
   setRoleAvatarUrlResolver,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
-import { setGroupAttachmentsEnabled, setGroupRpcTransport } from "../groups/api.ts";
+import {
+  isAbsoluteWorkspacePath,
+  resolveWorkspacePath,
+  workspaceTitleOf,
+} from "@deepseek-ai/dsh-util-workspace-path";
+import { groupsApi, setGroupAttachmentsEnabled, setGroupRpcTransport } from "../groups/api.ts";
+import { memberRemoteHostIdOf, remoteSessionHostIdOf } from "../groups/derive.ts";
+import { isSafeGroupFilePath, type GroupOpenFileHandler } from "../groups/GroupMessageMarkdown.tsx";
+import type {
+  GroupMemberHandoffSubmitInput,
+  GroupMemberHandoffSubmitResult,
+} from "../groups/GroupMemberHandoffModal.tsx";
+import type { GroupStopMemberTurnInput } from "../groups/GroupChatPage.tsx";
 import { GroupStore } from "../groups/store.ts";
 import { setRoleAvatarUploadEnabled } from "../roles/api.ts";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
+import type { PendingQuestionLike } from "../shared/PendingInteractionBody.tsx";
+import {
+  desktopInteractionKey,
+  isUnsupportedGroupInteractionsError,
+  toDesktopPendingInteraction,
+} from "./interactions.ts";
 import type {
   DesktopHarnessIcon,
   DesktopHarnessOption,
@@ -47,6 +73,7 @@ import type {
 } from "./types.ts";
 
 declare const __DESKTOP_BUILTIN_ROLE_AVATARS__: Readonly<Record<string, string>>;
+declare const __DESKTOP_BUILTIN_GROUP_AVATARS__: Readonly<Record<string, string>>;
 declare const __DESKTOP_CODEX_ICON_DATA_URL__: string;
 
 export interface DesktopStores {
@@ -62,32 +89,49 @@ export interface DesktopStores {
   likeRoleCatalog(slug: string): Promise<RolesLikeResult>;
   saveRole(input: SaveAgentRoleInput): Promise<AgentRole>;
   deleteRole(slug: string): Promise<void>;
+  loadModelCatalog(): Promise<ModelCatalog>;
+  readonly handoffMember?:
+    ((input: GroupMemberHandoffSubmitInput) => Promise<GroupMemberHandoffSubmitResult>) | undefined;
+  readonly openFile: GroupOpenFileHandler;
+  stopMemberTurn(input: GroupStopMemberTurnInput): Promise<boolean>;
+  setGroupPanelActive(active: boolean): void;
   refreshThreadsAndWorkspaces(): Promise<void>;
   enterInteractiveSurface(): () => void;
   retainHarnessCatalog(): () => void;
   dispose(): void;
 }
 
-function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
+type DesktopStatusEntry = {
+  running: boolean;
+  completed: boolean;
+  pendingInteraction?:
+    | PendingQuestionLike
+    | {
+        readonly key: string;
+        readonly kind: "approval" | "plan-review" | "question";
+        readonly sessionId: SessionId;
+      }
+    | undefined;
+};
+
+type DesktopStubSuppressionMode = "all" | "question-only";
+
+function buildSessionSnapshots(
+  threads: readonly DesktopThreadSummary[],
+  options?: {
+    readonly interactionsByThread?: ReadonlyMap<string, PendingQuestionLike> | undefined;
+    readonly authoritativeStubSuppression?:
+      ReadonlyMap<string, DesktopStubSuppressionMode> | undefined;
+  },
+): {
   readonly list: SessionListState;
   readonly status: SessionStatusSnapshot;
 } {
+  const interactionsByThread = options?.interactionsByThread;
+  const authoritativeStubSuppression = options?.authoritativeStubSuppression;
   const ids: SessionId[] = [];
   const byId: Record<string, SessionSummary> = {};
-  const statusMap = new Map<
-    SessionId,
-    {
-      running: boolean;
-      completed: boolean;
-      pendingInteraction?:
-        | {
-            readonly key: string;
-            readonly kind: "approval" | "plan-review" | "question";
-            readonly sessionId: SessionId;
-          }
-        | undefined;
-    }
-  >();
+  const statusMap = new Map<SessionId, DesktopStatusEntry>();
   for (const thread of threads) {
     const id = thread.id as SessionId;
     ids.push(id);
@@ -105,19 +149,39 @@ function buildSessionSnapshots(threads: readonly DesktopThreadSummary[]): {
         ...(thread.failed ? { threadFailed: true } : {}),
       },
     } as unknown as SessionSummary;
-    if (thread.running || thread.pendingInteractionKind !== undefined) {
+    const realPending = interactionsByThread?.get(thread.id);
+    const suppression = authoritativeStubSuppression?.get(thread.id);
+    const suppressStub =
+      suppression === "all" ||
+      (suppression === "question-only" && thread.pendingInteractionKind === "question");
+    const stubKind =
+      realPending === undefined && !suppressStub ? thread.pendingInteractionKind : undefined;
+    if (thread.running || realPending !== undefined || stubKind !== undefined) {
       statusMap.set(id, {
         running: thread.running,
         completed: false,
-        ...(thread.pendingInteractionKind !== undefined
-          ? {
-              pendingInteraction: {
-                key: `desktop:${id}:${thread.pendingInteractionKind}`,
-                kind: thread.pendingInteractionKind,
-                sessionId: id,
-              },
-            }
-          : {}),
+        ...(realPending !== undefined
+          ? { pendingInteraction: realPending }
+          : stubKind !== undefined
+            ? {
+                pendingInteraction: {
+                  key: `desktop:${id}:${stubKind}`,
+                  kind: stubKind,
+                  sessionId: id,
+                },
+              }
+            : {}),
+      });
+    }
+  }
+  if (interactionsByThread !== undefined) {
+    for (const [threadId, pendingInteraction] of interactionsByThread) {
+      const id = threadId as SessionId;
+      if (statusMap.has(id)) continue;
+      statusMap.set(id, {
+        running: false,
+        completed: false,
+        pendingInteraction,
       });
     }
   }
@@ -235,12 +299,30 @@ export function resolveBuiltinRoleAvatarUrl(avatar: string): string {
   return builtinAvatars[id] ?? "";
 }
 
+export function resolveBuiltinGroupAvatarUrl(avatar: string): string {
+  if (!avatar.startsWith("builtin:")) return "";
+  const id = avatar.slice("builtin:".length);
+  const sharedAvatars = (
+    globalThis as { __codexhostBuiltinGroupAvatarsV1?: Readonly<Record<string, string>> }
+  ).__codexhostBuiltinGroupAvatarsV1;
+  if (sharedAvatars?.[id]) return sharedAvatars[id];
+  const rawBuiltinAvatars: unknown =
+    typeof __DESKTOP_BUILTIN_GROUP_AVATARS__ === "undefined"
+      ? undefined
+      : __DESKTOP_BUILTIN_GROUP_AVATARS__;
+  const builtinAvatars: Readonly<Record<string, string>> =
+    typeof rawBuiltinAvatars === "object" && rawBuiltinAvatars !== null
+      ? (rawBuiltinAvatars as Readonly<Record<string, string>>)
+      : {};
+  return builtinAvatars[id] ?? "";
+}
+
 export function createDesktopStores(
   adapter: DesktopSurfacesAdapter,
   options: { readonly enablePolling: boolean; readonly isGroupPanelActive?: () => boolean },
 ): DesktopStores {
   setGroupRpcTransport((method, args) => adapter.rpc(method, args));
-  setGroupAttachmentsEnabled(false);
+  setGroupAttachmentsEnabled(true);
   setRoleAvatarUploadEnabled(false);
 
   const rawCodexIcon: unknown = __DESKTOP_CODEX_ICON_DATA_URL__;
@@ -248,6 +330,7 @@ export function createDesktopStores(
     typeof rawCodexIcon === "string" && rawCodexIcon.length > 0 ? rawCodexIcon : undefined;
 
   setRoleAvatarUrlResolver((avatar) => resolveBuiltinRoleAvatarUrl(avatar));
+  setGroupAvatarUrlResolver((avatar) => resolveBuiltinGroupAvatarUrl(avatar));
 
   type StoredHarnessIcon = {
     readonly iconDataUrl?: string | undefined;
@@ -314,6 +397,7 @@ export function createDesktopStores(
     error: null,
   });
 
+  let groupPanelActive = options.isGroupPanelActive?.() ?? false;
   const groupStore = new GroupStore({
     selectGroupPanel: () => {
       const activeId = groupStore.store.getSnapshot().activeRoomId;
@@ -345,12 +429,22 @@ export function createDesktopStores(
         });
       });
     },
-    isGroupPanelActive: () => options.isGroupPanelActive?.() ?? true,
+    isGroupPanelActive: () => groupPanelActive,
     markMemberSessionsRead: () => undefined,
     onShowInSidebarChange: (visible) => {
       void adapter.setShowGroupsInSidebar?.(visible).catch(() => undefined);
     },
   });
+  const setGroupPanelActive = (active: boolean): void => {
+    if (groupPanelActive === active) return;
+    groupPanelActive = active;
+    groupStore.handleGroupPanelActive(active);
+    if (active) {
+      void refreshRoomInteractions();
+    } else if (interactiveSurfaceCount === 0) {
+      clearRoomInteractions();
+    }
+  };
   if (typeof adapter.showGroupsInSidebar === "boolean") {
     groupStore.setShowInSidebar(adapter.showGroupsInSidebar, { fromSync: true });
   }
@@ -433,6 +527,157 @@ export function createDesktopStores(
   let interactiveSurfaceCount = 0;
   let inFlightThreadRefresh: Promise<void> | null = null;
   let pollTimer: number | null = null;
+  let latestThreads: readonly DesktopThreadSummary[] = [];
+  let threadRefreshVersion = 0;
+  let interactionsRoomId: string | null = null;
+  let interactionsLoadedRoomId: string | null = null;
+  let interactionsByThread = new Map<string, PendingQuestionLike>();
+  let interactionsUnsupported = false;
+  let interactionsRequestSeq = 0;
+  let inFlightInteractions: { readonly roomId: string; readonly promise: Promise<void> } | null =
+    null;
+
+  const isInteractionsActive = (): boolean => groupPanelActive || interactiveSurfaceCount > 0;
+
+  const currentInteractionRoomId = (): string | null =>
+    isInteractionsActive() ? groupStore.store.getSnapshot().activeRoomId : null;
+
+  const authoritativeStubSuppression = ():
+    ReadonlyMap<string, DesktopStubSuppressionMode> | undefined => {
+    if (interactionsUnsupported || interactionsLoadedRoomId === null) return undefined;
+    const snap = groupStore.store.getSnapshot();
+    if (snap.activeRoomId !== interactionsLoadedRoomId) return undefined;
+    const room = snap.rooms.find((item) => item.roomId === interactionsLoadedRoomId);
+    if (room === undefined) return undefined;
+    const modes = new Map<string, DesktopStubSuppressionMode>();
+    for (const member of room.members) {
+      if (
+        member.status === "removed" ||
+        member.hostId !== undefined ||
+        member.remote !== undefined
+      ) {
+        continue;
+      }
+      const mode: DesktopStubSuppressionMode =
+        member.harnessId === "codex" ? "question-only" : "all";
+      const existing = modes.get(member.threadId);
+      if (existing === undefined || (existing === "all" && mode === "question-only")) {
+        modes.set(member.threadId, mode);
+      }
+    }
+    return modes;
+  };
+
+  const publishSessionSnapshots = (threads: readonly DesktopThreadSummary[]): void => {
+    const { list, status } = buildSessionSnapshots(threads, {
+      interactionsByThread: interactionsByThread.size > 0 ? interactionsByThread : undefined,
+      authoritativeStubSuppression: authoritativeStubSuppression(),
+    });
+    sessionsList.set(list);
+    sessionStatus.set(status);
+    groupStore.reconcileSessionList(list);
+  };
+
+  const clearRoomInteractions = (republish = true): void => {
+    interactionsRequestSeq += 1;
+    inFlightInteractions = null;
+    const hadState = interactionsByThread.size > 0 || interactionsLoadedRoomId !== null;
+    interactionsRoomId = null;
+    interactionsLoadedRoomId = null;
+    interactionsByThread = new Map();
+    if (republish && hadState && !disposed) {
+      publishSessionSnapshots(latestThreads);
+    }
+  };
+
+  const refreshRoomInteractions = (force = false): Promise<void> => {
+    if (disposed || interactionsUnsupported) return Promise.resolve();
+    const roomId = currentInteractionRoomId();
+    if (roomId === null) {
+      clearRoomInteractions();
+      return Promise.resolve();
+    }
+    if (!force && inFlightInteractions !== null && inFlightInteractions.roomId === roomId) {
+      return inFlightInteractions.promise;
+    }
+    if (interactionsRoomId !== null && interactionsRoomId !== roomId) {
+      interactionsByThread = new Map();
+      interactionsLoadedRoomId = null;
+      publishSessionSnapshots(latestThreads);
+    }
+    interactionsRoomId = roomId;
+    const requestSeq = ++interactionsRequestSeq;
+    const work = (async (): Promise<void> => {
+      let result: GroupsListInteractionsResult | undefined;
+      try {
+        result = await adapter.rpc<GroupsListInteractionsResult>(GROUPS_LIST_INTERACTIONS_METHOD, {
+          roomId,
+        });
+      } catch (error: unknown) {
+        if (disposed || requestSeq !== interactionsRequestSeq) return;
+        if (isUnsupportedGroupInteractionsError(error)) {
+          interactionsUnsupported = true;
+          clearRoomInteractions();
+        }
+        return;
+      }
+      if (
+        disposed ||
+        requestSeq !== interactionsRequestSeq ||
+        currentInteractionRoomId() !== roomId
+      ) {
+        return;
+      }
+      if (!result || !Array.isArray(result.interactions)) return;
+
+      const nextByThread = new Map<string, PendingQuestionLike>();
+      for (const entry of result.interactions) {
+        if (nextByThread.has(entry.threadId)) continue;
+        const pendingKey = desktopInteractionKey(entry);
+        nextByThread.set(
+          entry.threadId,
+          toDesktopPendingInteraction(entry, async (encodedResult) => {
+            const startedThreadVersion = threadRefreshVersion;
+            await adapter.rpc<GroupsRespondInteractionResult>(GROUPS_RESPOND_INTERACTION_METHOD, {
+              roomId,
+              memberId: entry.memberId,
+              requestId: entry.interaction.requestId,
+              epoch: entry.epoch,
+              result: encodedResult,
+            });
+            if (disposed) return;
+            interactionsRequestSeq += 1;
+            inFlightInteractions = null;
+            const stillCurrent = interactionsByThread.get(entry.threadId)?.key === pendingKey;
+            if (stillCurrent) {
+              const updated = new Map(interactionsByThread);
+              updated.delete(entry.threadId);
+              interactionsByThread = updated;
+            }
+            if (stillCurrent && threadRefreshVersion === startedThreadVersion) {
+              latestThreads = latestThreads.map((thread) =>
+                thread.id === entry.threadId &&
+                thread.pendingInteractionKind === entry.interaction.kind
+                  ? { ...thread, pendingInteractionKind: undefined }
+                  : thread,
+              );
+            }
+            publishSessionSnapshots(latestThreads);
+            void refreshRoomInteractions(true);
+            void refreshThreadsAndWorkspaces();
+          }),
+        );
+      }
+      interactionsRoomId = roomId;
+      interactionsLoadedRoomId = roomId;
+      interactionsByThread = nextByThread;
+      publishSessionSnapshots(latestThreads);
+    })().finally(() => {
+      if (inFlightInteractions?.promise === work) inFlightInteractions = null;
+    });
+    inFlightInteractions = { roomId, promise: work };
+    return work;
+  };
 
   const refreshThreadsAndWorkspaces = (): Promise<void> => {
     if (disposed) return Promise.resolve();
@@ -441,13 +686,15 @@ export function createDesktopStores(
       try {
         const threads = await adapter.listThreads();
         if (disposed) return;
-        const { list, status } = buildSessionSnapshots(threads);
-        sessionsList.set(list);
-        sessionStatus.set(status);
-        groupStore.reconcileSessionList(list);
+        threadRefreshVersion += 1;
+        latestThreads = threads;
+        publishSessionSnapshots(threads);
         workspacesList.set(buildWorkspaceSnapshot(adapter.getWorkspaceRoots(), threads));
       } catch {
         // Keep prior snapshot when thread/list is momentarily busy.
+      }
+      if (!disposed && currentInteractionRoomId() !== null) {
+        void refreshRoomInteractions();
       }
     })().finally(() => {
       if (inFlightThreadRefresh === work) inFlightThreadRefresh = null;
@@ -586,6 +833,7 @@ export function createDesktopStores(
   };
 
   let hadRooms = groupStore.store.getSnapshot().rooms.length > 0;
+  let prevActiveRoomId = groupStore.store.getSnapshot().activeRoomId;
   const unsubPollState = groupStore.store.subscribe(() => {
     const snap = groupStore.store.getSnapshot();
     const hasRooms = snap.rooms.length > 0;
@@ -593,6 +841,12 @@ export function createDesktopStores(
       void refreshThreadsAndWorkspaces();
     }
     hadRooms = hasRooms;
+    if (snap.activeRoomId !== prevActiveRoomId) {
+      prevActiveRoomId = snap.activeRoomId;
+      if (isInteractionsActive()) {
+        void refreshRoomInteractions();
+      }
+    }
     reschedulePoll();
   });
   const onVisibilityChange = (): void => {
@@ -633,14 +887,216 @@ export function createDesktopStores(
   const enterInteractiveSurface = (): (() => void) => {
     interactiveSurfaceCount += 1;
     void refreshThreadsAndWorkspaces();
+    void refreshRoomInteractions();
     reschedulePoll();
     let exited = false;
     return () => {
       if (exited) return;
       exited = true;
       interactiveSurfaceCount = Math.max(0, interactiveSurfaceCount - 1);
+      if (!isInteractionsActive()) {
+        clearRoomInteractions();
+      }
       reschedulePoll();
     };
+  };
+
+  const loadModelCatalog = async (): Promise<ModelCatalog> => {
+    if (disposed) throw new Error("Desktop stores are disposed");
+    const release = retainHarnessCatalog();
+    const initial = harnessCatalog.getSnapshot();
+    if (initial.status === "ready" && initial.value !== null) {
+      release();
+      return initial.value;
+    }
+    if (initial.status === "error") {
+      refreshHarnessCatalogSubscription();
+    }
+    return new Promise<ModelCatalog>((resolve, reject) => {
+      let settled = false;
+      let unsubscribe: (() => void) | undefined;
+      const finish = (cb: () => void): void => {
+        if (settled) return;
+        settled = true;
+        unsubscribe?.();
+        release();
+        cb();
+      };
+      const check = (): void => {
+        if (disposed) {
+          finish(() => reject(new Error("Desktop stores are disposed")));
+          return;
+        }
+        const current = harnessCatalog.getSnapshot();
+        if (current.status === "ready" && current.value !== null) {
+          finish(() => resolve(current.value!));
+        } else if (current.status === "error") {
+          finish(() => reject(new Error(current.error ?? "Could not load model catalog")));
+        }
+      };
+      unsubscribe = harnessCatalog.subscribe(check);
+      check();
+    });
+  };
+
+  const handoffMember: DesktopStores["handoffMember"] =
+    adapter.handoffThread === undefined
+      ? undefined
+      : async ({ roomId, member, targetHarnessId, targetModel, targetThinkingOptionId }) => {
+          const result = await adapter.handoffThread!({
+            sourceThreadId: member.threadId as HostThreadId,
+            targetHarnessId: targetHarnessId as HarnessId,
+            ...(targetModel === undefined ? {} : { targetModel }),
+            ...(targetThinkingOptionId === undefined ? {} : { targetThinkingOptionId }),
+            rebindGroupMembers: true,
+            expectedGroupMember: {
+              roomId,
+              memberId: member.memberId,
+            },
+          });
+          groupStore.handleThreadHandoff(
+            member.threadId,
+            result.threadId,
+            result.reboundGroups,
+            result.handoff.targetHarnessId,
+          );
+          void refreshThreadsAndWorkspaces().catch(() => undefined);
+          const rebound = Boolean(
+            result.reboundGroups?.some(
+              (entry) => entry.roomId === roomId && entry.memberId === member.memberId,
+            ),
+          );
+          const matchingFailure =
+            result.groupRebindFailures?.find(
+              (failure) => failure.roomId === roomId && failure.memberId === member.memberId,
+            ) ??
+            result.groupRebindFailures?.find((failure) => failure.roomId === roomId) ??
+            result.groupRebindFailures?.[0];
+          if (rebound && result.groupRebindFailures && result.groupRebindFailures.length > 0) {
+            const otherFailures = result.groupRebindFailures.filter(
+              (failure) => !(failure.roomId === roomId && failure.memberId === member.memberId),
+            );
+            if (otherFailures.length > 0) {
+              const detail = otherFailures
+                .map((failure) =>
+                  failure.roomTitle ? `${failure.roomTitle}: ${failure.message}` : failure.message,
+                )
+                .join("; ");
+              const noticeText = adapter.locale.trim().toLowerCase().startsWith("zh")
+                ? `当前群席位已切换，但其他绑定该会话的群聊未能自动更新：${detail}`
+                : `Updated this group seat, but other Group Chats bound to this session could not be updated automatically: ${detail}`;
+              groupStore.showNotice(noticeText);
+            }
+          }
+          return {
+            targetSessionId: result.threadId,
+            rebound,
+            ...(matchingFailure !== undefined ? { rebindError: matchingFailure.message } : {}),
+          };
+        };
+
+  const findActiveTurnId = (turns: unknown): string | undefined => {
+    if (!Array.isArray(turns)) return undefined;
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const turn = turns[index];
+      if (!turn || typeof turn !== "object") continue;
+      const record = turn as Record<string, unknown>;
+      const id = typeof record.id === "string" && record.id.length > 0 ? record.id : undefined;
+      const status = typeof record.status === "string" ? record.status : undefined;
+      if (id !== undefined && (status === "inProgress" || status === "running")) {
+        return id;
+      }
+    }
+    return undefined;
+  };
+
+  const resolveActiveTurnId = async (
+    threadId: string,
+    expectedTurnId?: string,
+  ): Promise<string | undefined> => {
+    if (expectedTurnId !== undefined && expectedTurnId.trim().length > 0) {
+      return expectedTurnId;
+    }
+    try {
+      const readResult = await adapter.rpc<{ thread?: { turns?: unknown } }>("thread/read", {
+        threadId,
+        includeTurns: true,
+      });
+      const turnId = findActiveTurnId(readResult?.thread?.turns);
+      if (turnId !== undefined) return turnId;
+    } catch {
+      // Paginated external Threads require `thread/turns/list` instead of `thread/read`.
+    }
+    try {
+      const listResult = await adapter.rpc<{ data?: unknown; turns?: unknown }>(
+        "thread/turns/list",
+        { threadId, limit: 1 },
+      );
+      return findActiveTurnId(listResult?.data ?? listResult?.turns);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const stopMemberTurn = async ({
+    threadId,
+    expectedTurnId,
+  }: GroupStopMemberTurnInput): Promise<boolean> => {
+    if (disposed) return false;
+    const turnId = await resolveActiveTurnId(threadId, expectedTurnId);
+    if (turnId === undefined) return false;
+    try {
+      await adapter.rpc("turn/interrupt", { threadId, turnId });
+      void refreshThreadsAndWorkspaces().catch(() => undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const openFile: GroupOpenFileHandler = async (rawPath, openOptions) => {
+    if (disposed) throw new Error("Desktop stores are disposed");
+    if (!isSafeGroupFilePath(rawPath)) {
+      throw new Error("Unsupported file path.");
+    }
+    const snap = groupStore.store.getSnapshot();
+    const room = snap.rooms.find((r) => r.roomId === snap.activeRoomId);
+    if (room === undefined) {
+      throw new Error("No active Group Chat room.");
+    }
+    if (room.remote !== undefined) {
+      throw new Error("Opening Host files requires a local room.");
+    }
+    if (openOptions?.threadId !== undefined) {
+      if (remoteSessionHostIdOf(openOptions.threadId) !== undefined) {
+        throw new Error("Opening Host files requires a local member.");
+      }
+      const member = room.members.find((m) => m.threadId === openOptions.threadId);
+      if (member !== undefined && memberRemoteHostIdOf(member, room) !== undefined) {
+        throw new Error("Opening Host files requires a local member.");
+      }
+    }
+    const sessionCwd =
+      openOptions?.threadId !== undefined
+        ? sessionsList.getSnapshot().byId[openOptions.threadId]?.cwd
+        : undefined;
+    const effectiveCwd = openOptions?.cwd ?? sessionCwd ?? room.defaultCwd;
+    const absolutePath = resolveWorkspacePath(effectiveCwd, rawPath);
+    if (!isSafeGroupFilePath(absolutePath) || !isAbsoluteWorkspacePath(absolutePath)) {
+      throw new Error("Unsupported file path.");
+    }
+    const line =
+      openOptions?.line !== undefined &&
+      Number.isSafeInteger(openOptions.line) &&
+      openOptions.line > 0
+        ? openOptions.line
+        : undefined;
+    await groupsApi.openLocalFile({
+      roomId: room.roomId,
+      path: absolutePath,
+      mode: openOptions?.reveal === true ? "reveal" : "open",
+      ...(line !== undefined ? { line } : {}),
+    });
   };
 
   void loadRoles().catch(() => undefined);
@@ -659,11 +1115,21 @@ export function createDesktopStores(
     likeRoleCatalog,
     saveRole,
     deleteRole,
+    loadModelCatalog,
+    ...(handoffMember !== undefined ? { handoffMember } : {}),
+    openFile,
+    stopMemberTurn,
+    setGroupPanelActive,
     refreshThreadsAndWorkspaces,
     enterInteractiveSurface,
     retainHarnessCatalog,
     dispose(): void {
       disposed = true;
+      interactionsRequestSeq += 1;
+      inFlightInteractions = null;
+      interactionsByThread = new Map();
+      interactionsRoomId = null;
+      interactionsLoadedRoomId = null;
       clearPollTimer();
       scheduledIntervalMs = null;
       unsubPollState();
@@ -685,6 +1151,7 @@ export function createDesktopStores(
       setGroupAttachmentsEnabled(true);
       setRoleAvatarUploadEnabled(true);
       setRoleAvatarUrlResolver(undefined);
+      setGroupAvatarUrlResolver(undefined);
       setHarnessIconSourceResolver(undefined);
     },
   };

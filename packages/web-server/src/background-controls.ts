@@ -54,6 +54,12 @@ export async function autostartState(launcher: string): Promise<WebBackgroundSta
   throw new Error(`Invalid autostart status: ${status}`);
 }
 
+export type LanHostSwitchOutcome =
+  | { readonly status: "applied"; readonly afterResponse?: () => void }
+  | { readonly status: "restart-required" }
+  | { readonly status: "rolled-back"; readonly message: string }
+  | { readonly status: "failed"; readonly message: string };
+
 export function registerBackgroundControls(
   rpc: RpcRegistry,
   tokens: AccessTokenStore | undefined,
@@ -63,8 +69,24 @@ export function registerBackgroundControls(
     launcher: string;
     npmEntrypoint: NodeJS.ProcessEnv;
     shutdown(exitCode: number): Promise<void>;
+    currentLanHost?: () => string | undefined;
+    switchLanHost?(host: string): Promise<LanHostSwitchOutcome>;
   },
 ): void {
+  let lanSwitchQueue: Promise<unknown> = Promise.resolve();
+  let restartPending = false;
+  const scheduleRestart = (context: RpcContext): void => {
+    if (!context.afterResponse) return;
+    restartPending = true;
+    context.afterResponse(() => {
+      void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
+    });
+  };
+  const enqueueLanSwitch = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = lanSwitchQueue.then(task);
+    lanSwitchQueue = run.catch(() => undefined);
+    return run;
+  };
   const enabled = z.object({ enabled: z.boolean() }).strict();
   const publicUrlInput = z
     .object({
@@ -88,14 +110,51 @@ export function registerBackgroundControls(
     managedAccessTokens(tokens);
     requireBackground();
     const input = enabled.parse(args);
-    const changed = saveServiceOptions(options.data, {
-      host: input.enabled ? "0.0.0.0" : "127.0.0.1",
+    return enqueueLanSwitch(async () => {
+      const targetHost = input.enabled ? "0.0.0.0" : "127.0.0.1";
+      const liveHost = options.currentLanHost?.();
+      const previousHost = liveHost ?? readServiceOptions(options.data).host;
+      const changed = saveServiceOptions(options.data, { host: targetHost });
+      if (!changed && (restartPending || liveHost === undefined || liveHost === targetHost)) {
+        return { changed: false, restarting: restartPending };
+      }
+      if (options.switchLanHost === undefined) {
+        scheduleRestart(context);
+        return { changed: true, restarting: true };
+      }
+      const outcome = await options.switchLanHost(targetHost);
+      if (outcome.status === "applied") {
+        if (outcome.afterResponse) {
+          if (context.afterResponse) context.afterResponse(outcome.afterResponse);
+          else outcome.afterResponse();
+        }
+        return { changed: true, restarting: restartPending };
+      }
+      if (outcome.status === "restart-required") {
+        scheduleRestart(context);
+        return { changed: true, restarting: true };
+      }
+      let revertErrorMessage: string | undefined;
+      try {
+        saveServiceOptions(options.data, { host: previousHost });
+      } catch (revertError) {
+        revertErrorMessage =
+          revertError instanceof Error ? revertError.message : String(revertError);
+      }
+      if (outcome.status === "failed") {
+        scheduleRestart(context);
+        const recoveryNote =
+          revertErrorMessage === undefined
+            ? `Configuration was reverted to ${previousHost} and Web is restarting to restore the listener.`
+            : `Failed to revert service.json (${revertErrorMessage}); Web is restarting to attempt recovery.`;
+        throw new RpcError("web/lan-bind-failed", `${outcome.message}. ${recoveryNote}`, {});
+      }
+      const message =
+        revertErrorMessage === undefined
+          ? outcome.message
+          : `${outcome.message}; also failed to revert service.json: ${revertErrorMessage}`;
+      throw new RpcError("web/lan-bind-failed", message, {});
     });
-    if (changed)
-      context.afterResponse?.(() => {
-        void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
-      });
-    return { changed };
   });
   rpc.register("codexhost/publicUrlGet", (_args, context) => {
     requireLocalDirect(context);
@@ -128,10 +187,7 @@ export function registerBackgroundControls(
         {},
       );
     }
-    if (changed)
-      context.afterResponse?.(() => {
-        void options.shutdown(SETTINGS_CHANGED_EXIT_CODE);
-      });
+    if (changed) scheduleRestart(context);
     const saved = readServiceOptions(options.data);
     return {
       changed,

@@ -43,7 +43,7 @@ const GENERAL_GROUPS: readonly PreferenceGroupSpec[] = [
 const APPEARANCE_GROUPS: readonly PreferenceGroupSpec[] = [
   {
     title: "appearance.languageAndTheme",
-    items: ["language", "appearance", "codexhost.wallpaper"],
+    items: ["language", "appearance", "accent-color", "codexhost.wallpaper"],
   },
   {
     title: "appearance.typographyAndZoom",

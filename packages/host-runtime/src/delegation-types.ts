@@ -305,6 +305,17 @@ export interface ThreadCancelResult {
   cancelled: boolean;
 }
 
+export interface ThreadRenameInput {
+  threadId: string;
+  title: string;
+}
+
+export interface ThreadRenameResult {
+  threadId: string;
+  harnessId: RoutedHarnessId;
+  title: string;
+}
+
 export interface ThreadReadInput {
   /** Internal caller context from the CLI; not forwarded to another Host. */
   callerThreadId?: string;
@@ -407,6 +418,8 @@ export interface ThreadWatchInput {
   /** Thread that receives the single notification. */
   notifyThreadId: string;
   timeoutMs: number;
+  /** Pending Question interaction IDs this watch ignores. */
+  skipQuestions?: string[];
 }
 
 export type ThreadWatchOutcome =
@@ -426,12 +439,13 @@ export interface ThreadWatchResult {
   threadId: string;
   notifyThreadId: string;
   /**
-   * `alreadyTerminal` and `alreadyNeedsInput` mean no watch was registered and
-   * no notification will be sent.
+   * `alreadyTerminal` and `alreadyNeedsInput` do not register a new watch.
    */
   state: "watching" | "alreadyTerminal" | "alreadyNeedsInput";
   status: DelegationThreadStatus;
   timeoutMs: number;
+  /** Effective list for a watching result, omitted when empty. */
+  skipQuestions?: string[];
   /** Present for `alreadyNeedsInput`, so the caller can answer without re-reading. */
   pendingQuestions?: DelegationPendingQuestion[];
 }
@@ -551,6 +565,8 @@ export interface DelegationControlApi {
   start(input: DelegationStartInput): Promise<DelegationStartResult>;
   send(input: ThreadSendInput): Promise<ThreadSendResult>;
   cancel(input: ThreadCancelInput): Promise<ThreadCancelResult>;
+  /** Optional for older control registrations that do not support renaming Threads. */
+  rename?(input: ThreadRenameInput): Promise<ThreadRenameResult>;
   read(input: ThreadReadInput): Promise<DelegationThreadSnapshot>;
   /** Optional for older control registrations that do not support debug exports. */
   exportThread?(input: ThreadExportInput): Promise<ThreadExportResult>;

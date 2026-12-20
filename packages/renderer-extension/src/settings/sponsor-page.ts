@@ -1,224 +1,94 @@
 import sponsorWechatQrUrl from "../assets/sponsor-wechat.png";
-import { createRendererColoredBrandMark } from "../renderer-brand-mark.js";
 import type { RendererSettingsPageDefinition, RendererSettingsPageMountContext } from "./core.js";
-import { createGitHubStarControl, type GitHubStarClient } from "./github-star-control.js";
+import type { GitHubStarClient } from "./github-star-control.js";
 import { createRendererSettingsIcon } from "./icons.js";
 import type { RendererSettingsMessages } from "./localization.js";
 import {
+  parseSponsorCreditsPayload,
   SPONSOR_CREDITS,
+  SPONSOR_CREDITS_URL,
   type SponsorCostItem,
   type SponsorCreditEntry,
+  type SponsorCreditTier,
 } from "./sponsor-messages.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const COPIED_FEEDBACK_MS = 2000;
-const BURST_LINKED_MS = 2600;
-const CHEER_WAVE_STEP_MS = 120;
-const CHEER_WAVE_DURATION_MS = 840;
-const PARTICLE_CLEANUP_MS = 1350;
+const REMOTE_CREDITS_CACHE_TTL_MS = 5 * 60 * 1000;
+const REMOTE_CREDITS_TIMEOUT_MS = 4000;
+const TICK_COUNT = 24;
+const TIER_TICK_FILL: Record<SponsorCreditTier, number> = {
+  coffee: 8,
+  community: 16,
+  core: 24,
+};
 
-const COMET_TAIL_LENGTH = 76;
-const AMBIENT_TRAVEL_SECONDS = 1.05;
-const AMBIENT_CYCLE_SECONDS = 4.6;
-const AMBIENT_DEPARTURES = [0.16, 0.56, 0.96] as const;
+let instanceUidCounter = 0;
 
-const LINKED_TRAVEL_SECONDS = 0.78;
-const LINKED_WAVE_SECONDS = 1.38;
-const LINKED_DEPARTURES = [0.0, 0.04, 0.08] as const;
-
-const ARRIVAL_ENERGIZE_SECONDS = 1.35;
-const RIPPLE_SECONDS = 0.85;
-
-interface WireNodes {
-  readonly costId: SponsorCostItem["id"];
-  readonly grad: SVGLinearGradientElement;
-  readonly grp: SVGGElement;
-  readonly base: SVGPathElement;
-  readonly comet: SVGPathElement;
-  readonly halo: SVGCircleElement;
-  readonly head: SVGCircleElement;
-  length: number;
+interface RemoteCreditsCacheEntry {
+  readonly url: string;
+  readonly fetchedAt: number;
+  readonly credits: readonly SponsorCreditEntry[];
 }
 
-interface CostCardNodes {
-  readonly costId: SponsorCostItem["id"];
-  readonly root: HTMLLIElement;
-  readonly inDot: HTMLSpanElement;
-  readonly ripple: HTMLSpanElement;
+let remoteCreditsCache: RemoteCreditsCacheEntry | null = null;
+
+function creditsFingerprint(list: readonly SponsorCreditEntry[]): string {
+  return JSON.stringify(list);
 }
 
-type ParticleKind = "heart" | "sparkle" | "dot";
+async function fetchRemoteSponsorCredits(
+  url: string,
+  signal: AbortSignal,
+  fetcher?: typeof fetch,
+): Promise<readonly SponsorCreditEntry[] | null> {
+  const now = Date.now();
+  if (
+    !fetcher &&
+    remoteCreditsCache &&
+    remoteCreditsCache.url === url &&
+    now - remoteCreditsCache.fetchedAt < REMOTE_CREDITS_CACHE_TTL_MS
+  ) {
+    return remoteCreditsCache.credits;
+  }
 
-interface ParticleSpec {
-  readonly kind: ParticleKind;
-  readonly tx: number;
-  readonly ty: number;
-  readonly size: number;
-  readonly rot: number;
-  readonly delay: number;
-  readonly dur: number;
-  readonly scale: number;
-  readonly color: string;
+  const runFetch = fetcher ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : null);
+  if (!runFetch || signal.aborted) return null;
+
+  const controller = new AbortController();
+  const onParentAbort = (): void => controller.abort();
+  signal.addEventListener("abort", onParentAbort, { once: true });
+  const timeout = setTimeout(() => controller.abort(), REMOTE_CREDITS_TIMEOUT_MS);
+
+  try {
+    const response = await runFetch(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      cache: "no-cache",
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const payload: unknown = await response.json();
+    const parsed = parseSponsorCreditsPayload(payload);
+    if (!parsed || parsed.length === 0) return null;
+    if (!fetcher) {
+      remoteCreditsCache = { url, fetchedAt: Date.now(), credits: parsed };
+    }
+    return parsed;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", onParentAbort);
+  }
 }
 
-const PARTICLE_PRESETS: readonly ParticleSpec[] = Object.freeze([
-  {
-    kind: "heart",
-    tx: -68,
-    ty: -62,
-    size: 13,
-    rot: -22,
-    delay: 0,
-    dur: 1120,
-    scale: 1.08,
-    color: "light-dark(#e11d48, #fb7185)",
-  },
-  {
-    kind: "sparkle",
-    tx: -46,
-    ty: -82,
-    size: 14,
-    rot: 26,
-    delay: 25,
-    dur: 1160,
-    scale: 1.12,
-    color: "light-dark(#d97706, #fbbf24)",
-  },
-  {
-    kind: "dot",
-    tx: -26,
-    ty: -68,
-    size: 7,
-    rot: 0,
-    delay: 10,
-    dur: 980,
-    scale: 1,
-    color: "light-dark(#ea580c, #fdba74)",
-  },
-  {
-    kind: "heart",
-    tx: -10,
-    ty: -92,
-    size: 15,
-    rot: -12,
-    delay: 40,
-    dur: 1200,
-    scale: 1.15,
-    color: "light-dark(#f43f5e, #fda4af)",
-  },
-  {
-    kind: "sparkle",
-    tx: 16,
-    ty: -88,
-    size: 13,
-    rot: -28,
-    delay: 15,
-    dur: 1140,
-    scale: 1.06,
-    color: "light-dark(#d97706, #fde047)",
-  },
-  {
-    kind: "dot",
-    tx: 34,
-    ty: -66,
-    size: 8,
-    rot: 0,
-    delay: 30,
-    dur: 1020,
-    scale: 1,
-    color: "light-dark(#e11d48, #fb7185)",
-  },
-  {
-    kind: "heart",
-    tx: 54,
-    ty: -76,
-    size: 13,
-    rot: 20,
-    delay: 20,
-    dur: 1150,
-    scale: 1.05,
-    color: "light-dark(#e11d48, #fb7185)",
-  },
-  {
-    kind: "sparkle",
-    tx: 74,
-    ty: -54,
-    size: 12,
-    rot: 35,
-    delay: 45,
-    dur: 1080,
-    scale: 1.04,
-    color: "light-dark(#b45309, #fbbf24)",
-  },
-  {
-    kind: "dot",
-    tx: -76,
-    ty: -28,
-    size: 7,
-    rot: 0,
-    delay: 35,
-    dur: 960,
-    scale: 0.96,
-    color: "light-dark(#d97706, #fbbf24)",
-  },
-  {
-    kind: "sparkle",
-    tx: -54,
-    ty: -36,
-    size: 11,
-    rot: -32,
-    delay: 50,
-    dur: 1040,
-    scale: 1,
-    color: "light-dark(#e11d48, #fda4af)",
-  },
-  {
-    kind: "dot",
-    tx: 4,
-    ty: -54,
-    size: 6,
-    rot: 0,
-    delay: 0,
-    dur: 940,
-    scale: 1.1,
-    color: "light-dark(#d97706, #fde68a)",
-  },
-  {
-    kind: "heart",
-    tx: 42,
-    ty: -38,
-    size: 11,
-    rot: 16,
-    delay: 55,
-    dur: 1060,
-    scale: 0.98,
-    color: "light-dark(#f43f5e, #fb7185)",
-  },
-  {
-    kind: "dot",
-    tx: 72,
-    ty: -22,
-    size: 7,
-    rot: 0,
-    delay: 30,
-    dur: 980,
-    scale: 0.95,
-    color: "light-dark(#ea580c, #fdba74)",
-  },
-  {
-    kind: "sparkle",
-    tx: -18,
-    ty: -42,
-    size: 10,
-    rot: 18,
-    delay: 60,
-    dur: 1000,
-    scale: 0.95,
-    color: "light-dark(#d97706, #fbbf24)",
-  },
-]);
-
-let gradientUidCounter = 0;
+export interface SponsorSettingsPageOptions {
+  /** Override remote JSON URL; pass `null` to disable remote refresh. */
+  readonly remoteCreditsUrl?: string | null;
+  /** Custom fetch implementation for tests. */
+  readonly fetchImpl?: typeof fetch;
+}
 
 function createSvgElement<K extends keyof SVGElementTagNameMap>(
   doc: Document,
@@ -241,7 +111,7 @@ function createMailBadgeIcon(doc: Document, size = 13): SVGSVGElement {
     height: String(size),
     fill: "none",
     stroke: "currentColor",
-    "stroke-width": "2",
+    "stroke-width": "1.8",
     "stroke-linecap": "round",
     "stroke-linejoin": "round",
     "aria-hidden": "true",
@@ -274,6 +144,23 @@ function createWechatBadgeIcon(doc: Document, size = 13): SVGSVGElement {
   return svg;
 }
 
+function createGitHubBadgeIcon(doc: Document, size = 12): SVGSVGElement {
+  const svg = createSvgElement(doc, "svg", {
+    viewBox: "0 0 16 16",
+    width: String(size),
+    height: String(size),
+    fill: "currentColor",
+    "aria-hidden": "true",
+  });
+  svg.classList.add("codexhost-settings-icon", "sponsor-github-icon");
+  svg.append(
+    createSvgElement(doc, "path", {
+      d: "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z",
+    }),
+  );
+  return svg;
+}
+
 function createChevronDownIcon(doc: Document, size = 14): SVGSVGElement {
   const svg = createSvgElement(doc, "svg", {
     viewBox: "0 0 24 24",
@@ -281,7 +168,7 @@ function createChevronDownIcon(doc: Document, size = 14): SVGSVGElement {
     height: String(size),
     fill: "none",
     stroke: "currentColor",
-    "stroke-width": "2",
+    "stroke-width": "1.8",
     "stroke-linecap": "round",
     "stroke-linejoin": "round",
     "aria-hidden": "true",
@@ -289,58 +176,6 @@ function createChevronDownIcon(doc: Document, size = 14): SVGSVGElement {
   svg.classList.add("codexhost-settings-icon", "sponsor-credits-chevron");
   svg.append(createSvgElement(doc, "path", { d: "m6 9 6 6 6-6" }));
   return svg;
-}
-
-function createCoffeeCupIcon(doc: Document, size = 14): SVGSVGElement {
-  const svg = createSvgElement(doc, "svg", {
-    viewBox: "0 0 24 24",
-    width: String(size),
-    height: String(size),
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": "2",
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
-    "aria-hidden": "true",
-  });
-  svg.classList.add("codexhost-settings-icon");
-  for (const d of [
-    "M10 2v2",
-    "M14 2v2",
-    "M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1",
-    "M6 2v2",
-  ]) {
-    svg.append(createSvgElement(doc, "path", { d }));
-  }
-  return svg;
-}
-
-function createParticleSvg(doc: Document, kind: ParticleKind): SVGSVGElement {
-  const svg = createSvgElement(doc, "svg", { viewBox: "0 0 16 16", "aria-hidden": "true" });
-  if (kind === "heart") {
-    svg.append(
-      createSvgElement(doc, "path", {
-        d: "M8 13.7s-5.1-3.1-6.2-6.1C1 5.4 2.4 3.2 4.7 3.2c1.4 0 2.6.8 3.3 2 .7-1.2 1.9-2 3.3-2 2.3 0 3.7 2.2 2.9 4.4-1.1 3-6.2 6.1-6.2 6.1z",
-        fill: "currentColor",
-      }),
-    );
-    return svg;
-  }
-  if (kind === "sparkle") {
-    svg.append(
-      createSvgElement(doc, "path", {
-        d: "M8 1.2 9.7 6.3 14.8 8 9.7 9.7 8 14.8 6.3 9.7 1.2 8 6.3 6.3 8 1.2z",
-        fill: "currentColor",
-      }),
-    );
-    return svg;
-  }
-  svg.append(createSvgElement(doc, "circle", { cx: "8", cy: "8", r: "5.2", fill: "currentColor" }));
-  return svg;
-}
-
-function cubicEaseInOut(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
 async function copyTextToClipboard(document: Document, value: string): Promise<boolean> {
@@ -372,155 +207,72 @@ async function copyTextToClipboard(document: Document, value: string): Promise<b
   }
 }
 
-function createStarInlineGroup(
-  document: Document,
-  messages: RendererSettingsMessages,
-  client: GitHubStarClient | null,
-  signal: AbortSignal,
-  label: string,
-  punctuation: string,
-  onInteract: () => void,
-): HTMLSpanElement {
-  const group = document.createElement("span");
-  group.className = "sponsor-star-inline";
-  const control = createGitHubStarControl(document, messages, client, signal, {
-    inline: true,
-    label,
-    starredLabel: label,
-  });
-  control.addEventListener("click", onInteract);
-  group.append(control, punctuation);
-  return group;
+function initialForCredit(entry: SponsorCreditEntry): string {
+  const raw = (entry.name || entry.github || "?").trim();
+  return (Array.from(raw)[0] ?? "?").toUpperCase();
 }
 
-function createHubDialSvg(doc: Document): {
-  svg: SVGSVGElement;
-  outerRingGroup: SVGGElement;
-  innerRingGroup: SVGGElement;
-} {
-  const svg = createSvgElement(doc, "svg", {
-    class: "sponsor-hub-svg",
-    viewBox: "0 0 112 112",
-    "aria-hidden": "true",
-  });
-  const cx = 56;
-  const cy = 56;
-
-  const outerRingGroup = createSvgElement(doc, "g");
-  const tickCount = 36;
-  for (let i = 0; i < tickCount; i++) {
-    const angle = (i * 360) / tickCount;
-    const rad = (angle * Math.PI) / 180;
-    const isMajor = i % 3 === 0;
-    const rInner = isMajor ? 47.5 : 49.5;
-    const rOuter = 53.5;
-    outerRingGroup.append(
-      createSvgElement(doc, "line", {
-        class: isMajor ? "sponsor-hub-tick sponsor-hub-tick--major" : "sponsor-hub-tick",
-        x1: (cx + rInner * Math.cos(rad)).toFixed(2),
-        y1: (cy + rInner * Math.sin(rad)).toFixed(2),
-        x2: (cx + rOuter * Math.cos(rad)).toFixed(2),
-        y2: (cy + rOuter * Math.sin(rad)).toFixed(2),
-      }),
-    );
+function avatarHueForKey(key: string): number {
+  let hash = 7;
+  for (const ch of key) {
+    hash = (hash * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
   }
-
-  const arcRadius = 43.5;
-  const arcSpecs: ReadonlyArray<{ cls: string; startDeg: number; sweepDeg: number }> = [
-    { cls: "sponsor-hub-arc sponsor-hub-arc--blue", startDeg: -38, sweepDeg: 46 },
-    { cls: "sponsor-hub-arc sponsor-hub-arc--violet", startDeg: 82, sweepDeg: 46 },
-    { cls: "sponsor-hub-arc sponsor-hub-arc--teal", startDeg: 202, sweepDeg: 46 },
-  ];
-  for (const spec of arcSpecs) {
-    const startRad = (spec.startDeg * Math.PI) / 180;
-    const endRad = ((spec.startDeg + spec.sweepDeg) * Math.PI) / 180;
-    outerRingGroup.append(
-      createSvgElement(doc, "path", {
-        class: spec.cls,
-        d: `M${(cx + arcRadius * Math.cos(startRad)).toFixed(2)} ${(cy + arcRadius * Math.sin(startRad)).toFixed(2)} A${arcRadius} ${arcRadius} 0 0 1 ${(cx + arcRadius * Math.cos(endRad)).toFixed(2)} ${(cy + arcRadius * Math.sin(endRad)).toFixed(2)}`,
-      }),
-    );
-  }
-
-  const innerRingGroup = createSvgElement(doc, "g");
-  innerRingGroup.append(
-    createSvgElement(doc, "circle", {
-      class: "sponsor-hub-orbit",
-      cx: String(cx),
-      cy: String(cy),
-      r: "35.5",
-    }),
-  );
-
-  svg.append(outerRingGroup, innerRingGroup);
-  return { svg, outerRingGroup, innerRingGroup };
+  return hash % 6;
 }
 
-function createCostNode(document: Document, item: SponsorCostItem): CostCardNodes {
-  const row = document.createElement("li");
-  row.className = "sponsor-cost-node";
-  row.dataset.costId = item.id;
+function populateCreditAvatar(
+  doc: Document,
+  container: HTMLSpanElement,
+  entry: SponsorCreditEntry,
+): void {
+  const initial = doc.createElement("span");
+  initial.className = "sponsor-avatar-initial";
+  initial.textContent = initialForCredit(entry);
+  container.append(initial);
 
-  const sweep = document.createElement("span");
-  sweep.className = "sponsor-cost-sweep";
-  sweep.setAttribute("aria-hidden", "true");
-
-  const inDot = document.createElement("span");
-  inDot.className = "sponsor-cost-in-dot";
-  inDot.setAttribute("aria-hidden", "true");
-
-  const iconWrap = document.createElement("span");
-  iconWrap.className = "sponsor-cost-icon-wrap";
-  iconWrap.setAttribute("aria-hidden", "true");
-
-  const ripple = document.createElement("span");
-  ripple.className = "sponsor-cost-ripple";
-  ripple.setAttribute("aria-hidden", "true");
-
-  iconWrap.append(ripple, createRendererSettingsIcon(item.icon, 16));
-
-  const body = document.createElement("div");
-  body.className = "sponsor-cost-body";
-
-  const title = document.createElement("span");
-  title.className = "sponsor-cost-title";
-  title.textContent = item.title;
-
-  const desc = document.createElement("p");
-  desc.className = "sponsor-cost-desc";
-  desc.textContent = item.description;
-
-  body.append(title, desc);
-  row.append(sweep, inDot, iconWrap, body);
-  return { costId: item.id, root: row, inDot, ripple };
+  if (!entry.github) return;
+  const img = doc.createElement("img");
+  img.className = "sponsor-avatar-img";
+  img.src = `https://github.com/${encodeURIComponent(entry.github)}.png?size=80`;
+  img.alt = "";
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.referrerPolicy = "no-referrer";
+  img.draggable = false;
+  img.addEventListener("load", () => {
+    if (img.naturalWidth > 0) img.classList.add("is-loaded");
+  });
+  img.addEventListener("error", () => {
+    img.remove();
+  });
+  container.append(img);
+  if (img.complete && img.naturalWidth > 0) {
+    img.classList.add("is-loaded");
+  }
 }
 
 export function createSponsorSettingsPage(
   messages: RendererSettingsMessages,
-  getClient: () => GitHubStarClient | null = () => null,
+  _getClient: () => GitHubStarClient | null = () => null,
   credits: readonly SponsorCreditEntry[] = SPONSOR_CREDITS,
+  options: SponsorSettingsPageOptions = {},
 ): RendererSettingsPageDefinition {
   const copy = messages.sponsor;
+  const resolvedRemoteUrl =
+    options.remoteCreditsUrl !== undefined
+      ? options.remoteCreditsUrl
+      : credits === SPONSOR_CREDITS
+        ? SPONSOR_CREDITS_URL
+        : null;
   return Object.freeze({
     id: "sponsor",
     label: messages.pageLabels.sponsor,
     icon: "heart",
     mount(context: RendererSettingsPageMountContext) {
       const document = context.content.ownerDocument;
-      const ownerWindow = document.defaultView;
-      const uid = ++gradientUidCounter;
+      const uid = ++instanceUidCounter;
       let disposed = false;
       let copyTimer: ReturnType<typeof setTimeout> | undefined;
-      let burstTimer: ReturnType<typeof setTimeout> | undefined;
-      const activeTimers = new Set<ReturnType<typeof setTimeout>>();
-
-      const schedule = (fn: () => void, ms: number): void => {
-        const timer = setTimeout(() => {
-          activeTimers.delete(timer);
-          if (!disposed && !context.signal.aborted) fn();
-        }, ms);
-        activeTimers.add(timer);
-      };
 
       const page = document.createElement("div");
       page.className = "sponsor-page";
@@ -535,9 +287,9 @@ export function createSponsorSettingsPage(
       description.textContent = copy.pageDescription;
       header.append(heading, description);
 
-      // ================= Upper Zone: Hero + 1 -> 3 Open-Source Energy Topology =================
-      const heroCard = document.createElement("section");
-      heroCard.className = "sponsor-hero-card";
+      // ================= Primary Above-the-Fold Sponsor Shell (TuffUI ShellHeader -> Panel -> Inset) =================
+      const heroShell = document.createElement("section");
+      heroShell.className = "sponsor-shell sponsor-hero-shell";
 
       const heroHead = document.createElement("div");
       heroHead.className = "sponsor-hero-head";
@@ -548,7 +300,7 @@ export function createSponsorSettingsPage(
       const heroIcon = document.createElement("span");
       heroIcon.className = "sponsor-hero-icon";
       heroIcon.setAttribute("aria-hidden", "true");
-      heroIcon.append(createRendererSettingsIcon("heart", 17));
+      heroIcon.append(createRendererSettingsIcon("heart", 15));
 
       const heroTitle = document.createElement("h2");
       heroTitle.className = "sponsor-hero-title";
@@ -556,227 +308,516 @@ export function createSponsorSettingsPage(
 
       heroTitleRow.append(heroIcon, heroTitle);
 
-      let hoverSources = 0;
-      let burstActive = false;
-      let hoveredLaneIndex: number | null = null;
-      let linkedActive = false;
-      let linkedElapsed = 0;
+      const introLine = document.createElement("p");
+      introLine.className = "sponsor-hero-intro-line";
+      const introLead = document.createElement("strong");
+      introLead.className = "sponsor-hero-intro-lead";
+      introLead.textContent = copy.introLead;
+      const introBody = document.createElement("span");
+      introBody.className = "sponsor-hero-intro-body";
+      introBody.textContent =
+        copy.introLead.endsWith("。") || copy.introLead.endsWith(" ")
+          ? copy.introBody
+          : ` ${copy.introBody}`;
+      introLine.append(introLead, introBody);
 
-      const syncLinkedState = (): void => {
-        const nextLinked = hoverSources > 0 || burstActive;
-        if (nextLinked && !linkedActive) {
-          linkedElapsed = 0;
-        }
-        linkedActive = nextLinked;
-        page.classList.toggle("is-linked", linkedActive);
-      };
+      heroHead.append(heroTitleRow, introLine);
 
-      const triggerSurgeBurst = (): void => {
-        if (disposed) return;
-        burstActive = true;
-        linkedElapsed = 0;
-        syncLinkedState();
-        if (burstTimer !== undefined) clearTimeout(burstTimer);
-        burstTimer = setTimeout(() => {
-          burstTimer = undefined;
-          if (disposed) return;
-          burstActive = false;
-          syncLinkedState();
-        }, BURST_LINKED_MS);
-      };
+      const heroPanel = document.createElement("div");
+      heroPanel.className = "sponsor-panel sponsor-hero-panel";
 
-      // Two-line balanced intro
-      const intro = document.createElement("div");
-      intro.className = "sponsor-hero-intro";
+      // ================= 2-Column Main Stage: Clean Cost Ledger + Calm Inset WeChat QR =================
+      const mainStage = document.createElement("div");
+      mainStage.className = "sponsor-main-stage";
 
-      const introLine1 = document.createElement("p");
-      introLine1.className = "sponsor-hero-intro-line";
-      introLine1.textContent = copy.introLine1;
+      // ---- Left Column: Monochrome 24-Tick Gauge + Borderless Hairline Cost Rows ----
+      const impactCol = document.createElement("div");
+      impactCol.className = "sponsor-impact-col";
 
-      const introLine2 = document.createElement("p");
-      introLine2.className = "sponsor-hero-intro-line";
-      introLine2.append(
-        copy.introLine2BeforeStar,
-        createStarInlineGroup(
-          document,
-          messages,
-          getClient(),
-          context.signal,
-          copy.introStarLabel,
-          copy.introStarPunctuation,
-          triggerSurgeBurst,
-        ),
-        copy.introLine2AfterStar,
-      );
+      const gaugeHeader = document.createElement("div");
+      gaugeHeader.className = "sponsor-gauge-header";
 
-      intro.append(introLine1, introLine2);
-      heroHead.append(heroTitleRow, intro);
-
-      const costsSection = document.createElement("div");
-      costsSection.className = "sponsor-costs-section";
-
-      const costsHeading = document.createElement("h3");
+      const costsHeading = document.createElement("span");
       costsHeading.className = "sponsor-costs-heading";
       costsHeading.textContent = copy.costsHeading;
 
-      const topology = document.createElement("div");
-      topology.className = "sponsor-topology";
+      gaugeHeader.append(costsHeading);
 
-      const wiresSvg = createSvgElement(document, "svg", {
-        class: "sponsor-wires",
-        "aria-hidden": "true",
-      });
-      const wireDefs = createSvgElement(document, "defs");
-      wiresSvg.append(wireDefs);
+      const tickTrack = document.createElement("div");
+      tickTrack.className = "sponsor-tick-gauge";
+      tickTrack.setAttribute("aria-hidden", "true");
 
-      const hubCol = document.createElement("div");
-      hubCol.className = "sponsor-hub-col";
-
-      const hubStage = document.createElement("div");
-      hubStage.className = "sponsor-hub-stage";
-
-      const hubAura = document.createElement("div");
-      hubAura.className = "sponsor-hub-aura";
-      hubAura.setAttribute("aria-hidden", "true");
-
-      const { svg: dialSvg, outerRingGroup, innerRingGroup } = createHubDialSvg(document);
-
-      const hubCore = document.createElement("div");
-      hubCore.className = "sponsor-hub-core";
-      hubCore.setAttribute("aria-hidden", "true");
-
-      const hubHeart = document.createElement("span");
-      hubHeart.className = "sponsor-hub-heart";
-      hubHeart.append(createRendererSettingsIcon("heart", 22));
-      hubCore.append(hubHeart);
-
-      const hubOutDot = document.createElement("span");
-      hubOutDot.className = "sponsor-hub-out-dot";
-      hubOutDot.setAttribute("aria-hidden", "true");
-
-      hubStage.append(hubAura, dialSvg, hubCore, hubOutDot);
-
-      const hubBrand = document.createElement("div");
-      hubBrand.className = "sponsor-hub-brand";
-      const hubBrandName = document.createElement("span");
-      hubBrandName.className = "sponsor-hub-brand-name";
-      hubBrandName.textContent = "CodexHost";
-      hubBrand.append(createRendererColoredBrandMark(document, 15), hubBrandName);
-
-      hubCol.append(hubStage, hubBrand);
+      const tickEls: HTMLSpanElement[] = [];
+      for (let i = 0; i < TICK_COUNT; i++) {
+        const tick = document.createElement("span");
+        tick.className = i % 6 === 0 ? "sponsor-tick is-major" : "sponsor-tick";
+        const owner = copy.costItems.find(
+          (item) => i >= item.gaugeRange[0] && i < item.gaugeRange[1],
+        );
+        if (owner) tick.dataset.costSegment = owner.id;
+        tick.style.setProperty("--sp-tick-delay", `${i * 8}ms`);
+        tickTrack.append(tick);
+        tickEls.push(tick);
+      }
 
       const costsList = document.createElement("ul");
       costsList.className = "sponsor-cost-list";
-      const costNodes: CostCardNodes[] = [];
-      const wires: WireNodes[] = [];
 
-      for (let index = 0; index < copy.costItems.length; index++) {
-        const item = copy.costItems[index];
-        if (!item) continue;
-        const node = createCostNode(document, item);
-        costNodes.push(node);
-        costsList.append(node.root);
+      let focusedCostId: SponsorCostItem["id"] | null = null;
+      let gaugeTierOverride: SponsorCreditTier | null = null;
+      const costNodes: Array<{ item: SponsorCostItem; root: HTMLLIElement }> = [];
 
-        const gradId = `sp-comet-grad-${uid}-${index}`;
-        const grad = createSvgElement(document, "linearGradient", {
-          id: gradId,
-          gradientUnits: "userSpaceOnUse",
-        });
-        grad.append(
-          createSvgElement(document, "stop", { offset: "0%", class: "sponsor-wire-stop--tail" }),
-          createSvgElement(document, "stop", { offset: "62%", class: "sponsor-wire-stop--mid" }),
-          createSvgElement(document, "stop", { offset: "100%", class: "sponsor-wire-stop--head" }),
-        );
-        wireDefs.append(grad);
+      const syncCostFocus = (): void => {
+        const tierFill = gaugeTierOverride ? TIER_TICK_FILL[gaugeTierOverride] : null;
+        for (let i = 0; i < tickEls.length; i++) {
+          const tick = tickEls[i];
+          if (!tick) continue;
+          if (tierFill !== null && gaugeTierOverride !== null) {
+            const lit = i < tierFill;
+            tick.dataset.tierTone = lit ? gaugeTierOverride : "";
+            tick.classList.toggle("is-lit", lit);
+            tick.classList.toggle("is-focused", lit);
+            tick.classList.toggle("is-dimmed", !lit);
+          } else {
+            tick.dataset.tierTone = "";
+            const segment = tick.dataset.costSegment;
+            const active = focusedCostId === null || segment === focusedCostId;
+            tick.classList.toggle("is-lit", active);
+            tick.classList.toggle(
+              "is-focused",
+              focusedCostId !== null && segment === focusedCostId,
+            );
+            tick.classList.toggle("is-dimmed", focusedCostId !== null && segment !== focusedCostId);
+          }
+        }
 
-        const grp = createSvgElement(document, "g", {
-          class: "sponsor-wire",
-          "data-cost-id": item.id,
-        });
-        const base = createSvgElement(document, "path", { class: "sponsor-wire-base" });
-        const comet = createSvgElement(document, "path", {
-          class: "sponsor-wire-comet",
-          stroke: `url(#${gradId})`,
-          opacity: "0",
-        });
-        const halo = createSvgElement(document, "circle", {
-          class: "sponsor-wire-halo",
-          r: "8.5",
-          opacity: "0",
-        });
-        const head = createSvgElement(document, "circle", {
-          class: "sponsor-wire-head",
-          r: "3",
-          opacity: "0",
-        });
-        grp.append(base, comet, halo, head);
-        wiresSvg.append(grp);
-        wires.push({ costId: item.id, grad, grp, base, comet, halo, head, length: 0 });
+        for (const node of costNodes) {
+          node.root.classList.toggle(
+            "is-active",
+            gaugeTierOverride === null && focusedCostId === node.item.id,
+          );
+        }
+      };
+
+      for (const item of copy.costItems) {
+        const row = document.createElement("li");
+        row.className = "sponsor-cost-item";
+        row.dataset.costId = item.id;
+
+        const iconWell = document.createElement("span");
+        iconWell.className = "sponsor-cost-icon";
+        iconWell.setAttribute("aria-hidden", "true");
+        iconWell.append(createRendererSettingsIcon(item.icon, 15));
+
+        const textWrap = document.createElement("div");
+        textWrap.className = "sponsor-cost-text";
+
+        const titleRow = document.createElement("div");
+        titleRow.className = "sponsor-cost-title-row";
+
+        const title = document.createElement("span");
+        title.className = "sponsor-cost-title";
+        title.textContent = item.title;
+
+        const badge = document.createElement("span");
+        badge.className = "sponsor-cost-meta";
+        badge.textContent = item.badge;
+
+        titleRow.append(title, badge);
+
+        const desc = document.createElement("p");
+        desc.className = "sponsor-cost-desc";
+        desc.textContent = item.description;
+
+        textWrap.append(titleRow, desc);
+        row.append(iconWell, textWrap);
+        costsList.append(row);
+        costNodes.push({ item, root: row });
       }
 
-      topology.append(wiresSvg, hubCol, costsList);
-      costsSection.append(costsHeading, topology);
-      heroCard.append(heroHead, costsSection);
+      syncCostFocus();
+      impactCol.append(gaugeHeader, tickTrack, costsList);
 
-      // ================= Lower Zone: WeChat Reward Card + Commercial Contact & Coffee Cheer =================
-      const channelsGrid = document.createElement("div");
-      channelsGrid.className = "sponsor-channels-grid";
+      // ---- Right Column: TuffUI Inset WeChat QR Stage (Calm, Borderless, Zero Noise) ----
+      const qrStage = document.createElement("aside");
+      qrStage.className = "sponsor-qr-inset";
 
-      const personalCard = document.createElement("section");
-      personalCard.className = "sponsor-qr-card";
+      const personalLabel = document.createElement("div");
+      personalLabel.className = "sponsor-wechat-label";
+      const personalLabelIcon = document.createElement("span");
+      personalLabelIcon.className = "sponsor-wechat-icon";
+      personalLabelIcon.setAttribute("aria-hidden", "true");
+      personalLabelIcon.append(createWechatBadgeIcon(document, 14));
+      const personalLabelText = document.createElement("span");
+      personalLabelText.textContent = copy.personalBadge;
+      personalLabel.append(personalLabelIcon, personalLabelText);
 
-      const personalBadge = document.createElement("span");
-      personalBadge.className = "sponsor-wechat-badge";
-      const personalBadgeText = document.createElement("span");
-      personalBadgeText.textContent = copy.personalBadge;
-      personalBadge.append(createWechatBadgeIcon(document, 13), personalBadgeText);
+      const qrPlate = document.createElement("div");
+      qrPlate.className = "sponsor-qr-plate";
 
-      const qrStage = document.createElement("div");
-      qrStage.className = "sponsor-qr-stage";
-
-      const qrFrame = document.createElement("div");
-      qrFrame.className = "sponsor-qr-frame";
       const qrImage = document.createElement("img");
       qrImage.src = sponsorWechatQrUrl;
       qrImage.alt = copy.personalQrAlt;
-      qrImage.width = 124;
-      qrImage.height = 124;
+      qrImage.width = 152;
+      qrImage.height = 152;
       qrImage.decoding = "async";
       qrImage.className = "sponsor-qr-image";
-      qrFrame.append(qrImage);
-      qrStage.append(qrFrame);
+      qrPlate.append(qrImage);
 
       const personalHint = document.createElement("p");
       personalHint.className = "sponsor-qr-hint";
       personalHint.textContent = copy.personalHint;
 
-      personalCard.append(personalBadge, qrStage, personalHint);
+      qrStage.append(personalLabel, qrPlate, personalHint);
 
-      const commercialCard = document.createElement("section");
-      commercialCard.className = "sponsor-commercial-card";
+      mainStage.append(impactCol, qrStage);
+      heroPanel.append(mainStage);
+      heroShell.append(heroHead, heroPanel);
 
-      const commercialTop = document.createElement("div");
-      commercialTop.className = "sponsor-commercial-top";
+      // ================= Supporters Honor Ledger (TuffUI Shell + affectUI Clean Rows) =================
+      let activeCredits: readonly SponsorCreditEntry[] = credits;
+      let userToggledCredits = false;
+      const creditsShell = document.createElement("section");
+      creditsShell.className = "sponsor-shell sponsor-credits-shell";
 
-      const commercialHeader = document.createElement("div");
-      commercialHeader.className = "sponsor-commercial-header";
+      const creditsPanelId = `sponsor-credits-panel-${uid}`;
+      const creditsToggle = document.createElement("button");
+      creditsToggle.type = "button";
+      creditsToggle.className = "sponsor-credits-toggle";
+      creditsToggle.dataset.sponsorCreditsToggle = "true";
+      creditsToggle.setAttribute("aria-controls", creditsPanelId);
+
+      const creditsLeft = document.createElement("span");
+      creditsLeft.className = "sponsor-credits-title-group";
+
+      const avatarStack = document.createElement("span");
+      avatarStack.className = "sponsor-avatar-stack";
+      avatarStack.setAttribute("aria-hidden", "true");
+
+      const creditsMeta = document.createElement("span");
+      creditsMeta.className = "sponsor-credits-meta";
+
+      const creditsTitleLine = document.createElement("span");
+      creditsTitleLine.className = "sponsor-credits-title-line";
+
+      const creditsTitle = document.createElement("span");
+      creditsTitle.className = "sponsor-credits-title";
+      creditsTitle.textContent = copy.creditsTitle;
+
+      const openSeatBadge = document.createElement("span");
+      openSeatBadge.className = "sponsor-credits-open-badge";
+      openSeatBadge.textContent = copy.creditsOpenSeatBadge;
+      creditsTitleLine.append(creditsTitle, openSeatBadge);
+
+      const creditsSubtitle = document.createElement("span");
+      creditsSubtitle.className = "sponsor-credits-subtitle";
+      creditsSubtitle.textContent = copy.creditsSubtitle;
+
+      creditsMeta.append(creditsTitleLine, creditsSubtitle);
+      creditsLeft.append(avatarStack, creditsMeta);
+      creditsToggle.append(creditsLeft, createChevronDownIcon(document, 14));
+
+      const creditsPanel = document.createElement("div");
+      creditsPanel.id = creditsPanelId;
+      creditsPanel.className = "sponsor-panel sponsor-credits-panel";
+
+      const tierMetaMap = new Map<SponsorCreditTier, { label: string; threshold: string }>();
+      for (const meta of copy.creditsTiers) {
+        tierMetaMap.set(meta.id, meta);
+      }
+
+      // Interactive tier legend with sliding highlight + operating-gauge linkage
+      const tierLegend = document.createElement("div");
+      tierLegend.className = "sponsor-tier-legend";
+      tierLegend.setAttribute("role", "group");
+
+      const tierSlider = document.createElement("span");
+      tierSlider.className = "sponsor-tier-slider";
+      tierSlider.setAttribute("aria-hidden", "true");
+      tierLegend.append(tierSlider);
+
+      const tierButtons = new Map<SponsorCreditTier, HTMLButtonElement>();
+      for (const meta of copy.creditsTiers) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `sponsor-tier-legend-item sponsor-tier-legend-item--${meta.id}`;
+        btn.dataset.tierId = meta.id;
+        btn.setAttribute("aria-pressed", "false");
+        const dot = document.createElement("span");
+        dot.className = "sponsor-tier-legend-dot";
+        dot.setAttribute("aria-hidden", "true");
+        const label = document.createElement("span");
+        label.className = "sponsor-tier-legend-label";
+        label.textContent = meta.label;
+        const threshold = document.createElement("span");
+        threshold.className = "sponsor-tier-legend-threshold";
+        threshold.textContent = meta.threshold;
+        btn.append(dot, label, threshold);
+        tierLegend.append(btn);
+        tierButtons.set(meta.id, btn);
+      }
+
+      const creditsBody = document.createElement("div");
+      creditsBody.className = "sponsor-credits-body";
+      creditsPanel.append(tierLegend, creditsBody);
+
+      let creditRowNodes: Array<{ tier: SponsorCreditTier; el: HTMLLIElement }> = [];
+      let filterEmptyEl: HTMLParagraphElement | null = null;
+      let hoveredTier: SponsorCreditTier | null = null;
+      let lockedTier: SponsorCreditTier | null = null;
+
+      const syncTierLinkage = (): void => {
+        const activeTier = hoveredTier ?? lockedTier;
+
+        for (const [tierId, btn] of tierButtons) {
+          const isFocused = activeTier === tierId;
+          const isLocked = lockedTier === tierId;
+          btn.classList.toggle("is-active", isFocused);
+          btn.classList.toggle("is-locked", isLocked);
+          btn.classList.toggle("is-dimmed", activeTier !== null && !isFocused);
+          btn.setAttribute("aria-pressed", String(isLocked));
+        }
+
+        const sliderTarget = activeTier ? tierButtons.get(activeTier) : undefined;
+        if (sliderTarget && sliderTarget.offsetWidth > 0) {
+          tierSlider.style.width = `${sliderTarget.offsetWidth}px`;
+          tierSlider.style.height = `${sliderTarget.offsetHeight}px`;
+          tierSlider.style.transform = `translate3d(${sliderTarget.offsetLeft}px, ${sliderTarget.offsetTop}px, 0)`;
+          tierSlider.dataset.tier = activeTier ?? "";
+          tierSlider.classList.add("is-visible");
+        } else {
+          tierSlider.classList.remove("is-visible");
+        }
+
+        // Link active tier directly to the 24-tick operating cost gauge above
+        gaugeTierOverride = activeTier;
+        syncCostFocus();
+
+        let visibleCount = 0;
+        for (const row of creditRowNodes) {
+          const matchesLocked = lockedTier === null || row.tier === lockedTier;
+          row.el.hidden = !matchesLocked;
+          if (matchesLocked) visibleCount++;
+          const highlightTier = hoveredTier ?? lockedTier;
+          const isMatch = highlightTier !== null && row.tier === highlightTier;
+          const isDimmed =
+            highlightTier !== null && row.tier !== highlightTier && lockedTier === null;
+          row.el.classList.toggle("is-tier-match", isMatch);
+          row.el.classList.toggle("is-tier-dimmed", isDimmed);
+        }
+
+        if (filterEmptyEl) {
+          filterEmptyEl.hidden = lockedTier === null || visibleCount > 0;
+        }
+      };
+
+      const renderCredits = (nextCredits: readonly SponsorCreditEntry[]): void => {
+        activeCredits = nextCredits;
+        const hasCredits = nextCredits.length > 0;
+
+        if (!userToggledCredits) {
+          creditsShell.classList.toggle("is-expanded", hasCredits);
+          creditsToggle.setAttribute("aria-expanded", String(hasCredits));
+          creditsPanel.hidden = !hasCredits;
+        }
+
+        openSeatBadge.hidden = hasCredits;
+
+        avatarStack.replaceChildren();
+        if (hasCredits) {
+          const previewLimit = nextCredits.length <= 6 ? nextCredits.length : 5;
+          const preview = nextCredits.slice(0, previewLimit);
+          for (const entry of preview) {
+            const tierKey: SponsorCreditTier = entry.tier ?? "coffee";
+            const av = document.createElement("span");
+            const hue = avatarHueForKey(entry.name || entry.github || "");
+            av.className = `sponsor-avatar sponsor-avatar--hue-${hue} sponsor-avatar--tier-${tierKey}`;
+            populateCreditAvatar(document, av, entry);
+            avatarStack.append(av);
+          }
+          if (nextCredits.length > previewLimit) {
+            const more = document.createElement("span");
+            more.className = "sponsor-avatar sponsor-avatar--more";
+            more.textContent = `+${nextCredits.length - previewLimit}`;
+            avatarStack.append(more);
+          }
+        } else {
+          for (let slot = 0; slot < 3; slot++) {
+            const av = document.createElement("span");
+            av.className = "sponsor-avatar is-open-seat";
+            av.textContent = slot === 0 ? "+" : "";
+            avatarStack.append(av);
+          }
+        }
+
+        creditRowNodes = [];
+        filterEmptyEl = null;
+        creditsBody.replaceChildren();
+
+        if (!hasCredits) {
+          const emptyHint = document.createElement("p");
+          emptyHint.className = "sponsor-credits-empty";
+          emptyHint.textContent = copy.creditsEmptyHint;
+          creditsBody.append(emptyHint);
+        } else {
+          const creditsList = document.createElement("ul");
+          creditsList.className = "sponsor-credits-list";
+
+          for (const entry of nextCredits) {
+            const item = document.createElement("li");
+            const tierKey: SponsorCreditTier = entry.tier ?? "coffee";
+            const tierLabel = tierMetaMap.get(tierKey)?.label ?? "";
+            item.className = `sponsor-credit-row sponsor-credit-row--${tierKey}`;
+            item.dataset.creditTier = tierKey;
+
+            const identityWrap = document.createElement("div");
+            identityWrap.className = "sponsor-credit-main";
+
+            const hue = avatarHueForKey(entry.name || entry.github || "");
+            const avatar = document.createElement("span");
+            avatar.className = `sponsor-credit-avatar sponsor-avatar--hue-${hue} sponsor-credit-avatar--${tierKey}`;
+            avatar.setAttribute("aria-hidden", "true");
+            populateCreditAvatar(document, avatar, entry);
+
+            const body = document.createElement("div");
+            body.className = "sponsor-credit-body";
+
+            const nameLine = document.createElement("div");
+            nameLine.className = "sponsor-credit-name-line";
+
+            const displayName = entry.name || `@${entry.github ?? ""}`;
+            if (entry.github) {
+              const link = document.createElement("a");
+              link.className = "sponsor-credit-name sponsor-credit-name--link";
+              link.href = `https://github.com/${encodeURIComponent(entry.github)}`;
+              link.target = "_blank";
+              link.rel = "noopener noreferrer";
+              link.textContent = displayName;
+              nameLine.append(link);
+            } else {
+              const nameEl = document.createElement("span");
+              nameEl.className = "sponsor-credit-name";
+              nameEl.textContent = displayName;
+              nameLine.append(nameEl);
+            }
+
+            if (tierLabel) {
+              const tierBadge = document.createElement("span");
+              tierBadge.className = `sponsor-credit-tier sponsor-credit-tier--${tierKey}`;
+              tierBadge.textContent = tierLabel;
+              nameLine.append(tierBadge);
+            }
+
+            if (entry.github) {
+              const handleLink = document.createElement("a");
+              handleLink.className = "sponsor-credit-github";
+              handleLink.href = `https://github.com/${encodeURIComponent(entry.github)}`;
+              handleLink.target = "_blank";
+              handleLink.rel = "noopener noreferrer";
+              handleLink.setAttribute("aria-label", `GitHub @${entry.github}`);
+              const handleText = document.createElement("span");
+              handleText.textContent = `@${entry.github}`;
+              handleLink.append(createGitHubBadgeIcon(document, 12), handleText);
+              nameLine.append(handleLink);
+            }
+
+            body.append(nameLine);
+
+            if (entry.message) {
+              const note = document.createElement("p");
+              note.className = "sponsor-credit-message";
+              note.textContent = entry.message;
+              body.append(note);
+            }
+
+            identityWrap.append(avatar, body);
+            item.append(identityWrap);
+
+            const aside = document.createElement("div");
+            aside.className = "sponsor-credit-aside";
+
+            if (entry.amount) {
+              const amountEl = document.createElement("span");
+              amountEl.className = `sponsor-credit-amount sponsor-credit-amount--${tierKey}`;
+              amountEl.textContent = entry.amount;
+              aside.append(amountEl);
+            }
+
+            if (entry.date) {
+              const dateEl = document.createElement("span");
+              dateEl.className = "sponsor-credit-date";
+              dateEl.textContent = entry.date;
+              aside.append(dateEl);
+            }
+
+            item.append(aside);
+            creditsList.append(item);
+            creditRowNodes.push({ tier: tierKey, el: item });
+          }
+
+          filterEmptyEl = document.createElement("p");
+          filterEmptyEl.className = "sponsor-credits-empty sponsor-credits-filter-empty";
+          filterEmptyEl.textContent = copy.creditsOpenSeatBadge;
+          filterEmptyEl.hidden = true;
+
+          creditsBody.append(creditsList, filterEmptyEl);
+        }
+
+        syncTierLinkage();
+      };
+
+      renderCredits(credits);
+
+      creditsToggle.addEventListener("click", () => {
+        userToggledCredits = true;
+        const expanded = Boolean(creditsPanel.hidden);
+        creditsPanel.hidden = !expanded;
+        creditsShell.classList.toggle("is-expanded", expanded);
+        creditsToggle.setAttribute("aria-expanded", String(expanded));
+        if (expanded) syncTierLinkage();
+      });
+
+      creditsShell.append(creditsToggle, creditsPanel);
+
+      if (resolvedRemoteUrl) {
+        void fetchRemoteSponsorCredits(resolvedRemoteUrl, context.signal, options.fetchImpl).then(
+          (remoteCredits) => {
+            if (disposed || context.signal.aborted || !remoteCredits) return;
+            if (creditsFingerprint(remoteCredits) === creditsFingerprint(activeCredits)) return;
+            renderCredits(remoteCredits);
+          },
+        );
+      }
+
+      // ================= Compact Commercial Sponsorship Shell =================
+      const commercialShell = document.createElement("section");
+      commercialShell.className = "sponsor-shell sponsor-commercial-shell";
+
+      const commercialPanel = document.createElement("div");
+      commercialPanel.className = "sponsor-panel sponsor-commercial-panel";
+
+      const commercialLead = document.createElement("div");
+      commercialLead.className = "sponsor-commercial-lead";
 
       const commercialIcon = document.createElement("span");
       commercialIcon.className = "sponsor-commercial-icon";
       commercialIcon.setAttribute("aria-hidden", "true");
-      commercialIcon.append(createRendererSettingsIcon("handshake", 16));
+      commercialIcon.append(createRendererSettingsIcon("handshake", 15));
+
+      const commercialText = document.createElement("div");
+      commercialText.className = "sponsor-commercial-text";
 
       const commercialTitle = document.createElement("h3");
       commercialTitle.className = "sponsor-card-title";
       commercialTitle.textContent = copy.commercialTitle;
 
-      commercialHeader.append(commercialIcon, commercialTitle);
-
       const commercialDesc = document.createElement("p");
       commercialDesc.className = "sponsor-commercial-desc";
       commercialDesc.textContent = copy.commercialDescription;
 
-      // Sleek channel switcher (Email / WeChat) + Kettu-style single-line recessed copy bar
+      commercialText.append(commercialTitle, commercialDesc);
+      commercialLead.append(commercialIcon, commercialText);
+
       type ContactChannel = "email" | "wechat";
       let activeChannel: ContactChannel = "email";
 
@@ -787,6 +828,12 @@ export function createSponsorSettingsPage(
       channelSwitch.className = "sponsor-channel-switch";
       channelSwitch.setAttribute("role", "tablist");
       channelSwitch.setAttribute("aria-label", copy.contactChannelAriaLabel);
+      channelSwitch.style.setProperty("--sp-channel-index", "0");
+
+      const channelIndicator = document.createElement("span");
+      channelIndicator.className = "sponsor-channel-indicator";
+      channelIndicator.setAttribute("aria-hidden", "true");
+      channelSwitch.append(channelIndicator);
 
       const emailTab = document.createElement("button");
       emailTab.type = "button";
@@ -844,6 +891,7 @@ export function createSponsorSettingsPage(
         if (activeChannel === next) return;
         activeChannel = next;
         const isEmail = next === "email";
+        channelSwitch.style.setProperty("--sp-channel-index", isEmail ? "0" : "1");
         emailTab.classList.toggle("is-active", isEmail);
         emailTab.setAttribute("aria-selected", String(isEmail));
         wechatTab.classList.toggle("is-active", !isEmail);
@@ -861,7 +909,6 @@ export function createSponsorSettingsPage(
       wechatTab.addEventListener("click", () => selectChannel("wechat"));
 
       copyButton.addEventListener("click", () => {
-        triggerSurgeBurst();
         copyStatus.hidden = true;
         void copyTextToClipboard(document, activeContactValue()).then((ok) => {
           if (context.signal.aborted || disposed) return;
@@ -882,242 +929,46 @@ export function createSponsorSettingsPage(
       copyBar.append(contactValue, copyButton);
       contactSection.append(channelSwitch, copyBar, copyStatus);
 
-      commercialTop.append(commercialHeader, commercialDesc, contactSection);
+      const commercialRow = document.createElement("div");
+      commercialRow.className = "sponsor-commercial-row";
+      commercialRow.append(commercialLead, contactSection);
 
-      // Footer thanks + interactive coffee cheer button
-      const thanksRow = document.createElement("div");
-      thanksRow.className = "sponsor-thanks-row";
+      commercialPanel.append(commercialRow);
 
-      const thanksCopy = document.createElement("div");
-      thanksCopy.className = "sponsor-thanks-copy";
+      const thanksFoot = document.createElement("p");
+      thanksFoot.className = "sponsor-thanks-foot";
       const thanksHeart = document.createElement("span");
       thanksHeart.className = "sponsor-thanks-heart";
       thanksHeart.setAttribute("aria-hidden", "true");
-      thanksHeart.append(createRendererSettingsIcon("heart", 14));
+      thanksHeart.append(createRendererSettingsIcon("heart", 12));
       const thanksText = document.createElement("span");
       thanksText.textContent = copy.thanksFooter;
-      thanksCopy.append(thanksHeart, thanksText);
+      thanksFoot.append(thanksHeart, thanksText);
 
-      const cheerWrap = document.createElement("div");
-      cheerWrap.className = "sponsor-cheer-wrap";
+      commercialShell.append(commercialPanel, thanksFoot);
 
-      const particleLayer = document.createElement("div");
-      particleLayer.className = "sponsor-particle-layer";
-      particleLayer.setAttribute("aria-hidden", "true");
-
-      const cheerButton = document.createElement("button");
-      cheerButton.type = "button";
-      cheerButton.className = "sponsor-cheer-btn";
-      cheerButton.setAttribute("aria-label", copy.cheerAriaLabel);
-
-      const cheerIconWrap = document.createElement("span");
-      cheerIconWrap.className = "sponsor-cheer-icon";
-      cheerIconWrap.setAttribute("aria-hidden", "true");
-      cheerIconWrap.append(createCoffeeCupIcon(document, 14));
-
-      const cheerLabel = document.createElement("span");
-      cheerLabel.textContent = copy.cheerIdleLabel;
-
-      const cheerCountEl = document.createElement("span");
-      cheerCountEl.className = "sponsor-cheer-count";
-      cheerCountEl.hidden = true;
-
-      cheerButton.append(cheerIconWrap, cheerLabel, cheerCountEl);
-      cheerWrap.append(particleLayer, cheerButton);
-
-      let cheerCount = 0;
-
-      const spawnCheerParticles = (): void => {
-        const ripple = document.createElement("span");
-        ripple.className = "sponsor-cheer-ripple";
-        particleLayer.append(ripple);
-        schedule(() => ripple.remove(), 750);
-
-        for (const spec of PARTICLE_PRESETS) {
-          const jitterX = (Math.random() - 0.5) * 14;
-          const jitterY = (Math.random() - 0.5) * 10;
-          const particle = document.createElement("span");
-          particle.className = "sponsor-particle";
-          particle.style.setProperty("--tx", `${(spec.tx + jitterX).toFixed(1)}px`);
-          particle.style.setProperty("--ty", `${(spec.ty + jitterY).toFixed(1)}px`);
-          particle.style.setProperty("--p-size", `${spec.size}px`);
-          particle.style.setProperty("--p-rot", `${spec.rot}deg`);
-          particle.style.setProperty("--p-delay", `${spec.delay}ms`);
-          particle.style.setProperty("--p-dur", `${spec.dur}ms`);
-          particle.style.setProperty("--p-scale", String(spec.scale));
-          particle.style.setProperty("--p-color", spec.color);
-          particle.append(createParticleSvg(document, spec.kind));
-          particleLayer.append(particle);
-          schedule(() => particle.remove(), PARTICLE_CLEANUP_MS);
-        }
-      };
-
-      const triggerCostWave = (): void => {
-        for (let index = 0; index < costNodes.length; index++) {
-          const node = costNodes[index];
-          if (!node) continue;
-          schedule(() => {
-            node.root.classList.remove("is-wave-lit");
-            void node.root.offsetWidth;
-            node.root.classList.add("is-wave-lit");
-            schedule(() => node.root.classList.remove("is-wave-lit"), CHEER_WAVE_DURATION_MS);
-          }, index * CHEER_WAVE_STEP_MS);
-        }
-      };
-
-      cheerButton.addEventListener("click", () => {
-        cheerCount += 1;
-        cheerButton.classList.add("is-active");
-        cheerLabel.textContent = copy.cheerActivePrefix;
-        cheerCountEl.textContent = `×${cheerCount}`;
-        cheerCountEl.hidden = false;
-
-        cheerButton.classList.remove("is-bouncing");
-        cheerCountEl.classList.remove("is-popping");
-        heroCard.classList.remove("is-cheered");
-        void cheerButton.offsetWidth;
-        cheerButton.classList.add("is-bouncing");
-        cheerCountEl.classList.add("is-popping");
-        heroCard.classList.add("is-cheered");
-
-        schedule(() => cheerButton.classList.remove("is-bouncing"), 520);
-        schedule(() => cheerCountEl.classList.remove("is-popping"), 420);
-        schedule(() => heroCard.classList.remove("is-cheered"), 620);
-
-        spawnCheerParticles();
-        triggerCostWave();
-        triggerSurgeBurst();
-      });
-
-      thanksRow.append(thanksCopy, cheerWrap);
-      commercialCard.append(commercialTop, thanksRow);
-
-      channelsGrid.append(personalCard, commercialCard);
-
-      // ================= Collapsible Sponsor Credits Bar =================
-      const creditsCard = document.createElement("section");
-      creditsCard.className = "sponsor-credits-card";
-
-      const creditsPanelId = `sponsor-credits-panel-${uid}`;
-      const creditsToggle = document.createElement("button");
-      creditsToggle.type = "button";
-      creditsToggle.className = "sponsor-credits-toggle";
-      creditsToggle.dataset.sponsorCreditsToggle = "true";
-      creditsToggle.setAttribute("aria-expanded", "false");
-      creditsToggle.setAttribute("aria-controls", creditsPanelId);
-
-      const creditsTitleGroup = document.createElement("span");
-      creditsTitleGroup.className = "sponsor-credits-title-group";
-
-      const creditsIcon = document.createElement("span");
-      creditsIcon.className = "sponsor-credits-icon";
-      creditsIcon.setAttribute("aria-hidden", "true");
-      creditsIcon.append(createRendererSettingsIcon("sparkles", 14));
-
-      const creditsTitle = document.createElement("span");
-      creditsTitle.className = "sponsor-credits-title";
-      creditsTitle.textContent = copy.creditsTitle;
-
-      const creditsSubtitle = document.createElement("span");
-      creditsSubtitle.className = "sponsor-credits-subtitle";
-      creditsSubtitle.textContent = copy.creditsSubtitle;
-
-      creditsTitleGroup.append(creditsIcon, creditsTitle);
-      if (credits.length > 0) {
-        const creditsCount = document.createElement("span");
-        creditsCount.className = "sponsor-credits-count";
-        creditsCount.textContent = String(credits.length);
-        creditsTitleGroup.append(creditsCount);
-      }
-      creditsTitleGroup.append(creditsSubtitle);
-
-      creditsToggle.append(creditsTitleGroup, createChevronDownIcon(document, 14));
-
-      const creditsPanel = document.createElement("div");
-      creditsPanel.id = creditsPanelId;
-      creditsPanel.className = "sponsor-credits-panel";
-      creditsPanel.hidden = true;
-
-      if (credits.length === 0) {
-        const emptyHint = document.createElement("p");
-        emptyHint.className = "sponsor-credits-empty";
-        emptyHint.textContent = copy.creditsEmptyHint;
-        creditsPanel.append(emptyHint);
-      } else {
-        const creditsList = document.createElement("ul");
-        creditsList.className = "sponsor-credits-list";
-        for (const entry of credits) {
-          const item = document.createElement("li");
-          item.className = "sponsor-credits-item";
-          if (entry.github) {
-            const link = document.createElement("a");
-            link.className = "sponsor-credits-pill sponsor-credits-pill--link";
-            link.href = `https://github.com/${encodeURIComponent(entry.github)}`;
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            link.textContent = entry.name || `@${entry.github}`;
-            item.append(link);
-          } else {
-            const pill = document.createElement("span");
-            pill.className = "sponsor-credits-pill";
-            pill.textContent = entry.name;
-            item.append(pill);
-          }
-          creditsList.append(item);
-        }
-        creditsPanel.append(creditsList);
-      }
-
-      creditsToggle.addEventListener("click", () => {
-        const expanded = Boolean(creditsPanel.hidden);
-        creditsPanel.hidden = !expanded;
-        creditsCard.classList.toggle("is-expanded", expanded);
-        creditsToggle.setAttribute("aria-expanded", String(expanded));
-      });
-
-      creditsCard.append(creditsToggle, creditsPanel);
-
-      page.append(header, heroCard, channelsGrid, creditsCard);
+      page.append(header, heroShell, creditsShell, commercialShell);
       context.content.append(page);
 
-      // ================= Linkage Event Listeners =================
+      // ================= Interactive Cost-Gauge & Tier-Ledger Hover Linkages =================
       const cleanups: Array<() => void> = [];
-
-      const bindHoverLink = (target: HTMLElement, onActiveChange?: (active: boolean) => void) => {
-        let active = false;
-        const enter = (): void => {
-          if (active) return;
-          active = true;
-          hoverSources += 1;
-          onActiveChange?.(true);
-          syncLinkedState();
-        };
-        const leave = (): void => {
-          if (!active) return;
-          active = false;
-          hoverSources = Math.max(0, hoverSources - 1);
-          onActiveChange?.(false);
-          syncLinkedState();
-        };
-        target.addEventListener("mouseenter", enter);
-        target.addEventListener("mouseleave", leave);
-        cleanups.push(() => {
-          target.removeEventListener("mouseenter", enter);
-          target.removeEventListener("mouseleave", leave);
+      if (typeof ResizeObserver === "function") {
+        const resizeObserver = new ResizeObserver(() => {
+          syncTierLinkage();
         });
-      };
-
-      bindHoverLink(personalCard, (active) => personalCard.classList.toggle("is-active", active));
-      bindHoverLink(commercialCard);
-
-      for (let index = 0; index < costNodes.length; index++) {
-        const node = costNodes[index];
-        if (!node) continue;
+        resizeObserver.observe(tierLegend);
+        cleanups.push(() => resizeObserver.disconnect());
+      }
+      for (const node of costNodes) {
         const enter = (): void => {
-          hoveredLaneIndex = index;
+          focusedCostId = node.item.id;
+          syncCostFocus();
         };
         const leave = (): void => {
-          if (hoveredLaneIndex === index) hoveredLaneIndex = null;
+          if (focusedCostId === node.item.id) {
+            focusedCostId = null;
+            syncCostFocus();
+          }
         };
         node.root.addEventListener("mouseenter", enter);
         node.root.addEventListener("mouseleave", leave);
@@ -1127,273 +978,41 @@ export function createSponsorSettingsPage(
         });
       }
 
-      // ================= Wire Geometry & Precision Anchor Alignment =================
-      const layoutWires = (): void => {
-        if (disposed || typeof topology.getBoundingClientRect !== "function") return;
-        const frameRect = topology.getBoundingClientRect();
-        if (!frameRect.width || !frameRect.height) return;
-
-        wiresSvg.setAttribute("viewBox", `0 0 ${frameRect.width} ${frameRect.height}`);
-
-        const relBox = (el: Element) => {
-          const r = el.getBoundingClientRect();
-          return {
-            x: r.left - frameRect.left + r.width / 2,
-            y: r.top - frameRect.top + r.height / 2,
-            l: r.left - frameRect.left,
-            r: r.right - frameRect.left,
-            t: r.top - frameRect.top,
-            b: r.bottom - frameRect.top,
-          };
+      for (const [tierId, btn] of tierButtons) {
+        const enter = (): void => {
+          hoveredTier = tierId;
+          syncTierLinkage();
         };
-
-        const vertical = ownerWindow?.getComputedStyle?.(topology)?.flexDirection === "column";
-        const orig = relBox(hubOutDot);
-        const startPt = vertical ? { x: orig.x, y: orig.b - 1 } : { x: orig.r - 1, y: orig.y };
-
-        for (let index = 0; index < wires.length; index++) {
-          const wire = wires[index];
-          const node = costNodes[index];
-          if (!wire || !node) continue;
-          const dest = relBox(node.inDot);
-          const endPt = vertical ? { x: dest.x, y: dest.t + 1 } : { x: dest.l + 1, y: dest.y };
-
-          let d: string;
-          if (!vertical) {
-            const dx = Math.max(24, (endPt.x - startPt.x) * 0.54);
-            d = `M${startPt.x.toFixed(2)} ${startPt.y.toFixed(2)} C${(startPt.x + dx).toFixed(2)} ${startPt.y.toFixed(2)} ${(endPt.x - dx).toFixed(2)} ${endPt.y.toFixed(2)} ${endPt.x.toFixed(2)} ${endPt.y.toFixed(2)}`;
-          } else {
-            const dy = Math.max(18, (endPt.y - startPt.y) * 0.54);
-            d = `M${startPt.x.toFixed(2)} ${startPt.y.toFixed(2)} C${startPt.x.toFixed(2)} ${(startPt.y + dy).toFixed(2)} ${endPt.x.toFixed(2)} ${(endPt.y - dy).toFixed(2)} ${endPt.x.toFixed(2)} ${endPt.y.toFixed(2)}`;
+        const leave = (): void => {
+          if (hoveredTier === tierId) {
+            hoveredTier = null;
+            syncTierLinkage();
           }
-
-          wire.base.setAttribute("d", d);
-          wire.comet.setAttribute("d", d);
-          wire.length =
-            typeof wire.base.getTotalLength === "function" ? wire.base.getTotalLength() : 0;
-        }
-      };
-
-      const renderComet = (wire: WireNodes, progress: number, boost: boolean): void => {
-        if (!wire.length || progress <= 0 || progress >= 1) {
-          wire.comet.style.opacity = "0";
-          wire.head.style.opacity = "0";
-          wire.halo.style.opacity = "0";
-          return;
-        }
-        const headDist = cubicEaseInOut(progress) * wire.length;
-        const maxTail = boost ? COMET_TAIL_LENGTH * 1.18 : COMET_TAIL_LENGTH;
-        const tailLen = Math.min(maxTail, headDist);
-        if (tailLen < 0.8 || typeof wire.base.getPointAtLength !== "function") {
-          wire.comet.style.opacity = "0";
-          wire.head.style.opacity = "0";
-          wire.halo.style.opacity = "0";
-          return;
-        }
-        const tailPt = wire.base.getPointAtLength(headDist - tailLen);
-        const headPt = wire.base.getPointAtLength(headDist);
-        wire.comet.style.strokeDasharray = `${tailLen.toFixed(2)} ${(wire.length + maxTail).toFixed(2)}`;
-        wire.comet.style.strokeDashoffset = String(-(headDist - tailLen));
-        wire.grad.setAttribute("x1", tailPt.x.toFixed(2));
-        wire.grad.setAttribute("y1", tailPt.y.toFixed(2));
-        wire.grad.setAttribute("x2", headPt.x.toFixed(2));
-        wire.grad.setAttribute("y2", headPt.y.toFixed(2));
-
-        const fadeIn = progress < 0.08 ? progress / 0.08 : 1;
-        const fadeOut = progress > 0.9 ? (1 - progress) / 0.1 : 1;
-        const alpha = Math.min(fadeIn, fadeOut);
-        wire.comet.style.opacity = alpha.toFixed(3);
-        wire.head.style.opacity = alpha.toFixed(3);
-        wire.halo.style.opacity = ((boost ? 0.28 : 0.19) * alpha).toFixed(3);
-        wire.head.setAttribute("r", boost ? "3.4" : "2.9");
-        wire.halo.setAttribute("r", boost ? "10" : "8");
-        wire.head.setAttribute("cx", headPt.x.toFixed(2));
-        wire.head.setAttribute("cy", headPt.y.toFixed(2));
-        wire.halo.setAttribute("cx", headPt.x.toFixed(2));
-        wire.halo.setAttribute("cy", headPt.y.toFixed(2));
-      };
-
-      const renderRipple = (el: HTMLSpanElement, progress: number, boost: boolean): void => {
-        if (progress <= 0 || progress >= 1) {
-          el.style.opacity = "0";
-          el.style.transform = "scale(1)";
-          return;
-        }
-        const eased = 1 - Math.pow(1 - progress, 2);
-        const scale = 1 + eased * (boost ? 0.62 : 0.52);
-        const opacity = (1 - eased) * (boost ? 0.72 : 0.56);
-        el.style.opacity = opacity.toFixed(3);
-        el.style.transform = `scale(${scale.toFixed(3)})`;
-      };
-
-      // ================= Animation Loop =================
-      let ambientElapsed = 0.75;
-      let outerAngle = 14;
-      let innerAngle = -8;
-      let currentSpeed = 12;
-      let lastTimestamp = 0;
-      let rafId: number | null = null;
-
-      const renderStaticReducedMotion = (): void => {
-        outerRingGroup.setAttribute("transform", "rotate(18 56 56)");
-        innerRingGroup.setAttribute("transform", "rotate(-12 56 56)");
-        for (let index = 0; index < wires.length; index++) {
-          const wire = wires[index];
-          const node = costNodes[index];
-          if (!wire || !node) continue;
-          renderComet(wire, -1, false);
-          renderRipple(node.ripple, -1, false);
-          wire.base.classList.add("is-lit");
-          node.inDot.classList.add("is-lit");
-          node.root.classList.remove("is-energized");
-        }
-      };
-
-      const renderFrame = (dt: number): void => {
-        if (wires.some((w) => w.length === 0)) {
-          layoutWires();
-        }
-
-        const targetSpeed = linkedActive ? 74 : 11;
-        currentSpeed += (targetSpeed - currentSpeed) * Math.min(1, dt * 6.5);
-        outerAngle = (outerAngle + currentSpeed * dt) % 360;
-        innerAngle = (innerAngle - currentSpeed * 0.58 * dt) % 360;
-        outerRingGroup.setAttribute("transform", `rotate(${outerAngle.toFixed(2)} 56 56)`);
-        innerRingGroup.setAttribute("transform", `rotate(${innerAngle.toFixed(2)} 56 56)`);
-
-        if (linkedActive) {
-          linkedElapsed = (linkedElapsed + dt) % LINKED_WAVE_SECONDS;
-
-          for (let index = 0; index < wires.length; index++) {
-            const wire = wires[index];
-            const node = costNodes[index];
-            const dep = LINKED_DEPARTURES[index] ?? 0;
-            if (!wire || !node) continue;
-
-            const prog = (linkedElapsed - dep) / LINKED_TRAVEL_SECONDS;
-            renderComet(wire, prog, true);
-            wire.base.classList.add("is-lit");
-            node.inDot.classList.add("is-lit");
-            node.root.classList.add("is-energized");
-
-            const arr = dep + LINKED_TRAVEL_SECONDS;
-            const sinceArr =
-              linkedElapsed >= arr
-                ? linkedElapsed - arr
-                : linkedElapsed + (LINKED_WAVE_SECONDS - arr);
-            renderRipple(node.ripple, sinceArr / RIPPLE_SECONDS, true);
-          }
-
-          hubStage.classList.add("is-pulse");
-          hubOutDot.classList.add("is-pulse");
-          return;
-        }
-
-        ambientElapsed = (ambientElapsed + dt) % AMBIENT_CYCLE_SECONDS;
-        let dispatching = false;
-
-        for (let index = 0; index < wires.length; index++) {
-          const wire = wires[index];
-          const node = costNodes[index];
-          const dep = AMBIENT_DEPARTURES[index] ?? 0;
-          if (!wire || !node) continue;
-
-          const prog = (ambientElapsed - dep) / AMBIENT_TRAVEL_SECONDS;
-          const isLaneHovered = hoveredLaneIndex === index;
-          renderComet(wire, prog, isLaneHovered);
-
-          if (ambientElapsed >= dep && ambientElapsed < dep + 0.32) {
-            dispatching = true;
-          }
-
-          const arr = dep + AMBIENT_TRAVEL_SECONDS;
-          const sinceArr = ambientElapsed - arr;
-          const energized = isLaneHovered || (sinceArr >= 0 && sinceArr < ARRIVAL_ENERGIZE_SECONDS);
-          const railLit =
-            isLaneHovered || (ambientElapsed >= dep + 0.25 && ambientElapsed < arr + 1.65);
-
-          wire.base.classList.toggle("is-lit", railLit);
-          node.inDot.classList.toggle("is-lit", energized);
-          node.root.classList.toggle("is-energized", energized);
-          renderRipple(
-            node.ripple,
-            sinceArr >= 0 && sinceArr < RIPPLE_SECONDS ? sinceArr / RIPPLE_SECONDS : -1,
-            false,
-          );
-        }
-
-        hubStage.classList.toggle("is-pulse", dispatching);
-        hubOutDot.classList.toggle("is-pulse", dispatching);
-      };
-
-      const reduceMotionQuery =
-        typeof ownerWindow?.matchMedia === "function"
-          ? ownerWindow.matchMedia("(prefers-reduced-motion: reduce)")
-          : null;
-
-      const stopLoop = (): void => {
-        if (rafId !== null) {
-          ownerWindow?.cancelAnimationFrame?.(rafId);
-          rafId = null;
-        }
-      };
-
-      const tick = (timestamp: number): void => {
-        if (disposed) return;
-        const dt = lastTimestamp ? Math.min(0.08, (timestamp - lastTimestamp) / 1000) : 0;
-        lastTimestamp = timestamp;
-        renderFrame(dt);
-        if (ownerWindow?.requestAnimationFrame) {
-          rafId = ownerWindow.requestAnimationFrame(tick);
-        }
-      };
-
-      const startLoop = (): void => {
-        if (disposed) return;
-        stopLoop();
-        lastTimestamp = 0;
-        if (reduceMotionQuery?.matches || !ownerWindow?.requestAnimationFrame) {
-          layoutWires();
-          renderStaticReducedMotion();
-        } else {
-          layoutWires();
-          renderFrame(0);
-          rafId = ownerWindow.requestAnimationFrame(tick);
-        }
-      };
-
-      let resizeObserver: ResizeObserver | null = null;
-      if (typeof ownerWindow?.ResizeObserver === "function") {
-        resizeObserver = new ownerWindow.ResizeObserver(layoutWires);
-        resizeObserver.observe(topology);
-      }
-
-      if (document.fonts?.ready && typeof document.fonts.ready.then === "function") {
-        void document.fonts.ready.then(() => {
-          if (!disposed) layoutWires();
+        };
+        const click = (): void => {
+          lockedTier = lockedTier === tierId ? null : tierId;
+          syncTierLinkage();
+        };
+        btn.addEventListener("mouseenter", enter);
+        btn.addEventListener("mouseleave", leave);
+        btn.addEventListener("focus", enter);
+        btn.addEventListener("blur", leave);
+        btn.addEventListener("click", click);
+        cleanups.push(() => {
+          btn.removeEventListener("mouseenter", enter);
+          btn.removeEventListener("mouseleave", leave);
+          btn.removeEventListener("focus", enter);
+          btn.removeEventListener("blur", leave);
+          btn.removeEventListener("click", click);
         });
       }
 
-      const onMotionChange = (): void => startLoop();
-      reduceMotionQuery?.addEventListener?.("change", onMotionChange);
-      startLoop();
-
       return () => {
         disposed = true;
-        stopLoop();
-        resizeObserver?.disconnect();
-        resizeObserver = null;
-        reduceMotionQuery?.removeEventListener?.("change", onMotionChange);
         for (const cleanup of cleanups) cleanup();
-        for (const timer of activeTimers) clearTimeout(timer);
-        activeTimers.clear();
         if (copyTimer !== undefined) {
           clearTimeout(copyTimer);
           copyTimer = undefined;
-        }
-        if (burstTimer !== undefined) {
-          clearTimeout(burstTimer);
-          burstTimer = undefined;
         }
       };
     },

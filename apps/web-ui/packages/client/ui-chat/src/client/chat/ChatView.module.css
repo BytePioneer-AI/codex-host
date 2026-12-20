@@ -29,7 +29,7 @@
      stays exactly 32px narrower than the input card (the shared width rule).
      Exposed as a custom property so wide markdown tables compute the exact
      transcript content width from `--dsh-chat-viewport-width` published by
-     `ChatViewport`. */
+     `WideTableRegistry`. */
   --dsh-chat-scroll-pad-x: calc(var(--dsh-composer-side-clearance, 0px) + 16px);
   /* Stop scrollport-external layout variables (consumed by TurnNavigator,
      toBottomSlot, and width handles outside `.scroll`) from propagating into
@@ -40,29 +40,48 @@
   padding: 16px var(--dsh-chat-scroll-pad-x);
 }
 
-.root[data-chat-following-tail] .scroll,
-:global([data-conversation-scroll][data-chat-following-tail]) {
+/* Virtualized primary Chat owns its own scrollport directly inside the
+   non-scrolling host: vertical padding is supplied solely by TanStack Virtual's
+   `paddingStart` / `paddingEnd` spacers (zero double-counting), and native
+   `overflow-anchor` is disabled in both following and released modes so
+   TanStack Virtual / `follow-policy` remain the sole geometry owners. */
+.frame[data-chat-virtualized] .scroll {
+  position: relative;
+  padding: 0 var(--dsh-chat-scroll-pad-x);
+  scrollbar-gutter: stable;
   overflow-anchor: none;
+  scroll-behavior: auto;
 }
 
-:global([data-conversation-scroll]) .frame,
-:global([data-conversation-scroll]) .root {
-  flex: 0 0 auto;
-  min-height: auto;
-  height: auto;
+/* Out-of-flow older-history sentinel: never shifts transcript flow
+   when loading labels appear/disappear or when history exhausts. */
+.olderSentinel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 4;
 }
 
-:global([data-conversation-scroll]) .scroll {
-  overflow-x: clip;
-  overflow-y: visible;
-  flex: 0 0 auto;
-  min-height: auto;
+.olderSentinel .older {
+  padding: 0;
+  pointer-events: auto;
+}
+
+.frame[data-chat-virtualized] .scroll::-webkit-scrollbar-track {
+  margin: 2px;
 }
 
 /* Message column: shared chat width (ConversationRoot --dsh-chat-content-width),
    centered on the same axis as the input box (which caps at chat + 16px); the
    scroller itself stays full-bleed. */
 .column {
+  position: relative;
   max-width: var(--dsh-chat-content-width);
   width: 100%;
   margin: 0 auto;
@@ -70,36 +89,50 @@
   flex-direction: column;
 }
 
-/* When ChatView owns its own overflow scroller (outside [data-conversation-scroll]),
-   promote `.column` on Apple WebKit so scrolled-contents stays non-drawing and
-   does not leak WKCompositingLayer/CAIOSurface backing stores across switches. */
+/* Promote `.column` on Apple WebKit so scrolled-contents stays non-drawing and
+   does not leak WKCompositingLayer/CAIOSurface backing stores across switches
+   while preserving `position: sticky` and `position: fixed` semantics. */
 @supports (font: -apple-system-body) {
-  .root:not(:global([data-conversation-scroll]) *) .scroll > .column {
+  .scroll > .column {
     will-change: opacity;
   }
 }
 
-/* `hidden="until-found"` retains a zero-height box so browser find can reveal
-   its subtree. Direct Chat Node Seats and auxiliary rows share one flow;
-   hidden and genuinely empty Seats do not contribute spacing.
-   Empty slot wrappers are tracked via `[data-chat-empty]` rather than `:has()`.
-   Avoids O(N²) general-sibling (`~`) matching across long flat columns. */
-.column > :where(:not([hidden]):not(.flowItem:is(:empty, [data-chat-empty]))) {
+.topChrome {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+}
+
+.topChrome:empty {
+  display: none;
+}
+
+.virtualRow {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+/* Direct-flow spacing for non-virtualized transcripts (ReadOnlyChatView / Side Chat). */
+.frame:not([data-chat-virtualized])
+  .column
+  > :where(:not([hidden]):not(.flowItem:is(:empty, [data-chat-empty]))) {
   margin-top: var(--dsh-chat-flow-gap, 6px);
 }
 
-.column > :first-child,
-.column > [data-chat-first-visible] {
+.frame:not([data-chat-virtualized]) .column > :first-child {
   margin-top: 0;
 }
 
 /* Process rows sit 6px apart; an Assistant response is separated from its
    neighbours by 12px. */
-.flowItem[data-chat-group-part="response"] {
+.frame:not([data-chat-virtualized]) .flowItem[data-chat-group-part="response"] {
   --dsh-chat-flow-gap: 12px;
 }
 
-.column
+.frame:not([data-chat-virtualized])
+  .column
   > [data-chat-group-part="response"]:not([hidden]):not(:is(:empty, [data-chat-empty]))
   + :not([hidden]):not(.flowItem:is(:empty, [data-chat-empty])):not(.running) {
   --dsh-chat-flow-gap: 12px;
@@ -108,30 +141,13 @@
 /* Settled-flow identity boundary. */
 .flowItem {
   min-width: 0;
-  contain: layout style;
-}
-
-/* Skip off-screen layout/paint for settled transcript items; lifted synchronously
-   on Cmd/Ctrl+F (`data-chat-find-expanded`) for exact find-in-page scroll jumps.
-   Rows containing wide markdown tables (`data-chat-wide-table`) stay exempt so
-   implicit paint containment never clips `.md-table-wide` horizontal breakout. */
-.scroll:not([data-chat-find-expanded])
-  .flowItem:not(:is([hidden], [data-chat-empty], [data-chat-wide-table])) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 96px;
-}
-
-/* Keep the trailing screenful at exact intrinsic height so landing at the floor
-   measures real heights instead of placeholder stubs. */
-.scroll .column > .flowItem:nth-last-child(-n + 12):not([hidden]):not([data-chat-empty]) {
-  content-visibility: visible;
-  contain-intrinsic-size: none;
 }
 
 /* The Turn header has 16px clearance from its input and following content. */
-.flowItem[data-chat-flow-kind="turn-process"],
-.flowItem[data-turn-process-answer],
-.column
+.frame:not([data-chat-virtualized]) .flowItem[data-chat-flow-kind="turn-process"],
+.frame:not([data-chat-virtualized]) .flowItem[data-turn-process-answer],
+.frame:not([data-chat-virtualized])
+  .column
   > [data-chat-flow-kind="turn-process"]
   + :not([hidden]):not(.flowItem:is(:empty, [data-chat-empty])):not(.running) {
   --dsh-chat-flow-gap: 16px;
@@ -146,9 +162,6 @@
 .callRow {
   border-radius: var(--dsw-radius-sm);
 }
-
-/* Selection still sets data-selected for details linkage; no outline —
-   tool rows match Think chrome (no selected ring). */
 
 .syncing {
   display: flex;
@@ -190,9 +203,11 @@
   animation: runningReveal 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* The last visible row before the status must contain output, not an input.
-   Hidden and empty seats do not separate a user message from the status. */
-.column
+/* Virtualized Chat passes the explicit data attribute; non-virtualized views
+   derive the divider from direct DOM siblings. */
+.running[data-running-divider] > .runningDivider,
+.frame:not([data-chat-virtualized])
+  .column
   > :nth-last-child(2 of :not([hidden]):not(.flowItem:is(:empty, [data-chat-empty]))):is(
     .flowItem:not([data-chat-flow-kind="user"]):not([data-chat-flow-kind="steering"]):not(
         [data-chat-flow-kind="turn-trigger"]
@@ -223,6 +238,15 @@
 .runningText {
   min-width: 0;
   font-variant-numeric: tabular-nums;
+}
+
+.runningProgress {
+  margin-top: 2px;
+  color: color-mix(in srgb, currentColor 78%, transparent);
+  font-size: calc(var(--dsh-content-font-size, 13px) - 3px);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .runningIcon {
@@ -357,49 +381,40 @@
   opacity: 0.6;
 }
 
-/* Floating controls sit outside the clipped transcript. A standalone Chat
-   anchors them to its frame; the shared host supplies the sticky scrollport. */
+/* Floating return-to-bottom control sits outside the clipped transcript inside `.frame`. */
 .toBottomSlot {
   position: absolute;
   right: 0;
-  bottom: 16px;
+  bottom: 14px;
   left: 0;
-  /* Above transcript sticky chrome (CodeBlock banners 6, the pinned compaction
-     header and turn rail 7) and below the composer seat (9, ui-conversation
-     ConversationRoot), so upward menus opened from the composer cover this
-     control. At rest the control sits 16px above the input card. */
+  /* Above transcript sticky chrome (CodeBlock banners 6, pinned compaction
+     header and turn rail 7) and below the composer seat (9, ConversationRoot),
+     so upward menus opened from the composer cover this control. */
   z-index: 8;
   height: 0;
   display: flex;
-  justify-content: flex-end;
-  padding-right: max(
-    calc(var(--dsh-composer-side-clearance) + 16px),
-    calc((100% - var(--dsh-chat-content-width)) / 2)
-  );
+  justify-content: center;
   pointer-events: none;
   -webkit-user-select: none;
   user-select: none;
 }
 
-:global([data-conversation-scroll]) .toBottomSlot {
-  position: sticky;
-  /* Clears the sticky composer stack (docks + input card + stats): the live
-     height rides --dsh-composer-height (ConversationRoot's seat observer) so
-     the control follows a growing textarea; the fallback covers the first
-     paint before the observer fires. */
-  bottom: calc(var(--dsh-composer-height, 152px) + 16px);
+.frame[data-chat-virtualized] .toBottomSlot {
+  /* Clears the overlaid composer stack (docks + input card + stats): rides
+     --dsh-composer-height published on the outer host by ConversationContent. */
+  bottom: calc(var(--dsh-composer-height, 152px) + 12px);
 }
 
 .toBottom {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  margin-top: -34px;
+  width: 32px;
+  height: 32px;
+  margin-top: -32px;
   padding: 0;
   border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
   border-radius: 100px;
   corner-shape: round;
   color: var(--dsw-alias-label-primary);

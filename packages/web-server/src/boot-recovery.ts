@@ -5,8 +5,8 @@
  * mounts `#root`, standalone mobile PWAs (which have no browser address bar or reload button)
  * would otherwise stay trapped on an unresponsive solid `#151517`/`#ffffff` viewport.
  *
- * - Boot script load errors clear `codexhost-shell-v1` and trigger at most one automatic reload
- *   per failed startup (cleared only once `#root` actually mounts).
+ * - Boot script load errors clear `codexhost-shell-v1` and `codexhost-assets-v1` and trigger
+ *   at most one automatic reload per failed startup (cleared only once `#root` actually mounts).
  * - Repeated errors (or environments without `sessionStorage`) render a bilingual Reload overlay.
  * - Slow-startup timeouts render a non-destructive Reload overlay without interrupting in-flight
  *   downloads and remove it automatically once `#root` mounts.
@@ -26,6 +26,7 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
   const BOOT_TIMEOUT_MS = 15000;
   const VISIBLE_GRACE_MS = 5000;
   const SHELL_CACHE_NAME = "codexhost-shell-v1";
+  const ASSET_CACHE_NAME = "codexhost-assets-v1";
   const OVERLAY_ID = "codexhost-boot-recovery";
   let settled = false;
   let errorRecovering = false;
@@ -72,6 +73,7 @@ export const BOOT_RECOVERY_SCRIPT = `(() => {
     try {
       if (typeof caches !== "undefined" && typeof caches.delete === "function") {
         tasks.push(caches.delete(SHELL_CACHE_NAME).catch(() => false));
+        tasks.push(caches.delete(ASSET_CACHE_NAME).catch(() => false));
       }
     } catch {}
     return Promise.race([

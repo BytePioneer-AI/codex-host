@@ -1,5 +1,6 @@
 .wordmark {
   display: block;
+  max-width: 100%;
   flex: none;
 }
 

@@ -10,6 +10,7 @@ import {
   GROUPS_INSPECT_MEMBER_CONFIG_METHOD,
   GROUPS_INSPECT_USAGE_METHOD,
   GROUPS_COMPACT_MEMBER_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_LIST_METHOD,
   GROUPS_POST_MESSAGE_METHOD,
   GROUPS_READ_MEMORY_METHOD,
@@ -18,6 +19,7 @@ import {
   GROUPS_REMOVE_MEMBER_METHOD,
   GROUPS_RESET_MEMBER_METHOD,
   GROUPS_RESET_MEMBERS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
   GROUPS_STOP_METHOD,
   GROUPS_UPDATE_MEMBER_CONFIG_METHOD,
   GROUPS_UPDATE_MEMBER_METHOD,
@@ -43,6 +45,8 @@ import {
   groupsInspectUsageResultSchema,
   groupsCompactMemberParamsSchema,
   groupsCompactMemberResultSchema,
+  groupsListInteractionsParamsSchema,
+  groupsListInteractionsResultSchema,
   groupsListParamsSchema,
   groupsListResultSchema,
   groupsPostMessageParamsSchema,
@@ -59,6 +63,8 @@ import {
   groupsResetMemberResultSchema,
   groupsResetMembersParamsSchema,
   groupsResetMembersResultSchema,
+  groupsRespondInteractionParamsSchema,
+  groupsRespondInteractionResultSchema,
   groupsStopParamsSchema,
   groupsStopResultSchema,
   groupsUpdateMemberConfigParamsSchema,
@@ -118,6 +124,7 @@ export interface RemoteGroupPeer {
   readonly sharedMemory?: boolean | undefined;
   readonly leaderMode?: boolean | undefined;
   readonly sharedMemoryMaxBytes?: boolean | undefined;
+  readonly roomAvatar?: boolean | undefined;
   readonly host: GroupHostClient;
 }
 
@@ -197,6 +204,7 @@ function projectRemoteRoom(peer: RemoteGroupPeer, room: GroupRoom): GroupRoom {
       ...(peer.sharedMemory === true ? { sharedMemory: true } : {}),
       ...(peer.leaderMode === true ? { leaderMode: true } : {}),
       ...(peer.sharedMemoryMaxBytes === true ? { sharedMemoryMaxBytes: true } : {}),
+      ...(peer.roomAvatar === true ? { roomAvatar: true } : {}),
     },
   };
 }
@@ -327,6 +335,23 @@ function isUnsupportedGroupMethodError(error: unknown): boolean {
   );
 }
 
+function isLegacyReplyWakeRejectedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  let isInvalidParams = false;
+  if (typeof error === "object" && error !== null) {
+    const record = error as { code?: unknown; details?: unknown };
+    if (record.code === -32602 || record.code === "-32602") {
+      isInvalidParams = true;
+    } else if (typeof record.details === "object" && record.details !== null) {
+      const details = record.details as { hostCode?: unknown };
+      if (details.hostCode === -32602 || details.hostCode === "-32602") {
+        isInvalidParams = true;
+      }
+    }
+  }
+  return isInvalidParams && /replyWake|unrecognized key|invalid group/iu.test(message);
+}
+
 /**
  * Session reset is a newer group method: an outdated Peer or local Host answers with a raw
  * method-not-found. Replace that with the same actionable upgrade hint the other new group
@@ -344,6 +369,9 @@ function unsupportedResetError(error: unknown, peer: RemoteGroupPeer | undefined
 
 export interface WebGroupsOptions {
   readonly remoteListTimeoutMs?: number;
+  readonly reconcileMemberInteractions?:
+    | ((target: { readonly hostId?: string | undefined; readonly threadId: string }) => void)
+    | undefined;
 }
 
 export interface WebGroupsSidebarVisibility {
@@ -356,6 +384,9 @@ export class WebGroups {
   private readonly unsubscribe: (() => void) | undefined;
   private readonly unsubscribeRemote: (() => void) | undefined;
   private readonly remoteListTimeoutMs: number;
+  private readonly reconcileMemberInteractions:
+    | ((target: { readonly hostId?: string | undefined; readonly threadId: string }) => void)
+    | undefined;
   private readonly realtimeSeqByRoom = new Map<string, number>();
   private readonly remoteRoomsCache = new Map<string, readonly GroupRoom[]>();
   private readonly roomVisibilityCache = new Map<
@@ -374,6 +405,7 @@ export class WebGroups {
     options?: WebGroupsOptions,
   ) {
     this.remoteListTimeoutMs = options?.remoteListTimeoutMs ?? REMOTE_GROUPS_LIST_TIMEOUT_MS;
+    this.reconcileMemberInteractions = options?.reconcileMemberInteractions;
     this.unsubscribe = host.realtime?.subscribe((event) => {
       if (this.closed) return;
       if (event.type === "groups-changed") {
@@ -742,6 +774,15 @@ export class WebGroups {
         const projectedRoom = result.room === null ? null : this.projectLocalMixedRoom(result.room);
         if (projectedRoom !== null) this.recordRoomVisibility(projectedRoom);
         else this.roomVisibilityCache.delete(parsed.roomId);
+        if (result.room !== null && this.reconcileMemberInteractions) {
+          for (const member of result.room.members) {
+            if (member.status === "removed") continue;
+            this.reconcileMemberInteractions({
+              ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
+              threadId: member.threadId,
+            });
+          }
+        }
         return {
           room: projectedRoom,
           messages: result.messages.map((message) => this.projectLocalMixedMessage(message)),
@@ -751,6 +792,17 @@ export class WebGroups {
       const projectedRoom = result.room === null ? null : projectRemoteRoom(peer, result.room);
       if (projectedRoom !== null) this.recordRoomVisibility(projectedRoom);
       else this.roomVisibilityCache.delete(parsed.roomId);
+      if (result.room !== null && this.reconcileMemberInteractions) {
+        for (const member of result.room.members) {
+          if (member.status === "removed") continue;
+          if (member.hostId === undefined || member.hostId === peer.hostId) {
+            this.reconcileMemberInteractions({
+              hostId: peer.hostId,
+              threadId: member.threadId,
+            });
+          }
+        }
+      }
       return {
         room: projectedRoom,
         messages: result.messages.map((message) => projectRemoteMessage(peer.hostId, message)),
@@ -791,6 +843,12 @@ export class WebGroups {
         throw new RpcError(
           "groups/unsupported",
           "Remote peer does not support configurable shared room memory limits; update the remote host.",
+        );
+      }
+      if (peer !== undefined && parsed.avatar !== undefined && peer.roomAvatar !== true) {
+        throw new RpcError(
+          "groups/unsupported",
+          "Remote peer does not support custom group avatars; update the remote host.",
         );
       }
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
@@ -1203,10 +1261,23 @@ export class WebGroups {
         );
       }
       const watermark = this.captureRealtimeWatermark(parsed.roomId);
-      const raw = await (peer?.host ?? this.host).request(GROUPS_POST_MESSAGE_METHOD, {
-        ...parsed,
-        roomId: nativeRoomId,
-      });
+      const { replyWake, ...rest } = parsed;
+      const forwardParams =
+        peer !== undefined && replyWake === true
+          ? { ...rest, roomId: nativeRoomId }
+          : { ...parsed, roomId: nativeRoomId };
+      let raw: unknown;
+      try {
+        raw = await (peer?.host ?? this.host).request(GROUPS_POST_MESSAGE_METHOD, forwardParams);
+      } catch (error) {
+        if (peer !== undefined && replyWake === false && isLegacyReplyWakeRejectedError(error)) {
+          throw new RpcError(
+            "groups/unsupported",
+            `Remote peer “${peer.displayName}” does not support quote-only reply (replyWake: false); update the remote host.`,
+          );
+        }
+        throw error;
+      }
       const result = groupsPostMessageResultSchema.parse(raw);
       const projected =
         peer === undefined
@@ -1768,6 +1839,61 @@ export class WebGroups {
         roomId: parsed.roomId,
         threadId: projectRemoteOwnedThreadId(peer.hostId, result.hostId, result.threadId),
       };
+    });
+
+    rpc.register(GROUPS_LIST_INTERACTIONS_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsListInteractionsParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      let raw: unknown;
+      try {
+        raw = await (peer?.host ?? this.host).request(GROUPS_LIST_INTERACTIONS_METHOD, {
+          roomId: nativeRoomId,
+        });
+      } catch (error) {
+        if (isUnsupportedGroupMethodError(error)) {
+          return { roomId: parsed.roomId, interactions: [] };
+        }
+        throw error;
+      }
+      const result = groupsListInteractionsResultSchema.parse(raw);
+      if (peer === undefined) return result;
+      return {
+        roomId: parsed.roomId,
+        interactions: result.interactions.map((entry) => {
+          const threadId = projectRemoteOwnedThreadId(peer.hostId, undefined, entry.threadId);
+          return {
+            ...entry,
+            threadId,
+            interaction: {
+              ...entry.interaction,
+              threadId,
+            },
+          };
+        }),
+      };
+    });
+
+    rpc.register(GROUPS_RESPOND_INTERACTION_METHOD, async (args) => {
+      const parsed = parseOrThrow(groupsRespondInteractionParamsSchema, args);
+      const { peer, nativeRoomId } = this.resolveTarget(parsed.roomId);
+      let raw: unknown;
+      try {
+        raw = await (peer?.host ?? this.host).request(GROUPS_RESPOND_INTERACTION_METHOD, {
+          ...parsed,
+          roomId: nativeRoomId,
+        });
+      } catch (error) {
+        if (isUnsupportedGroupMethodError(error)) {
+          throw new RpcError(
+            "groups/unsupported",
+            peer === undefined
+              ? "This Host version does not support group room interaction responses; update codexhost and try again."
+              : `Remote peer “${peer.displayName}” does not support group room interaction responses; update the remote host.`,
+          );
+        }
+        throw error;
+      }
+      return groupsRespondInteractionResultSchema.parse(raw);
     });
   }
 

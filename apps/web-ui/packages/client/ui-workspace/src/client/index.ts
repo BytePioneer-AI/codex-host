@@ -65,7 +65,9 @@ import {
 } from "./contract/slots.ts";
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./shortcuts.ts";
 import { UiWorkspaceService } from "./navigation.ts";
+import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
 import { registerRecentNavigation } from "./recent-navigation.ts";
+import { registerNavigationHistoryInput } from "./navigation-history-input.ts";
 import { registerWorkspacePreferences } from "./workspace-preferences.ts";
 import { createWorkspaceViewStore } from "./stores.ts";
 import { WorkspaceBrowser } from "./rows/WorkspaceBrowser.tsx";
@@ -167,6 +169,8 @@ export type {
   WorkspacePickerProps,
 } from "./contract/slots.ts";
 export type { WorkspaceKey } from "./locales.ts";
+export type { PanelSubView } from "./navigation-history-controller.ts";
+export type { NavigationHistoryState } from "./navigation-history.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface GlobalStandardProps {
@@ -253,6 +257,28 @@ export function apply(ctx: Context): void {
     ctx.remote.session,
   );
   const workspacePreferences = registerWorkspacePreferences(ctx);
+  ctx.effect(() => {
+    const uiSession = ctx.get("uiSession");
+    if (!uiSession?.onMainSessionVisible || !uiSession?.markAutomaticCompletionsRead) {
+      return () => {};
+    }
+    return registerDelegatedCompletionAutoAck(
+      {
+        sessions,
+        archivedSessionIds: () => workspaces.list.getSnapshot().archivedSessionIds,
+        unreadSessionIds: () => {
+          const unread = new Set<SessionId>();
+          for (const [id, status] of uiSession.sessionStatus.getSnapshot()) {
+            if (status.completionUnread) unread.add(id);
+          }
+          return unread;
+        },
+        markAutomaticCompletionsRead: (sessionIds) =>
+          uiSession.markAutomaticCompletionsRead(sessionIds),
+      },
+      (listener) => uiSession.onMainSessionVisible(listener),
+    );
+  }, "ui-workspace: acknowledge completed delegated children");
   registerRecentNavigation(ctx, uiWorkspace, workspacePreferences);
   ctx.slots.provideRoot({ hooks: { workspaces: workspaces.list } });
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-workspace: dictionaries");
@@ -300,6 +326,8 @@ export function apply(ctx: Context): void {
       }
     }
     uiWorkspace.openSession(sessionId);
+    const opening = uiWorkspace.opening.getSnapshot();
+    if (opening.state === "loading" && opening.sessionId === sessionId) return "pending";
   };
   // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
   const pinnedSet = derive(
@@ -569,6 +597,14 @@ export function apply(ctx: Context): void {
     unarchiveSession,
   });
   installWorkspaceShortcuts(ctx, uiWorkspace, shortcutControls, archiveInjected().archiveSession);
+  registerNavigationHistoryInput(
+    ctx,
+    uiWorkspace,
+    (direction) =>
+      ctx.locale.bind(NS)(direction === "back" ? "navigation.back" : "navigation.forward"),
+    // Mobile Web leaves Back to the system gesture (ui-layout use-mobile-web-back).
+    () => ctx.get("mobileWebBack") !== true,
+  );
   const chooseArchiveScope = (): ArchiveChildrenInjected => ({
     hooks: { archiveChildrenRequest },
     dismiss: () => archiveChildrenRequest.set(null),
@@ -708,6 +744,9 @@ export function apply(ctx: Context): void {
     copyWorkingDirectory,
     markCompletionsRead: (sessionIds) => {
       ctx.get("uiSession")?.markCompletionsRead(sessionIds);
+    },
+    markGroupRoomsRead: (roomIds) => {
+      uiWorkspace.markGroupRoomsRead(roomIds);
     },
     searchSessions,
     refreshSessions: () => {

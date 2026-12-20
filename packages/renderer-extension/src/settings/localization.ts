@@ -22,12 +22,25 @@ import {
   sponsorEnglish,
   type SponsorSettingsMessages,
 } from "./sponsor-messages.js";
+import type { ContributorsPoolCopy } from "./contributors-pool.js";
 import type { DefaultRendererSettingsPageId } from "./pages.js";
 import {
   harnessVersionEnglish,
   harnessVersionChinese,
   type HarnessVersionMessages,
 } from "./harness-version-messages.js";
+
+export interface AboutContributorsMessages extends ContributorsPoolCopy {
+  readonly rosterTitle: string;
+  readonly rosterSummary: (
+    contributors: number,
+    prs: number,
+    firstTag: string,
+    latestTag: string,
+  ) => string;
+  readonly rosterExpand: (total: number) => string;
+  readonly rosterCollapse: string;
+}
 
 export interface DesktopExtensionsMessages {
   readonly copyDirectoryPath: string;
@@ -526,10 +539,17 @@ export interface RendererSettingsMessages {
   readonly updateRestarting: string;
   readonly updateSucceeded: string;
   readonly updateFailed: string;
+  readonly updateCompletedWithWarning: string;
+  readonly updateBackupCleanupDetail: string;
+  readonly updateRollbackSucceeded: string;
+  readonly updateRollbackFailed: string;
+  readonly updateRollbackUsable: string;
   readonly updateRecoverySucceeded: string;
   readonly updateRecoveryFailed: string;
+  readonly updateRestartRecovered: string;
   readonly updateWaitingForRegistry: string;
   readonly updateRetry: string;
+  readonly updateRetryAutomatic: string;
   readonly updateManualNpmDescription: string;
   readonly updateWindowsInstallerDescription: string;
   readonly updateManualTitle: string;
@@ -590,6 +610,7 @@ export interface RendererSettingsMessages {
   readonly aboutConsoleOpen: string;
   readonly aboutConsoleOpening: string;
   readonly aboutConsoleFailed: string;
+  readonly aboutContributors: AboutContributorsMessages;
   readonly pageLabels: Readonly<Record<DefaultRendererSettingsPageId, string>>;
 }
 
@@ -924,12 +945,21 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateRestarting: "Restarting to finish the update...",
   updateSucceeded: "Update installed successfully.",
   updateFailed: "Update failed.",
-  updateRecoverySucceeded: "The previous version was restarted and is still available.",
-  updateRecoveryFailed:
-    "The previous version could not be restarted either; update manually as described below.",
+  updateCompletedWithWarning: "Updated to {version}, but a problem occurred during the update.",
+  updateBackupCleanupDetail:
+    "The previous version’s backup could not be removed and still uses disk space. You can delete the hidden .codexhost-backup-*.app folder next to codexhost.app.",
+  updateRollbackSucceeded: "The previous version was restored.",
+  updateRollbackFailed:
+    "The previous version could not be restored. Reinstall using the instructions below.",
+  updateRollbackUsable: "The previous version was restored and is available to use.",
+  updateRecoverySucceeded: "Services are available again.",
+  updateRecoveryFailed: "The updater could not restart services automatically.",
+  updateRestartRecovered:
+    "The first restart after the update did not succeed. Services were restored after an automatic retry and are available to use.",
   updateWaitingForRegistry:
     "This version is released, but your npm registry does not have it yet. Try again later.",
   updateRetry: "Retry",
+  updateRetryAutomatic: "Retry automatic update",
   updateManualNpmDescription: "To update manually, quit codexhost and run this command:",
   updateWindowsInstallerDescription:
     "To update manually, download and run the installer for this system.",
@@ -1000,6 +1030,62 @@ const ENGLISH_MESSAGES: RendererSettingsMessages = Object.freeze({
   aboutConsoleOpen: "Open console",
   aboutConsoleOpening: "Opening…",
   aboutConsoleFailed: "The console could not be opened",
+  aboutContributors: Object.freeze({
+    title: "Shaped by the community",
+    contributorsUnit: "contributors",
+    prsUnit: "PRs",
+    commitsUnit: "commits",
+    releasesUnit: "releases",
+    searchPlaceholder: "Search @GitHub…",
+    searchAriaLabel: "Search GitHub contributors",
+    searchClearAriaLabel: "Clear search",
+    zeroGLabel: "Zero-G",
+    shakeLabel: "Shake",
+    replayLabel: "Replay",
+    playPauseAriaLabel: "Play or pause release timeline",
+    timelineAriaLabel: "Release timeline",
+    desktopHint: "Drag to fling · Hold blank space for vortex · Hover for peers",
+    touchHint: "Tap badge for details · Drag badge to fling",
+    mergedPrLabel: "merged PRs",
+    commitsLabel: "commits",
+    firstJoinedLabel: "First joined",
+    cohortPeers: (count: number) => `${count} cohort peers`,
+    cohortSolo: "Milestone contributor",
+    desktopCardHint: "Click to open GitHub · Drag to fling",
+    githubProfileButton: "GitHub profile",
+    closeCardAriaLabel: "Close contributor card",
+    watermarkSubtitle: (contributors: number, prs: number) =>
+      `${contributors.toLocaleString()} CONTRIBUTORS · ${prs.toLocaleString()} MERGED PRS`,
+    tierLabels: Object.freeze({
+      core: "Core contributor",
+      active: "Frequent contributor",
+      regular: "Regular contributor",
+      community: "Community contributor",
+    }),
+    legendShown: "Shown",
+    legendUnshown: "Upcoming",
+    legendReleaseNode: "Release",
+    tooltipReleases: (count: number) => `${count} ${count === 1 ? "release" : "releases"}`,
+    tooltipActivity: (count: number) => `+${count.toLocaleString()} activity`,
+    tooltipNewContributors: (count: number) => `+${count} new`,
+    tooltipInitPhase: "Early commits before v0.1.0",
+    milestones: Object.freeze({
+      init: { label: "Origin", summary: "First commit" },
+      public: { label: "Public", summary: "Pi & Claude Code in Codex Desktop" },
+      collab: { label: "Multi-Agent", summary: "SSH nodes & cross-Agent delegation" },
+      crossPlatform: {
+        label: "Cross-platform",
+        summary: "Standalone Web, native desktop, Android & plugins",
+      },
+      groupChat: { label: "Agent Groups", summary: "Multi-Harness group chats & Roles" },
+      now: { label: "Now", summary: "22+ Harnesses & full workbench" },
+    }),
+    rosterTitle: "Contributors roster",
+    rosterSummary: (contributors: number, prs: number, firstTag: string, latestTag: string) =>
+      `${contributors.toLocaleString()} contributors · ${prs.toLocaleString()} merged PRs · ${firstTag} — ${latestTag}`,
+    rosterExpand: (total: number) => `Show all ${total.toLocaleString()} contributors`,
+    rosterCollapse: "Show fewer",
+  }),
   pageLabels: Object.freeze({
     connections: "Agents",
     "mobile-web": "Phone & browser",
@@ -1326,10 +1412,18 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   updateRestarting: "正在重启以完成更新...",
   updateSucceeded: "更新安装成功。",
   updateFailed: "更新失败。",
-  updateRecoverySucceeded: "已恢复为更新前的版本，可继续使用。",
-  updateRecoveryFailed: "更新前的版本也未能重新启动，请按下方说明手动更新。",
+  updateCompletedWithWarning: "已更新至 {version}，但更新过程中出现问题。",
+  updateBackupCleanupDetail:
+    "旧版本备份未能自动删除，仍占用磁盘空间。可手动删除 codexhost.app 同目录下隐藏的 .codexhost-backup-*.app 文件夹。",
+  updateRollbackSucceeded: "已回滚到更新前的版本。",
+  updateRollbackFailed: "未能回滚到更新前的版本，请按下方说明重新安装。",
+  updateRollbackUsable: "已回滚到更新前的版本，可继续使用。",
+  updateRecoverySucceeded: "服务已恢复，可继续使用。",
+  updateRecoveryFailed: "更新程序未能自动重启服务。",
+  updateRestartRecovered: "更新后首次重启未成功，自动重试后服务已恢复，可继续使用。",
   updateWaitingForRegistry: "新版本已发布，你使用的 npm 源还没有同步，同步后即可更新，请稍后再试。",
   updateRetry: "重试",
+  updateRetryAutomatic: "重试自动更新",
   updateManualNpmDescription:
     "如需手动更新，请在终端运行以下命令。更新完成后，请退出 Codex 并通过 codexhost 重新启动。",
   updateWindowsInstallerDescription: "如需手动更新，请下载并运行适用于当前系统的安装包。",
@@ -1398,6 +1492,62 @@ const CHINESE_MESSAGES: RendererSettingsMessages = Object.freeze({
   aboutConsoleOpen: "打开控制台",
   aboutConsoleOpening: "正在打开…",
   aboutConsoleFailed: "控制台打开失败",
+  aboutContributors: Object.freeze({
+    title: "由社区共同塑造",
+    contributorsUnit: "位贡献者",
+    prsUnit: "个 PR",
+    commitsUnit: "次提交",
+    releasesUnit: "版本",
+    searchPlaceholder: "搜索 @GitHub…",
+    searchAriaLabel: "搜索 GitHub 贡献者",
+    searchClearAriaLabel: "清除搜索",
+    zeroGLabel: "失重",
+    shakeLabel: "摇一摇",
+    replayLabel: "重演",
+    playPauseAriaLabel: "播放或暂停版本时间轴",
+    timelineAriaLabel: "版本演进时间轴",
+    desktopHint: "拖拽甩飞 · 长按空白吸聚释放 · 悬停看同期伙伴",
+    touchHint: "轻点头像看详情 · 拖住头像可甩飞",
+    mergedPrLabel: "合并 PR",
+    commitsLabel: "次提交",
+    firstJoinedLabel: "首次参与",
+    cohortPeers: (count: number) => `同期伙伴 ${count} 人`,
+    cohortSolo: "独立里程碑加入",
+    desktopCardHint: "点击访问 GitHub · 拖拽可甩飞",
+    githubProfileButton: "GitHub 主页",
+    closeCardAriaLabel: "关闭详情卡",
+    watermarkSubtitle: (contributors: number, prs: number) =>
+      `${contributors.toLocaleString()} CONTRIBUTORS · ${prs.toLocaleString()} MERGED PRS`,
+    tierLabels: Object.freeze({
+      core: "核心贡献者",
+      active: "高频贡献者",
+      regular: "常规贡献者",
+      community: "社区贡献者",
+    }),
+    legendShown: "已展示",
+    legendUnshown: "未展示",
+    legendReleaseNode: "发版节点",
+    tooltipReleases: (count: number) => `${count} 个版本`,
+    tooltipActivity: (count: number) => `+${count.toLocaleString()} 项变更`,
+    tooltipNewContributors: (count: number) => `+${count} 位新成员`,
+    tooltipInitPhase: "首个正式版前的早期开发",
+    milestones: Object.freeze({
+      init: { label: "启程", summary: "提交第一行代码" },
+      public: { label: "公开", summary: "首个正式版 · Pi & Claude Code 接入" },
+      collab: { label: "多 Agent 协作", summary: "SSH 远端节点与跨 Agent 委派" },
+      crossPlatform: {
+        label: "跨端",
+        summary: "独立 Web、原生桌面、Android 与插件平台",
+      },
+      groupChat: { label: "Agent 群聊", summary: "多 Harness 群聊与角色体系" },
+      now: { label: "此刻", summary: "22+ 外部 Harness 与完整工作台" },
+    }),
+    rosterTitle: "共创者名录",
+    rosterSummary: (contributors: number, prs: number, firstTag: string, latestTag: string) =>
+      `${contributors.toLocaleString()} 位贡献者 · ${prs.toLocaleString()} 个已合并 PR · 跨越 ${firstTag} — ${latestTag}`,
+    rosterExpand: (total: number) => `展开全部 ${total.toLocaleString()} 位贡献者`,
+    rosterCollapse: "收起完整名录",
+  }),
   pageLabels: Object.freeze({
     connections: "Agent 与引擎",
     "mobile-web": "手机与浏览器",

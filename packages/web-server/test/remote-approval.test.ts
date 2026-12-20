@@ -39,18 +39,9 @@ it("allows mixed local and remote workspace reordering while rejecting invalid t
     { workspaceId: "mac", remote: { hostId: "mac" } },
     { workspaceId: "other", remote: { hostId: "other" } },
     { workspaceId: "sectioned" },
-    { workspaceId: "child" },
   ];
   const context = {
     sectionOf: new Map([["sectioned", "sec-1"]]),
-    parents: new Map<string, string | undefined>([
-      ["a", undefined],
-      ["b", undefined],
-      ["mac", undefined],
-      ["other", undefined],
-      ["sectioned", undefined],
-      ["child", "a"],
-    ]),
   };
   for (const [source, target] of [
     ["a", "b"],
@@ -66,8 +57,6 @@ it("allows mixed local and remote workspace reordering while rejecting invalid t
     ["a", "missing"],
     ["sectioned", "a"],
     ["a", "sectioned"],
-    ["child", "mac"],
-    ["a", "child"],
   ] as const) {
     assert.equal(canReorderWorkspaces(rows, source, target, context), false);
   }

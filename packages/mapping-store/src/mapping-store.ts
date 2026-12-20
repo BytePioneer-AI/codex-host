@@ -183,12 +183,16 @@ function hydrateRecord(
   return { ...rest, turnMappings, createdAt, updatedAt } as StoredThreadRecordV1;
 }
 
-function isAbandonedProvisionalThread(record: StoredThreadRecordV1): boolean {
+function isAbandonedProvisionalThread(
+  record: StoredThreadRecordV1,
+  activeGroupThreadIds?: ReadonlySet<HostThreadId>,
+): boolean {
   return (
     record.state === "creating" &&
     !record.nativeSessionRef &&
     !record.importSourceRef &&
-    (record.pendingInjectedText?.length ?? 0) === 0
+    (record.pendingInjectedText?.length ?? 0) === 0 &&
+    !activeGroupThreadIds?.has(record.hostThreadId)
   );
 }
 
@@ -506,11 +510,19 @@ export class MappingStore {
     try {
       await this.#cleanupResidue();
       await this.#groupRooms.initialize();
+      const activeGroupThreadIds = new Set<HostThreadId>();
+      for (const room of await this.#groupRooms.list()) {
+        for (const member of room.members) {
+          if (member.status !== "removed") activeGroupThreadIds.add(member.threadId);
+        }
+      }
       const names = (await readdir(this.#threadsDirectory)).filter((name) =>
         name.endsWith(".json"),
       );
       const pendingQuarantines = new Set<string>();
-      const threadReads = readStartupBatches(names, (name) => this.#readStartupThread(name));
+      const threadReads = readStartupBatches(names, (name) =>
+        this.#readStartupThread(name, activeGroupThreadIds),
+      );
       for await (const { name, record: primaryRecord, metadataText } of threadReads) {
         const primary = path.join(this.#threadsDirectory, name);
         const backup = path.join(this.#backupsDirectory, name);
@@ -547,7 +559,7 @@ export class MappingStore {
             continue;
           }
         }
-        if (isAbandonedProvisionalThread(record)) {
+        if (isAbandonedProvisionalThread(record, activeGroupThreadIds)) {
           await rm(primary, { force: true });
           await rm(backup, { force: true });
           await rm(this.#metadataPath(record.hostThreadId), { force: true });
@@ -1060,6 +1072,45 @@ export class MappingStore {
     });
     await this.#recordSuperseded(input.expectedNativeSessionRef, synced);
     return synced;
+  }
+
+  async replaceReadySessionPrefix(
+    input: ReplaceReadySessionAfterLastTurnInput,
+  ): Promise<StoredThreadRecordV1> {
+    const replaced = await this.#replaceReadySessionPrefix(input);
+    const synced = await this.#pruneMetadataAfterTurnChangeBestEffort(replaced, {
+      clearUsageSnapshot: true,
+    });
+    await this.#recordSuperseded(input.expectedNativeSessionRef, synced);
+    return synced;
+  }
+
+  #replaceReadySessionPrefix(
+    input: ReplaceReadySessionAfterLastTurnInput,
+  ): Promise<StoredThreadRecordV1> {
+    return this.#update(input.hostThreadId, (current) => {
+      if (
+        current.state !== "ready" ||
+        !current.nativeSessionRef ||
+        current.revision !== input.expectedRevision ||
+        !sameJson(current.nativeSessionRef, input.expectedNativeSessionRef) ||
+        input.turnMappings.length >= current.turnMappings.length ||
+        input.turnMappings.some(
+          ({ hostTurnId }, index) => hostTurnId !== current.turnMappings[index]?.hostTurnId,
+        )
+      ) {
+        throw new MappingStoreError(
+          "MAPPING_CONFLICT",
+          "Prefix Session replacement must match the expected record and retain an exact shorter Host Turn prefix",
+        );
+      }
+      return {
+        ...current,
+        nativeSessionRef: input.nativeSessionRef,
+        turnMappings: input.turnMappings,
+        failedTurns: failuresBeforeRollback(current, input.turnMappings),
+      };
+    });
   }
 
   #replaceReadySessionAfterLastTurn(
@@ -2531,11 +2582,11 @@ export class MappingStore {
     return parsed.data as StoredThreadRecordV1;
   }
 
-  async #readStartupThread(name: string) {
+  async #readStartupThread(name: string, activeGroupThreadIds: ReadonlySet<HostThreadId>) {
     const primary = path.join(this.#threadsDirectory, name);
     const record = await this.#readRecord(primary, name).catch(() => null);
     const metadataText =
-      record && !isAbandonedProvisionalThread(record)
+      record && !isAbandonedProvisionalThread(record, activeGroupThreadIds)
         ? await this.#readMetadataText(record.hostThreadId)
         : null;
     return { name, record, metadataText };

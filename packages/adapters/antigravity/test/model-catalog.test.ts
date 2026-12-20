@@ -1257,4 +1257,129 @@ describe("Antigravity model catalog", () => {
 
   it("rejects empty model catalogs", () =>
     expect(() => parseAntigravityAcpModelCatalog([])).toThrow("no usable Models"));
+
+  it("derives per-model supportedThinkingOptionIds from availableModels and normalizes Extra to XHigh", () => {
+    const acpAvailable = [
+      { modelId: "gemini-4-neon-low", name: "Gemini Neon (Low)" },
+      { modelId: "gemini-4-neon-medium", name: "Gemini Neon (Medium)" },
+      { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
+      { modelId: "gemini-4-neon-xhigh", name: "Gemini Neon (XHigh)" },
+      { modelId: "gemini-4-carbon-low", name: "Gemini Carbon (Low)" },
+      { modelId: "gemini-4-carbon-medium", name: "Gemini Carbon (Medium)" },
+      { modelId: "gemini-4-carbon-high", name: "Gemini Carbon (High)" },
+      { modelId: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+      { modelId: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+    ];
+    const acpModelOptions = [
+      { value: "gemini-4-neon", name: "Gemini Neon" },
+      { value: "gemini-4-carbon", name: "Gemini Carbon" },
+      { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+      { value: "gpt-oss-120b-medium", name: "GPT-OSS 120B (Medium)" },
+    ];
+
+    // Active model supports xhigh, with ACP labeling xhigh as "Extra".
+    const neonActiveOptions: AntigravityAcpConfigOption[] = [
+      {
+        id: "model",
+        name: "Model",
+        currentValue: "gemini-4-neon",
+        options: acpModelOptions,
+      },
+      {
+        id: "thought_level",
+        name: "Thinking",
+        currentValue: "xhigh",
+        options: [
+          { value: "low", name: "Low" },
+          { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
+          { value: "xhigh", name: "Extra" },
+        ],
+      },
+    ];
+    const catalog = parseAntigravityAcpModelCatalog(acpAvailable, neonActiveOptions);
+    expect(catalog.thinkingOptionsScope).toBeUndefined();
+    expect(catalog.thinkingOptions).toEqual([
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High" },
+      { id: "xhigh", label: "XHigh" },
+    ]);
+    expect(catalog.models).toEqual([
+      expect.objectContaining({
+        ref: { id: "gemini-4-neon" },
+        supportedThinkingOptionIds: ["low", "medium", "high", "xhigh"],
+      }),
+      expect.objectContaining({
+        ref: { id: "gemini-4-carbon" },
+        supportedThinkingOptionIds: ["low", "medium", "high"],
+      }),
+      expect.objectContaining({
+        ref: { id: "gemini-pro-orchestrator-neon" },
+        supportedThinkingOptionIds: [],
+      }),
+      expect.objectContaining({
+        ref: { id: "gpt-oss-120b-medium" },
+        supportedThinkingOptionIds: [],
+      }),
+    ]);
+    expect(readAcpEffectiveModelState(neonActiveOptions, catalog, acpAvailable)).toMatchObject({
+      effectiveModel: { id: "gemini-4-neon" },
+      effectiveThinkingOptionId: "xhigh",
+      availableThinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "medium", label: "Medium" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "XHigh" },
+      ],
+    });
+
+    // When a capped or non-thinking model is active on open, inactive models still keep xhigh in catalog.thinkingOptions.
+    const orchestratorActiveOptions: AntigravityAcpConfigOption[] = [
+      {
+        id: "model",
+        name: "Model",
+        currentValue: "gemini-pro-orchestrator-neon",
+        options: acpModelOptions,
+      },
+    ];
+    const orchestratorCatalog = parseAntigravityAcpModelCatalog(
+      acpAvailable,
+      orchestratorActiveOptions,
+    );
+    expect(orchestratorCatalog.thinkingOptionsScope).toBeUndefined();
+    expect(orchestratorCatalog.thinkingOptions.map((o) => o.id)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+    expect(
+      orchestratorCatalog.models.find((m) => m.ref.id === "gemini-4-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(
+      orchestratorCatalog.models.find((m) => m.ref.id === "gemini-pro-orchestrator-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual([]);
+
+    // Mixed catalog with an unknown proxy option keeps activeModel scope only for the unobserved entry.
+    const mixedCatalog = parseAntigravityAcpModelCatalog(acpAvailable, [
+      {
+        id: "model",
+        name: "Model",
+        currentValue: "gemini-4-neon",
+        options: [...acpModelOptions, { value: "custom-proxy", name: "Custom Proxy" }],
+      },
+      neonActiveOptions[1]!,
+    ]);
+    expect(mixedCatalog.thinkingOptionsScope).toBe("activeModel");
+    expect(
+      mixedCatalog.models.find((m) => m.ref.id === "gemini-pro-orchestrator-neon")
+        ?.supportedThinkingOptionIds,
+    ).toEqual([]);
+    expect(mixedCatalog.models.find((m) => m.ref.id === "custom-proxy")).not.toHaveProperty(
+      "supportedThinkingOptionIds",
+    );
+  });
 });

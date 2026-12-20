@@ -1,7 +1,7 @@
 /** Registers the sidebar shell and global panel navigation. */
 import type {} from "@deepseek-ai/dsh-client-product-analytics/client";
 import type { Context as ClientContext } from "@deepseek-ai/cordis";
-import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
+import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import { resolveSlotLabel } from "@deepseek-ai/dsh-client-ui-slots";
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
 import type {} from "@deepseek-ai/dsh-client-locale/client";
@@ -11,6 +11,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-renderer/client";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
 // Type-only: pulls the `settings.general.item` slot declaration.
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
+import type { NavigationHistoryState } from "@deepseek-ai/dsh-client-ui-workspace/client";
 import type {
   SidebarNavigationEntry,
   SidebarPanelMetadata,
@@ -55,6 +56,9 @@ const NS = "sidebar";
 
 interface WorkspaceNavigation {
   startSession(workspaceId?: Parameters<SidebarRootInjected["startSession"]>[0]): void;
+  readonly navigationHistory?: ObservableSnapshot<NavigationHistoryState>;
+  goBack?(): void;
+  goForward?(): void;
 }
 
 /** Services required by the sidebar plugin. */
@@ -104,6 +108,9 @@ export function apply(ctx: ClientContext): void {
   const panels = mirrorEntries<SidebarPanelMetadata>("sidebar.panellist");
   const primaryActions = mirrorEntries<SidebarNavigationEntry>("sidebar.primary.action");
   const visibility = createNavigationVisibilityStore();
+  const navigationHistory =
+    workspaceNavigation.navigationHistory ??
+    createSnapshotStore<NavigationHistoryState>({ canGoBack: false, canGoForward: false });
   ctx.effect(() => {
     const onStorage = (event: StorageEvent): void => {
       if (event.key === null || event.key === HIDDEN_ENTRIES_STORAGE_KEY) {
@@ -133,11 +140,18 @@ export function apply(ctx: ClientContext): void {
       ctx.layout.selectPanel(id);
     },
     toggleHiddenEntry: visibility.toggle,
+    goBack: () => {
+      workspaceNavigation.goBack?.();
+    },
+    goForward: () => {
+      workspaceNavigation.goForward?.();
+    },
     hooks: {
       panels: panels.store,
       primaryActions: primaryActions.store,
       hiddenEntries: visibility.store,
       shortcuts: ctx.shortcuts.catalog,
+      navigationHistory,
     },
   });
   ctx.slots.inject("settings.general.item", () =>

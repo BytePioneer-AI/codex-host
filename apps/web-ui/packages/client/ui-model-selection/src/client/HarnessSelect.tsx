@@ -9,6 +9,7 @@ import {
   IconWarningOutlineRegular,
   Menu,
   type MenuEntry,
+  SlidingListHighlight,
   StateDot,
   Toast,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -26,6 +27,7 @@ const noopHandoffStatus = (): HarnessHandoffStatus => "unsupported";
 const noopNull = () => null;
 const EMPTY_ROLES: AgentRoleState = { roles: [], status: "idle", error: null };
 const emptyRoles = () => EMPTY_ROLES;
+const COLUMN_SLIDE_ITEM_SELECTOR = 'button[role="menuitem"]';
 
 function HandoffSwapIcon({ className }: { className?: string }) {
   return (
@@ -538,6 +540,7 @@ export function HarnessSelect({
         portal
         side="top"
         align="end"
+        slidingHighlight={!twoColumn}
         listClassName={
           twoColumn
             ? `${css.menu} ${css.menuTwoCol}`
@@ -612,14 +615,30 @@ export function HarnessSelect({
                 {t("roles.section")}
               </div>
               <div className={css.columnScroll}>
-                <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+                <SlidingListHighlight
+                  className={css.columnHighlight}
+                  itemSelector={COLUMN_SLIDE_ITEM_SELECTOR}
+                  indicatorClassName={css.slideIndicator}
+                  disabled={!open || locked || busy}
+                >
+                  <div className={css.group}>{roleRows.map(renderRoleRow)}</div>
+                </SlidingListHighlight>
               </div>
             </div>
             <div className={`${css.column} ${css.harnessColumn}`}>
               <div className={`${css.sectionLabel} ${css.columnTitle}`} role="presentation">
                 {t("roles.harnessSection")}
               </div>
-              <div className={css.columnScroll}>{harnessListContent}</div>
+              <div className={css.columnScroll}>
+                <SlidingListHighlight
+                  className={css.columnHighlight}
+                  itemSelector={COLUMN_SLIDE_ITEM_SELECTOR}
+                  indicatorClassName={css.slideIndicator}
+                  disabled={!open || locked || busy}
+                >
+                  {harnessListContent}
+                </SlidingListHighlight>
+              </div>
             </div>
           </div>
         ) : (

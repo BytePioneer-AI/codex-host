@@ -1,8 +1,10 @@
 export const WEB_ACTIVE_TURN_PROJECTION = "codexhostActiveTurnId";
+export const WEB_THREAD_PROGRESS_PROJECTION = "codexhostThreadProgress";
 
 /** Chat-only whole-value projections owned by the addressed session/follow stream. */
 export const WEB_FOLLOW_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   WEB_ACTIVE_TURN_PROJECTION,
+  WEB_THREAD_PROGRESS_PROJECTION,
   "codexhostResumableTurnId",
   "codexhostTurnChanges",
   "codexhostToolOutput",
@@ -31,6 +33,7 @@ export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/tailscaleServeSet",
   "codexhost/relaySet",
   "codexhost/remote-peers/list",
+  "codexhost/remote-peers/setLocalName",
   "codexhost/remote-peers/add",
   "codexhost/remote-peers/update",
   "codexhost/remote-peers/remove",
@@ -55,6 +58,7 @@ export const WEB_HANDOFF_PROJECTION = "codexhostHandoff";
 export const HARNESS_ACCOUNTS_CHANGED_METHOD = "codexhost/harness/accounts/changed";
 export const RELATED_THREADS_LIST_METHOD = "codexhost/relatedThreads/list" as const;
 export const RELATED_THREADS_READ_METHOD = "codexhost/relatedThreads/read" as const;
+export const RELATED_THREADS_TURN_DIFFS_METHOD = "codexhost/relatedThreads/turnDiffs" as const;
 export const RELATED_THREADS_FOLLOW_METHOD = "codexhost/relatedThreads/follow" as const;
 export const RELATED_THREADS_HOST_READ_METHOD = "codexhost/relatedThreads/hostRead" as const;
 export const RELATED_THREADS_SIDE_CHAT_CREATE_METHOD =

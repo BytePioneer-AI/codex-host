@@ -40,14 +40,14 @@
 
 .track {
   fill: none;
-  stroke: var(--dsw-alias-border-l3);
-  stroke-width: 2;
+  stroke: var(--dsw-alias-border-l2);
+  stroke-width: 1.75;
 }
 
 .fill {
   fill: none;
   stroke: var(--dsw-alias-label-tertiary);
-  stroke-width: 2;
+  stroke-width: 1.75;
   stroke-linecap: round;
   transition: stroke-dasharray 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -60,28 +60,12 @@
   padding: 12px;
   border: 0;
   border-radius: var(--dsw-radius-lg);
-  background: var(--dsw-specific-menu);
-  -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter);
-  backdrop-filter: var(--dsw-menu-backdrop-filter);
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
   box-shadow: var(--dsw-elevation-prominent);
   font-size: 12px;
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
   cursor: default;
-  transform-origin: bottom center;
-  animation: context-panel-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@keyframes context-panel-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 .header {
@@ -180,9 +164,5 @@
   .trigger,
   .fill {
     transition: none;
-  }
-
-  .panel {
-    animation: none;
   }
 }

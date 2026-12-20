@@ -3,11 +3,45 @@ import type {
   ISessions,
   SessionListState,
   SessionRetainInfo,
+  SessionSummary,
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { expect, it } from "vitest";
 import { UiSession } from "../src/client/index.ts";
+
+function summary(
+  id: SessionId,
+  options: { running?: boolean; updatedAt?: number } = {},
+): SessionSummary {
+  return {
+    id,
+    running: options.running ?? false,
+    agentAvailable: true,
+    displayTitle: String(id),
+    retainedBy: {},
+    blank: false,
+    updatedAt: options.updatedAt ?? 1,
+  };
+}
+
+function listState(
+  rows: readonly SessionSummary[],
+  mainId?: SessionId,
+  phase: "pending" | "ready" = "ready",
+): SessionListState {
+  return {
+    ids: rows.map((row) => row.id),
+    phase,
+    projectionsBySession: {},
+    byId: Object.fromEntries(
+      rows.map((row) => [
+        row.id,
+        row.id === mainId ? { ...row, retainedBy: { mainView: 1 } } : row,
+      ]),
+    ),
+  };
+}
 
 it("clears the running indicator on disconnect without treating it as completion", () => {
   const id = SessionId("web-remote:fixture");
@@ -288,5 +322,130 @@ it("retains completionUnread for a main-view session while covered by a panel un
   covered = false;
   notifyCoverage?.();
   expect(ui.sessionStatus.getSnapshot().get(idA)?.completionUnread).toBe(false);
+  disposeCoverage();
+});
+
+it("acknowledges only automatic idle completion reminders without clearing manual or pending ones", () => {
+  const automatic = SessionId("automatic");
+  const manual = SessionId("manual");
+  const pending = SessionId("pending");
+  const runningRow = SessionId("running-row");
+  const raceRunning = SessionId("race-running");
+  const rows = [
+    summary(automatic),
+    summary(manual),
+    summary(pending),
+    summary(runningRow, { running: true }),
+    summary(raceRunning, { running: true }),
+  ];
+  let emitRemoteStatus: ((sessionId: SessionId, running: boolean) => void) | undefined;
+  const list = createSnapshotStore(listState(rows));
+  const ctx = new Context();
+  ctx.provide("remote", {
+    $on: (event: string, listener: (sessionId: SessionId, running: boolean) => void) => {
+      if (event === "api-session/status") emitRemoteStatus = listener;
+      return () => {};
+    },
+  } as Context["remote"]);
+  const ui = new UiSession(ctx, {
+    list,
+    retainInfo: () => createSnapshotStore<SessionRetainInfo>({ referenceCount: 0, retainedBy: {} }),
+    binding: () => undefined,
+  } as unknown as ISessions);
+  const status = (id: SessionId) => ui.sessionStatus.getSnapshot().get(id);
+  const acked: SessionId[][] = [];
+  ui.onCompletionsRead((ids) => acked.push([...ids]));
+
+  emitRemoteStatus?.(automatic, true);
+  emitRemoteStatus?.(automatic, false);
+  emitRemoteStatus?.(pending, true);
+  emitRemoteStatus?.(pending, false);
+  // A completion that raced ahead of the list's running=false projection still
+  // counts as running according to the list snapshot.
+  emitRemoteStatus?.(raceRunning, false);
+  ui.markCompletionUnread(manual);
+  const publish = ui.registerPendingInteraction(() => 1);
+  publish({ key: "pending", kind: "question", sessionId: pending }, async () => {});
+
+  expect(status(automatic)).toMatchObject({ completionUnread: true });
+  expect(status(manual)).toMatchObject({ completionUnread: true });
+  expect(status(pending)).toMatchObject({ completionUnread: true });
+  expect(status(raceRunning)).toMatchObject({ completionUnread: true });
+
+  ui.markAutomaticCompletionsRead([automatic, manual, pending, runningRow, raceRunning]);
+  expect(acked).toEqual([[automatic]]);
+  expect(status(automatic)?.completionUnread).toBe(false);
+  expect(status(manual)?.completionUnread).toBe(true);
+  expect(status(pending)?.completionUnread).toBe(true);
+  expect(status(raceRunning)?.completionUnread).toBe(true);
+  expect(status(runningRow)?.completionUnread).toBe(false);
+
+  // Opening the manually marked Session itself still clears its own reminder.
+  list.set(listState(rows, manual));
+  expect(status(manual)?.completionUnread).toBe(false);
+});
+
+it("notifies uncovered main-view entries on session switches and after covering panels close", () => {
+  const idA = SessionId("visible-a");
+  const idB = SessionId("visible-b");
+  const rows = [summary(idA), summary(idB)];
+  const list = createSnapshotStore(listState(rows));
+  const ctx = new Context();
+  ctx.provide("remote", { $on: () => () => {} } as Context["remote"]);
+  const ui = new UiSession(ctx, {
+    list,
+    retainInfo: (id: SessionId) => {
+      const current = list.getSnapshot().byId[id];
+      return createSnapshotStore<SessionRetainInfo>({
+        referenceCount: 0,
+        retainedBy: current?.retainedBy ?? {},
+      });
+    },
+    binding: () => undefined,
+  } as unknown as ISessions);
+  const visible: Array<SessionId | undefined> = [];
+  ui.onMainSessionVisible((id) => visible.push(id));
+  let covered = false;
+  let notifyCoverage: (() => void) | undefined;
+  const disposeCoverage = ui.registerMainViewCoverage(
+    () => covered,
+    (listener) => {
+      notifyCoverage = listener;
+      return () => {
+        notifyCoverage = undefined;
+      };
+    },
+  );
+
+  list.set(listState(rows, idA));
+  expect(visible).toEqual([idA]);
+  // Unrelated list refreshes for the same visible Session do not notify again.
+  list.set(listState([summary(idA, { updatedAt: 2 }), summary(idB)], idA));
+  expect(visible).toEqual([idA]);
+
+  covered = true;
+  notifyCoverage?.();
+  expect(visible).toEqual([idA, undefined]);
+  covered = false;
+  notifyCoverage?.();
+  expect(visible).toEqual([idA, undefined, idA]);
+
+  list.set(listState(rows, idB));
+  expect(visible).toEqual([idA, undefined, idA, idB]);
+
+  // Switching Sessions while covered defers notification until the main view is uncovered.
+  covered = true;
+  notifyCoverage?.();
+  list.set(listState(rows, idA));
+  expect(visible).toEqual([idA, undefined, idA, idB, undefined]);
+  covered = false;
+  notifyCoverage?.();
+  expect(visible).toEqual([idA, undefined, idA, idB, undefined, idA]);
+
+  // Late subscribers registering after a Session is already visible receive the current visible Session once.
+  const lateVisible: Array<SessionId | undefined> = [];
+  const disposeLate = ui.onMainSessionVisible((id) => lateVisible.push(id));
+  expect(lateVisible).toEqual([idA]);
+  disposeLate();
   disposeCoverage();
 });

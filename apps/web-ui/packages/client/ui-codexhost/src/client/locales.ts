@@ -28,6 +28,8 @@ export const en = {
     "The objective changed elsewhere. Close and reopen the editor to review it before saving.",
   "goal.refreshFailed": "Could not refresh the goal. Showing its last confirmed state.",
   "goal.offline": "Disconnected. Goal controls will be available after reconnection.",
+  "media.notFound": "File not found. Check the file path.",
+  "media.readFailed": "Could not read the file. Try again later.",
   "video.title": "Video",
   "video.preview": "Video preview: {name}",
   "video.loading": "Loading video…",
@@ -132,6 +134,19 @@ export const en = {
 
   remoteAccess: "Remote access",
   "android.switchHost": "Switch computer",
+  "computerSwitcher.heading": "Computers",
+  "computerSwitcher.thisComputer": "This computer",
+  "computerSwitcher.current": "Current",
+  "computerSwitcher.online": "Online",
+  "computerSwitcher.connecting": "Connecting…",
+  "computerSwitcher.offline": "Offline",
+  "computerSwitcher.authError": "Auth error",
+  "computerSwitcher.requiresRemoteAccess": "Enable remote access",
+  "computerSwitcher.relaySaved": "Remote computer",
+  "computerSwitcher.addComputer": "Add computer…",
+  "computerSwitcher.switchFailed": "Could not switch computer",
+  "computerSwitcher.switchFailedDetail": "Could not switch computer: {detail}",
+  "computerSwitcher.tunnelUnavailable": "SSH tunnel unavailable",
   "codexDesktop.title": "Official Codex Desktop",
   "codexDesktop.description":
     "Launch or bring forward the installed official Codex Desktop with shared background services. This window keeps its page.",
@@ -324,7 +339,7 @@ export const en = {
   "connectDevices.qrPending": "Enable to show QR code",
   "connectDevices.enableQr": "Enable and show QR code",
   "connectDevices.enableImpact":
-    "Enables HTTP access on this computer’s local network. Web briefly restarts and terminals disconnect; running tasks continue.",
+    "Enables HTTP access on this computer’s local network. Switches in place without disconnecting existing sessions; older services or fallback paths may briefly restart Web while running tasks continue.",
   "connectDevices.httpsSetup": "Tailscale is ready. Enable HTTPS access to show your QR code.",
   "connectDevices.httpsPersistence":
     "HTTPS forwarding stays enabled after Web exits. You can stop it below.",
@@ -368,7 +383,7 @@ export const en = {
   "connectDevices.stopTitle": "Stop device access?",
   "connectDevices.stopConfirm": "Stop access",
   "connectDevices.stopDescription":
-    "Turns off the relay, IP access and Tailscale HTTPS enabled here. Devices and Web terminals connected through them disconnect; running tasks continue. You can enable access again at any time.",
+    "Turns off the relay, IP access and Tailscale HTTPS enabled here. Remote devices connected through them disconnect, while sessions on this computer and running tasks continue. You can enable access again at any time.",
   "connectDevices.stopUnmanaged":
     "Your external proxy or foreground listener is managed separately and may still allow access.",
   "connectDevices.stopIncomplete":
@@ -393,6 +408,10 @@ export const en = {
   "connectDevices.desktopPeersScopeHint":
     'Remote hosts and SSH configured here are for CH Web, CH Desktop, and mobile access. To use remote computers directly inside Codex Desktop, open "Other computers (SSH)" in the left sidebar.',
   "connectDevices.connectVia": "Connect through",
+  "connectDevices.enableLan": "Enable local network access",
+  "connectDevices.enableTailscale": "Enable Tailscale HTTPS",
+  "connectDevices.relay.enableOfficial": "Enable official relay",
+  "connectDevices.mobile.collapsedHint": "Android APK · iOS Safari",
   "connectDevices.viewQr": "Click to view QR code",
   "connectDevices.hideQr": "Hide QR code",
   "connectDevices.qrSensitive": "Contains an access token. Do not share.",
@@ -539,6 +558,20 @@ export const en = {
   "connectDevices.relay.full": "The relay is full. Retrying automatically.",
   "connectDevices.relay.connectionFailed":
     "Cannot connect to the relay. Check its server, DNS and certificate. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.timeout":
+    "Connection to the relay timed out. Check the server address and verify the port is open in your cloud security group and firewall. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.refused":
+    "Connection to the relay was refused. Check that the relay service is running and the port is correct. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.dns":
+    "Could not resolve the relay hostname. Check the relay address spelling and DNS settings. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.tlsPin":
+    "Relay TLS certificate fingerprint (Pin) mismatch. Copy the relay pairing link again and retry. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.tlsCert":
+    "TLS certificate or HTTPS handshake failed. Check the server certificate configuration (enter the certificate pin for bare-IP self-signed relays). Retrying automatically.",
+  "connectDevices.relay.connectionFailed.httpStatus":
+    "Relay returned HTTP {status}. Check your reverse proxy or relay server configuration. Retrying automatically.",
+  "connectDevices.relay.connectionFailed.httpStatusGeneric":
+    "Relay returned an unexpected HTTP response. Check your reverse proxy or relay server configuration. Retrying automatically.",
   "connectDevices.relay.quota": "Today's traffic allowance is used up",
   "connectDevices.relay.quotaUntil": "Available again at {date}",
   "connectDevices.relay.enable": "Enable relay",
@@ -624,7 +657,7 @@ export const en = {
     "Paste the sign-in link from another computer’s “Share This Computer” tab, or enter its address and token manually.",
   "remotePeers.switchToManual": "Enter address & token manually",
   "remotePeers.switchToLink": "Paste connection link",
-  "remotePeers.field.link": "Connection link",
+  "remotePeers.field.link": "Share link",
   "remotePeers.field.linkOptional": "New connection link (optional)",
   "remotePeers.field.origin": "Server origin",
   "remotePeers.field.token": "Access token",
@@ -641,7 +674,7 @@ export const en = {
   "remotePeers.color.slate": "Slate",
   "remotePeers.field.enabled": "Enabled",
   "remotePeers.field.enabledHint": "Keep this remote host connected and show its workspaces.",
-  "remotePeers.placeholder.link": "https://app.chost.dev/#2.… or http://192.168.x.x:…",
+  "remotePeers.placeholder.link": "Paste a share link from the other computer",
   "remotePeers.placeholder.origin": "https://host.example.com or http://192.168.x.x:4400",
   "remotePeers.placeholder.token": "Paste access token",
   "remotePeers.placeholder.tokenKeep": "Leave blank to keep existing token",
@@ -664,6 +697,8 @@ export const en = {
   "remotePeers.emptyTitle": "No remote hosts added yet",
   "remotePeers.emptyDescription":
     "Copy the sign-in link from another computer’s “Share This Computer” tab to connect. With two-way pairing, Agents on both machines can delegate tasks to each other.",
+  "remotePeers.emptyAddLink": "Paste share link",
+  "remotePeers.emptyAddSsh": "Connect via SSH",
   "remotePeers.state.connected": "Connected",
   "remotePeers.state.connecting": "Connecting",
   "remotePeers.state.authError": "Auth error",
@@ -677,7 +712,7 @@ export const en = {
   "remotePeers.transport.ssh": "SSH",
   "remotePeers.ssh.encryptedTooltip": "Encrypted end-to-end over SSH.",
   "remotePeers.ssh.tabLabel": "Connection method",
-  "remotePeers.ssh.tabStandard": "Link / Manual",
+  "remotePeers.ssh.tabStandard": "Share link",
   "remotePeers.ssh.tabSsh": "SSH",
   "remotePeers.ssh.configHost": "~/.ssh/config",
   "remotePeers.ssh.configHostPlaceholder": "Select a configured host",
@@ -686,7 +721,7 @@ export const en = {
   "remotePeers.ssh.user": "Username",
   "remotePeers.ssh.userPlaceholder": "Leave blank for system user",
   "remotePeers.ssh.port": "Port",
-  "remotePeers.ssh.advancedOptions": "Advanced options",
+  "remotePeers.ssh.advancedOptions": "Custom private key (optional)",
   "remotePeers.ssh.identityFile": "Private key",
   "remotePeers.ssh.identityFilePlaceholder": "~/.ssh/id_ed25519",
   "remotePeers.ssh.passwordOptional": "Password",
@@ -765,6 +800,12 @@ export const en = {
   "remotePeers.action.reconnecting": "Reconnecting…",
   "remotePeers.action.edit": "Edit",
   "remotePeers.action.remove": "Remove",
+  "remotePeers.local.badge": "This computer",
+  "remotePeers.local.defaultMeta": "Default: {name}",
+  "remotePeers.local.editTitle": "Edit this computer",
+  "remotePeers.local.editAction": "Edit name for {name}",
+  "remotePeers.local.nameHint": "Leave blank to restore default ({name}).",
+  "remotePeers.local.nameHintNoDefault": "Leave blank to restore the system default name.",
   "remotePeers.editTitle": "Edit {name}",
   "remotePeers.editCredentialsTitle": "Update connection credentials",
   "remotePeers.editCredentialsHint": "Leave blank to keep the existing address and access token.",
@@ -1349,6 +1390,8 @@ export const en = {
   "pwa.guide.limitations":
     "If opened inside WeChat or another app, open in an external browser first.",
   "notifications.title": "Notifications",
+  "notifications.android.description": "Task alerts and background access on this phone",
+  "notifications.android.manage": "Manage",
   "notifications.on":
     "This device is notified when a turn finishes or an agent needs your approval or answer.",
   "notifications.off": "Get notified on this device when a turn finishes or an agent needs you.",
@@ -1660,6 +1703,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "goal.changed": "目标已在其他地方修改，请关闭并重新打开编辑框，核对后再保存。",
   "goal.refreshFailed": "目标刷新失败，当前显示上次确认的状态。",
   "goal.offline": "连接已断开，恢复连接后可操作目标。",
+  "media.notFound": "找不到文件，请检查文件路径。",
+  "media.readFailed": "无法读取文件，请稍后重试。",
   "video.title": "视频",
   "video.preview": "视频预览：{name}",
   "video.loading": "正在加载视频…",
@@ -1762,6 +1807,19 @@ export const zh: Record<ImportLocaleKey, string> = {
 
   remoteAccess: "远程访问",
   "android.switchHost": "切换电脑",
+  "computerSwitcher.heading": "电脑",
+  "computerSwitcher.thisComputer": "本机",
+  "computerSwitcher.current": "当前",
+  "computerSwitcher.online": "在线",
+  "computerSwitcher.connecting": "连接中…",
+  "computerSwitcher.offline": "离线",
+  "computerSwitcher.authError": "认证失效",
+  "computerSwitcher.requiresRemoteAccess": "需开启远程访问",
+  "computerSwitcher.relaySaved": "远程电脑",
+  "computerSwitcher.addComputer": "添加电脑…",
+  "computerSwitcher.switchFailed": "无法切换电脑",
+  "computerSwitcher.switchFailedDetail": "无法切换电脑：{detail}",
+  "computerSwitcher.tunnelUnavailable": "SSH 隧道未连接",
   "codexDesktop.title": "官方 Codex Desktop",
   "codexDesktop.description":
     "启动或唤回本机已安装的官方 Codex Desktop，与当前窗口共用后台服务，当前页面保持不变。",
@@ -1946,7 +2004,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.qrPending": "启用后显示二维码",
   "connectDevices.enableQr": "启用并显示二维码",
   "connectDevices.enableImpact":
-    "将允许通过这台电脑的局域网访问。Web 会短暂重启，终端会断开，运行中的任务继续。",
+    "将允许通过这台电脑的局域网访问。正常情况下在进程内切换并保留既有连接；旧服务或回退路径可能会短暂重启 Web，运行中的任务继续。",
   "connectDevices.httpsSetup": "Tailscale 已就绪，启用 HTTPS 访问后即可扫码。",
   "connectDevices.httpsPersistence": "HTTPS 转发在 Web 退出后仍保留，可在下方停止。",
   "connectDevices.refreshHint": "刷新以检查可用地址。",
@@ -1981,7 +2039,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.stopTitle": "停止设备访问？",
   "connectDevices.stopConfirm": "停止访问",
   "connectDevices.stopDescription":
-    "关闭此页面开启的中转、IP 访问和 Tailscale HTTPS。通过这些方式连接的设备和 Web 终端会断开，运行中的任务继续。之后可随时重新启用。",
+    "关闭此页面开启的中转、IP 访问和 Tailscale HTTPS。通过这些方式连接的远程设备会断开，本机当前会话和运行中的任务继续。之后可随时重新启用。",
   "connectDevices.stopUnmanaged": "你配置的外部代理或前台监听需单独管理，它们可能仍允许访问。",
   "connectDevices.stopIncomplete": "仍有 HTTPS 转发生效，请刷新后再次停止访问。",
   "connectDevices.restartTimeout": "Web 尚未恢复连接，请确认它正在运行后刷新状态。",
@@ -2003,6 +2061,10 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.desktopPeersScopeHint":
     "此处配置的远程主机与 SSH 仅用于 CH Web、CH Desktop 与手机端跨设备访问；若要在 Codex Desktop 中直接使用远程电脑，请前往左侧「其他电脑 (SSH)」。",
   "connectDevices.connectVia": "连接方式",
+  "connectDevices.enableLan": "开启局域网访问",
+  "connectDevices.enableTailscale": "开启 Tailscale HTTPS",
+  "connectDevices.relay.enableOfficial": "开启官方中转",
+  "connectDevices.mobile.collapsedHint": "Android APK · iOS Safari",
   "connectDevices.viewQr": "点击查看二维码",
   "connectDevices.hideQr": "隐藏二维码",
   "connectDevices.qrSensitive": "包含访问令牌，请勿泄露",
@@ -2132,6 +2194,20 @@ export const zh: Record<ImportLocaleKey, string> = {
   "connectDevices.relay.banned": "此电脑已被停止使用该中转",
   "connectDevices.relay.full": "中转已满，正在自动重试",
   "connectDevices.relay.connectionFailed": "无法连接中转，请检查服务器、DNS 和证书。正在自动重试。",
+  "connectDevices.relay.connectionFailed.timeout":
+    "连接中转超时，请检查服务器地址以及云安全组和防火墙是否放行对应端口。正在自动重试。",
+  "connectDevices.relay.connectionFailed.refused":
+    "连接中转被拒绝，请检查中转服务是否已启动以及端口是否正确。正在自动重试。",
+  "connectDevices.relay.connectionFailed.dns":
+    "中转域名解析失败，请检查中转地址拼写与 DNS 配置。正在自动重试。",
+  "connectDevices.relay.connectionFailed.tlsPin":
+    "服务器证书指纹（Pin）不匹配，请重新复制中转配对链接。正在自动重试。",
+  "connectDevices.relay.connectionFailed.tlsCert":
+    "TLS 证书或 HTTPS 握手失败，请检查服务器证书配置（纯 IP 自签模式需填写证书指纹）。正在自动重试。",
+  "connectDevices.relay.connectionFailed.httpStatus":
+    "中转返回异常状态（HTTP {status}），请检查反向代理或中转服务配置。正在自动重试。",
+  "connectDevices.relay.connectionFailed.httpStatusGeneric":
+    "中转返回异常 HTTP 响应，请检查反向代理或中转服务配置。正在自动重试。",
   "connectDevices.relay.quota": "今日流量已用完",
   "connectDevices.relay.quotaUntil": "将于 {date} 恢复",
   "connectDevices.relay.enable": "启用中转",
@@ -2499,6 +2575,8 @@ export const zh: Record<ImportLocaleKey, string> = {
     "推荐使用 Chrome 或 Edge 打开，出现「安装应用」后点击此处安装，或点击地址栏的安装图标。",
   "pwa.guide.limitations": "若在微信等应用内打开，请先改用外部浏览器（iOS 请使用 Safari）。",
   "notifications.title": "通知",
+  "notifications.android.description": "管理此手机的任务提醒和后台运行权限",
+  "notifications.android.manage": "管理",
   "notifications.on": "一轮结束、需要审批或回答问题时，会通知这台设备。",
   "notifications.off": "一轮结束或 Agent 需要你时，在这台设备上收到通知。",
   "notifications.denied": "浏览器设置中已阻止此网站的通知。",
@@ -2681,7 +2759,7 @@ export const zh: Record<ImportLocaleKey, string> = {
     "粘贴另一台电脑“共享本机”页签中的登录链接，或手动填写服务器地址与访问令牌。",
   "remotePeers.switchToManual": "手动填写地址与令牌",
   "remotePeers.switchToLink": "粘贴连接链接",
-  "remotePeers.field.link": "连接链接",
+  "remotePeers.field.link": "共享链接",
   "remotePeers.field.linkOptional": "新连接链接（可选）",
   "remotePeers.field.origin": "服务器地址",
   "remotePeers.field.token": "访问令牌",
@@ -2698,7 +2776,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.color.slate": "石板灰",
   "remotePeers.field.enabled": "启用此主机",
   "remotePeers.field.enabledHint": "保持与该远程主机的连接并显示其工作区。",
-  "remotePeers.placeholder.link": "https://app.chost.dev/#2.… 或 http://192.168.x.x:…",
+  "remotePeers.placeholder.link": "粘贴另一台电脑的共享链接",
   "remotePeers.placeholder.origin": "https://host.example.com 或 http://192.168.x.x:4400",
   "remotePeers.placeholder.token": "粘贴访问令牌",
   "remotePeers.placeholder.tokenKeep": "留空则保持当前令牌不变",
@@ -2721,6 +2799,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.emptyTitle": "暂未添加远程主机",
   "remotePeers.emptyDescription":
     "从另一台电脑的“共享本机”页签复制登录链接即可添加；开启双向互通后，多机 Agent 可互相委派任务。",
+  "remotePeers.emptyAddLink": "粘贴共享链接",
+  "remotePeers.emptyAddSsh": "SSH 连接",
   "remotePeers.state.connected": "已连接",
   "remotePeers.state.connecting": "连接中",
   "remotePeers.state.authError": "认证失败",
@@ -2734,7 +2814,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.transport.ssh": "SSH",
   "remotePeers.ssh.encryptedTooltip": "通过 SSH 端到端加密连接。",
   "remotePeers.ssh.tabLabel": "连接方式",
-  "remotePeers.ssh.tabStandard": "连接链接 / 手动",
+  "remotePeers.ssh.tabStandard": "共享链接",
   "remotePeers.ssh.tabSsh": "SSH 连接",
   "remotePeers.ssh.configHost": "~/.ssh/config",
   "remotePeers.ssh.configHostPlaceholder": "选择已配置主机",
@@ -2743,7 +2823,7 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.ssh.user": "用户名",
   "remotePeers.ssh.userPlaceholder": "留空使用系统用户",
   "remotePeers.ssh.port": "端口",
-  "remotePeers.ssh.advancedOptions": "高级选项",
+  "remotePeers.ssh.advancedOptions": "指定私钥（可选）",
   "remotePeers.ssh.identityFile": "私钥路径",
   "remotePeers.ssh.identityFilePlaceholder": "~/.ssh/id_ed25519",
   "remotePeers.ssh.passwordOptional": "密码",
@@ -2817,6 +2897,12 @@ export const zh: Record<ImportLocaleKey, string> = {
   "remotePeers.action.reconnecting": "重连中…",
   "remotePeers.action.edit": "编辑",
   "remotePeers.action.remove": "移除",
+  "remotePeers.local.badge": "本机",
+  "remotePeers.local.defaultMeta": "默认名称：{name}",
+  "remotePeers.local.editTitle": "编辑本机名称",
+  "remotePeers.local.editAction": "编辑 {name} 的名称",
+  "remotePeers.local.nameHint": "留空保存即可恢复默认名称（{name}）。",
+  "remotePeers.local.nameHintNoDefault": "留空保存即可恢复系统默认名称。",
   "remotePeers.editTitle": "编辑 {name}",
   "remotePeers.editCredentialsTitle": "更新连接凭据",
   "remotePeers.editCredentialsHint": "留空则保留现有的服务器地址与访问令牌。",

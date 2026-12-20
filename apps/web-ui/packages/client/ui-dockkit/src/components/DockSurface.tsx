@@ -364,8 +364,17 @@ function Surface({
     });
   }, [withSurface, hideSplitWhenBlocked]);
   useLayoutEffect(() => {
+    // Avoid synchronous mid-commit forced layout on unrelated re-renders (e.g. session switches);
+    // ResizeObserver delivers initial & resize measurements and rAF covers structural layout changes.
+    if (typeof ResizeObserver !== "undefined" && typeof requestAnimationFrame === "function") {
+      const frame = requestAnimationFrame(remeasure);
+      return () => {
+        cancelAnimationFrame(frame);
+      };
+    }
     remeasure();
-  });
+    return undefined;
+  }, [remeasure, state.rootId, state.nodes, chrome, canSplit]);
   useEffect(() => {
     onRoom?.(fits);
   }, [fits, onRoom]);

@@ -1,14 +1,21 @@
 /** Bounded re-reads for a just-created official Codex Thread whose first-turn history is not readable yet. */
-import { setTimeout as delay } from "node:timers/promises";
 import type { JsonObject } from "@codexhost/protocol-core";
 
 export type NativeFirstHistoryMode = "new" | "turnSeen";
 
-/** One deadline shared by the native reads of a single snapshot (trial value, monotonic clock). */
-const FIRST_HISTORY_DEADLINE_MS = 2000;
+/** One deadline shared by the native reads of a single snapshot (monotonic clock). */
+export const FIRST_HISTORY_DEADLINE_MS = 10_000;
+const FIRST_HISTORY_BACKOFF_STEPS_MS = [50, 100, 200, 400] as const;
+const FIRST_HISTORY_MAX_BACKOFF_MS = 500;
 export const FIRST_HISTORY_NOT_READY_MESSAGE = "First-turn history is not ready yet";
 const NOT_MATERIALIZED_ERROR = (threadId: string) =>
   `thread ${threadId} is not materialized yet; thread/turns/list is unavailable before first user message`;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
 
 export class NativeFirstHistoryRead {
   #deadlineAt: number | undefined;
@@ -21,10 +28,11 @@ export class NativeFirstHistoryRead {
     return this.#deadlineAt - performance.now();
   }
 
-  /** Waits out one backoff step; false when the deadline cannot cover it. */
-  async wait(ms: number): Promise<boolean> {
+  /** Waits out the next progressive backoff step; false when the deadline cannot cover it. */
+  async wait(attempt: number): Promise<boolean> {
+    const ms = FIRST_HISTORY_BACKOFF_STEPS_MS[attempt] ?? FIRST_HISTORY_MAX_BACKOFF_MS;
     if (this.#remainingMs() <= ms) return false;
-    await delay(ms);
+    await sleep(ms);
     return true;
   }
 
@@ -32,18 +40,17 @@ export class NativeFirstHistoryRead {
   async within<T>(work: Promise<T>): Promise<{ value: T } | undefined> {
     const remaining = this.#remainingMs();
     if (remaining <= 0) return undefined;
-    const timer = new AbortController();
     work.catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
         work.then((value) => ({ value })),
-        delay(remaining, undefined, { signal: timer.signal }).then(
-          () => undefined,
-          () => undefined,
-        ),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), remaining);
+        }),
       ]);
     } finally {
-      timer.abort();
+      clearTimeout(timer);
     }
   }
 }

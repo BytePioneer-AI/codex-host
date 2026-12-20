@@ -4,7 +4,8 @@ import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
-import { fileURLToPath } from "node:url";
+import type { RuntimeLaunch, resolveHostRuntimePaths } from "./runtime-launch.js";
+export { runHostRuntime, resolveHostRuntimePaths } from "./runtime-launch.js";
 
 import { HarnessEnablementStore } from "@codexhost/harness-plugin-files";
 import { UPDATE_RUNTIME_ENV } from "@codexhost/update-manager";
@@ -79,20 +80,18 @@ import { startConsoleControlServer } from "./console-control-server.js";
 import { consoleEntrypoint, createHostConsoleOpener } from "./console-opener.js";
 import { createHostDesktopShellOpener } from "./desktop-shell-opener.js";
 import { createHostWebOpener } from "./web-opener.js";
-import { createHostUpdateCoordinator, type HostUpdateCoordinator } from "./update-coordinator.js";
+import { createHostUpdateCoordinator } from "./update-coordinator.js";
 import { HostReleaseAnnouncement } from "./release-announcement.js";
 import { HostProductTelemetry } from "./product-telemetry.js";
 import { ModelPriceCatalog, defaultModelPriceDirectory } from "./model-prices.js";
 import { UsageStatistics } from "./usage-statistics.js";
 import {
-  runLocalDesktopBridge,
   connectLocalSharedExternalHost,
   sharedHostLauncherPath,
   sharedHostDataDirectory,
 } from "./local-shared-host.js";
 import { HarnessAvailabilityCache } from "./availability-cache.js";
 
-const STOCK_CODEX_PATH_ENV = "CODEXHOST_STOCK_CODEX_PATH";
 export const MANAGED_REMOTE_APP_SERVER_PROCESS_TITLE = "codexhost remote app-server listener";
 
 export function createRemoteOfficialAppServerPlan(
@@ -134,22 +133,6 @@ function ordinaryWindowsUpdatePath(value: string): string {
   return value.replace(/^\\\\\?\\UNC\\/iu, "\\\\").replace(/^\\\\\?\\(?=[a-z]:[\\/])/iu, "");
 }
 
-/**
- * Only a packaged entry passes its own URL, so only it has distribution metadata
- * for application updates. Runtime maintenance also works from a source launch,
- * where the Launcher exports the path instead.
- */
-export function resolveHostRuntimePaths(input: {
-  environment: NodeJS.ProcessEnv;
-  hostRuntimeUrl?: string;
-}): { packaged: string | undefined; maintenance: string | undefined } {
-  const packaged = input.hostRuntimeUrl ? fileURLToPath(input.hostRuntimeUrl) : undefined;
-  return {
-    packaged,
-    maintenance: packaged ?? input.environment.CODEXHOST_HOST_RUNTIME_PATH,
-  };
-}
-
 function remoteSharedHostLaunch(
   runtime: string | undefined,
   environment: NodeJS.ProcessEnv,
@@ -177,14 +160,6 @@ export function createRemoteSharedExternalBridge(
     delegateCreates: true,
     diagnose: (error) => process.stderr.write(`codexhost shared external Host: ${String(error)}\n`),
   });
-}
-
-function requiredRuntimeConfiguration(environment: NodeJS.ProcessEnv): {
-  stockCodexPath: string;
-} {
-  const stockCodexPath = environment[STOCK_CODEX_PATH_ENV];
-  if (!stockCodexPath) throw new Error(`${STOCK_CODEX_PATH_ENV} is required`);
-  return { stockCodexPath };
 }
 
 /**
@@ -388,28 +363,14 @@ async function runWithConsoleControl(
   }
 }
 
-export async function runHostRuntime(input: {
-  arguments: string[];
-  environment: NodeJS.ProcessEnv;
-  hostRuntimeUrl?: string;
-  updateCoordinator?: HostUpdateCoordinator;
-}): Promise<number> {
-  const { stockCodexPath } = requiredRuntimeConfiguration(input.environment);
-  const { packaged: hostRuntimePath, maintenance: maintenanceRuntimePath } =
-    resolveHostRuntimePaths(input);
-  if (
-    maintenanceRuntimePath &&
-    input.environment.CODEXHOST_LAUNCHER_EXECUTABLE &&
-    input.environment.CODEXHOST_REMOTE_SSH_MANAGED !== "1" &&
-    !isRemoteUnixListenerInvocation(input.arguments)
-  ) {
-    return runLocalDesktopBridge(
-      input.environment,
-      maintenanceRuntimePath,
-      stockCodexPath,
-      input.arguments,
-    );
-  }
+export async function runFullHostRuntime(
+  input: RuntimeLaunch,
+  stockCodexPath: string,
+  {
+    packaged: hostRuntimePath,
+    maintenance: maintenanceRuntimePath,
+  }: ReturnType<typeof resolveHostRuntimePaths>,
+): Promise<number> {
   const runtimeMaintenance = maintenanceRuntimePath
     ? new RuntimeMaintenance({
         runtimePath: maintenanceRuntimePath,

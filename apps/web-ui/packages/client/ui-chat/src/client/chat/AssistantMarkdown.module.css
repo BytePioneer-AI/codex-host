@@ -10,14 +10,14 @@
   display: flex;
   flex-direction: column;
   font-size: var(--dsh-content-font-size, 14px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  line-height: calc(23px + var(--dsh-content-font-delta, 0px));
   color: var(--dsw-alias-label-primary);
 }
 
 .body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .viewedImages {
@@ -108,14 +108,11 @@
 /* Wide markdown tables (the renderer's ≥4-column md-table-wide hook) span
    the whole transcript width instead of clipping at the 748px message
    column, while the table content keeps starting at its normal x (the lead
-   padding compensates the negative margin) — deepsuite chat TableWrapper
-   parity, with `--dsh-chat-viewport-width` (published directly on
-   `.md-table-wide` by `ChatViewport`) minus `.scroll`'s inline padding
-   standing in for its JS-measured --dsl-virtual-list-width. `--dsh-table-spare`
-   clamps to zero when the transcript is narrower than the message column, so
-   narrow viewports keep the plain in-column scroll with no sideways shift.
-   Percentages resolve against the wrapper's containing block, so a table
-   indented inside a list still reaches the same transcript edges. */
+   padding compensates the negative margin), with `--dsh-chat-viewport-width`
+   (published directly on `.md-table-wide` by `WideTableRegistry`) minus
+   `.scroll`'s inline padding. `--dsh-table-spare` clamps to zero when the
+   transcript is narrower than the message column, so narrow viewports keep
+   the plain in-column scroll with no sideways shift. */
 .body :global(.md-table-wide) {
   --dsh-table-viewport: calc(
     var(
@@ -146,13 +143,6 @@
 .body :global(.md-table-wide) > table {
   position: relative;
   z-index: 1;
-}
-
-/* hidden="until-found" keeps a zero-height reasoning box in flex layout.
-   Cancel the one gap that box would otherwise leave before the visible reply;
-   visible Assistant blocks retain the ordinary 16px rhythm. */
-.body > [data-turn-process-inline][hidden] {
-  margin-bottom: -16px;
 }
 
 /* Interrupted-turn terminal marker: quiet inline tag, no animation. Fixed

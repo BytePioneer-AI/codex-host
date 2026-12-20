@@ -47,6 +47,14 @@ type TaskStatus = RoomTask["status"];
 const EDITABLE: ReadonlySet<TaskStatus> = new Set(["waiting", "ready", "failed", "stopped"]);
 /** Statuses from which an explicit start is allowed once every prerequisite is done. */
 const STARTABLE: ReadonlySet<TaskStatus> = new Set(["ready", "failed", "stopped"]);
+/** Actions that can add, move, revive or retire a path claim. `list` and `refresh` cannot. */
+const CLAIM_ACTIONS: ReadonlySet<RoomTasksParams["action"]> = new Set([
+  "create",
+  "edit",
+  "start",
+  "stop",
+  "accept",
+]);
 /** Statuses that are still tracking a dispatched Turn. */
 const TRACKING: ReadonlySet<TaskStatus> = new Set(["running", "needsInput", "unknown"]);
 /** A seat may own one task that is not in one of these statuses. */
@@ -92,6 +100,19 @@ export class RoomTaskService {
 
   async execute(input: RoomTasksParams): Promise<RoomTasksResult> {
     const params = roomTasksParamsSchema.parse(input);
+    // Changes to who claims which paths also wait for any cross-room claim check (code feedback).
+    // Lock order is always claims, then room.
+    return CLAIM_ACTIONS.has(params.action)
+      ? this.#store.withClaims(() => this.#execute(params))
+      : this.#execute(params);
+  }
+
+  /** Runs `work` while no task in any room can be created, reassigned, stopped or accepted. */
+  withClaimsLocked<T>(work: () => Promise<T>): Promise<T> {
+    return this.#store.withClaims(work);
+  }
+
+  #execute(params: RoomTasksParams): Promise<RoomTasksResult> {
     return this.#store.withRoom(params.roomId, async () => {
       const room = await this.#room(params.roomId);
       if (!room) fail("INVALID_ARGUMENT", "Room not found");
@@ -339,33 +360,6 @@ export class RoomTaskService {
       state,
       replaceTask(state.tasks, applyObservation(findTask(state, task.id), outcome)),
     );
-  }
-
-  /**
-   * Runs `deliver` under the room task lock, only while `taskId` is still assigned to
-   * `ownerThreadId` at `revision`. Reassignment cannot interleave with the delivery.
-   * Returns null without calling `deliver` when the assignment changed or tasks are read-only.
-   */
-  deliverWhileAssigned<T>(
-    roomId: string,
-    taskId: string,
-    ownerThreadId: string,
-    revision: number,
-    deliver: () => Promise<T>,
-  ): Promise<T | null> {
-    return this.#store.withRoom(roomId, async () => {
-      const state = await this.#store.load(roomId);
-      if (state.newerFormat || readOnlyRollback() || (await this.#store.readOnly())) return null;
-      const task = state.tasks.find((item) => item.id === taskId);
-      if (
-        state.revision !== revision ||
-        !task ||
-        task.status === "stopped" ||
-        task.ownerThreadId !== ownerThreadId
-      )
-        return null;
-      return deliver();
-    });
   }
 
   async #refresh(

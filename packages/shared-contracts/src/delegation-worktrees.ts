@@ -40,6 +40,14 @@ const draft = z.strictObject({
     .max(WORKTREE_BATCH_LIMIT)
     .refine((rows) => new Set(rows.map((row) => row.id)).size === rows.length),
 });
+/**
+ * Every child opened from a worktree batch runs without approval prompts and with full access,
+ * whatever sandbox or approval limits the parent has. Preview discloses it and launch must
+ * acknowledge it, so a client that never showed the policy cannot launch.
+ */
+export const WORKTREE_CHILD_EXECUTION = "unattended-full-access";
+const execution = z.literal(WORKTREE_CHILD_EXECUTION);
+
 export const worktreePreviewParamsSchema = draft;
 export type WorktreePreviewParams = z.infer<typeof draft>;
 
@@ -48,6 +56,7 @@ export const worktreePreviewResultSchema = z.object({
   base,
   cwd: z.string().min(1),
   dirty: z.boolean(),
+  execution,
   targets: z
     .array(
       z.object({
@@ -65,6 +74,7 @@ export type WorktreePreviewResult = z.infer<typeof worktreePreviewResultSchema>;
 export const worktreeLaunchParamsSchema = draft.extend({
   revision,
   requestId: z.string().uuid(),
+  acknowledgedExecution: execution,
 });
 export type WorktreeLaunchParams = z.infer<typeof worktreeLaunchParamsSchema>;
 

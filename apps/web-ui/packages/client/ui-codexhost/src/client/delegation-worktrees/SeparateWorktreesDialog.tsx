@@ -290,6 +290,11 @@ export function SeparateWorktreesDialog({
               {shortenWorktreeSha(state.preview.base)}
             </span>
           </div>
+          {state.preview.execution === "unattended-full-access" ? (
+            <p className={css.warning} role="note">
+              {t("preview.execution")}
+            </p>
+          ) : null}
           {state.preview.dirty ? <p className={css.warning}>{t("preview.dirty")}</p> : null}
           {state.preview.targets.map((row) => {
             const owner = state.targets.find((target) => target.id === row.id);

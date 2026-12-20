@@ -54,6 +54,7 @@ function previewReadyFor(
       base: "j".repeat(40),
       cwd: "/repo",
       dirty: false,
+      execution: "unattended-full-access",
       targets: [
         {
           id: remaining.id,
@@ -146,6 +147,7 @@ describe("separate worktrees preview and launch model", () => {
       base: "b".repeat(40),
       cwd: "D:/repo",
       dirty: true,
+      execution: "unattended-full-access",
       targets: [
         {
           id: baseTargets[0]!.id,
@@ -167,6 +169,7 @@ describe("separate worktrees preview and launch model", () => {
     const started = beginWorktreeLaunch(state, "11111111-1111-4111-8111-111111111111");
     expect(started?.params.requestId).toBe("11111111-1111-4111-8111-111111111111");
     expect(started?.params.revision).toBe("a".repeat(64));
+    expect(started?.params.acknowledgedExecution).toBe("unattended-full-access");
     state = started!.state;
 
     for (const message of [
@@ -201,6 +204,7 @@ describe("separate worktrees preview and launch model", () => {
       base: "d".repeat(40),
       cwd: "/repo",
       dirty: false,
+      execution: "unattended-full-access",
       targets: baseTargets.map((row) => ({
         id: row.id,
         branch: row.branch,
@@ -257,6 +261,7 @@ describe("separate worktrees preview and launch model", () => {
       base: "f".repeat(40),
       cwd: "/repo",
       dirty: false,
+      execution: "unattended-full-access",
       targets: [
         {
           id: baseTargets[0]!.id,
@@ -299,6 +304,7 @@ describe("separate worktrees preview and launch model", () => {
       base: "h".repeat(40),
       cwd: "/repo",
       dirty: false,
+      execution: "unattended-full-access",
       targets: baseTargets.map((row) => ({
         id: row.id,
         branch: row.branch,

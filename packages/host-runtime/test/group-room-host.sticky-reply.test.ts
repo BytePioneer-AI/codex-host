@@ -59,7 +59,7 @@ afterEach(async () => {
 function createGroupUnitHost(
   store: ReturnType<typeof createFixture>["mappingStore"],
   hooks: Partial<
-    Pick<ConstructorParameters<typeof GroupRoomHost>[0], "steerTurn" | "changed">
+    Pick<ConstructorParameters<typeof GroupRoomHost>[0], "steerTurn" | "changed" | "roomLocks">
   > = {},
 ) {
   const activeTurns = new Map<string, string>();
@@ -149,6 +149,52 @@ async function workingGroup(onSteer: () => Promise<boolean | "unconfirmed">, max
     finish,
   };
 }
+
+it("keeps every room responsive during a slow feedback send and holds only roster changes, across Hosts", async () => {
+  const fixture = createFixture();
+  fixtures.push(fixture);
+  await fixture.ready;
+  const store = fixture.mappingStore;
+  const roomLocks = new Map<string, Promise<unknown>>();
+  const { host } = createGroupUnitHost(store, { roomLocks });
+  const { host: peer } = createGroupUnitHost(store, { roomLocks });
+  const harnessId = harnessIdSchema.parse("pi");
+  const make = async (handle: string) =>
+    (
+      await host.create({
+        defaultCwd: "/synthetic",
+        members: [{ kind: "harness", harnessId, handle }],
+      })
+    ).room;
+  const [a, b] = [await make("a"), await make("b")];
+  let finishSend!: () => void;
+  const sending = new Promise<void>((resolve) => (finishSend = resolve));
+  // Stands in for a delegated send that is slow to start the owner's Turn.
+  const send = host.whileRostersFrozen(async () => {
+    await sending;
+    return (await store.getGroupRoom(a.roomId))?.members[0]?.status;
+  });
+
+  await host.post({ roomId: a.roomId, content: "same room, during the send" });
+  await peer.post({ roomId: b.roomId, content: "other room, other Host" });
+  const { memoryVersion } = await peer.readMemory({ roomId: b.roomId });
+  await host.updateMemory({ roomId: b.roomId, content: "notes", expectedVersion: memoryVersion });
+  expect((await host.get({ roomId: a.roomId })).room?.members[0]?.status).toBe("active");
+
+  const settled: string[] = [];
+  const removal = peer
+    .removeMember({ roomId: a.roomId, memberId: a.members[0]!.memberId })
+    .then(() => settled.push("removed"));
+  const deletion = host.delete({ roomId: b.roomId }).then(() => settled.push("deleted"));
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(settled).toEqual([]);
+
+  finishSend();
+  await expect(send).resolves.toBe("active");
+  await Promise.all([removal, deletion]);
+  expect(settled.sort()).toEqual(["deleted", "removed"]);
+  expect((await store.getGroupRoom(a.roomId))?.members[0]?.status).toBe("removed");
+});
 
 it("invalidates live steer targets when a turn completes silently without pending wakes", async () => {
   const { host, roomId, changed, finish } = await workingGroup(async () => true);

@@ -424,6 +424,8 @@ export function beginWorktreeLaunch(
     ...draft,
     revision: state.preview.revision,
     requestId,
+    // Acknowledge exactly the policy the Host disclosed in the preview the user confirmed.
+    acknowledgedExecution: state.preview.execution,
   };
   return {
     state: {

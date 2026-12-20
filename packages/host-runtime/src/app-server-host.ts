@@ -2156,8 +2156,10 @@ export class AppServerHost {
     this.#roomFeedback = new RoomFeedbackService({
       rooms: () => this.#repository.listGroupRoomsStrict(),
       board: (roomId) => this.#roomTasks.execute({action:"list",roomId}),
-      deliver: (roomId, taskId, ownerThreadId, revision, send) =>
-        this.#roomTasks.deliverWhileAssigned(roomId, taskId, ownerThreadId, revision, send),
+      // Claim changes and roster changes wait; messages, memory and wakes in every room do not.
+      // Neither the final match nor the delegated send waits on either.
+      exclusive: (work) =>
+        this.#roomTasks.withClaimsLocked(() => this.#groups.whileRostersFrozen(work)),
       api: {
         send: (input) => this.#delegationApi.send(input),
         read: (input) => this.#delegationApi.read(input),

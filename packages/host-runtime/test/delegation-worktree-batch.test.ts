@@ -180,6 +180,8 @@ it("previews owners, base, paths and conflicts without writing to the repository
   expect(preview.base).toBe(git(f.repo, "rev-parse", "HEAD"));
   expect(preview.cwd).toBe(f.repo);
   expect(preview.dirty).toBe(true);
+  // Children do not inherit the parent's sandbox or approval limits; preview says so.
+  expect(preview.execution).toBe("unattended-full-access");
   expect(preview.targets.map((t) => [t.id, [...t.issues].sort()])).toEqual([
     ["t0", ["branch", "overlap", "path"]],
     ["t1", ["branch", "overlap"]],
@@ -366,7 +368,12 @@ it("routes worktree client calls through schema validation to the Host batch", a
   expect(await channel.handleClientRequest(WORKTREE_LAUNCH_METHOD, draft)).toEqual({
     error: { code: -32602, message: "Invalid worktree draft" },
   });
-  const params = { ...draft, revision: "a".repeat(64), requestId: crypto.randomUUID() };
+  const unacknowledged = { ...draft, revision: "a".repeat(64), requestId: crypto.randomUUID() };
+  // A client that never showed the children's execution policy cannot launch.
+  expect(await channel.handleClientRequest(WORKTREE_LAUNCH_METHOD, unacknowledged)).toEqual({
+    error: { code: -32602, message: "Invalid worktree draft" },
+  });
+  const params = { ...unacknowledged, acknowledgedExecution: "unattended-full-access" };
   expect(await channel.handleClientRequest(WORKTREE_LAUNCH_METHOD, params)).toEqual({
     result: { status: "stale" },
   });

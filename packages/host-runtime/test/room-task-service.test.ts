@@ -398,19 +398,21 @@ describe("RoomTaskService", () => {
     expect(await list()).toMatchObject({ readOnly: false, revision: 1 });
   });
 
-  it("delivers feedback only while the task keeps its owner Thread and revision", async () => {
-    const task = (await create(0, draft(ALICE))).tasks[0]!;
-    const deliver = vi.fn(async () => "sent");
-    const via = (thread: string, revision: number) =>
-      service.deliverWhileAssigned(ROOM, task.id, thread, revision, deliver);
-    expect(await via("thread-alice", 1)).toBe("sent");
-    const edited = await editTask(task.id, 1, draft(BOB));
-    expect(await via("thread-alice", 1)).toBeNull();
-    expect(await via("thread-alice", edited.revision)).toBeNull();
-    expect(await via("thread-bob", edited.revision)).toBe("sent");
-    await writeFile(path.join(directory, "READ_ONLY"), "");
-    expect(await via("thread-bob", edited.revision)).toBeNull();
-    expect(deliver).toHaveBeenCalledTimes(2);
+  it("holds claim changes, across Host instances, while a cross-room claim check runs", async () => {
+    let release!: () => void;
+    // Another Host instance in this process opens the same data directory.
+    const held = makeService().withClaimsLocked(
+      () => new Promise<void>((resolve) => (release = resolve)),
+    );
+    let created = false;
+    const creating = create(0, draft(ALICE)).then(() => (created = true));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(created).toBe(false);
+    expect((await list()).tasks).toHaveLength(0);
+    release();
+    await held;
+    await creating;
+    expect((await list()).tasks).toHaveLength(1);
   });
 
   it("only lists a newer store when the room and complete board are readable", async () => {

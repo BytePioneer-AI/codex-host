@@ -35,6 +35,8 @@ export const en = {
   "validation.completedOnly": "Every Agent in this draft already started.",
   "preview.parent": "Parent folder",
   "preview.base": "Base",
+  "preview.execution":
+    "Each Agent will run without approval prompts and with full file, command and network access. It does not inherit this conversation's sandbox or approval settings.",
   "preview.dirty": "Local changes on the parent will be omitted from these worktrees.",
   "preview.path": "Folder",
   "preview.issue.branch": "Branch unavailable",
@@ -92,6 +94,8 @@ export const zh = {
   "validation.completedOnly": "此草稿中的 Agent 均已启动。",
   "preview.parent": "父目录",
   "preview.base": "基线",
+  "preview.execution":
+    "每位 Agent 将在无需审批的情况下运行，并拥有完整的文件、命令和网络访问权限，不会继承当前会话的沙箱或审批设置。",
   "preview.dirty": "父目录上的本地改动不会进入这些工作树。",
   "preview.path": "目录",
   "preview.issue.branch": "分支不可用",

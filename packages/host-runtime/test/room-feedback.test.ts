@@ -42,13 +42,27 @@ function fixture() {
     patch: "diff",
     note: "Check this",
   };
-  const send = vi.fn(async () => ({
-    status: "running" as const,
-    turnId: "turn",
-    threadId: owner.threadId,
-    harnessId: owner.harnessId,
-    next: { read: "read", wait: "wait" },
-  }));
+  // A second room on the same repository, initially without claims.
+  const peer = groupMember("peer", { cwd: root });
+  const otherRoom = groupRoom([peer], { defaultCwd: root });
+  const otherBoard = {
+    roomId: otherRoom.roomId,
+    tasks: [] as RoomTask[],
+    revision: 0,
+    readOnly: false,
+  };
+  let exclusive = false;
+  const send = vi.fn(async () => {
+    // The real section is the task claims lock + the Group Room roster fence; send happens inside.
+    expect(exclusive).toBe(true);
+    return {
+      status: "running" as const,
+      turnId: "turn",
+      threadId: owner.threadId,
+      harnessId: owner.harnessId,
+      next: { read: "read", wait: "wait" },
+    };
+  });
   const thread = {
     status: "completed" as const,
     threadId: owner.threadId,
@@ -59,18 +73,15 @@ function fixture() {
     result: { availability: "available" as const, text: "PRIVATE" },
   };
   const opts = {
-    rooms: async (): Promise<(typeof room)[]> => [room],
-    board: async () => board,
-    // Mirrors RoomTaskService.deliverWhileAssigned against the live board.
-    deliver: async <T>(
-      _roomId: string,
-      taskId: string,
-      ownerThreadId: string,
-      revision: number,
-      run: () => Promise<T>,
-    ) => {
-      const live = board.tasks.find((t) => t.id === taskId);
-      return board.revision === revision && live?.ownerThreadId === ownerThreadId ? run() : null;
+    rooms: async (): Promise<(typeof room)[]> => [room, otherRoom],
+    board: async (roomId: string) => (roomId === otherRoom.roomId ? otherBoard : board),
+    exclusive: async <T>(work: () => Promise<T>) => {
+      exclusive = true;
+      try {
+        return await work();
+      } finally {
+        exclusive = false;
+      }
     },
     api: { read: async () => thread, send },
   };
@@ -84,7 +95,21 @@ function fixture() {
     expect(send).not.toHaveBeenCalled();
     return { action: "send" as const, previewId: p.previewId };
   };
-  return { owner, room, board, task, send, selection, preview, prepare, service, opts, thread };
+  return {
+    owner,
+    room,
+    board,
+    task,
+    peer,
+    otherBoard,
+    send,
+    selection,
+    preview,
+    prepare,
+    service,
+    opts,
+    thread,
+  };
 }
 it("allows a verified change consisting of one empty line", async () => {
   vi.mocked(verifyFeedbackDiff).mockResolvedValue("");
@@ -142,13 +167,38 @@ it("refuses a recipient when another room cannot be read", async () => {
   expect((await f.preview()).status).toBe("unavailable");
   expect(f.send).not.toHaveBeenCalled();
 });
-it("does not deliver to an owner reassigned while the send is being confirmed", async () => {
+// Each change lands after confirmation has re-read rooms and boards, during diff verification.
+it.each([
+  [
+    "a reassignment of the task",
+    (f: ReturnType<typeof fixture>) => {
+      f.task.ownerThreadId = "thread-new-owner";
+      f.board.revision++;
+    },
+  ],
+  [
+    "a new claim for the same path in another room",
+    (f: ReturnType<typeof fixture>) => {
+      f.otherBoard.tasks.push({
+        ...f.task,
+        id: randomUUID(),
+        ownerId: f.peer.memberId,
+        ownerThreadId: f.peer.threadId,
+      });
+      f.otherBoard.revision++;
+    },
+  ],
+  [
+    "a reset of the owner seat to a new Thread",
+    (f: ReturnType<typeof fixture>) => {
+      f.room.members[0]!.threadId = "thread-after-reset";
+    },
+  ],
+])("does not deliver after %s during confirmation", async (_name, change) => {
   const f = fixture();
   const request = await f.prepare();
-  // The board is re-read before this check; reassign during the later diff verification.
   vi.mocked(verifyFeedbackDiff).mockImplementationOnce(async () => {
-    f.task.ownerThreadId = "thread-new-owner";
-    f.board.revision++;
+    change(f);
     return "verified line";
   });
   expect(await f.service.execute(request)).toEqual({ status: "stale" });

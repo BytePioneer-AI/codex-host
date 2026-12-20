@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   overlappingWorktreeOwners,
+  WORKTREE_CHILD_EXECUTION,
   worktreeLaunchParamsSchema,
   worktreeLaunchResultSchema,
   worktreePreviewParamsSchema,
@@ -39,9 +40,19 @@ describe("local delegation worktrees", () => {
       expect(worktreePreviewParamsSchema.safeParse({ ...draft, ...override }).success).toBe(false);
     }
     expect(worktreeLaunchParamsSchema.safeParse(draft).success).toBe(false);
-    expect(worktreeLaunchParamsSchema.safeParse({ ...draft, revision, requestId }).success).toBe(
-      true,
-    );
+    const launch = { ...draft, revision, requestId };
+    // Launch must acknowledge exactly the disclosed execution policy.
+    for (const acknowledgedExecution of [undefined, "sandboxed", "full-access"]) {
+      expect(
+        worktreeLaunchParamsSchema.safeParse({ ...launch, acknowledgedExecution }).success,
+      ).toBe(false);
+    }
+    expect(
+      worktreeLaunchParamsSchema.safeParse({
+        ...launch,
+        acknowledgedExecution: WORKTREE_CHILD_EXECUTION,
+      }).success,
+    ).toBe(true);
   });
 
   it("compares literal claims across Windows and POSIX paths on complete path segments", () => {
@@ -70,6 +81,7 @@ describe("local delegation worktrees", () => {
         base: "a".repeat(40),
         revision,
         dirty: true,
+        execution: WORKTREE_CHILD_EXECUTION,
         targets: targets.map((target) => ({ ...target, issues: [] })),
       }).success,
     ).toBe(true);

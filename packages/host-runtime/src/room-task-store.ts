@@ -24,10 +24,27 @@ export interface RoomTaskState {
  * new revision. Every operation on a room runs inside `withRoom`, which serializes callers in this
  * process; the shared Host is the single writer for its data directory.
  */
-export class RoomTaskStore {
-  readonly #queues = new Map<string, Promise<unknown>>();
+// Several Hosts in one process (Remote Control sessions) open the same directory, so the
+// queues belong to the directory rather than to one store instance.
+const QUEUES = new Map<string, Map<string, Promise<unknown>>>();
+/** Not a room ID (those are UUIDs): serializes claim changes with cross-room claim checks. */
+const CLAIMS = "\u0000claims";
 
-  constructor(private readonly directory: string) {}
+export class RoomTaskStore {
+  readonly #queues: Map<string, Promise<unknown>>;
+
+  constructor(private readonly directory: string) {
+    const resolved = path.resolve(directory);
+    const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    let queues = QUEUES.get(key);
+    if (!queues) QUEUES.set(key, (queues = new Map()));
+    this.#queues = queues;
+  }
+
+  /** Runs `operation` while no other claim change or cross-room claim check runs. */
+  withClaims<T>(operation: () => Promise<T>): Promise<T> {
+    return this.withRoom(CLAIMS, operation);
+  }
 
   // The packaged launcher filters inherited environment settings. A local marker also
   // works across restarts without broadening the launcher's environment allowlist.

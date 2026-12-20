@@ -24,14 +24,11 @@ interface Options {
   /** Every local room; must throw rather than omit a room it cannot read. */
   rooms(): Promise<GroupRoom[]>;
   board(roomId: string): Promise<RoomTasksResult>;
-  /** Runs `send` only while the task keeps this owner Thread at this board revision. */
-  deliver<T>(
-    roomId: string,
-    taskId: string,
-    ownerThreadId: string,
-    revision: number,
-    send: () => Promise<T>,
-  ): Promise<T | null>;
+  /**
+   * Runs `work` while no task claim in any local room and no roster in any local room can change,
+   * so the cross-room match re-checked inside it still holds when the message is sent.
+   */
+  exclusive<T>(work: () => Promise<T>): Promise<T>;
   api: Pick<DelegationControlApi, "read" | "send">;
 }
 const key = (text: string) => (process.platform === "win32" ? text.toLowerCase() : text);
@@ -75,7 +72,12 @@ export class RoomFeedbackService {
     });
     return match.preview;
   }
-  async #resolve(selection: RoomFeedbackSelection, previewId: string): Promise<Match> {
+  /** With `verifyDiff` false, re-checks rooms, claims, seats and the owner Thread only. */
+  async #resolve(
+    selection: RoomFeedbackSelection,
+    previewId: string,
+    verifyDiff = true,
+  ): Promise<Match> {
     const { branch, path: file, lineStart, lineEnd, scope, side, note } = selection;
     const matches: { preview: Preview; revision: number; root: string }[] = [];
     for (const room of await this.options.rooms()) {
@@ -139,6 +141,7 @@ export class RoomFeedbackService {
       thread.pendingQuestions?.length
     )
       return { status: "unavailable" };
+    if (!verifyDiff) return { preview, revision };
     const snippet = await verifyFeedbackDiff(root, selection);
     if (snippet === null) return { status: "stale" };
     preview.message = [
@@ -153,21 +156,25 @@ export class RoomFeedbackService {
     return { preview, revision };
   }
   async #confirm(item: Pending): Promise<RoomFeedbackResult> {
+    const same = (match: Match | null, withMessage: boolean): boolean =>
+      match !== null &&
+      !("status" in match) &&
+      match.revision === item.revision &&
+      JSON.stringify(withMessage ? match.preview : { ...match.preview, message: "" }) ===
+        JSON.stringify(withMessage ? item.preview : { ...item.preview, message: "" });
+    // The diff is re-verified first, outside the exclusive section, to keep that section short.
     const current = await this.#resolve(item.selection, item.preview.previewId).catch(() => null);
-    if (
-      !current ||
-      "status" in current ||
-      Date.now() >= item.expires ||
-      current.revision !== item.revision ||
-      JSON.stringify(current.preview) !== JSON.stringify(item.preview)
-    )
-      return { status: "stale" };
-    const { roomId, taskId, threadId, message } = current.preview;
+    if (Date.now() >= item.expires || !same(current, true)) return { status: "stale" };
+    const { threadId, message } = item.preview;
     let delivered = false;
     try {
-      // Bind the send to the live assignment: a reassignment after the checks above cannot
-      // interleave with delivery to the previous owner.
-      const sent = await this.options.deliver(roomId, taskId, threadId, item.revision, () => {
+      // No claim in any room, no roster and no assignment can change between this final
+      // cross-room match and the send.
+      const sent = await this.options.exclusive(async () => {
+        const locked = await this.#resolve(item.selection, item.preview.previewId, false).catch(
+          () => null,
+        );
+        if (!same(locked, false)) return null;
         delivered = true;
         return this.options.api.send({ threadId, message });
       });

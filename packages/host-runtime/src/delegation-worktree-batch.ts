@@ -5,6 +5,7 @@ import type { DelegationStatus } from "@codexhost/mapping-store";
 import {
   hostThreadIdSchema,
   overlappingWorktreeOwners,
+  WORKTREE_CHILD_EXECUTION,
   type WorktreeLaunchParams,
   type WorktreeLaunchResult,
   type WorktreePreviewParams,
@@ -441,6 +442,9 @@ export class WorktreeBatch {
         }),
       )
       .digest("hex");
-    return { revision, base, cwd: root, dirty: status.length > 0, targets };
+    // Children start through ordinary delegation, which opens them unattended with full access
+    // and does not inherit the parent's sandbox or approval limits.
+    const execution = WORKTREE_CHILD_EXECUTION;
+    return { revision, base, cwd: root, dirty: status.length > 0, execution, targets };
   }
 }

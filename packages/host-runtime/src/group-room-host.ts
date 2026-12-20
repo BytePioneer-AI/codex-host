@@ -389,6 +389,20 @@ function formatMemberFailureNotice(displayName: string, rawReason: string | unde
 const memberThreadKey = (member: Pick<GroupMember, "hostId" | "threadId">) =>
   groupMemberThreadKey(member.hostId, member.threadId);
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
+/** Held by a feedback send; shared by every Group Room Host that shares the room lock map. */
+interface RosterFence {
+  held: Promise<void> | null;
+  /** Room writes that started unchecked, before the fence was taken. */
+  readonly writes: Set<Promise<unknown>>;
+}
+const ROSTER_FENCES = new WeakMap<Map<string, Promise<unknown>>, RosterFence>();
+/** The room and seat fields a feedback recipient check reads. */
+const rosterKey = (room: GroupRoom) =>
+  JSON.stringify([
+    room.remote,
+    room.defaultCwd,
+    room.members.map((m) => [m.memberId, m.status, m.hostId, m.threadId, m.cwd]),
+  ]);
 const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
 const threadTurnKey = (threadId: string, turnId: string) => `${threadId}\0${turnId}`;
 const roomThreadTurnKey = (roomId: string, threadId: string, turnId: string) =>
@@ -436,6 +450,7 @@ function normalizeComparableGroupText(
 
 export class GroupRoomHost {
   readonly #locks: Map<string, Promise<unknown>>;
+  readonly #fence: RosterFence;
   readonly #backfillAbort = new AbortController();
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
@@ -483,6 +498,9 @@ export class GroupRoomHost {
 
   constructor(private readonly options: GroupRoomHostOptions) {
     this.#locks = options.roomLocks ?? new Map();
+    let fence = ROSTER_FENCES.get(this.#locks);
+    if (!fence) ROSTER_FENCES.set(this.#locks, (fence = { held: null, writes: new Set() }));
+    this.#fence = fence;
   }
 
   backfillFormerSeatThreads(): Promise<void> {
@@ -1114,7 +1132,9 @@ export class GroupRoomHost {
     const { pendingWakes: _omitted, steerTargets: _targets, ...cleanRoom } = room;
     const toPersist: GroupRoom =
       cleanMembers === room.members ? cleanRoom : { ...cleanRoom, members: cleanMembers };
-    const saved = await this.options.store.saveGroupRoom(toPersist);
+    const saved = await this.#fenced(room.roomId, toPersist, () =>
+      this.options.store.saveGroupRoom(toPersist),
+    );
     this.#roomIndexRevisions.set(saved.roomId, ++this.#nextRoomIndexRevision);
     this.#syncRoomMembershipIndex(saved);
     this.#pendingNotifyRooms.delete(room.roomId);
@@ -2041,7 +2061,9 @@ export class GroupRoomHost {
 
   delete({ roomId }: { roomId: string }) {
     return this.#lock(roomId, async () => {
-      const deleted = await this.options.store.deleteGroupRoom(roomId);
+      const deleted = await this.#fenced(roomId, null, () =>
+        this.options.store.deleteGroupRoom(roomId),
+      );
       this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);
@@ -2317,6 +2339,41 @@ export class GroupRoomHost {
         member.hostId === undefined &&
         member.threadId === sourceThreadId,
     );
+  }
+
+  /**
+   * Runs `work` while no room roster (seat Thread, status, cwd, Host) can change and no room can be
+   * deleted, in any room on the shared lock map. Messages, memory, reads and wakes keep running;
+   * only a write that would change a roster waits, inside its own room lock. `work` must not wait
+   * on a roster change.
+   */
+  async whileRostersFrozen<T>(work: () => Promise<T>): Promise<T> {
+    const fence = this.#fence;
+    while (fence.held) await fence.held;
+    let release!: () => void;
+    fence.held = new Promise<void>((resolve) => (release = resolve));
+    try {
+      await Promise.allSettled([...fence.writes]);
+      return await work();
+    } finally {
+      fence.held = null;
+      release();
+    }
+  }
+
+  /** Runs a room write now unless a frozen roster would change; then it waits for the thaw. */
+  async #fenced<T>(roomId: string, next: GroupRoom | null, write: () => Promise<T>): Promise<T> {
+    const fence = this.#fence;
+    while (fence.held) {
+      const stored = next ? await this.options.store.getGroupRoom(roomId) : null;
+      if (stored && next && rosterKey(stored) === rosterKey(next)) break;
+      await fence.held;
+    }
+    const written = write();
+    fence.writes.add(written);
+    const done = () => fence.writes.delete(written);
+    void written.then(done, done);
+    return written;
   }
 
   async #withRoomLocks<T>(roomIds: readonly string[], work: () => Promise<T>): Promise<T> {

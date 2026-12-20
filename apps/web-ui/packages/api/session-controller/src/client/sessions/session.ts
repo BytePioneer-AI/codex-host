@@ -314,7 +314,9 @@ export class Session implements SessionFace {
         : "queued"
       : "transcript";
     const submissionTime = Date.now();
-    if (placement === "transcript") this.localRunStartTime = submissionTime;
+    if (placement === "transcript" && this.localRunStartTime === undefined) {
+      this.localRunStartTime = submissionTime;
+    }
     this.pendingSubmissions = [
       ...this.pendingSubmissions,
       {
@@ -830,7 +832,9 @@ export class Session implements SessionFace {
       this.notifier.markDirty();
     }
     if (running) this.firstPromptPendingTurn = false;
-    const localStartChanged = !running && this.localRunStartTime !== undefined;
+    // Only a real running → idle edge ends the local clock. A repeated or
+    // delayed false relay must not erase a newer submission anchor.
+    const localStartChanged = !running && this.running && this.localRunStartTime !== undefined;
     if (localStartChanged) this.localRunStartTime = undefined;
     if (this.running === running) {
       if (localStartChanged) this.notifier.markDirty();

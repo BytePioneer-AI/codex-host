@@ -46,6 +46,7 @@ import {
   type HostReasoningItem,
   type HostThreadSnapshot,
   type HostUsage,
+  type InspectHarnessAccountInput,
   type InspectHarnessInput,
   type InteractionRespondAccepted,
   type InteractionRespondCommand,
@@ -175,6 +176,8 @@ export interface GrokAdapterDependencies {
   randomUUID(): string;
   fetchCredits?(input: { environment?: NodeJS.ProcessEnv }): Promise<GrokCreditsSnapshot | null>;
   fetchAccount?(input: {
+    allowCredentialRefresh?: boolean;
+    command?: string;
     environment?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
   }): Promise<HarnessAccountSnapshot | null>;
@@ -1741,10 +1744,11 @@ export class GrokAdapter implements HarnessAdapter {
     this.#inspectionGeneration++;
   }
 
-  async inspectAccount(): Promise<HarnessAccountSnapshot | null> {
+  async inspectAccount(input?: InspectHarnessAccountInput): Promise<HarnessAccountSnapshot | null> {
     if (this.#closePromise) return null;
     const effectiveEnv = await this.#effectiveEnvironment();
     const account = await (this.#dependencies.fetchAccount ?? fetchGrokAccount)({
+      ...(input?.allowCredentialRefresh === false ? { allowCredentialRefresh: false } : {}),
       ...(this.#quotaCommand ? { command: this.#quotaCommand } : {}),
       ...(effectiveEnv ? { environment: effectiveEnv } : {}),
       signal: this.#accountAbort.signal,

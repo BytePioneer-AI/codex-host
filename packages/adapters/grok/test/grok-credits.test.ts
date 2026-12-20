@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -48,29 +48,80 @@ describe("Grok account discovery", () => {
     ),
   });
 
+  async function unifiedFixture(home: string, source: string) {
+    const unified = {
+      oidc_issuer: "https://cursor.com",
+      api_origin: "https://api2.cursor.sh",
+      auth_mode: "oidc",
+      key: "fixture-only",
+    };
+    await writeFile(path.join(home, "auth.json"), JSON.stringify({ unified }));
+    const command = path.join(home, process.platform === "win32" ? "grok.cmd" : "grok");
+    const script = path.join(home, "fixture.cjs");
+    await writeFile(
+      command,
+      process.platform === "win32"
+        ? `@"${process.execPath}" "${script}" %*\r\n`
+        : `#!/bin/sh\n"${process.execPath}" "${script}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    await writeFile(script, source);
+    return { command, environment: { GROK_HOME: home }, now };
+  }
+
+  it.each(["abort", "deadline", "overflow"])(
+    "stops the wrapped usage process on %s",
+    async (reason) => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "grok cleanup "));
+      try {
+        const options = await unifiedFixture(
+          home,
+          `
+          process.on("SIGTERM", () => {});
+          const pidFile = require("node:path").join(process.env.GROK_HOME, "pid");
+          require("node:fs").writeFileSync(pidFile, String(process.pid));
+          if (process.env.OVERFLOW) process.stdout.write("x".repeat(65537));
+          setTimeout(() => process.exit(1), 10000);
+      `,
+        );
+        const controller = new AbortController();
+        if (reason === "deadline") vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const result = fetchGrokAccount({
+          ...options,
+          signal: controller.signal,
+          environment: {
+            ...options.environment,
+            ...(reason === "overflow" ? { OVERFLOW: "1" } : {}),
+          },
+        });
+        const pid = await vi.waitFor(async () => {
+          const value = Number(await readFile(path.join(home, "pid"), "utf8"));
+          expect(value).toBeGreaterThan(0);
+          return value;
+        });
+        if (reason === "abort") controller.abort();
+        if (reason === "deadline") {
+          await vi.advanceTimersByTimeAsync(15_000);
+          vi.useRealTimers();
+        }
+        expect(await result).toBeNull();
+        // Windows may need both bounded tree cleanup attempts. The fixture
+        // stays alive for 10s, so natural exit cannot satisfy this assertion.
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 4_000 });
+      } finally {
+        vi.useRealTimers();
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("reads unified plan usage via the selected Grok CLI without sending its token to xAI", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "grok usage "));
     try {
       const input = fixture();
       const resetsAt = zeroUsageConfig.currentPeriod.end;
-      const unified = {
-        oidc_issuer: "https://cursor.com",
-        api_origin: "https://api2.cursor.sh",
-        auth_mode: "oidc",
-        key: "fixture-only",
-      };
-      await writeFile(path.join(home, "auth.json"), JSON.stringify({ unified }));
-      const command = path.join(home, process.platform === "win32" ? "grok.cmd" : "grok");
-      const script = path.join(home, "fixture.cjs");
-      await writeFile(
-        command,
-        process.platform === "win32"
-          ? `@"${process.execPath}" "${script}" %*\r\n`
-          : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
-        { mode: 0o755 },
-      );
-      await writeFile(
-        script,
+      const { command } = await unifiedFixture(
+        home,
         `
         if (process.argv.slice(2).join(" ") !== "usage --json" || process.env.CODEXHOST_RUNTIME_TOKEN) process.exit(1);
         console.log(process.env.FIXTURE_USAGE);
@@ -97,7 +148,18 @@ describe("Grok account discovery", () => {
       const credits = { periodType: "weekly", usedPercent: 12.5027, resetsAt };
       expect(await fetchGrokAccount(options)).toEqual({ credits, plan: "Premium" });
       expect(await fetchGrokCredits(options)).toEqual({ ...credits, fetchedAt: now.toISOString() });
+      expect(await fetchGrokAccount({ ...options, allowCredentialRefresh: false })).toBeNull();
+      const leapDay = "2028-02-29T16:23:00.123+05:30";
+      options.environment.FIXTURE_USAGE = JSON.stringify({
+        status: "ok",
+        period: "monthly",
+        usedPercent: 0,
+        resetsAt: leapDay,
+      });
+      expect((await fetchGrokAccount(options))?.credits?.resetsAt).toBe(leapDay);
       for (const invalid of [
+        { resetsAt: "2028-02-30T00:00:00Z" },
+        { resetsAt: "2028-02-29 12:00:00Z" },
         { partialFailure: "unavailable" },
         { usedPercent: -1 },
         { usedPercent: "0" },
@@ -114,6 +176,7 @@ describe("Grok account discovery", () => {
         });
         expect(await fetchGrokAccount(options)).toBeNull();
       }
+
       expect(input.fetch).not.toHaveBeenCalled();
     } finally {
       await rm(home, { recursive: true, force: true });

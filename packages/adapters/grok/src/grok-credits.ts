@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { commandInvocation } from "@codexhost/harness-discovery";
 import type { HarnessAccountSnapshot, HarnessLocalizations } from "@codexhost/shared-contracts";
@@ -40,6 +40,7 @@ export interface FetchGrokCreditsInput {
 export interface FetchGrokAccountInput extends FetchGrokCreditsInput {
   /** Also read the subscription name for the account page; Composer polling skips it. */
   includePlan?: boolean;
+  allowCredentialRefresh?: boolean;
   planTimeoutMs?: number;
 }
 
@@ -193,6 +194,122 @@ function selectAccessToken(
   return null;
 }
 
+// The configured executable may be a wrapper. Bound the wait independently of
+// child exit and pipe closure, and stop the whole usage tree on failure.
+function stopUsageTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) return;
+  const running = () => child.exitCode === null && child.signalCode === null;
+  if (process.platform === "win32") {
+    if (!running()) return;
+    const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+    const cwd = path.join(systemRoot, "System32");
+    const options = {
+      cwd,
+      env: { SystemRoot: systemRoot, PATH: process.env.PATH },
+      windowsHide: true,
+      timeout: 1_500,
+    };
+    execFile(
+      path.join(cwd, "taskkill.exe"),
+      ["/PID", String(pid), "/T", "/F"],
+      options,
+      (error) => {
+        if (!error || !running()) return;
+        // Some restricted Windows accounts cannot use taskkill. PowerShell 7 can
+        // still terminate our child tree through .NET without a WMI connection.
+        execFile(
+          "pwsh.exe",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            `[System.Diagnostics.Process]::GetProcessById(${pid}).Kill($true)`,
+          ],
+          options,
+          (failure) => {
+            if (failure && running()) child.kill("SIGKILL");
+          },
+        );
+      },
+    );
+    return;
+  }
+  try {
+    // The group can still own stdout after its leader has exited.
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    if (running()) child.kill("SIGKILL");
+  }
+}
+
+function readUsage(
+  executable: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const invocation = commandInvocation(executable, ["usage", "--json"], env);
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(null);
+    const child = spawn(invocation.command, invocation.arguments, {
+      cwd: os.homedir(),
+      env,
+      detached: process.platform !== "win32",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+    });
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let done = false;
+    const timer = setTimeout(stop, REQUEST_TIMEOUT_MS);
+    function finish(output: string | null) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      resolve(output);
+      if (output === null) {
+        stopUsageTree(child);
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.unref();
+      }
+    }
+    function stop() {
+      finish(null);
+    }
+    signal?.addEventListener("abort", stop, { once: true });
+    child.once("error", stop);
+    child.once("close", (code) =>
+      finish(code === 0 ? Buffer.concat(chunks).toString("utf8") : null),
+    );
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.once("error", stop);
+      stream.on("data", (chunk: Buffer) => {
+        if (done) return;
+        bytes += chunk.length;
+        if (bytes > 64 * 1024) return stop();
+        if (stream === child.stdout) chunks.push(chunk);
+      });
+    }
+  });
+}
+
+function validReset(value: unknown, now: number): value is string {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/iu.test(
+      value,
+    ) ||
+    !(Date.parse(value) > now)
+  )
+    return false;
+  // Date.parse rolls Feb 30 into March. Check the wall date before applying the offset.
+  const date = value.slice(0, 10);
+  return new Date(date).toISOString().slice(0, 10) === date;
+}
+
 /** Unified Grok Build owns the sign-in. Never forward its credentials to xAI billing. */
 async function unifiedAccount(
   auth: unknown,
@@ -200,6 +317,7 @@ async function unifiedAccount(
   input: FetchGrokAccountInput,
 ): Promise<HarnessAccountSnapshot | null> {
   if (
+    input.allowCredentialRefresh === false ||
     input.signal?.aborted ||
     !isRecord(auth) ||
     !Object.values(auth).some(
@@ -220,25 +338,8 @@ async function unifiedAccount(
   for (const name of Object.keys(env)) {
     if (/^CODEXHOST_(CLIENT|RUNTIME)_/iu.test(name)) delete env[name];
   }
-  const invocation = commandInvocation(executable, ["usage", "--json"], env);
-  const output = await new Promise<string>((resolve, reject) => {
-    const child = execFile(
-      invocation.command,
-      invocation.arguments,
-      {
-        cwd: os.homedir(),
-        env,
-        encoding: "utf8",
-        timeout: REQUEST_TIMEOUT_MS,
-        maxBuffer: 64 * 1024,
-        windowsHide: true,
-        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-        signal: input.signal,
-      },
-      (error, stdout) => (error ? reject(error) : resolve(stdout)),
-    );
-    child.stdin?.end();
-  });
+  const output = await readUsage(executable, env, input.signal);
+  if (output === null) return null;
   const usage: unknown = JSON.parse(output);
   if (!isRecord(usage) || usage.status !== "ok" || usage.partialFailure != null) return null;
   const { usedPercent, period, resetsAt } = usage;
@@ -248,9 +349,7 @@ async function unifiedAccount(
     usedPercent < 0 ||
     usedPercent > 100 ||
     (period !== "weekly" && period !== "monthly") ||
-    typeof resetsAt !== "string" ||
-    !/(?:Z|[+-]\d\d:\d\d)$/iu.test(resetsAt) ||
-    !(Date.parse(resetsAt) > (input.now?.getTime() ?? Date.now()))
+    !validReset(resetsAt, input.now?.getTime() ?? Date.now())
   )
     return null;
   const plan =

@@ -683,3 +683,99 @@ it("returns session/handoff-unavailable when all Turns failed or were interrupte
     false,
   );
 });
+
+it("refreshes Web threadTreeParent and threadTreeDescendantCount projections after session/handoff reparents direct children", async (t) => {
+  const { host, source, makeSessions } = fixture(t, 2);
+  const child = host.add("child-1", source.cwd, "Worker Child", false);
+  const grandchild = host.add("grandchild-1", source.cwd, "Grandchild", false);
+  const treeParents: Record<string, string> = {
+    [child.id]: source.id,
+    [grandchild.id]: child.id,
+  };
+  const handoffEdges: Record<string, { sourceThreadId: string; createdAtMs: number }> = {};
+
+  const prevRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/thread/tree/read") {
+      return {
+        parents: { ...treeParents },
+        ...(params.includeHandoffs ? { handoffs: { ...handoffEdges } } : {}),
+      } as T;
+    }
+    const result = await prevRequest<T>(method, params);
+    if (method === THREAD_HANDOFF_METHOD) {
+      const targetId = (result as { threadId: string; handoff: ThreadHandoffMetadata }).threadId;
+      const meta = (result as { threadId: string; handoff: ThreadHandoffMetadata }).handoff;
+      for (const [childId, parentId] of Object.entries(treeParents)) {
+        if (parentId === String(params.sourceThreadId)) {
+          treeParents[childId] = targetId;
+        }
+      }
+      handoffEdges[targetId] = {
+        sourceThreadId: String(params.sourceThreadId),
+        createdAtMs: meta.createdAtMs,
+      };
+    }
+    return result;
+  };
+
+  const { call, handlers } = makeSessions();
+  type ListItem = {
+    sessionId: string;
+    projections: {
+      values: {
+        threadTreeParent?: string | null;
+        threadTreeDescendantCount?: number;
+        codexhostHandoffTarget?: string | null;
+      };
+    };
+  };
+  const listBefore = await call<{ items: ListItem[] }>("session/list", {});
+  const beforeById = new Map(
+    listBefore.items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(beforeById.get(child.id)?.threadTreeParent, source.id);
+  assert.equal(beforeById.get(grandchild.id)?.threadTreeParent, child.id);
+  assert.equal(beforeById.get(source.id)?.threadTreeDescendantCount, 2);
+
+  // Also subscribe to live control projections for an already-opened child session.
+  const pushed: Array<{ type?: string; key?: string; value?: unknown; sessionId?: string }> = [];
+  const sink: StreamSink = {
+    id: "reparent-sink",
+    push(event: unknown) {
+      pushed.push(event as { type?: string; key?: string; value?: unknown; sessionId?: string });
+    },
+    end() {},
+    fail() {},
+    onClose() {},
+    closed: false,
+  };
+  await defined(handlers.get("session/control"))({}, sink);
+  await call("session/page", {
+    address: { sessionId: child.id },
+    throughSeq: Number.MAX_SAFE_INTEGER,
+  });
+
+  const created = await call<{ sessionId: string }>("session/handoff", {
+    sessionId: source.id,
+    targetHarnessId: "codex",
+  });
+  const targetId = created.sessionId;
+
+  // Verify live control projection updated during session/handoff's own refresh before any session/list call.
+  assert.equal(
+    pushed.findLast((entry) => entry.sessionId === child.id && entry.key === "threadTreeParent")
+      ?.value,
+    targetId,
+  );
+
+  const listAfter = await call<{ items: ListItem[] }>("session/list", {});
+  const afterById = new Map(
+    listAfter.items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(afterById.get(child.id)?.threadTreeParent, targetId);
+  assert.equal(afterById.get(grandchild.id)?.threadTreeParent, child.id);
+  assert.equal(afterById.get(source.id)?.threadTreeDescendantCount, 0);
+  assert.equal(afterById.get(targetId)?.threadTreeDescendantCount, 2);
+  assert.equal(afterById.get(source.id)?.codexhostHandoffTarget, targetId);
+});

@@ -23,6 +23,7 @@ import {
 import path from "node:path";
 
 import {
+  hostThreadIdSchema,
   hostTurnIdSchema,
   type GroupMessage,
   type GroupRoom,
@@ -471,6 +472,7 @@ export class MappingStore {
   #threadHandoffs = new Map<HostThreadId, ThreadHandoffMetadata>();
   #supersededSessions: StoredSupersededSessionV1[] = [];
   readonly #threadWriteTails = new Map<HostThreadId, Promise<void>>();
+  #delegationWriteTail: Promise<void> = Promise.resolve();
   #globalWriteTail: Promise<void> = Promise.resolve();
   #initialized = false;
 
@@ -821,31 +823,33 @@ export class MappingStore {
 
   async createDelegation(input: CreateDelegationInput): Promise<StoredDelegationRecordV1> {
     this.#requireInitialized();
-    if (this.#delegations.has(input.delegationId)) {
-      throw new MappingStoreError("DUPLICATE_DELEGATION_ID", "Delegation ID already exists");
-    }
-    if (this.#delegationChildren.has(input.childHostThreadId)) {
-      throw new MappingStoreError("MAPPING_CONFLICT", "Child Thread already has a Delegation");
-    }
-    if (input.requestId && this.#delegationRequests.has(input.requestId)) {
-      throw new MappingStoreError(
-        "DUPLICATE_CREATE_REQUEST",
-        "Delegation Request ID already exists",
-      );
-    }
-    const timestamp = this.#now().toISOString();
-    const record = storedDelegationRecordV1Schema.parse({
-      formatVersion: 1,
-      revision: 1,
-      ...input,
-      status: input.status ?? "creating",
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    }) as StoredDelegationRecordV1;
-    await this.#replaceDelegationFile(record);
-    this.#indexDelegation(record);
-    this.#setDelegation(record.delegationId, record);
-    return cloneRecord(record);
+    return this.#enqueueDelegation(async () => {
+      if (this.#delegations.has(input.delegationId)) {
+        throw new MappingStoreError("DUPLICATE_DELEGATION_ID", "Delegation ID already exists");
+      }
+      if (this.#delegationChildren.has(input.childHostThreadId)) {
+        throw new MappingStoreError("MAPPING_CONFLICT", "Child Thread already has a Delegation");
+      }
+      if (input.requestId && this.#delegationRequests.has(input.requestId)) {
+        throw new MappingStoreError(
+          "DUPLICATE_CREATE_REQUEST",
+          "Delegation Request ID already exists",
+        );
+      }
+      const timestamp = this.#now().toISOString();
+      const record = storedDelegationRecordV1Schema.parse({
+        formatVersion: 1,
+        revision: 1,
+        ...input,
+        status: input.status ?? "creating",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }) as StoredDelegationRecordV1;
+      await this.#replaceDelegationFile(record);
+      this.#indexDelegation(record);
+      this.#setDelegation(record.delegationId, record);
+      return cloneRecord(record);
+    });
   }
 
   async setDelegationStatus(
@@ -853,33 +857,85 @@ export class MappingStore {
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1> {
     this.#requireInitialized();
-    const current = this.#delegations.get(delegationId);
-    if (!current) {
-      throw new MappingStoreError("DELEGATION_NOT_FOUND", "Delegation was not found");
-    }
-    if (current.status === status) return cloneRecord(current);
-    const terminal = new Set<DelegationStatus>(["completed", "failed", "interrupted"]);
-    if (terminal.has(current.status) && !terminal.has(status)) return cloneRecord(current);
-    const next = storedDelegationRecordV1Schema.parse({
-      ...current,
-      revision: current.revision + 1,
-      status,
-      updatedAt: this.#now().toISOString(),
-    }) as StoredDelegationRecordV1;
-    await this.#replaceDelegationFile(next);
-    this.#setDelegation(delegationId, next);
-    return cloneRecord(next);
+    return this.#enqueueDelegation(async () => {
+      const current = this.#delegations.get(delegationId);
+      if (!current) {
+        throw new MappingStoreError("DELEGATION_NOT_FOUND", "Delegation was not found");
+      }
+      if (current.status === status) return cloneRecord(current);
+      const terminal = new Set<DelegationStatus>(["completed", "failed", "interrupted"]);
+      if (terminal.has(current.status) && !terminal.has(status)) return cloneRecord(current);
+      const next = storedDelegationRecordV1Schema.parse({
+        ...current,
+        revision: current.revision + 1,
+        status,
+        updatedAt: this.#now().toISOString(),
+      }) as StoredDelegationRecordV1;
+      await this.#replaceDelegationFile(next);
+      this.#setDelegation(delegationId, next);
+      return cloneRecord(next);
+    });
+  }
+
+  /**
+   * Moves direct delegated children of `fromParentHostThreadId` to `toParentHostThreadId`.
+   * Preserves `createdAt` / `updatedAt` and skips any child that would create a self-loop or cycle.
+   */
+  async reparentDelegations(
+    fromParentHostThreadId: HostThreadId,
+    toParentHostThreadId: HostThreadId,
+    options?: { onError?: (error: unknown, delegationId: HostThreadId) => void },
+  ): Promise<StoredDelegationRecordV1[]> {
+    this.#requireInitialized();
+    const fromParent = hostThreadIdSchema.parse(fromParentHostThreadId);
+    const toParent = hostThreadIdSchema.parse(toParentHostThreadId);
+    if (fromParent === toParent) return [];
+    return this.#enqueueDelegation(async () => {
+      const targetAncestors = new Set<HostThreadId>();
+      let ancestor: HostThreadId | undefined = toParent;
+      while (ancestor && !targetAncestors.has(ancestor)) {
+        targetAncestors.add(ancestor);
+        const delegationId = this.#delegationChildren.get(ancestor);
+        ancestor = delegationId
+          ? this.#delegations.get(delegationId)?.parentHostThreadId
+          : undefined;
+      }
+      const candidates = [...this.#delegations.values()].filter(
+        (record) =>
+          record.parentHostThreadId === fromParent &&
+          !targetAncestors.has(record.childHostThreadId),
+      );
+      const updated: StoredDelegationRecordV1[] = [];
+      for (const current of candidates) {
+        const next = storedDelegationRecordV1Schema.parse({
+          ...current,
+          revision: current.revision + 1,
+          parentHostThreadId: toParent,
+        }) as StoredDelegationRecordV1;
+        try {
+          await this.#replaceDelegationFile(next);
+          this.#setDelegation(current.delegationId, next);
+          updated.push(cloneRecord(next));
+        } catch (error) {
+          if (!options?.onError) throw error;
+          options.onError(error, current.delegationId);
+        }
+      }
+      return updated;
+    });
   }
 
   async removeDelegation(delegationId: HostThreadId): Promise<void> {
     this.#requireInitialized();
-    const current = this.#delegations.get(delegationId);
-    await rm(this.#delegationPath(delegationId), { force: true });
-    if (current) {
-      this.#unindexDelegation(current);
-      this.#delegations.delete(delegationId);
-      this.#delegationsSnapshot = null;
-    }
+    return this.#enqueueDelegation(async () => {
+      const current = this.#delegations.get(delegationId);
+      await rm(this.#delegationPath(delegationId), { force: true });
+      if (current) {
+        this.#unindexDelegation(current);
+        this.#delegations.delete(delegationId);
+        this.#delegationsSnapshot = null;
+      }
+    });
   }
 
   async findThreadByTurn(hostTurnId: HostTurnId): Promise<StoredThreadRecordV1 | null> {
@@ -2286,9 +2342,17 @@ export class MappingStore {
 
   async close(): Promise<void> {
     while (true) {
-      const pending = [this.#globalWriteTail, ...this.#threadWriteTails.values()];
+      const globalTail = this.#globalWriteTail;
+      const delegationTail = this.#delegationWriteTail;
+      const pending = [globalTail, delegationTail, ...this.#threadWriteTails.values()];
       await Promise.all(pending);
-      if (this.#threadWriteTails.size === 0) break;
+      if (
+        this.#threadWriteTails.size === 0 &&
+        this.#globalWriteTail === globalTail &&
+        this.#delegationWriteTail === delegationTail
+      ) {
+        break;
+      }
     }
     this.#initialized = false;
     this.#turnMappingsCache.clear();
@@ -2979,6 +3043,15 @@ export class MappingStore {
   #enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.#globalWriteTail.then(operation);
     this.#globalWriteTail = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  #enqueueDelegation<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.#delegationWriteTail.then(operation);
+    this.#delegationWriteTail = next.then(
       () => undefined,
       () => undefined,
     );

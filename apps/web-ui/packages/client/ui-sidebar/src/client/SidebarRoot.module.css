@@ -75,6 +75,14 @@
   --dsh-sidebar-inline-padding: 6px;
 }
 
+/* Narrow expanded sidebars (< 180px) hide inline Back/Forward so the brand,
+   traffic lights, and toggle stay uncrowded; shortcuts and mouse side buttons
+   still work. Windows keeps its fixed caption-row controls. */
+:global(html:not([data-windows-titlebar])) .root.compact .logoRowHistory,
+.root.compact .topStripHistory {
+  display: none;
+}
+
 /* Rail geometry (figma rail spec): 36x36 control boxes centered in the 56px
    rail (10px side padding), 12px vertical rhythm, 18px from the rail top to
    the whale's box (24px to the 24-wide whale glyph itself). */
@@ -95,6 +103,16 @@
   left: 12px;
   z-index: 30;
   -webkit-app-region: no-drag;
+}
+
+/* Caption row, left to right in 28px controls 8px apart:
+   toggle 12–40, Back 48–76, Forward 84–112, and (collapsed only) New Session
+   120–148. Back/Forward keep their place in both sidebar states. */
+:global([data-windows-titlebar]) .logoRowHistory {
+  position: fixed;
+  top: calc((var(--dsh-windows-titlebar-height) - 28px) / 2);
+  left: 48px;
+  z-index: 30;
 }
 
 :global([data-windows-titlebar]) .root.collapsed .logoRow {
@@ -129,13 +147,14 @@
 }
 
 :global(html[data-windows-titlebar]:has([data-sidebar-collapsed="true"])) {
-  --dsh-windows-menu-start: 84px;
+  /* New Session's end (148px) plus 8px. */
+  --dsh-windows-menu-start: 156px;
 }
 
 :global([data-windows-titlebar]) .collapsed .newSession {
   position: fixed;
   top: calc((var(--dsh-windows-titlebar-height) - 28px) / 2);
-  left: 48px;
+  left: 120px;
   margin: 0;
   padding: 0;
   border: none;
@@ -155,6 +174,17 @@
   border-radius: 50%;
   corner-shape: round;
   color: var(--dsw-alias-label-secondary);
+}
+
+/* Touch: Back/Forward widen to 16px apart with 44px hit areas, so Forward's
+   reaches 128px; New Session and the menu shift past it. */
+@media (pointer: coarse) {
+  :global([data-windows-titlebar]) .collapsed .newSession {
+    left: 128px;
+  }
+  :global(html[data-windows-titlebar]:has([data-sidebar-collapsed="true"])) {
+    --dsh-windows-menu-start: 164px;
+  }
 }
 
 /* Scrollbars in the column are a pointer affordance: the shell adds this
@@ -222,31 +252,44 @@
    staying locked to the collapsed seat's vertical center across zoom levels.
    The strip marks itself `data-window-drag` in markup (SidebarRoot), so its
    own run is the column's draggable geometry and no frame band has to match
-   the strip's height; the toggle inside subtracts via the base.css rule. */
+   the strip's height; the toggle inside subtracts via the base.css rule.
+   Layout follows Codex: [lights  toggle  ……  Back Forward]. The toggle's
+   inline start equals the collapsed seat's (ui-layout AppFrame .leadingSeat:
+   lights end + 20px), so collapsing or expanding never moves it. */
 .topStrip {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
   min-height: 42px;
   flex-wrap: wrap;
   box-sizing: border-box;
   margin: -6px calc(-1 * var(--dsh-sidebar-inline-padding)) 0;
-  padding: 6px 12px 0;
+  padding: 6px 12px 0 calc(var(--dsh-mac-lights-end, 76px) + 20px);
+}
+
+/* In Tauri, ::before owns the traffic-light clearance so the toggle can wrap
+   below the controls when the column gets narrow or zoomed out. */
+:global([data-tauri-shell]:not([data-fullscreen])) .topStrip {
+  padding-left: 12px;
 }
 
 /* At low zoom the native window controls can span the narrow column.
    Wrap the toggle below their reserved area when it no longer fits. */
 :global([data-tauri-shell]:not([data-fullscreen])) .topStrip::before {
   content: "";
-  flex: 0 0 calc(var(--dsh-mac-lights-end) - 8px);
+  flex: 0 0 calc(var(--dsh-mac-lights-end) + 8px);
   height: calc(var(--dsh-mac-lights-bottom) - 6px);
 }
 
 /* Window fullscreen hides the traffic lights (html[data-fullscreen], desktop
-   preload): the toggle takes their spot at the strip's left edge. */
+   preload): the toggle takes their spot at 12px, as the fullscreen seat does. */
 :global([data-fullscreen]) .topStrip {
-  justify-content: flex-start;
+  padding-left: 12px;
+}
+
+.topStripHistory {
+  margin-left: auto;
 }
 
 /* Logo row (figma pad (4,8,4,8)): expanded keeps the panel toggle at the
@@ -271,6 +314,15 @@
   margin-bottom: 10px;
   box-sizing: border-box;
   overflow: hidden;
+}
+
+/* Touch: the expanded row grows to 44px so its clip keeps Back/Forward's
+   44px hit areas (HistoryNavigation.module.css) whole. */
+@media (pointer: coarse) {
+  :global(html:not([data-windows-titlebar])) .root:not(.collapsed) .logoRow:has(.logoRowHistory) {
+    height: 44px;
+    padding-block: 0;
+  }
 }
 
 .collapsed .logoRow {

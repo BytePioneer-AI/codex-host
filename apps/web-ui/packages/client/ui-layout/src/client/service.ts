@@ -65,6 +65,12 @@ export interface ILayout {
   /** Toggle the sidebar panel (closed ⟷ contract default width). */
   toggleSidebar(): void;
   /**
+   * True while the layout itself changes the selected panel: restoring the
+   * saved panel once its plugin registers, or leaving a panel that was
+   * unloaded. Observers treat these changes as corrections, not navigation.
+   */
+  readonly reconciling?: boolean;
+  /**
    * Report the right panel's presentation without changing its expanded state.
    * @param track - whether the normal panel width reserves a grid track,
    *   including beneath a fullscreen overlay.
@@ -91,6 +97,7 @@ export interface ILayout {
 export class LayoutController implements ILayout {
   private navigation = new AbortController();
   private pendingPanelId = readMainPanel();
+  private reconcilingDepth = 0;
   private readonly panelRightbarDefaults = new Map<MainPanelId, symbol>();
 
   /**
@@ -116,16 +123,25 @@ export class LayoutController implements ILayout {
     saveMainPanel(panelId);
   }
 
+  get reconciling(): boolean {
+    return this.reconcilingDepth > 0;
+  }
+
   /** Restore a saved page when its plugin registers; discard a page that is unloaded. */
   retainMainPanels(panelIds: readonly string[]): void {
-    if (this.pendingPanelId !== undefined && panelIds.includes(this.pendingPanelId)) {
-      // Startup Session restoration keeps running underneath the selected page.
-      this.panels.selectPanel(this.pendingPanelId);
-      this.pendingPanelId = undefined;
+    this.reconcilingDepth += 1;
+    try {
+      if (this.pendingPanelId !== undefined && panelIds.includes(this.pendingPanelId)) {
+        // Startup Session restoration keeps running underneath the selected page.
+        this.panels.selectPanel(this.pendingPanelId);
+        this.pendingPanelId = undefined;
+      }
+      const previous = this.panelInfo.getSnapshot().activePanelId;
+      this.panels.retainMainPanels(panelIds);
+      if (previous !== this.panelInfo.getSnapshot().activePanelId) saveMainPanel(null);
+    } finally {
+      this.reconcilingDepth -= 1;
     }
-    const previous = this.panelInfo.getSnapshot().activePanelId;
-    this.panels.retainMainPanels(panelIds);
-    if (previous !== this.panelInfo.getSnapshot().activePanelId) saveMainPanel(null);
   }
 
   /** @returns the new pending navigation's cancellation signal. */

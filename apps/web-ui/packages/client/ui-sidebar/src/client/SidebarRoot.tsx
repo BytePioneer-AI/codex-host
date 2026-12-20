@@ -42,6 +42,7 @@ import type {
   SidebarRootInjected,
   SidebarSectionOwnerProps,
 } from "./contract/slots.ts";
+import { HistoryNavigation } from "./HistoryNavigation.tsx";
 import { NavigationVisibilityContextMenu } from "./NavigationVisibility.tsx";
 import css from "./SidebarRoot.module.css";
 
@@ -150,6 +151,9 @@ export function SidebarRoot({
   toggleSidebar,
   selectPanel,
   toggleHiddenEntry,
+  goBack,
+  goForward,
+  useNavigationHistory,
   usePanels,
   usePrimaryActions,
   useHiddenEntries,
@@ -403,6 +407,24 @@ export function SidebarRoot({
     </Tooltip>
   );
 
+  // Back/Forward ride the toggle's row: the macOS strip beside the traffic
+  // lights, the Windows caption row, or the expanded browser logo row. The
+  // browser's collapsed rail and compact (< 180px) sidebar have no room and
+  // keep the shortcuts and mouse buttons; the phone drawer leaves Back to the
+  // system gesture.
+  const history = (className: string) =>
+    phoneSidebar === null && (
+      <HistoryNavigation
+        className={className}
+        goBack={goBack}
+        goForward={goForward}
+        useNavigationHistory={useNavigationHistory}
+        useShortcuts={useShortcuts}
+        t={t}
+        tooltipSide="bottom"
+      />
+    );
+
   const expandedWidth = collapsed ? lastWideWidth.current : width;
   return (
     <div
@@ -430,6 +452,7 @@ export function SidebarRoot({
       {darwinDesktop && (
         <div className={css.topStrip} data-window-drag>
           {toggle}
+          {history(css.topStripHistory)}
         </div>
       )}
       <div className={css.logoRow} data-window-drag>
@@ -477,6 +500,7 @@ export function SidebarRoot({
               </button>
             );
           })()}
+        {!darwinDesktop && (windowsTitlebar || wide) && history(css.logoRowHistory)}
         {!darwinDesktop && toggle}
       </div>
 

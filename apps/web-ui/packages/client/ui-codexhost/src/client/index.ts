@@ -1083,6 +1083,57 @@ export function apply(ctx: ClientContext): void {
       },
     });
     activeGroupStore = groupStore;
+    // Back/Forward revisit Group Chat rooms; the key is the room the page shows.
+    const shownRoomId = (): string | null => {
+      const snap = groupStore.store.getSnapshot();
+      return snap.activeRoomId ?? snap.rooms[0]?.roomId ?? null;
+    };
+    // Only opening a room is navigation. A shown room that changes while the
+    // opened room stays the same (the room list loading or reordering) replaces
+    // the history entry.
+    let seenActiveRoomId = groupStore.store.getSnapshot().activeRoomId;
+    let roomListReconciling = false;
+    // Host of each room seen, so a room missing only because its Host failed
+    // to list stays revisitable instead of being treated as deleted.
+    const roomHosts = new Map<string, string>();
+    const noteRoomHosts = (): void => {
+      for (const room of groupStore.store.getSnapshot().rooms)
+        roomHosts.set(room.roomId, room.remote?.hostId ?? "local");
+    };
+    noteRoomHosts();
+    scope.effect(
+      () =>
+        scope.uiWorkspace.registerPanelSubView?.(GROUP_CHAT_PANEL_ID, {
+          getKey: shownRoomId,
+          subscribe: (listener) =>
+            groupStore.store.subscribe(() => {
+              noteRoomHosts();
+              const { activeRoomId } = groupStore.store.getSnapshot();
+              roomListReconciling = activeRoomId === seenActiveRoomId;
+              seenActiveRoomId = activeRoomId;
+              try {
+                listener();
+              } finally {
+                roomListReconciling = false;
+              }
+            }),
+          isReconciling: () => roomListReconciling,
+          restore: (roomId) => {
+            if (roomId !== null && roomId !== shownRoomId()) groupStore.openRoom(roomId);
+          },
+          isValid: (roomId) => {
+            const snap = groupStore.store.getSnapshot();
+            if (snap.listStatus !== "ready" || snap.rooms.some((room) => room.roomId === roomId))
+              return true;
+            // Absent from a partial list is unverified, not deleted.
+            const hostId = roomHosts.get(roomId);
+            return hostId === undefined
+              ? snap.failedHostIds.length > 0
+              : snap.failedHostIds.includes(hostId);
+          },
+        }) ?? (() => {}),
+      "ui-codexhost: group room history",
+    );
     scope.effect(
       () =>
         groupStore.store.subscribe(() => {
@@ -1754,6 +1805,22 @@ export function apply(ctx: ClientContext): void {
   const { locale, colorScheme } = webExtensionAppearance(ctx);
   const plugins = createPluginsNavigation(document, () => ctx.layout.selectPanel(PLUGINS_PANEL_ID));
   ctx.effect(() => plugins.dispose, "ui-codexhost: plugin navigation snapshot");
+  // Back/Forward revisit the plugin center and each extension page opened in it.
+  ctx.effect(
+    () =>
+      ctx.uiWorkspace.registerPanelSubView?.(PLUGINS_PANEL_ID, {
+        getKey: () => plugins.store.getSnapshot().selectedPage?.id ?? null,
+        subscribe: (listener) => plugins.store.subscribe(listener),
+        restore: (pageId) => {
+          const page = plugins.store.getSnapshot().pages.find(({ id }) => id === pageId);
+          plugins.selectPage(page ?? null);
+        },
+        // Pages list only enabled extensions that declare one.
+        isValid: (pageId) => plugins.store.getSnapshot().pages.some(({ id }) => id === pageId),
+        isReconciling: () => plugins.reconciling,
+      }) ?? (() => {}),
+    "ui-codexhost: plugin page history",
+  );
   ctx.slots.inject("sidebar.primary.action", () =>
     ctx.slots.register(
       {

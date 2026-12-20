@@ -67,6 +67,7 @@ import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./sh
 import { UiWorkspaceService } from "./navigation.ts";
 import { registerDelegatedCompletionAutoAck } from "./delegated-completion-ack.ts";
 import { registerRecentNavigation } from "./recent-navigation.ts";
+import { registerNavigationHistoryInput } from "./navigation-history-input.ts";
 import { registerWorkspacePreferences } from "./workspace-preferences.ts";
 import { createWorkspaceViewStore } from "./stores.ts";
 import { WorkspaceBrowser } from "./rows/WorkspaceBrowser.tsx";
@@ -168,6 +169,8 @@ export type {
   WorkspacePickerProps,
 } from "./contract/slots.ts";
 export type { WorkspaceKey } from "./locales.ts";
+export type { PanelSubView } from "./navigation-history-controller.ts";
+export type { NavigationHistoryState } from "./navigation-history.ts";
 
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface GlobalStandardProps {
@@ -594,6 +597,14 @@ export function apply(ctx: Context): void {
     unarchiveSession,
   });
   installWorkspaceShortcuts(ctx, uiWorkspace, shortcutControls, archiveInjected().archiveSession);
+  registerNavigationHistoryInput(
+    ctx,
+    uiWorkspace,
+    (direction) =>
+      ctx.locale.bind(NS)(direction === "back" ? "navigation.back" : "navigation.forward"),
+    // Mobile Web leaves Back to the system gesture (ui-layout use-mobile-web-back).
+    () => ctx.get("mobileWebBack") !== true,
+  );
   const chooseArchiveScope = (): ArchiveChildrenInjected => ({
     hooks: { archiveChildrenRequest },
     dismiss: () => archiveChildrenRequest.set(null),

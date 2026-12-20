@@ -1,0 +1,83 @@
+/* Two 28px round controls 8px apart: the same box and rhythm as the sidebar
+   toggle and the collapsed window-chrome controls (HeaderLeadingControls). */
+.group {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: no-drag;
+}
+
+.button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  corner-shape: round;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out),
+    transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.button:hover:not([aria-disabled="true"]) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.button:active:not([aria-disabled="true"]) {
+  transform: scale(0.92);
+}
+
+.button[aria-disabled="true"] {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: default;
+}
+
+/* Touch: keep the 28px look but give each control a 44px hit area (8px past
+   each edge). The 16px gap keeps the two hit areas apart; neighbours already
+   sit 8px away, so the outer edges reach them without overlapping. */
+@media (pointer: coarse) {
+  .group {
+    gap: 16px;
+  }
+
+  .button {
+    position: relative;
+  }
+
+  .button::before {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+}
+
+/* The phone layout leaves Back to the system gesture. */
+:global([data-phone]) .group {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+
+  .button:active:not([aria-disabled="true"]) {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .button[aria-disabled="true"] {
+    color: GrayText;
+  }
+}

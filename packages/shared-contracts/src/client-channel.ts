@@ -92,6 +92,7 @@ import {
 } from "./codex-engine.js";
 import { CODEX_RESET_CREDITS_CONSUME_METHOD } from "./codex-accounts.js";
 import { HARNESS_AUTH_METHOD } from "./harness-auth.js";
+import { CODEX_NEXT_MESSAGE_METHOD } from "./codex-next-message.js";
 
 /** Authenticated local owner channel. Notifications invalidate state; they are
  * NOT appendable transcript deltas. Clients reconcile absolute snapshots. */
@@ -254,6 +255,7 @@ export const CLIENT_CHANNEL_METHODS = [
   HARNESS_ENABLEMENT_SET_METHOD,
   "codexhost/harness/inspect",
   "codexhost/thread/inspect",
+  CODEX_NEXT_MESSAGE_METHOD,
   "codexhost/thread/usage/inspect",
   "codexhost/thread/ownership/list",
   RELATED_THREADS_HOST_READ_METHOD,

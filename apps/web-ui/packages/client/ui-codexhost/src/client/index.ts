@@ -192,6 +192,7 @@ import {
   RemoteSessionChip,
   type RemoteSessionBannerFace,
 } from "./RemoteSessionBanner.tsx";
+import { CodexNextMessageSuggestion } from "./CodexNextMessageSuggestion.tsx";
 import {
   dispatchRemotePeersServerChanged,
   OPEN_ADD_REMOTE_WORKSPACE_EVENT,
@@ -2037,6 +2038,17 @@ export function apply(ctx: ClientContext): void {
         inject: (): RemoteSessionBannerFace => ({ workspaces: ctx.workspaces.list }),
       },
       RemoteSessionBanner,
+    ),
+  );
+  ctx.slots.inject("conversation.input.notice", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.input.notice",
+        id: "codexhost.codex-next-message",
+        order: 0,
+        locale: NS,
+      },
+      CodexNextMessageSuggestion,
     ),
   );
   ctx.slots.inject("settings.general.item", () =>

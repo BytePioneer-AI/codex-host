@@ -778,6 +778,26 @@ export const interruptedTurnResumeApi = {
   },
 };
 
+export interface CodexNextMessageResult {
+  readonly supported: boolean;
+  readonly text: string | null;
+  readonly sourceTurnId: string | null;
+}
+
+export const codexNextMessageApi = {
+  sample: (
+    sessionId: string,
+    signal: AbortSignal,
+    expectedTurnId?: string,
+  ): Promise<CodexNextMessageResult> =>
+    callHostRpc<CodexNextMessageResult>(
+      "codexhost/thread/next-message",
+      { threadId: sessionId, ...(expectedTurnId ? { expectedTurnId } : {}) },
+      signal,
+      "Codex next-message suggestion failed",
+    ),
+};
+
 /** Cumulative file diffs are scoped to one displayed Session and Turn. */
 export const turnDiffsApi = {
   read: async (sessionId: string, turn: number, path?: string): Promise<WebFileDiff[]> =>

@@ -19,6 +19,8 @@ import {
   threadTitleInputSchema,
   clientProjectlessWorkspaceSchema,
   clientWorkspaceReadCapabilitiesSchema,
+  CODEX_NEXT_MESSAGE_METHOD,
+  codexNextMessageParamsSchema,
   harnessModelRefSchema,
   sameHarnessModelRef,
   restoreHarnessCommandMentions,
@@ -68,6 +70,7 @@ import { allocateProjectlessWorkspace } from "./projectless-workspace.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { nativeThreadSkillInput } from "./codex-runtime/native-thread-controls.js";
 import { isGroupMethod } from "./group-room-requests.js";
+import { sampleCodexNextMessage } from "./codex-next-message.js";
 
 const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/collaboration-mode/select": "native",
@@ -314,6 +317,23 @@ export class ClientChannelHost {
       if (!title.success)
         return { error: { code: -32602, message: "Invalid title generation input" } };
       return { result: this.#titles ? await this.#titles.generate(title.data) : null };
+    }
+    if (method === CODEX_NEXT_MESSAGE_METHOD) {
+      const next = codexNextMessageParamsSchema.safeParse(params);
+      if (!next.success)
+        return { error: { code: -32602, message: "Invalid Codex next-message parameters" } };
+      const location = await this.#host.locateExternalThread(next.data.threadId);
+      if (location.kind === "error")
+        return { error: { code: location.error.code, message: location.error.message } };
+      if (location.kind !== "official")
+        return {
+          error: {
+            code: -32078,
+            message: "Next-message suggestions require an official Codex Thread",
+          },
+        };
+      if (!this.#native) return { error: { code: -32078, message: "Native Codex is unavailable" } };
+      return sampleCodexNextMessage(this.#native, next.data);
     }
     if (method === "codexhost/voice/status")
       return {

@@ -151,6 +151,8 @@ Web 的 `session/control` 状态流必须先发送 baseline，再发送 projecti
 
 ## 输入、工具与交互
 
+官方 Codex 的 Composer 下一条消息预测只由独立 CodexHost 客户端通道提供。Host 在上一轮完成、Composer 仍为空时，通过官方 `thread/sample` 请求一条短的下一步用户消息建议；请求携带当前 Thread 和已完成 Turn 的边界，不写入 Thread history、队列或持久日志。外部 Harness、群聊和其他 Agent 不进入该路径，CodexDesktop Renderer 也不被修改。独立桌面端和 Web 共用同一 RPC，手机 WebView/PWA 使用同一响应与取消语义。桌面可用 Tab 接受，手机以触摸按钮接受，接受后仍可编辑；用户开始输入时建议立即失效。普通空格继续交给 Composer，中文输入法组合期间不拦截空格，因此不采用移动端把 Space 作为全局接受键。旧版官方 Runtime 不提供 `thread/sample` 时静默隐藏建议，不影响正常发送。
+
 Desktop 专用 `CodexTurnProjector.pendingTurn()` 不包含所有进行中的 Item，不能用作通用客户端完整快照。`snapshotTurn()` 复用同一投影器的 Item 状态，提供 Reasoning、命令输出及工具状态；原 Desktop 通知形状保留。Host 接受的普通用户输入保留给快照；来自客户端通道的输入还沿既有 shared-Thread 投影方式广播给 GUI。`clientUserMessageId`/`clientId` 关联用于撤下 Web 乐观回显，不能靠相同文本猜测确认。
 
 原生历史缺少 Turn 结束依据时，Turn 附带 `codexhostTurnOutcome: {status: "unknown", reason}`。Desktop 兼容的 `status` 仍使用其已有终态词汇，客户端不能据此覆盖显式的 unknown。Web 将该事实保留为 `turn/end` 的 `unknown` 原因，以中性的“已结束”展示，不将缺少历史结束依据当作异常提示或成功结论；正常完成、取消、失败维持原有区别。正文独立于结束原因保留，不能以空正文猜测失败，也不能将已有正文当作成功证据。

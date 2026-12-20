@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { JsonObject } from "@codexhost/protocol-core";
-import { hostThreadIdSchema, NATIVE_CODEX_GOAL_METHOD } from "@codexhost/shared-contracts";
+import {
+  CODEX_NEXT_MESSAGE_METHOD,
+  hostThreadIdSchema,
+  NATIVE_CODEX_GOAL_METHOD,
+} from "@codexhost/shared-contracts";
 import { ClientChannelHost } from "../src/client-channel-host.js";
 import { DesktopRequestQueue } from "../src/desktop-request-queue.js";
 import { NativeThreadIdleRelease } from "../src/native-thread-idle-release.js";
@@ -92,6 +96,12 @@ it("routes official and external fork, metadata, queue, configuration, command, 
       action: "get",
     }),
   ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await host.handleClientRequest(CODEX_NEXT_MESSAGE_METHOD, { threadId: external }),
+  ).toMatchObject({ error: { code: -32078 } });
+  expect(
+    await host.handleClientRequest(CODEX_NEXT_MESSAGE_METHOD, { threadId: "official" }),
+  ).toEqual({ result: { supported: true, text: null, sourceTurnId: null } });
   const goalInput = [{ type: "text", text: "/goal test", text_elements: [] }];
   expect(
     await host.handleClientRequest("turn/start", { threadId: "official", input: goalInput }),

@@ -55,8 +55,8 @@ pub use macos_aqua_process::{
 };
 #[cfg(target_os = "macos")]
 pub use macos_launchd_process::{
-    DetachedLaunchdProcess, DetachedLaunchdSpawn, format_launchd_exit,
-    spawn_detached_in_gui_session,
+    DETACHED_GUI_SPAWN_ARGUMENT, DetachedLaunchdProcess, DetachedLaunchdSpawn, format_launchd_exit,
+    run_detached_gui_spawn_helper, spawn_detached_in_gui_session,
 };
 #[cfg(target_os = "macos")]
 mod macos_process_events;

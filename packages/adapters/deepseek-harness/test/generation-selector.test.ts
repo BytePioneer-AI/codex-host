@@ -451,6 +451,43 @@ describe("DeepSeek executable generation probe", () => {
     });
   });
 
+  it("accepts version probes whose only stderr is the macOS Electron codesign log", async () => {
+    const child = childProcess();
+    const pending = probeDeepSeekExecutableGeneration(
+      { command: executable() },
+      dependencies(child),
+    );
+    child.stdout.emit("data", "0.3.0-rc.4\n");
+    child.stderr.emit(
+      "data",
+      '[1220/115556.982747:ERROR:electron/shell/common/mac/codesign_util.cc:131] SecCodeCopyGuestWithAttributes: Error Domain=NSOSStatusErrorDomain Code=100002 "ENOENT: No such file or directory" (100002)\n',
+    );
+    close(child, 0);
+    await expect(pending).resolves.toMatchObject({
+      generation: "modern",
+      version: "0.3.0-rc.4",
+    });
+  });
+
+  it("still rejects when real stderr accompanies the macOS Electron codesign log", async () => {
+    const child = childProcess();
+    const pending = probeDeepSeekExecutableGeneration(
+      { command: executable() },
+      dependencies(child),
+    );
+    child.stdout.emit("data", "0.3.0-rc.4\n");
+    child.stderr.emit(
+      "data",
+      '[1220/115556.982747:ERROR:electron/shell/common/mac/codesign_util.cc:131] SecCodeCopyGuestWithAttributes: Error Domain=NSOSStatusErrorDomain Code=100002 "ENOENT: No such file or directory" (100002)\n',
+    );
+    child.stderr.emit("data", "EADDRINUSE port 3080 is taken\n");
+    close(child, 0);
+    await expect(pending).rejects.toMatchObject({
+      code: "protocolError",
+      stderrTail: "EADDRINUSE port 3080 is taken\n",
+    });
+  });
+
   it("bounds both output streams and terminates an overflowing probe", async () => {
     for (const stream of ["stdout", "stderr"] as const) {
       const child = childProcess();

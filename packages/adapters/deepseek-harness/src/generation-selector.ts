@@ -526,6 +526,19 @@ async function captureVersionOutput(
   }
 }
 
+const MACOS_ELECTRON_CODESIGN_STDERR_PATTERN =
+  /^\[\d{4}\/\d{6}\.\d+:ERROR:(?:[A-Za-z0-9_./-]*\/)?codesign_util\.cc:\d+\]\s+SecCodeCopyGuestWithAttributes:/u;
+
+function filterVersionProbeStderr(stderr: string): string {
+  const withoutNodeWarnings = filterAmbientNodeWarnings(stderr);
+  if (withoutNodeWarnings.length === 0) return "";
+  const lines = withoutNodeWarnings.split(/\r?\n/u);
+  const kept = lines.filter((line) => !MACOS_ELECTRON_CODESIGN_STDERR_PATTERN.test(line));
+  if (kept.length === lines.length) return withoutNodeWarnings;
+  const substantive = kept.filter((line) => line.trim().length > 0);
+  return substantive.length === 0 ? "" : `${substantive.join("\n")}\n`;
+}
+
 export async function probeDeepSeekExecutableGeneration(
   options: ProbeDeepSeekGenerationOptions = {},
   dependencies: DeepSeekGenerationProbeDependencies = {
@@ -588,10 +601,11 @@ export async function probeDeepSeekExecutableGeneration(
   );
   // Node >= 22 emits `(node:PID) [UNDICI-EHPA] Warning: ...` (plus a
   // `--trace-warnings` hint line) on stderr whenever the runtime injects
-  // NODE_USE_ENV_PROXY — e.g. the macOS broker enables it while a system
-  // proxy is active. Those lines carry no harness signal, so only stderr
-  // that survives filtering counts as unexpected.
-  const substantiveStderr = filterAmbientNodeWarnings(output.stderr);
+  // NODE_USE_ENV_PROXY, and Electron builds on macOS can emit a non-fatal
+  // `codesign_util.cc` `SecCodeCopyGuestWithAttributes:` diagnostic. Those
+  // lines carry no harness signal, so only stderr that survives filtering
+  // counts as unexpected.
+  const substantiveStderr = filterVersionProbeStderr(output.stderr);
   if (substantiveStderr.length > 0) {
     throw probeError("protocolError", "DeepSeek Harness --version wrote unexpected stderr", {
       stderrTail: sanitizeDiagnosticTail(substantiveStderr),

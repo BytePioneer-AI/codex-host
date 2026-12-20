@@ -91,6 +91,7 @@ import {
   GROUP_OWN_MESSAGE_FOLLOW_THRESHOLD_PX,
   useGroupTimelineScroll,
 } from "./use-group-timeline-scroll.ts";
+import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
 import css from "./GroupChatPage.module.css";
 
 export {
@@ -108,6 +109,7 @@ export interface GroupRevealAnnotationRequest {
 }
 
 export interface GroupTimelineProps {
+  readonly preview?: MemberPreviewControl | undefined;
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
   readonly hasMore: boolean;
@@ -180,6 +182,7 @@ function sameRoleSnapshotVisual(
 }
 
 export const GroupTimeline = memo(function GroupTimeline({
+  preview,
   room,
   messages,
   hasMore,
@@ -993,6 +996,7 @@ export const GroupTimeline = memo(function GroupTimeline({
             )}
 
             <GroupLiveStack
+              preview={preview}
               roomId={room.roomId}
               roomRemote={room.remote}
               workspacesSnapshot={workspacesSnapshot}

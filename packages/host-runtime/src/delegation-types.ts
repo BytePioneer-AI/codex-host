@@ -418,6 +418,8 @@ export interface ThreadWatchInput {
   /** Thread that receives the single notification. */
   notifyThreadId: string;
   timeoutMs: number;
+  /** Pending Question interaction IDs this watch ignores. */
+  skipQuestions?: string[];
 }
 
 export type ThreadWatchOutcome =
@@ -437,12 +439,13 @@ export interface ThreadWatchResult {
   threadId: string;
   notifyThreadId: string;
   /**
-   * `alreadyTerminal` and `alreadyNeedsInput` mean no watch was registered and
-   * no notification will be sent.
+   * `alreadyTerminal` and `alreadyNeedsInput` do not register a new watch.
    */
   state: "watching" | "alreadyTerminal" | "alreadyNeedsInput";
   status: DelegationThreadStatus;
   timeoutMs: number;
+  /** Effective list for a watching result, omitted when empty. */
+  skipQuestions?: string[];
   /** Present for `alreadyNeedsInput`, so the caller can answer without re-reading. */
   pendingQuestions?: DelegationPendingQuestion[];
 }

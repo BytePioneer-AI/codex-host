@@ -198,11 +198,14 @@ export function SelectionActions({
   labels,
   onAdd,
   container,
+  portalZIndex,
   onComposingAnswerChange,
 }: {
   labels: SelectionActionsLabels;
   onAdd: (annotation: SelectionAnnotationDraft, host: Element) => boolean;
   container: RefObject<Element | null>;
+  /** The toolbar and note editor are both portaled outside the originating surface. */
+  portalZIndex?: number | undefined;
   onComposingAnswerChange?: ((answerKey: string | null) => void) | undefined;
 }): ReactNode {
   const [selection, setSelection] = useState<AnswerSelection | null>(null);
@@ -391,6 +394,7 @@ export function SelectionActions({
         fieldRef={commentFieldRef}
         below={placed.below}
         style={{
+          zIndex: portalZIndex,
           left: placed.left,
           top: placed.top,
           maxWidth: placed.maxWidth,
@@ -426,6 +430,7 @@ export function SelectionActions({
       data-selection-touch={selection.touchBounds ? "" : undefined}
       data-placement={placed.below ? "below" : "above"}
       style={{
+        zIndex: portalZIndex,
         left: placed.left,
         top: placed.top,
         maxWidth: placed.maxWidth,

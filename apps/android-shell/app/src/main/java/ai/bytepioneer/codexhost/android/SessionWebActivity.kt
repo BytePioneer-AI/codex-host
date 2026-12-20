@@ -17,6 +17,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.animation.DecelerateInterpolator
+import android.webkit.ClientCertRequest
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -205,6 +206,7 @@ internal class SessionWebActivity : NativeActivity() {
     private var origin: Origin? = null
     private var activeRelayV2: RelayV2Profile? = null
     private var activeRelayOrigin: Origin? = null
+    private var clientCertJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -713,6 +715,30 @@ internal class SessionWebActivity : NativeActivity() {
             }
         }
 
+        override fun onReceivedClientCertRequest(view: WebView, request: ClientCertRequest) {
+            if (web !== view || failed || isFinishing || isDestroyed ||
+                relayOrigin?.matchesClientCertRequest(request.host, request.port) != true ||
+                clientCertJob?.isActive == true
+            ) {
+                request.ignore()
+                return
+            }
+            clientCertJob = lifecycleScope.launch {
+                val identity = try {
+                    chooseRelayClientCertificate(this@SessionWebActivity, request)
+                } catch (cancelled: CancellationException) {
+                    request.ignore()
+                    throw cancelled
+                }
+                if (identity == null || web !== view || failed || isFinishing || isDestroyed) {
+                    // Unlike cancel(), ignore() lets the user retry without restarting the app.
+                    request.ignore()
+                } else {
+                    request.proceed(identity.privateKey, identity.chain)
+                }
+            }
+        }
+
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             val errorOrigin = SpkiPinVerifier.parseTlsOrigin(error.url)
             if (
@@ -1023,6 +1049,8 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     private fun closeWebView() {
+        clientCertJob?.cancel()
+        clientCertJob = null
         notifications.reset()
         opened = false
         pageFinishedAtMillis = null

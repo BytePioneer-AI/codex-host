@@ -11,6 +11,7 @@ import {
   CLIENT_CHANNEL_METHODS,
   NATIVE_CODEX_GOAL_METHOD,
   THREAD_ARCHIVE_CONFIRM_METHOD,
+  THREAD_TREE_DETACH_METHOD,
   VOICE_CONFIG_GET_METHOD,
   VOICE_CONFIG_SET_METHOD,
   voiceConfigUpdateParamsSchema,
@@ -102,6 +103,7 @@ const OFFICIAL_METHODS: Readonly<Record<string, "native" | "host">> = {
   "codexhost/thread/command/execute": "host",
   "codexhost/thread/pins/set": "host",
   "codexhost/thread/pins/reorder": "host",
+  [THREAD_TREE_DETACH_METHOD]: "host",
   "codexhost/thread/usage/inspect": "host",
   "codexhost/thread/inspect": "native",
 };

@@ -15,6 +15,7 @@
     "packages/adapters/cursor-cli",
     "packages/adapters/devin",
     "packages/adapters/doubao",
+    "packages/adapters/command-code",
     "packages/adapters/hermes",
     "packages/adapters/qoder",
     "packages/adapters/qoder-cn",

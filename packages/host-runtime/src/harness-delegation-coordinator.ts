@@ -431,7 +431,6 @@ export class HarnessDelegationCoordinator {
       );
       return {
         ...result,
-        parentThreadId,
         cwd: result.cwd ?? selectedCwd,
         title: result.title ?? title,
       };
@@ -805,7 +804,9 @@ export class HarnessDelegationCoordinator {
         roleSnapshot: source.record.roleSnapshot,
       });
       if (coldTurns) {
-        const delegation = await this.#repository.getDelegationByChild(source.record.hostThreadId);
+        const delegation = await this.#repository.getDelegationByChild(source.record.hostThreadId, {
+          includeDetached: true,
+        });
         const status = statusFromTurns(coldTurns, false);
         if (delegation && delegation.status !== status) {
           await this.#repository.setDelegationStatus(delegation.delegationId, status);
@@ -826,6 +827,7 @@ export class HarnessDelegationCoordinator {
     });
     const delegation = await this.#repository.getDelegationByChild(
       hostThreadIdSchema.parse(thread.id),
+      { includeDetached: true },
     );
     const status = statusFromThread(thread, busy);
     if (delegation && delegation.status !== status) {
@@ -1153,7 +1155,7 @@ export class HarnessDelegationCoordinator {
         status,
       ),
       ...(record ? { cwd: record.cwd, title: record.title } : {}),
-      parentThreadId: delegation.parentHostThreadId,
+      ...(delegation.detached ? {} : { parentThreadId: delegation.parentHostThreadId }),
     };
   }
 

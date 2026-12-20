@@ -321,6 +321,43 @@ describe("mapping-store package", () => {
     await second.close();
   });
 
+  it.each([true, false])(
+    "keeps retries but not parent links after concurrent detach (finish first: %s)",
+    async (finishFirst) => {
+      const directory = await temporaryStoreDirectory();
+      const store = new MappingStore({ directory });
+      await store.initialize();
+      const child = hostThreadIdSchema.parse("child");
+      const id = hostThreadIdSchema.parse("delegation");
+      await store.createDelegation({
+        delegationId: id,
+        childHostThreadId: child,
+        parentHostThreadId: threadId,
+        sourceHarnessId: harnessId,
+        targetHarnessId: harnessId,
+        status: "running",
+        requestId: "retry",
+        taskDigest: "b".repeat(64),
+      });
+      const finish = () => store.setDelegationStatus(id, "completed");
+      const first = finishFirst ? finish() : store.detachDelegation(id);
+      const second = finishFirst ? store.detachDelegation(id) : finish();
+      expect(await Promise.all([first, second, store.detachDelegation(id)])).toContain(true);
+      expect(await store.detachDelegation(id)).toBe(false);
+      await store.close();
+      const reopened = new MappingStore({ directory });
+      await reopened.initialize();
+      expect(await reopened.listDelegations()).toEqual([]);
+      expect(await reopened.getDelegationByChild(child)).toBeNull();
+      expect(await reopened.findDelegationByRequest("retry")).toMatchObject({
+        childHostThreadId: child,
+        status: "completed",
+        detached: true,
+      });
+      await reopened.close();
+    },
+  );
+
   it("finds recent implicit Delegation duplicates by parent, target and task digest", async () => {
     const directory = await temporaryStoreDirectory();
     let now = new Date("2026-01-01T00:00:00.000Z");

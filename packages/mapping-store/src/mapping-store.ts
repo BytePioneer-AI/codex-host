@@ -788,10 +788,13 @@ export class MappingStore {
 
   async getDelegationByChild(
     childHostThreadId: HostThreadId,
+    options?: { includeDetached?: boolean },
   ): Promise<StoredDelegationRecordV1 | null> {
     this.#requireInitialized();
     const delegationId = this.#delegationChildren.get(childHostThreadId);
-    return delegationId ? this.getDelegation(delegationId) : null;
+    const record = delegationId ? this.#delegations.get(delegationId) : undefined;
+    if (!record || (record.detached && !options?.includeDetached)) return null;
+    return cloneRecord(record);
   }
 
   async findDelegationByRequest(requestId: string): Promise<StoredDelegationRecordV1 | null> {
@@ -805,7 +808,9 @@ export class MappingStore {
     options?: { readonly?: boolean },
   ): Promise<StoredDelegationRecordV1[]> {
     this.#requireInitialized();
-    this.#delegationsSnapshot ??= [...this.#delegations.values()];
+    this.#delegationsSnapshot ??= [...this.#delegations.values()].filter(
+      (record) => !record.detached,
+    );
     const matched = parentHostThreadId
       ? this.#delegationsSnapshot.filter(
           (record) => record.parentHostThreadId === parentHostThreadId,
@@ -865,33 +870,55 @@ export class MappingStore {
     status: DelegationStatus,
   ): Promise<StoredDelegationRecordV1> {
     this.#requireInitialized();
-    const current = this.#delegations.get(delegationId);
-    if (!current) {
-      throw new MappingStoreError("DELEGATION_NOT_FOUND", "Delegation was not found");
-    }
-    if (current.status === status) return cloneRecord(current);
-    const terminal = new Set<DelegationStatus>(["completed", "failed", "interrupted"]);
-    if (terminal.has(current.status) && !terminal.has(status)) return cloneRecord(current);
-    const next = storedDelegationRecordV1Schema.parse({
-      ...current,
-      revision: current.revision + 1,
-      status,
-      updatedAt: this.#now().toISOString(),
-    }) as StoredDelegationRecordV1;
-    await this.#replaceDelegationFile(next);
-    this.#setDelegation(delegationId, next);
-    return cloneRecord(next);
+    return this.#enqueue(async () => {
+      const current = this.#delegations.get(delegationId);
+      if (!current) {
+        throw new MappingStoreError("DELEGATION_NOT_FOUND", "Delegation was not found");
+      }
+      if (current.status === status) return cloneRecord(current);
+      const terminal = new Set<DelegationStatus>(["completed", "failed", "interrupted"]);
+      if (terminal.has(current.status) && !terminal.has(status)) return cloneRecord(current);
+      const next = storedDelegationRecordV1Schema.parse({
+        ...current,
+        revision: current.revision + 1,
+        status,
+        updatedAt: this.#now().toISOString(),
+      }) as StoredDelegationRecordV1;
+      await this.#replaceDelegationFile(next);
+      this.#setDelegation(delegationId, next);
+      return cloneRecord(next);
+    });
+  }
+
+  /** Keep the creation receipt for retries and terminal events, but drop the live parent edge. */
+  async detachDelegation(delegationId: HostThreadId): Promise<boolean> {
+    this.#requireInitialized();
+    return this.#enqueue(async () => {
+      const current = this.#delegations.get(delegationId);
+      if (!current || current.detached || current.status === "creating") return false;
+      const next = {
+        ...current,
+        detached: true as const,
+        revision: current.revision + 1,
+        updatedAt: this.#now().toISOString(),
+      };
+      await this.#replaceDelegationFile(next);
+      this.#setDelegation(delegationId, next);
+      return true;
+    });
   }
 
   async removeDelegation(delegationId: HostThreadId): Promise<void> {
     this.#requireInitialized();
-    const current = this.#delegations.get(delegationId);
-    await rm(this.#delegationPath(delegationId), { force: true });
-    if (current) {
-      this.#unindexDelegation(current);
-      this.#delegations.delete(delegationId);
-      this.#delegationsSnapshot = null;
-    }
+    return this.#enqueue(async () => {
+      const current = this.#delegations.get(delegationId);
+      await rm(this.#delegationPath(delegationId), { force: true });
+      if (current) {
+        this.#unindexDelegation(current);
+        this.#delegations.delete(delegationId);
+        this.#delegationsSnapshot = null;
+      }
+    });
   }
 
   async findThreadByTurn(hostTurnId: HostTurnId): Promise<StoredThreadRecordV1 | null> {

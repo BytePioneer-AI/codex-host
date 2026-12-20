@@ -54,12 +54,13 @@ describe.each(["HTTP", "MCP"] as const)("external client parity: %s", (transport
   }
 
   async function call(
-    tool: "delegate_start" | "thread_send" | "thread_watches",
+    tool: "delegate_start" | "thread_send" | "thread_watch" | "thread_watches",
     args: Record<string, unknown> = {},
   ) {
     const routes = {
       delegate_start: "/v1/delegate/start",
       thread_send: "/v1/thread/send",
+      thread_watch: "/v1/thread/watch",
       thread_watches: "/v1/thread/watches",
     };
     const { thread, ...rest } = args;
@@ -306,6 +307,26 @@ describe.each(["HTTP", "MCP"] as const)("external client parity: %s", (transport
     };
     watches.mockResolvedValueOnce({ watches: [entry] });
     expect(await call("thread_watches")).toEqual({ watches: [entry] });
+  });
+
+  it("registers a watch with skipped Questions and rejects malformed Question lists", async () => {
+    const skipQuestions = ["q-1", "q-2"];
+    expect(await call("thread_watch", { thread: "child", skipQuestions })).toMatchObject({
+      state: "watching",
+    });
+    expect(watch).toHaveBeenCalledExactlyOnceWith({
+      threadId: "child",
+      notifyThreadId: "client:parity",
+      timeoutMs: DEFAULT_WATCH_TIMEOUT_MS,
+      skipQuestions,
+    });
+    for (const invalid of ["q-1", ["q-1", 2], [" "]]) {
+      expect(await call("thread_watch", { thread: "child", skipQuestions: invalid })).toMatchObject(
+        {
+          error: { code: "INVALID_ARGUMENT" },
+        },
+      );
+    }
   });
 
   it("creates a Host worktree from cwd and base, returning metadata together with watch", async () => {

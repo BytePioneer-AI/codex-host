@@ -2,6 +2,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -17,6 +18,7 @@ import {
 import type {
   AgentRole,
   GroupCreateMemberInput,
+  GroupMember,
   GroupMessage,
   GroupRoom,
   GroupSteerTarget,
@@ -63,6 +65,11 @@ import {
   visibleRoomMembers,
 } from "./derive.ts";
 import { resolveGroupWorkspaceSessionId } from "./open-file.ts";
+import {
+  GroupMemberPreview,
+  type MemberPreviewControl,
+  type PreviewSlot,
+} from "./GroupMemberPreview.tsx";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
 import { GroupInteractionTray } from "./GroupInteractionTray.tsx";
 import { GroupMemberActionModals } from "./GroupMemberActionModals.tsx";
@@ -157,7 +164,9 @@ export interface GroupChatPageFace {
   readonly voiceT?: TranslateNS<"codexhostImport"> | undefined;
 }
 
-export type GroupChatPageProps = GroupChatPageFace & PropsLocale<"codexhostGroups">;
+export type GroupChatPageProps = GroupChatPageFace &
+  PropsLocale<"codexhostGroups"> &
+  Partial<PreviewSlot>;
 
 const noopUnsubscribe = (): void => {};
 const STOP_PENDING_TIMEOUT_MS = 8_000;
@@ -201,6 +210,8 @@ function sameStringMap(
 }
 
 export function GroupChatPage({
+  SessionProvider,
+  renderSlot,
   groupStore,
   sessions,
   stopMemberTurn,
@@ -389,6 +400,49 @@ export function GroupChatPage({
   mountedRoomIdRef.current = activeRoomId;
   const room =
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
+  const previewId = useId();
+  const [preview, setPreview] = useState<{
+    roomId: string;
+    memberId: string;
+    threadId: string;
+  } | null>(null);
+  const previewMember =
+    isPanelActive && preview && preview.roomId === activeRoomId
+      ? room?.members.find(
+          (m) =>
+            m.status !== "removed" &&
+            m.memberId === preview.memberId &&
+            m.threadId === preview.threadId,
+        )
+      : undefined;
+  // A reset or handoff must never put the previous member's history under a new binding.
+  useEffect(() => {
+    if (preview && !previewMember) setPreview(null);
+  }, [preview, previewMember]);
+  const togglePreview = useCallback(
+    (member: GroupMember) => {
+      if (!activeRoomId) return;
+      setPreview((prev) =>
+        prev?.roomId === activeRoomId &&
+        prev.memberId === member.memberId &&
+        prev.threadId === member.threadId
+          ? null
+          : {
+              roomId: activeRoomId,
+              memberId: member.memberId,
+              threadId: member.threadId,
+            },
+      );
+    },
+    [activeRoomId],
+  );
+  const previewControl = useMemo<MemberPreviewControl | undefined>(
+    () =>
+      sessions && renderSlot && SessionProvider
+        ? { panelId: previewId, memberId: previewMember?.memberId, toggle: togglePreview }
+        : undefined,
+    [sessions, renderSlot, SessionProvider, previewId, previewMember?.memberId, togglePreview],
+  );
   const roomRef = useRef<GroupRoom | undefined>(room);
   roomRef.current = room;
   const sessionListRef = useRef(sessionList);
@@ -1826,6 +1880,7 @@ export function GroupChatPage({
       <div className={css.pageSplit}>
         <div ref={handlePageMainRef} className={css.pageMain} data-group-width-host="true">
           <GroupChatHeader
+            preview={previewControl}
             room={room}
             sessionList={sessionList}
             sessionStatuses={sessionStatuses}
@@ -1910,7 +1965,12 @@ export function GroupChatPage({
             </div>
           )}
 
-          <div ref={bodyRef} className={css.pageBody} style={pageBodyStyle}>
+          <div
+            ref={bodyRef}
+            className={css.pageBody}
+            style={pageBodyStyle}
+            data-preview-open={previewMember ? "" : undefined}
+          >
             <GroupWidthControls containerRef={bodyRef} widthHostRef={pageMainRef} />
             {state.roomError !== null && messages.length === 0 ? (
               <div className={css.centerState} role="alert">
@@ -1933,6 +1993,7 @@ export function GroupChatPage({
               </div>
             ) : (
               <GroupTimeline
+                preview={previewControl}
                 room={room}
                 messages={messages}
                 hasMore={hasMore}
@@ -1958,6 +2019,24 @@ export function GroupChatPage({
                 selectedSenderIds={selectedSenderIds}
                 selectedSenderSummary={selectedSenderSummary}
                 onClearSenderFilter={handleClearSenderFilter}
+                t={t}
+              />
+            )}
+
+            {previewMember && sessions && renderSlot && SessionProvider && (
+              <GroupMemberPreview
+                key={JSON.stringify([room.roomId, previewMember.memberId, previewMember.threadId])}
+                panelId={previewId}
+                member={previewMember}
+                sessions={sessions}
+                offline={
+                  remotePeerOffline ||
+                  isMemberHostOffline(previewMember, room, workspacesSnapshot, remotePeersByHostId)
+                }
+                renderSlot={renderSlot}
+                SessionProvider={SessionProvider}
+                onCollapse={() => setPreview(null)}
+                onJumpThread={handleJumpThread}
                 t={t}
               />
             )}

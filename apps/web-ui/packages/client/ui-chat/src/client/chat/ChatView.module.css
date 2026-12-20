@@ -40,6 +40,10 @@
   padding: 16px var(--dsh-chat-scroll-pad-x);
 }
 
+.scroll[data-session-preview-scroll] {
+  overflow-anchor: none;
+}
+
 /* Virtualized primary Chat owns its own scrollport directly inside the
    non-scrolling host: vertical padding is supplied solely by TanStack Virtual's
    `paddingStart` / `paddingEnd` spacers (zero double-counting), and native

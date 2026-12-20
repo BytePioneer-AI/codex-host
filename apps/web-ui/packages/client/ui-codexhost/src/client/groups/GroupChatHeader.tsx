@@ -1,4 +1,4 @@
-/** Two-row frosted HUD Group Chat header: identity + actions on row 1, direct-jump member status pills on row 2. */
+/** Two-row frosted HUD Group Chat header: identity + actions on row 1, member status pills on row 2. */
 import {
   memo,
   useCallback,
@@ -50,6 +50,7 @@ import {
 } from "./derive.ts";
 import { GroupAvatarPopover } from "./GroupAvatarPopover.tsx";
 import { GroupAvatarStack, MemberAvatar, resolveMemberAccent } from "./GroupAvatarStack.tsx";
+import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
 import { GroupSubsessionsMenu } from "./GroupSubsessionsMenu.tsx";
 import { CompactContextIcon, GroupUsagePopover } from "./GroupUsagePopover.tsx";
 import { groupsApi } from "./api.ts";
@@ -73,6 +74,7 @@ import type { GroupStore } from "./store.ts";
 import css from "./GroupChatPage.module.css";
 
 export interface GroupChatHeaderProps {
+  readonly preview?: MemberPreviewControl | undefined;
   readonly room: GroupRoom;
   readonly sessionList: SessionListState;
   readonly sessionStatuses: SessionStatusSnapshot;
@@ -189,6 +191,7 @@ function HandoffSwapIcon(): ReactNode {
 const defaultHarnessLabelOf = (harnessId: string): string => harnessId;
 
 export const GroupChatHeader = memo(function GroupChatHeader({
+  preview,
   room,
   sessionList,
   sessionStatuses,
@@ -995,6 +998,16 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 ? ` · ${memberHost.displayName}`
                 : "";
             const pendingRemote = isUnindexedRemoteThread(member);
+            const expanded = preview?.memberId === member.memberId;
+            const canPreview = preview && !pendingRemote && !memberOffline;
+            const canTogglePreview = Boolean(preview && (expanded || canPreview));
+            const memberAction = expanded
+              ? "member.previewCollapse"
+              : pendingRemote
+                ? "member.jumpPendingTooltip"
+                : canPreview
+                  ? "member.previewTitle"
+                  : "member.jumpTooltip";
             const isLeader = effectiveLeaderMemberId === member.memberId;
             const memberSubActivity = delegatedThreads.activeSubsessionsByMember[member.memberId];
             const subsessionNeedsYouCount = memberSubActivity?.needsYouCount ?? 0;
@@ -1063,7 +1076,7 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 data-group-member-filtered={isFiltered ? "true" : undefined}
               >
                 <Tooltip
-                  label={`${t(pendingRemote ? "member.jumpPendingTooltip" : "member.jumpTooltip", {
+                  label={`${t(memberAction, {
                     name: member.displayName,
                   })} · ${statusLabel}${memberContextTooltipSuffix}${memberCostTooltipSuffix}${offlineTooltipSuffix}${pendingWakeTooltipSuffix}${subsessionTooltipSuffix}`}
                   side="bottom"
@@ -1072,7 +1085,13 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   <button
                     type="button"
                     className={css.memberPillJump}
-                    onClick={() => handleJumpMemberThread(member)}
+                    aria-expanded={canTogglePreview ? expanded : undefined}
+                    aria-controls={expanded ? preview?.panelId : undefined}
+                    onClick={() =>
+                      canTogglePreview && preview
+                        ? preview.toggle(member)
+                        : handleJumpMemberThread(member)
+                    }
                   >
                     <span className={css.memberAvatarWrap}>
                       <MemberAvatar member={member} size={18} />

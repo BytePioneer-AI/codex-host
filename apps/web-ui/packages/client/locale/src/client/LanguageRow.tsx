@@ -1,9 +1,10 @@
 /**
  * Language preference row registered into the General section item slot
- * with a bilingual label and directly visible choices. The locale feature owns its own
- * settings surface.
+ * with a bilingual label and a sliding segmented switcher. The locale feature
+ * owns its own settings surface.
  */
-import { useId } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import clsx from "clsx";
 import type { PropsLocale, PropsRuntime, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
 import type { createLanguageRowStore } from "./settings-store.ts";
@@ -30,6 +31,28 @@ export function LanguageRow({ t, setLocale, useStore }: LanguageRowComponentProp
   const titleId = useId();
   const active = useStore((s) => s.active);
   const options = useStore((s) => s.options);
+  const [optimistic, setOptimistic] = useState(active);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setOptimistic(active);
+  }, [active]);
+
+  useEffect(
+    () => () => {
+      if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+    },
+    [],
+  );
+
+  const selectedIndex = Math.max(
+    0,
+    options.findIndex((option) => option.id === optimistic),
+  );
+  const indicatorStyle = {
+    "--dsh-choice-count": String(Math.max(1, options.length)),
+    "--dsh-choice-index": String(selectedIndex),
+  } as CSSProperties;
 
   return (
     <div className={css.row}>
@@ -38,21 +61,36 @@ export function LanguageRow({ t, setLocale, useStore }: LanguageRowComponentProp
           {t("language.title")}
         </div>
       </div>
-      <div className={css.choices} role="group" aria-labelledby={titleId}>
-        {options.map((option) => (
-          <button
-            key={option.id}
-            type="button"
-            className={css.choice}
-            lang={option.id}
-            aria-pressed={option.id === active}
-            onClick={() => {
-              if (option.id !== active) setLocale(option.id);
-            }}
-          >
-            {option.label}
-          </button>
-        ))}
+      <div
+        className={clsx(css.choices, css.choicesSliding)}
+        style={indicatorStyle}
+        role="group"
+        aria-labelledby={titleId}
+      >
+        <span aria-hidden="true" className={css.choiceIndicator} />
+        {options.map((option) => {
+          const selected = option.id === optimistic;
+          return (
+            <button
+              key={option.id}
+              type="button"
+              className={css.choice}
+              lang={option.id}
+              aria-pressed={selected}
+              onClick={() => {
+                if (option.id === optimistic) return;
+                setOptimistic(option.id);
+                if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+                rafRef.current = window.requestAnimationFrame(() => {
+                  rafRef.current = null;
+                  setLocale(option.id);
+                });
+              }}
+            >
+              {option.label}
+            </button>
+          );
+        })}
       </div>
     </div>
   );

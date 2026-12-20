@@ -171,7 +171,7 @@ describe("DelegationWatchService", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("reports an existing Question immediately instead of registering a watch", async () => {
+  it("reports an existing Question immediately and preserves a watch that skips it", async () => {
     const question: DelegationPendingQuestion = {
       kind: "requestUserInput",
       interactionId: "interaction-1",
@@ -187,9 +187,8 @@ describe("DelegationWatchService", () => {
       },
     );
     const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
-    await expect(
-      service.watch({ threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 }),
-    ).resolves.toMatchObject({
+    const input = { threadId: "child", notifyThreadId: "parent", timeoutMs: 60_000 };
+    await expect(service.watch(input)).resolves.toMatchObject({
       state: "alreadyNeedsInput",
       status: "running",
       pendingQuestions: [question],
@@ -198,7 +197,71 @@ describe("DelegationWatchService", () => {
     expect(fake.send).not.toHaveBeenCalled();
     await expect(service.watches()).resolves.toEqual({ watches: [] });
     expect(vi.getTimerCount()).toBe(0);
+
+    await expect(
+      service.watch({ ...input, skipQuestions: [question.interactionId] }),
+    ).resolves.toMatchObject({
+      state: "watching",
+    });
+    const registered = await service.watches();
+    await expect(service.watch(input)).resolves.toMatchObject({ state: "alreadyNeedsInput" });
+    await expect(service.watches()).resolves.toEqual(registered);
+
+    fake.update("parent", { status: "completed" });
+    fake.update("child", { status: "completed" });
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(fake.sent).toHaveLength(1);
+    expect(parseThreadWatchNotice(fake.sent[0]!.message)?.[0]).toMatchObject({
+      outcome: "completed",
+    });
   });
+
+  it.each(["completed", "needsInput", "timedOut"] as const)(
+    "skips known pending Questions and notifies once for %s",
+    async (outcome) => {
+      const question: DelegationPendingQuestion = {
+        kind: "requestUserInputAsync",
+        interactionId: "known-1",
+        turnId: "turn-child",
+        request: { title: "Continue?" },
+      };
+      const pending = { child: [question, { ...question, interactionId: "known-2" }] };
+      const fake = runtime(
+        { child: { status: "running" }, parent: { status: "completed" } },
+        pending,
+      );
+      const service = new DelegationWatchService(fake, { pollIntervalMs: POLL_MS });
+      const input = { threadId: "child", notifyThreadId: "parent", timeoutMs: POLL_MS * 2 };
+      await expect(service.watch({ ...input, skipQuestions: ["known-1"] })).resolves.toMatchObject({
+        state: "alreadyNeedsInput",
+        pendingQuestions: pending.child,
+      });
+      if (outcome === "needsInput") pending.child.pop();
+      await expect(
+        service.watch({ ...input, skipQuestions: pending.child.map((q) => q.interactionId) }),
+      ).resolves.toMatchObject({ state: "watching" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toEqual([]);
+
+      if (outcome === "completed") fake.update("child", { status: "completed" });
+      if (outcome === "needsInput") pending.child.push({ ...question, interactionId: "known-2" });
+      await vi.advanceTimersByTimeAsync(POLL_MS);
+      expect(fake.sent).toHaveLength(1);
+      const notice = parseThreadWatchNotice(fake.sent[0]!.message)?.[0];
+      expect(notice).toMatchObject({ threadId: "child", outcome });
+      if (outcome === "needsInput") {
+        expect
+          .soft(notice?.note)
+          .toContain("`codexhost thread watch child --skip-question known-1`");
+        expect
+          .soft(notice?.note)
+          .toContain(
+            "`codexhost thread watch child --skip-question known-1 --skip-question known-2`",
+          );
+      }
+      await expect(service.watches()).resolves.toEqual({ watches: [] });
+    },
+  );
 
   it.each(["requestUserInput", "requestUserInputAsync"] as const)(
     "notifies %s once with the request and Turn identity",
@@ -235,6 +298,11 @@ describe("DelegationWatchService", () => {
       expect(fake.sent).toHaveLength(1);
       expect(fake.sent[0]?.message).toContain("request interaction-1, Turn turn-child");
       expect(fake.sent[0]?.message).toContain("codexhost thread answer");
+      expect(fake.sent[0]?.message).toContain("do not ask the user the same Question");
+      expect(fake.sent[0]?.message).toContain(
+        "`codexhost thread watch child --skip-question interaction-1`",
+      );
+      expect(fake.sent[0]?.message).toContain("Add `--skip-question <id>` for each other Question");
       await expect(service.watches()).resolves.toEqual({ watches: [] });
       expect(service.suppressesTurnNotification("child", "turn-child", "completed")).toBe(false);
       expect(service.suppressesTurnNotification("parent", "final", "completed")).toBe(false);

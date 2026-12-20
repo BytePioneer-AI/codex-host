@@ -7,7 +7,7 @@ import { z } from "zod";
 import { RELATED_THREADS_HOST_READ_METHOD, relatedThreadKindSchema } from "./related-threads.js";
 import { harnessModelRefSchema, harnessThinkingOptionIdSchema } from "./harness-models.js";
 import { harnessPermissionModeIdSchema } from "./harness-permission-modes.js";
-import { harnessIdSchema } from "./ids.js";
+import { harnessIdSchema, hostThreadIdSchema } from "./ids.js";
 import {
   HOST_EXTENSION_MANAGEMENT_METHODS,
   hostExtensionRevisionSchema,
@@ -241,6 +241,7 @@ export const CLIENT_CHANNEL_METHODS = [
   "project/delete",
   "project/move",
   "codexhost/thread/tree/read",
+  "codexhost/thread/tree/detach",
   "codexhost/thread/pins/list",
   "codexhost/thread/sections/list",
   "codexhost/thread/sections/move",
@@ -378,6 +379,19 @@ export const clientThreadTreeSchema = z
   })
   .strict();
 export type ClientThreadTree = z.infer<typeof clientThreadTreeSchema>;
+
+export const THREAD_TREE_DETACH_METHOD = "codexhost/thread/tree/detach";
+
+export const clientThreadTreeDetachParamsSchema = z.strictObject({
+  threadId: hostThreadIdSchema,
+});
+export type ClientThreadTreeDetachParams = z.infer<typeof clientThreadTreeDetachParamsSchema>;
+
+export const clientThreadTreeDetachResultSchema = z.strictObject({
+  detached: z.boolean(),
+  previousParentThreadId: hostThreadIdSchema.nullable(),
+});
+export type ClientThreadTreeDetachResult = z.infer<typeof clientThreadTreeDetachResultSchema>;
 
 /** Explicit no-project creation; naming input is not a cwd or a project ID. */
 export const clientProjectlessWorkspaceSchema = z

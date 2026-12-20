@@ -39,6 +39,7 @@ import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { registerCopyConversationMarkdownAction } from "./copy-conversation-markdown-action.tsx";
+import { registerDetachThreadParentAction } from "./detach-thread-parent-action.tsx";
 import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
@@ -824,6 +825,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   const summaryController = createSessionSummaryIslandController();
   registerCopyConversationMarkdownAction(ctx);
+  registerDetachThreadParentAction(ctx);
   registerPreviewFloatingChat(ctx);
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
@@ -1451,6 +1453,29 @@ export function apply(ctx: ClientContext): void {
         unsubGroup();
       };
     };
+    // A member Session supplies the workspace, never the destination of a group file quote.
+    const groupText = scope.locale.bind(GROUPS_NS);
+    scope.provide("previewPanelComposer", {
+      subscribe: subscribeGroupNavigation,
+      getSnapshot: () =>
+        scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID
+          ? getActiveGroupRoom()?.roomId
+          : null,
+      add: (roomId, sessionId, draft) => {
+        const room = getActiveGroupRoom();
+        if (room?.roomId !== roomId || groupSidebarSession.getSnapshot() !== sessionId)
+          return false;
+        const added = groupStore.addFileAnnotation(roomId, draft);
+        if (added) {
+          groupStore.showNotice(groupText("selection.addedToGroup", { title: room.title }), {
+            holdMs: 1800,
+          });
+        } else if (!draft.annotation) {
+          groupStore.showNotice(groupText("selection.commentUnavailable"));
+        }
+        return added;
+      },
+    });
     const selectGroupSidebarSession = (roomId: string | undefined, sessionId: SessionId): void => {
       if (roomId !== undefined) sidebarSessionByRoom.set(roomId, sessionId);
       syncGroupSidebarSession();
@@ -1607,6 +1632,7 @@ export function apply(ctx: ClientContext): void {
           name: "main",
           key: GROUP_CHAT_PANEL_ID,
           locale: GROUPS_NS,
+          children: { "conversation.chat.preview": { kind: "single", scope: "session" } },
           inject: (): GroupChatPageFace => ({
             groupStore,
             sessions: scope.sessions,

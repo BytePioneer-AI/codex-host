@@ -40,7 +40,6 @@ import {
   RIGHTBAR_MIN,
   SIDEBAR_AUTO_COLLAPSE,
   SIDEBAR_COLLAPSED,
-  SIDEBAR_DEFAULT,
 } from "./columns.ts";
 import { DocumentTitle } from "./DocumentTitle.tsx";
 import type { RightbarOwnerProps } from "./index.ts";
@@ -53,7 +52,7 @@ import { usePhoneDrawerMotion } from "./use-phone-drawer-motion.ts";
 import { useMobileWebBack } from "./use-mobile-web-back.ts";
 import { isMainPanelDismissibleByEscape, shouldDismissMainPanelOnEscape } from "./panel-escape.ts";
 import type { MainPanelId } from "./service.ts";
-import type { createLayoutStore } from "./stores.ts";
+import { saveSidebarWidth, type createLayoutStore } from "./stores.ts";
 import css from "./AppFrame.module.css";
 
 /** Full composed props: runtime share + child-slot render share + store share. */
@@ -106,7 +105,7 @@ function DragHandle(props: {
   side: "sidebar" | "rightbar";
   left: number;
   onStart: () => void;
-  onDrag: (dx: number) => void;
+  onDrag: (dx: number, commit: boolean) => void;
   onEnd: () => void;
 }) {
   const [dragging, setDragging] = useState(false);
@@ -147,13 +146,13 @@ function DragHandle(props: {
     latest.current = e.clientX;
     frame.current ??= requestAnimationFrame(() => {
       frame.current = null;
-      callbacks.current.onDrag(latest.current - origin.current);
+      callbacks.current.onDrag(latest.current - origin.current, false);
     });
   }, []);
   const onPointerUp = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (capture.current?.id !== e.pointerId) return;
-      callbacks.current.onDrag(e.clientX - origin.current);
+      callbacks.current.onDrag(e.clientX - origin.current, true);
       endDrag();
     },
     [endDrag],
@@ -225,7 +224,7 @@ export function AppFrame({
   const narrow = viewport < SIDEBAR_AUTO_COLLAPSE;
   // Phone frames keep no icon rail: the sidebar opens as a drawer over the conversation.
   const phone = viewport < PHONE_BREAKPOINT;
-  const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebar === 0;
+  const sidebarCollapsed = narrow ? !layoutInfo.narrowExpanded : layoutInfo.sidebarCollapsed;
   const drawerRef = useRef<HTMLDivElement>(null);
   const drawerBodyRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -329,11 +328,7 @@ export function AppFrame({
       if (control) focusWithoutRing(control, { preventScroll: true });
     }
   }, [phone, drawerPresent]);
-  const sidebarPreference = sidebarCollapsed
-    ? 0
-    : layoutInfo.sidebar === 0
-      ? SIDEBAR_DEFAULT
-      : layoutInfo.sidebar;
+  const sidebarPreference = sidebarCollapsed ? 0 : layoutInfo.sidebar;
   const rightbarPreference =
     layoutInfo.rightbar ??
     (layoutInfo.rightbarDefault === "min" ? RIGHTBAR_MIN : viewport * RIGHTBAR_DEFAULT_RATIO);
@@ -420,8 +415,10 @@ export function AppFrame({
     setDragging(true);
   }, []);
   const onSidebarDrag = useCallback(
-    (dx: number) => {
-      actions.setSidebar(sidebarBase.current + dx);
+    (dx: number, commit: boolean) => {
+      const width = sidebarBase.current + dx;
+      actions.setSidebar(width);
+      if (commit && dx !== 0) saveSidebarWidth(width);
     },
     [actions],
   );
@@ -586,8 +583,8 @@ export function AppFrame({
       <div className={css.overlayLayer} data-shell-overlay>
         {overlays}
       </div>
-      {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!sidebarCollapsed && (
+      {/* Neither the collapsed rail nor the phone drawer is resizable. */}
+      {!phone && !sidebarCollapsed && (
         <DragHandle
           side="sidebar"
           left={cols.sidebar}

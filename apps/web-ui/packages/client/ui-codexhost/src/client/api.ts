@@ -91,6 +91,7 @@ import type {
   WebRelayState,
   WebTailscaleState,
   WebThreadMarkdownResult,
+  WebThreadTreeDetachResult,
 } from "@codexhost/shared-contracts";
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -792,6 +793,14 @@ export const turnDiffsApi = {
 export const threadMarkdownApi = {
   read: (sessionId: string): Promise<WebThreadMarkdownResult> =>
     call<WebThreadMarkdownResult>("codexhost/threadMarkdown", {
+      request: { sessionId },
+    }),
+};
+
+/** Detach a delegated child Thread from its parent so it stands as a top-level root. */
+export const threadTreeApi = {
+  detachParent: (sessionId: string): Promise<WebThreadTreeDetachResult> =>
+    call<WebThreadTreeDetachResult>("codexhost/detachThreadParent", {
       request: { sessionId },
     }),
 };

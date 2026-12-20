@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { PanelBottomOpen, PanelBottomClose } from "lucide-react";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
@@ -20,6 +21,7 @@ import {
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
   IconWarningOutlineRegular,
+  Tooltip,
   type MarkdownLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -44,6 +46,7 @@ import type {
   GroupLiveSnapshot,
 } from "./live-observer.ts";
 import { filterGroupLiveEntries } from "./sender-filter.ts";
+import type { MemberPreviewControl } from "./GroupMemberPreview.tsx";
 import css from "./GroupChatPage.module.css";
 
 const EMPTY_LIVE_SNAPSHOT: GroupLiveSnapshot = { roomId: null, entries: [] };
@@ -59,6 +62,7 @@ function StopSquareIcon({ size = 9 }: { readonly size?: number }): ReactNode {
 }
 
 export interface GroupLiveStackProps {
+  readonly preview?: MemberPreviewControl | undefined;
   readonly roomId: string;
   readonly roomRemote?: GroupRoom["remote"] | undefined;
   readonly workspacesSnapshot?: Pick<WorkspaceSnapshot, "items"> | undefined;
@@ -98,6 +102,7 @@ export interface GroupLiveStackProps {
 }
 
 export const GroupLiveStack = memo(function GroupLiveStack({
+  preview,
   roomId,
   roomRemote,
   workspacesSnapshot,
@@ -109,7 +114,6 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   isRemoteRoom,
   remoteFilePreview,
   remoteProxySessionId,
-  canOpenFiles,
   effectiveHideLocalFileActions,
   harnessLabelOf,
   cwdOfThread,
@@ -280,6 +284,26 @@ export const GroupLiveStack = memo(function GroupLiveStack({
         const elapsed = formatWorkDuration(Math.max(0, nowMs - activity.startedAtMs));
         const canStop = !inGracePeriod && onStopMember !== undefined;
         const isStopping = stoppingMemberIds?.has(member.memberId) === true;
+        const expanded = preview?.memberId === member.memberId;
+        const previewLabel = expanded
+          ? t("member.previewCollapse")
+          : t("member.previewTitle", { name: member.displayName });
+        const PreviewIcon = expanded ? PanelBottomClose : PanelBottomOpen;
+        const previewButton =
+          preview && (expanded || !memberIsRemote || memberHost.online) ? (
+            <Tooltip portal label={previewLabel}>
+              <button
+                type="button"
+                className={css.livePreviewBtn}
+                aria-expanded={expanded}
+                aria-controls={expanded ? preview.panelId : undefined}
+                aria-label={previewLabel}
+                onClick={() => preview.toggle(member)}
+              >
+                <PreviewIcon size={15} strokeWidth={1.7} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          ) : null;
         const renderStopButton = (): ReactNode =>
           canStop ? (
             <button
@@ -430,6 +454,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                   <div className={css.liveActions}>
                     {hasArchivedInStreaming &&
                       renderProgressToggle(archivedUpdates.length, isStreamingProgressExpanded)}
+                    {previewButton}
                     {renderStopButton()}
                     <button
                       type="button"
@@ -514,6 +539,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                 </span>
               </div>
               <div className={css.liveActions}>
+                {previewButton}
                 {renderStopButton()}
                 <button
                   type="button"
@@ -585,6 +611,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
               </div>
               <div className={css.liveActions}>
                 {hasProgress && renderProgressToggle(totalProgressCount, isExpanded)}
+                {previewButton}
                 {renderStopButton()}
                 <button
                   type="button"

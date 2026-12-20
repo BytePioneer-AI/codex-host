@@ -78,6 +78,12 @@
 | [`harnesses/workbuddy/workbuddy-harness-integration.md`](harnesses/workbuddy/workbuddy-harness-integration.md) | WorkBuddy 国际版与国内版两个 Harness 的内置 CLI 公开 ACP 集成、发行与认证隔离和 Desktop 私有运行时边界；维护 WorkBuddy Adapter 时阅读。 |
 | [`harnesses/cursor/cursor-cli-experimental.md`](harnesses/cursor/cursor-cli-experimental.md) | 实验性 Cursor CLI ACP 插件及能力限制；维护 Cursor Adapter 或发行接入时阅读。 |
 
+### Command Code
+
+| 文档 | 内容与阅读时机 |
+| --- | --- |
+| [`harnesses/command-code/command-code-harness-integration.md`](harnesses/command-code/command-code-harness-integration.md) | Command Code 预装 ACP 插件：模型、Effort、权限模式、Taste 原生沿用、只读 V3 历史、Turn 身份与能力边界；维护 Command Code Adapter 时阅读。 |
+
 ### Devin
 
 | 文档 | 内容与阅读时机 |

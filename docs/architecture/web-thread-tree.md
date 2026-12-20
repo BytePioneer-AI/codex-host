@@ -11,7 +11,10 @@ Web 侧栏把本机 Host 与已连接 Peer 各自的 Thread 显示成可以展�
 ## Host 接口
 
 - `codexhost/thread/tree/read`：返回 `{ parents }`，键为子 Thread ID，值为显示父 Thread ID，只包含有委派父 Thread 且未置顶的 Thread。置顶的 Thread 不在 `parents` 中，因此是顶层，它的后代跟随它。
+- `codexhost/thread/tree/detach`：接受 `{ threadId }`，解除该委派子 Thread 与父 Thread 的关系，使其连同下级子树独立为顶层 Thread 并广播 `codexhost/thread/tree/changed`（已为顶层或外部客户端来源 `client:<name>` 时幂等返回 `detached: false`；拒绝原生只读 Subagent 与带远端 `peer:` 祖先链的 Thread 以保留 1-hop 跨机血缘）。
 - 委派关系建立后，或置顶集合变化后（Web 的 `pins/set`、Desktop 的分区移动、进程外置顶同步），Host 发出 `codexhost/thread/tree/changed`，Web 据此刷新列表。
+
+独立操作与 Turn 状态写入串行执行。Mapping Store 在原委派记录上保存 `detached: true`，保留原始请求 ID、去重摘要和终态，重试创建仍返回同一 Thread。已独立的记录不参与父链查询、树展示和按父级列举。并发独立请求仅一次返回 `detached: true`。
 
 委派关系由 Mapping Store 的委派记录保存，`codexhost thread list --parent` 的结果与之一致。旧版本保存的手动放置文件 `thread-tree-placements.json` 不再读取，也不会被删除。
 

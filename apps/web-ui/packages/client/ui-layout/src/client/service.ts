@@ -62,7 +62,7 @@ export interface ILayout {
    * @returns a signal aborted by the next navigation or layout disposal; check it before committing UI state.
    */
   beginNavigation(): AbortSignal;
-  /** Toggle the sidebar panel (closed ⟷ contract default width). */
+  /** Toggle the sidebar without changing its expanded width. */
   toggleSidebar(): void;
   /**
    * True while the layout itself changes the selected panel: restoring the
@@ -157,7 +157,7 @@ export class LayoutController implements ILayout {
     this.panelRightbarDefaults.clear();
   }
 
-  /** Toggle the sidebar panel (closed ⟷ contract default width). */
+  /** Toggle the sidebar without changing its expanded width. */
   toggleSidebar(): void {
     this.panels.toggleSidebar();
   }

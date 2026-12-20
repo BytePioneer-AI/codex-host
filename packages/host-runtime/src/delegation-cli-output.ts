@@ -71,6 +71,9 @@ function watchOutput(watch: DelegationStartResult["watch"] | ThreadSendMailboxRe
       state: watch.state,
       notify: targetLink(watch.notifyThreadId),
       timeoutMs: watch.timeoutMs,
+      ...("skipQuestions" in watch && watch.skipQuestions?.length
+        ? { skipQuestions: watch.skipQuestions }
+        : {}),
       ...("pendingQuestions" in watch && watch.pendingQuestions?.length
         ? { pendingQuestions: watch.pendingQuestions }
         : {}),
@@ -283,6 +286,7 @@ export function compactDelegationOutput(
         state: result.state,
         status: result.status,
         timeoutMs: result.timeoutMs,
+        ...(result.skipQuestions?.length ? { skipQuestions: result.skipQuestions } : {}),
         ...(result.pendingQuestions?.length ? { pendingQuestions: result.pendingQuestions } : {}),
       };
     }

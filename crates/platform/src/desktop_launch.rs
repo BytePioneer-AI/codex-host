@@ -1535,7 +1535,7 @@ mod tests {
                     .stdout(Stdio::null())
                     .spawn()
                     .unwrap();
-                let root = process_snapshot(desktop.id()).unwrap();
+                let root = spawned_sleep_snapshot(desktop.id());
                 let mut branch = command("spawner")
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())

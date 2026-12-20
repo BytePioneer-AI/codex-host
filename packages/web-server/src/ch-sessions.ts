@@ -1247,6 +1247,15 @@ export class ChSessions {
       ? row.forkedFromId
       : null;
   }
+  /** Local Codex Fork edges merged into the complete tree cascade. */
+  private archiveForkParents(): Record<string, string> {
+    const parents: Record<string, string> = {};
+    for (const row of this.rows.values()) {
+      const parent = this.archiveForkParent(row);
+      if (parent && parent !== row.id) parents[row.id] = parent;
+    }
+    return parents;
+  }
   /** Only fields used by the list summary; projections have their own
    * streams. Re-emitting every row makes each browser rebuild its entire
    * catalog thousands of times and starves interactive history frames.
@@ -4510,9 +4519,12 @@ export class ChSessions {
       ["session/unarchive", false],
     ] as const)
       rpc.register(method, async (args) => {
-        const { sessionId, scope } = requestOf<{ sessionId: string; scope?: "single" }>(args);
+        const { sessionId, scope } = requestOf<{
+          sessionId: string;
+          scope?: "single" | "tree";
+        }>(args);
         const id = this.id(sessionId);
-        if (scope !== undefined && scope !== "single")
+        if (scope !== undefined && scope !== "single" && scope !== "tree")
           throw new RpcError("session/archive-invalid", "Invalid archive scope.");
         this.archiveOperations.delete(id);
         try {
@@ -4534,6 +4546,7 @@ export class ChSessions {
               async (member) => {
                 await this.setArchived(member, archived);
               },
+              this.archiveForkParents(),
             );
           }
         } finally {

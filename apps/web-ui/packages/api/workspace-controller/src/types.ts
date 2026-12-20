@@ -128,7 +128,14 @@ export interface WorkspaceInsertSessionBeforeRequest {
 /** Session requested for archival from Workspace grouping surfaces. */
 export interface WorkspaceArchiveSessionRequest {
   readonly sessionId: SessionId;
-  readonly scope?: "single";
+  /**
+   * Archive scope. `"single"` archives only this Session; `"tree"` archives
+   * this Session and every unarchived descendant in the Host's complete
+   * delegation tree. Omitting it keeps the compatibility tree cascade. Only
+   * Hosts with tree archival (codexhost Web) honor `"tree"`; other Hosts
+   * archive the single Session.
+   */
+  readonly scope?: "single" | "tree";
   /**
    * Stop the Session's running work — its turn, subagent descendants, owned
    * background jobs, and active schedules — instead of refusing the archive

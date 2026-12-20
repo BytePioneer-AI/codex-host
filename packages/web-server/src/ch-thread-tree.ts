@@ -170,6 +170,7 @@ export class ChThreadTree {
     archived: boolean,
     archivedIds: ReadonlySet<string>,
     setArchived: (id: string) => Promise<void>,
+    extraParents?: Readonly<Record<string, string>>,
   ): Promise<void> {
     await this.refresh();
     const children = new Map<string, string[]>();
@@ -177,6 +178,16 @@ export class ChThreadTree {
       const list = children.get(parent) ?? [];
       list.push(child);
       children.set(parent, list);
+    }
+    // Local Codex Fork lineage lives outside the Host delegation map; a delegation
+    // parent stays authoritative when both describe the same child.
+    if (extraParents) {
+      for (const [child, parent] of Object.entries(extraParents)) {
+        if (Object.hasOwn(this.parents, child) || child === parent) continue;
+        const list = children.get(parent) ?? [];
+        list.push(child);
+        children.set(parent, list);
+      }
     }
     const queue = [id];
     const visited = new Set<string>();

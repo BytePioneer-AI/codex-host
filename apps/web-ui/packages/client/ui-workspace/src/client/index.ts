@@ -131,6 +131,9 @@ import { WorkspacePicker } from "./WorkspacePicker.tsx";
 import { en, zh, type WorkspaceKey } from "./locales.ts";
 import {
   archiveCandidates,
+  archiveDescendantTotal,
+  archivePartialFailureCount,
+  archiveScopeFor,
   deleteCandidates,
   runningSubagentsInThreadSubtree,
 } from "./thread-tree-catalog.ts";
@@ -526,30 +529,35 @@ export function apply(ctx: Context): void {
   });
   const runArchive = async (
     sessionId: SessionId,
-    children: readonly SessionId[],
+    includeChildren: boolean,
     stopActivity = false,
   ): Promise<void> => {
-    await uiWorkspace.archiveSession(sessionId, { stopActivity });
-    const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
     let failedChildren = 0;
-    for (const child of children) {
-      if (workspaces.list.getSnapshot().archivedSessionIds.includes(child)) continue;
-      try {
-        const list = sessions.list.getSnapshot();
-        if (list.byId[child]?.running || runningSubagentsInThreadSubtree(list, child, []).length)
-          throw new Error("Child Session is active");
-        await uiWorkspace.archiveSession(child);
-      } catch {
-        failedChildren++;
-      }
+    try {
+      await uiWorkspace.archiveSession(sessionId, {
+        stopActivity,
+        scope: archiveScopeFor(includeChildren),
+      });
+    } catch (reason: unknown) {
+      const partial = archivePartialFailureCount(reason);
+      if (partial === undefined) throw reason;
+      // The parent is archived; the Host only reports descendants it could not archive.
+      failedChildren = partial;
+      notify({
+        kind: stopActivity ? "stoppedAndArchived" : "archived",
+        sessionId,
+        failedChildren,
+      });
+      return;
     }
+    const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
     notify(
       archived
         ? { kind: stopActivity ? "stoppedAndArchived" : "archived", sessionId, failedChildren }
         : { kind: "deleted", ...(failedChildren > 0 ? { failedChildren } : {}) },
     );
   };
-  const requestArchive = (sessionId: SessionId, children: readonly SessionId[]): void => {
+  const requestArchive = (sessionId: SessionId, includeChildren: boolean): void => {
     const list = sessions.list.getSnapshot();
     const summary = list.byId[sessionId];
     const displayTitle = summary?.displayTitle ?? sessionId;
@@ -558,16 +566,16 @@ export function apply(ctx: Context): void {
       archiveRequest.set({
         sessionId,
         displayTitle,
-        children,
+        includeChildren,
         activity: subagents.length ? [{ kind: "subagent", items: subagents }] : [],
         ...(summary?.running ? { runningThreads: [{ id: sessionId, title: displayTitle }] } : {}),
       });
       return;
     }
-    void runArchive(sessionId, children).catch((reason: unknown) => {
+    void runArchive(sessionId, includeChildren).catch((reason: unknown) => {
       const activity = activeSessionRefusal(reason);
       if (activity !== undefined) {
-        archiveRequest.set({ sessionId, displayTitle, activity, children });
+        archiveRequest.set({ sessionId, displayTitle, activity, includeChildren });
       } else {
         notify({
           kind: "archiveFailed",
@@ -580,15 +588,20 @@ export function apply(ctx: Context): void {
     hooks: { archived: archivedSet },
     archiveSession: (sessionId) => {
       const list = sessions.list.getSnapshot();
+      const summary = list.byId[sessionId];
+      // Loaded rows preview the dialog; the Host projection counts every
+      // unarchived descendant, including rows behind sidebar paging or lazy loading.
       const children = archiveCandidates(list, sessionId, archivedSet.getSnapshot());
-      if (!children.length) {
-        requestArchive(sessionId, []);
+      const totalCount = archiveDescendantTotal(summary, children.length);
+      if (totalCount <= 0) {
+        requestArchive(sessionId, false);
         return;
       }
       archiveChildrenRequest.set({
         sessionId,
-        title: list.byId[sessionId]?.displayTitle ?? sessionId,
+        title: summary?.displayTitle ?? sessionId,
         children,
+        totalCount,
       });
     },
     unarchiveSession,
@@ -600,10 +613,7 @@ export function apply(ctx: Context): void {
     choose(request, includeChildren) {
       if (archiveChildrenRequest.getSnapshot() !== request) return;
       archiveChildrenRequest.set(null);
-      requestArchive(
-        request.sessionId,
-        includeChildren ? request.children.map(({ id }) => id) : [],
-      );
+      requestArchive(request.sessionId, includeChildren);
     },
   });
   const archiveConfirmInjected = (): SessionArchiveConfirmInjected => ({
@@ -611,7 +621,8 @@ export function apply(ctx: Context): void {
     settleSessionArchive: () => {
       archiveRequest.set(null);
     },
-    stopAndArchiveSession: (sessionId, children = []) => runArchive(sessionId, children, true),
+    stopAndArchiveSession: (sessionId, includeChildren = false) =>
+      runArchive(sessionId, includeChildren, true),
   });
   const deleteInjected = (): DeleteSessionInjected => ({
     requestSessionDelete: (sessionId) => {

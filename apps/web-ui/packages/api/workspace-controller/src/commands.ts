@@ -160,7 +160,8 @@ export class WorkspaceCommands {
    * Add one known Session to the registry-global archive set. Without
    * `stopActivity` a Session with running work is refused as
    * `workspace/session-active` with the activity the registry's providers
-   * reported; with it, the providers stop that work first.
+   * reported; with it, the providers stop that work first. The registry has no
+   * tree cascade, so `request.scope` is ignored here and only this Session is archived.
    * @param request - Session identity to archive and whether to stop its work.
    * @returns the complete resulting archive set.
    */

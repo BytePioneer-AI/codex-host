@@ -59,6 +59,35 @@ export function archiveCandidates(
 }
 
 /**
+ * Unarchived descendant count promised by the archive confirmation. The Host
+ * projection covers the complete delegation tree; loaded rows cover local
+ * Codex Fork descendants the projection does not count, so the larger wins.
+ */
+export function archiveDescendantTotal(
+  summary: SessionSummary | undefined,
+  loadedCount: number,
+): number {
+  const raw = summary?.projectionValues?.threadTreeDescendantCount;
+  const serverCount =
+    typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+  return Math.max(loadedCount, serverCount);
+}
+
+/** Archive scope used for the parent-only or full-tree choice. */
+export function archiveScopeFor(includeChildren: boolean): "single" | "tree" {
+  return includeChildren ? "tree" : "single";
+}
+
+/** Failed descendant count reported by a `session/archive-partial` error, if any. */
+export function archivePartialFailureCount(reason: unknown): number | undefined {
+  if (!(reason instanceof Error) || reason.name !== "WorkspaceArchiveError") return undefined;
+  const rpcError = (reason as { rpcError?: { code?: unknown; details?: unknown } }).rpcError;
+  if (rpcError?.code !== "session/archive-partial") return undefined;
+  const details = rpcError.details as { failedSessionIds?: unknown } | undefined;
+  return Array.isArray(details?.failedSessionIds) ? details.failedSessionIds.length : 0;
+}
+
+/**
  * Collect display-tree descendants for a parent deletion in post-order (deepest leaves first)
  * so deleting children before their parent leaves no dangling attachments.
  */

@@ -511,6 +511,59 @@ it("uses the same cascade for sidebar Workspace archive and restore commands", a
   assert.equal(host.archivedIds.size, 0);
 });
 
+it("archives the complete delegation tree for explicit tree scope and rejects unknown scopes", async (t) => {
+  const { host, add, list, call, dispatch, mutations } = fixture(t);
+  for (const id of ["root", "child", "grandchild", "other"]) add(id);
+  host.parents = { child: "root", grandchild: "child" };
+  host.pageIds = new Set(["root"]);
+  await list();
+  const invalid = await dispatch("workspace/archiveSession", { sessionId: "root", scope: "all" });
+  assert.ok(!invalid.ok);
+  assert.equal(invalid.error.code, "session/archive-invalid");
+  const archived = await call<{ archivedSessionIds: string[] }>("workspace/archiveSession", {
+    sessionId: "root",
+    scope: "tree",
+  });
+  assert.deepEqual(archived.archivedSessionIds, ["child", "grandchild", "root"]);
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root", "child", "grandchild"],
+  );
+  assert.ok(!host.archivedIds.has("other"));
+  host.requests.length = 0;
+  const restored = await call<{ archivedSessionIds: string[] }>("workspace/unarchiveSession", {
+    sessionId: "root",
+    scope: "single",
+  });
+  assert.deepEqual([...restored.archivedSessionIds].sort(), ["child", "grandchild"]);
+  host.requests.length = 0;
+  await call("workspace/archiveSession", { sessionId: "root", scope: "single" });
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root"],
+  );
+});
+
+it("includes unpinned local Codex Fork descendants in tree-scoped archives", async (t) => {
+  const { host, add, list, call, mutations } = fixture(t);
+  nativeCodex(host);
+  add("root");
+  const fork = add("native-fork");
+  fork.forkedFromId = "root";
+  const pinned = add("native-pinned-fork");
+  pinned.forkedFromId = "root";
+  host.pinnedIds = [pinned.id];
+  await list();
+  await call("workspace/archiveSession", { sessionId: "root", scope: "tree" });
+  assert.deepEqual(
+    mutations()
+      .map((request) => request.params.threadId)
+      .sort(),
+    ["native-fork", "root"],
+  );
+  assert.deepEqual([...host.archivedIds].sort(), ["native-fork", "root"]);
+});
+
 it("refreshes the catalog once per cascade rather than once per descendant", async (t) => {
   const { host, add, list, call, mutations } = fixture(t);
   add("root");

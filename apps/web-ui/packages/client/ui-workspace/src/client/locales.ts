@@ -189,6 +189,7 @@ export const zh = {
   "archive.children.description": "选择是否同时归档「{title}」下的全部子会话。",
   "archive.children.parentOnly": "仅归档父会话",
   "archive.children.include": "同时归档全部 {n} 个子会话",
+  "archive.children.unloaded": "其中 {n} 个子会话尚未加载到侧栏，将按完整会话树一并归档",
   "archive.children.partial": "父会话已归档，{n} 个子会话未归档。",
   "menu.moveToSection": "移动到分区",
   "menu.moveToProject": "移到项目",
@@ -530,6 +531,8 @@ export const en = {
   "archive.children.description": "Choose whether to also archive all child sessions of “{title}”.",
   "archive.children.parentOnly": "Archive parent only",
   "archive.children.include": "Also archive all {n} child sessions",
+  "archive.children.unloaded":
+    "{n} child sessions are not loaded in the sidebar yet and will be archived by the full session tree.",
   "archive.children.partial": "Parent archived. {n} child sessions could not be archived.",
   "menu.moveToSection": "Move to section",
   "menu.moveToProject": "Move to project",

@@ -35,6 +35,9 @@ import {
 import { threadTreeOrderSource, workspaceTreeMembers } from "../src/client/thread-tree-order.ts";
 import {
   archiveCandidates,
+  archiveDescendantTotal,
+  archivePartialFailureCount,
+  archiveScopeFor,
   deleteCandidates,
   isLocalThreadTreeMember,
   runningSubagentsInThreadSubtree,
@@ -739,6 +742,50 @@ it("matches full derivation when reusing precomputed forest and order sources, a
     pinOrderSource(workspaces, list, state, precomputedOrder),
     pinOrderSource(workspaces, list, state),
   );
+});
+
+it("promises the full server descendant count even when no child row is loaded", () => {
+  const parent = {
+    ...row("root"),
+    projectionValues: { threadTreeParent: null, threadTreeDescendantCount: 12 },
+  };
+  assert.equal(archiveDescendantTotal(parent, 0), 12);
+  assert.equal(archiveDescendantTotal(parent, 3), 12);
+  assert.equal(archiveDescendantTotal(parent, 14), 14);
+  assert.equal(archiveDescendantTotal(undefined, 2), 2);
+  const fractional = {
+    ...parent,
+    projectionValues: { threadTreeParent: null, threadTreeDescendantCount: 3.7 },
+  };
+  assert.equal(archiveDescendantTotal(fractional, 0), 3);
+  for (const raw of [-3, Number.NaN, Number.POSITIVE_INFINITY, undefined]) {
+    const invalid = {
+      ...parent,
+      projectionValues: { threadTreeParent: null, threadTreeDescendantCount: raw },
+    };
+    assert.equal(archiveDescendantTotal(invalid, 0), 0);
+  }
+  assert.equal(archiveScopeFor(true), "tree");
+  assert.equal(archiveScopeFor(false), "single");
+});
+
+it("counts failed descendants only for an archive partial failure", () => {
+  const partial = Object.assign(new Error("partial"), {
+    name: "WorkspaceArchiveError",
+    rpcError: { code: "session/archive-partial", details: { failedSessionIds: ["a", "b"] } },
+  });
+  assert.equal(archivePartialFailureCount(partial), 2);
+  const noDetails = Object.assign(new Error("partial"), {
+    name: "WorkspaceArchiveError",
+    rpcError: { code: "session/archive-partial", details: {} },
+  });
+  assert.equal(archivePartialFailureCount(noDetails), 0);
+  const active = Object.assign(new Error("active"), {
+    name: "WorkspaceArchiveError",
+    rpcError: { code: "workspace/session-active", details: { activity: [] } },
+  });
+  assert.equal(archivePartialFailureCount(active), undefined);
+  assert.equal(archivePartialFailureCount(new Error("other")), undefined);
 });
 
 it("collects delete candidates in leaf-first order including archived children while excluding forks", () => {

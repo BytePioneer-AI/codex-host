@@ -236,31 +236,43 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    * Optimistically archive one Session, rolling back to Host state on failure.
    * Repeated clicks share a write; pushed confirmation supersedes its local overlay.
    * @param sessionId - Session to archive.
-   * @param options - Whether the Host stops the Session's running work instead of refusing.
+   * @param options - `stopActivity` asks the Host to stop the Session's running
+   *   work instead of refusing; `scope` defaults to `"single"` and `"tree"`
+   *   archives the Host's complete descendant tree.
    * @returns generated Remote result.
    */
   archiveSession(
     sessionId: WorkspaceArchiveSessionRequest["sessionId"],
-    options: Pick<WorkspaceArchiveSessionRequest, "stopActivity"> = {},
+    options: Pick<WorkspaceArchiveSessionRequest, "stopActivity" | "scope"> = {},
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
     const pending = this.pendingArchives.get(sessionId);
     if (pending !== undefined) return pending.promise;
     this.archiveRequestSeq++;
+    const scope = options.scope ?? "single";
     const request: { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> } = {
       observed: false,
       promise: Promise.resolve().then(async () => {
         try {
           const result = await this.remote.archiveSession({
             sessionId,
-            scope: "single",
+            scope,
             ...(options.stopActivity === true ? { stopActivity: true } : {}),
           });
           if (result.ok && this.pendingArchives.get(sessionId) === request && !request.observed) {
             // Apply this write only: complete unary sets can predate other writes or frames.
             if (result.value.archivedSessionIds.includes(sessionId)) {
-              this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+              if (scope === "tree") {
+                // A tree archive confirms descendants the sidebar never loaded; merge
+                // every confirmed id into the local set and drop their pins.
+                const confirmed = result.value.archivedSessionIds;
+                this.installArchived([...new Set([...this.archivedSessionIds, ...confirmed])]);
+                const confirmedSet = new Set(confirmed);
+                this.installPinned(this.pinnedSessionIds.filter((id) => !confirmedSet.has(id)));
+              } else {
+                this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
+                this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
+              }
             }
-            this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
           }
           return result;
         } finally {

@@ -87,13 +87,18 @@ export interface IWorkspaces {
   /**
    * Archive a Session from Workspace grouping surfaces.
    * @param sessionId - Session to archive.
-   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing.
+   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of
+   *   refusing; `scope` defaults to `"single"` and `"tree"` archives the complete descendant tree
+   *   on Hosts that support it.
    * @throws {WorkspaceArchiveError} when the Host refuses; without `stopActivity` a Session with
    *   running work fails as `workspace/session-active`, its details naming what runs.
    */
   archiveSession(
     sessionId: SessionId,
-    options?: { readonly stopActivity?: boolean },
+    options?: {
+      readonly stopActivity?: boolean;
+      readonly scope?: "single" | "tree";
+    },
   ): Promise<void>;
   /**
    * Unarchive a Session from the archived Session list.
@@ -196,7 +201,10 @@ export class WorkspaceController extends Service implements IWorkspaces {
 
   async archiveSession(
     sessionId: SessionId,
-    options: { readonly stopActivity?: boolean } = {},
+    options: {
+      readonly stopActivity?: boolean;
+      readonly scope?: "single" | "tree";
+    } = {},
   ): Promise<void> {
     const result = await this.model.archiveSession(sessionId, options);
     if (!result.ok) throw new WorkspaceArchiveError(result.error);

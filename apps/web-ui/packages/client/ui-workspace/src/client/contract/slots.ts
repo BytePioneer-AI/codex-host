@@ -598,7 +598,10 @@ export interface ArchiveSessionInjected {
 export interface ArchiveChildrenRequest {
   sessionId: SessionId;
   title: string;
+  /** Loaded descendant rows listed in the dialog as a preview. */
   children: readonly { id: SessionId; title: string }[];
+  /** Complete unarchived descendant count reported by the Host tree projection. */
+  totalCount: number;
 }
 
 export interface ArchiveChildrenInjected {
@@ -640,7 +643,8 @@ export interface SessionArchiveConfirmRequest {
   activity: readonly SessionActivity[];
   /** Running display-tree members, including the selected parent when active. */
   runningThreads?: readonly { id: string; title: string }[];
-  children?: readonly SessionId[];
+  /** Whether the retry archives the complete descendant tree. */
+  includeChildren?: boolean;
 }
 
 /**
@@ -659,7 +663,7 @@ export interface SessionArchiveConfirmInjected {
    * the archive set is durable (the stops settle in the background) and
    * raises the stopped-and-archived notice.
    */
-  stopAndArchiveSession: (sessionId: SessionId, children?: readonly SessionId[]) => Promise<void>;
+  stopAndArchiveSession: (sessionId: SessionId, includeChildren?: boolean) => Promise<void>;
 }
 
 /** Clipboard action uses list metadata only. */

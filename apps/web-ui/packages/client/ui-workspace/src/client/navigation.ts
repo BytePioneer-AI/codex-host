@@ -22,6 +22,7 @@ import {
 import type { SubagentAddress } from "@deepseek-ai/dsh-subagent/client";
 import type {
   IWorkspaces,
+  WorkspaceArchiveError,
   WorkspaceCreateError,
   WorkspaceId,
   WorkspaceSnapshot,
@@ -183,11 +184,16 @@ export interface UiWorkspace {
   /**
    * Archive a Session and clear it when it is the current selection.
    * @param sessionId - Session to archive.
-   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing.
+   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of
+   *   refusing; `scope` defaults to `"single"` and `"tree"` archives the complete descendant tree
+   *   on Hosts that support it.
    */
   archiveSession(
     sessionId: SessionId,
-    options?: { readonly stopActivity?: boolean },
+    options?: {
+      readonly stopActivity?: boolean;
+      readonly scope?: "single" | "tree";
+    },
   ): Promise<void>;
   /**
    * Unarchive a Session, restoring it to its recorded Workspace position.
@@ -1141,9 +1147,25 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   async archiveSession(
     sessionId: SessionId,
-    options: { readonly stopActivity?: boolean } = {},
+    options: {
+      readonly stopActivity?: boolean;
+      readonly scope?: "single" | "tree";
+    } = {},
   ): Promise<void> {
-    await this.workspaces.archiveSession(sessionId, options);
+    try {
+      await this.workspaces.archiveSession(sessionId, options);
+    } catch (reason: unknown) {
+      // A tree cascade can confirm the parent while some descendants fail; the
+      // parent is still archived, so its open view clears before the partial error surfaces.
+      if (
+        this.mainReference?.sessionId === sessionId &&
+        reason instanceof Error &&
+        reason.name === "WorkspaceArchiveError" &&
+        (reason as WorkspaceArchiveError).rpcError.code === "session/archive-partial"
+      )
+        this.clearMain();
+      throw reason;
+    }
     if (this.mainReference?.sessionId === sessionId) this.clearMain();
   }
 

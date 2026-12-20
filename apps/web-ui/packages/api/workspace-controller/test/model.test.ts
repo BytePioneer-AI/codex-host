@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ClientWorkspaceModel, type WorkspaceRemote } from "../src/client/model.ts";
-import type { WorkspaceId, WorkspaceView } from "../src/types.ts";
+import type { WorkspaceArchiveSessionRequest, WorkspaceId, WorkspaceView } from "../src/types.ts";
 
 // The browser export is a loader bundle. Load the same Gateway source in Node.
 vi.mock("@deepseek-ai/dsh-api-gateway/client", () => import("../../gateway/src/client/index.ts"));
@@ -207,5 +207,57 @@ describe("ClientWorkspaceModel pinnedWorkspaceIds", () => {
     // Removing a workspace strips it from pinnedWorkspaceIds immediately.
     model.removeView(boreal.workspaceId);
     expect(model.getSnapshot().pinnedWorkspaceIds).toEqual([]);
+  });
+});
+
+describe("ClientWorkspaceModel archiveSession scope", () => {
+  const root = "root" as WorkspaceArchiveSessionRequest["sessionId"];
+  const child = "child" as WorkspaceArchiveSessionRequest["sessionId"];
+
+  it("sends tree scope and merges confirmed descendants while dropping their pins", async () => {
+    let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveRpc = resolve;
+        }),
+    );
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+      }),
+    );
+    model.replaceBaseline({
+      items: [],
+      archivedSessionIds: [],
+      pinnedSessionIds: [child],
+    });
+
+    const pending = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    expect(archiveSessionMock).toHaveBeenCalledWith({ sessionId: "root", scope: "tree" });
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
+
+    resolveRpc({ ok: true, value: { archivedSessionIds: ["root", "child"] } });
+    await pending;
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root", "child"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
+  });
+
+  it("defaults to single scope and applies only the requested Session", async () => {
+    const archiveSessionMock = vi.fn(async () => ({
+      ok: true as const,
+      value: { archivedSessionIds: ["root", "child"] },
+    }));
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+      }),
+    );
+    model.replaceBaseline({ items: [], archivedSessionIds: [], pinnedSessionIds: [] });
+
+    await model.archiveSession(root);
+    expect(archiveSessionMock).toHaveBeenCalledWith({ sessionId: "root", scope: "single" });
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
   });
 });

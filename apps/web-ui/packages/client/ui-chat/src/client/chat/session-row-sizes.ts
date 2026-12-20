@@ -1,5 +1,5 @@
 /**
- * Bounded per-session measured row-height cache (mirrors Orca `keptRowSizes`).
+ * Bounded per-session measured row-height cache.
  *
  * Preserves measured heights across session switches at matching column widths so
  * returning to a previously read session restores the exact anchor row and pixel

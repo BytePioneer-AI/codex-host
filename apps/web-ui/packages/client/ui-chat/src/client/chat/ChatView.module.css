@@ -53,7 +53,7 @@
   scroll-behavior: auto;
 }
 
-/* Out-of-flow older-history sentinel (Orca pattern): never shifts transcript flow
+/* Out-of-flow older-history sentinel: never shifts transcript flow
    when loading labels appear/disappear or when history exhausts. */
 .olderSentinel {
   position: absolute;

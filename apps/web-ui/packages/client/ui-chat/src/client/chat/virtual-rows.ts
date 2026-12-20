@@ -103,7 +103,7 @@ const ESTIMATE_CHARS_PER_LINE = 64;
 const ESTIMATE_LINE_HEIGHT_PX = 23;
 const ESTIMATE_MAX_LINES = 52;
 
-/** Fast O(1)-bounded line estimator matching Orca's `estimateNativeChatTextLines`. */
+/** Fast O(1)-bounded line estimator for Markdown text. */
 function estimateMarkdownLines(text: string): number {
   if (text.length === 0) return 0;
   let lines = 0;

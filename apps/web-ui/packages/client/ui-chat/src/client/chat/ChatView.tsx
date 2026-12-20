@@ -144,7 +144,7 @@ function observedInputs(
   return { rpcIds: observed, lastInputTurn };
 }
 
-/** Orca `LOADING_LABEL_DELAY_MS`: suppress loading flicker when history returns quickly. */
+/** Suppress loading flicker when history returns quickly. */
 const OLDER_LOADING_LABEL_DELAY_MS = 200;
 
 function DelayedOlderLoadingLabel({ label }: { readonly label: string }) {
@@ -870,11 +870,11 @@ export function ChatView({
 
   const firstItem = virtualItems[0];
   const lastItem = virtualItems.at(-1);
-  // Exact Orca spacer geometry (`NativeChatTranscriptItems.tsx`), extended to
-  // preserve negative `firstItem.start` offsets emitted by `@tanstack/virtual-core >= 3.22.2`
-  // while iOS `_holdOffset` holds an active touch/prepend correction. Without the
-  // negative lead margin, clamping `beforeSpacerHeight` to 0 pushes visible rows
-  // downward during the hold and teleports them upward when `_holdOffset` flushes.
+  // Spacer geometry preserves negative `firstItem.start` offsets emitted by
+  // `@tanstack/virtual-core >= 3.22.2` while iOS `_holdOffset` holds an active
+  // touch/prepend correction. Without the negative lead margin, clamping
+  // `beforeSpacerHeight` to 0 pushes visible rows downward during the hold and
+  // teleports them upward when `_holdOffset` flushes.
   const beforeOffset = firstItem === undefined ? 0 : firstItem.start - scroll.scrollMargin;
   const beforeSpacerHeight = Math.max(0, beforeOffset);
   const negativeLeadMargin = beforeOffset < 0 ? beforeOffset : 0;

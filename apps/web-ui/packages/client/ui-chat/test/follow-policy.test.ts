@@ -280,7 +280,7 @@ describe("shouldAdjustForRowResize & TanStack Virtual scrollEndThreshold: -1 con
       }),
     ).toBe(false);
 
-    // Orca `hasUnseenScrollWrite`: detects live DOM scrollTop ahead of virtualizer scrollOffset,
+    // `hasUnseenScrollWrite`: detects live DOM scrollTop ahead of virtualizer scrollOffset,
     // while ignoring bottom clamping when content shrinks.
     expect(
       hasUnseenScrollWrite(500, { scrollTop: 500, scrollHeight: 2000, clientHeight: 600 }),

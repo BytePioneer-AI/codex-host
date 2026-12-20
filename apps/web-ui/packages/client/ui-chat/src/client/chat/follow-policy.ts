@@ -283,7 +283,7 @@ export function computePreSubmitDistanceFromBottom(
 const UNSEEN_SCROLL_PX = 1;
 
 /**
- * Orca guard: returns true when the DOM's live `scrollTop` has moved ahead of
+ * Returns true when the DOM's live `scrollTop` has moved ahead of
  * the virtualizer's last observed `scrollOffset` (active drag, trackpad/touch
  * inertia, or wheel). Writing `scrollOffset + delta` during an unseen scroll
  * would teleport the viewport back to a stale position.

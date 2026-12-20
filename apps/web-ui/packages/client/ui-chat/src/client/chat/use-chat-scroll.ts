@@ -1,5 +1,5 @@
 /**
- * Orca-style `@tanstack/react-virtual` scroll controller for the primary Chat transcript.
+ * `@tanstack/react-virtual` scroll controller for the primary Chat transcript.
  *
  * Ownership boundaries:
  * - Following mode: `follow-policy` (`canWriteFollow`) is the sole bottom writer via `useLayoutEffect`.
@@ -63,9 +63,9 @@ import { WideTableRegistry } from "./wide-table-registry.ts";
 export { computePreSubmitDistanceFromBottom, OWN_INPUT_FOLLOW_THRESHOLD_PX };
 
 const READING_PERSIST_IDLE_MS = 500;
-/** Orca `NATIVE_CHAT_OLDER_HISTORY_PREFETCH_PX`: IntersectionObserver rootMargin above top. */
+/** IntersectionObserver rootMargin above top for prefetching older history. */
 const OLDER_HISTORY_PREFETCH_PX = 600;
-/** Orca `BOT_GROUP_WINDOW_OVERSCAN`: keep virtual overscan tight to avoid burst measurements. */
+/** Keep virtual overscan tight to avoid burst measurements. */
 const VIRTUAL_WINDOW_OVERSCAN = 6;
 const TOUCH_UPWARD_RELEASE_DELTA_PX = 4;
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
@@ -107,7 +107,7 @@ function isSameKeySequence(a: readonly string[], b: readonly string[]): boolean 
 }
 
 /**
- * Orca `useRetainedKeySequence`: TanStack Virtual rebuilds all row geometry whenever
+ * TanStack Virtual rebuilds all row geometry whenever
  * `getItemKey` changes identity. Keep the exact same key array reference whenever
  * the ordered key sequence has not changed.
  */
@@ -191,7 +191,7 @@ function isIOSWebKit(): boolean {
 }
 
 /**
- * Orca `measureExactRowElementHeight`: keeps exact fractional CSS pixel heights
+ * Keeps exact fractional CSS pixel heights
  * for both ResizeObserver (`borderBoxSize`) and ref-mount reads, avoiding subpixel
  * rounding drift on high-DPI / mobile displays.
  */
@@ -576,7 +576,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     scrollMargin: topChromeHeight,
     scrollPaddingStart: restorePaddingStart ?? 24 + headerInset,
     scrollPaddingEnd: 16 + composerHeight,
-    // Mirror Orca `anchorTo: swapping ? 'start' : 'end'` so an in-place session swap
+    // Switch `anchorTo` to "start" during swaps so an in-place session swap
     // never tries to end-anchor an outgoing session's row inside the incoming session.
     anchorTo: swappingSession ? "start" : "end",
     followOnAppend: false,
@@ -593,7 +593,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   // 1. When `virtual-core >= 3.22.2` is holding corrections in `_holdOffset` during active
   //    iOS touch/scroll, `applyScrollAdjustment` never writes `el.scrollTop` (it only folds
   //    `delta` into `_holdOffset`), so an unseen touch move must NOT block compensation.
-  // 2. Otherwise (desktop or idle), subtract any active `holdOffset` before running Orca's
+  // 2. Otherwise (desktop or idle), subtract any active `holdOffset` before running the
   //    `hasUnseenScrollWrite` guard so stale `scrollOffset + delta` never overwrites live scroll.
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
     const el = listRef.current;
@@ -634,7 +634,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   );
 
   /**
-   * Orca-style bottom landing/follow via `virtualizer.scrollToEnd({ behavior: "auto" })`
+   * Bottom landing/follow via `virtualizer.scrollToEnd({ behavior: "auto" })`
    * so TanStack Virtual's internal `scrollOffset` and `_holdOffset` stay 100% synced with
    * the DOM floor (preventing stale `scrollOffset` from later pulling initial mount upward).
    */
@@ -1176,7 +1176,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     };
   }, [sessionId, chatScroll.save, cancelWidthResizeRecovery, captureReadingPosition]);
 
-  // Orca-style IntersectionObserver older-history autoload: observes the out-of-flow
+  // IntersectionObserver older-history autoload: observes the out-of-flow
   // top sentinel with a 600px prefetch rootMargin once the reader is released.
   // Re-observes cleanly after each page settles (`firstSeq` / `loadingOlder`),
   // loading one page at a time so prepends push the sentinel back out of range
@@ -1256,7 +1256,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       } else {
         const idx = rows.findIndex((row) => row.key === saved.anchorKey);
         if (idx >= 0) {
-          // Orca `use-native-chat-viewport-align.ts:153-166`: target the anchor row by INDEX
+          // Target the anchor row by index
           // with `scrollPaddingStart = -saved.offsetInRow` so TanStack Virtual's own
           // `reconcileScroll()` automatically absorbs any unmeasured-row height deltas or
           // post-mount mobile `headerInset` changes while landing on the exact saved pixel.
@@ -1344,7 +1344,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   ]);
 
   // Streaming & layout bottom-follow reconciliation (sole bottom writer) +
-  // Orca-style `paddingStart` delta compensation (e.g. mobile liquid-glass `headerInset`
+  // `paddingStart` delta compensation (e.g. mobile liquid-glass `headerInset`
   // settling 0 -> 88px right after mount, or mobile tab bar collapsing 88 <-> 46px).
   const totalSize = virtualizer.getTotalSize();
   useLayoutEffect(() => {

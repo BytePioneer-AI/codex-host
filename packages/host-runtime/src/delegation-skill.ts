@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const SKILL_VERSION = 17;
+const SKILL_VERSION = 18;
 export const DELEGATION_SKILL_NAME = "codexhost-delegation";
 const SKILL_RELATIVE_PATH = path.join("skills", DELEGATION_SKILL_NAME, "SKILL.md");
 const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
@@ -39,6 +39,8 @@ const PREVIOUS_MANAGED_DIGESTS: readonly string[] = [
   "1ff56f80948aae392c908ae87e7c3763d329c60fd305c4b1f1a29cf32b8f93a3",
   // v16, before default watch on managed delegate start and thread watch-all guidance.
   "112f34807620f49b327f32d34345c100f9bea5515602acdc71592f7021c0ebf4",
+  // v17, before the pending-question relay guidance.
+  "34b5b56407818aa394d91fc3362c2e28a88bdb16242e43bf612dced6872e8c72",
 ];
 
 export const CODEXHOST_DELEGATION_SKILL = `---
@@ -110,10 +112,15 @@ You can also leave it running. A watch notification
 reports execution state only; read the Thread before judging or reporting its
 work. Only when debugging needs the full Thread, export it to a file.
 
-For a pending question, read the Thread and follow the answer command's help.
+For a pending question, read the Thread. The user sees a child's pending
+Question in that Thread and can answer it there, so
+do not ask the user the same Question again with your own question tool.
+Answer it only when the task or the user's earlier replies already decide it;
+follow the answer command's help. Questions requiring the user's decision or
+additional authorization belong to the user. In that case tell the user briefly
+that it is waiting in that Thread, then watch it again past that Question as the
+notification or the watch help shows, so you learn when it continues.
 After answering, read or watch again; submission does not prove completion.
-Questions requiring the user's decision or additional authorization belong to
-the user.
 
 Report the result returned by read or a completed wait, together with the target
 agent, status, and a labeled task link. Keep internal tracking IDs in tool calls.

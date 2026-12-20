@@ -28,6 +28,10 @@ import {
   RELATED_THREADS_HOST_READ_METHOD,
   WATCH_SETS_CHANGED_CAPABILITY,
   WATCH_SETS_HOST_LIST_METHOD,
+  WORKTREE_LAUNCH_METHOD,
+  WORKTREE_PREVIEW_METHOD,
+  ROOM_TASKS_METHOD,
+  ROOM_FEEDBACK_METHOD,
   THREAD_SECTION_CAPABILITY,
   clientChannelEventSchema,
   harnessIdSchema,
@@ -917,4 +921,42 @@ it("allows enablement reads and guards mutations at the Web gateway", async (t) 
     if (!authenticated || safeMode) assert.equal((await send("set")).status, 403);
   }
   assert.deepEqual(await (await send("set")).json(), { result: { enabled: false } });
+});
+
+it("restricts room tasks and worktree actions to the authenticated local owner outside safe mode", async (t) => {
+  const host = new FakeChChannel();
+  const flags = { authenticated: false, safeMode: false, localOwner: true };
+  const forwarded: string[] = [];
+  t.mock.method(host, "request", async (method: string) => {
+    forwarded.push(method);
+    return { status: "stale" };
+  });
+  const server = createServer((request, response) => {
+    void serveChClientGateway(host, request, response, flags);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/ch/v1/rpc`;
+  const send = (method: string) =>
+    fetch(url, { method: "POST", body: JSON.stringify({ method, params: {} }) });
+  for (const method of [WORKTREE_PREVIEW_METHOD, WORKTREE_LAUNCH_METHOD, ROOM_TASKS_METHOD, ROOM_FEEDBACK_METHOD]) {
+    for (const [authenticated, safeMode] of [
+      [false, false],
+      [true, true],
+    ]) {
+      Object.assign(flags, { authenticated, safeMode });
+      assert.equal((await send(method)).status, 403);
+    }
+    assert.deepEqual(forwarded, []);
+    Object.assign(flags, { authenticated: true, safeMode: false, localOwner: false });
+    assert.equal((await send(method)).status, 403);
+    assert.deepEqual(forwarded, []);
+    Object.assign(flags, { authenticated: true, safeMode: false, localOwner: true });
+    assert.deepEqual(await (await send(method)).json(), { result: { status: "stale" } });
+    assert.deepEqual(forwarded.splice(0), [method]);
+  }
 });

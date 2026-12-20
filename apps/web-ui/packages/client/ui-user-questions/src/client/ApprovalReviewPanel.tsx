@@ -49,7 +49,13 @@ export function ApprovalReviewPanel({ pending, review, t }: ApprovalReviewPanelP
   };
 
   return (
-    <div className={css.host} data-approval-review-panel="">
+    <div
+      className={css.host}
+      data-approval-review-panel=""
+      data-pending-session={pending.sessionId}
+      data-pending-key={pending.key}
+      tabIndex={-1}
+    >
       <ApprovalCard
         cardKey={pending.key}
         headline={review.question}

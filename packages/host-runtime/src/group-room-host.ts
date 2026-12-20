@@ -389,6 +389,20 @@ function formatMemberFailureNotice(displayName: string, rawReason: string | unde
 const memberThreadKey = (member: Pick<GroupMember, "hostId" | "threadId">) =>
   groupMemberThreadKey(member.hostId, member.threadId);
 const roomMemberKey = (roomId: string, memberId: string) => `${roomId}:${memberId}`;
+/** Held by a feedback send; shared by every Group Room Host that shares the room lock map. */
+interface RosterFence {
+  held: Promise<void> | null;
+  /** Room writes that started unchecked, before the fence was taken. */
+  readonly writes: Set<Promise<unknown>>;
+}
+const ROSTER_FENCES = new WeakMap<Map<string, Promise<unknown>>, RosterFence>();
+/** The room and seat fields a feedback recipient check reads. */
+const rosterKey = (room: GroupRoom) =>
+  JSON.stringify([
+    room.remote,
+    room.defaultCwd,
+    room.members.map((m) => [m.memberId, m.status, m.hostId, m.threadId, m.cwd]),
+  ]);
 const roomThreadKey = (roomId: string, threadId: string) => `${roomId}\0${threadId}`;
 const threadTurnKey = (threadId: string, turnId: string) => `${threadId}\0${turnId}`;
 const roomThreadTurnKey = (roomId: string, threadId: string, turnId: string) =>
@@ -436,6 +450,7 @@ function normalizeComparableGroupText(
 
 export class GroupRoomHost {
   readonly #locks: Map<string, Promise<unknown>>;
+  readonly #fence: RosterFence;
   readonly #backfillAbort = new AbortController();
   readonly #pending = new Map<string, Map<string, Wake>>();
   readonly #flights = new Map<string, Flight>();
@@ -477,11 +492,15 @@ export class GroupRoomHost {
   #nextCompactionToken = 0;
   #compactionIndexLoaded = false;
   #compactionIndexPromise: Promise<void> | null = null;
+  #detachTrim: Promise<void> | null = null;
   #pendingCompactionSync: Promise<void> = Promise.resolve();
   #closed = false;
 
   constructor(private readonly options: GroupRoomHostOptions) {
     this.#locks = options.roomLocks ?? new Map();
+    let fence = ROSTER_FENCES.get(this.#locks);
+    if (!fence) ROSTER_FENCES.set(this.#locks, (fence = { held: null, writes: new Set() }));
+    this.#fence = fence;
   }
 
   backfillFormerSeatThreads(): Promise<void> {
@@ -540,6 +559,36 @@ export class GroupRoomHost {
     }
   }
 
+  /** Unrelated IDs must not evict a live seat's detach marker, or its direct replies re-enter restart fallback. */
+  #recordDetachedThread(set: Set<string>, threadId: string): void {
+    set.delete(threadId);
+    set.add(threadId);
+    if (set.size <= MAX_DETACHED_STICKY_THREADS) return;
+    // The tolerant room list can omit an unreadable room. Only a complete snapshot
+    // can justify eviction. Share one strict read across both sets and the burst.
+    if (this.#detachTrim) return;
+    const snapshotRevision = this.#nextRoomIndexRevision;
+    this.#detachTrim = this.options.store
+      .listGroupRoomsStrict()
+      .then((rooms) => {
+        if (this.#closed) return;
+        this.#syncRoomsFromListSnapshot(rooms, snapshotRevision);
+        this.#trimDetachedThreads(this.#detachedStickyThreads);
+        this.#trimDetachedThreads(this.#directInputDetachedThreads);
+      })
+      .catch((error) => this.options.diagnose(error))
+      .finally(() => {
+        this.#detachTrim = null;
+      });
+  }
+
+  #trimDetachedThreads(set: Set<string>): void {
+    for (const key of set) {
+      if (set.size <= MAX_DETACHED_STICKY_THREADS) break;
+      if (!this.#memberRoomsByThread.has(key)) set.delete(key);
+    }
+  }
+
   #clearCliPostedWithoutTurnForThread(threadId: string): void {
     const suffix = `\0${threadId}`;
     for (const key of this.#cliPostedWithoutTurn) {
@@ -594,8 +643,8 @@ export class GroupRoomHost {
   #detachStickyState(threadId: string): void {
     this.#stickyReplies.delete(threadId);
     this.#clearCliPostedWithoutTurnForThread(threadId);
-    this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
-    this.#recordBoundedSet(this.#directInputDetachedThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+    this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
+    this.#recordDetachedThread(this.#directInputDetachedThreads, threadId);
   }
 
   /** Detach a Thread from sticky group auto-reply (e.g. when a direct 1:1 turn starts). */
@@ -649,7 +698,7 @@ export class GroupRoomHost {
     this.#clearCliPostedWithoutTurnForThread(threadId);
     this.#directInputDetachedThreads.delete(threadId);
     if (this.#memberRoomsByThread.has(threadId)) {
-      this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+      this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
     } else {
       this.#detachedStickyThreads.delete(threadId);
     }
@@ -662,7 +711,7 @@ export class GroupRoomHost {
       if (existing.roomId !== roomId || existing.memberId !== memberId) return;
       this.#stickyReplies.delete(threadId);
     }
-    this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+    this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
   }
 
   #invalidateStickyForRoom(roomId: string, members?: readonly GroupMember[]): void {
@@ -673,7 +722,7 @@ export class GroupRoomHost {
     for (const [threadId, target] of this.#stickyReplies) {
       if (target.roomId === roomId) {
         this.#stickyReplies.delete(threadId);
-        this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+        this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
       }
     }
     const threadIds = new Set<string>(this.#roomMemberThreads.get(roomId));
@@ -684,7 +733,7 @@ export class GroupRoomHost {
     }
     for (const threadId of threadIds) {
       if (!this.#stickyReplies.has(threadId)) {
-        this.#recordBoundedSet(this.#detachedStickyThreads, threadId, MAX_DETACHED_STICKY_THREADS);
+        this.#recordDetachedThread(this.#detachedStickyThreads, threadId);
       }
     }
   }
@@ -1083,7 +1132,9 @@ export class GroupRoomHost {
     const { pendingWakes: _omitted, steerTargets: _targets, ...cleanRoom } = room;
     const toPersist: GroupRoom =
       cleanMembers === room.members ? cleanRoom : { ...cleanRoom, members: cleanMembers };
-    const saved = await this.options.store.saveGroupRoom(toPersist);
+    const saved = await this.#fenced(room.roomId, toPersist, () =>
+      this.options.store.saveGroupRoom(toPersist),
+    );
     this.#roomIndexRevisions.set(saved.roomId, ++this.#nextRoomIndexRevision);
     this.#syncRoomMembershipIndex(saved);
     this.#pendingNotifyRooms.delete(room.roomId);
@@ -2008,9 +2059,31 @@ export class GroupRoomHost {
     });
   }
 
+  // Release the room queue before waiting. A freeze can begin during the read, so check
+  // again under the lock and retry with a fresh room. The callback enters #fenced before
+  // its first await, registering the write before a new freeze can start.
+  async #withRosterEdit<T>(
+    roomId: string,
+    changesBinding: boolean,
+    edit: (room: GroupRoom | null) => Promise<T>,
+  ): Promise<T> {
+    for (;;) {
+      while (changesBinding && this.#fence.held) await this.#fence.held;
+      const result = await this.#lock(roomId, async () => {
+        const room = await this.options.store.getGroupRoom(roomId);
+        if (changesBinding && this.#fence.held) return null;
+        if (room && room.roomId !== roomId) throw invalid("Group Room identity changed");
+        return { value: await edit(room) };
+      });
+      if (result) return result.value;
+    }
+  }
+
   delete({ roomId }: { roomId: string }) {
-    return this.#lock(roomId, async () => {
-      const deleted = await this.options.store.deleteGroupRoom(roomId);
+    return this.#withRosterEdit(roomId, true, async () => {
+      const deleted = await this.#fenced(roomId, null, () =>
+        this.options.store.deleteGroupRoom(roomId),
+      );
       this.#roomIndexRevisions.set(roomId, ++this.#nextRoomIndexRevision);
       this.#clearPending(roomId, () => true);
       this.#relayGenerations.delete(roomId);
@@ -2068,8 +2141,9 @@ export class GroupRoomHost {
   }
 
   updateMember({ roomId, memberId, ...patch }: GroupsUpdateMemberParams) {
-    return this.#lock(roomId, async () => {
-      const room = await this.#room(roomId);
+    return this.#withRosterEdit(roomId, patch.status !== undefined, async (room) => {
+      if (!room) throw invalid(`Group Room not found: ${roomId}`);
+      this.#syncRoomMembershipIndex(room);
       const member = room.members.find((m) => m.memberId === memberId);
       if (!member) throw invalid("Group member not found");
       const wasRemoved = member.status === "removed";
@@ -2286,6 +2360,41 @@ export class GroupRoomHost {
         member.hostId === undefined &&
         member.threadId === sourceThreadId,
     );
+  }
+
+  /**
+   * Runs `work` while no room roster (seat Thread, status, cwd, Host) can change and no room can be
+   * deleted, in any room on the shared lock map. Messages, memory, reads and wakes keep running;
+   * member status changes and deletions wait outside the room lock. `work` must not wait
+   * on a roster change.
+   */
+  async whileRostersFrozen<T>(work: () => Promise<T>): Promise<T> {
+    const fence = this.#fence;
+    while (fence.held) await fence.held;
+    let release!: () => void;
+    fence.held = new Promise<void>((resolve) => (release = resolve));
+    try {
+      await Promise.allSettled([...fence.writes]);
+      return await work();
+    } finally {
+      fence.held = null;
+      release();
+    }
+  }
+
+  /** Runs a room write now unless a frozen roster would change; then it waits for the thaw. */
+  async #fenced<T>(roomId: string, next: GroupRoom | null, write: () => Promise<T>): Promise<T> {
+    const fence = this.#fence;
+    while (fence.held) {
+      const stored = next ? await this.options.store.getGroupRoom(roomId) : null;
+      if (stored && next && rosterKey(stored) === rosterKey(next)) break;
+      await fence.held;
+    }
+    const written = write();
+    fence.writes.add(written);
+    const done = () => fence.writes.delete(written);
+    void written.then(done, done);
+    return written;
   }
 
   async #withRoomLocks<T>(roomIds: readonly string[], work: () => Promise<T>): Promise<T> {

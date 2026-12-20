@@ -1,0 +1,18 @@
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 2px 2px;
+}
+
+.button {
+  min-height: 36px;
+  padding: 0 12px;
+}
+
+@media (pointer: coarse) {
+  .button {
+    min-height: 44px;
+  }
+}

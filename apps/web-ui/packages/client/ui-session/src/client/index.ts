@@ -60,6 +60,8 @@ export interface SessionStatus {
   readonly running: boolean | undefined;
   /** Highest-precedence domain request currently awaiting user interaction. */
   readonly pendingInteraction: SessionPendingInteraction | undefined;
+  /** First time this request became actionable on this client. */
+  readonly pendingSince?: number;
   /** Whether a background completion or manual unread mark still needs acknowledgement. */
   readonly completionUnread: boolean;
 }
@@ -242,7 +244,7 @@ interface RuntimeSessionSourceDescriptor {
   resolve(binding: SessionBinding): RuntimeSessionSourceContribution;
 }
 
-type RuntimePendingDomain = PendingInteractionDomain<SessionPendingInteractionBase>;
+type RuntimePendingDomain = PendingInteractionDomain<SessionPendingInteraction>;
 
 /** Whether a completion reminder came from a background run or an explicit mark. */
 type CompletionUnreadKind = "automatic" | "manual";
@@ -280,7 +282,7 @@ export class UiSession extends Service {
   private readonly absent: BindingSource;
   private readonly current: BindingSource;
   private readonly pendingDomains: RuntimePendingDomain[] = [];
-  private pendingSnapshot: ReadonlyMap<SessionId, SessionPendingInteractionBase> = new Map();
+  private pendingSnapshot: ReadonlyMap<SessionId, SessionPendingInteraction> = new Map();
   private readonly running = new Map<SessionId, boolean>();
   private readonly completionUnread = new Map<SessionId, CompletionUnreadKind>();
   private readonly mainViewCoverages = new Set<() => boolean>();
@@ -289,6 +291,7 @@ export class UiSession extends Service {
     (sessionId: SessionId | undefined) => void
   >();
   private statusSnapshot: SessionStatusSnapshot = new Map();
+  private readonly firstSeen = new WeakMap<SessionPendingInteraction, number>();
   private readonly statusListeners = new Set<() => void>();
   private mainRetainId: SessionId | undefined;
   private visibleMainSessionId: SessionId | undefined;
@@ -331,9 +334,12 @@ export class UiSession extends Service {
       const disposeStatus = sessions.list.subscribe(() => {
         this.reconcileStatus();
       });
-      const disposeRemoteStatus = ctx.remote.$on("api-session/status", (sessionId, running) => {
-        this.observeRunning(sessionId, running);
-      });
+      const disposeRemoteStatus = ctx.remote.$on(
+        "api-session/status",
+        (sessionId: SessionId, running: boolean) => {
+          this.observeRunning(sessionId, running);
+        },
+      );
       this.publishMain();
       this.reconcileStatus();
       return () => {
@@ -623,7 +629,7 @@ export class UiSession extends Service {
     const next = new Map<
       SessionId,
       {
-        interaction: SessionPendingInteractionBase;
+        interaction: SessionPendingInteraction;
         precedence: number;
       }
     >();
@@ -742,9 +748,17 @@ export class UiSession extends Service {
       if (this.completionUnread.has(id) && this.isMainViewed(id)) {
         this.completionUnread.delete(id);
       }
+      const pendingInteraction = this.pendingSnapshot.get(id);
+      // A hidden question can be published again with the same object.
+      let pendingSince = pendingInteraction && this.firstSeen.get(pendingInteraction);
+      if (pendingInteraction && pendingSince === undefined) {
+        pendingSince = Date.now();
+        this.firstSeen.set(pendingInteraction, pendingSince);
+      }
       next.set(id, {
         running: this.running.get(id),
-        pendingInteraction: this.pendingSnapshot.get(id),
+        pendingInteraction,
+        ...(pendingSince === undefined ? {} : { pendingSince }),
         completionUnread: this.completionUnread.has(id),
       });
     }
@@ -926,8 +940,8 @@ function sameSessionStatus(left: SessionStatusSnapshot, right: SessionStatusSnap
 }
 
 function samePendingInteractions(
-  left: ReadonlyMap<SessionId, SessionPendingInteractionBase>,
-  right: ReadonlyMap<SessionId, SessionPendingInteractionBase>,
+  left: ReadonlyMap<SessionId, SessionPendingInteraction>,
+  right: ReadonlyMap<SessionId, SessionPendingInteraction>,
 ): boolean {
   if (left.size !== right.size) return false;
   for (const [sessionId, interaction] of left) {

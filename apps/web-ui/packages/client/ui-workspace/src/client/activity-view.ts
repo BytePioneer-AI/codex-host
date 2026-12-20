@@ -240,7 +240,17 @@ export function deriveActivityView(
       }
     }
     if (shownHiddenIds.size > 0) {
-      visibleForest = deriveThreadForest(list, activeRowState, statuses, shownHiddenIds);
+      // The standard sidebar keeps pinned rows during pruning. Activity must keep
+      // folded seats out of standalone Next request targets even when pinned.
+      visibleForest = deriveThreadForest(
+        list,
+        {
+          ...activeRowState,
+          pinnedSessionIds: activeRowState.pinnedSessionIds.filter((id) => !shownHiddenIds.has(id)),
+        },
+        statuses,
+        shownHiddenIds,
+      );
     }
   }
 

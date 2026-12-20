@@ -65,7 +65,13 @@ export function PlanReviewPanel({ pending, review, t, renderSlot }: PlanReviewPa
   }, [review.plan]);
 
   return (
-    <div className={css.frame} data-plan-review-key={pending.key}>
+    <div
+      className={css.frame}
+      data-plan-review-key={pending.key}
+      data-pending-session={pending.sessionId}
+      data-pending-key={pending.key}
+      tabIndex={-1}
+    >
       <section className={css.card} aria-label={review.question} aria-busy={busy}>
         <div className={css.strip}>
           <StateDot state={busy ? "ongoing" : "warning"} />

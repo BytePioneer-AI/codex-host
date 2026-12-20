@@ -5,7 +5,7 @@
  */
 import { createElement } from "react";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
-import type { Context as ClientContext } from "@deepseek-ai/cordis";
+import type { Context as ClientContext, Events } from "@deepseek-ai/cordis";
 import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client";
 import type {} from "@deepseek-ai/dsh-client-locale/client";
@@ -33,6 +33,7 @@ import type {
   RelatedThreadTarget,
 } from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
+import { registerSeparateWorktrees } from "./delegation-worktrees/register-separate-worktrees.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
 import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
 import { registerDroppedFolders } from "./dropped-folders.ts";
@@ -681,7 +682,7 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
-      ctx.remote.$on(RELATED_THREADS_CHANGED_EVENT, (raw) => {
+      ctx.remote.$on(RELATED_THREADS_CHANGED_EVENT, (raw: unknown) => {
         const record =
           typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : undefined;
         const payload: RelatedThreadsChangedEvent | undefined =
@@ -956,6 +957,13 @@ export function apply(ctx: ClientContext): void {
     registerHarnessDiscovery(scope);
     registerSkillLibrary(scope);
   });
+  ctx.inject(["connection", "modelDirectories", "inputTriggers"], (scope) => {
+    registerSeparateWorktrees(scope, {
+      openSession: (sessionId) => {
+        scope.uiWorkspace.openSession(sessionId as SessionId);
+      },
+    });
+  });
   ctx.inject(["modelDirectories"], (scope) => {
     const { roles, harnessCatalog } = scope.modelDirectories;
     void roles.load().catch(() => {
@@ -1091,10 +1099,13 @@ export function apply(ctx: ClientContext): void {
     );
     scope.effect(
       () =>
-        scope.remote.$on(GROUPS_CHANGED_EVENT, (payload) => {
-          const roomId = typeof payload === "string" ? payload : payload?.roomId;
-          groupStore.handleGroupsChanged(roomId);
-        }),
+        scope.remote.$on(
+          GROUPS_CHANGED_EVENT,
+          (payload: Parameters<Events["codexhost/groups/changed"]>[0]) => {
+            const roomId = typeof payload === "string" ? payload : payload?.roomId;
+            groupStore.handleGroupsChanged(roomId);
+          },
+        ),
       "ui-codexhost: groups changed event",
     );
     scope.effect(
@@ -1840,7 +1851,7 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
-      ctx.remote.$on(RELAY_MIGRATION_PROGRESS_EVENT, (payload) => {
+      ctx.remote.$on(RELAY_MIGRATION_PROGRESS_EVENT, (payload: unknown) => {
         const parsed = parseRelayMigrationProgressPayload(payload);
         if (parsed !== null) dispatchRelayMigrationProgress(parsed);
       }),
@@ -1848,7 +1859,7 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
-      ctx.remote.$on(RELAY_V2_READY_EVENT, (payload) => {
+      ctx.remote.$on(RELAY_V2_READY_EVENT, (payload: unknown) => {
         const parsed = parseRelayV2ReadyPayload(payload);
         if (parsed !== null) dispatchRelayV2Ready(parsed);
       }),
@@ -1856,7 +1867,7 @@ export function apply(ctx: ClientContext): void {
   );
   ctx.effect(
     () =>
-      ctx.remote.$on(REMOTE_PEER_SSH_AUTH_PROMPT_EVENT, (payload) => {
+      ctx.remote.$on(REMOTE_PEER_SSH_AUTH_PROMPT_EVENT, (payload: unknown) => {
         const parsed = parseSshAuthPromptEvent(payload);
         if (parsed !== null) {
           sshAuthController.enqueue(parsed);
@@ -1979,7 +1990,9 @@ export function apply(ctx: ClientContext): void {
         id: "codexhost-sidebar-star-card",
         order: 5,
         locale: NS,
-        inject: (): SidebarStarCardFace => ({ connection: ctx.connection }),
+        inject: (): SidebarStarCardFace => ({
+          connection: ctx.get("connection") as ConnectionHandle,
+        }),
       },
       SidebarStarCard,
     ),
@@ -1992,7 +2005,7 @@ export function apply(ctx: ClientContext): void {
         order: 10,
         locale: NS,
         inject: (): ComputerSwitcherFace => ({
-          connection: ctx.connection,
+          connection: ctx.get("connection") as ConnectionHandle,
           openConnectDevices: () => {
             setConnectDevicesTab("peers");
             openHostSettingsSection?.("codexhost-connect-devices");
@@ -2197,7 +2210,7 @@ export function apply(ctx: ClientContext): void {
 
   ctx.effect(
     () =>
-      ctx.remote.$on("codexhost/session-bound", (draftId, threadId) => {
+      ctx.remote.$on("codexhost/session-bound", (draftId: string, threadId: string) => {
         ctx.sessions.handoffSubmissions(draftId as SessionId, threadId as SessionId);
         if (
           (ctx.sessions.list.getSnapshot().byId[draftId as SessionId]?.retainedBy.mainView ?? 0) > 0
@@ -2281,35 +2294,38 @@ export function apply(ctx: ClientContext): void {
     });
     ctx.effect(
       () =>
-        ctx.remote.$on("codexhost/notification", (message) => {
-          void (async () => {
-            const state = await shellNotifications.getState().catch(() => undefined);
-            if (state === undefined || !state.enabled) return;
-            const viewingTarget = isViewingNotificationTarget({
-              visibilityState: document.visibilityState,
-              hasFocus: document.hasFocus(),
-              ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
-              ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              // The badge tracker relies on the same predicate: a covered main view is not seen.
-              isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
-              isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
-            });
-            if (viewingTarget) return;
-            // Dock badge counting does not require banner permission; record before gating banners.
-            recordShellBadgeNotification(message.sessionId);
-            if (state.permission !== "granted") return;
-            await shellNotifications
-              .send({
-                kind: message.kind,
-                title: message.title,
-                body: message.body,
-                ...(message.tag === undefined ? {} : { tag: message.tag }),
+        ctx.remote.$on(
+          "codexhost/notification",
+          (message: Parameters<Events["codexhost/notification"]>[0]) => {
+            void (async () => {
+              const state = await shellNotifications.getState().catch(() => undefined);
+              if (state === undefined || !state.enabled) return;
+              const viewingTarget = isViewingNotificationTarget({
+                visibilityState: document.visibilityState,
+                hasFocus: document.hasFocus(),
                 ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
                 ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
-              })
-              .catch(() => undefined);
-          })();
-        }),
+                // The badge tracker relies on the same predicate: a covered main view is not seen.
+                isSessionInMainView: (sessionId) => isViewingMainSession(mainViewSource, sessionId),
+                isRoomInMainView: (roomId) => activeGroupStore?.isViewingRoom(roomId) === true,
+              });
+              if (viewingTarget) return;
+              // Dock badge counting does not require banner permission; record before gating banners.
+              recordShellBadgeNotification(message.sessionId);
+              if (state.permission !== "granted") return;
+              await shellNotifications
+                .send({
+                  kind: message.kind,
+                  title: message.title,
+                  body: message.body,
+                  ...(message.tag === undefined ? {} : { tag: message.tag }),
+                  ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+                  ...(message.roomId === undefined ? {} : { roomId: message.roomId }),
+                })
+                .catch(() => undefined);
+            })();
+          },
+        ),
       "ui-codexhost: shell notifications delivery",
     );
     ctx.effect(

@@ -86,6 +86,7 @@ import {
   matchesSenderFilter,
   serializeSenderFilterKey,
 } from "./sender-filter.ts";
+import { roomTaskSourceRevealTarget } from "./room-tasks-model.ts";
 import type { GroupStore } from "./store.ts";
 import { useGroupTailHydration } from "./tail-hydration.ts";
 import {
@@ -112,6 +113,12 @@ export interface GroupRevealAnnotationRequest {
   readonly seq: number;
 }
 
+export interface GroupRevealMessageRequest {
+  readonly roomId: string;
+  readonly messageSeq: number;
+  readonly nonce: number;
+}
+
 export interface GroupTimelineProps {
   readonly room: GroupRoom;
   readonly messages: readonly GroupMessage[];
@@ -126,6 +133,10 @@ export interface GroupTimelineProps {
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly groupStore: GroupStore;
   readonly revealAnnotationRequest?: GroupRevealAnnotationRequest | null | undefined;
+  readonly revealMessageRequest?: GroupRevealMessageRequest | null | undefined;
+  readonly onRevealMessageMissing?: ((seq: number) => void) | undefined;
+  readonly canCreateTask?: boolean | undefined;
+  readonly onCreateTask?: ((message: GroupMessage) => void) | undefined;
   readonly onLoadEarlier: () => void;
   readonly onJumpThread: (threadId: string) => void;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
@@ -346,6 +357,10 @@ export const GroupTimeline = memo(function GroupTimeline({
   cwdOfThread,
   groupStore,
   revealAnnotationRequest = null,
+  revealMessageRequest = null,
+  onRevealMessageMissing,
+  canCreateTask = false,
+  onCreateTask,
   onLoadEarlier,
   onJumpThread,
   onStopMember,
@@ -683,6 +698,8 @@ export const GroupTimeline = memo(function GroupTimeline({
   const annotationLabels = useMemo(() => groupAnnotationLabels(t), [t]);
   const replyAnnotationsBySeq = useMemo(() => buildAgentReplyAnnotationsMap(messages), [messages]);
   const lastHandledRevealSeqRef = useRef(0);
+  const lastHandledRevealMessageNonceRef = useRef(0);
+  const pendingRevealMessageSeqRef = useRef<number | null>(null);
   const pendingRevealRef = useRef<GroupDraftAnnotation | null>(null);
   const revealHoverTimerRef = useRef<number | null>(null);
   const handleAddSelection = useCallback(
@@ -2168,6 +2185,96 @@ export const GroupTimeline = memo(function GroupTimeline({
     }
   }, [tailHydrating, visibleMessages, scrollToAnnotation, showToast, t]);
 
+  useEffect(() => {
+    lastHandledRevealMessageNonceRef.current = 0;
+    pendingRevealMessageSeqRef.current = null;
+  }, [room.roomId]);
+
+  const scrollToMessageRow = useCallback(
+    (seq: number): boolean => {
+      const scrollEl = scrollRef.current;
+      const row =
+        innerRef.current?.querySelector<HTMLElement>(`[data-group-msg-seq="${String(seq)}"]`) ??
+        null;
+      if (scrollEl === null || row === null) return false;
+      // An explicit jump supersedes history-prepend anchoring, as other explicit navigation does.
+      clearPrependGuard();
+      const scrollTopEdge = scrollEl.getBoundingClientRect().top;
+      const targetTop = Math.max(
+        0,
+        scrollEl.scrollTop +
+          row.getBoundingClientRect().top -
+          scrollTopEdge -
+          scrollEl.clientHeight * 0.25,
+      );
+      pendingLiveScrollRef.current = false;
+      pendingUserScrollRef.current = false;
+      pendingRestoreAnchorRef.current = null;
+      resizeAnchorLockRef.current = null;
+      updateFollowingTail(false, { awayFromBottom: true });
+      groupStore.setFollowingTail(room.roomId, false);
+      if (typeof scrollEl.scrollTo === "function") {
+        scrollEl.scrollTo({ top: targetTop, behavior: "smooth" });
+      } else {
+        scrollEl.scrollTop = targetTop;
+      }
+      row.setAttribute("data-group-msg-revealed", "true");
+      window.setTimeout(() => {
+        row.removeAttribute("data-group-msg-revealed");
+      }, 1_400);
+      return true;
+    },
+    [clearPrependGuard, groupStore, room.roomId, updateFollowingTail],
+  );
+
+  useEffect(() => {
+    if (
+      revealMessageRequest === null ||
+      revealMessageRequest.roomId !== room.roomId ||
+      revealMessageRequest.nonce === lastHandledRevealMessageNonceRef.current
+    ) {
+      return;
+    }
+    pendingRevealMessageSeqRef.current = null;
+    const seq = revealMessageRequest.messageSeq;
+    const target = roomTaskSourceRevealTarget(messageBySeq.get(seq), activeFilterIds);
+    if (target === "filtered" && onClearSenderFilter) {
+      // Keep the request live until the filtered row can mount.
+      onClearSenderFilter();
+      return;
+    }
+    lastHandledRevealMessageNonceRef.current = revealMessageRequest.nonce;
+    if (scrollToMessageRow(seq)) return;
+    if (target === "filtered") {
+      showToast(t("tasks.sourceFiltered", { seq: String(seq) }));
+      return;
+    }
+    if (target === "loaded" && tailHydratingRef.current) {
+      pendingRevealMessageSeqRef.current = seq;
+      flushTailHydration();
+      return;
+    }
+    onRevealMessageMissing?.(seq);
+  }, [
+    activeFilterIds,
+    flushTailHydration,
+    messageBySeq,
+    onClearSenderFilter,
+    onRevealMessageMissing,
+    revealMessageRequest,
+    room.roomId,
+    scrollToMessageRow,
+    showToast,
+    t,
+  ]);
+
+  useLayoutEffect(() => {
+    const seq = pendingRevealMessageSeqRef.current;
+    if (seq === null || tailHydrating) return;
+    pendingRevealMessageSeqRef.current = null;
+    if (!scrollToMessageRow(seq)) onRevealMessageMissing?.(seq);
+  }, [tailHydrating, visibleMessages, scrollToMessageRow, onRevealMessageMissing]);
+
   const effectiveHasLiveEntries =
     hasLiveEntries ??
     (liveEntries !== undefined && filterGroupLiveEntries(liveEntries, activeFilterIds).length > 0);
@@ -2367,6 +2474,8 @@ export const GroupTimeline = memo(function GroupTimeline({
                   collapseCodeLabel={collapseCodeLabel}
                   onJumpThread={onJumpThread}
                   onReply={onReply}
+                  canCreateTask={canCreateTask}
+                  onCreateTask={onCreateTask}
                   onOpenExternalLink={openExternalLink}
                   onOpenFileLink={invokeOpenFile}
                   onOpenAttachmentContextMenu={openAttachmentContextMenu}

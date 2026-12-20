@@ -9,10 +9,10 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { ResponseAnnotation } from "@codexhost/shared-contracts";
 import type { SessionBinding } from "@deepseek-ai/dsh-api-session-controller/client";
-import type { InboxState } from "@deepseek-ai/dsh-agent/types";
 import type { ObservableSnapshot, SnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { Branded } from "@deepseek-ai/dsh-brand";
 import type {
+  DraftSnapshot,
   ArbitrateKey,
   ArbitrateOutcome,
   Occurrence,
@@ -203,6 +203,8 @@ export interface InputTarget {
 
 /** Per-session input facade owned by the conversation wiring layer. */
 export interface SessionInput extends InputTarget {
+  /** Read the current semantic draft without mutating the editor or sending. */
+  readonly draftSnapshot: DraftSnapshot;
   /** Replace the whole draft with plain text, removing inline reference chips. */
   setDraft(text: string): void;
   /** Append ordered browser-owned attachment ids; busy admission phases refuse. */
@@ -391,7 +393,12 @@ export interface InputState {
   /** Reference occurrence view of the editor's chips, sorted by offset. */
   readonly occurrences: readonly Occurrence[];
   /** Messages still waiting for their own turn. */
-  readonly queue: InboxState["next-turn"];
+  readonly queue: readonly {
+    readonly id: string;
+    readonly role: "user";
+    readonly content: readonly unknown[];
+    readonly source: { readonly kind: "user"; readonly rpcId: string };
+  }[];
 }
 
 /**

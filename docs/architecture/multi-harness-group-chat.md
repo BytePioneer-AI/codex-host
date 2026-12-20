@@ -28,6 +28,12 @@ Multi-Harness Group Chat lets users bring multiple independent native Threads—
 - **Perspective flipping**: External room messages always arrive as `user` input with explicit `sender_type="user|agent"` tags; cross-vendor `tool_call_id` and `reasoning_signature` blocks are never forwarded.
 - **Busy-turn coalescing & transient wake recovery**: If a target native Thread is busy when mentioned (by a human or another agent), Host records a pending wake without interrupting the running Turn and delivers one coalesced delta once the Thread becomes idle (also triggering idle recovery when an external autonomous Turn completes, when an external follow-up queue pauses/empties, or when an official Codex Thread emits `thread/closed`). When a wake hits `THREAD_BUSY` with no tracked active Turn or fails with a retryable pre-send / confirmed `notStarted` error before a `turnId` is assigned, Host schedules bounded backoff retries (cancelled immediately on `stop()`, removal, deletion, or an incoming idle event) while never re-sending outcome-unknown or already-started Turns and dropping non-retryable errors immediately. Completed final-reply extraction falls back cleanly across both Harness paths—official Codex falls back from non-final inline `turn.items` to `thread/items/list` / `thread/read` with short retries, external Harnesses fall back from empty/non-final live `turn.items` to `session.readSnapshot()` matched by `nativeTurnRef` with retryable-error backoff—and commentary-only completed Turns without a prior same-turn CLI post are rescued only when the last commentary explicitly `@mentions` an eligible unblocked teammate to continue a relay.
 
+### Direct replies and membership loading
+
+When a Thread receives direct input, the Host remembers that it has left the room's background reply route. Only a new group wake can restore that route during the same Host session. An unrelated direct chat must never displace a current member's detachment record.
+
+When tracking exceeds the normal limit, the Host loads the room membership index before trimming records. It preserves detachment records for live seats even if there are more seats than the limit. If the index cannot load, the Host retains the records and can retry the read. Detachment tracking is in memory. On restart the single-room fallback rules above still apply.
+
 ## Routing and Hard Host Guardrails
 
 ### Steering an active group Turn

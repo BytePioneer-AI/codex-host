@@ -17,6 +17,7 @@ import {
 import type {
   AgentRole,
   GroupCreateMemberInput,
+  GroupMember,
   GroupMessage,
   GroupRoom,
   GroupSteerTarget,
@@ -26,14 +27,14 @@ import type {
 import type { ModelCatalog } from "@deepseek-ai/dsh-api-remotes/client";
 import type {
   ISessions,
-  SessionId,
   SessionListState,
 } from "@deepseek-ai/dsh-api-session-controller/client";
+import { SessionId } from "@deepseek-ai/dsh-session/types";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
 import type { MainPanelId, PanelInfo } from "@deepseek-ai/dsh-client-ui-layout/client";
 import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { HostObservable, PropsLocale, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
-import { Button, IconWarningOutlineRegular, StateDot } from "@deepseek-ai/dsh-client-ui-primitives";
+import { Button, IconWarningOutlineRegular, StateDot, Toast } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import type { GitSummaryStoreLike } from "../git/git-store-loader.ts";
 import {
@@ -84,7 +85,11 @@ import {
   GroupTimeline,
   type GroupOpenFileHandler,
   type GroupRevealAnnotationRequest,
+  type GroupRevealMessageRequest,
 } from "./GroupTimeline.tsx";
+import { canCreateRoomTask } from "./room-tasks-model.ts";
+import type { RoomTasksCreateRequest } from "./RoomTasksPanel.tsx";
+import { useRoomTasks } from "./use-room-tasks.ts";
 import {
   GroupLiveObserver,
   inspectSessionLatestTurn,
@@ -344,6 +349,12 @@ export function GroupChatPage({
   const [revealAnnotationRequest, setRevealAnnotationRequest] =
     useState<GroupRevealAnnotationRequest | null>(null);
   const revealAnnotationSeqRef = useRef(0);
+  const [roomTasksCreateRequest, setRoomTasksCreateRequest] =
+    useState<RoomTasksCreateRequest | null>(null);
+  const [revealMessageRequest, setRevealMessageRequest] =
+    useState<GroupRevealMessageRequest | null>(null);
+  const revealMessageNonceRef = useRef(0);
+  const [roomTaskHint, setRoomTaskHint] = useState<string | null>(null);
   const [followingTail, setFollowingTail] = useState(true);
   const [senderFilter, setSenderFilter] = useState<{
     readonly roomId: string | null;
@@ -389,6 +400,12 @@ export function GroupChatPage({
   mountedRoomIdRef.current = activeRoomId;
   const room =
     activeRoomId === null ? undefined : state.rooms.find((item) => item.roomId === activeRoomId);
+  const roomTasks = useRoomTasks(room?.roomId ?? "");
+  useEffect(() => {
+    setRoomTasksCreateRequest(null);
+    setRevealMessageRequest(null);
+    setRoomTaskHint(null);
+  }, [room?.roomId]);
   const roomRef = useRef<GroupRoom | undefined>(room);
   roomRef.current = room;
   const sessionListRef = useRef(sessionList);
@@ -490,13 +507,13 @@ export function GroupChatPage({
     const next = new Map<string, string>();
     if (room !== undefined) {
       for (const member of room.members) {
-        const cwd = sessionList.byId[member.threadId as SessionId]?.cwd;
+        const cwd = sessionList.byId[SessionId(member.threadId)]?.cwd;
         if (cwd !== undefined) next.set(member.threadId, cwd);
       }
       for (const msg of messages) {
         const tid = msg.senderThreadId;
         if (tid === undefined || next.has(tid)) continue;
-        const cwd = sessionList.byId[tid as SessionId]?.cwd;
+        const cwd = sessionList.byId[SessionId(tid)]?.cwd;
         if (cwd !== undefined) next.set(tid, cwd);
       }
     }
@@ -997,7 +1014,7 @@ export function GroupChatPage({
       const currentRoom = roomRef.current;
       if (currentRoom === undefined) return;
       const host = resolveMemberHost(member, currentRoom, workspacesSnapshot, remotePeersByHostId);
-      const sid = member.threadId as SessionId;
+      const sid = SessionId(member.threadId);
       const isUnindexedRemote =
         host.isRemote &&
         member.harnessId === "codex" &&
@@ -1408,7 +1425,7 @@ export function GroupChatPage({
               let accepted = false;
               try {
                 if (sessions !== undefined) {
-                  const result = await sessions.using(
+                  const result = await sessions.using<{ readonly ok: boolean }>(
                     threadId as SessionId,
                     { source: "groupLivePreview" },
                     (ref) => {
@@ -1621,7 +1638,7 @@ export function GroupChatPage({
                     );
                   } else {
                     void sessions
-                      .using(
+                      .using<{ readonly ok: boolean }>(
                         target.threadId as SessionId,
                         { source: "groupLivePreview" },
                         (ref) => {
@@ -1805,6 +1822,19 @@ export function GroupChatPage({
             selectedSenderSummary={selectedSenderSummary}
             onToggleSenderFilter={handleToggleSenderFilter}
             onClearSenderFilter={handleClearSenderFilter}
+            roomTasks={roomTasks}
+            roomTasksCreateRequest={
+              roomTasksCreateRequest?.roomId === room.roomId ? roomTasksCreateRequest : null
+            }
+            onRoomTasksCreateConsumed={() => setRoomTasksCreateRequest(null)}
+            onRevealRoomTaskMessage={(seq) => {
+              revealMessageNonceRef.current += 1;
+              setRevealMessageRequest({
+                roomId: room.roomId,
+                messageSeq: seq,
+                nonce: revealMessageNonceRef.current,
+              });
+            }}
             t={t}
           />
 
@@ -1812,7 +1842,7 @@ export function GroupChatPage({
             <div className={css.stopErrorBar} role="alert" data-group-stop-error-banner="true">
               <div className={css.stopErrorItem}>
                 <div className={css.stopErrorInfo}>
-                  <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
+                  <IconWarningOutlineRegular size={14} className={css.warningIcon} />
                   <span>{t("stopRoom.failed", { message: stopRoomError })}</span>
                 </div>
                 <div className={css.stopErrorActions}>
@@ -1842,7 +1872,7 @@ export function GroupChatPage({
               {topNeedsYouItems.map((item) => (
                 <div key={item.member.memberId} className={css.needsYouItem}>
                   <div className={css.needsYouInfo}>
-                    <IconWarningOutlineRegular size={14} style={{ flex: "none" }} />
+                    <IconWarningOutlineRegular size={14} className={css.warningIcon} />
                     <MemberAvatar member={item.member} size={18} />
                     <span className={css.needsYouMemberName}>{item.member.displayName}</span>
                     <span className={css.needsYouHarness}>
@@ -1899,6 +1929,27 @@ export function GroupChatPage({
                 revealAnnotationRequest={
                   revealAnnotationRequest?.roomId === room.roomId ? revealAnnotationRequest : null
                 }
+                revealMessageRequest={
+                  revealMessageRequest?.roomId === room.roomId ? revealMessageRequest : null
+                }
+                onRevealMessageMissing={(seq) => {
+                  setRoomTaskHint(t("tasks.sourceMissing", { seq: String(seq) }));
+                }}
+                canCreateTask={
+                  roomTasks.availability === "ready" && roomTasks.result.readOnly === false
+                }
+                onCreateTask={(message) => {
+                  if (
+                    !canCreateRoomTask({
+                      availability: roomTasks.availability,
+                      readOnly: roomTasks.result.readOnly,
+                      message,
+                    })
+                  ) {
+                    return;
+                  }
+                  setRoomTasksCreateRequest({ roomId: room.roomId, sourceSeq: message.seq });
+                }}
                 onLoadEarlier={handleLoadEarlier}
                 onJumpThread={handleJumpThread}
                 onStopMember={handleStopMember}
@@ -2062,6 +2113,8 @@ export function GroupChatPage({
         onCloseResetAll={() => setResetAllRoomId(null)}
         t={t}
       />
+
+      {roomTaskHint !== null && <Toast text={roomTaskHint} onDone={() => setRoomTaskHint(null)} />}
     </div>
   );
 }

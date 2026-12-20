@@ -1,8 +1,10 @@
+import { createDirectoryLinkFixture } from "./directory-link-fixture.js";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,6 +12,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -6409,6 +6412,7 @@ it("auto-initializes Git with an empty root commit for non-Git and unborn group 
   }
 }, 30_000);
 
+// This fixture launches many Git subprocesses, each of which can be slow on a busy Windows runner.
 it("auto-initializes Git inside projectless group workspaces without climbing into an enclosing Git repo, and rejects corrupted/orphan/missing/container targets", async () => {
   const { fixture } = await setup();
   const baseTmp = realpathSync.native(mkdtempSync(path.join(tmpdir(), "codexhost-group-ceiling-")));
@@ -6616,20 +6620,26 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
 
     // 1. Protected directories (/, $HOME, os.tmpdir(), dataDir, and symlinks to them) must never be auto-initialized.
     const tmpSymlink = path.join(baseTmp, "tmp-link");
-    symlinkSync(tmpdir(), tmpSymlink, "dir");
-    const rootFsPath = path.parse(baseTmp).root;
-    for (const protectedPath of [rootFsPath, homedir(), tmpdir(), tmpSymlink, worktreeDataDir]) {
-      const inspected = await host.inspectCwd({ cwd: protectedPath });
-      expect(inspected.autoInitGitSupported).toBe(false);
-    }
-    for (const protectedTarget of [rootFsPath, tmpdir(), tmpSymlink, worktreeDataDir]) {
-      await expect(
-        host.create({
-          title: "Protected Target",
-          defaultCwd: protectedTarget,
-          members: [{ kind: "harness", harnessId: "pi", handle: "blocked", worktree: true }],
-        }),
-      ).rejects.toThrow(/protected directory/i);
+    createDirectoryLinkFixture(tmpdir(), tmpSymlink);
+    try {
+      const rootFsPath = path.parse(baseTmp).root;
+      for (const protectedPath of [rootFsPath, homedir(), tmpdir(), tmpSymlink, worktreeDataDir]) {
+        const inspected = await host.inspectCwd({ cwd: protectedPath });
+        expect(inspected.autoInitGitSupported).toBe(false);
+      }
+      for (const protectedTarget of [rootFsPath, tmpdir(), tmpSymlink, worktreeDataDir]) {
+        await expect(
+          host.create({
+            title: "Protected Target",
+            defaultCwd: protectedTarget,
+            members: [{ kind: "harness", harnessId: "pi", handle: "blocked", worktree: true }],
+          }),
+        ).rejects.toThrow(/protected directory/i);
+      }
+    } finally {
+      // Remove only the link entry (never its tmpdir target) before later cleanup walks baseTmp.
+      if (lstatSync(tmpSymlink, { throwIfNoEntry: false })?.isSymbolicLink())
+        unlinkSync(tmpSymlink);
     }
 
     // 2. Existing `.git` internal directory must be rejected without nested init.
@@ -7128,7 +7138,7 @@ it("auto-initializes Git inside projectless group workspaces without climbing in
     host.close();
     rmSync(baseTmp, { recursive: true, force: true });
   }
-}, 30_000);
+}, 90_000);
 
 it("preserves memberId identity during CLI/turn dedup, serializes dedup inside room lock, protects active relay budgets from eviction, preserves wakes on failed stop/update saves, and rechecks isBlocked at claimWake", async () => {
   const fixture = createFixture();

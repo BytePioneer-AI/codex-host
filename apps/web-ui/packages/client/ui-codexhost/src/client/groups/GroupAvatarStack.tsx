@@ -125,7 +125,8 @@ export function RoleBezelAvatar({
 }
 
 export interface MemberAvatarProps {
-  readonly member: Pick<GroupMember, "roleSnapshot" | "roleSlug" | "harnessId" | "displayName"> & {
+  readonly member: Pick<GroupMember, "roleSnapshot" | "roleSlug" | "displayName"> & {
+    readonly harnessId: string;
     readonly hostId?: string | undefined;
     readonly threadId?: string | undefined;
     readonly remote?: { readonly hostId: string } | undefined;

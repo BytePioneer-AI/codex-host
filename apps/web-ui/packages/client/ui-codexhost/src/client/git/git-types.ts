@@ -9,6 +9,7 @@ import type {
   WebGitCommitFilesResult,
   WebGitDiffResult,
 } from "@codexhost/shared-contracts";
+import type { RoomFeedbackReceipt } from "./room-feedback-model.ts";
 
 export type {
   GitCommitNode,
@@ -52,6 +53,22 @@ export interface GitDiffViewLabels {
   readonly commentPlaceholder: string;
   readonly sendToChat: string;
   readonly cancel: string;
+  readonly draftForOwner: string;
+  readonly feedbackPreviewing: string;
+  readonly feedbackSend: string;
+  readonly feedbackOwner: string;
+  readonly feedbackThread: string;
+  readonly feedbackTask: string;
+  readonly feedbackMessage: string;
+  readonly feedbackRange: string;
+  readonly feedbackRoom: string;
+  readonly feedbackStale: string;
+  readonly feedbackAmbiguous: string;
+  readonly feedbackUnavailable: string;
+  readonly feedbackUnknown: string;
+  readonly feedbackFailed: string;
+  readonly feedbackRangeTooLong: string;
+  readonly feedbackReselect: string;
   readonly scopeStaged: string;
   readonly scopeUnstaged: string;
   readonly scopeHead: string;
@@ -98,9 +115,13 @@ export interface GitDiffViewProps {
   readonly onModeChange: (mode: "unified" | "split") => void;
   readonly onForceLoad?: () => void;
   readonly onSendCommentToChat?: (comment: GitDiffCommentPayload) => void;
+  readonly onFeedbackReceipt: (receipt: RoomFeedbackReceipt) => void;
   readonly onBack?: () => void;
   readonly compactHeader?: boolean;
   readonly headSha?: string;
+  readonly repoRoot?: string;
+  readonly branch?: string;
+  readonly detached?: boolean;
   readonly canWrite?: boolean;
   readonly busy?: boolean;
   readonly fileStagedState?: "checked" | "unchecked" | "partial";

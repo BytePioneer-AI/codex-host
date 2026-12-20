@@ -47,6 +47,7 @@ import type { GroupComposerDraftStore } from "./composer-drafts.ts";
 import { MemberAvatar } from "./GroupAvatarStack.tsx";
 import type { FormattedGroupSystemNotice } from "./group-system-notice.ts";
 import { formatMessageClock } from "./derive.ts";
+import { isPublicRoomMessage } from "./room-tasks-model.ts";
 import type { GroupPreviewImageState } from "./GroupLinkMenu.tsx";
 import {
   AgentMessageMarkdown,
@@ -222,6 +223,8 @@ export interface GroupTimelineRowProps {
   readonly collapseCodeLabel: string;
   readonly onJumpThread: (threadId: string) => void;
   readonly onReply: (message: GroupMessage) => void;
+  readonly canCreateTask?: boolean | undefined;
+  readonly onCreateTask?: ((message: GroupMessage) => void) | undefined;
   readonly onOpenExternalLink: (href: string) => void;
   readonly onOpenFileLink: (path: string, options?: GroupOpenFileOptions) => void;
   readonly onOpenAttachmentContextMenu: (
@@ -263,6 +266,8 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
   collapseCodeLabel,
   onJumpThread,
   onReply,
+  canCreateTask = false,
+  onCreateTask,
   onOpenExternalLink,
   onOpenFileLink,
   onOpenAttachmentContextMenu,
@@ -553,6 +558,20 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
           </div>
         )}
         {clock && <div className={css.userMeta}>{clock}</div>}
+        {canCreateTask && onCreateTask !== undefined && isPublicRoomMessage(msg) && (
+          <div className={css.userTaskActions}>
+            <Tooltip label={t("timeline.createTask")} side="bottom" portal>
+              <button
+                type="button"
+                className={css.msgActionTextBtn}
+                aria-label={t("timeline.createTask")}
+                onClick={() => onCreateTask(msg)}
+              >
+                {t("timeline.createTask")}
+              </button>
+            </Tooltip>
+          </div>
+        )}
       </div>
     );
   }
@@ -687,6 +706,18 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
               <ReplyActionIcon />
             </button>
           </Tooltip>
+          {canCreateTask && onCreateTask !== undefined && isPublicRoomMessage(msg) && (
+            <Tooltip label={t("timeline.createTask")} side="bottom" portal>
+              <button
+                type="button"
+                className={css.msgActionTextBtn}
+                aria-label={t("timeline.createTask")}
+                onClick={() => onCreateTask(msg)}
+              >
+                {t("timeline.createTask")}
+              </button>
+            </Tooltip>
+          )}
         </div>
       </div>
     </article>

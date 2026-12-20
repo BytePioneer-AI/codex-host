@@ -32,6 +32,10 @@
       "types": "./dist/response-annotation.d.ts",
       "import": "./dist/response-annotation.js"
     },
+    "./delegation-worktrees": {
+      "types": "./dist/delegation-worktrees-pure.d.ts",
+      "import": "./dist/delegation-worktrees-pure.js"
+    },
     "./mentions": {
       "types": "./dist/delegation-mention.d.ts",
       "import": "./dist/delegation-mention.js"

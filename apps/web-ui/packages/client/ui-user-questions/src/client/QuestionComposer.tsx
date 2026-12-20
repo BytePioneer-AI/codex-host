@@ -592,7 +592,13 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions }: Questi
   const headingId = `question-${pending.key}-${String(index)}`;
 
   return (
-    <div className={css.frame} data-question-key={pending.key}>
+    <div
+      className={css.frame}
+      data-question-key={pending.key}
+      data-pending-session={pending.sessionId}
+      data-pending-key={pending.key}
+      tabIndex={-1}
+    >
       <section
         className={clsx(css.card, minimized && css.cardMinimized)}
         aria-labelledby={headingId}

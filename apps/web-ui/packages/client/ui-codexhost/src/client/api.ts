@@ -159,12 +159,13 @@ export class HostRpcError extends Error {
   constructor(
     message: string,
     readonly code?: number,
+    readonly status?: number,
   ) {
     super(message);
   }
 }
 
-async function callHostRpc<T>(
+export async function callHostRpc<T>(
   method: string,
   params: Record<string, unknown>,
   signal: AbortSignal,
@@ -197,6 +198,7 @@ async function callHostRpc<T>(
     throw new HostRpcError(
       reply?.error?.message ?? (response.ok ? failureMessage : `HTTP ${String(response.status)}`),
       typeof reply?.error?.code === "number" ? reply.error.code : undefined,
+      response.status,
     );
   }
   return reply.result as T;

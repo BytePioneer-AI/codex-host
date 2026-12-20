@@ -37,6 +37,9 @@ const SHELL_SCRIPT = readFileSync(
 );
 const MAIN_PAGE = "http://127.0.0.1:4400/?token=secret";
 
+const HOME_ORIGIN = "http://127.0.0.1:4400";
+const HOME_ORIGIN_NONCE = "test-home-origin-nonce";
+
 const CONFIG = {
   appOrigin: "tauri://localhost",
   onboarding: "/onboarding.html",
@@ -46,6 +49,8 @@ const CONFIG = {
   zoomLadder: [100],
   initialZoomPercent: 100,
   bootId: "",
+  homeOrigin: HOME_ORIGIN,
+  homeOriginNonce: HOME_ORIGIN_NONCE,
 };
 
 interface Diagnostic {
@@ -85,6 +90,8 @@ interface Harness {
 interface HarnessOptions {
   readonly url: string;
   readonly isMacos?: boolean;
+  readonly homeOrigin?: string | null;
+  readonly homeOriginNonce?: string;
   readonly serviceWorker?: "registrations" | "fallback" | "rejecting" | "absent";
   readonly cacheFailure?: boolean;
   readonly invoke?: "resolve" | "reject" | "throw";
@@ -186,7 +193,12 @@ function createHarness(options: HarnessOptions): Harness {
   }
 
   window.eval(
-    `${SHELL_SCRIPT}\n__codexhostDesktopShellInit(${JSON.stringify({ ...CONFIG, isMacos: options.isMacos ?? false })});\n`,
+    `${SHELL_SCRIPT}\n__codexhostDesktopShellInit(${JSON.stringify({
+      ...CONFIG,
+      isMacos: options.isMacos ?? false,
+      homeOrigin: options.homeOrigin === undefined ? CONFIG.homeOrigin : options.homeOrigin,
+      homeOriginNonce: options.homeOriginNonce ?? CONFIG.homeOriginNonce,
+    })});\n`,
   );
 
   return {
@@ -417,6 +429,35 @@ describe("desktop shell startup script", () => {
       expect(harness.warns).toEqual(["Desktop startup diagnostic could not be reported"]);
     },
   );
+
+  it("does not install local diagnostics or bridges on a different loopback origin", () => {
+    const harness = createHarness({ url: "http://127.0.0.1:54321/?token=remote" });
+    const win = harness.window as unknown as Record<string, unknown>;
+    const sync = win.__codexhostSyncHomeOrigin as (nonce: string, origin: string) => void;
+    sync("wrong-nonce", "http://127.0.0.1:54321");
+
+    harness.report({ message: "remote loopback error" });
+
+    expect(harness.diagnostics).toEqual([]);
+    expect(harness.invokeCalls).not.toContain("startup_diagnostic_report");
+    expect(win.__codexhostNotifications).toBeUndefined();
+    expect(win.__codexhostFonts).toBeUndefined();
+    expect(win.__DSH_HOST_PATHS__).toBeUndefined();
+  });
+
+  it("installs local startup diagnostics once the exact homeOrigin is synced", () => {
+    const harness = createHarness({ url: MAIN_PAGE, homeOrigin: null });
+    harness.report({ message: "before sync" });
+    expect(harness.diagnostics).toEqual([]);
+
+    const win = harness.window as unknown as Record<string, unknown>;
+    const sync = win.__codexhostSyncHomeOrigin as (nonce: string, origin: string) => void;
+    sync(HOME_ORIGIN_NONCE, HOME_ORIGIN);
+
+    harness.report({ message: "after sync" });
+    expect(harness.diagnostics).toHaveLength(1);
+    expect(harness.diagnostics[0]?.message).toBe("after sync");
+  });
 });
 
 it.each([

@@ -1,8 +1,10 @@
 export const WEB_ACTIVE_TURN_PROJECTION = "codexhostActiveTurnId";
+export const WEB_THREAD_PROGRESS_PROJECTION = "codexhostThreadProgress";
 
 /** Chat-only whole-value projections owned by the addressed session/follow stream. */
 export const WEB_FOLLOW_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   WEB_ACTIVE_TURN_PROJECTION,
+  WEB_THREAD_PROGRESS_PROJECTION,
   "codexhostResumableTurnId",
   "codexhostTurnChanges",
   "codexhostToolOutput",
@@ -31,6 +33,7 @@ export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/tailscaleServeSet",
   "codexhost/relaySet",
   "codexhost/remote-peers/list",
+  "codexhost/remote-peers/setLocalName",
   "codexhost/remote-peers/add",
   "codexhost/remote-peers/update",
   "codexhost/remote-peers/remove",

@@ -304,6 +304,8 @@ export interface GroupScrollState {
   readonly followingTail: boolean;
   readonly anchorSeq?: number | undefined;
   readonly anchorOffsetTop?: number | undefined;
+  readonly anchorKey?: string | undefined;
+  readonly offsetInRow?: number | undefined;
 }
 
 export interface GroupStoreCallbacks {

@@ -16,7 +16,14 @@ import {
   harnessIconSourcesVersion,
   subscribeHarnessIconSources,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  GROUPS_GET_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_LIST_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+} from "@codexhost/shared-contracts/group-chat";
 import { createDesktopStores } from "../src/client/desktop-surfaces/stores.ts";
+import { isPendingQuestionLike } from "../src/client/shared/PendingInteractionBody.tsx";
 import {
   GroupRequestError,
   isGroupAttachmentsEnabled,
@@ -589,6 +596,405 @@ describe("createDesktopStores harnessCatalog lifecycle", () => {
       stores.setGroupPanelActive(false);
       expect(panelActiveSpy.mock.calls).toEqual([[true], [false]]);
     } finally {
+      stores.dispose();
+    }
+  });
+
+  it("hydrates interactive group questions via groups/interactions/list with unique keys and clears pending on respond", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const roomId = "11111111-1111-4111-8111-111111111111";
+    const memberId = "22222222-2222-4222-8222-222222222222";
+    const threadId = "thread-q1";
+    const room = {
+      roomId,
+      title: "Design Room",
+      defaultCwd: "/workspace",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 10,
+      lastSeq: 1,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 1,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+      members: [
+        {
+          memberId,
+          threadId,
+          handle: "designer",
+          displayName: "Designer",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          lastMemoryVersion: 0,
+          createdAt: "2026-12-08T00:00:00.000Z",
+        },
+      ],
+    };
+
+    let currentInteractions: unknown[] = [
+      {
+        memberId,
+        threadId,
+        epoch: "epoch-1",
+        interaction: {
+          requestId: "req-1",
+          threadId,
+          kind: "question",
+          interaction: {
+            type: "question",
+            title: "Layout Choice",
+            questions: [
+              {
+                type: "choice",
+                id: "q1",
+                prompt: "Which layout?",
+                multiple: true,
+                allowOther: true,
+                options: [
+                  { value: "A", label: "Compact", description: "Tight spacing" },
+                  { value: "B", label: "Airy" },
+                ],
+              },
+            ],
+          },
+          request: { method: "request_user_input_async", params: {} },
+        },
+      },
+    ];
+
+    const respondCalls: Array<Record<string, unknown>> = [];
+    const rpc = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === GROUPS_LIST_METHOD) return { rooms: [room] };
+      if (method === GROUPS_GET_METHOD) return { room, messages: [], hasMore: false };
+      if (method === GROUPS_LIST_INTERACTIONS_METHOD) {
+        return { roomId, interactions: currentInteractions };
+      }
+      if (method === GROUPS_RESPOND_INTERACTION_METHOD) {
+        respondCalls.push(params ?? {});
+        currentInteractions = [];
+        return { resolved: true };
+      }
+      return { roles: [] };
+    }) as DesktopSurfacesAdapter["rpc"];
+
+    const listThreads = vi.fn(async () => [
+      {
+        id: threadId,
+        title: "Designer",
+        cwd: "/workspace",
+        updatedAt: 1,
+        running: false,
+        pendingInteractionKind: "question" as const,
+      },
+    ]);
+
+    const { adapter } = makeAdapter({ rpc, listThreads });
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    const release = stores.enterInteractiveSurface();
+    try {
+      await stores.groupStore.loadRooms();
+      stores.groupStore.openRoom(roomId);
+      stores.setGroupPanelActive(true);
+
+      await vi.waitFor(() => {
+        const pending = stores.sessionStatus
+          .getSnapshot()
+          .get(threadId as never)?.pendingInteraction;
+        expect(isPendingQuestionLike(pending)).toBe(true);
+      });
+
+      const firstPending = stores.sessionStatus
+        .getSnapshot()
+        .get(threadId as never)?.pendingInteraction;
+      expect(isPendingQuestionLike(firstPending)).toBe(true);
+      if (!isPendingQuestionLike(firstPending)) return;
+      expect(firstPending.key).toBe(`desktop:${threadId}:epoch-1:req-1`);
+      expect(firstPending.questions[0]).toMatchObject({
+        id: "q1",
+        header: "Layout Choice",
+        question: "Which layout?",
+        multiSelect: true,
+        allowOther: true,
+      });
+
+      await firstPending.answer({
+        answers: [{ id: "q1", selected: ["Compact"], custom: "Extra note" }],
+      });
+      expect(respondCalls).toEqual([
+        {
+          roomId,
+          memberId,
+          requestId: "req-1",
+          epoch: "epoch-1",
+          result: { answers: { q1: { answers: ["Compact", "Extra note"] } } },
+        },
+      ]);
+      // Must be cleared immediately without flashing back to a non-interactive stub.
+      expect(
+        stores.sessionStatus.getSnapshot().get(threadId as never)?.pendingInteraction,
+      ).toBeUndefined();
+
+      // A consecutive question on the same thread gets a distinct key.
+      currentInteractions = [
+        {
+          memberId,
+          threadId,
+          epoch: "epoch-1",
+          interaction: {
+            requestId: "req-2",
+            threadId,
+            kind: "question",
+            interaction: {
+              type: "question",
+              questions: [{ type: "text", id: "q2", prompt: "Second question?" }],
+            },
+            request: { method: "item/tool/requestUserInput", params: {} },
+          },
+        },
+      ];
+      await stores.refreshThreadsAndWorkspaces();
+      await vi.waitFor(() => {
+        const nextPending = stores.sessionStatus
+          .getSnapshot()
+          .get(threadId as never)?.pendingInteraction;
+        expect(isPendingQuestionLike(nextPending) && nextPending.key).toBe(
+          `desktop:${threadId}:epoch-1:req-2`,
+        );
+      });
+    } finally {
+      release();
+      stores.dispose();
+    }
+  });
+
+  it("gracefully falls back to legacy non-interactive stubs when Host returns -32601 for groups/interactions/list", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const roomId = "33333333-3333-4333-8333-333333333333";
+    const threadId = "thread-legacy";
+    const room = {
+      roomId,
+      title: "Legacy Room",
+      defaultCwd: "/workspace",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 10,
+      lastSeq: 1,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 1,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+      members: [],
+    };
+    let listInteractionsCalls = 0;
+    const rpc = vi.fn(async (method: string) => {
+      if (method === GROUPS_LIST_METHOD) return { rooms: [room] };
+      if (method === GROUPS_GET_METHOD) return { room, messages: [], hasMore: false };
+      if (method === GROUPS_LIST_INTERACTIONS_METHOD) {
+        listInteractionsCalls += 1;
+        const err = new Error("Method not found") as Error & { code: number };
+        err.code = -32601;
+        throw err;
+      }
+      return { roles: [] };
+    }) as DesktopSurfacesAdapter["rpc"];
+
+    const listThreads = vi.fn(async () => [
+      {
+        id: threadId,
+        title: "Legacy Member",
+        cwd: "/workspace",
+        updatedAt: 1,
+        running: false,
+        pendingInteractionKind: "question" as const,
+      },
+    ]);
+
+    const { adapter } = makeAdapter({ rpc, listThreads });
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    const release = stores.enterInteractiveSurface();
+    try {
+      await stores.groupStore.loadRooms();
+      stores.groupStore.openRoom(roomId);
+      stores.setGroupPanelActive(true);
+
+      await vi.waitFor(() => {
+        expect(listInteractionsCalls).toBe(1);
+      });
+      await stores.refreshThreadsAndWorkspaces();
+      // Should not retry the unsupported RPC after -32601 and must keep the legacy stub intact.
+      expect(listInteractionsCalls).toBe(1);
+      const stub = stores.sessionStatus.getSnapshot().get(threadId as never)?.pendingInteraction;
+      expect(stub).toMatchObject({
+        key: `desktop:${threadId}:question`,
+        kind: "question",
+      });
+      expect(isPendingQuestionLike(stub)).toBe(false);
+    } finally {
+      release();
+      stores.dispose();
+    }
+  });
+
+  it("preserves native Codex approval stubs and remote member stubs when groups/interactions/list returns empty", async () => {
+    vi.stubGlobal("__DESKTOP_CODEX_ICON_DATA_URL__", "");
+    vi.stubGlobal("__DESKTOP_BUILTIN_ROLE_AVATARS__", {});
+
+    const roomId = "44444444-4444-4444-8444-444444444444";
+    const codexApprovalThread = "thread-codex-approval";
+    const codexQuestionThread = "thread-codex-question";
+    const externalApprovalThread = "thread-external-approval";
+    const remoteQuestionThread = "thread-remote-question";
+    const room = {
+      roomId,
+      title: "Mixed Stub Room",
+      defaultCwd: "/workspace",
+      unmentionedPolicy: "none",
+      allowAgentMentions: true,
+      maxAgentHops: 10,
+      lastSeq: 1,
+      rosterVersion: 1,
+      memoryVersion: 0,
+      humanEpoch: 1,
+      relayPaused: false,
+      pinned: false,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+      members: [
+        {
+          memberId: "m-codex-approval",
+          threadId: codexApprovalThread,
+          handle: "codex-a",
+          displayName: "Codex A",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          createdAt: "2026-12-08T00:00:00.000Z",
+        },
+        {
+          memberId: "m-codex-question",
+          threadId: codexQuestionThread,
+          handle: "codex-q",
+          displayName: "Codex Q",
+          harnessId: "codex",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          createdAt: "2026-12-08T00:00:00.000Z",
+        },
+        {
+          memberId: "m-ext-approval",
+          threadId: externalApprovalThread,
+          handle: "claude",
+          displayName: "Claude",
+          harnessId: "claude-code",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          createdAt: "2026-12-08T00:00:00.000Z",
+        },
+        {
+          memberId: "m-remote-question",
+          threadId: remoteQuestionThread,
+          hostId: "remote-peer:peer-1",
+          handle: "remote",
+          displayName: "Remote",
+          harnessId: "claude-code",
+          status: "active",
+          joinedAtSeq: 0,
+          lastDeliveredSeq: 0,
+          lastRosterVersion: 1,
+          createdAt: "2026-12-08T00:00:00.000Z",
+        },
+      ],
+    };
+
+    const rpc = vi.fn(async (method: string) => {
+      if (method === GROUPS_LIST_METHOD) return { rooms: [room] };
+      if (method === GROUPS_GET_METHOD) return { room, messages: [], hasMore: false };
+      if (method === GROUPS_LIST_INTERACTIONS_METHOD) return { roomId, interactions: [] };
+      return { roles: [] };
+    }) as DesktopSurfacesAdapter["rpc"];
+
+    const listThreads = vi.fn(async () => [
+      {
+        id: codexApprovalThread,
+        title: "Codex A",
+        cwd: "/workspace",
+        updatedAt: 1,
+        running: true,
+        pendingInteractionKind: "approval" as const,
+      },
+      {
+        id: codexQuestionThread,
+        title: "Codex Q",
+        cwd: "/workspace",
+        updatedAt: 1,
+        running: true,
+        pendingInteractionKind: "question" as const,
+      },
+      {
+        id: externalApprovalThread,
+        title: "Claude",
+        cwd: "/workspace",
+        updatedAt: 1,
+        running: true,
+        pendingInteractionKind: "approval" as const,
+      },
+      {
+        id: remoteQuestionThread,
+        title: "Remote",
+        cwd: "/workspace",
+        updatedAt: 1,
+        running: true,
+        pendingInteractionKind: "question" as const,
+      },
+    ]);
+
+    const { adapter } = makeAdapter({ rpc, listThreads });
+    const stores = createDesktopStores(adapter, { enablePolling: false });
+    const release = stores.enterInteractiveSurface();
+    try {
+      await stores.groupStore.loadRooms();
+      stores.groupStore.openRoom(roomId);
+      stores.setGroupPanelActive(true);
+
+      await vi.waitFor(() => {
+        expect(rpc).toHaveBeenCalledWith(GROUPS_LIST_INTERACTIONS_METHOD, { roomId });
+      });
+      await stores.refreshThreadsAndWorkspaces();
+
+      const snap = stores.sessionStatus.getSnapshot();
+      // Native Codex approval stub and remote member stub remain visible.
+      expect(snap.get(codexApprovalThread as never)?.pendingInteraction).toMatchObject({
+        key: `desktop:${codexApprovalThread}:approval`,
+        kind: "approval",
+      });
+      expect(snap.get(remoteQuestionThread as never)?.pendingInteraction).toMatchObject({
+        key: `desktop:${remoteQuestionThread}:question`,
+        kind: "question",
+      });
+      // Authoritatively-covered local question / external approval stubs are suppressed.
+      expect(snap.get(codexQuestionThread as never)?.pendingInteraction).toBeUndefined();
+      expect(snap.get(externalApprovalThread as never)?.pendingInteraction).toBeUndefined();
+    } finally {
+      release();
       stores.dispose();
     }
   });

@@ -409,8 +409,9 @@ export function SidebarRoot({
 
   // Back/Forward ride the toggle's row: the macOS strip beside the traffic
   // lights, the Windows caption row, or the expanded browser logo row. The
-  // browser's collapsed rail has no room and keeps the shortcuts and mouse
-  // buttons; the phone drawer leaves Back to the system gesture.
+  // browser's collapsed rail and compact (< 180px) sidebar have no room and
+  // keep the shortcuts and mouse buttons; the phone drawer leaves Back to the
+  // system gesture.
   const history = (className: string) =>
     phoneSidebar === null && (
       <HistoryNavigation
@@ -424,17 +425,19 @@ export function SidebarRoot({
       />
     );
 
+  const expandedWidth = collapsed ? lastWideWidth.current : width;
   return (
     <div
       ref={column}
       className={clsx(
         css.root,
         !wide && css.collapsed,
+        wide && expandedWidth < 180 && css.compact,
         !wide && everWide.current && css.railIn,
         collapsed && wide && css.fading,
         !pointerInside && css.quietBars,
       )}
-      style={wide ? { width: collapsed ? lastWideWidth.current : width } : undefined}
+      style={wide ? { width: expandedWidth } : undefined}
       onPointerEnter={() => {
         cancelLinger();
         setPointerInside(true);

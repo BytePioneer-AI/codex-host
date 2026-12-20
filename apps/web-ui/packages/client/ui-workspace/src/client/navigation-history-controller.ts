@@ -63,9 +63,10 @@ export interface NavigationHistoryPort {
   selectPanel(panelId: MainPanelId | null): void;
   /**
    * Open a Session.
+   * @param cancelSignal - aborts when pruning drops this traversal's pending target.
    * @returns the open's navigation signal; it aborts when a later navigation supersedes the open.
    */
-  openSession(target: SessionTarget): AbortSignal | void;
+  openSession(target: SessionTarget, cancelSignal?: AbortSignal): AbortSignal | void;
   /** Show the New Session view without a selected Session. */
   showHome(): void;
 }
@@ -84,6 +85,8 @@ export class NavigationHistoryController {
   private scheduled = false;
   /** Identifies the latest applied traversal step, so a stale open's abort cannot end a newer one. */
   private traversal = 0;
+  /** Aborts the open started by the active traversal when pruning drops its pending target. */
+  private pendingOpenAbort: AbortController | undefined;
   /**
    * The empty view left by a New Session that was superseded before it finished.
    * Like the view shown while creating, it is not a location until real navigation replaces it.
@@ -127,6 +130,7 @@ export class NavigationHistoryController {
       for (const stop of stops) stop();
       this.history = undefined;
       this.failedTarget = undefined;
+      this.pendingOpenAbort = undefined;
       this.scheduled = false;
       this.batch = undefined;
     };
@@ -215,7 +219,15 @@ export class NavigationHistoryController {
 
   /** Drop entries that can no longer be shown, such as archived Threads or unloaded panels. */
   prune(): void {
-    if (this.history?.prune((location) => this.isValid(location)) === true) this.publish();
+    const history = this.history;
+    if (history === undefined) return;
+    const hadPending = history.pendingTarget !== undefined;
+    if (!history.prune((location) => this.isValid(location))) return;
+    if (hadPending && history.pendingTarget === undefined) {
+      ++this.traversal;
+      this.cancelPendingOpen();
+    }
+    this.publish();
   }
 
   private go(direction: -1 | 1): void {
@@ -237,6 +249,7 @@ export class NavigationHistoryController {
         return;
       }
       ++this.traversal;
+      this.cancelPendingOpen();
       // Panel and empty-view targets apply synchronously.
       this.apply(target);
       if (navigationLocationKey(this.observe()) === navigationLocationKey(target)) {
@@ -248,11 +261,20 @@ export class NavigationHistoryController {
       // invalid entry, without recording the view it showed instead.
       this.batch = undefined;
       strayed = true;
-      history.discardPending();
+      history.discardPending(direction);
       this.publish();
     }
     // Nothing further could be shown: return the view to the shown entry.
-    if (strayed) this.restoreCurrent(history);
+    if (strayed) {
+      history.cancelPending();
+      this.restoreCurrent(history);
+      this.publish();
+    }
+  }
+
+  private cancelPendingOpen(): void {
+    this.pendingOpenAbort?.abort();
+    this.pendingOpenAbort = undefined;
   }
 
   /**
@@ -265,11 +287,15 @@ export class NavigationHistoryController {
     target: Extract<NavigationLocation, { kind: "session" }>,
   ): void {
     const traversal = ++this.traversal;
-    const signal = this.port.openSession(target.target);
+    this.cancelPendingOpen();
+    const pendingOpenAbort = new AbortController();
+    this.pendingOpenAbort = pendingOpenAbort;
+    const signal = this.port.openSession(target.target, pendingOpenAbort.signal);
     signal?.addEventListener(
       "abort",
       () => {
         if (traversal !== this.traversal || history.pendingTarget === undefined) return;
+        this.pendingOpenAbort = undefined;
         history.cancelPending();
         this.publish();
       },

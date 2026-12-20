@@ -191,11 +191,19 @@ export class NavigationHistory {
     return true;
   }
 
-  /** Remove the target of an unfinished traversal that turned out not to be showable. */
-  discardPending(): void {
+  /**
+   * Remove the target of an unfinished traversal that turned out not to be showable.
+   * When `direction` is given, keep the scan anchored on the entry just before the
+   * removed target so the next traversal in that direction continues past it.
+   */
+  discardPending(direction?: -1 | 1): void {
     const pending = this.pending;
     if (pending === undefined) return;
+    const anchor = direction === undefined ? undefined : this.entries[pending - direction];
     this.rebuild((_, index) => index !== pending);
+    if (anchor === undefined) return;
+    const index = this.entries.indexOf(this.resolve(anchor));
+    this.pending = index < 0 || index === this.cursor ? undefined : index;
   }
 
   /**

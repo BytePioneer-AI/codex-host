@@ -175,12 +175,20 @@ function createHarness(options: { reconciling?: () => boolean } = {}) {
     selectPanel: (id) => {
       panelInfo.set({ activePanelId: id });
     },
-    openSession: (target: SessionTarget) => {
+    openSession: (target: SessionTarget, cancelSignal?: AbortSignal) => {
       const id = target as string;
       const signal = beginNavigation();
-      if (slow.has(id)) pendingOpens.push({ id, land: () => show(id) });
-      else show(id);
-      return signal;
+      const combined =
+        cancelSignal === undefined ? signal : AbortSignal.any([signal, cancelSignal]);
+      if (slow.has(id)) {
+        pendingOpens.push({
+          id,
+          land: () => {
+            if (!combined.aborted) show(id);
+          },
+        });
+      } else show(id);
+      return combined;
     },
     showHome: () => {
       beginNavigation();
@@ -641,6 +649,66 @@ describe("NavigationHistoryController", () => {
     await flush();
     expect(h.shown()).toBe("b");
     expect(h.controller.state.getSnapshot()).toEqual({ canGoBack: false, canGoForward: false });
+  });
+
+  it("continues past an un-restorable sub view during a double Back instead of re-opening the passed Session", async () => {
+    const h = createHarness();
+    const room = createSnapshotStore<string | null>(null);
+    h.controller.registerSubView("group" as MainPanelId, {
+      getKey: () => room.getSnapshot(),
+      subscribe: (listener) => room.subscribe(listener),
+      restore: (key) => {
+        if (key !== null) room.set(key);
+      },
+    });
+    h.userPanel("group");
+    await flush();
+    h.userOpen("b");
+    await flush();
+    h.userOpen("c");
+    await flush();
+    // Hide the landing sub view behind a room, and make `b` open slowly.
+    room.set("r1");
+    await flush();
+    h.slow.add("b");
+
+    h.controller.goBack();
+    expect(h.pendingOpens.map(({ id }) => id)).toEqual(["b"]);
+    // The second Back hits the un-restorable group landing view and should continue to `a`.
+    h.controller.goBack();
+    await flush();
+    expect(h.shown()).toBe("a");
+    expect(h.controller.state.getSnapshot()).toEqual({ canGoBack: false, canGoForward: true });
+    h.slow.clear();
+    h.controller.goForward();
+    expect(h.shown()).toBe("b");
+    h.controller.goForward();
+    expect(h.shown()).toBe("c");
+  });
+
+  it("aborts a pending traversal open when pruning removes its target", async () => {
+    const h = createHarness();
+    for (const id of ["b", "c", "d"]) {
+      h.userOpen(id);
+      await flush();
+    }
+    h.controller.goBack();
+    expect(h.shown()).toBe("c");
+    h.slow.add("b");
+
+    h.controller.goBack();
+    const staleOpen = h.pendingOpens[0]!;
+    expect(staleOpen.id).toBe("b");
+    h.archived.add("b");
+    h.controller.prune();
+
+    // A late completion of the pruned open must neither land nor drop Forward (`d`).
+    staleOpen.land();
+    await flush();
+    expect(h.shown()).toBe("c");
+    expect(h.controller.state.getSnapshot()).toEqual({ canGoBack: true, canGoForward: true });
+    h.controller.goForward();
+    expect(h.shown()).toBe("d");
   });
 
   it("drops a panel's sub view entries once the sub view is unregistered", async () => {

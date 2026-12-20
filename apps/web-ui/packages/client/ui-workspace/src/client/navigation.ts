@@ -378,7 +378,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       selectPanel: (panelId) => {
         ctx.layout.selectPanel(panelId);
       },
-      openSession: (target) => this.startOpen(target),
+      openSession: (target, cancelSignal) => this.startOpen(target, undefined, cancelSignal),
       showHome: () => {
         this.ctx.layout.beginNavigation();
         this.clearMain();
@@ -749,8 +749,12 @@ class UiWorkspaceService extends Service implements UiWorkspace {
    * @returns the open's navigation signal, which aborts when a later navigation
    * supersedes it; undefined when nothing was started.
    */
-  private startOpen(target: SessionTarget, continuation?: AbortSignal): AbortSignal | undefined {
-    if (continuation?.aborted) return undefined;
+  private startOpen(
+    target: SessionTarget,
+    continuation?: AbortSignal,
+    cancelSignal?: AbortSignal,
+  ): AbortSignal | undefined {
+    if (continuation?.aborted || cancelSignal?.aborted) return undefined;
     if (
       typeof target === "string" &&
       this.workspaces.list.getSnapshot().archivedSessionIds.includes(target)
@@ -758,10 +762,11 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       this.notify({ kind: "archivedNotOpenable" });
       return undefined;
     }
-    const navigation = AbortSignal.any([
-      continuation ?? this.ctx.layout.beginNavigation(),
-      this.lifetime.signal,
-    ]);
+    const navigation = AbortSignal.any(
+      cancelSignal === undefined
+        ? [continuation ?? this.ctx.layout.beginNavigation(), this.lifetime.signal]
+        : [continuation ?? this.ctx.layout.beginNavigation(), this.lifetime.signal, cancelSignal],
+    );
     const openInMain = (): void => {
       this.replaceMain(target, navigation, continuation === undefined ? "reveal" : "preserve");
       if (continuation !== undefined) this.ctx.layout.selectPanel(null, navigation);

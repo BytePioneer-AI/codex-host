@@ -276,6 +276,7 @@ function TurnMaxTokensItem({ t }: { t: ChatViewSlotProps["t"] }) {
 /** Right-aligned bubble shared by user and steering rows. */
 function UserStyleBubble({
   content,
+  bubbleKey,
   renderMessageImages,
   actions,
   pending = false,
@@ -292,6 +293,8 @@ function UserStyleBubble({
   t,
 }: {
   content: readonly unknown[];
+  /** Stable node key for preserving manual expand/collapse across virtual row unmount. */
+  bubbleKey?: string | undefined;
   /** Selected passages the message carried, shown above the bubble. */
   responseAnnotations?: readonly ResponseAnnotation[] | undefined;
   links?: ChatLinks | undefined;
@@ -327,6 +330,7 @@ function UserStyleBubble({
   const collapse = useUserBubbleCollapse(
     canCollapse,
     `${editText ?? text}\0${String(rest.length)}`,
+    bubbleKey,
   );
   return (
     <div
@@ -631,6 +635,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
   return (
     <UserStyleBubble
       content={data.content}
+      bubbleKey={node.key}
       editor={
         messageEditing?.draft?.seq === data.seq ? (
           <SentMessageEditor editing={messageEditing} t={t} />

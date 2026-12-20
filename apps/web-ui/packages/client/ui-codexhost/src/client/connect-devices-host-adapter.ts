@@ -11,6 +11,7 @@ import {
   remotePeerEnableRelayResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
+  remotePeerSetLocalNameResultSchema,
   remotePeerTestResultSchema,
   remotePeerUpgradeResultSchema,
   webAccessStateSchema,
@@ -24,6 +25,7 @@ import {
   type RemotePeerEnableRelayResult,
   type RemotePeerPairingReport,
   type RemotePeerRemoveResult,
+  type RemotePeerSetLocalNameResult,
   type RemotePeerSyncLinksParams,
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
@@ -88,6 +90,7 @@ export interface ConnectDevicesAccessTokenApi {
 
 export interface ConnectDevicesRemotePeersApi {
   list(options?: { refreshLatest?: boolean }): Promise<RemotePeerListResultWithSsh>;
+  setLocalName(name: string | null): Promise<RemotePeerSetLocalNameResult>;
   upgrade(input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult>;
   add(input: RemotePeerAddParams): Promise<{
     peer: RemotePeerSummaryWithSsh;
@@ -215,6 +218,10 @@ export function createDesktopConnectDevicesHostAdapter(
             REMOTE_PEERS_METHODS.list,
             options?.refreshLatest ? { refreshLatest: true } : {},
           ),
+        ),
+      setLocalName: async (name) =>
+        remotePeerSetLocalNameResultSchema.parse(
+          await call(REMOTE_PEERS_METHODS.setLocalName, { name }),
         ),
       upgrade: async (input) =>
         remotePeerUpgradeResultSchema.parse(

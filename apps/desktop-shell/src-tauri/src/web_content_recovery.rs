@@ -49,7 +49,8 @@ impl WebContentRecovery {
     pub(crate) fn decide(
         &mut self,
         page: &Page,
-        last_login: Option<&Url>,
+        home_login: Option<&Url>,
+        active_origin: Option<&Url>,
         current_url: Option<&Url>,
         now: Instant,
     ) -> RecoveryAction {
@@ -78,9 +79,11 @@ impl WebContentRecovery {
         match page {
             Page::Dormant | Page::Hibernated => RecoveryAction::Ignore,
             Page::Web => {
-                if current_url.is_some_and(|url| classify(url, last_login) == Navigation::Web) {
+                if current_url
+                    .is_some_and(|url| classify(url, home_login, active_origin) == Navigation::Web)
+                {
                     RecoveryAction::ReloadCurrentWeb
-                } else if let Some(login) = last_login {
+                } else if let Some(login) = home_login {
                     RecoveryAction::NavigateWebLogin(login.clone())
                 } else {
                     RecoveryAction::RestartWeb
@@ -110,13 +113,14 @@ mod tests {
         let start = Instant::now();
 
         assert_eq!(
-            recovery.decide(&Page::Web, Some(&login), Some(&live_session), start),
+            recovery.decide(&Page::Web, Some(&login), None, Some(&live_session), start),
             RecoveryAction::ReloadCurrentWeb
         );
         assert_eq!(
             recovery.decide(
                 &Page::Web,
                 Some(&login),
+                None,
                 Some(&blank),
                 start + Duration::from_secs(1)
             ),
@@ -126,6 +130,7 @@ mod tests {
             recovery.decide(
                 &Page::Web,
                 Some(&login),
+                None,
                 Some(&untrusted),
                 start + Duration::from_secs(2)
             ),
@@ -134,13 +139,14 @@ mod tests {
 
         let mut fresh = WebContentRecovery::new();
         assert_eq!(
-            fresh.decide(&Page::Web, None, None, start),
+            fresh.decide(&Page::Web, None, None, None, start),
             RecoveryAction::RestartWeb
         );
         assert_eq!(
             fresh.decide(
                 &Page::Loading(Status::Reconnecting, None),
                 Some(&login),
+                None,
                 None,
                 start + Duration::from_secs(1)
             ),
@@ -149,6 +155,7 @@ mod tests {
         assert_eq!(
             fresh.decide(
                 &Page::Onboarding,
+                None,
                 None,
                 None,
                 start + Duration::from_secs(2)
@@ -169,6 +176,7 @@ mod tests {
                 recovery.decide(
                     &Page::Web,
                     Some(&login),
+                    None,
                     Some(&live_session),
                     start + Duration::from_secs(i as u64),
                 ),
@@ -180,6 +188,7 @@ mod tests {
             recovery.decide(
                 &Page::Web,
                 Some(&login),
+                None,
                 Some(&live_session),
                 start + Duration::from_secs(10),
             ),
@@ -192,6 +201,7 @@ mod tests {
                 &Page::Loading(Status::Error, Some(CRASH_LOOP_ERROR_MESSAGE.into())),
                 Some(&login),
                 None,
+                None,
                 start + Duration::from_secs(11),
             ),
             RecoveryAction::Ignore
@@ -203,6 +213,7 @@ mod tests {
             recovery.decide(
                 &Page::Web,
                 Some(&login),
+                None,
                 Some(&live_session),
                 start + Duration::from_secs(12),
             ),
@@ -222,6 +233,7 @@ mod tests {
                 recovery.decide(
                     &Page::Web,
                     Some(&login),
+                    None,
                     Some(&live_session),
                     start + Duration::from_secs(i as u64),
                 ),
@@ -231,7 +243,13 @@ mod tests {
 
         let after_window = start + CRASH_LOOP_WINDOW + Duration::from_secs(1);
         assert_eq!(
-            recovery.decide(&Page::Web, Some(&login), Some(&live_session), after_window),
+            recovery.decide(
+                &Page::Web,
+                Some(&login),
+                None,
+                Some(&live_session),
+                after_window
+            ),
             RecoveryAction::ReloadCurrentWeb
         );
     }
@@ -249,6 +267,7 @@ mod tests {
                     recovery.decide(
                         &page,
                         Some(&login),
+                        None,
                         Some(&live_session),
                         start + Duration::from_secs(i as u64),
                     ),
@@ -262,6 +281,7 @@ mod tests {
             recovery.decide(
                 &Page::Web,
                 Some(&login),
+                None,
                 Some(&live_session),
                 start + Duration::from_secs(10),
             ),
@@ -281,6 +301,7 @@ mod tests {
                 recovery.decide(
                     &Page::Web,
                     Some(&login),
+                    None,
                     Some(&live_session),
                     start + Duration::from_secs(i as u64),
                 ),
@@ -291,6 +312,7 @@ mod tests {
             recovery.decide(
                 &Page::Web,
                 Some(&login),
+                None,
                 Some(&live_session),
                 start + Duration::from_secs(10),
             ),
@@ -303,6 +325,7 @@ mod tests {
             recovery.decide(
                 &Page::Web,
                 Some(&login),
+                None,
                 Some(&live_session),
                 start + Duration::from_secs(11),
             ),
@@ -315,6 +338,7 @@ mod tests {
             recovery.decide(
                 &Page::Web,
                 Some(&login),
+                None,
                 Some(&live_session),
                 start + CRASH_LOOP_WINDOW + Duration::from_secs(1),
             ),

@@ -942,11 +942,13 @@ export function GroupChatPage({
     [summaryIslandState.activeShiftReserve],
   );
 
-  const handleLoadEarlier = useCallback(() => {
+  const handleLoadEarlier = useCallback((): Promise<boolean> => {
     const currentRoomId = roomRef.current?.roomId;
-    if (currentRoomId !== undefined) {
-      void groupStore.loadOlderMessages(currentRoomId).catch(() => undefined);
-    }
+    if (currentRoomId === undefined) return Promise.resolve(true);
+    return groupStore.loadOlderMessages(currentRoomId).then(
+      () => true,
+      () => false,
+    );
   }, [groupStore]);
 
   const handleJumpThread = useCallback(
@@ -1061,6 +1063,7 @@ export function GroupChatPage({
             content: item.content,
             ...(item.attachments.length > 0 ? { attachments: [...item.attachments] } : {}),
             ...(item.replyToSeq === undefined ? {} : { replyToSeq: item.replyToSeq }),
+            ...(item.replyWake === false ? { replyWake: false } : {}),
             ...(item.private === true ? { private: true } : {}),
           });
         },
@@ -1082,6 +1085,23 @@ export function GroupChatPage({
     );
   }, [room, sessionList, sessionStatuses, queueSnapshot.awakenedVersion, groupStore]);
 
+  const resolveReplyToMemberId = useCallback(
+    (
+      targetRoomId: string,
+      replyToSeq?: number,
+      explicitMemberId?: string,
+      replyWake?: boolean,
+    ): string | undefined => {
+      if (replyWake === false) return undefined;
+      if (explicitMemberId !== undefined) return explicitMemberId;
+      if (replyToSeq === undefined) return undefined;
+      const roomMessages = groupStore.store.getSnapshot().messagesByRoom[targetRoomId];
+      const matched = roomMessages?.find((msg) => msg.seq === replyToSeq);
+      return matched?.senderType === "agent" ? matched.senderMemberId : undefined;
+    },
+    [groupStore],
+  );
+
   const recentlyAwakenedMemberIds = useMemo(() => {
     if (room === undefined) return undefined;
     const base = groupStore.messageQueue.getRecentlyAwakenedMemberIds(room.roomId);
@@ -1090,6 +1110,13 @@ export function GroupChatPage({
     const sendingEval = evaluateGroupMessageWaitState({
       room,
       content: sendingItem.content,
+      replyToMemberId: resolveReplyToMemberId(
+        room.roomId,
+        sendingItem.replyToSeq,
+        sendingItem.replyToMemberId,
+        sendingItem.replyWake,
+      ),
+      replyWake: sendingItem.replyWake,
       sessionList,
       sessionStatuses,
     });
@@ -1106,6 +1133,7 @@ export function GroupChatPage({
     sessionList,
     sessionStatuses,
     groupStore,
+    resolveReplyToMemberId,
   ]);
   const recentlyAwakenedRef = useRef(recentlyAwakenedMemberIds);
   recentlyAwakenedRef.current = recentlyAwakenedMemberIds;
@@ -1119,6 +1147,13 @@ export function GroupChatPage({
     const evaluation = evaluateGroupMessageWaitState({
       room,
       content: head.content,
+      replyToMemberId: resolveReplyToMemberId(
+        room.roomId,
+        head.replyToSeq,
+        head.replyToMemberId,
+        head.replyWake,
+      ),
+      replyWake: head.replyWake,
       sessionList,
       sessionStatuses,
       recentlyAwakenedMemberIds,
@@ -1145,6 +1180,7 @@ export function GroupChatPage({
     sessionStatuses,
     recentlyAwakenedMemberIds,
     dispatchQueuedItem,
+    resolveReplyToMemberId,
   ]);
 
   const handleSend = useCallback(
@@ -1155,10 +1191,18 @@ export function GroupChatPage({
         roomRef.current?.roomId === currentRoomId
           ? roomRef.current
           : groupStore.store.getSnapshot().rooms.find((item) => item.roomId === currentRoomId);
+      const replyToMemberId = resolveReplyToMemberId(
+        currentRoomId,
+        payload.replyToSeq,
+        payload.replyToMemberId,
+        payload.replyWake,
+      );
       if (targetRoom !== undefined) {
         const evaluation = evaluateGroupMessageWaitState({
           room: targetRoom,
           content: payload.content,
+          replyToMemberId,
+          replyWake: payload.replyWake,
           sessionList: sessionListRef.current,
           sessionStatuses: sessionStatusesRef.current,
           recentlyAwakenedMemberIds:
@@ -1176,6 +1220,8 @@ export function GroupChatPage({
             ...(payload.attachments?.length ? { attachments: [...payload.attachments] } : {}),
             ...(payload.annotations?.length ? { annotations: payload.annotations } : {}),
             ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+            ...(replyToMemberId === undefined ? {} : { replyToMemberId }),
+            ...(payload.replyWake === false ? { replyWake: false } : {}),
             ...(payload.private === true ? { private: true } : {}),
           });
           groupStore.messageQueue.resumeRoom(currentRoomId);
@@ -1187,19 +1233,21 @@ export function GroupChatPage({
         content: payload.content,
         ...(payload.attachments?.length ? { attachments: [...payload.attachments] } : {}),
         ...(payload.replyToSeq === undefined ? {} : { replyToSeq: payload.replyToSeq }),
+        ...(payload.replyWake === false ? { replyWake: false } : {}),
         ...(payload.private === true ? { private: true } : {}),
       });
       groupStore.messageQueue.resumeRoom(currentRoomId);
     },
-    [groupStore, postGroupMessage],
+    [groupStore, postGroupMessage, resolveReplyToMemberId],
   );
 
   const willQueueForContent = useCallback(
-    (content: string): boolean => {
+    (content: string, replyToMemberId?: string): boolean => {
       if (room === undefined) return false;
       return evaluateGroupMessageWaitState({
         room,
         content,
+        replyToMemberId,
         sessionList,
         sessionStatuses,
         recentlyAwakenedMemberIds,

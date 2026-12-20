@@ -1105,13 +1105,7 @@ export const SessionNodeItem = memo(
             titlePrefix={
               hideTitlePrefix
                 ? undefined
-                : !expanded && collapseStyle === "summary" && descendantCount > 0
-                  ? renderSlot(
-                      "sidebar.session.row.titlePrefix",
-                      { sessionId: node.id },
-                      { exclude: "codexhost.roleBadge" },
-                    )
-                  : renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })
+                : renderSlot("sidebar.session.row.titlePrefix", { sessionId: node.id })
             }
             title={title}
             onIdentityClick={
@@ -1226,15 +1220,6 @@ export const SessionNodeItem = memo(
             node={node}
             count={descendantCount}
             title={title}
-            roleBadge={
-              hideTitlePrefix
-                ? undefined
-                : renderSlot(
-                    "sidebar.session.row.titlePrefix",
-                    { sessionId: node.id },
-                    { only: "codexhost.roleBadge" },
-                  )
-            }
             toggle={() => toggle(node.id, true, childGroupId)}
             t={t}
           />

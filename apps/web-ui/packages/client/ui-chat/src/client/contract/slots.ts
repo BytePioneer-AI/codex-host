@@ -23,6 +23,7 @@ import type {
   CommandNode,
   CompactionSummaryNode,
   ConversationLocationDataStore,
+  ConversationMessageRevealRequest,
   ConversationTurnDataMap,
   ConversationGroupData,
   GroupKey,
@@ -98,7 +99,7 @@ export interface OpenFileOptions {
 export interface TurnTailOwnerProps {
   turn: TurnLocation;
   seq: number;
-  openFile: (path: string) => void;
+  openFile: (path: string, options?: OpenFileOptions) => void;
 }
 
 /** Owner currency of finalized-assistant actions. */
@@ -372,6 +373,8 @@ export interface ReadOnlyChatOwnerProps {
   /** Load full diffs for one displayed Turn when its summary omits inline hunks. */
   readonly loadTurnDiffs?:
     ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
+  /** Append one completed assistant reply to the parent session's main draft without sending. */
+  readonly bringToMain?: ((text: string) => boolean) | undefined;
   readonly loadImage: MessageImageLoader;
   readonly topBanner?: ReactNode;
   readonly hasOlder?: boolean;
@@ -395,6 +398,7 @@ export interface ChatNodeOwnerProps {
   inspectCall: ((callId: ToolCallId) => void) | undefined;
   forkAt?: ((seq: number) => Promise<void>) | undefined;
   handoffAt?: ((seq: number) => void) | undefined;
+  bringToMain?: ((text: string) => boolean) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   messageEditing?: SentMessageEditing | undefined;
   messageRewind?: MessageRewindController | undefined;
@@ -454,11 +458,10 @@ export type CommandRowProps = PropsRuntime<"conversation.chat.commandview">;
 /** Shared Chat store handle. */
 export type ChatStore = ReturnType<typeof createChatStore>;
 
-/** In-memory reader position resilient to transcript reflow. */
+/** In-memory row-level reader position (`null` in the store means following tail). */
 export interface ChatScrollPosition {
   readonly anchorKey: string;
-  readonly anchorTop: number;
-  readonly scrollTop: number;
+  readonly offsetInRow: number;
 }
 
 /** Business callbacks injected into the Chat view. */
@@ -471,6 +474,8 @@ export interface ChatViewInjected {
     browserAvailable: ObservableSnapshot<boolean>;
     /** Pending cross-Harness handoff modal open request initiated outside ChatView. */
     handoffRequest: ObservableSnapshot<ChatHandoffModalRequest | null>;
+    /** Pending semantic message-reveal request (e.g. from Global Search). */
+    messageRevealRequest: ObservableSnapshot<ConversationMessageRevealRequest | null>;
   };
   keyedHooks: {
     /** Resolve the stable source for one Chat Node key. */
@@ -517,6 +522,7 @@ export interface ChatViewInjected {
   handoffGroupBindings?: (() => ChatHandoffGroupBindingsState) | undefined;
   loadHandoffGroupBindings?: (() => Promise<readonly ChatHandoffGroupBinding[]>) | undefined;
   clearHandoffRequest: (seq: number) => void;
+  clearMessageRevealRequest: (seq: number) => void;
   loadModelCatalog?: (() => Promise<ModelCatalog>) | undefined;
   loadHandoffRoles?: (() => Promise<readonly AgentRole[]>) | undefined;
   editMessage?: ((seq: number, text: string) => Promise<SentMessageEditReceipt>) | undefined;

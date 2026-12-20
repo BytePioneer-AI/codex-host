@@ -33,28 +33,63 @@ class MockResizeObserver {
   disconnect() {}
 }
 
-function makeTouchEvent(
-  type: "touchstart" | "touchmove" | "touchend",
-  target: EventTarget,
+class FakeDOMMatrixReadOnly {
+  m41: number;
+  constructor(transform: string) {
+    const match = /matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+)/.exec(transform);
+    this.m41 = match ? Number(match[1]) : 0;
+  }
+}
+
+function makePointerEvent(
+  type: "pointerdown" | "pointermove" | "pointerup" | "pointercancel",
   clientX: number,
   clientY: number,
   timeStamp: number,
-): TouchEvent {
-  const touch = { identifier: 1, clientX, clientY, target } as unknown as Touch;
-  const event = new Event(type, { bubbles: true, cancelable: true }) as TouchEvent;
-  Object.defineProperty(event, "touches", {
+  options: {
+    pointerId?: number;
+    pointerType?: string;
+    isPrimary?: boolean;
+    button?: number;
+  } = {},
+): PointerEvent {
+  const event = new Event(type, { bubbles: true, cancelable: true }) as PointerEvent;
+  Object.defineProperty(event, "pointerId", {
     configurable: true,
-    value: type === "touchend" ? [] : [touch],
+    value: options.pointerId ?? 1,
   });
-  Object.defineProperty(event, "changedTouches", {
+  Object.defineProperty(event, "pointerType", {
     configurable: true,
-    value: [touch],
+    value: options.pointerType ?? "touch",
   });
-  Object.defineProperty(event, "timeStamp", {
+  Object.defineProperty(event, "isPrimary", {
     configurable: true,
-    value: timeStamp,
+    value: options.isPrimary ?? true,
   });
+  Object.defineProperty(event, "button", {
+    configurable: true,
+    value: options.button ?? 0,
+  });
+  Object.defineProperty(event, "clientX", { configurable: true, value: clientX });
+  Object.defineProperty(event, "clientY", { configurable: true, value: clientY });
+  Object.defineProperty(event, "timeStamp", { configurable: true, value: timeStamp });
   return event;
+}
+
+function withSyncRaf<T>(fn: () => T): T {
+  const rafOrig = globalThis.requestAnimationFrame;
+  const cafOrig = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    cb(0);
+    return 1;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+  try {
+    return fn();
+  } finally {
+    globalThis.requestAnimationFrame = rafOrig;
+    globalThis.cancelAnimationFrame = cafOrig;
+  }
 }
 
 describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
@@ -64,6 +99,7 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
   beforeEach(() => {
     reducedMotion = false;
     (globalThis as Record<string, unknown>).ResizeObserver = MockResizeObserver;
+    (globalThis as Record<string, unknown>).DOMMatrixReadOnly = FakeDOMMatrixReadOnly;
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
       writable: true,
@@ -89,6 +125,37 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
     frame.setAttribute("data-sidebar-collapsed", "");
     frame.getBoundingClientRect = () =>
       ({ width: 390, height: 844, left: 0, top: 0, right: 390, bottom: 844 }) as DOMRect;
+
+    const activeNonPassiveTouchMoves = new Set<EventListenerOrEventListenerObject>();
+    const totalNonPassiveTouchMoveAdds = { count: 0 };
+    const origAdd = frame.addEventListener.bind(frame);
+    const origRemove = frame.removeEventListener.bind(frame);
+    frame.addEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | AddEventListenerOptions,
+    ) => {
+      if (
+        type === "touchmove" &&
+        listener !== null &&
+        typeof options === "object" &&
+        options.passive === false
+      ) {
+        activeNonPassiveTouchMoves.add(listener);
+        totalNonPassiveTouchMoveAdds.count += 1;
+      }
+      origAdd(type, listener, options);
+    }) as typeof frame.addEventListener;
+    frame.removeEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject | null,
+      options?: boolean | EventListenerOptions,
+    ) => {
+      if (type === "touchmove" && listener !== null) {
+        activeNonPassiveTouchMoves.delete(listener);
+      }
+      origRemove(type, listener, options);
+    }) as typeof frame.removeEventListener;
 
     const stage = document.createElement("div");
     stage.setAttribute("data-phone-stage", "");
@@ -142,6 +209,8 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
       panel,
       header,
       dockBody,
+      activeNonPassiveTouchMoves,
+      totalNonPassiveTouchMoveAdds,
       stageAnimate,
       backdropAnimate,
       headerAnimate,
@@ -217,39 +286,195 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
   });
 
   it("supports swipe-to-close from both rightbar content and exposed left peek (.phoneBackdrop)", () => {
-    const f = createFixture(true);
-    const rafOrig = globalThis.requestAnimationFrame;
-    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-      cb(0);
-      return 1;
-    }) as typeof requestAnimationFrame;
+    withSyncRaf(() => {
+      const f = createFixture(true);
+      try {
+        // Swipe right starting on the exposed left peek (.phoneBackdrop).
+        f.backdrop.dispatchEvent(makePointerEvent("pointerdown", 20, 200, 100));
+        f.backdrop.dispatchEvent(makePointerEvent("pointermove", 120, 202, 130));
+        f.backdrop.dispatchEvent(makePointerEvent("pointerup", 220, 202, 160));
+
+        expect(f.onExpandedChange).toHaveBeenCalledWith(false);
+        expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+        f.stageAnimate.created.at(-1)?.onfinish?.();
+        expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+
+        // Re-open, then swipe right starting on the rightbar surface itself.
+        f.binding.setExpanded(true);
+        f.stageAnimate.created.at(-1)?.onfinish?.();
+        expect(f.stage.getAttribute("data-phone-stage-active")).toBe("right");
+
+        f.onExpandedChange.mockClear();
+        f.dockBody.dispatchEvent(makePointerEvent("pointerdown", 140, 200, 300));
+        f.dockBody.dispatchEvent(makePointerEvent("pointermove", 240, 202, 330));
+        f.dockBody.dispatchEvent(makePointerEvent("pointerup", 340, 202, 360));
+
+        expect(f.onExpandedChange).toHaveBeenCalledWith(false);
+        expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+        f.stageAnimate.created.at(-1)?.onfinish?.();
+        expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+      } finally {
+        f.binding.dispose();
+      }
+    });
+  });
+
+  it("registers no resting non-passive touchmove listener on frame when closed or vertically scrolling", () => {
+    const f = createFixture(false);
     try {
-      // Swipe right starting on the exposed left peek (.phoneBackdrop).
-      f.backdrop.dispatchEvent(makeTouchEvent("touchstart", f.backdrop, 20, 200, 100));
-      f.frame.dispatchEvent(makeTouchEvent("touchmove", f.backdrop, 120, 202, 130));
-      f.frame.dispatchEvent(makeTouchEvent("touchend", f.backdrop, 220, 202, 160));
+      expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+      expect(f.totalNonPassiveTouchMoveAdds.count).toBe(0);
 
-      expect(f.onExpandedChange).toHaveBeenCalledWith(false);
-      f.stageAnimate.created.at(-1)?.onfinish?.();
-      expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+      // Vertical drag yields cleanly on pointercancel with zero blocking touchmove registered.
+      f.chat.dispatchEvent(makePointerEvent("pointerdown", 220, 300, 100));
+      f.chat.dispatchEvent(makePointerEvent("pointermove", 218, 314, 116));
+      f.chat.dispatchEvent(makePointerEvent("pointercancel", 218, 322, 124));
 
-      // Re-open, then swipe right starting on the rightbar surface itself.
-      f.binding.setExpanded(true);
-      f.stageAnimate.created.at(-1)?.onfinish?.();
-      expect(f.stage.getAttribute("data-phone-stage-active")).toBe("right");
-
-      f.onExpandedChange.mockClear();
-      f.dockBody.dispatchEvent(makeTouchEvent("touchstart", f.dockBody, 140, 200, 300));
-      f.frame.dispatchEvent(makeTouchEvent("touchmove", f.dockBody, 240, 202, 330));
-      f.frame.dispatchEvent(makeTouchEvent("touchend", f.dockBody, 340, 202, 360));
-
-      expect(f.onExpandedChange).toHaveBeenCalledWith(false);
-      f.stageAnimate.created.at(-1)?.onfinish?.();
+      expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+      expect(f.totalNonPassiveTouchMoveAdds.count).toBe(0);
+      expect(f.onExpandedChange).not.toHaveBeenCalled();
       expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
     } finally {
-      globalThis.requestAnimationFrame = rafOrig;
       f.binding.dispose();
     }
+  });
+
+  it("opens from mid-page left swipe and releases temporary touchmove lock on pointerup", () => {
+    withSyncRaf(() => {
+      const f = createFixture(false);
+      try {
+        f.chat.dispatchEvent(makePointerEvent("pointerdown", 240, 320, 100));
+        f.chat.dispatchEvent(makePointerEvent("pointermove", 234, 321, 110));
+        expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+        expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+
+        f.chat.dispatchEvent(makePointerEvent("pointermove", 120, 324, 130));
+        expect(f.stage.getAttribute("data-phone-stage-active")).toBe("right");
+        expect(f.paintCalls.at(-1)).toEqual({ offset: 270, visible: true });
+
+        f.chat.dispatchEvent(makePointerEvent("pointerup", 20, 324, 160));
+        expect(f.onExpandedChange).toHaveBeenCalledWith(true);
+        expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+      } finally {
+        f.binding.dispose();
+      }
+    });
+  });
+
+  it("re-grabs mid-flight close animation, allows direction reversal, and keeps vertical scroll unblocked", () => {
+    withSyncRaf(() => {
+      const f = createFixture(true);
+      try {
+        f.binding.setExpanded(false);
+        expect(f.stageAnimate.created).toHaveLength(1);
+
+        // Vertical scroll on chat while closing yields on pointercancel without cancelling the slide.
+        f.chat.dispatchEvent(makePointerEvent("pointerdown", 200, 300, 100));
+        f.chat.dispatchEvent(makePointerEvent("pointercancel", 200, 320, 116));
+        expect(f.stageAnimate.created[0]!.cancel).not.toHaveBeenCalled();
+
+        // Re-grab mid-flight horizontally from chat when panel is visually halfway closed (195px).
+        const origGetComputedStyle = window.getComputedStyle;
+        vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element) => {
+          if (el === f.header) {
+            return { transform: "matrix(1, 0, 0, 1, 195, 0)" } as CSSStyleDeclaration;
+          }
+          return origGetComputedStyle(el);
+        });
+
+        f.chat.dispatchEvent(makePointerEvent("pointerdown", 260, 300, 200));
+        f.chat.dispatchEvent(makePointerEvent("pointermove", 248, 301, 215));
+        expect(f.stageAnimate.created[0]!.cancel).toHaveBeenCalledTimes(1);
+        expect(f.paintCalls.at(-1)).toEqual({ offset: 195, visible: true });
+
+        // Reverse direction back right past halfway and release -> stays closed.
+        f.chat.dispatchEvent(makePointerEvent("pointermove", 320, 301, 250));
+        f.chat.dispatchEvent(makePointerEvent("pointerup", 350, 301, 280));
+        expect(f.onExpandedChange).not.toHaveBeenCalled();
+        expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+      } finally {
+        f.binding.dispose();
+      }
+    });
+  });
+
+  it("cancels on multi-touch, respects protected targets, and suppresses trailing click after drag", () => {
+    withSyncRaf(() => {
+      const f = createFixture(false);
+      try {
+        // Multi-touch cancels active drag without opening rightbar.
+        f.chat.dispatchEvent(makePointerEvent("pointerdown", 260, 300, 100, { pointerId: 1 }));
+        f.chat.dispatchEvent(makePointerEvent("pointermove", 180, 302, 120, { pointerId: 1 }));
+        expect(f.stage.getAttribute("data-phone-stage-active")).toBe("right");
+
+        f.chat.dispatchEvent(
+          makePointerEvent("pointerdown", 140, 320, 130, { pointerId: 2, isPrimary: false }),
+        );
+        expect(f.onExpandedChange).not.toHaveBeenCalled();
+        expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+        f.chat.dispatchEvent(makePointerEvent("pointerup", 180, 302, 140, { pointerId: 1 }));
+        f.chat.dispatchEvent(
+          makePointerEvent("pointerup", 140, 320, 145, { pointerId: 2, isPrimary: false }),
+        );
+        f.stageAnimate.created.at(-1)?.onfinish?.();
+        expect(f.stage.hasAttribute("data-phone-stage-active")).toBe(false);
+
+        // Wide horizontally scrollable table / code block must not open rightbar.
+        const wideTable = document.createElement("div");
+        wideTable.style.overflowX = "auto";
+        Object.defineProperty(wideTable, "scrollWidth", { configurable: true, value: 900 });
+        Object.defineProperty(wideTable, "clientWidth", { configurable: true, value: 320 });
+        f.chat.append(wideTable);
+
+        wideTable.dispatchEvent(makePointerEvent("pointerdown", 260, 300, 200));
+        wideTable.dispatchEvent(makePointerEvent("pointermove", 120, 300, 230));
+        wideTable.dispatchEvent(makePointerEvent("pointerup", 40, 300, 260));
+        expect(f.onExpandedChange).not.toHaveBeenCalled();
+
+        // Active text selection must not open rightbar.
+        const selectionSpy = vi
+          .spyOn(document, "getSelection")
+          .mockReturnValue({ isCollapsed: false } as Selection);
+        f.chat.dispatchEvent(makePointerEvent("pointerdown", 260, 300, 300));
+        f.chat.dispatchEvent(makePointerEvent("pointermove", 120, 300, 330));
+        f.chat.dispatchEvent(makePointerEvent("pointerup", 40, 300, 360));
+        expect(f.onExpandedChange).not.toHaveBeenCalled();
+        selectionSpy.mockRestore();
+
+        // Open rightbar, drag backdrop slightly and release back open -> trailing click suppressed.
+        f.binding.setExpanded(true);
+        f.stageAnimate.created.at(-1)?.onfinish?.();
+        f.onExpandedChange.mockClear();
+
+        f.backdrop.dispatchEvent(makePointerEvent("pointerdown", 20, 200, 400));
+        f.backdrop.dispatchEvent(makePointerEvent("pointermove", 60, 201, 420));
+        f.backdrop.dispatchEvent(makePointerEvent("pointerup", 24, 201, 450));
+        expect(f.onExpandedChange).not.toHaveBeenCalled();
+
+        const trailingClick = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          detail: 1,
+        });
+        f.backdrop.dispatchEvent(trailingClick);
+        expect(trailingClick.defaultPrevented).toBe(true);
+        expect(f.onExpandedChange).not.toHaveBeenCalled();
+
+        // Fresh tap on backdrop closes normally.
+        f.backdrop.dispatchEvent(makePointerEvent("pointerdown", 20, 200, 500));
+        f.backdrop.dispatchEvent(makePointerEvent("pointerup", 20, 200, 520));
+        const freshClick = new MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          detail: 1,
+        });
+        f.backdrop.dispatchEvent(freshClick);
+        expect(freshClick.defaultPrevented).toBe(false);
+        expect(f.onExpandedChange).toHaveBeenCalledWith(false);
+      } finally {
+        f.binding.dispose();
+      }
+    });
   });
 
   it("respects prefers-reduced-motion without launching WAAPI animations", () => {
@@ -296,5 +521,24 @@ describe("bindPhoneRightbarMotion (fullscreen iOS Navigation Push)", () => {
     f.binding.dispose();
     expect(f.stage.getAttribute("data-phone-stage-active")).toBe("left");
     expect(f.stage.style.transform).toBe("translate3d(316px, 0, 0) scale(0.955)");
+  });
+
+  it("ignores bubbling lostpointercapture from a touched descendant when frame claims pointer capture", () => {
+    withSyncRaf(() => {
+      const f = createFixture(false);
+      try {
+        f.chat.dispatchEvent(makePointerEvent("pointerdown", 280, 260, 100, { pointerId: 31 }));
+        f.chat.dispatchEvent(makePointerEvent("pointermove", 250, 261, 116, { pointerId: 31 }));
+        f.chat.dispatchEvent(
+          makePointerEvent("lostpointercapture", 220, 261, 132, { pointerId: 31 }),
+        );
+        f.chat.dispatchEvent(makePointerEvent("pointermove", 120, 261, 160, { pointerId: 31 }));
+        f.chat.dispatchEvent(makePointerEvent("pointerup", 80, 261, 190, { pointerId: 31 }));
+        expect(f.onExpandedChange).toHaveBeenCalledWith(true);
+        expect(f.activeNonPassiveTouchMoves.size).toBe(0);
+      } finally {
+        f.binding.dispose();
+      }
+    });
   });
 });

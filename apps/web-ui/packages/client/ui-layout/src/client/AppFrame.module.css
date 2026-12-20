@@ -694,6 +694,15 @@
     inset 1px 0 0 rgb(255 255 255 / 0.08);
 }
 
+/* Keep vertical conversation scrolling and pinch-zoom on the compositor while
+   letting horizontal mid-content swipes stay in Pointer Events without
+   cancelling into browser pan-x. Horizontally scrollable descendants keep
+   native pan-x scrolling inside their own scrollport. */
+.frame[data-phone] :global([data-conversation-scroll]),
+.frame[data-phone] :global([data-group-timeline-scroll]) {
+  touch-action: pan-y pinch-zoom;
+}
+
 /* Tap-to-close dim veil rides inside .phoneStage so it scales and clips to the
    card's rounded silhouette without a second transform layer. */
 .phoneBackdrop {
@@ -705,6 +714,7 @@
   padding: 0;
   background: rgb(15 17 21 / 0.13);
   -webkit-tap-highlight-color: transparent;
+  touch-action: none;
   visibility: hidden;
   opacity: 0;
   will-change: opacity;

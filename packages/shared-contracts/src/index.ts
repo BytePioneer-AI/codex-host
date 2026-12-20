@@ -3,6 +3,7 @@ export * from "./state-vector.js";
 export * from "./native-codex-goal.js";
 export * from "./thread-catalog.js";
 export * from "./related-threads.js";
+export * from "./subagent-identity.js";
 export * from "./watch-sets.js";
 export * from "./thread-tree-watch.js";
 export * from "./thread-groups-watch.js";
@@ -46,6 +47,7 @@ export {
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
   WEB_OPEN_METHOD,
+  WEB_THREAD_PROGRESS_PROJECTION,
   webToolOutputPreviews,
   type WebConnectDevicesAllowedMethod,
   type WebToolOutputPreview,
@@ -142,6 +144,9 @@ export {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   type GroupsRpcMethod,
   groupMemberThreadKey,
   hasPrivateGroupInput,
@@ -769,6 +774,11 @@ export {
   remotePeerShareOriginSchema,
   remotePeerSummarySchema,
   remotePeerListResultSchema,
+  remotePeerSetLocalNameParamsSchema,
+  remotePeerSetLocalNameResultSchema,
+  remotePeerSwitchTargetParamsSchema,
+  remotePeerSwitchTargetUnavailableReasonSchema,
+  remotePeerSwitchTargetResultSchema,
   remotePeerAddParamsSchema,
   remotePeerIntroducedSshTargetSchema,
   remotePeerSshPrepareParamsSchema,
@@ -870,6 +880,11 @@ export {
   type RemotePeerShareOrigin,
   type RemotePeerSummary,
   type RemotePeerListResult,
+  type RemotePeerSetLocalNameParams,
+  type RemotePeerSetLocalNameResult,
+  type RemotePeerSwitchTargetParams,
+  type RemotePeerSwitchTargetUnavailableReason,
+  type RemotePeerSwitchTargetResult,
   type RemotePeerAddParams,
   type RemotePeerIntroducedSshTarget,
   type RemotePeerSshPrepareParams,

@@ -1,7 +1,7 @@
 /**
  * Unified Plugins workspace backed by the shared Host (`codexhost/extensions/*`).
  *
- * Designed with Kettu-inspired clarity: centered reading column, title row with direct Create and
+ * Designed for clarity: centered reading column, title row with direct Create and
  * Import actions, single sticky navigation bar (All / Installed | business categories + compact
  * search + Filter popover + More menu), Featured 3-column showcase cards, borderless 2-column
  * community rows, cross-mount snapshot caching, SWR catalog hydration, and non-blank fading icons.

@@ -5053,6 +5053,29 @@ describe("Relay v2 Add Computer minimal UI state machine", () => {
       assert.equal(store.get("codexhost.relayV2.activeHost.v1"), undefined);
       assert.equal(JSON.parse(store.get("codexhost.relayV2.hosts.v1")).length, 1);
 
+      // listSavedHosts never exposes access keys; connectSavedHost switches directly without host chooser.
+      const listedBefore = bridge.listSavedHosts();
+      assert.equal(listedBefore.length, 1);
+      assert.equal(listedBefore[0].name, "Office Mac Studio");
+      assert.equal("key" in listedBefore[0], false);
+      const replaced = [];
+      const origWindow = globalThis.window;
+      globalThis.window = { location: { replace: (href) => replaced.push(href) } };
+      app.appMounted = true;
+      try {
+        assert.equal(bridge.connectSavedHost("3vgt64az1234567890", "https://ws.chost.dev"), true);
+        assert.equal(
+          JSON.parse(store.get("codexhost.relayV2.activeHost.v1")).hostId,
+          "3vgt64az1234567890",
+        );
+        assert.deepEqual(replaced, ["/"]);
+        assert.equal(bridge.connectSavedHost("nonexistent-host", "https://ws.chost.dev"), false);
+      } finally {
+        globalThis.window = origWindow;
+        app.appMounted = false;
+      }
+      bridge.switchHost();
+
       // Ephemeral signOut for same hostId must NOT delete the previously saved host entry.
       app.connect({
         relayUrl: "https://ws.chost.dev",

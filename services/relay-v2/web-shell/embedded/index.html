@@ -8660,6 +8660,8 @@ return Boolean(app.noSw);
 },
 disconnect: () => app.switchHost(),
 switchHost: () => app.switchHost(),
+listSavedHosts: () => app.listSavedHostsForBridge(),
+connectSavedHost: (hostId, relayUrl) => app.connectSavedHost(hostId, relayUrl),
 signOut: () => app.signOut(),
 updateCurrentHostKey: (nextSecret) => app.updateCurrentHostKey(nextSecret),
 getCurrentHostName: () =>
@@ -8747,6 +8749,82 @@ if (!hashProfile) return false;
 const customLabel =
 Boolean(hashProfile.label) && !isDefaultGeneratedLabel(hashProfile.label, hashProfile.hostId);
 const saved = upsertHost({ ...hashProfile, customLabel });
+if (this.appMounted) {
+this._stopQrScanner();
+this._stopCountdown();
+this._stopBeams();
+saveActiveHostRef(saved);
+if (this.session) {
+this.session.close();
+this.session = null;
+}
+if (this.swBridge) {
+this.swBridge.unbind();
+this.swBridge = null;
+}
+this.noSw = false;
+window.location.replace("/");
+return true;
+}
+this.connect(saved);
+return true;
+}
+listSavedHostsForBridge() {
+const active = this.activeProfile;
+const saved = loadSavedHosts().map((host) => ({
+hostId: host.hostId,
+relayUrl: host.relayUrl,
+name: host.label?.trim() || shortHostLabel(host.hostId),
+...(host.platform ? { platform: host.platform } : {}),
+active: Boolean(active && active.hostId === host.hostId && active.relayUrl === host.relayUrl),
+}));
+if (
+active &&
+!saved.some((item) => item.hostId === active.hostId && item.relayUrl === active.relayUrl)
+) {
+saved.unshift({
+hostId: active.hostId,
+relayUrl: active.relayUrl,
+name: active.label?.trim() || shortHostLabel(active.hostId),
+...(active.platform ? { platform: active.platform } : {}),
+active: true,
+});
+}
+return saved;
+}
+connectSavedHost(hostId, relayUrl) {
+const targetHostId = typeof hostId === "string" ? hostId.trim() : "";
+const targetRelayUrl = typeof relayUrl === "string" ? relayUrl.trim() : "";
+if (!targetHostId) return false;
+const saved = loadSavedHosts().find(
+(host) =>
+host.hostId === targetHostId && (!targetRelayUrl || host.relayUrl === targetRelayUrl),
+);
+if (!saved) return false;
+if (
+this.activeProfile &&
+this.activeProfile.hostId === saved.hostId &&
+this.activeProfile.relayUrl === saved.relayUrl
+) {
+return true;
+}
+this._stopQrScanner();
+this._stopCountdown();
+this._stopBeams();
+saveActiveHostRef(saved);
+if (this.session) {
+this.session.close();
+this.session = null;
+}
+if (this.swBridge) {
+this.swBridge.unbind();
+this.swBridge = null;
+}
+this.noSw = false;
+if (this.appMounted) {
+window.location.replace("/");
+return true;
+}
 this.connect(saved);
 return true;
 }

@@ -242,14 +242,12 @@ export function ThreadTreeSummary({
   node,
   count,
   title,
-  roleBadge,
   toggle,
   t,
 }: {
   node: SessionNode;
   count: number;
   title: string;
-  roleBadge?: ReactNode;
   toggle: () => void;
   t: WorkspaceBrowserProps["t"];
 }) {
@@ -288,9 +286,6 @@ export function ThreadTreeSummary({
         toggle();
       }}
     >
-      {roleBadge !== undefined && roleBadge !== null && (
-        <span className={css.summaryRole}>{roleBadge}</span>
-      )}
       <ThreadTreeSummaryContent count={count} activity={activity} t={t} />
     </button>
   );

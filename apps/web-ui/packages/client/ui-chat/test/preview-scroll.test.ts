@@ -299,9 +299,9 @@ describe("attachPreviewScroll", () => {
     let attachment!: ReturnType<typeof attachPreviewScroll>;
     const loadEarlier = vi.fn(async () => {
       attachment.setLoadingOlder(true);
+      // Resolve with no window progress while loadingOlder is still true, mimicking
+      // Session.loadOlder() catching a failure before React commits loadingOlder=false.
       await Promise.resolve();
-      // Mimic Session.loadOlder() swallowing a failure while React commits loadingOlder=false later.
-      queueMicrotask(() => attachment.setLoadingOlder(false));
     });
 
     attachment = attachPreviewScroll({
@@ -317,7 +317,11 @@ describe("attachPreviewScroll", () => {
     source.set(makeWindow([4, 5], 2, "replace", true));
     viewport.renderTurns([4, 5]);
     viewport.flushFrames();
-    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    // Let loadEarlier settle and let restoreDepth resume while loadingOlder is still true.
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
+    // Now commit loadingOlder=false as React would on the subsequent flush.
+    attachment.setLoadingOlder(false);
+    for (let i = 0; i < 4; i += 1) await Promise.resolve();
     viewport.flushFrames();
 
     expect(loadEarlier).toHaveBeenCalledTimes(1);

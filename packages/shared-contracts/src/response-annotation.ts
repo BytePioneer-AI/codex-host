@@ -18,6 +18,8 @@ export interface ResponseAnnotation {
   readonly annotation?: string;
   /** Optional source speaker name (used by Group Chat). */
   readonly from?: string;
+  /** Optional source Thread or conversation ID (e.g. a Side Chat ID). */
+  readonly sourceId?: string;
   /** Optional source message sequence number (used by Group Chat). */
   readonly seq?: number;
 }
@@ -57,10 +59,11 @@ export const RESPONSE_ANNOTATIONS_GUIDANCE =
  */
 export function formatResponseAnnotations(annotations: readonly ResponseAnnotation[]): string {
   if (annotations.length === 0) return "";
-  const payload = annotations.map(({ text, annotation, from, seq }) => ({
+  const payload = annotations.map(({ text, annotation, from, sourceId, seq }) => ({
     text,
     ...(annotation === undefined ? {} : { annotation }),
     ...(typeof from === "string" && from.length > 0 ? { from } : {}),
+    ...(typeof sourceId === "string" && sourceId.length > 0 ? { sourceId } : {}),
     ...(typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? { seq } : {}),
   }));
   return (
@@ -177,17 +180,20 @@ function parseAnnotationJson(json: string): readonly ResponseAnnotation[] {
   const annotations: ResponseAnnotation[] = [];
   for (const entry of parsed) {
     if (!isRecord(entry)) return [];
-    const { text: value, annotation, from, seq } = entry;
+    const { text: value, annotation, from, sourceId, seq } = entry;
     if (typeof value !== "string" || value.length === 0) return [];
     if (annotation !== undefined && (typeof annotation !== "string" || annotation.length === 0))
       return [];
     if (from !== undefined && (typeof from !== "string" || from.length === 0)) return [];
+    if (sourceId !== undefined && (typeof sourceId !== "string" || sourceId.length === 0))
+      return [];
     if (seq !== undefined && (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq <= 0))
       return [];
     annotations.push({
       text: value,
       ...(annotation === undefined ? {} : { annotation }),
       ...(from === undefined ? {} : { from }),
+      ...(sourceId === undefined ? {} : { sourceId }),
       ...(seq === undefined ? {} : { seq }),
     });
   }

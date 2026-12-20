@@ -74,6 +74,14 @@ import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import { useImeGuard } from "./ime-guard.ts";
 import type { GroupStore } from "./store.ts";
 import {
+  applyRemoteWorkspace,
+  draftWorktreeBlockReason,
+  needsRemoteWorkspaceUpdate,
+  remoteDraftDirectory,
+  remoteDraftTarget,
+  resolveRemoteWorkspaceCwd,
+} from "./remote-draft-workspace.ts";
+import {
   groupMemberPermissionKey,
   useMixedGroupMemberPermissionModes,
   type GroupMemberPermissionTarget,
@@ -91,7 +99,6 @@ interface DraftMember {
   readonly hostDisplayName?: string | undefined;
   readonly hostColor?: string | undefined;
   readonly cwd?: string | undefined;
-  readonly cwdLabel?: string | undefined;
   readonly roleSlug?: string | undefined;
   readonly roleAvatar?: RoleAvatarRef | undefined;
   readonly roleAccent?: RoleAccentColor | undefined;
@@ -416,14 +423,17 @@ function GroupEditorModalContent({
     [activeRemoteHostId, remoteWorkspacesForHost],
   );
 
-  const activeRemoteCwd = useMemo(() => {
-    if (isRemoteRoom) return effectiveLocalCwd;
-    if (!activeRemoteHostId) return "";
-    if (Object.prototype.hasOwnProperty.call(remoteCwdByHost, activeRemoteHostId)) {
-      return remoteCwdByHost[activeRemoteHostId] ?? "";
-    }
-    return activeHostWorkspaces[0]?.path ?? "";
-  }, [isRemoteRoom, effectiveLocalCwd, activeRemoteHostId, remoteCwdByHost, activeHostWorkspaces]);
+  const activeRemoteCwd = isRemoteRoom
+    ? effectiveLocalCwd
+    : activeRemoteHostId === undefined
+      ? ""
+      : resolveRemoteWorkspaceCwd(remoteCwdByHost[activeRemoteHostId], activeHostWorkspaces);
+  const pendingWorkspaceUpdates =
+    !isRemoteRoom && activeRemoteHostId !== undefined
+      ? selected.filter((draft) =>
+          needsRemoteWorkspaceUpdate(draft, activeRemoteHostId, activeRemoteCwd),
+        ).length
+      : 0;
 
   const effectiveCwd = activeRemoteHostId !== undefined ? activeRemoteCwd : effectiveLocalCwd;
 
@@ -471,6 +481,8 @@ function GroupEditorModalContent({
   const [leaderDraftKey, setLeaderDraftKey] = useState<string | null>(null);
   const leaderRadioGroupName = useId();
   const [submitting, setSubmitting] = useState(false);
+  const [reviewedRemoteTargets, setReviewedRemoteTargets] = useState<string | null>(null);
+  const rosterRef = useRef<HTMLElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [existingVisibleLimit, setExistingVisibleLimit] = useState(60);
   const [loadingMoreExisting, setLoadingMoreExisting] = useState(false);
@@ -520,6 +532,7 @@ function GroupEditorModalContent({
     setLeaderModeEnabled(false);
     setLeaderDraftKey(null);
     setSubmitting(false);
+    setReviewedRemoteTargets(null);
     setError(null);
     setExistingVisibleLimit(60);
     setLoadingMoreExisting(false);
@@ -808,24 +821,6 @@ function GroupEditorModalContent({
     effectiveCwd,
     inspectionFor,
   ]);
-
-  // Clear previously toggled worktree flags only after inspection settles and confirms worktree is unsupported.
-  useEffect(() => {
-    setSelected((prev) => {
-      let changed = false;
-      const next = prev.map((item) => {
-        if (!item.worktree || item.kind === "existing") return item;
-        const itemHostId = draftHostIdFor(item);
-        const itemCwd = draftCwdFor(item);
-        const inspection = inspectionFor(itemHostId, itemCwd);
-        if (inspection.status !== "ready") return item;
-        if (canUseWorktreeFor(itemHostId, itemCwd)) return item;
-        changed = true;
-        return { ...item, worktree: false };
-      });
-      return changed ? next : prev;
-    });
-  }, [inspectionFor, canUseWorktreeFor, draftHostIdFor, draftCwdFor]);
 
   const existingThreadIds = useMemo(() => {
     const set = new Set<string>();
@@ -1195,14 +1190,12 @@ function GroupEditorModalContent({
     if (isRemoteRoom || activeRemoteHostId === undefined) return {};
     const peer = remotePeersByHostId.get(activeRemoteHostId);
     const cwd = activeRemoteCwd.trim();
-    const matchedWs = activeHostWorkspaces.find((ws) => (ws.path ?? "") === cwd);
-    const cwdLabel = cwd.length > 0 ? matchedWs?.title || workspaceTitleOf(cwd) || cwd : undefined;
     return {
       hostId: activeRemoteHostId,
       hostDisplayName:
         peer?.displayName ?? remotePeerIdFromHostId(activeRemoteHostId) ?? activeRemoteHostId,
       ...(peer?.color !== undefined ? { hostColor: peer.color } : {}),
-      ...(cwd.length > 0 ? { cwd, cwdLabel } : {}),
+      ...(cwd ? { cwd } : {}),
     };
   };
 
@@ -1340,15 +1333,7 @@ function GroupEditorModalContent({
       const itemHostId = draftHostIdFor(item);
       const itemCwd = draftCwdFor(item);
       const itemWorktreeAllowed = canUseWorktreeFor(itemHostId, itemCwd);
-      const mixedRemoteFields =
-        !isRemoteRoom && item.hostId !== undefined
-          ? {
-              hostId: item.hostId,
-              ...(item.kind !== "existing" && item.cwd && item.cwd.trim().length > 0
-                ? { cwd: item.cwd.trim() }
-                : {}),
-            }
-          : {};
+      const mixedRemoteFields = remoteDraftTarget(item);
 
       if (item.kind === "role" && item.roleSlug !== undefined) {
         return {
@@ -1416,6 +1401,15 @@ function GroupEditorModalContent({
     });
   }, [isRemoteRoom, selected, remotePeersByHostId, remotePeersLoaded]);
 
+  const remoteTargets = selected.flatMap((item) => {
+    const target = remoteDraftTarget(item);
+    if (!target) return [];
+    return [[item.key, target, item.worktree]];
+  });
+  const remoteTargetReview = remoteTargets.length > 0 ? JSON.stringify(remoteTargets) : null;
+  const confirmingRemoteTargets =
+    remoteTargetReview !== null && reviewedRemoteTargets === remoteTargetReview;
+
   const handleSubmit = async (): Promise<void> => {
     if (submitting || remotePeerOffline) return;
     if (selected.length === 0) {
@@ -1429,6 +1423,25 @@ function GroupEditorModalContent({
           name: offlineDraft.displayName.trim() || offlineDraft.defaultName,
           host: peer?.displayName ?? offlineDraft.hostDisplayName ?? offlineDraft.hostId ?? "",
         }),
+      );
+      return;
+    }
+
+    for (const item of selected) {
+      if (item.kind === "existing" || !item.worktree) continue;
+      const itemCwd = draftCwdFor(item);
+      const blockReason = draftWorktreeBlockReason(
+        inspectionFor(draftHostIdFor(item), itemCwd),
+        itemCwd,
+      );
+      if (blockReason === null) continue;
+      setError(
+        t(
+          blockReason === "checking"
+            ? "editor.worktreeSubmitChecking"
+            : "editor.worktreeSubmitUnsupported",
+          { name: item.displayName.trim() || item.defaultName },
+        ),
       );
       return;
     }
@@ -1448,6 +1461,13 @@ function GroupEditorModalContent({
           name: invalidMember.displayName.trim() || invalidMember.defaultName,
         }),
       );
+      return;
+    }
+
+    if (remoteTargetReview !== null && !confirmingRemoteTargets) {
+      setError(null);
+      setReviewedRemoteTargets(remoteTargetReview);
+      rosterRef.current?.scrollIntoView({ block: "start" });
       return;
     }
 
@@ -1553,7 +1573,7 @@ function GroupEditorModalContent({
       onKeyDownCapture={(e) => {
         if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !ime.isComposing(e) && canSubmit) {
           e.preventDefault();
-          void handleSubmit();
+          if (!e.repeat) void handleSubmit();
         }
       }}
     >
@@ -1809,44 +1829,69 @@ function GroupEditorModalContent({
                 )}
               </div>
             ) : tab !== "existing" ? (
-              <div className={css.remoteWorkspaceBar} data-group-editor-remote-workspace="">
-                <span className={css.remoteWorkspaceLabel}>
-                  {t("editor.remoteWorkspace", { host: activeRemotePeer.displayName })}
-                </span>
-                <SelectField
-                  size="sm"
-                  className={css.remoteWorkspaceSelect}
-                  value={activeRemoteCwd}
-                  ariaLabel={t("editor.remoteWorkspace", { host: activeRemotePeer.displayName })}
-                  disabled={submitting}
-                  options={[
-                    {
-                      value: "",
-                      label: t("editor.remoteWorkspaceAuto", {
-                        host: activeRemotePeer.displayName,
+              <>
+                <div className={css.remoteWorkspaceBar} data-group-editor-remote-workspace="">
+                  <span className={css.remoteWorkspaceLabel}>
+                    {t("editor.remoteWorkspace", { host: activeRemotePeer.displayName })}
+                  </span>
+                  <SelectField
+                    size="sm"
+                    className={css.remoteWorkspaceSelect}
+                    value={activeRemoteCwd}
+                    ariaLabel={t("editor.remoteWorkspace", { host: activeRemotePeer.displayName })}
+                    disabled={submitting}
+                    options={[
+                      {
+                        value: "",
+                        label: t("editor.remoteWorkspaceAuto", {
+                          host: activeRemotePeer.displayName,
+                        }),
+                        description: t("editor.remoteWorkspaceAutoDesc", {
+                          host: activeRemotePeer.displayName,
+                        }),
+                      },
+                      ...activeHostWorkspaces.map((ws) => {
+                        const cwd = ws.path ?? "";
+                        const label = ws.title || workspaceTitleOf(cwd) || cwd;
+                        return {
+                          value: cwd,
+                          label,
+                          ...(cwd && cwd !== label ? { description: cwd } : {}),
+                        };
                       }),
-                      description: t("editor.remoteWorkspaceAutoDesc", {
-                        host: activeRemotePeer.displayName,
-                      }),
-                    },
-                    ...activeHostWorkspaces.map((ws) => {
-                      const cwd = ws.path ?? "";
-                      const label = ws.title || workspaceTitleOf(cwd) || cwd;
-                      return {
-                        value: cwd,
-                        label,
-                        ...(cwd && cwd !== label ? { description: cwd } : {}),
-                      };
-                    }),
-                  ]}
-                  onChange={(nextCwd) => {
-                    setRemoteCwdByHost((prev) => ({
-                      ...prev,
-                      [activeRemoteHostId]: nextCwd,
-                    }));
-                  }}
-                />
-              </div>
+                    ]}
+                    onChange={(nextCwd) => {
+                      setRemoteCwdByHost((prev) => ({
+                        ...prev,
+                        [activeRemoteHostId]: nextCwd,
+                      }));
+                    }}
+                  />
+                </div>
+                {pendingWorkspaceUpdates > 0 && (
+                  <div className={css.remoteWorkspaceBar}>
+                    <span className={css.remoteWorkspaceNotice} role="status">
+                      {t("editor.remoteWorkspacePending", {
+                        count: String(pendingWorkspaceUpdates),
+                      })}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className={css.remoteWorkspaceApply}
+                      disabled={submitting}
+                      onClick={() => {
+                        setError(null);
+                        setSelected((prev) =>
+                          applyRemoteWorkspace(prev, activeRemoteHostId, activeRemoteCwd),
+                        );
+                      }}
+                    >
+                      {t("editor.remoteWorkspaceApply")}
+                    </Button>
+                  </div>
+                )}
+              </>
             ) : null)}
 
           <div className={css.pickerToolbar}>
@@ -2187,6 +2232,7 @@ function GroupEditorModalContent({
 
         {/* Right Column: Selected Roster / Current Member Management */}
         <aside
+          ref={rosterRef}
           className={css.rosterColumn}
           aria-label={
             isManageMode ? t("editor.currentMembersHeading") : t("editor.selectedHeading")
@@ -2316,7 +2362,8 @@ function GroupEditorModalContent({
                   chosenPermission !== "" && selectedPermissionMode === undefined;
                 const showPermission = Boolean(memberModes?.length) || permissionUnavailable;
                 const showWorktree =
-                  item.kind !== "existing" && canUseWorktreeFor(itemHostId, itemCwd);
+                  item.kind !== "existing" &&
+                  (canUseWorktreeFor(itemHostId, itemCwd) || item.worktree);
 
                 const permissionControlNode = showPermission ? (
                   <SelectField<"" | HarnessPermissionModeId>
@@ -2453,23 +2500,20 @@ function GroupEditorModalContent({
                 }
 
                 const normalizedHostName = (itemHostName ?? "").trim().toLowerCase();
-                const showDraftCwdTag =
-                  item.kind !== "existing" &&
-                  Boolean(item.cwdLabel) &&
-                  (!showDraftHostPill ||
-                    item.cwdLabel!.trim().toLowerCase() !== normalizedHostName);
+                const remoteDirectory = isRemoteRoom
+                  ? item.kind !== "existing"
+                    ? itemCwd
+                    : undefined
+                  : remoteDraftDirectory(item, t("editor.remoteDraftAutoDirectory"));
                 const showDraftWorkspaceTag =
                   item.kind === "existing" &&
                   Boolean(item.workspaceLabel) &&
                   (!showDraftHostPill ||
                     item.workspaceLabel!.trim().toLowerCase() !== normalizedHostName);
                 const showDraftMetaRow =
-                  showDraftHostPill ||
-                  item.kind !== "harness" ||
-                  showDraftCwdTag ||
-                  showDraftWorkspaceTag;
+                  showDraftHostPill || item.kind !== "harness" || showDraftWorkspaceTag;
                 const hasSecondaryRow = paramEntries.length > 0;
-                const isCompactCard = !hasSecondaryRow && !showDraftMetaRow;
+                const isCompactCard = !hasSecondaryRow && !showDraftMetaRow && !remoteDirectory;
                 const showHeadControls = showWorktree || (mode === "create" && leaderModeEnabled);
 
                 return (
@@ -2619,16 +2663,19 @@ function GroupEditorModalContent({
                             {item.roleModelLabel}
                           </span>
                         )}
-                        {showDraftCwdTag && item.cwdLabel && (
-                          <span className={css.metaSubtleTag} title={item.cwd}>
-                            {item.cwdLabel}
-                          </span>
-                        )}
                         {showDraftWorkspaceTag && item.workspaceLabel && (
                           <span className={css.metaSubtleTag} title={item.workspaceLabel}>
                             {item.workspaceLabel}
                           </span>
                         )}
+                      </div>
+                    )}
+
+                    {remoteDirectory && (
+                      <div className={css.draftDirectory} dir="auto">
+                        {showWorktree && item.worktree
+                          ? t("editor.remoteDraftWorktreeDirectory", { path: remoteDirectory })
+                          : remoteDirectory}
                       </div>
                     )}
 
@@ -2730,8 +2777,10 @@ function GroupEditorModalContent({
       </div>
 
       {/* Footer */}
-      <div className={css.footer}>
-        <span className={css.footerNote}>{footerNote}</span>
+      <div className={clsx(css.footer, confirmingRemoteTargets && css.footerReview)}>
+        <span className={css.footerNote} role="status">
+          {confirmingRemoteTargets ? t("editor.remoteWorkspaceReview") : footerNote}
+        </span>
         <div className={css.footerActions}>
           {isManageMode && selected.length === 0 ? (
             <button
@@ -2758,7 +2807,9 @@ function GroupEditorModalContent({
                 disabled={!canSubmit}
                 onClick={() => void handleSubmit()}
               >
-                {primaryCtaLabel}
+                {remoteTargetReview !== null && !confirmingRemoteTargets && !submitting
+                  ? t("editor.remoteWorkspaceReviewButton")
+                  : primaryCtaLabel}
               </button>
             </>
           )}

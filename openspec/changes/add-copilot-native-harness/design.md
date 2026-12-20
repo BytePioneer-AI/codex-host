@@ -35,7 +35,7 @@ Desktop / 公共委派
 
 使用 `CopilotClient`、`RuntimeConnection.forStdio({ path })`，显式选择发现的 CLI，设置 `mode: "copilot-cli"`。SDK 管理 RPC 编解码和原生回调，插件只做契约适配。该模式及显式连接接口来自 [官方 Types](https://github.com/github/copilot-sdk/blob/v1.0.25/nodejs/src/types.ts) 和 [Client](https://github.com/github/copilot-sdk/blob/v1.0.25/nodejs/src/client.ts)。
 
-Paseo 当前采用 `copilot --acp`，说明 ACP 是可行传输，但不能替代对 Copilot 原生身份、配置和历史的验证。此方案使用原生接口减少协议转换，直接使用 SDK 暴露的历史与权限能力。首次不引入 ACP 双栈、FFI 或共享常驻服务；遇到缺口先判断具体原生方法是否可用，不静默换协议。
+ACP（`copilot --acp`）虽然是可行传输，但不能替代对 Copilot 原生身份、配置和历史的验证。此方案使用原生接口减少协议转换，直接使用 SDK 暴露的历史与权限能力。首次不引入 ACP 双栈、FFI 或共享常驻服务；遇到缺口先判断具体原生方法是否可用，不静默换协议。
 
 一个可写公共 Session 拥有一个独立 Client/CLI 进程；检查使用短期 Client。这样 cwd、环境、认证覆盖和关闭归属明确，代价是并发 Thread 的进程开销。空闲释放沿用 Host 公共机制。
 

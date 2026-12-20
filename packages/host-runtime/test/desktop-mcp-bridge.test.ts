@@ -775,6 +775,115 @@ process.stdout.write(JSON.stringify(process.argv.includes("features.plugins=fals
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "re-resolves an updated codex-app-tools version when the registered cache directory is emptied before initialize",
+  async () => {
+    const root = await realpath(await mkdtemp(path.join(tmpdir(), "desktop-app-tools-refresh-")));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const oldPluginDir = path.join(
+      root,
+      "plugins/cache/openai-bundled/codex-app-tools/26.1215.40051",
+    );
+    const newPluginDir = path.join(
+      root,
+      "plugins/cache/openai-bundled/codex-app-tools/26.1215.41732",
+    );
+    const writeFixturePlugin = async (pluginDir: string, versionTag: string) => {
+      const scriptsDir = path.join(pluginDir, "scripts");
+      await mkdir(scriptsDir, { recursive: true });
+      const launcher = path.join(scriptsDir, "launch_codex_app_tools_mcp");
+      const serverScript = path.join(pluginDir, "server.mjs");
+      await writeFile(launcher, '#!/bin/sh\nset -eu\nexec "$CODEX_MCP_NODE_PATH" "$@"\n', {
+        mode: 0o700,
+      });
+      await writeFile(
+        serverScript,
+        `import { createInterface } from "node:readline";
+for await (const line of createInterface({ input: process.stdin })) {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        protocolVersion: "2025-11-25",
+        capabilities: { tools: {} },
+        serverInfo: { name: "codex-app-tools-fixture", version: ${JSON.stringify(versionTag)} },
+      },
+    }) + "\\n");
+  } else if (message.method === "tools/list") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { tools: [{ name: "read_thread", inputSchema: { type: "object", properties: {} } }] },
+    }) + "\\n");
+  } else if (message.method === "tools/call") {
+    const value = { version: ${JSON.stringify(versionTag)}, cwd: process.cwd(), argv: process.argv.slice(1) };
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value },
+    }) + "\\n");
+  }
+}
+`,
+      );
+      return { launcher, serverScript };
+    };
+
+    const oldPlugin = await writeFixturePlugin(oldPluginDir, "26.1215.40051");
+    const bridge = await createDesktopMcpBridge({
+      nodeReplPath: path.join(root, "missing-node-repl"),
+      runtimePath: fileURLToPath(new URL("../dist/release-main.js", import.meta.url)),
+      environment: {
+        ...process.env,
+        CODEX_HOME: root,
+        CODEX_APP_TOOLS_PIPE_PATH: "/tmp/codex-app-tools/fixture.sock",
+      },
+    });
+    if (!bridge) throw new Error("App-tools bridge unavailable");
+    cleanup.push(() => bridge.close());
+
+    const rewritten = await rewriteServerConfig(bridge, {
+      command: oldPlugin.launcher,
+      args: ["./server.mjs", "--interaction-client-id", "client-1"],
+      cwd: oldPluginDir,
+      env: { CODEX_APP_TOOLS_DEFERRED: "1" },
+      env_vars: ["CODEX_APP_TOOLS_PIPE_PATH", "CODEX_MCP_NODE_PATH", "PATH"],
+    });
+    expect(rewritten.command).toBe(process.execPath);
+    const clientArgs = rewritten.args as string[];
+
+    // Simulate Codex Desktop updating codex-app-tools asynchronously and emptying the old dir.
+    await rm(path.join(oldPluginDir, "scripts"), { recursive: true, force: true });
+    await rm(path.join(oldPluginDir, "server.mjs"), { force: true });
+    const newPlugin = await writeFixturePlugin(newPluginDir, "26.1215.41732");
+
+    const client = new Client({ name: "app-tools-refresh-test", version: "1" });
+    const transport = new StreamableHTTPClientTransport(new URL(String(clientArgs[2])), {
+      requestInit: { headers: { Authorization: String(clientArgs[3]) } },
+    });
+    cleanup.push(() => client.close());
+    await client.connect(transport as Transport);
+    const call = await client.callTool({ name: "read_thread", arguments: {} });
+    expect(call.structuredContent).toEqual({
+      version: "26.1215.41732",
+      cwd: newPluginDir,
+      argv: [newPlugin.serverScript, "--interaction-client-id", "client-1"],
+    });
+
+    // Subsequent sessions on the same profile reuse the refreshed path even if no longer valid.
+    await rm(path.join(newPluginDir, "scripts"), { recursive: true, force: true });
+    await rm(path.join(newPluginDir, "server.mjs"), { force: true });
+    const failingClient = new Client({ name: "app-tools-missing-test", version: "1" });
+    const failingTransport = new StreamableHTTPClientTransport(new URL(String(clientArgs[2])), {
+      requestInit: { headers: { Authorization: String(clientArgs[3]) } },
+    });
+    cleanup.push(() => failingClient.close());
+    await expect(failingClient.connect(failingTransport as Transport)).rejects.toThrow();
+  },
+);
+
 it("bridges Windows Desktop browser and app-tools definitions from trusted runtimes", async () => {
   const f = await windowsDesktopBridgeFixture();
   const bridge = await createDesktopMcpBridge({

@@ -401,7 +401,14 @@ export class ChThreadHistory extends ChThreadView {
         if (isStale()) return;
         this.ensureCurrent();
         this.pagination.cursor = recent.nextCursor;
-        this.update({ ...thread, turns: chronological }, snapshot?.activeTurnId);
+        this.update(
+          {
+            ...thread,
+            turns: chronological,
+            codexhostProgress: snapshot?.threadProgress,
+          },
+          snapshot?.activeTurnId,
+        );
         this.loaded = true;
       } else {
         await this.prewarmImages?.(descending);
@@ -424,6 +431,7 @@ export class ChThreadHistory extends ChThreadView {
           {
             ...thread,
             turns: nextTurns,
+            codexhostProgress: snapshot?.threadProgress,
           },
           snapshot?.activeTurnId,
         );

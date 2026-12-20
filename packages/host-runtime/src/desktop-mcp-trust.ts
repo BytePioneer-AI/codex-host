@@ -1,6 +1,7 @@
-import { realpathSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { tryCompareExtensionVersions } from "@codexhost/shared-contracts";
 import {
   DESKTOP_APP_TOOLS_PIPE_ENV,
   DESKTOP_BROWSER_ACCESS_ENV,
@@ -29,6 +30,10 @@ export interface DesktopMcpTrust {
   resolveTrustedAppToolsServer(
     definition: DesktopMcpServerDefinition,
   ): TrustedAppToolsInvocation | undefined;
+  refreshTrustedAppToolsServer(
+    current: TrustedAppToolsInvocation,
+    envVars: readonly string[],
+  ): TrustedAppToolsInvocation | undefined;
 }
 
 export interface DesktopMcpTrustOptions {
@@ -50,13 +55,28 @@ export function comparableDesktopPath(value: string, platform: NodeJS.Platform):
   return stripWindowsExtendedPrefix(value).replace(/\//gu, "\\").toLowerCase();
 }
 
-function canonicalExistingPath(value: string, platform: NodeJS.Platform): string | undefined {
-  try {
-    const resolved = realpathSync(value);
-    return platform === "win32" ? stripWindowsExtendedPrefix(resolved) : resolved;
-  } catch {
-    return undefined;
+function canonicalExistingPath(
+  value: string,
+  platform: NodeJS.Platform,
+  kind?: "file" | "directory",
+): string | undefined {
+  const candidates =
+    platform === "win32" && value.startsWith("\\\\?\\")
+      ? [stripWindowsExtendedPrefix(value), value]
+      : [value];
+  for (const candidate of candidates) {
+    try {
+      if (kind !== undefined) {
+        const stat = statSync(candidate);
+        if (kind === "directory" ? !stat.isDirectory() : !stat.isFile()) return undefined;
+      }
+      const resolved = realpathSync.native(candidate);
+      return platform === "win32" ? stripWindowsExtendedPrefix(resolved) : resolved;
+    } catch {
+      // Retry with the verbatim extended-length path when MAX_PATH rejects the stripped form.
+    }
   }
+  return undefined;
 }
 
 function sameDesktopPath(left: string, right: string, platform: NodeJS.Platform): boolean {
@@ -73,6 +93,53 @@ function isDirectory(value: string): boolean {
 
 function isSafePluginVersion(value: string | undefined): value is string {
   return value !== undefined && /^[a-zA-Z0-9._-]+$/u.test(value) && value !== "." && value !== "..";
+}
+
+function appToolsCacheRoot(
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const codexHome = environment.CODEX_HOME ?? path.join(environment.HOME ?? homedir(), ".codex");
+  return canonicalExistingPath(
+    path.join(codexHome, "plugins", "cache", "openai-bundled", "codex-app-tools"),
+    platform,
+    "directory",
+  );
+}
+
+function appToolsPathsExist(
+  invocation: TrustedAppToolsInvocation,
+  platform: NodeJS.Platform,
+  isWindowsShell: boolean,
+): boolean {
+  const [scriptPath, entrypoint] = isWindowsShell
+    ? [invocation.args[4], invocation.args[5]]
+    : [invocation.command, invocation.args[0]];
+  return (
+    canonicalExistingPath(invocation.cwd, platform, "directory") !== undefined &&
+    scriptPath !== undefined &&
+    entrypoint !== undefined &&
+    canonicalExistingPath(scriptPath, platform, "file") !== undefined &&
+    canonicalExistingPath(entrypoint, platform, "file") !== undefined
+  );
+}
+
+function selectLatestSafeAppToolsVersion(candidates: readonly string[]): string | undefined {
+  if (candidates.length === 0) return undefined;
+  let best = candidates[0]!;
+  let tied = false;
+  for (let index = 1; index < candidates.length; index += 1) {
+    const candidate = candidates[index]!;
+    const comparison = tryCompareExtensionVersions(candidate, best);
+    if (comparison === null) return undefined;
+    if (comparison > 0) {
+      best = candidate;
+      tied = false;
+    } else if (comparison === 0) {
+      tied = true;
+    }
+  }
+  return tied ? undefined : best;
 }
 
 function managedNodeReplCandidates(environment: NodeJS.ProcessEnv, runtimePath: string): string[] {
@@ -442,15 +509,63 @@ export function createDesktopMcpTrust(options: DesktopMcpTrustOptions): DesktopM
     resolveTrustedAppToolsServer(definition) {
       if (!environment[DESKTOP_APP_TOOLS_PIPE_ENV]) return undefined;
       if (!definition.env_vars.includes(DESKTOP_APP_TOOLS_PIPE_ENV)) return undefined;
-      const codexHome =
-        environment.CODEX_HOME ?? path.join(environment.HOME ?? homedir(), ".codex");
       try {
-        const cacheRoot = canonicalExistingPath(
-          path.join(codexHome, "plugins", "cache", "openai-bundled", "codex-app-tools"),
-          platform,
-        );
+        const cacheRoot = appToolsCacheRoot(environment, platform);
         if (!cacheRoot) return undefined;
         return resolveTrustedAppToolsServer(definition, platform, cacheRoot, environment);
+      } catch {
+        return undefined;
+      }
+    },
+    refreshTrustedAppToolsServer(current, envVars) {
+      const isWindowsShell =
+        platform === "win32" &&
+        resolveWindowsSystemCommandShell(current.command, environment) !== undefined;
+      if (appToolsPathsExist(current, platform, isWindowsShell)) return current;
+      if (!environment[DESKTOP_APP_TOOLS_PIPE_ENV]) return undefined;
+      if (!envVars.includes(DESKTOP_APP_TOOLS_PIPE_ENV)) return undefined;
+      if (isWindowsShell && current.args.length < 6) return undefined;
+      try {
+        const cacheRoot = appToolsCacheRoot(environment, platform);
+        if (!cacheRoot) return undefined;
+        const scriptFile = isWindowsShell
+          ? "launch_codex_app_tools_mcp.cmd"
+          : "launch_codex_app_tools_mcp";
+        const versions: string[] = [];
+        for (const entry of readdirSync(cacheRoot, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !isSafePluginVersion(entry.name)) continue;
+          const candidateDir = path.join(cacheRoot, entry.name);
+          if (
+            canonicalExistingPath(
+              path.join(candidateDir, "scripts", scriptFile),
+              platform,
+              "file",
+            ) &&
+            canonicalExistingPath(path.join(candidateDir, "server.mjs"), platform, "file")
+          ) {
+            versions.push(entry.name);
+          }
+        }
+        const selected = selectLatestSafeAppToolsVersion(versions);
+        if (!selected) return undefined;
+        const candidateDir = path.join(cacheRoot, selected);
+        const candidate: DesktopMcpServerDefinition = {
+          command: isWindowsShell
+            ? current.command
+            : path.join(candidateDir, "scripts", scriptFile),
+          args: isWindowsShell
+            ? [
+                ...current.args.slice(0, 4),
+                `./scripts/${scriptFile}`,
+                "./server.mjs",
+                ...current.args.slice(6),
+              ]
+            : ["./server.mjs", ...current.args.slice(1)],
+          cwd: candidateDir,
+          env: {},
+          env_vars: [...envVars],
+        };
+        return resolveTrustedAppToolsServer(candidate, platform, cacheRoot, environment);
       } catch {
         return undefined;
       }

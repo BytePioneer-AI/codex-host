@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { Bell, BellOff } from "lucide-react";
 import { composeAnnotatedMessage } from "@codexhost/shared-contracts/annotations";
 import { GROUP_MEMBER_MENTION_ALL_TARGET } from "@codexhost/shared-contracts/group-chat";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
@@ -76,6 +77,7 @@ import {
   resolveReplyPolicySelectionId,
   serializeMentionDraft,
   type ComposerMentionSpan,
+  type GroupReplyTargetResolution,
   type LatestPolicyQueue,
   type MentionDraft,
   type PendingReplyPolicy,
@@ -99,6 +101,8 @@ export interface GroupComposerSendPayload {
   readonly attachments?: readonly GroupAttachment[];
   readonly annotations?: readonly GroupDraftAnnotation[];
   readonly replyToSeq?: number;
+  readonly replyToMemberId?: string;
+  readonly replyWake?: boolean;
   readonly private?: boolean;
 }
 
@@ -114,7 +118,8 @@ export interface GroupComposerProps {
   readonly runningMemberIds?: ReadonlySet<string> | undefined;
   readonly stoppingAll?: boolean | undefined;
   readonly queueDock?: ReactNode | undefined;
-  readonly willQueueForContent?: ((content: string) => boolean) | undefined;
+  readonly willQueueForContent?:
+    ((content: string, replyToMemberId?: string) => boolean) | undefined;
   readonly onStopAll?: (() => void) | undefined;
   readonly onClearReply: () => void;
   readonly onRevealAnnotation?: ((annotation: GroupDraftAnnotation) => void) | undefined;
@@ -353,6 +358,7 @@ export const GroupComposer = memo(function GroupComposer({
   const [localError, setLocalError] = useState<string | null>(null);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
   const [privateMode, setPrivateMode] = useState(false);
+  const [replyWake, setReplyWake] = useState(true);
   const [replyMenuOpen, setReplyMenuOpen] = useState(false);
   const [pendingPolicy, setPendingPolicy] = useState<PendingReplyPolicy | null>(null);
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
@@ -373,6 +379,8 @@ export const GroupComposer = memo(function GroupComposer({
   roomRef.current = room;
   const privateModeRef = useRef(privateMode);
   privateModeRef.current = privateMode;
+  const replyWakeRef = useRef(replyWake);
+  replyWakeRef.current = replyWake;
   const membersByRoomRef = useRef<Map<string, readonly GroupMember[]>>(new Map());
   membersByRoomRef.current.set(room.roomId, room.members);
   const replyTargetRef = useRef(effectiveReplyTarget);
@@ -385,10 +393,6 @@ export const GroupComposer = memo(function GroupComposer({
   const prevRoomIdRef = useRef(room.roomId);
   const lastHandledReplySeqRef = useRef(0);
   const textareaHeightDirtyRef = useRef(false);
-  const pendingReplyPrependRef = useRef<{
-    readonly name: string;
-    readonly targetId: string;
-  } | null>(null);
   const pendingReplyFocusRef = useRef(false);
   const translateRef = useRef(t);
   translateRef.current = t;
@@ -434,12 +438,12 @@ export const GroupComposer = memo(function GroupComposer({
     if (prevRoomIdRef.current === room.roomId) return;
     draftStoreRef.current.flushPersistence();
     prevRoomIdRef.current = room.roomId;
-    pendingReplyPrependRef.current = null;
     pendingReplyFocusRef.current = false;
     if (textareaRef.current) textareaRef.current.style.height = "";
     textareaHeightDirtyRef.current = false;
     setDragging(false);
     setPrivateMode(false);
+    setReplyWake(true);
     setPreviewAttachmentId(null);
     setMentionMatch(null);
     setReplyMenuOpen(false);
@@ -467,31 +471,48 @@ export const GroupComposer = memo(function GroupComposer({
     () => new Map(room.members.map((m) => [m.memberId, m])),
     [room.members],
   );
-  const memberByIdRef = useRef(memberById);
-  memberByIdRef.current = memberById;
   const displayRoom = useMemo(
     () => applyPendingReplyPolicy(room, pendingPolicy),
     [room, pendingPolicy],
   );
   const allToken = t("composer.all");
   const allLabel = allToken.replace(/^@/u, "");
+  const replyTargetActiveMember = useMemo(() => {
+    if (
+      effectiveReplyTarget === null ||
+      effectiveReplyTarget.senderType !== "agent" ||
+      effectiveReplyTarget.senderMemberId === undefined
+    ) {
+      return undefined;
+    }
+    const candidate = memberById.get(effectiveReplyTarget.senderMemberId);
+    return candidate?.status === "active" ? candidate : undefined;
+  }, [effectiveReplyTarget, memberById]);
+  const effectiveReplyToMemberId =
+    replyWake && replyTargetActiveMember !== undefined
+      ? replyTargetActiveMember.memberId
+      : undefined;
   const content = useMemo(() => serializeMentionDraft(draft, room.members), [draft, room.members]);
+  const effectiveReplyWake =
+    effectiveReplyTarget !== null && replyTargetActiveMember !== undefined ? replyWake : undefined;
   const effectiveReply = useMemo(
-    () => deriveGroupComposerReplyTarget({ room: displayRoom, content }),
-    [displayRoom, content],
+    () =>
+      deriveGroupComposerReplyTarget({
+        room: displayRoom,
+        content,
+        replyToMemberId: effectiveReplyToMemberId,
+        replyWake: effectiveReplyWake,
+      }),
+    [displayRoom, content, effectiveReplyToMemberId, effectiveReplyWake],
   );
+  const defaultReply = useMemo(
+    () => deriveGroupComposerReplyTarget({ room: displayRoom, content: "" }),
+    [displayRoom],
+  );
+  const hasPerMessageOverride = effectiveReply.source !== "default";
+  const showReplyWakeToggle =
+    replyTargetActiveMember !== undefined && effectiveReply.source !== "explicit";
   const lastSpeaker = activeMembers.find((member) => member.memberId === room.lastSpeakerMemberId);
-
-  const applyReplyMention = (name: string, targetId: string, baseText?: string): void => {
-    updateDraft((prev) => {
-      const synced =
-        baseText !== undefined && baseText !== prev.text
-          ? { text: baseText, spans: reconcileMentionSpans(prev.text, baseText, prev.spans) }
-          : prev;
-      if (synced.spans.some((span) => span.target === targetId)) return synced;
-      return insertMentionInDraft(synced, 0, 0, name, targetId, false).draft;
-    });
-  };
 
   const scheduleReplyFocus = (): void => {
     requestAnimationFrame(() => {
@@ -526,17 +547,18 @@ export const GroupComposer = memo(function GroupComposer({
     }
   };
 
-  // Auto-prepend `@displayName ` mention span when user clicks Reply on an agent message.
-  // Reads memberById via ref so background room.members refreshes never re-trigger focus/selection
-  // jumps, ignores restored reply targets on room switch, and defers controlled value mutations
-  // until compositionend if IME composition is active.
+  const replyTargetSeq = effectiveReplyTarget?.seq ?? null;
+  useEffect(() => {
+    setReplyWake(true);
+  }, [replyTargetSeq]);
+
+  // Focus the composer when user clicks Reply without mutating the draft text.
+  // Reply wake is controlled explicitly via the quote bar toggle instead of auto-inserting `@member`.
   useEffect(() => {
     if (effectiveReplyTarget === null) {
-      pendingReplyPrependRef.current = null;
       pendingReplyFocusRef.current = false;
       return;
     }
-    let triggerMessage: GroupMessage | null = null;
     if (hasExternalDraftStore) {
       if (
         replyFocusRequest === null ||
@@ -546,26 +568,12 @@ export const GroupComposer = memo(function GroupComposer({
         return;
       }
       lastHandledReplySeqRef.current = replyFocusRequest.seq;
-      triggerMessage = replyFocusRequest.message;
-    } else {
-      triggerMessage = effectiveReplyTarget;
     }
-    const targetMember =
-      triggerMessage.senderMemberId !== undefined
-        ? memberByIdRef.current.get(triggerMessage.senderMemberId)
-        : undefined;
-    const name = targetMember?.displayName ?? triggerMessage.senderName;
-    const targetId = targetMember?.memberId ?? triggerMessage.senderMemberId;
     if (imeGuard.isActiveComposition()) {
-      pendingReplyPrependRef.current = name && targetId ? { name, targetId } : null;
       pendingReplyFocusRef.current = true;
       return;
     }
-    pendingReplyPrependRef.current = null;
     pendingReplyFocusRef.current = false;
-    if (name && targetId) {
-      applyReplyMention(name, targetId);
-    }
     scheduleReplyFocus();
   }, [effectiveReplyTarget, hasExternalDraftStore, replyFocusRequest, room.roomId, imeGuard]);
 
@@ -856,7 +864,8 @@ export const GroupComposer = memo(function GroupComposer({
     : runningCount > 1
       ? t("composer.stopAll", { count: String(runningCount) })
       : t("composer.stop");
-  const willQueueDraft = hasDraft && willQueueForContent?.(content) === true;
+  const willQueueDraft =
+    hasDraft && willQueueForContent?.(content, effectiveReplyToMemberId) === true;
   const primaryLabel = showStopAll
     ? stopAllLabel
     : sending
@@ -893,6 +902,14 @@ export const GroupComposer = memo(function GroupComposer({
       )
         return;
       const bodyContent = serializeMentionDraft(currentDraft, targetMembers);
+      const currentReplyTarget = hasExternalDraftStoreRef.current
+        ? snapshot.replyTarget
+        : replyTargetRef.current;
+      const currentReplyWake = replyWakeRef.current;
+      const currentReplyToMemberId =
+        currentReplyWake && currentReplyTarget?.senderType === "agent"
+          ? currentReplyTarget.senderMemberId
+          : undefined;
       const targetRoom = roomRef.current;
       const sendPrivate =
         privateModeRef.current &&
@@ -902,6 +919,8 @@ export const GroupComposer = memo(function GroupComposer({
         const replyCheck = deriveGroupComposerReplyTarget({
           room: targetRoom,
           content: bodyContent,
+          replyToMemberId: currentReplyToMemberId,
+          replyWake: currentReplyTarget !== null ? currentReplyWake : undefined,
         });
         if (!isValidPrivateReplyTarget(replyCheck)) {
           if (mountedRef.current && activeRoomRef.current === targetRoomId) {
@@ -924,9 +943,6 @@ export const GroupComposer = memo(function GroupComposer({
               bodyContent,
             )
           : bodyContent;
-      const currentReplyTarget = hasExternalDraftStoreRef.current
-        ? snapshot.replyTarget
-        : replyTargetRef.current;
       if (!store.beginSend(targetRoomId)) return;
       if (mountedRef.current && activeRoomRef.current === targetRoomId) {
         setLocalError(null);
@@ -940,11 +956,16 @@ export const GroupComposer = memo(function GroupComposer({
           ...(currentReadyAttachments.length > 0 ? { attachments: currentReadyAttachments } : {}),
           ...(currentAnnotations.length > 0 ? { annotations: currentAnnotations } : {}),
           ...(currentReplyTarget ? { replyToSeq: currentReplyTarget.seq } : {}),
+          ...(currentReplyToMemberId !== undefined
+            ? { replyToMemberId: currentReplyToMemberId }
+            : {}),
+          ...(currentReplyTarget !== null && !currentReplyWake ? { replyWake: false } : {}),
           ...(sendPrivate ? { private: true } : {}),
         });
         store.finishSendSuccess(targetRoomId);
         if (mountedRef.current && activeRoomRef.current === targetRoomId) {
           setPrivateMode(false);
+          setReplyWake(true);
           setMentionMatch(null);
           onClearReplyRef.current();
         }
@@ -1105,27 +1126,33 @@ export const GroupComposer = memo(function GroupComposer({
         effectiveReplyTarget.senderName ??
         t("timeline.you"));
 
-  const replyTriggerLabel =
-    effectiveReply.kind === "all"
+  const formatReplyTargetLabel = (resolution: GroupReplyTargetResolution): string =>
+    resolution.kind === "all"
       ? t("composer.replyAll")
-      : effectiveReply.kind === "members"
-        ? effectiveReply.members.length === 1
-          ? effectiveReply.members[0]!.displayName
+      : resolution.kind === "members"
+        ? resolution.members.length === 1
+          ? resolution.members[0]!.displayName
           : t("composer.replyMultiple", {
-              name: effectiveReply.members[0]!.displayName,
-              count: String(effectiveReply.members.length),
-              others: String(effectiveReply.members.length - 1),
+              name: resolution.members[0]!.displayName,
+              count: String(resolution.members.length),
+              others: String(resolution.members.length - 1),
             })
         : t("composer.replyNone");
+  const replyTriggerLabel = formatReplyTargetLabel(effectiveReply);
+  const defaultReplyLabel = formatReplyTargetLabel(defaultReply);
   const replyTriggerTooltip =
     effectiveReply.kind === "all"
       ? t("composer.replyTooltipAll", { count: String(effectiveReply.members.length) })
       : effectiveReply.kind === "members"
-        ? t("composer.replyTooltipMembers", {
-            names: effectiveReply.members
-              .map((member) => member.displayName)
-              .join(t("timeline.nameSeparator")),
-          })
+        ? effectiveReply.source === "reply" && effectiveReply.members.length === 1
+          ? t("composer.replyTooltipReplyingMember", {
+              name: effectiveReply.members[0]!.displayName,
+            })
+          : t("composer.replyTooltipMembers", {
+              names: effectiveReply.members
+                .map((member) => member.displayName)
+                .join(t("timeline.nameSeparator")),
+            })
         : effectiveReply.reason === "no_last_speaker"
           ? t("composer.replyTooltipNoLastSpeaker")
           : effectiveReply.reason === "removed_mention"
@@ -1493,24 +1520,58 @@ export const GroupComposer = memo(function GroupComposer({
             </div>
           )}
           {effectiveReplyTarget !== null && (
-            <div className={css.replyBar}>
+            <div className={css.replyBar} data-group-reply-bar="">
               <span className={css.replyBarText}>
                 {t("timeline.replyingTo", {
                   seq: String(effectiveReplyTarget.seq),
                   sender: replyTargetSender,
                 })}
               </span>
-              <button
-                type="button"
-                className={css.replyCancelBtn}
-                aria-label={t("composer.replyCancel")}
-                onClick={() => {
-                  draftStoreRef.current.setReplyTarget(activeRoomRef.current, null);
-                  onClearReply();
-                }}
-              >
-                <IconCloseOutlineRegular size={12} />
-              </button>
+              <div className={css.replyBarActions}>
+                {showReplyWakeToggle && replyTargetActiveMember !== undefined && (
+                  <Tooltip
+                    label={t(
+                      replyWake ? "composer.replyWakeOnTooltip" : "composer.replyWakeOffTooltip",
+                      { name: replyTargetActiveMember.displayName },
+                    )}
+                    side="top"
+                  >
+                    <button
+                      type="button"
+                      className={clsx(css.replyWakeToggle, replyWake && css.replyWakeToggleActive)}
+                      aria-pressed={replyWake}
+                      data-group-reply-wake={replyWake ? "true" : "false"}
+                      disabled={sending}
+                      onClick={() => setReplyWake((prev) => !prev)}
+                    >
+                      {replyWake ? (
+                        <Bell size={11} className={css.replyWakeIcon} aria-hidden="true" />
+                      ) : (
+                        <BellOff size={11} className={css.replyWakeIcon} aria-hidden="true" />
+                      )}
+                      <span className={css.replyWakeLabel}>
+                        {replyWake
+                          ? t("composer.replyWakeOn", {
+                              name: replyTargetActiveMember.displayName,
+                            })
+                          : t("composer.replyWakeOff")}
+                      </span>
+                    </button>
+                  </Tooltip>
+                )}
+                <button
+                  type="button"
+                  className={css.replyCancelBtn}
+                  aria-label={t("composer.replyCancel")}
+                  onClick={() => {
+                    setReplyWake(true);
+                    draftStoreRef.current.setReplyTarget(activeRoomRef.current, null);
+                    onClearReply();
+                  }}
+                >
+                  <IconCloseOutlineRegular size={12} />
+                </button>
+              </div>
             </div>
           )}
 
@@ -1660,26 +1721,19 @@ export const GroupComposer = memo(function GroupComposer({
               imeGuard.onCompositionEnd();
               const target = e.currentTarget;
               const committedVal = target.value;
-              const pendingReply = pendingReplyPrependRef.current;
               const shouldFocusReply = pendingReplyFocusRef.current;
-              pendingReplyPrependRef.current = null;
               pendingReplyFocusRef.current = false;
-              if (pendingReply !== null) {
-                applyReplyMention(pendingReply.name, pendingReply.targetId, committedVal);
-                setMentionMatch(null);
-              } else {
-                const nextSpans = reconcileMentionSpans(draft.text, committedVal, draft.spans);
-                if (committedVal !== draft.text) {
-                  updateDraft({ text: committedVal, spans: nextSpans });
-                }
-                setMentionMatch(
-                  detectActiveMention(
-                    committedVal,
-                    target.selectionStart ?? committedVal.length,
-                    nextSpans,
-                  ),
-                );
+              const nextSpans = reconcileMentionSpans(draft.text, committedVal, draft.spans);
+              if (committedVal !== draft.text) {
+                updateDraft({ text: committedVal, spans: nextSpans });
               }
+              setMentionMatch(
+                detectActiveMention(
+                  committedVal,
+                  target.selectionStart ?? committedVal.length,
+                  nextSpans,
+                ),
+              );
               syncTextareaHeight(target, committedVal, true);
               if (shouldFocusReply) {
                 scheduleReplyFocus();
@@ -1687,12 +1741,7 @@ export const GroupComposer = memo(function GroupComposer({
             }}
             onBlur={() => {
               imeGuard.onBlur();
-              const pendingReply = pendingReplyPrependRef.current;
-              pendingReplyPrependRef.current = null;
               pendingReplyFocusRef.current = false;
-              if (pendingReply !== null) {
-                applyReplyMention(pendingReply.name, pendingReply.targetId);
-              }
             }}
             onKeyDown={handleKeyDown}
           />
@@ -1728,30 +1777,15 @@ export const GroupComposer = memo(function GroupComposer({
                   </>
                 )}
 
-                <Menu
-                  open={replyMenuOpen}
-                  onClose={() => setReplyMenuOpen(false)}
-                  align="start"
-                  side="top"
-                  dense
-                  portal
-                  className={css.replyMenuAnchor}
-                  listClassName={css.replyMenu}
-                  items={replyMenuItems}
-                  selectedId={replyMenuSelectedId}
-                  onSelect={handleReplyMenuSelect}
-                  anchor={
-                    <button
-                      type="button"
+                {hasPerMessageOverride && (
+                  <Tooltip label={replyTriggerTooltip} side="top">
+                    <span
                       className={clsx(
-                        css.replyTrigger,
-                        effectiveReply.kind === "members" && css.replyTriggerTargeted,
-                        effectiveReply.kind === "all" && css.replyTriggerAll,
+                        css.replyOverridePill,
+                        effectiveReply.kind === "members" && css.replyOverridePillTargeted,
+                        effectiveReply.kind === "all" && css.replyOverridePillAll,
                       )}
-                      title={replyTriggerTooltip}
-                      aria-label={`${t("composer.replyPrefix")} ${replyTriggerLabel}`}
-                      aria-expanded={replyMenuOpen}
-                      onClick={() => setReplyMenuOpen((v) => !v)}
+                      data-group-composer-override-target={effectiveReply.source}
                     >
                       {effectiveReply.kind === "members" &&
                         effectiveReply.members[0] !== undefined && (
@@ -1766,13 +1800,80 @@ export const GroupComposer = memo(function GroupComposer({
                           <AtSignIcon size={10} />
                         </span>
                       )}
-                      <span className={css.replyTriggerPrefix}>{t("composer.replyPrefix")}</span>
+                      <span className={css.replyTriggerPrefix}>
+                        {t("composer.replyOverridePrefix")}
+                      </span>
                       <span className={css.replyTriggerValue}>{replyTriggerLabel}</span>
-                      <IconChevronDownOutlineRegular
-                        size={11}
-                        className={css.replyTriggerChevron}
-                      />
-                    </button>
+                    </span>
+                  </Tooltip>
+                )}
+
+                <Menu
+                  open={replyMenuOpen}
+                  onClose={() => setReplyMenuOpen(false)}
+                  align="start"
+                  side="top"
+                  dense
+                  portal
+                  className={css.replyMenuAnchor}
+                  listClassName={css.replyMenu}
+                  items={replyMenuItems}
+                  selectedId={replyMenuSelectedId}
+                  onSelect={handleReplyMenuSelect}
+                  anchor={
+                    hasPerMessageOverride ? (
+                      <button
+                        type="button"
+                        className={css.replyDefaultTrigger}
+                        title={t("composer.replyDefaultTooltip")}
+                        aria-label={`${t("composer.replyDefaultPrefix")} ${defaultReplyLabel}`}
+                        aria-expanded={replyMenuOpen}
+                        data-group-composer-default-policy-trigger=""
+                        onClick={() => setReplyMenuOpen((v) => !v)}
+                      >
+                        <span className={css.replyTriggerPrefix}>
+                          {t("composer.replyDefaultPrefix")}
+                        </span>
+                        <span className={css.replyTriggerValue}>{defaultReplyLabel}</span>
+                        <IconChevronDownOutlineRegular
+                          size={11}
+                          className={css.replyTriggerChevron}
+                        />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className={clsx(
+                          css.replyTrigger,
+                          effectiveReply.kind === "members" && css.replyTriggerTargeted,
+                          effectiveReply.kind === "all" && css.replyTriggerAll,
+                        )}
+                        title={replyTriggerTooltip}
+                        aria-label={`${t("composer.replyPrefix")} ${replyTriggerLabel}`}
+                        aria-expanded={replyMenuOpen}
+                        onClick={() => setReplyMenuOpen((v) => !v)}
+                      >
+                        {effectiveReply.kind === "members" &&
+                          effectiveReply.members[0] !== undefined && (
+                            <MemberAvatar
+                              member={effectiveReply.members[0]}
+                              size={16}
+                              className={css.replyTriggerAvatar}
+                            />
+                          )}
+                        {effectiveReply.kind === "all" && (
+                          <span className={css.replyTriggerAllBadge} aria-hidden="true">
+                            <AtSignIcon size={10} />
+                          </span>
+                        )}
+                        <span className={css.replyTriggerPrefix}>{t("composer.replyPrefix")}</span>
+                        <span className={css.replyTriggerValue}>{replyTriggerLabel}</span>
+                        <IconChevronDownOutlineRegular
+                          size={11}
+                          className={css.replyTriggerChevron}
+                        />
+                      </button>
+                    )
                   }
                 />
 

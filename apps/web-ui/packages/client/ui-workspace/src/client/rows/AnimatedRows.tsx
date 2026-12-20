@@ -78,6 +78,18 @@ function intersects(row: DOMRect, viewport: DOMRect): boolean {
   );
 }
 
+function isHoverPointer(pointerType: string): boolean {
+  if (pointerType === "mouse") return true;
+  if (pointerType === "pen") {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(hover: hover)").matches
+    );
+  }
+  return false;
+}
+
 /**
  * Animates keyed sidebar rows only when their rendered membership or order changes.
  * Motion starts after the first pointer or keyboard input inside the mounted list.
@@ -90,6 +102,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   private readonly glidePill = createRef<HTMLDivElement>();
   private readonly movements = new Map<HTMLElement, Animation>();
   private readonly exits = new Map<string, { element: HTMLElement; animation: Animation }>();
+  private hoveredRow: HTMLElement | null = null;
   private glideTarget: HTMLElement | null = null;
   private glideVisible = false;
 
@@ -99,6 +112,8 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   override componentDidMount(): void {
     scheduleSidebarTabStop(this.list.current);
+    window.addEventListener("blur", this.hideGlide);
+    document.addEventListener("visibilitychange", this.handleVisibilityChange);
   }
 
   override getSnapshotBeforeUpdate(previous: AnimatedRowsProps): RowSnapshot | null {
@@ -142,6 +157,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       if (nextKeys.has(key) || !intersects(row.rect, viewport)) continue;
       const clone = row.element.cloneNode(true) as HTMLElement;
       clone.removeAttribute("data-row-key");
+      clone.removeAttribute("data-hovered");
       clone.inert = true;
       clone.style.setProperty(
         "--dsh-workspace-indent",
@@ -277,6 +293,8 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   override componentWillUnmount(): void {
+    window.removeEventListener("blur", this.hideGlide);
+    document.removeEventListener("visibilitychange", this.handleVisibilityChange);
     this.hideGlide();
     this.clear();
   }
@@ -363,7 +381,19 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     };
   }
 
+  private setHoveredRow(row: HTMLElement | null): void {
+    if (this.hoveredRow === row) return;
+    if (this.hoveredRow !== null) delete this.hoveredRow.dataset.hovered;
+    this.hoveredRow = row;
+    if (row !== null) row.dataset.hovered = "true";
+  }
+
+  private handleVisibilityChange = (): void => {
+    if (document.hidden) this.hideGlide();
+  };
+
   private hideGlide = (): void => {
+    this.setHoveredRow(null);
     this.glideTarget = null;
     this.glideVisible = false;
     const list = this.list.current;
@@ -429,14 +459,42 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   private handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
-    if (event.pointerType !== "mouse" || event.buttons !== 0) return;
+    if (!isHoverPointer(event.pointerType) || event.buttons !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
-    if (row === null || row === this.glideTarget) {
-      if (row === null && this.glideVisible) this.hideGlide();
+    const list = this.list.current;
+    if (row === null || list === null || !list.contains(row)) {
+      if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
       return;
     }
+    const key = row.dataset.rowKey;
+    if (key === undefined || key === "empty" || key.startsWith("empty:")) {
+      if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
+      return;
+    }
+    if (this.movements.has(row)) {
+      if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
+      return;
+    }
+    this.setHoveredRow(row);
+    if (row === this.glideTarget && this.glideVisible) return;
     this.positionGlide(row);
+  };
+
+  private handleScroll: UIEventHandler<HTMLDivElement> = (event) => {
+    if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
+    this.props.onScroll?.(event);
+  };
+
+  private handlePointerDownCapture = (event: PointerEvent<HTMLDivElement>): void => {
+    this.armed = true;
+    if (!isHoverPointer(event.pointerType)) {
+      if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
+      return;
+    }
+    const target = event.target instanceof Element ? event.target : null;
+    const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
+    if (this.hoveredRow !== null && this.hoveredRow !== row) this.setHoveredRow(null);
   };
 
   private handleFocusCapture = (event: FocusEvent<HTMLDivElement>): void => {
@@ -451,7 +509,10 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
     } catch {
       focusVisible = false;
     }
-    if (focusVisible) this.positionGlide(row);
+    if (focusVisible) {
+      this.setHoveredRow(null);
+      this.positionGlide(row);
+    }
   };
 
   private handleBlurCapture = (event: FocusEvent<HTMLDivElement>): void => {
@@ -490,16 +551,14 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
           className={this.props.className}
           role="tree"
           aria-label={this.props.label}
-          onScroll={this.props.onScroll}
+          onScroll={this.handleScroll}
           onKeyDown={navigateSidebar}
           onPointerMove={this.handlePointerMove}
           onPointerLeave={this.hideGlide}
           onDragStartCapture={this.hideGlide}
           onFocusCapture={this.handleFocusCapture}
           onBlurCapture={this.handleBlurCapture}
-          onPointerDownCapture={() => {
-            this.armed = true;
-          }}
+          onPointerDownCapture={this.handlePointerDownCapture}
           onKeyDownCapture={() => {
             this.armed = true;
           }}

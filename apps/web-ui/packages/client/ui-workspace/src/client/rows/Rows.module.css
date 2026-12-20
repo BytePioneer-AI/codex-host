@@ -260,7 +260,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   padding: 0 8px;
   padding-inline-start: calc(8px + var(--dsh-workspace-indent, 0px));
   cursor: pointer;
@@ -304,8 +304,8 @@
 }
 
 @media (hover: hover) {
-  .projectRow:hover,
-  .sessionRow:hover {
+  .projectRow[data-hovered="true"],
+  .sessionRow[data-hovered="true"] {
     --dsh-row-surface: color-mix(
       in srgb,
       var(--dsw-alias-label-primary) 4%,
@@ -317,12 +317,13 @@
   /* When the list's compositor glide capsule is active, let the pill paint
      the hover fill so unselected rows glide smoothly without double-tinting. */
   :global([role="tree"][data-glide-active="true"])
-    .projectRow:not([aria-current="location"]):not(.menuOpen):hover,
-  :global([role="tree"][data-glide-active="true"]) .sessionRow:not(.selected):not(.menuOpen):hover {
+    .projectRow:not([aria-current="location"]):not(.menuOpen)[data-hovered="true"],
+  :global([role="tree"][data-glide-active="true"])
+    .sessionRow:not(.selected):not(.menuOpen)[data-hovered="true"] {
     background: transparent;
   }
 
-  :is(.projectRow[aria-current="location"], .sessionRow.selected):hover {
+  :is(.projectRow[aria-current="location"], .sessionRow.selected)[data-hovered="true"] {
     --dsh-row-surface: color-mix(
       in srgb,
       var(--dsw-alias-label-primary) 8%,
@@ -331,14 +332,14 @@
   }
 }
 
-/* Crisp sidebar row typography: 13.5px / 20px, explicit 400 weight (500 on selection). */
+/* Codex-aligned sidebar row typography: 14px / 20px, 430 weight (500 on selection). */
 .sessionRow,
 .searchResultRow {
   font-family: var(--dsw-font-family);
-  font-size: 13.5px;
-  font-weight: 400;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
-  letter-spacing: var(--dsw-tracking-ui, -0.008em);
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -430,8 +431,8 @@
   height: 30px;
   align-items: center;
   box-sizing: border-box;
-  font-size: 13.5px;
-  font-weight: 400;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   color: var(--dsw-alias-label-primary);
   /* Keep short vertical swipes native; the activated long-press layer consumes them. */
   touch-action: pan-y;
@@ -540,12 +541,12 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .identityButton:hover > :not(.foldChevron),
+  .sessionRow[data-hovered="true"] .identityButton:hover > :not(.foldChevron),
   .identityButton:focus-visible > :not(.foldChevron) {
     visibility: hidden;
   }
 
-  .identityButton:hover .foldChevron,
+  .sessionRow[data-hovered="true"] .identityButton:hover .foldChevron,
   .identityButton:focus-visible .foldChevron {
     display: flex;
     color: var(--dsw-alias-text-secondary, currentColor);
@@ -639,7 +640,7 @@
   transition: color 140ms ease;
 }
 
-.projectRow:hover > .slot:not(.folderExpanded) {
+.projectRow[data-hovered="true"] > .slot:not(.folderExpanded) {
   color: inherit;
 }
 
@@ -667,7 +668,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: var(--dsw-font-s-14-font-size);
   line-height: 20px;
 }
 
@@ -912,8 +913,8 @@
   gap: 2px;
 }
 
-.projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
-.sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+.projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
+.sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen) .rowActions,
 .searchResultRow:is(:hover, :focus-visible, :has(:focus-visible)) .rowActions {
   visibility: visible;
   pointer-events: auto;
@@ -928,7 +929,7 @@
 @media (hover: hover) and (pointer: fine) {
   /* Keep desktop row trailing edges airy at rest: hide pure timestamps until hover/focus-within,
      while preserving compact status/unread dots (.timeStatus). */
-  .sessionRow:not(:hover):not(:focus-within):not(.menuOpen)
+  .sessionRow:not([data-hovered="true"]):not(:focus-within):not(.menuOpen)
     .time:not(.timeStatus):not(:has([data-host-id])) {
     max-width: 0;
     opacity: 0;
@@ -937,24 +938,30 @@
     pointer-events: none;
   }
 
-  .sessionRow:is(:hover, :focus-within, .menuOpen)
+  .sessionRow:is([data-hovered="true"], :focus-within, .menuOpen)
     .time:not(.timeStatus):not(:has([data-host-id])) {
     max-width: 56px;
     opacity: 0.78;
     pointer-events: none;
   }
 
-  .sessionRow:not(.disabledMember):is(:hover, :focus-within, .menuOpen) .time:not(.timeStatus) {
+  .sessionRow:not(.disabledMember):is([data-hovered="true"], :focus-within, .menuOpen)
+    .time:not(.timeStatus) {
     margin-inline-end: 54px;
   }
 
-  .sessionRow:not(.disabledMember):is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+  .sessionRow:not(.disabledMember):is(
+      [data-hovered="true"],
+      :focus-visible,
+      :has(:focus-visible),
+      .menuOpen
+    )
     :is(.timeStatus, .hostBadge) {
     opacity: 0;
     pointer-events: none;
   }
 
-  .projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
+  .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
     :is(.hostBadge, .remoteHostStatusDot, .projectActivity) {
     opacity: 0;
     pointer-events: none;
@@ -976,8 +983,10 @@
       visibility 0s linear 165ms;
   }
 
-  .projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) > .rowActions,
-  .sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions {
+  .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    > .rowActions,
+  .sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+    .rowActions {
     opacity: 1;
     transform: translateY(-50%) translateX(0);
     transition:
@@ -1243,12 +1252,12 @@
 }
 
 @media (hover: hover) {
-  :global(body[data-codexhost-wallpaper]) :is(.projectRow, .sessionRow):hover {
+  :global(body[data-codexhost-wallpaper]) :is(.projectRow, .sessionRow)[data-hovered="true"] {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent);
   }
 
   :global(body[data-codexhost-wallpaper])
-    :is(.projectRow[aria-current="location"], .sessionRow.selected):hover {
+    :is(.projectRow[aria-current="location"], .sessionRow.selected)[data-hovered="true"] {
     --dsh-row-surface: color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent);
   }
 }
@@ -1260,8 +1269,10 @@
 
   :global(body[data-codexhost-wallpaper])
     :is(
-      .projectRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) > .rowActions,
-      .sessionRow:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .rowActions
+      .projectRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+        > .rowActions,
+      .sessionRow:is([data-hovered="true"], :focus-visible, :has(:focus-visible), .menuOpen)
+        .rowActions
     ) {
     -webkit-backdrop-filter: blur(10px);
     backdrop-filter: blur(10px);

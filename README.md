@@ -483,7 +483,7 @@ npm run start:app   # Launch standalone Desktop
 
 ## Acknowledgements & Contributors
 
-Thanks to the [LINUX DO](https://linux.do/) community, [Paseo](https://github.com/getpaseo/paseo) (multi-harness architecture inspiration), [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) (Web UI foundation), and everyone contributing to CodexHost.
+Thanks to the [LINUX DO](https://linux.do/) community, [DSH (DeepSeek Harness)](https://github.com/deepseek-ai/deepseek-harness) (Web UI foundation), and everyone contributing to CodexHost.
 
 <a href="https://github.com/BytePioneer-AI/codex-host/graphs/contributors">
   <img alt="CodexHost Contributors" src="https://contrib.rocks/image?repo=BytePioneer-AI/codex-host" />

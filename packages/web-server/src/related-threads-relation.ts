@@ -7,6 +7,7 @@
  */
 import {
   RELATED_THREAD_HIDDEN_ERROR_CODE,
+  directSpawnSource,
   isArchivedOfficialThread,
   type RelatedThreadKind,
   type RelatedThreadTarget,
@@ -26,11 +27,7 @@ const INTERNAL_NON_SPAWN_THREAD_SOURCES = new Set([
   "memory_consolidation",
 ]);
 
-/** Only the structured official spawn carries a source parent or agent identity. */
-export function directSpawnSource(source: unknown): Record<string, unknown> | undefined {
-  const subAgent = isRecord(source) ? source.subAgent : undefined;
-  return isRecord(subAgent) && isRecord(subAgent.thread_spawn) ? subAgent.thread_spawn : undefined;
-}
+export { directSpawnSource };
 
 export function sourceKindLabel(thread: Pick<ChThread, "source" | "threadSource">): string | null {
   if (typeof thread.threadSource === "string" && thread.threadSource.length > 0) {

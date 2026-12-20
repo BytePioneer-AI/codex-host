@@ -7,14 +7,14 @@
   display: flex;
   align-items: center;
   gap: 5px;
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 8px;
-  border-radius: var(--dsw-radius-sm);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 13px;
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
   line-height: 20px;
-  letter-spacing: -0.006em;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   transition:
     background-color 140ms ease,
     box-shadow 140ms ease;
@@ -24,8 +24,11 @@
   cursor: pointer;
 }
 
-:global([role="tree"]:not([data-glide-active="true"])) .heading[data-row-key]:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) {
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .heading[data-row-key][data-hovered="true"] {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .heading[data-project-drop-active] {
@@ -101,7 +104,14 @@
     pointer-events: none;
   }
 
-  .heading:is(:hover, :focus-within, :has(button[aria-expanded="true"])) .action {
+  .heading[data-row-key]:is(
+      [data-hovered="true"],
+      :focus-within,
+      :has(button[aria-expanded="true"])
+    )
+    .action,
+  .heading:not([data-row-key]):is(:hover, :focus-within, :has(button[aria-expanded="true"]))
+    .action {
     opacity: 1;
     pointer-events: auto;
   }

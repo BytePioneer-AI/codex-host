@@ -1098,15 +1098,20 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  box-sizing: border-box;
   height: 30px;
   padding: 0 4px 0 10px;
   border-radius: 9px;
   background: var(--sp-inset-bg);
   box-shadow: inset 0 0 0 0.5px var(--sp-hairline);
   min-width: 0;
+  max-width: 100%;
 }
 
 .sponsor-contact-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--sp-mono);
   font-size: 12px;
   line-height: 18px;
@@ -1116,6 +1121,7 @@
 }
 
 .sponsor-copy-btn {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1199,7 +1205,7 @@
   }
 
   .sponsor-copy-bar {
-    flex: 1;
+    flex: 1 1 200px;
     justify-content: space-between;
   }
 }

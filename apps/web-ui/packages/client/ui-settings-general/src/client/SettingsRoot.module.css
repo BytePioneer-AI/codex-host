@@ -25,14 +25,14 @@
   padding: 0 8px;
   box-sizing: border-box;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: transparent;
   cursor: pointer;
   overflow: hidden;
   color: var(--dsw-alias-label-primary);
   font-family: inherit;
-  font-size: 13.5px;
-  font-weight: 400;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
   touch-action: manipulation;
   user-select: none;

@@ -12,9 +12,9 @@
     ui-monospace, "SFMono-Regular", "SF Mono", "JetBrains Mono", "Fira Code", Menlo, Consolas,
     "Liberation Mono", "PingFang SC", "Microsoft YaHei";
   --dsw-font-ui-weight: 430;
-  --dsw-tracking-ui: -0.008em;
+  --dsw-tracking-ui: 0em;
   --dsw-tracking-heading: -0.02em;
-  --dsw-tracking-control: -0.006em;
+  --dsw-tracking-control: 0em;
   --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --ds-transition-duration: 0.2s;
   --ds-transition-duration-fast: 0.1s;

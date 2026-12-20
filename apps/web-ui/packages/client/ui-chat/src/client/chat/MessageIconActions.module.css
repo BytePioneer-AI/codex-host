@@ -5,15 +5,15 @@
 .actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: calc(28px + var(--dsh-content-font-delta, 0px));
+  gap: 2px;
+  height: calc(26px + var(--dsh-content-font-delta, 0px));
   -webkit-user-select: none;
   user-select: none;
 }
 
 /* The user clock keeps the secondary tier. */
 .timeStart {
-  padding-right: 12px;
+  padding-right: 10px;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
   color: var(--dsw-alias-label-tertiary);
@@ -34,7 +34,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  margin-left: 8px;
+  margin-left: 6px;
   color: var(--dsw-alias-label-tertiary);
 }
 
@@ -43,7 +43,9 @@
    stable, and devices without hover keep every row visible. */
 @media (hover: hover) {
   [data-actions-reveal="hover"] .actions,
-  :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
       ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
     )
     .actions {
@@ -56,11 +58,15 @@
 
   [data-actions-reveal="hover"]:hover .actions,
   [data-actions-reveal="hover"]:focus-within .actions,
-  :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
       ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
     ):hover
     .actions,
-  :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
       ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
     ):focus-within
     .actions {
@@ -73,9 +79,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: calc(28px + var(--dsh-content-font-delta, 0px));
-  height: calc(28px + var(--dsh-content-font-delta, 0px));
-  padding: 6px;
+  width: calc(26px + var(--dsh-content-font-delta, 0px));
+  height: calc(26px + var(--dsh-content-font-delta, 0px));
+  padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
@@ -87,21 +93,19 @@
     transform 100ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Action glyphs follow the same px delta as the text they serve; the
-   assistant completion row gives them two extra pixels. */
+/* Action glyphs follow the same px delta as the text they serve. */
 .action svg {
-  width: calc(15px + var(--dsh-content-font-delta, 0px));
-  height: calc(15px + var(--dsh-content-font-delta, 0px));
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
 }
 
-.actions[data-clock="end"] .action svg {
-  width: calc(17px + var(--dsh-content-font-delta, 0px));
-  height: calc(17px + var(--dsh-content-font-delta, 0px));
+.branchGlyph {
+  transform: rotate(90deg);
 }
 
 .action:hover {
   background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
 }
 
 .action:active:not([data-unavailable]) {
@@ -163,6 +167,18 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .actions {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .action {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

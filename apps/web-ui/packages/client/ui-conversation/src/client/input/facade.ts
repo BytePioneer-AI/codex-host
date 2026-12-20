@@ -66,6 +66,19 @@ import {
   type ResponseAnnotation,
 } from "@codexhost/shared-contracts/annotations";
 
+function copyAnnotationInput(
+  annotation: DraftResponseAnnotationInput,
+): DraftResponseAnnotationInput {
+  return {
+    text: annotation.text.trim(),
+    ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
+    ...(annotation.from === undefined ? {} : { from: annotation.from }),
+    ...(annotation.sourceId === undefined ? {} : { sourceId: annotation.sourceId }),
+    ...(annotation.seq === undefined ? {} : { seq: annotation.seq }),
+    ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
+  };
+}
+
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
   dismiss(): void;
@@ -756,9 +769,7 @@ export class SessionInputShell implements SessionInput {
       ...this.responseAnnotations,
       {
         id,
-        text: annotation.text.trim(),
-        ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
-        ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
+        ...copyAnnotationInput(annotation),
       },
     ];
     this.publish();
@@ -788,9 +799,7 @@ export class SessionInputShell implements SessionInput {
       ids.push(id);
       added.push({
         id,
-        text: annotation.text.trim(),
-        ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
-        ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
+        ...copyAnnotationInput(annotation),
       });
     }
     this.responseAnnotations = [...this.responseAnnotations, ...added];
@@ -823,11 +832,9 @@ export class SessionInputShell implements SessionInput {
     requestId: string,
     annotations: readonly DraftResponseAnnotation[],
   ): void {
-    const entries: DraftResponseAnnotationInput[] = annotations.map((entry) => ({
-      text: entry.text,
-      ...(entry.annotation === undefined ? {} : { annotation: entry.annotation }),
-      ...(entry.anchor === undefined ? {} : { anchor: entry.anchor }),
-    }));
+    const entries: DraftResponseAnnotationInput[] = annotations.map((entry) =>
+      copyAnnotationInput(entry),
+    );
     this.submittedAnnotationAnchors.delete(requestId);
     this.submittedAnnotationAnchors.set(requestId, entries);
     while (this.submittedAnnotationAnchors.size > MAX_SUBMITTED_ANNOTATION_ANCHORS) {
@@ -858,9 +865,14 @@ export class SessionInputShell implements SessionInput {
       if (entry.annotation === nextNote) return entry;
       updated = {
         id: entry.id,
-        text: entry.text,
-        ...(nextNote === undefined ? {} : { annotation: nextNote }),
-        ...(entry.anchor === undefined ? {} : { anchor: entry.anchor }),
+        ...copyAnnotationInput({
+          text: entry.text,
+          ...(nextNote === undefined ? {} : { annotation: nextNote }),
+          ...(entry.from === undefined ? {} : { from: entry.from }),
+          ...(entry.sourceId === undefined ? {} : { sourceId: entry.sourceId }),
+          ...(entry.seq === undefined ? {} : { seq: entry.seq }),
+          ...(entry.anchor === undefined ? {} : { anchor: entry.anchor }),
+        }),
       };
       return updated;
     });
@@ -1531,11 +1543,7 @@ export class SessionInputShell implements SessionInput {
     // contract's own leading and trailing newlines.
     const hasAnnotationAnchor = responseAnnotations.some((entry) => entry.anchor !== undefined);
     const annotationInputs: readonly DraftResponseAnnotationInput[] = responseAnnotations.map(
-      (entry) => ({
-        text: entry.text,
-        ...(entry.annotation === undefined ? {} : { annotation: entry.annotation }),
-        ...(entry.anchor === undefined ? {} : { anchor: entry.anchor }),
-      }),
+      (entry) => copyAnnotationInput(entry),
     );
     const onRequestId =
       hasAnnotationAnchor || this.deps.onSubmissionRegistered !== undefined
@@ -1757,9 +1765,7 @@ export class SessionInputShell implements SessionInput {
         const id = `response-annotation-${String(this.annotationSeq)}` as DraftAttachmentId;
         added.push({
           id,
-          text: annotation.text.trim(),
-          ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
-          ...(annotation.anchor === undefined ? {} : { anchor: annotation.anchor }),
+          ...copyAnnotationInput(annotation),
         });
       }
       this.responseAnnotations = [...this.responseAnnotations, ...added];

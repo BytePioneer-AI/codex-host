@@ -7,7 +7,7 @@
 ## 2. 真实 Renderer seam Capture
 
 - [ ] 2.1 记录并按需要停止或终止当前 Codex Desktop，使用进程级 remote debugging 启动受控实例；若现有实例已满足本次配置则直接复用，并通过 direct CDP 确认 Renderer target
-- [ ] 2.2 参考 CodexPlusPlus 的动态模块包装行为，捕获当前 Desktop 首次发送经过的 `start-conversation`、app-server client、dispatcher或 bridge 候选调用形状
+- [ ] 2.2 通过动态模块包装捕获当前 Desktop 首次发送经过的 `start-conversation`、app-server client、dispatcher或 bridge 候选调用形状
 - [ ] 2.3 选择一个能在调用原函数前修改真实创建参数的 seam，记录 Desktop/CLI 版本、Method、参数传播位置和健康检查；不能修改时记录 `BLOCKED`或`FAIL`
 
 ## 3. 当前 Harness 选择与 Request 装饰

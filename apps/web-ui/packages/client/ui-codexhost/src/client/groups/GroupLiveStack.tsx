@@ -9,9 +9,7 @@ import {
   useState,
   useSyncExternalStore,
   type CSSProperties,
-  type MutableRefObject,
   type ReactNode,
-  type RefObject,
 } from "react";
 import clsx from "clsx";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
@@ -95,10 +93,7 @@ export interface GroupLiveStackProps {
     },
   ) => void;
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
-  readonly scrollRef: RefObject<HTMLDivElement | null>;
-  readonly stickToBottomRef: MutableRefObject<boolean>;
-  readonly pendingLiveScrollRef?: MutableRefObject<boolean>;
-  readonly onScrollToTail?: ((el: HTMLDivElement) => void) | undefined;
+  readonly onTailGrowth: () => void;
   readonly t: TranslateNS<"codexhostGroups">;
 }
 
@@ -129,10 +124,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
   onOpenExternalLink,
   onOpenFileLink,
   onOpenContextMenu,
-  scrollRef,
-  stickToBottomRef,
-  pendingLiveScrollRef,
-  onScrollToTail,
+  onTailGrowth,
   t,
 }: GroupLiveStackProps): ReactNode {
   const subscribe = useCallback(
@@ -246,30 +238,11 @@ export const GroupLiveStack = memo(function GroupLiveStack({
     })
     .join("|");
 
-  // Follow live progress rows and streaming text only while the reader is already at the tail.
-  // On initial mount, a child layout effect can run before the ancestor scroll container ref
-  // attaches; flag `pendingLiveScrollRef` so GroupTimeline completes the scroll in the same layout pass.
+  // Delegate live tail-follow reconciliation to the timeline's single scroll owner.
   useLayoutEffect(() => {
-    if (liveEntries.length === 0 || !stickToBottomRef.current) return;
-    const el = scrollRef.current;
-    if (!el) {
-      if (pendingLiveScrollRef !== undefined) pendingLiveScrollRef.current = true;
-      return;
-    }
-    if (pendingLiveScrollRef !== undefined) pendingLiveScrollRef.current = false;
-    if (onScrollToTail) {
-      onScrollToTail(el);
-    } else {
-      el.scrollTop = el.scrollHeight;
-    }
-  }, [
-    liveEntries.length,
-    liveTailSignature,
-    onScrollToTail,
-    scrollRef,
-    stickToBottomRef,
-    pendingLiveScrollRef,
-  ]);
+    if (liveEntries.length === 0) return;
+    onTailGrowth();
+  }, [liveEntries.length, liveTailSignature, onTailGrowth]);
 
   // Keep tail-following readers pinned when settled live content grows asynchronously
   // (e.g. Mermaid SVG rendering or workspace images loading during grace).
@@ -278,20 +251,11 @@ export const GroupLiveStack = memo(function GroupLiveStack({
     const node = liveStackRef.current;
     if (!node) return;
     const observer = new ResizeObserver(() => {
-      if (!stickToBottomRef.current) return;
-      const el = scrollRef.current;
-      if (!el) return;
-      if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
-        if (onScrollToTail) {
-          onScrollToTail(el);
-        } else {
-          el.scrollTop = el.scrollHeight;
-        }
-      }
+      onTailGrowth();
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [hasLiveEntries, onScrollToTail, scrollRef, stickToBottomRef]);
+  }, [hasLiveEntries, onTailGrowth]);
 
   if (liveEntries.length === 0) return null;
 

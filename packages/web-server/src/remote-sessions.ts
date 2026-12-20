@@ -44,7 +44,7 @@ import {
 } from "@codexhost/shared-contracts";
 import { permissionCommand } from "./ch-harness-commands.ts";
 import type { ModelSelection } from "./ch-harness-catalog.ts";
-import { ChInteractions } from "./ch-interactions.ts";
+import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
@@ -360,6 +360,11 @@ export class RemoteSessions {
   private discoveryUnavailable = false;
   private closed = false;
   private hiddenGroupVisibilityProvider?: () => WebGroupsSidebarVisibility;
+  private peerQuestionAnsweredHandler?:
+    | ((
+        event: ChInteractionsQuestionAnsweredEvent & { readonly hostId: string },
+      ) => void | Promise<void>)
+    | undefined;
   private readonly timer: NodeJS.Timeout;
   private readonly idleViewTimer: NodeJS.Timeout;
   private readonly peerHandlers: {
@@ -455,6 +460,19 @@ export class RemoteSessions {
       }
       throw error;
     }
+  }
+  setPeerQuestionAnsweredHandler(
+    handler?:
+      | ((
+          event: ChInteractionsQuestionAnsweredEvent & { readonly hostId: string },
+        ) => void | Promise<void>)
+      | undefined,
+  ): void {
+    this.peerQuestionAnsweredHandler = handler;
+  }
+  /** Reconcile pending interactions for a remote Peer group member without opening a 1:1 view. */
+  reconcilePeerThreadInteractions(hostId: string, threadId: string): void {
+    void this.handlePeerInteractionChanged(hostId, threadId);
   }
   /** Reconcile pending interactions for an unwatched Peer Thread via a bounded snapshot without reading full history. */
   private handlePeerInteractionChanged(hostId: string, threadId: string): Promise<void> {
@@ -3083,9 +3101,16 @@ export class RemoteSessions {
     const existing = this.peerInteractions.get(hostId);
     if (existing && existing.realtime === realtime) return existing.interactions;
     existing?.interactions.clear();
-    const interactions = new ChInteractions(realtime, this.events, (sessionId, message) => {
-      this.entries.get(sessionId)?.view?.log.setProjection("nativeInteractionError", message);
-    });
+    const interactions = new ChInteractions(
+      realtime,
+      this.events,
+      (sessionId, message) => {
+        this.entries.get(sessionId)?.view?.log.setProjection("nativeInteractionError", message);
+      },
+      {
+        onQuestionAnswered: (event) => this.peerQuestionAnsweredHandler?.({ ...event, hostId }),
+      },
+    );
     this.peerInteractions.set(hostId, { realtime, interactions });
     return interactions;
   }

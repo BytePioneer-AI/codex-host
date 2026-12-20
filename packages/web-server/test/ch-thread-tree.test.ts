@@ -627,6 +627,12 @@ it("updates an existing Fork parent's archive count when a direct load discovers
         (value as Summary).projections.values.threadTreeArchiveDescendantCount === 1,
     ),
   );
+  assert.ok(
+    !emitted.mock.calls.some(
+      ({ arguments: [event, value] }) =>
+        event === "api-session/added" && (value as Summary).sessionId === fork.id,
+    ),
+  );
   host.pageIds = undefined;
   const refreshed = await list();
   assert.equal(

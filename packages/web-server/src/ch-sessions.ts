@@ -1399,7 +1399,8 @@ export class ChSessions {
     const counts = this.computeDescendantCounts(archivedOverride);
     const archiveCounts = this.computeArchiveDescendantCounts(archivedOverride);
     const forkParents = this.archiveForkParents();
-    const stack = [...seedIds];
+    const seeds = new Set(seedIds);
+    const stack = [...seeds];
     const visited = new Set<string>();
     while (stack.length > 0) {
       const id = stack.pop()!;
@@ -1416,19 +1417,20 @@ export class ChSessions {
       if (parent !== null && !visited.has(parent)) stack.push(parent);
       const row = this.rows.get(id);
       if (!row) continue;
+      const published = this.publishedCatalog?.get(id);
       const key = this.catalogKey(row, counts, archiveCounts);
-      if (this.publishedCatalog?.get(id) === key) continue;
+      if (published === key) continue;
       this.threads
         .view(id)
         ?.log.setProjection("threadTreeArchiveDescendantCount", archiveCounts.get(id) ?? 0);
       if (this.controls.size > 0) this.publishDroppedCatalog(row, counts, archiveCounts);
-      // Unopened rows have no view or dropped projection channel; push the updated summary.
-      if (!this.closed && row.archived !== true)
+      // Only refresh already-published parents/ancestors; newly discovered seed rows stay local.
+      if (published !== undefined && !seeds.has(id) && !this.closed && row.archived !== true)
         this.events.emit(
           "api-session/added",
           await this.summary(row, undefined, counts, archiveCounts),
         );
-      this.publishedCatalog?.set(id, key);
+      if (published !== undefined) this.publishedCatalog?.set(id, key);
     }
   }
   private async publishCatalogChanges(

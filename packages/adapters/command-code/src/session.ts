@@ -539,6 +539,9 @@ export class CommandCodeSession implements HarnessSession {
     }
     const accepted = { ok: true as const, value: { cancellationRequested: true as const } };
     if (active.cancelled) return accepted;
+    if (active.phase === "afterPrompt") {
+      return rejected("invalidState", "Command Code turn has already completed native work");
+    }
     active.cancelled = true;
     this.#interactions.cancelAll();
     if (active.phase !== "prompting") return accepted;

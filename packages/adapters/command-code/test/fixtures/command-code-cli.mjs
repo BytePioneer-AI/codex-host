@@ -467,6 +467,7 @@ async function handlePrompt(id, params) {
     return;
   }
   if (scenario === "late-transcript") {
+    notifyUpdate(sid, { sessionUpdate: "usage_update", used: 12, size: 1000 });
     response(id, { stopReason: "end_turn" });
     const signalFile = process.env.COMMAND_CODE_FIXTURE_SIGNAL_FILE;
     if (!signalFile) return;

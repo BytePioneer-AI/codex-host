@@ -378,6 +378,13 @@ describe("Command Code Session execution", () => {
       turnId: lateTurn,
       input: [{ type: "text", text: "late" }],
     });
+    await lateRec.until(() =>
+      lateRec.events().find((event) => event.type === "session.usage.changed"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await expect(
+      lateSession.execute({ type: "turn.cancel", turnId: lateTurn }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
     const lateCompleted = await lateRec.completed(lateTurn);
     expect(lateCompleted.outcome).toEqual({ status: "succeeded" });
     expect(lateCompleted).toMatchObject({ identityPending: true });

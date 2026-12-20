@@ -104,11 +104,11 @@
 }
 
 @media (hover: hover) {
-  :global([role="tree"]:not([data-glide-active="true"])) .moreChildren:hover {
+  :global([role="tree"]:not([data-glide-active="true"])) .moreChildren[data-hovered="true"] {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .moreChildren:hover {
+  .moreChildren[data-hovered="true"] {
     color: var(--dsw-alias-label-secondary);
   }
 }
@@ -185,7 +185,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .summary:hover {
+  :global([role="tree"]) [data-row-key][data-hovered="true"] .summary:hover {
     background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
   }
 }

@@ -117,16 +117,21 @@ function createShellDocument() {
     },
   });
   Object.assign(shellWindow, { top: shellWindow });
-  runInNewContext(readFileSync(INIT_SCRIPT, "utf8") + "\n__codexhostDesktopShellInit({});", {
-    window: shellWindow,
-    document,
-    location: new URL("http://127.0.0.1:4400/"),
-    navigator: {},
-    MutationObserver: class {
-      observe() {}
-      disconnect() {}
+  runInNewContext(
+    readFileSync(INIT_SCRIPT, "utf8") +
+      '\n__codexhostDesktopShellInit({ homeOrigin: "http://127.0.0.1:4400" });',
+    {
+      window: shellWindow,
+      document,
+      URL,
+      location: new URL("http://127.0.0.1:4400/"),
+      navigator: {},
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
     },
-  });
+  );
   const { __codexhostDispatchHostRoute, __codexhostHostNavigation } =
     shellWindow as typeof shellWindow & {
       __codexhostDispatchHostRoute: (route: unknown, revision: number) => void;

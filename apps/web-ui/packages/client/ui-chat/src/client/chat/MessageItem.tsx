@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import { Pencil } from "lucide-react";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import {
   parseAnnotatedMessage,
@@ -19,7 +20,6 @@ import type { MessageImageSource } from "@deepseek-ai/dsh-client-ui-conversation
 import {
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
-  IconEditOutlineRegular,
   fileExtension,
   FileTypeIcon,
   JsonBlock,
@@ -680,7 +680,7 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
                         )
                       }
                     >
-                      <IconEditOutlineRegular />
+                      <Pencil strokeWidth={1.7} aria-hidden="true" />
                     </button>
                   )}
               </>

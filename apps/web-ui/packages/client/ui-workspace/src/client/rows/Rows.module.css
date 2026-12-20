@@ -260,7 +260,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   padding: 0 8px;
   padding-inline-start: calc(8px + var(--dsh-workspace-indent, 0px));
   cursor: pointer;
@@ -332,14 +332,14 @@
   }
 }
 
-/* Crisp sidebar row typography: 13.5px / 20px, explicit 400 weight (500 on selection). */
+/* Codex-aligned sidebar row typography: 14px / 20px, 430 weight (500 on selection). */
 .sessionRow,
 .searchResultRow {
   font-family: var(--dsw-font-family);
-  font-size: 13.5px;
-  font-weight: 400;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
-  letter-spacing: var(--dsw-tracking-ui, -0.008em);
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   color: var(--dsw-alias-label-primary);
 }
 
@@ -431,8 +431,8 @@
   height: 30px;
   align-items: center;
   box-sizing: border-box;
-  font-size: 13.5px;
-  font-weight: 400;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   color: var(--dsw-alias-label-primary);
   /* Keep short vertical swipes native; the activated long-press layer consumes them. */
   touch-action: pan-y;
@@ -668,7 +668,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13.5px;
+  font-size: var(--dsw-font-s-14-font-size);
   line-height: 20px;
 }
 

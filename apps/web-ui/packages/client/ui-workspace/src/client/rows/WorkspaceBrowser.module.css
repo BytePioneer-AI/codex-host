@@ -147,7 +147,7 @@
   box-sizing: border-box;
   border-radius: 6px;
   overflow: hidden;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .root:not(.rail) .sectionHeader {
@@ -167,9 +167,9 @@
 }
 
 .sectionLabel {
-  font-size: 13px;
+  font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
-  letter-spacing: -0.006em;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   flex: 0 1 auto;
   text-overflow: ellipsis;
   max-width: 45%;

@@ -140,12 +140,12 @@
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: color-mix(in srgb, var(--dsw-alias-label-tertiary) 86%, transparent);
+  color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
-  line-height: 15px;
+  line-height: 16px;
   text-align: start;
   overflow: hidden;
   text-overflow: ellipsis;

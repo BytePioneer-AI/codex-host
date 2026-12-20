@@ -2722,13 +2722,18 @@
   gap: 12px;
   padding: 8px 0 0;
   border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-panel, 20px);
+  --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke);
+  border-radius: var(--dsw-radius-panel);
+  corner-shape: round;
   background: var(--dsw-specific-input-major);
-  box-shadow: var(--dsw-elevation-soft);
+  box-shadow: var(--dsw-elevation-composer);
   transition:
     border-color 140ms ease,
     box-shadow 140ms ease;
+}
+
+.composerBox:focus-within {
+  --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke-focus);
 }
 
 .composerBoxDragging {

@@ -24,7 +24,7 @@ function readWidthPreference(): number | null {
 function resolveContentWidth(columnWidth: number, preference: number | null): number {
   const max = Math.max(CONTENT_MIN, columnWidth - CONTENT_EDGE_BUDGET);
   if (preference !== null) return Math.min(Math.max(preference, CONTENT_MIN), max);
-  return Math.max(680, Math.min(columnWidth * 0.64, 920));
+  return Math.max(CONTENT_MIN, Math.min(columnWidth * 0.72, 768));
 }
 
 /** One pointer-captured transcript width handle. */

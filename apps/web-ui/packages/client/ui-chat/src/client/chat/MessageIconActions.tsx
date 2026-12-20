@@ -2,14 +2,8 @@
 // live, optional branch wiring, and an optional date-aware clock.
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import {
-  IconBranchOutlineRegular,
-  IconCheckOutlineRegular,
-  IconCopyOutlineRegular,
-  IconCornerDownLeftOutlineRegular,
-  Tooltip,
-  writeClipboard,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+import { Check, Copy, CornerDownLeft, Split } from "lucide-react";
+import { Tooltip, writeClipboard } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import { formatMessageClock } from "./message-chrome.ts";
 import { HandoffSwapIcon } from "./handoff-utils.tsx";
@@ -135,10 +129,10 @@ export function MessageIconActions({
         >
           <span className={css.copyGlyphStack} aria-hidden="true">
             <span className={css.copyGlyph}>
-              <IconCopyOutlineRegular />
+              <Copy strokeWidth={1.7} aria-hidden="true" />
             </span>
             <span className={css.checkGlyph}>
-              <IconCheckOutlineRegular />
+              <Check strokeWidth={1.85} aria-hidden="true" />
             </span>
           </span>
         </button>
@@ -155,10 +149,10 @@ export function MessageIconActions({
           >
             <span className={css.copyGlyphStack} aria-hidden="true">
               <span className={css.copyGlyph}>
-                <IconCornerDownLeftOutlineRegular />
+                <CornerDownLeft strokeWidth={1.7} aria-hidden="true" />
               </span>
               <span className={css.checkGlyph}>
-                <IconCheckOutlineRegular />
+                <Check strokeWidth={1.85} aria-hidden="true" />
               </span>
             </span>
           </button>
@@ -181,7 +175,7 @@ export function MessageIconActions({
             data-unavailable={branchUnavailable || undefined}
             onClick={branchUnavailable ? undefined : onBranch}
           >
-            <IconBranchOutlineRegular />
+            <Split className={css.branchGlyph} strokeWidth={1.7} aria-hidden="true" />
           </button>
         </Tooltip>
       )}

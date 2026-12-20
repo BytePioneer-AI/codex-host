@@ -7,13 +7,13 @@
    mid-slide. */
 
 .root {
-  /* Crisp sidebar text hierarchy: pure dark ink on light, luminous near-white on dark,
-     with restrained neutral grays for timestamps, headings, and secondary chrome. */
-  --ch-sidebar-text-primary: #0d0d0d;
-  --ch-sidebar-text-selected: #0d0d0d;
-  --ch-sidebar-text-secondary: #5d5d5d;
-  --ch-sidebar-text-muted: #767676;
-  --ch-sidebar-tool-muted: #767676;
+  /* Codex-aligned sidebar ink hierarchy: softened 80% charcoal ink on light,
+     calm near-white on dark, with muted grays for headings and secondary chrome. */
+  --ch-sidebar-text-primary: var(--dsw-specific-sidebar-text-primary);
+  --ch-sidebar-text-selected: var(--dsw-specific-sidebar-text-selected);
+  --ch-sidebar-text-secondary: var(--dsw-specific-sidebar-text-secondary);
+  --ch-sidebar-text-muted: var(--dsw-specific-sidebar-text-muted);
+  --ch-sidebar-tool-muted: var(--dsw-specific-sidebar-text-muted);
   --ch-sidebar-scrollbar-thumb: rgba(13, 13, 13, 0.14);
   --ch-sidebar-scrollbar-thumb-hover: rgba(13, 13, 13, 0.26);
   --dsw-alias-label-primary: var(--ch-sidebar-text-primary);
@@ -29,10 +29,10 @@
   background: var(--dsw-specific-sidebar-fill);
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family);
-  font-size: 13.5px;
-  font-weight: 400;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
-  letter-spacing: var(--dsw-tracking-ui, -0.008em);
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   font-synthesis-weight: none;
   /* Scrollbar stays hidden at rest; scrolling regions opt in on hover or active scroll. */
   --dsh-scrollbar-thumb: transparent;
@@ -49,11 +49,6 @@
 }
 
 :global(body[data-ds-dark-theme]) .root {
-  --ch-sidebar-text-primary: #f4f4f4;
-  --ch-sidebar-text-selected: #ffffff;
-  --ch-sidebar-text-secondary: #a3a3a3;
-  --ch-sidebar-text-muted: #7e7e7e;
-  --ch-sidebar-tool-muted: #858585;
   --ch-sidebar-scrollbar-thumb: rgba(255, 255, 255, 0.14);
   --ch-sidebar-scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
 }
@@ -540,14 +535,14 @@
   margin: 0;
   box-sizing: border-box;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font-family: inherit;
-  font-size: 13.5px;
-  font-weight: 400;
+  font-size: var(--dsw-font-s-14-font-size);
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
-  letter-spacing: var(--dsw-tracking-ui, -0.008em);
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   cursor: pointer;
   overflow: hidden;
   transition:
@@ -730,7 +725,7 @@
   z-index: 0;
   width: var(--nav-glide-w, 0px);
   height: var(--nav-glide-h, 0px);
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-specific-sidebar-nav-item-hover);
   pointer-events: none;
   opacity: 0;
@@ -762,7 +757,7 @@
   }
 }
 
-/* Panel entries share the compact 30px row geometry and 8px radius of Codex Desktop. */
+/* Panel entries share the compact 30px row geometry and 10px radius of Codex Desktop. */
 .panelRow {
   position: relative;
   z-index: 1;
@@ -774,11 +769,11 @@
   padding: 4px 8px;
   box-sizing: border-box;
   border: none;
-  border-radius: var(--dsw-radius-sm);
+  border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-primary);
   font: inherit;
-  font-weight: 400;
+  font-weight: var(--dsw-font-ui-weight, 430);
   line-height: 20px;
   text-align: left;
   cursor: pointer;

@@ -140,6 +140,7 @@ struct View {
     pending_notification: Option<notifications::NotificationClickPayload>,
     home_login: Option<Url>,
     installed_home_origin: Option<String>,
+    home_nav_seq: u64,
     active_origin: Option<Url>,
     home_meta: Option<HomeComputerMeta>,
     pending_route: Option<String>,
@@ -509,14 +510,17 @@ fn should_navigate_home_after_sync(
     home_login: Option<&Url>,
     active_origin: Option<&Url>,
     target: &Url,
+    expected_nav_seq: u64,
+    current_nav_seq: u64,
 ) -> bool {
     !stopping
+        && expected_nav_seq == current_nav_seq
         && matches!(page, Page::Web)
         && active_origin.is_none()
         && home_login.is_some_and(|home| is_same_web_origin(target, home))
 }
 
-fn navigate_home_if_still_active(app: &AppHandle, url: Url) {
+fn navigate_home_if_still_active(app: &AppHandle, url: Url, expected_nav_seq: u64) {
     let shell = app.state::<Shell>();
     let allowed = {
         let view = shell.view.lock().unwrap();
@@ -526,6 +530,8 @@ fn navigate_home_if_still_active(app: &AppHandle, url: Url) {
             view.home_login.as_ref(),
             view.active_origin.as_ref(),
             &url,
+            expected_nav_seq,
+            view.home_nav_seq,
         )
     };
     if allowed {
@@ -541,6 +547,14 @@ fn sync_webview_home_origin(app: &AppHandle, login_url: &Url, navigate_after: Op
         return;
     };
     let shell = app.state::<Shell>();
+    let nav_seq = navigate_after.as_ref().map(|_| {
+        let mut view = shell.view.lock().unwrap();
+        view.home_nav_seq = view.home_nav_seq.wrapping_add(1);
+        view.home_nav_seq
+    });
+    let Some(webview) = app.get_webview(MAIN) else {
+        return;
+    };
     let needs_script = {
         let mut view = shell.view.lock().unwrap();
         if view.installed_home_origin.as_deref() == Some(home_origin.as_str()) {
@@ -556,14 +570,11 @@ fn sync_webview_home_origin(app: &AppHandle, login_url: &Url, navigate_after: Op
         }
         return;
     }
-    let Some(webview) = app.get_webview(MAIN) else {
-        return;
-    };
     let sync_script = navigation::home_origin_sync_script(&shell.home_origin_nonce, &home_origin);
-    let pending_nav = Arc::new(Mutex::new(navigate_after));
-    let flush_pending = |app: &AppHandle, pending: &Arc<Mutex<Option<Url>>>| {
-        if let Some(url) = pending.lock().unwrap().take() {
-            navigate_home_if_still_active(app, url);
+    let pending_nav = Arc::new(Mutex::new(navigate_after.zip(nav_seq)));
+    let flush_pending = |app: &AppHandle, pending: &Arc<Mutex<Option<(Url, u64)>>>| {
+        if let Some((url, seq)) = pending.lock().unwrap().take() {
+            navigate_home_if_still_active(app, url, seq);
         }
     };
     #[cfg(target_os = "macos")]
@@ -589,8 +600,8 @@ fn sync_webview_home_origin(app: &AppHandle, login_url: &Url, navigate_after: Op
                         script_c.as_ptr(),
                     );
                 }
-                if let Some(url) = pending_done.lock().unwrap().take() {
-                    navigate_home_if_still_active(&app_done, url);
+                if let Some((url, seq)) = pending_done.lock().unwrap().take() {
+                    navigate_home_if_still_active(&app_done, url, seq);
                 }
             });
             if scheduled.is_err() {
@@ -606,8 +617,8 @@ fn sync_webview_home_origin(app: &AppHandle, login_url: &Url, navigate_after: Op
         let pending_done = Arc::clone(&pending_nav);
         let scheduled = webview.with_webview(move |platform| {
             linux_file_drop::add_document_start_script(&platform.inner(), &sync_script);
-            if let Some(url) = pending_done.lock().unwrap().take() {
-                navigate_home_if_still_active(&app_done, url);
+            if let Some((url, seq)) = pending_done.lock().unwrap().take() {
+                navigate_home_if_still_active(&app_done, url, seq);
             }
         });
         if scheduled.is_err() {
@@ -625,15 +636,15 @@ fn sync_webview_home_origin(app: &AppHandle, login_url: &Url, navigate_after: Op
                 &platform.controller(),
                 &sync_script,
                 move || {
-                    if let Some(url) = pending_cb.lock().unwrap().take() {
-                        navigate_home_if_still_active(&app_cb, url);
+                    if let Some((url, seq)) = pending_cb.lock().unwrap().take() {
+                        navigate_home_if_still_active(&app_cb, url, seq);
                     }
                 },
             );
             if added.is_err()
-                && let Some(url) = pending_done.lock().unwrap().take()
+                && let Some((url, seq)) = pending_done.lock().unwrap().take()
             {
-                navigate_home_if_still_active(&app_done, url);
+                navigate_home_if_still_active(&app_done, url, seq);
             }
         });
         if scheduled.is_err() {
@@ -2251,6 +2262,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 pending_notification: None,
                 home_login: None,
                 installed_home_origin: None,
+                home_nav_seq: 0,
                 active_origin: None,
                 home_meta: None,
                 pending_route: options.route,
@@ -2799,6 +2811,7 @@ mod tests {
             pending_notification: Some(target.clone()),
             home_login: Some(login.clone()),
             installed_home_origin: None,
+            home_nav_seq: 0,
             active_origin: None,
             home_meta: None,
             pending_route: None,
@@ -2999,35 +3012,54 @@ mod tests {
             &Page::Web,
             Some(&home),
             None,
-            &home
+            &home,
+            1,
+            1
+        ));
+        assert!(!super::should_navigate_home_after_sync(
+            false,
+            &Page::Web,
+            Some(&home),
+            None,
+            &home,
+            1,
+            2
         ));
         assert!(!super::should_navigate_home_after_sync(
             true,
             &Page::Web,
             Some(&home),
             None,
-            &home
+            &home,
+            1,
+            1
         ));
         assert!(!super::should_navigate_home_after_sync(
             false,
             &Page::Loading(Status::Reconnecting, None),
             Some(&home),
             None,
-            &home
+            &home,
+            1,
+            1
         ));
         assert!(!super::should_navigate_home_after_sync(
             false,
             &Page::Web,
             Some(&home),
             Some(&remote),
-            &home
+            &home,
+            1,
+            1
         ));
         assert!(!super::should_navigate_home_after_sync(
             false,
             &Page::Web,
             Some(&next_home),
             None,
-            &home
+            &home,
+            1,
+            1
         ));
     }
 

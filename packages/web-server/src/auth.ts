@@ -179,13 +179,22 @@ export class AccessAuth {
     const cookies = parseCookies(request.headers.cookie);
     const { primary, fallback } = this.cookieNames(request);
     const primaryToken = cookies.get(primary);
-    if (primaryToken !== undefined)
-      return { token: primaryToken, source: "cookie", cookieName: primary };
-    if (fallback !== undefined) {
-      const fallbackToken = cookies.get(fallback);
-      if (fallbackToken !== undefined)
+    const fallbackToken = fallback === undefined ? undefined : cookies.get(fallback);
+    if (primaryToken !== undefined) {
+      if (
+        this.credentialFor(primaryToken, request) !== undefined ||
+        fallback === undefined ||
+        fallbackToken === undefined
+      ) {
+        return { token: primaryToken, source: "cookie", cookieName: primary };
+      }
+      if (this.credentialFor(fallbackToken, request) !== undefined) {
         return { token: fallbackToken, source: "cookie", cookieName: fallback };
+      }
+      return { token: primaryToken, source: "cookie", cookieName: primary };
     }
+    if (fallback !== undefined && fallbackToken !== undefined)
+      return { token: fallbackToken, source: "cookie", cookieName: fallback };
     return undefined;
   }
 

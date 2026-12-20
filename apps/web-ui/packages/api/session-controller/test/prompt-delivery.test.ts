@@ -29,6 +29,27 @@ function fixture(id = sessionId) {
   return { prompt, projections, session };
 }
 
+it("keeps the browser-local clock anchor after a new submission echo retires", async () => {
+  const { session } = fixture();
+  const submittedAt = 1_700_000_000_000;
+  vi.useFakeTimers({ now: submittedAt });
+  try {
+    const submission = session.beginSubmission({ mode: "queue", text, attachments: [] });
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    // The echo can retire before the first durable turn event arrives.
+    submission.abandon();
+    session.handleRunning(true);
+    expect(session.getSnapshot().localRunStartTime).toBe(submittedAt);
+
+    session.handleRunning(false);
+    expect(session.getSnapshot().localRunStartTime).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+    await session.dispose();
+  }
+});
+
 it("rejects a prepared steer after its Session retires the submission", async () => {
   const { prompt, projections, session } = fixture();
   projections.apply(WEB_ACTIVE_TURN_PROJECTION, "original-turn", SessionSeq(1));

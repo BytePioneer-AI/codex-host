@@ -162,6 +162,8 @@ export class Session implements SessionFace {
   private readonly onEngaged: SessionOptions["onEngaged"];
   private readonly assistantStream = new ClientAssistantStream();
   private running = false;
+  /** Local clock anchor for a submission that starts a new running Turn. */
+  private localRunStartTime: number | undefined;
   private address: SubagentAddress | undefined;
   private parentAvailable: boolean | undefined;
   /**
@@ -311,12 +313,14 @@ export class Session implements SessionFace {
         ? "steering"
         : "queued"
       : "transcript";
+    const submissionTime = Date.now();
+    if (placement === "transcript") this.localRunStartTime = submissionTime;
     this.pendingSubmissions = [
       ...this.pendingSubmissions,
       {
         requestId,
         placement,
-        time: Date.now(),
+        time: submissionTime,
         text: input.text,
         attachments: input.attachments,
       },
@@ -349,6 +353,9 @@ export class Session implements SessionFace {
     const ids = this.pendingSubmissions.map((submission) => submission.requestId);
     if (ids.length === 0) return ids;
     target.pendingSubmissions = [...target.pendingSubmissions, ...this.pendingSubmissions];
+    if (target.localRunStartTime === undefined) {
+      target.localRunStartTime = this.localRunStartTime;
+    }
     for (const id of ids) {
       const settlement = this.submissionSettlements.get(id);
       if (settlement !== undefined) target.submissionSettlements.set(id, settlement);
@@ -823,7 +830,12 @@ export class Session implements SessionFace {
       this.notifier.markDirty();
     }
     if (running) this.firstPromptPendingTurn = false;
-    if (this.running === running) return;
+    const localStartChanged = !running && this.localRunStartTime !== undefined;
+    if (localStartChanged) this.localRunStartTime = undefined;
+    if (this.running === running) {
+      if (localStartChanged) this.notifier.markDirty();
+      return;
+    }
     this.running = running;
     this.notifier.markDirty();
   }
@@ -1398,6 +1410,9 @@ export class Session implements SessionFace {
       sessionId: this.sessionId,
       pendingSubmissions: this.pendingSubmissions,
       running: this.running,
+      ...(this.localRunStartTime === undefined
+        ? {}
+        : { localRunStartTime: this.localRunStartTime }),
       subagent:
         this.address === undefined
           ? null

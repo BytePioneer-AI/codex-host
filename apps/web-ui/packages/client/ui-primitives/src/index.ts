@@ -8,6 +8,10 @@
 export { Button } from "./Button.tsx";
 export type { ButtonVariant } from "./Button.tsx";
 export { Input } from "./Input.tsx";
+export { NumberInput } from "./NumberInput.tsx";
+export type { NumberInputProps } from "./NumberInput.tsx";
+export { ColorPickerPanel } from "./ColorPickerPanel.tsx";
+export type { ColorPickerPanelProps, ColorPreset } from "./ColorPickerPanel.tsx";
 export { Textarea } from "./Textarea.tsx";
 export type { TextareaProps } from "./Textarea.tsx";
 export { SelectField } from "./SelectField.tsx";

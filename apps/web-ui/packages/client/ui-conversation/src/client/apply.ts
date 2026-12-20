@@ -1033,6 +1033,9 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     focusSplitSession: (sessionId) => {
       splitController.focusSession(sessionId);
     },
+    activateChatView: (sessionId) => {
+      activateView(sessionId, "chat");
+    },
   });
   ctx.plugin(todoDockEntry);
   ctx.plugin(queueDockEntry, inputHub);

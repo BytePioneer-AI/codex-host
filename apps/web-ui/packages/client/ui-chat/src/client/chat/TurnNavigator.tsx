@@ -13,6 +13,7 @@ import {
   type CSSProperties,
   type ForwardedRef,
   type PointerEvent,
+  type RefObject,
 } from "react";
 import {
   defaultRangeExtractor,
@@ -26,6 +27,8 @@ import type { TurnRailItem } from "./turn-rail-items.ts";
 import css from "./TurnNavigator.module.css";
 
 interface TurnNavigatorProps {
+  readonly variant?: "primary" | "side" | undefined;
+  readonly scrollElementRef?: RefObject<HTMLElement | null> | undefined;
   readonly items: readonly TurnRailItem[];
   readonly activeTurn: number | null;
   /** Turn whose jump is still paging history in; its mark pulses. */
@@ -116,7 +119,15 @@ const TurnMark = memo(function TurnMark({
 });
 
 function TurnNavigatorRail(
-  { items, activeTurn, busyTurn, onNavigate, t }: TurnNavigatorProps,
+  {
+    variant = "side",
+    scrollElementRef,
+    items,
+    activeTurn,
+    busyTurn,
+    onNavigate,
+    t,
+  }: TurnNavigatorProps,
   ref: ForwardedRef<TurnNavigatorHandle>,
 ) {
   const [previewTurn, setPreviewTurn] = useState<number | null>(null);
@@ -151,7 +162,9 @@ function TurnNavigatorRail(
     if (!nav) return;
     const column = slot?.parentElement?.querySelector<HTMLElement>("[data-chat-flow]");
     const scroller =
-      slot?.closest<HTMLElement>("[data-conversation-scroll]") ?? slot?.parentElement;
+      scrollElementRef?.current ??
+      slot?.closest<HTMLElement>("[data-conversation-scroll]") ??
+      slot?.parentElement;
     if (!column || !scroller) {
       nav.toggleAttribute("hidden", true);
       return;
@@ -194,7 +207,7 @@ function TurnNavigatorRail(
     }
     measure();
     return undefined;
-  }, [enabled]);
+  }, [enabled, scrollElementRef]);
   useEffect(() => {
     if (previewTurn === null) {
       setPreviewReady(false);
@@ -441,7 +454,7 @@ function TurnNavigatorRail(
   if (scrollTop > 1) fadeClasses.push(css.fadeTop);
   if (scrollTop < virtualizer.getTotalSize() - viewHeight - 1) fadeClasses.push(css.fadeBottom);
   return (
-    <div ref={slotRef} className={css.slot}>
+    <div ref={slotRef} className={css.slot} data-variant={variant}>
       <nav
         ref={navRef}
         className={css.frame}

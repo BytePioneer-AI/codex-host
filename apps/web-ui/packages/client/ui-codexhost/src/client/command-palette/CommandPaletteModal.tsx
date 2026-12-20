@@ -95,6 +95,12 @@ export interface CommandPaletteFace {
     archivedHint?: boolean,
     onNavigated?: () => void,
   ) => void;
+  readonly revealMessage?: (request: {
+    readonly sessionId: SessionId;
+    readonly messageId?: string | undefined;
+    readonly query: string;
+    readonly snippet: string;
+  }) => void;
   readonly openWorkspaceFile: (
     sessionId: SessionId,
     path: string,
@@ -282,6 +288,7 @@ export function CommandPaletteModal({
   searchMessages,
   searchWorkspaceFiles,
   openSession,
+  revealMessage,
   openWorkspaceFile,
   startSessionInWorkspace,
   openSettingsSection,
@@ -596,6 +603,12 @@ export function CommandPaletteModal({
           const targetSnippet = item.source.snippet;
           const targetMessageId = item.source.messageId;
           openSession(targetSessionId, item.source.archived, () => {
+            revealMessage?.({
+              sessionId: targetSessionId,
+              query: targetQuery,
+              snippet: targetSnippet,
+              ...(targetMessageId === undefined ? {} : { messageId: targetMessageId }),
+            });
             locateAndHighlightMessage(targetSessionId, targetQuery, targetSnippet, targetMessageId);
           });
           break;
@@ -630,6 +643,7 @@ export function CommandPaletteModal({
       openMainPanel,
       openRightSidebarTab,
       openSession,
+      revealMessage,
       openSettingsSection,
       openWorkspaceFile,
       startSessionInWorkspace,

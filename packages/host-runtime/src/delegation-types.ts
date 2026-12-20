@@ -418,6 +418,8 @@ export interface ThreadWatchInput {
   /** Thread that receives the single notification. */
   notifyThreadId: string;
   timeoutMs: number;
+  /** Pending Question interaction IDs this watch ignores. */
+  skipQuestions?: string[];
 }
 
 export type ThreadWatchOutcome =

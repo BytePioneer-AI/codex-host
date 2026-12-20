@@ -1,4 +1,5 @@
 import {
+  commandArg,
   setNotice,
   formatSetNotice,
   isActiveWatchSet,
@@ -220,7 +221,11 @@ function noticeNote(watch: Watch, graceMs: { local: number; remote: number }): s
         : "";
       const ref = watch.hostId ? remoteThreadLink(watch.threadId, watch.hostId) : watch.threadId;
       const answerTarget = watch.hostId ? ref : "<thread>";
-      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}'. The user sees this Question in that Thread and can answer it there, so do not ask the user the same Question again in a message or with your own question tool. Use 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>' only if the task or the user's earlier replies already determine the answer. Otherwise, briefly tell the user that the Question is waiting in that Thread. This one-shot watch has fired. Once the Question is answered, run 'codexhost thread watch ${ref}' again to watch for the next Question or the end of the Turn.`;
+      const watchCommand = `codexhost thread watch ${commandArg(ref)}`;
+      const rearm = watch.interactionId
+        ? `run \`${watchCommand} --skip-question ${commandArg(watch.interactionId)}\`.`
+        : `run \`${watchCommand}\` after they answer.`;
+      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}'. The user can see and answer it in that Thread, so do not ask the user the same Question again in a message or with a tool. If the task or earlier user replies already determine the answer, use 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>' and run \`${watchCommand}\` again. Otherwise, briefly tell the user the Question is waiting there and ${rearm}`;
     }
     case "timedOut":
       return `Not stopped after ${duration(watch.timeoutMs)}; run 'codexhost thread watch' again to keep waiting.`;
@@ -838,9 +843,8 @@ export class DelegationWatchService {
       timeoutMs: input.timeoutMs,
     };
     if (terminal(target.status)) return { ...result, state: "alreadyTerminal" };
-    // A Question already waiting needs no watch: report it once, immediately,
-    // instead of registering a notification the caller would get anyway.
-    if (target.pendingQuestions?.length) {
+    // Return immediately if any pending Question is outside the requested skip list.
+    if (target.pendingQuestions?.some((q) => !input.skipQuestions?.includes(q.interactionId))) {
       for (const watch of [...this.#watches]) {
         if (
           !watch.barrier &&
@@ -865,6 +869,7 @@ export class DelegationWatchService {
       {
         id: randomUUID(),
         ...(hostId ? { hostId } : {}),
+        ...(input.skipQuestions?.length ? { skipQuestions: [...input.skipQuestions] } : {}),
         threadId: input.threadId,
         notifyThreadId: input.notifyThreadId,
         state: "watching",
@@ -1639,7 +1644,9 @@ export class DelegationWatchService {
         ...(turnId ? { turnId } : {}),
       };
     }
-    const pending = snapshot.pendingQuestions?.[0];
+    const pending = snapshot.pendingQuestions?.find(
+      (q) => !watch.skipQuestions?.includes(q.interactionId),
+    );
     if (pending) {
       // A Question outranks the deadline even when its native Turn can keep
       // working; the request names the Turn that can receive the answer.

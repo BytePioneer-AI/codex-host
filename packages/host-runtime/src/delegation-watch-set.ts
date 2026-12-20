@@ -182,7 +182,7 @@ export function setNotice(record: PersistedWatchSet) {
     })),
   };
 }
-function commandArg(text: string) {
+export function commandArg(text: string) {
   return /^[a-zA-Z0-9._:-]+$/u.test(text) ? text : "'" + text.replaceAll("'", "'\\''") + "'";
 }
 export function formatSetNotice(record: PersistedWatchSet) {
@@ -190,9 +190,10 @@ export function formatSetNotice(record: PersistedWatchSet) {
   return formatThreadWatchNotice(
     members.map((m) => {
       const target = commandArg(m.threadId) + (m.hostId ? ` --host ${m.hostId}` : "");
+      const watchCommand = `codexhost thread watch ${target}`;
       const note =
         m.state === "needsInput"
-          ? `Read the question with \`codexhost thread read ${target}\`. The user sees this Question in that Thread and can answer it there, so do not ask the user the same Question again in a message or with your own question tool. Use \`codexhost thread answer ${target} --interaction ${commandArg(m.interactionId!)} --answers-file <file>\` only if the task or the user's earlier replies already determine the answer. Otherwise, briefly tell the user that the Question is waiting in that Thread. This one-shot watch set has fired. Once the Question is answered, run \`codexhost thread watch ${target}\` again to watch for the next Question or the end of the Turn.`
+          ? `Read the question with \`codexhost thread read ${target}\`. The user can see and answer it in that Thread, so do not ask the user the same Question again in a message or with a tool. If the task or earlier user replies already determine the answer, use \`codexhost thread answer ${target} --interaction ${commandArg(m.interactionId!)} --answers-file <file>\` and run \`${watchCommand}\` again. Otherwise, briefly tell the user the Question is waiting there and run \`${watchCommand} --skip-question ${commandArg(m.interactionId!)}\`.`
           : m.note;
       return { ...m, outcome: m.state, note };
     }),

@@ -971,7 +971,7 @@ export class ChSessions {
     this.workspaces.setReferenceArchives([...localArchives].sort());
     const descendantCounts = this.computeDescendantCounts(localArchives);
     const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
-    this.publishArchiveCountUpdates(members.keys(), localArchives);
+    await this.publishArchiveCountUpdates(members.keys(), localArchives);
     const workspaceItems = await timing.measure("summaries", () =>
       Promise.all(
         [...rows.values()]
@@ -1392,10 +1392,10 @@ export class ChSessions {
    * walking delegation and discovered Fork parents so already-sent Fork-parent
    * counts (including a cached 0) advance when a new row is discovered.
    */
-  private publishArchiveCountUpdates(
+  private async publishArchiveCountUpdates(
     seedIds: Iterable<string>,
     archivedOverride?: ReadonlySet<string>,
-  ): void {
+  ): Promise<void> {
     const counts = this.computeDescendantCounts(archivedOverride);
     const archiveCounts = this.computeArchiveDescendantCounts(archivedOverride);
     const forkParents = this.archiveForkParents();
@@ -1421,8 +1421,14 @@ export class ChSessions {
       this.threads
         .view(id)
         ?.log.setProjection("threadTreeArchiveDescendantCount", archiveCounts.get(id) ?? 0);
-      this.publishedCatalog?.set(id, key);
       if (this.controls.size > 0) this.publishDroppedCatalog(row, counts, archiveCounts);
+      // Unopened rows have no view or dropped projection channel; push the updated summary.
+      if (!this.closed && row.archived !== true)
+        this.events.emit(
+          "api-session/added",
+          await this.summary(row, undefined, counts, archiveCounts),
+        );
+      this.publishedCatalog?.set(id, key);
     }
   }
   private async publishCatalogChanges(
@@ -3504,7 +3510,7 @@ export class ChSessions {
         });
         const counts = this.computeDescendantCounts();
         const archiveCounts = this.computeArchiveDescendantCounts();
-        this.publishArchiveCountUpdates([thread.id, ...direct.keys()]);
+        await this.publishArchiveCountUpdates([thread.id, ...direct.keys()]);
         // Catalog/organization refreshes reconcile project grouping for these retained rows.
         return {
           items: await Promise.all(

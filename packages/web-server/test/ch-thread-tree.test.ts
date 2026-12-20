@@ -605,7 +605,7 @@ it("projects the archive descendant count across archived bridges, limited pages
 });
 
 it("updates an existing Fork parent's archive count when a direct load discovers the Fork", async (t) => {
-  const { host, add, list, call } = fixture(t);
+  const { host, add, list, call, events } = fixture(t);
   nativeCodex(host);
   add("root");
   const fork = add("native-fork");
@@ -617,15 +617,16 @@ it("updates an existing Fork parent's archive count when a direct load discovers
       .threadTreeArchiveDescendantCount,
     0,
   );
-  const before = await call<{ values: Record<string, unknown> }>("session/projections", {
-    sessionId: "root",
-  });
-  assert.equal(before.values.threadTreeArchiveDescendantCount, 0);
+  const emitted = t.mock.method(events, "emit");
   await call("session/list", { sessionId: fork.id });
-  const after = await call<{ values: Record<string, unknown> }>("session/projections", {
-    sessionId: "root",
-  });
-  assert.equal(after.values.threadTreeArchiveDescendantCount, 1);
+  assert.ok(
+    emitted.mock.calls.some(
+      ({ arguments: [event, value] }) =>
+        event === "api-session/added" &&
+        (value as Summary).sessionId === "root" &&
+        (value as Summary).projections.values.threadTreeArchiveDescendantCount === 1,
+    ),
+  );
   host.pageIds = undefined;
   const refreshed = await list();
   assert.equal(

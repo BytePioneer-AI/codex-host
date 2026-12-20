@@ -2500,7 +2500,7 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
   it("reparents direct completed and running delegated children across chained handoffs, keeps grandchildren and other projects isolated, routes rebindWatches notifications, and never migrates on failed handoff", async () => {
     const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
     const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
-    const registry = new DelegationControlRegistry({ pollIntervalMs: 25 });
+    const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 25 } });
     const fixture = createFixture({
       externalAdapters: new Map([
         ["pi", piAdapter],
@@ -2829,5 +2829,138 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
         },
       },
     });
+  });
+
+  it("skips delegation reparenting when the handoff source has a remote peer ancestor so 1-hop lineage survives restart", async () => {
+    const claudeAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("claude-code"));
+    const piAdapter = new FakeHarnessAdapter(harnessIdSchema.parse("pi"));
+    let registeredApi: DelegationControlRegistration | undefined;
+    const registry = new DelegationControlRegistry({ watchOptions: { pollIntervalMs: 25 } });
+    const fixture = createFixture({
+      externalAdapters: new Map([
+        ["pi", piAdapter],
+        ["claude-code", claudeAdapter],
+      ]),
+      onDelegationApi: (api) => {
+        registeredApi = api;
+        return registry.register(api);
+      },
+      watchRebindRegistry: registry,
+    });
+    cleanups.push(
+      () => stopFixture(fixture),
+      () => registry.close(),
+    );
+
+    const completeAdapterTurn = async (
+      session: FakeHarnessSession | undefined,
+      threadId: string,
+      requestIdValue: number,
+    ) => {
+      if (!session) throw new Error("Expected fake session");
+      const turnId = await startPiTurn(fixture, threadId, requestIdValue);
+      await fixture.collector.waitFor((m) => turnEvent(m, "turn/started", turnId));
+      session.appendText(`answer ${requestIdValue}`);
+      session.succeedTurn();
+      await fixture.collector.waitFor((m) => turnEvent(m, "turn/completed", turnId));
+    };
+
+    const remoteRoot = await startExternalThread(fixture, "codexhost/pi-native", 1, {
+      cwd: "/remote-project",
+    });
+    await completeAdapterTurn(piAdapter.sessions[0], remoteRoot, 2);
+
+    const remoteChild = await startExternalThread(fixture, "codexhost/pi-native", 3, {
+      cwd: "/remote-project",
+    });
+    await completeAdapterTurn(piAdapter.sessions[1], remoteChild, 4);
+
+    const remoteGrandchild = await startExternalThread(fixture, "codexhost/pi-native", 5, {
+      cwd: "/remote-project",
+    });
+
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-peer-root"),
+      parentHostThreadId: hostThreadIdSchema.parse("peer:remote-host-1"),
+      childHostThreadId: hostThreadIdSchema.parse(remoteRoot),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "a".repeat(64),
+    });
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-peer-child"),
+      parentHostThreadId: hostThreadIdSchema.parse(remoteRoot),
+      childHostThreadId: hostThreadIdSchema.parse(remoteChild),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "b".repeat(64),
+    });
+    await fixture.mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-peer-grandchild"),
+      parentHostThreadId: hostThreadIdSchema.parse(remoteChild),
+      childHostThreadId: hostThreadIdSchema.parse(remoteGrandchild),
+      sourceHarnessId: harnessIdSchema.parse("pi"),
+      targetHarnessId: harnessIdSchema.parse("pi"),
+      status: "completed",
+      taskDigest: "c".repeat(64),
+    });
+
+    // Handoff both the direct peer child (remoteRoot) and a deeper descendant (remoteChild).
+    const rootHandoff = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 6, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: remoteRoot,
+          targetHarnessId: "claude-code",
+        })
+      ).result,
+    );
+    const childHandoff = threadHandoffResultSchema.parse(
+      (
+        await callDesktop(fixture, 7, THREAD_HANDOFF_METHOD, {
+          sourceThreadId: remoteChild,
+          targetHarnessId: "claude-code",
+        })
+      ).result,
+    );
+
+    // Neither handoff may detach delegated children from their peer-rooted ancestry.
+    await expect(
+      fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(remoteChild)),
+    ).resolves.toMatchObject({ parentHostThreadId: remoteRoot });
+    await expect(
+      fixture.mappingStore.getDelegationByChild(hostThreadIdSchema.parse(remoteGrandchild)),
+    ).resolves.toMatchObject({ parentHostThreadId: remoteChild });
+    expect(
+      (
+        await registry.list({
+          parentThreadId: rootHandoff.threadId,
+          limit: 20,
+          sort: "created-asc",
+        })
+      ).threads,
+    ).toEqual([]);
+    expect(
+      (
+        await registry.list({
+          parentThreadId: childHandoff.threadId,
+          limit: 20,
+          sort: "created-asc",
+        })
+      ).threads,
+    ).toEqual([]);
+
+    // Fresh registry (cold in-memory cache, simulating Host restart) still enforces 1-hop remote origin.
+    if (!registeredApi) throw new Error("Expected delegation API registration");
+    const restartedRegistry = new DelegationControlRegistry();
+    cleanups.push(() => restartedRegistry.close());
+    restartedRegistry.register(registeredApi);
+    await expect(
+      restartedRegistry.resolveRemoteOriginHopCount(remoteChild),
+    ).resolves.toBeGreaterThanOrEqual(1);
+    await expect(
+      restartedRegistry.resolveRemoteOriginHopCount(remoteGrandchild),
+    ).resolves.toBeGreaterThanOrEqual(1);
   });
 });

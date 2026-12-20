@@ -163,7 +163,7 @@ import {
 } from "./delegation-mention-rewrite.js";
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
-import { isSyntheticOrigin } from "./external-client-origin.js";
+import { isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
@@ -11417,19 +11417,21 @@ export class AppServerHost {
         !isSyntheticOrigin(execution.result.threadId)
       ) {
         try {
-          await this.#repository.reparentDelegations(
-            params.sourceThreadId,
-            execution.result.threadId,
-            {
-              onError: (error, delegationId) => {
-                this.#diagnose(
-                  new Error(
-                    `Delegation reparent failed after handoff (${delegationId}): ${errorMessage(error)}`,
-                  ),
-                );
+          if (!(await this.#hasPeerDelegationAncestor(params.sourceThreadId))) {
+            await this.#repository.reparentDelegations(
+              params.sourceThreadId,
+              execution.result.threadId,
+              {
+                onError: (error, delegationId) => {
+                  this.#diagnose(
+                    new Error(
+                      `Delegation reparent failed after handoff (${delegationId}): ${errorMessage(error)}`,
+                    ),
+                  );
+                },
               },
-            },
-          );
+            );
+          }
         } catch (error) {
           this.#diagnose(error);
         }
@@ -11512,6 +11514,25 @@ export class AppServerHost {
         }
       }
     }
+  }
+
+  /**
+   * True when `threadId` descends from a remote-peer delegation (`peer:<scope>`), or when its
+   * persisted lineage cannot be safely bounded (cycle or excessive depth). Handoff skips
+   * reparenting in that case so delegated children retain their persisted 1-hop remote lineage
+   * across Host restarts.
+   */
+  async #hasPeerDelegationAncestor(threadId: HostThreadId): Promise<boolean> {
+    const visited = new Set<string>();
+    let current: HostThreadId | undefined = threadId;
+    for (let depth = 0; depth < 64 && current; depth += 1) {
+      if (visited.has(current)) return true;
+      visited.add(current);
+      if (isPeerOrigin(current)) return true;
+      const delegation = await this.#repository.getDelegationByChild(current);
+      current = delegation?.parentHostThreadId;
+    }
+    return current !== undefined;
   }
 
   async #forkExternalThread(

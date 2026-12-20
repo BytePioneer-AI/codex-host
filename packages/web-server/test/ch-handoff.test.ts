@@ -762,6 +762,13 @@ it("refreshes Web threadTreeParent and threadTreeDescendantCount projections aft
   });
   const targetId = created.sessionId;
 
+  // Verify live control projection updated during session/handoff's own refresh before any session/list call.
+  assert.equal(
+    pushed.findLast((entry) => entry.sessionId === child.id && entry.key === "threadTreeParent")
+      ?.value,
+    targetId,
+  );
+
   const listAfter = await call<{ items: ListItem[] }>("session/list", {});
   const afterById = new Map(
     listAfter.items.map((item) => [item.sessionId, item.projections.values]),
@@ -771,9 +778,4 @@ it("refreshes Web threadTreeParent and threadTreeDescendantCount projections aft
   assert.equal(afterById.get(source.id)?.threadTreeDescendantCount, 0);
   assert.equal(afterById.get(targetId)?.threadTreeDescendantCount, 2);
   assert.equal(afterById.get(source.id)?.codexhostHandoffTarget, targetId);
-  assert.equal(
-    pushed.findLast((entry) => entry.sessionId === child.id && entry.key === "threadTreeParent")
-      ?.value,
-    targetId,
-  );
 });

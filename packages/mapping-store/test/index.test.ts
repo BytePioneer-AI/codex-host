@@ -582,8 +582,14 @@ describe("mapping-store package", () => {
     const parentD = hostThreadIdSchema.parse("parent-conc-d");
     const firstMove = store.reparentDelegations(parentC, parentB);
     const closing = store.close();
-    const secondMove = store.reparentDelegations(parentB, parentD);
-    await Promise.all([firstMove, secondMove, closing]);
+    let secondCompleted = false;
+    const secondMove = store.reparentDelegations(parentB, parentD).then((records) => {
+      secondCompleted = true;
+      return records;
+    });
+    await closing;
+    expect(secondCompleted).toBe(true);
+    await Promise.all([firstMove, secondMove]);
 
     const reopened = new MappingStore({ directory, instanceId: "reparent-concurrent-reopened" });
     await reopened.initialize();

@@ -42,7 +42,8 @@ use instance::{Activation, Claim, PrimaryInstance};
 use launcher::{Launcher, Options, Surface};
 use navigation::{
     LOADING, Navigation, NewWindowAction, ONBOARDING, classify, classify_new_window, embedded,
-    is_live_web_document, open_browser,
+    is_app_origin, is_live_web_document, is_same_web_origin, normalize_registered_origin,
+    open_browser,
 };
 use notifications::{
     NotificationController, NotificationMode, NotificationPermission, NotificationRecord,
@@ -113,13 +114,34 @@ impl Page {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct HomeComputerMeta {
+    name: Option<String>,
+    platform: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HostSwitchStatePayload {
+    is_remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    home_origin: Option<String>,
+}
+
 struct View {
     page: Page,
     idle: hibernate::IdleTimer,
     wake_after_destroy: Option<Activation>,
     memory_draft: bool,
     pending_notification: Option<notifications::NotificationClickPayload>,
-    last_login: Option<Url>,
+    home_login: Option<Url>,
+    installed_home_origin: Option<String>,
+    active_origin: Option<Url>,
+    home_meta: Option<HomeComputerMeta>,
     pending_route: Option<String>,
     web_content_recovery: WebContentRecovery,
 }
@@ -129,7 +151,7 @@ impl View {
         if label != MAIN {
             return Err("Desktop shell commands are only available on the main window".into());
         }
-        authorize_web_command(&self.page, self.last_login.as_ref(), url)
+        authorize_web_command(&self.page, self.home_login.as_ref(), url)
     }
 
     fn take_notification_click(
@@ -180,6 +202,7 @@ struct Shell {
     ensure_web: Sender<()>,
     locale: String,
     boot_id: String,
+    home_origin_nonce: String,
     #[cfg(target_os = "macos")]
     drop_path: Option<std::ffi::CString>,
     #[cfg(target_os = "macos")]
@@ -198,11 +221,16 @@ struct Shell {
     sidebar_browser: Arc<sidebar_webview::SidebarBrowserManager>,
 }
 
-fn allow_navigation(page: &Page, last_login: Option<&Url>, url: &Url) -> Navigation {
+fn allow_navigation(
+    page: &Page,
+    home_login: Option<&Url>,
+    active_origin: Option<&Url>,
+    url: &Url,
+) -> Navigation {
     if matches!(page, Page::Dormant) && url.as_str() == "about:blank" {
         return Navigation::Embedded;
     }
-    match classify(url, last_login) {
+    match classify(url, home_login, active_origin) {
         // A queued redirect from the previous service must not open a browser
         // while the window is switching back to the embedded loading page.
         Navigation::Web | Navigation::WebPreviewResource if !matches!(page, Page::Web) => {
@@ -222,23 +250,33 @@ fn allow_navigation(page: &Page, last_login: Option<&Url>, url: &Url) -> Navigat
 fn navigation_for(app: &AppHandle, url: &Url) -> Navigation {
     let shell = app.state::<Shell>();
     let view = shell.view.lock().unwrap();
-    allow_navigation(&view.page, view.last_login.as_ref(), url)
+    allow_navigation(
+        &view.page,
+        view.home_login.as_ref(),
+        view.active_origin.as_ref(),
+        url,
+    )
 }
 
 /// If the main window's top-level frame ever lands on a bare preview resource
 /// or a stale bundled page while the shell is in `Page::Web`, restore the live
 /// Web shell so the user is never trapped on an unclosable image or dead
 /// onboarding screen.
-fn main_page_recovery_url(page: &Page, last_login: Option<&Url>, loaded_url: &Url) -> Option<Url> {
+fn main_page_recovery_url(
+    page: &Page,
+    home_login: Option<&Url>,
+    active_origin: Option<&Url>,
+    loaded_url: &Url,
+) -> Option<Url> {
     if !matches!(page, Page::Web) {
         return None;
     }
-    let login = last_login?;
+    let home = home_login?;
     if matches!(
-        classify(loaded_url, Some(login)),
+        classify(loaded_url, Some(home), active_origin),
         Navigation::WebPreviewResource | Navigation::Embedded
     ) {
-        Some(login.clone())
+        Some(active_origin.cloned().unwrap_or_else(|| home.clone()))
     } else {
         None
     }
@@ -247,15 +285,25 @@ fn main_page_recovery_url(page: &Page, last_login: Option<&Url>, loaded_url: &Ur
 fn new_window_action_for(app: &AppHandle, url: &Url) -> (NewWindowAction, Option<Url>) {
     let shell = app.state::<Shell>();
     let view = shell.view.lock().unwrap();
-    let action = match classify_new_window(url, view.last_login.as_ref()) {
-        NewWindowAction::MainWeb | NewWindowAction::PreviewWindow
-            if !matches!(view.page, Page::Web) =>
-        {
-            NewWindowAction::Deny
-        }
-        decision => decision,
+    let action =
+        match classify_new_window(url, view.home_login.as_ref(), view.active_origin.as_ref()) {
+            NewWindowAction::MainWeb | NewWindowAction::PreviewWindow
+                if !matches!(view.page, Page::Web) =>
+            {
+                NewWindowAction::Deny
+            }
+            decision => decision,
+        };
+    let preview_login = if view
+        .active_origin
+        .as_ref()
+        .is_some_and(|active| is_same_web_origin(url, active))
+    {
+        view.active_origin.clone()
+    } else {
+        view.home_login.clone()
     };
-    (action, view.last_login.clone())
+    (action, preview_login)
 }
 
 fn permission_response(page: &Page, kind: PermissionKind) -> PermissionResponse {
@@ -316,10 +364,11 @@ fn handle_web_content_process_terminate(webview: &tauri::Webview) {
     let (action, fallback_login) = {
         let mut view_guard = shell.view.lock().unwrap();
         let view = &mut *view_guard;
-        let fallback_login = view.last_login.clone();
+        let fallback_login = view.home_login.clone();
         let action = view.web_content_recovery.decide(
             &view.page,
             fallback_login.as_ref(),
+            view.active_origin.as_ref(),
             current_url.as_ref(),
             Instant::now(),
         );
@@ -375,7 +424,11 @@ fn begin_web(app: &AppHandle, replace_page: bool) {
     if shell.launcher.is_stopping() {
         return;
     }
-    shell.view.lock().unwrap().page = Page::Loading(Status::Starting, None);
+    {
+        let mut view = shell.view.lock().unwrap();
+        view.page = Page::Loading(Status::Starting, None);
+        view.active_origin = None;
+    }
     if replace_page {
         shell.sidebar_browser.close_all(app);
         navigate_loading(app, Status::Starting);
@@ -386,6 +439,40 @@ fn begin_web(app: &AppHandle, replace_page: bool) {
             WebEvent::Error("The desktop Web service watcher stopped.".into()),
         );
     }
+}
+
+/// Always return the main window to the local computer's Web UI (menu/tray/IPC fallback).
+pub(crate) fn return_to_home(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    if shell.launcher.is_stopping() {
+        return;
+    }
+    let has_window = app.get_window(MAIN).is_some();
+    let (delegate_to_show_main, home) = {
+        let mut view = shell.view.lock().unwrap();
+        view.active_origin = None;
+        view.pending_route = None;
+        view.web_content_recovery.clear_tripped();
+        if !has_window || matches!(view.page, Page::Hibernated) {
+            (true, None)
+        } else if let Some(login) = view.home_login.clone() {
+            view.page = Page::Web;
+            (false, Some(login))
+        } else {
+            (false, None)
+        }
+    };
+    shell.sidebar_browser.close_all(app);
+    if delegate_to_show_main {
+        show_main(app, None);
+        return;
+    }
+    if let Some(login) = home {
+        navigate(app, login);
+    } else {
+        begin_web(app, true);
+    }
+    set_visible(app, true);
 }
 
 pub(crate) fn desktop_shell_user_agent() -> String {
@@ -399,6 +486,87 @@ pub(crate) fn desktop_shell_user_agent() -> String {
     format!("{base} CodexHostShell/{}", env!("CARGO_PKG_VERSION"))
 }
 
+fn random_home_origin_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        bytes = nanos.to_le_bytes();
+    }
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn sync_webview_home_origin(app: &AppHandle, login_url: &Url) {
+    let Some(home_origin) = navigation::origin_string(login_url) else {
+        return;
+    };
+    let shell = app.state::<Shell>();
+    let needs_script = {
+        let mut view = shell.view.lock().unwrap();
+        if view.installed_home_origin.as_deref() == Some(home_origin.as_str()) {
+            false
+        } else {
+            view.installed_home_origin = Some(home_origin.clone());
+            true
+        }
+    };
+    if !needs_script {
+        return;
+    }
+    let Some(webview) = app.get_webview(MAIN) else {
+        return;
+    };
+    let sync_script = navigation::home_origin_sync_script(&shell.home_origin_nonce, &home_origin);
+    #[cfg(target_os = "macos")]
+    {
+        if let (Ok(origin_c), Ok(script_c)) = (
+            std::ffi::CString::new(home_origin),
+            std::ffi::CString::new(sync_script),
+        ) {
+            let _ = webview.with_webview(move |platform| {
+                unsafe extern "C" {
+                    fn codexhost_sync_home_origin(
+                        webview: *mut std::ffi::c_void,
+                        home_origin: *const std::ffi::c_char,
+                        sync_script: *const std::ffi::c_char,
+                    );
+                }
+                unsafe {
+                    codexhost_sync_home_origin(
+                        platform.inner(),
+                        origin_c.as_ptr(),
+                        script_c.as_ptr(),
+                    );
+                }
+            });
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = webview.with_webview(move |platform| {
+            linux_file_drop::add_document_start_script(&platform.inner(), &sync_script);
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = webview.with_webview(move |platform| {
+            let _ =
+                windows_file_drop::add_document_start_script(&platform.controller(), &sync_script);
+        });
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (webview, sync_script);
+    }
+}
+
 fn web_event(app: &AppHandle, event: WebEvent) {
     let shell = app.state::<Shell>();
     if shell.launcher.is_stopping() {
@@ -410,22 +578,36 @@ fn web_event(app: &AppHandle, event: WebEvent) {
     }
     let status = match event {
         WebEvent::Connected(ready) => {
-            view.page = Page::Web;
-            view.last_login = Some(ready.login_url.clone());
+            let viewing_remote = matches!(view.page, Page::Web) && view.active_origin.is_some();
+            view.home_login = Some(ready.login_url.clone());
             view.web_content_recovery.clear_tripped();
-            let mut url = ready.login_url;
+            if viewing_remote && view.pending_route.is_none() {
+                drop(view);
+                sync_webview_home_origin(app, &ready.login_url);
+                return;
+            }
+            view.page = Page::Web;
+            view.active_origin = None;
+            let mut url = ready.login_url.clone();
             if let Some(route) = view.pending_route.take() {
                 navigation::apply_host_route(&mut url, &route);
             }
             drop(view);
+            sync_webview_home_origin(app, &ready.login_url);
             navigate(app, url);
             return;
         }
         WebEvent::Reconnecting => {
+            if matches!(view.page, Page::Web) && view.active_origin.is_some() {
+                return;
+            }
             view.page = Page::Loading(Status::Reconnecting, None);
             Status::Reconnecting
         }
         WebEvent::Error(message) => {
+            if matches!(view.page, Page::Web) && view.active_origin.is_some() {
+                return;
+            }
             view.page = Page::Loading(Status::Error, Some(message));
             Status::Error
         }
@@ -673,6 +855,13 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
         (zoom.percent(), zoom.scale())
     };
     let boot_id = shell.boot_id.clone();
+    let home_origin_nonce = shell.home_origin_nonce.clone();
+    let initial_home_origin = {
+        let mut view = shell.view.lock().unwrap();
+        let origin = view.home_login.as_ref().and_then(navigation::origin_string);
+        view.installed_home_origin = origin.clone();
+        origin
+    };
     #[cfg(target_os = "macos")]
     let drop_path = shell.drop_path.clone();
 
@@ -695,6 +884,8 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     .initialization_script(navigation::initialization_script(
         initial_zoom_percent,
         &boot_id,
+        initial_home_origin.as_deref(),
+        &home_origin_nonce,
     ));
     #[cfg(target_os = "windows")]
     let builder = builder.decorations(false).shadow(true);
@@ -729,7 +920,12 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
                 let shell = page_load_app.state::<Shell>();
                 shell.sidebar_browser.close_all(&page_load_app);
                 let view = shell.view.lock().unwrap();
-                main_page_recovery_url(&view.page, view.last_login.as_ref(), payload.url())
+                main_page_recovery_url(
+                    &view.page,
+                    view.home_login.as_ref(),
+                    view.active_origin.as_ref(),
+                    payload.url(),
+                )
             };
             if let Some(login) = recovery {
                 let app = page_load_app.clone();
@@ -778,15 +974,32 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     }
     #[cfg(target_os = "macos")]
     if let Some(path) = drop_path {
+        let initial_origin_c = initial_home_origin
+            .as_deref()
+            .and_then(|origin| std::ffi::CString::new(origin).ok());
         let install = window.with_webview(move |webview| {
             unsafe extern "C" {
                 fn codexhost_install_file_drop(
                     webview: *mut std::ffi::c_void,
                     directory: *const std::ffi::c_char,
                 );
+                fn codexhost_sync_home_origin(
+                    webview: *mut std::ffi::c_void,
+                    home_origin: *const std::ffi::c_char,
+                    sync_script: *const std::ffi::c_char,
+                );
             }
             // Tauri provides the live WKWebView here. The receiver copies the directory path.
-            unsafe { codexhost_install_file_drop(webview.inner(), path.as_ptr()) };
+            unsafe {
+                codexhost_install_file_drop(webview.inner(), path.as_ptr());
+                if let Some(origin_c) = initial_origin_c {
+                    codexhost_sync_home_origin(
+                        webview.inner(),
+                        origin_c.as_ptr(),
+                        std::ptr::null(),
+                    );
+                }
+            }
         });
         if install.is_err() {
             eprintln!("CodexHost: could not enable macOS file drop staging");
@@ -794,22 +1007,28 @@ fn create_main_window(app: &AppHandle, initial_path: &str) -> tauri::Result<()> 
     }
     // Dropped folders' absolute paths (macOS reports them from the hook above).
     #[cfg(target_os = "linux")]
-    if window
-        .with_webview(|webview| linux_file_drop::install(&webview.inner()))
-        .is_err()
     {
-        eprintln!("CodexHost: could not watch dropped folder paths");
+        let drop_app = app.clone();
+        if window
+            .with_webview(move |webview| linux_file_drop::install(&webview.inner(), drop_app))
+            .is_err()
+        {
+            eprintln!("CodexHost: could not watch dropped folder paths");
+        }
     }
     #[cfg(target_os = "windows")]
-    if window
-        .with_webview(|webview| {
-            if let Err(error) = windows_file_drop::install(&webview.controller()) {
-                eprintln!("CodexHost: could not answer dropped folder paths: {error}");
-            }
-        })
-        .is_err()
     {
-        eprintln!("CodexHost: could not answer dropped folder paths");
+        let drop_app = app.clone();
+        if window
+            .with_webview(move |webview| {
+                if let Err(error) = windows_file_drop::install(&webview.controller(), drop_app) {
+                    eprintln!("CodexHost: could not answer dropped folder paths: {error}");
+                }
+            })
+            .is_err()
+        {
+            eprintln!("CodexHost: could not answer dropped folder paths");
+        }
     }
     if let Err(error) = window.set_zoom(initial_scale) {
         eprintln!("CodexHost: could not apply initial desktop shell zoom: {error}");
@@ -863,7 +1082,8 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
     let mut target = None;
     if let Some(route) = route {
         if matches!(view.page, Page::Web) {
-            target = view.last_login.clone().map(|mut url| {
+            view.active_origin = None;
+            target = view.home_login.clone().map(|mut url| {
                 // The login redirect forces a fresh document load. The Web UI
                 // reads the section hash on mount, not on hashchange.
                 navigation::apply_host_route(&mut url, route);
@@ -873,7 +1093,12 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
             view.pending_route = Some(route.to_owned());
         }
     } else if let Some(current_url) = current_url.as_ref() {
-        target = main_page_recovery_url(&view.page, view.last_login.as_ref(), current_url);
+        target = main_page_recovery_url(
+            &view.page,
+            view.home_login.as_ref(),
+            view.active_origin.as_ref(),
+            current_url,
+        );
     }
     drop(view);
     let created_window = if !has_window {
@@ -913,6 +1138,7 @@ pub(crate) fn show_onboarding(app: &AppHandle) {
         view.page = Page::Onboarding;
         None
     };
+    view.active_origin = None;
     view.pending_route = None;
     view.web_content_recovery.reset();
     drop(view);
@@ -1087,7 +1313,8 @@ struct WindowChromeState {
 }
 
 #[tauri::command]
-fn window_start_dragging(webview: tauri::Webview) -> Result<(), String> {
+fn window_start_dragging(webview: tauri::Webview, shell: State<'_, Shell>) -> Result<(), String> {
+    require_window_chrome_window(&webview, &shell)?;
     webview
         .window()
         .start_dragging()
@@ -1095,7 +1322,8 @@ fn window_start_dragging(webview: tauri::Webview) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn window_minimize(webview: tauri::Webview) -> Result<(), String> {
+fn window_minimize(webview: tauri::Webview, shell: State<'_, Shell>) -> Result<(), String> {
+    require_window_chrome_window(&webview, &shell)?;
     webview
         .window()
         .minimize()
@@ -1105,7 +1333,11 @@ fn window_minimize(webview: tauri::Webview) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn window_toggle_maximize(webview: tauri::Webview) -> Result<bool, String> {
+fn window_toggle_maximize(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    require_window_chrome_window(&webview, &shell)?;
     let window = webview.window();
     if window.is_maximized().unwrap_or(false) {
         window.unmaximize().map_err(|error| error.to_string())?;
@@ -1117,7 +1349,8 @@ fn window_toggle_maximize(webview: tauri::Webview) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn window_close(webview: tauri::Webview) -> Result<(), String> {
+fn window_close(webview: tauri::Webview, shell: State<'_, Shell>) -> Result<(), String> {
+    require_window_chrome_window(&webview, &shell)?;
     webview.window().close().map_err(|error| error.to_string())
 }
 
@@ -1136,6 +1369,7 @@ fn window_set_theme(
     shell: State<'_, Shell>,
     theme: String,
 ) -> Result<(), String> {
+    require_window_chrome_window(&webview, &shell)?;
     let resolved = parse_window_theme(&theme)?;
     let window = webview.window();
     if webview.label() == MAIN {
@@ -1147,19 +1381,24 @@ fn window_set_theme(
 }
 
 #[tauri::command]
-fn window_chrome_state(webview: tauri::Webview) -> WindowChromeState {
+fn window_chrome_state(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<WindowChromeState, String> {
+    require_window_chrome_window(&webview, &shell)?;
     let window = webview.window();
-    WindowChromeState {
+    Ok(WindowChromeState {
         maximized: window.is_maximized().unwrap_or(false),
         fullscreen: window.is_fullscreen().unwrap_or(false),
-    }
+    })
 }
 
 #[tauri::command]
 fn window_visibility_get(
     webview: tauri::Webview,
     shell: State<'_, Shell>,
-) -> WindowVisibilityState {
+) -> Result<WindowVisibilityState, String> {
+    require_window_chrome_window(&webview, &shell)?;
     let window = webview.window();
     let hidden = compute_window_hidden_with_occlusion(
         window.is_visible().unwrap_or(true),
@@ -1168,12 +1407,13 @@ fn window_visibility_get(
     );
     let mut visibility = shell.visibility.lock().unwrap();
     let _ = visibility.update(hidden);
-    visibility.state()
+    Ok(visibility.state())
 }
 
 #[tauri::command]
-fn window_zoom_get(shell: State<'_, Shell>) -> ZoomState {
-    shell.zoom.lock().unwrap().state()
+fn window_zoom_get(webview: tauri::Webview, shell: State<'_, Shell>) -> Result<ZoomState, String> {
+    require_window_chrome_window(&webview, &shell)?;
+    Ok(shell.zoom.lock().unwrap().state())
 }
 
 fn persist_latest_zoom(
@@ -1227,6 +1467,7 @@ async fn window_zoom_step(
     shell: State<'_, Shell>,
     delta: i8,
 ) -> Result<ZoomState, String> {
+    require_window_chrome_window(&webview, &shell)?;
     apply_zoom_update(webview, &shell, |controller| controller.resolve_step(delta)).await
 }
 
@@ -1236,6 +1477,7 @@ async fn window_zoom_set(
     shell: State<'_, Shell>,
     percent: u16,
 ) -> Result<ZoomState, String> {
+    require_window_chrome_window(&webview, &shell)?;
     apply_zoom_update(webview, &shell, |controller| {
         controller.resolve_set(percent)
     })
@@ -1248,7 +1490,7 @@ fn shortcut_recording_set(
     shell: State<'_, Shell>,
     active: bool,
 ) -> Result<(), String> {
-    require_live_web_window(&webview, &shell)?;
+    require_active_web_window(&webview, &shell)?;
     #[cfg(target_os = "macos")]
     return menu::set_accelerators_suppressed(webview.app_handle(), active);
     #[cfg(not(target_os = "macos"))]
@@ -1258,9 +1500,93 @@ fn shortcut_recording_set(
     }
 }
 
+fn sanitize_home_meta_field(value: Option<String>, max_len: usize) -> Option<String> {
+    let trimmed = value?.trim().to_owned();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(max_len).collect())
+}
+
+#[tauri::command]
+fn host_switch_state(
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<HostSwitchStatePayload, String> {
+    let current_url = require_active_web_window(&webview, &shell)?;
+    let view = shell.view.lock().unwrap();
+    let home_login = view
+        .home_login
+        .as_ref()
+        .ok_or_else(|| "Home computer login is not available".to_owned())?;
+    let is_remote = !is_same_web_origin(&current_url, home_login);
+    let home_origin = home_login.origin().ascii_serialization();
+    Ok(HostSwitchStatePayload {
+        is_remote,
+        home_name: view.home_meta.as_ref().and_then(|m| m.name.clone()),
+        home_platform: view.home_meta.as_ref().and_then(|m| m.platform.clone()),
+        home_origin: (home_origin != "null").then_some(home_origin),
+    })
+}
+
+#[tauri::command]
+fn host_switch_navigate(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+    url: String,
+    home_name: Option<String>,
+    home_platform: Option<String>,
+) -> Result<(), String> {
+    let current_url = require_active_web_window(&webview, &shell)?;
+    let target = Url::parse(url.trim()).map_err(|error| format!("Invalid target URL: {error}"))?;
+    let registered_origin = normalize_registered_origin(&target)?;
+    let navigate_to = {
+        let mut view = shell.view.lock().unwrap();
+        let home_login = view
+            .home_login
+            .clone()
+            .ok_or_else(|| "Home computer login is not available".to_owned())?;
+        if is_same_web_origin(&target, &home_login) {
+            view.active_origin = None;
+            home_login
+        } else {
+            if is_same_web_origin(&current_url, &home_login) {
+                let next_name = sanitize_home_meta_field(home_name, 120);
+                let next_platform = sanitize_home_meta_field(home_platform, 64);
+                if next_name.is_some() || next_platform.is_some() {
+                    let meta = view.home_meta.get_or_insert_with(HomeComputerMeta::default);
+                    if next_name.is_some() {
+                        meta.name = next_name;
+                    }
+                    if next_platform.is_some() {
+                        meta.platform = next_platform;
+                    }
+                }
+            }
+            view.active_origin = Some(registered_origin);
+            target
+        }
+    };
+    shell.sidebar_browser.close_all(&app);
+    navigate(&app, navigate_to);
+    Ok(())
+}
+
+#[tauri::command]
+fn host_switch_return_home(
+    app: AppHandle,
+    webview: tauri::Webview,
+    shell: State<'_, Shell>,
+) -> Result<(), String> {
+    require_active_web_window(&webview, &shell)?;
+    return_to_home(&app);
+    Ok(())
+}
+
 fn authorize_web_command(
     page: &Page,
-    last_login: Option<&Url>,
+    home_login: Option<&Url>,
     current_url: &Url,
 ) -> Result<(), String> {
     if !matches!(page, Page::Web) {
@@ -1269,15 +1595,56 @@ fn authorize_web_command(
     if !current_url.username().is_empty() || current_url.password().is_some() {
         return Err("Desktop shell commands are not permitted for URLs with userinfo".into());
     }
-    let Some(login) = last_login else {
+    let Some(login) = home_login else {
         return Err("Desktop shell commands require an authenticated Web origin".into());
     };
     if !is_live_web_document(current_url, login) {
+        return Err(
+            "Desktop shell commands are restricted to the local CodexHost Web origin".into(),
+        );
+    }
+    Ok(())
+}
+
+fn authorize_active_web_command(
+    page: &Page,
+    home_login: Option<&Url>,
+    active_origin: Option<&Url>,
+    current_url: &Url,
+) -> Result<(), String> {
+    if !matches!(page, Page::Web) {
+        return Err("Desktop shell commands are only available on the active Web UI page".into());
+    }
+    if !current_url.username().is_empty() || current_url.password().is_some() {
+        return Err("Desktop shell commands are not permitted for URLs with userinfo".into());
+    }
+    let Some(home) = home_login else {
+        return Err("Desktop shell commands require an authenticated Web origin".into());
+    };
+    let matches_home = is_live_web_document(current_url, home);
+    let matches_active =
+        active_origin.is_some_and(|registered| is_live_web_document(current_url, registered));
+    if !matches_home && !matches_active {
         return Err(
             "Desktop shell commands are restricted to the active CodexHost Web origin".into(),
         );
     }
     Ok(())
+}
+
+fn authorize_window_chrome_command(
+    page: &Page,
+    home_login: Option<&Url>,
+    active_origin: Option<&Url>,
+    current_url: &Url,
+) -> Result<(), String> {
+    if is_app_origin(current_url) {
+        return match (page, current_url.path()) {
+            (Page::Onboarding, ONBOARDING) | (Page::Loading(_, _), LOADING) => Ok(()),
+            _ => Err("Window chrome commands are not available on this embedded page".into()),
+        };
+    }
+    authorize_active_web_command(page, home_login, active_origin, current_url)
 }
 
 fn require_live_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<(), String> {
@@ -1287,6 +1654,38 @@ fn require_live_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<()
         .lock()
         .unwrap()
         .authorize_main_web(webview.label(), &url)
+}
+
+fn require_active_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
+    if webview.label() != MAIN {
+        return Err("Desktop shell commands are only available on the main window".into());
+    }
+    let current_url = webview.url().map_err(|error| error.to_string())?;
+    let view = shell.view.lock().unwrap();
+    authorize_active_web_command(
+        &view.page,
+        view.home_login.as_ref(),
+        view.active_origin.as_ref(),
+        &current_url,
+    )?;
+    Ok(current_url)
+}
+
+pub(crate) fn require_window_chrome_window(
+    webview: &tauri::Webview,
+    shell: &Shell,
+) -> Result<(), String> {
+    if webview.label() != MAIN {
+        return Err("Window chrome commands are only available on the main window".into());
+    }
+    let current_url = webview.url().map_err(|error| error.to_string())?;
+    let view = shell.view.lock().unwrap();
+    authorize_window_chrome_command(
+        &view.page,
+        view.home_login.as_ref(),
+        view.active_origin.as_ref(),
+        &current_url,
+    )
 }
 
 #[tauri::command]
@@ -1576,9 +1975,9 @@ async fn download_start(
     let current_url = webview.url().map_err(|error| error.to_string())?;
     // Keep authorization and active download registration atomic with hibernation.
     let view = shell.view.lock().unwrap();
-    authorize_web_command(&view.page, view.last_login.as_ref(), &current_url)?;
+    authorize_web_command(&view.page, view.home_login.as_ref(), &current_url)?;
     let login_url = view
-        .last_login
+        .home_login
         .clone()
         .ok_or_else(|| "Downloads require an authenticated Web origin".to_owned())?;
     download::start_workspace_download(
@@ -1728,6 +2127,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_default()
         .as_nanos();
     let boot_id = format!("{}-{boot_nanos}", std::process::id());
+    let home_origin_nonce = random_home_origin_nonce();
     let zoom = Arc::new(Mutex::new(zoom_controller));
     let zoom_persist = Arc::new(Mutex::new(Some(initial_zoom_percent)));
     let notifications = Arc::new(Mutex::new(notifications_controller));
@@ -1770,13 +2170,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 wake_after_destroy: None,
                 memory_draft: false,
                 pending_notification: None,
-                last_login: None,
+                home_login: None,
+                installed_home_origin: None,
+                active_origin: None,
+                home_meta: None,
                 pending_route: options.route,
                 web_content_recovery: WebContentRecovery::new(),
             }),
             ensure_web,
             locale: locale.clone(),
             boot_id,
+            home_origin_nonce,
             #[cfg(target_os = "macos")]
             drop_path,
             #[cfg(target_os = "macos")]
@@ -1813,6 +2217,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             window_zoom_step,
             window_zoom_set,
             shortcut_recording_set,
+            host_switch_state,
+            host_switch_navigate,
+            host_switch_return_home,
             startup_diagnostic_report,
             window_set_memory_draft,
             notification_take_click,
@@ -1912,6 +2319,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                         let wake = {
                             let mut view = shell.view.lock().unwrap();
                             view.memory_draft = false;
+                            view.installed_home_origin = None;
                             view.wake_after_destroy.take()
                         };
                         if let Some(wake) = wake {
@@ -2053,9 +2461,9 @@ mod tests {
     use url::Url;
 
     use super::{
-        Navigation, ONBOARDING, Page, Status, allow_navigation, authorize_web_command,
-        desktop_shell_user_agent, embedded, main_page_recovery_url, parse_window_theme,
-        permission_response,
+        Navigation, ONBOARDING, Page, Status, allow_navigation, authorize_active_web_command,
+        authorize_web_command, authorize_window_chrome_command, desktop_shell_user_agent, embedded,
+        main_page_recovery_url, parse_window_theme, permission_response,
     };
     use crate::navigation::LOADING;
 
@@ -2272,7 +2680,10 @@ mod tests {
             wake_after_destroy: Some(super::Activation::Show),
             memory_draft: false,
             pending_notification: Some(target.clone()),
-            last_login: Some(login.clone()),
+            home_login: Some(login.clone()),
+            installed_home_origin: None,
+            active_origin: None,
+            home_meta: None,
             pending_route: None,
             web_content_recovery: Default::default(),
         };
@@ -2336,41 +2747,47 @@ mod tests {
         let loading = embedded(LOADING);
 
         assert_eq!(
-            allow_navigation(&Page::Onboarding, None, &onboarding),
+            allow_navigation(&Page::Onboarding, None, None, &onboarding),
             Navigation::Embedded
         );
         assert_eq!(
-            allow_navigation(&Page::Onboarding, None, &loading),
+            allow_navigation(&Page::Onboarding, None, None, &loading),
             Navigation::Block
         );
         assert_eq!(
-            allow_navigation(&Page::Loading(Status::Starting, None), None, &loading),
+            allow_navigation(&Page::Loading(Status::Starting, None), None, None, &loading),
             Navigation::Embedded
         );
         assert_eq!(
-            allow_navigation(&Page::Loading(Status::Starting, None), None, &onboarding),
+            allow_navigation(
+                &Page::Loading(Status::Starting, None),
+                None,
+                None,
+                &onboarding
+            ),
             Navigation::Block
         );
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&login), &spa),
+            allow_navigation(&Page::Web, Some(&login), None, &spa),
             Navigation::Web
         );
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&login), &onboarding),
+            allow_navigation(&Page::Web, Some(&login), None, &onboarding),
             Navigation::Block
         );
         assert_eq!(
-            allow_navigation(&Page::Web, Some(&login), &loading),
+            allow_navigation(&Page::Web, Some(&login), None, &loading),
             Navigation::Block
         );
         assert_eq!(
-            allow_navigation(&Page::Dormant, Some(&login), &onboarding),
+            allow_navigation(&Page::Dormant, Some(&login), None, &onboarding),
             Navigation::Block
         );
         assert_eq!(
             allow_navigation(
                 &Page::Dormant,
                 Some(&login),
+                None,
                 &Url::parse("about:blank").unwrap()
             ),
             Navigation::Embedded
@@ -2379,9 +2796,78 @@ mod tests {
             allow_navigation(
                 &Page::Web,
                 Some(&login),
+                None,
                 &Url::parse("about:blank").unwrap()
             ),
             Navigation::Block
+        );
+    }
+
+    #[test]
+    fn enforces_active_origin_for_remote_chrome_and_blocks_privileged_home_commands() {
+        let home = Url::parse("http://127.0.0.1:4400/?token=home-secret").unwrap();
+        let remote = Url::parse("https://peer.example.com/").unwrap();
+        let ssh_tunnel = Url::parse("http://127.0.0.1:54321/").unwrap();
+        let unregistered = Url::parse("https://untrusted.example.com/").unwrap();
+        let wrong_port = Url::parse("http://127.0.0.1:54322/").unwrap();
+
+        // Registered remote origin can call minimal window-chrome and host-switch commands...
+        assert!(
+            authorize_active_web_command(&Page::Web, Some(&home), Some(&remote), &remote).is_ok()
+        );
+        assert!(
+            authorize_window_chrome_command(&Page::Web, Some(&home), Some(&remote), &remote)
+                .is_ok()
+        );
+        // ...but NEVER privileged local-only commands (downloads/notifications/sidebar-browser).
+        assert!(authorize_web_command(&Page::Web, Some(&home), &remote).is_err());
+
+        // Registered SSH loopback tunnel origin can call active/chrome commands...
+        assert!(
+            authorize_active_web_command(&Page::Web, Some(&home), Some(&ssh_tunnel), &ssh_tunnel)
+                .is_ok()
+        );
+        assert!(
+            authorize_window_chrome_command(
+                &Page::Web,
+                Some(&home),
+                Some(&ssh_tunnel),
+                &ssh_tunnel
+            )
+            .is_ok()
+        );
+        // ...but still cannot call privileged home commands, and other loopback ports are rejected.
+        assert!(authorize_web_command(&Page::Web, Some(&home), &ssh_tunnel).is_err());
+        assert!(
+            authorize_active_web_command(&Page::Web, Some(&home), Some(&ssh_tunnel), &wrong_port)
+                .is_err()
+        );
+
+        // Unregistered origins are rejected everywhere.
+        assert!(
+            authorize_active_web_command(&Page::Web, Some(&home), Some(&remote), &unregistered)
+                .is_err()
+        );
+        assert!(
+            authorize_window_chrome_command(&Page::Web, Some(&home), Some(&remote), &unregistered)
+                .is_err()
+        );
+        assert!(authorize_window_chrome_command(&Page::Web, Some(&home), None, &remote).is_err());
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&home), Some(&remote), &unregistered),
+            Navigation::Browser
+        );
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&home), Some(&remote), &remote),
+            Navigation::Web
+        );
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&home), Some(&ssh_tunnel), &ssh_tunnel),
+            Navigation::Web
+        );
+        assert_eq!(
+            allow_navigation(&Page::Web, Some(&home), Some(&ssh_tunnel), &wrong_port),
+            Navigation::Browser
         );
     }
 
@@ -2396,29 +2882,32 @@ mod tests {
         let onboarding = embedded(ONBOARDING);
         let loading = embedded(LOADING);
 
-        assert_eq!(main_page_recovery_url(&Page::Web, Some(&login), &spa), None);
         assert_eq!(
-            main_page_recovery_url(&Page::Web, Some(&login), &blob),
-            Some(login.clone())
-        );
-        assert_eq!(
-            main_page_recovery_url(&Page::Web, Some(&login), &api_image),
-            Some(login.clone())
-        );
-        assert_eq!(
-            main_page_recovery_url(&Page::Web, Some(&login), &onboarding),
-            Some(login.clone())
-        );
-        assert_eq!(
-            main_page_recovery_url(&Page::Web, Some(&login), &loading),
-            Some(login.clone())
-        );
-        assert_eq!(
-            main_page_recovery_url(&Page::Onboarding, Some(&login), &blob),
+            main_page_recovery_url(&Page::Web, Some(&login), None, &spa),
             None
         );
         assert_eq!(
-            main_page_recovery_url(&Page::Onboarding, Some(&login), &onboarding),
+            main_page_recovery_url(&Page::Web, Some(&login), None, &blob),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), None, &api_image),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), None, &onboarding),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Web, Some(&login), None, &loading),
+            Some(login.clone())
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Onboarding, Some(&login), None, &blob),
+            None
+        );
+        assert_eq!(
+            main_page_recovery_url(&Page::Onboarding, Some(&login), None, &onboarding),
             None
         );
     }

@@ -1,4 +1,4 @@
-/* Lightweight unmasked 384px anchored Group Settings popover with compact top 2-tab bar. */
+/* Lightweight unmasked 384px anchored Group Settings popover. */
 
 .menuSurface {
   max-width: min(388px, calc(100vw - 24px));
@@ -25,45 +25,18 @@
   );
 }
 
-/* ==================== Compact Top 2-Tab Bar ==================== */
-
-.tabsBar {
-  flex: none;
-  padding: 9px 12px 9px;
-  border-bottom: 0.5px solid var(--gsp-divider);
-}
-
-.compactTabs {
-  width: 100%;
-  border-radius: var(--dsw-radius-md, 10px);
-}
-
-.compactTabs [role="tab"] {
-  height: 26px;
-  padding: 0 10px;
-  font-size: 12.5px;
-  line-height: 18px;
-}
-
-.tabLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.tabCount {
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-tertiary);
-  font-weight: 500;
-}
-
-/* ==================== Tab 1: General & Routing ==================== */
+/* ==================== General & Collaboration Body ==================== */
 
 .generalBody {
   display: flex;
   flex-direction: column;
   gap: 11px;
   padding: 12px 14px 12px;
+  max-height: min(560px, calc(100dvh - 150px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-scrollbar-bg-l1) transparent;
 }
 
 .divider {
@@ -81,6 +54,55 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.labelActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.avatarChangeBtn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  font-family: inherit;
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dsw-duration-fast) var(--dsw-ease-out),
+    color var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.avatarChangeBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.avatarChangeBtnActive {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.avatarChangeBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.identityRow {
+  display: flex;
+  align-items: center;
   gap: 8px;
   min-width: 0;
 }
@@ -444,145 +466,104 @@
   outline-offset: 1px;
 }
 
-/* ==================== Tab 2: Members ==================== */
+/* ==================== Member Management Entry Row ==================== */
 
-.membersTabPanel {
-  display: flex;
-  flex-direction: column;
-  max-height: min(500px, calc(100dvh - 120px));
-  min-height: 0;
-}
-
-.membersToolbar {
-  flex: none;
+.membersEntryBtn {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 9px 12px 8px;
-}
-
-.membersCountText {
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.addMemberBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 27px;
-  padding: 0 10px;
-  border-radius: var(--dsw-radius-md, 7px);
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 32%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
-  color: var(--dsw-alias-state-business-primary);
-  font-size: 12px;
-  font-weight: 550;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: var(--dsw-radius-md, 8px);
+  border: 0.5px solid var(--gsp-divider);
+  background: var(--gsp-surface-subtle);
+  color: var(--dsw-alias-label-primary);
   font-family: inherit;
-  white-space: nowrap;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease;
 }
 
-.addMemberBtnWrap {
-  display: inline-flex;
+.membersEntryBtn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-border-l2);
 }
 
-.membersToolbarActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.resetMembersBtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 27px;
-  padding: 0 10px;
-  border-radius: var(--dsw-radius-md, 7px);
-  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-label-secondary) 32%, transparent);
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
-  font-weight: 550;
-  font-family: inherit;
-  white-space: nowrap;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: background-color 120ms ease;
-}
-
-.addMemberBtn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 48%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
-}
-
-.addMemberBtn:disabled {
+.membersEntryBtn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 
-.addMemberBtn:focus-visible {
+.membersEntryBtn:focus-visible {
   outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 1px;
 }
 
-.resetMembersBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 10%, transparent);
+.membersEntryLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.membersEntryIcon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.membersEntryLabel {
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 17px;
+  font-weight: var(--dsw-font-ui-weight);
   color: var(--dsw-alias-label-primary);
 }
 
-.resetMembersBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.membersEntryCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
 }
 
-.resetMembersBtn:focus-visible {
-  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
+.membersEntryRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  font-size: var(--dsw-font-xxs-12-font-size);
+  font-weight: var(--dsw-font-ui-weight);
+  color: var(--dsw-alias-label-tertiary);
 }
 
-.membersScrollBody {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 0 12px 12px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--dsw-alias-scrollbar-bg-l1) transparent;
+.membersEntryBtn:hover:not(:disabled) .membersEntryRight {
+  color: var(--dsw-alias-label-primary);
 }
 
 /* ==================== Coarse Pointer & Mobile Parity ==================== */
 
 @media (pointer: coarse), (max-width: 640px) {
-  .compactTabs [role="tab"] {
-    min-height: 36px;
-  }
-
   .textInput,
   .numberInput {
     min-height: 44px;
     font-size: 16px;
   }
 
-  .disclosureTrigger {
+  .disclosureTrigger,
+  .membersEntryBtn {
     min-height: 44px;
   }
 
   .pinBtn,
-  .dangerGhostBtn,
-  .addMemberBtn,
-  .resetMembersBtn {
+  .dangerGhostBtn {
     min-height: 44px;
     padding-inline: 12px;
   }
@@ -597,9 +578,7 @@
   .disclosureCollapse,
   .disclosureCollapseInner,
   .pinBtn,
-  .dangerGhostBtn,
-  .addMemberBtn,
-  .resetMembersBtn {
+  .dangerGhostBtn {
     transition: none;
   }
 }

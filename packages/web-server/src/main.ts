@@ -168,10 +168,17 @@ import { defaultWebDataDirectory, resolveWebBundledPluginSource } from "./data-p
 import { snapshotPackagedHost } from "./packaged-host.ts";
 import {
   publicAccessUrl,
+  readLocalComputerName,
   readServiceOptions,
+  saveLocalComputerName,
   saveServiceOptions,
   SETTINGS_CHANGED_EXIT_CODE,
 } from "./background-service.ts";
+import {
+  resolveDefaultLocalComputerName,
+  resolveLocalComputerNameState,
+  type LocalComputerNameStore,
+} from "./local-computer-name.ts";
 
 declare const CODEXHOST_RELEASE_WEB: boolean;
 declare const CODEXHOST_SERVER_VERSION: string;
@@ -566,10 +573,12 @@ if (!values["safe-mode"]) {
       diskBackedBuiltins: devWebUi === undefined,
       address: () => ({ host: listenHost, port: listeningPort }),
       reserved: [
-        ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars"].map((path) => ({
-          kind: "prefix" as const,
-          path,
-        })),
+        ...["/api", "/plugins", "/assets", "/harness-icons", "/role-avatars", "/group-avatars"].map(
+          (path) => ({
+            kind: "prefix" as const,
+            path,
+          }),
+        ),
         ...[
           "/",
           "/index.html",
@@ -752,8 +761,14 @@ const peerManager = new PeerHostManager(
     },
   },
 );
+const defaultLocalComputerName = resolveDefaultLocalComputerName();
+const localComputerNameStore: LocalComputerNameStore = {
+  get: () => resolveLocalComputerNameState(readLocalComputerName(data), defaultLocalComputerName),
+  set: (name) =>
+    resolveLocalComputerNameState(saveLocalComputerName(data, name), defaultLocalComputerName),
+};
 peerManager.register(rpc, {
-  localHostname: hostname(),
+  localNameStore: localComputerNameStore,
   localDelegationAvailable: () =>
     process.env.CODEXHOST_DISABLE_PEER_DELEGATION !== "1" &&
     chHost.realtime?.peerDelegationSupported?.() === true,
@@ -1248,6 +1263,7 @@ const server = createWebServer((request, response) => {
             groupSharedMemory: true,
             groupLeaderMode: true,
             groupSharedMemoryMaxBytes: true,
+            groupRoomAvatar: true,
             selfUpdate: Boolean(chHost.realtime),
             portForward: auth !== undefined,
             nodeId: peerManager.selfNodeId(),
@@ -1494,6 +1510,19 @@ const server = createWebServer((request, response) => {
           return;
         }
       } else if (pathname.startsWith("/role-avatars/builtin/")) {
+        await send(
+          request,
+          response,
+          assets.dist(pathname),
+          url.includes("v=") ? IMMUTABLE_CACHE : undefined,
+        );
+        return;
+      }
+      response.writeHead(404, { "cache-control": "no-store" }).end();
+      return;
+    }
+    if (pathname.startsWith("/group-avatars/")) {
+      if (pathname.startsWith("/group-avatars/builtin/")) {
         await send(
           request,
           response,

@@ -1,15 +1,18 @@
 /** Chooses a connection method without changing the listener until the user enables it. */
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import {
-  Button,
-  IconCheckCircleOutlineRegular,
-  IconCheckOutlineRegular,
-  IconChevronDownOutlineRegular,
-  IconCopyOutlineRegular,
-  IconRightUpOutlineRegular,
-  IconShieldOutlineRegular,
-  Menu,
-} from "@deepseek-ai/dsh-client-ui-primitives";
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Globe,
+  Server,
+  Shield,
+  SlidersHorizontal,
+  Wifi,
+} from "lucide-react";
+import { Button, DisclosureRow, Menu } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale } from "@deepseek-ai/dsh-client-ui-slots";
 import type {
   WebAccessState,
@@ -39,17 +42,23 @@ const LABEL = {
   lan: "connectDevices.kindLan",
   virtual: "connectDevices.kindVirtual",
 } as const;
-const HINT: Partial<Record<Kind, Parameters<Translate>[0]>> = {
-  public: "connectDevices.kindPublicHint",
-  "tailscale-funnel": "connectDevices.kindFunnelHint",
-  virtual: "connectDevices.kindVirtualHint",
-};
 const SUMMARY = {
   "tailscale-https": "connectDevices.httpsSummary",
   relay: "connectDevices.relay.summary",
   "self-hosted-relay": "connectDevices.selfRelay.summary",
   lan: "connectDevices.lanSummary",
 } as const;
+const METHOD_ICON: Partial<Record<Kind, typeof Globe>> = {
+  relay: Globe,
+  lan: Wifi,
+  "tailscale-https": Shield,
+  "self-hosted-relay": Server,
+};
+const HINT: Partial<Record<Kind, Parameters<Translate>[0]>> = {
+  public: "connectDevices.kindPublicHint",
+  "tailscale-funnel": "connectDevices.kindFunnelHint",
+  virtual: "connectDevices.kindVirtualHint",
+};
 const PREFERENCE: Kind[] = [
   "public",
   "relay",
@@ -65,6 +74,8 @@ export function ConnectionCard({
   data,
   busy,
   restarting,
+  statusActive,
+  statusLabel,
   onEnable,
   onRelay,
   onRefresh,
@@ -75,6 +86,8 @@ export function ConnectionCard({
   data: WebAccessState;
   busy: boolean;
   restarting: boolean;
+  statusActive?: boolean | undefined;
+  statusLabel?: string | undefined;
   onEnable: (method: "direct" | "https") => void;
   onRelay: (enabled: boolean, settings?: WebRelaySetSettings) => void;
   onRefresh: () => void;
@@ -106,7 +119,11 @@ export function ConnectionCard({
         ? kind === relayMethod && relayOn
         : networkUrls.some((entry) => entry.kind === kind),
     ) ??
-    (addresses.some((entry) => entry.kind === "lan") ? "lan" : "tailscale-https");
+    (relay !== undefined
+      ? "relay"
+      : addresses.some((entry) => entry.kind === "lan")
+        ? "lan"
+        : "tailscale-https");
   // Active legacy v1 connections and saved/prefilled v1 configs keep their protocol until
   // migrated; new setups always default to v2.
   const isSavedV1ForKind = (target: "official" | "self-hosted"): boolean => {
@@ -127,7 +144,9 @@ export function ConnectionCard({
   const [revealedLink, setRevealedLink] = useState<string>();
   const [addressMenu, setAddressMenu] = useState(false);
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
+  const [extrasOpen, setExtrasOpen] = useState(false);
   const group = useId();
+  const methodHeadingId = useId();
   const choices = addresses.filter((entry) =>
     entry.kind === "relay" ? method === relayMethod : entry.kind === method,
   );
@@ -170,11 +189,14 @@ export function ConnectionCard({
   const canEnable = https
     ? tailscale.status === "not-serving"
     : direct && background !== undefined && !background.lan && selected !== undefined;
-  const primaryMethods: Kind[] = [
-    ...(relay !== undefined ? (["relay", "self-hosted-relay"] as const) : []),
-    "lan",
-    "tailscale-https",
-  ];
+  const primaryMethods: Kind[] = useMemo(
+    () => [
+      ...(relay !== undefined ? (["relay", "self-hosted-relay"] as const) : []),
+      "lan",
+      "tailscale-https",
+    ],
+    [relay],
+  );
   const extras = PREFERENCE.filter(
     (kind) =>
       kind !== "lan" &&
@@ -200,6 +222,10 @@ export function ConnectionCard({
     const timer = setTimeout(() => setCopied("idle"), 2_000);
     return () => clearTimeout(timer);
   }, [copied]);
+  const methodInExtras = extras.includes(method);
+  useEffect(() => {
+    if (methodInExtras) setExtrasOpen(true);
+  }, [methodInExtras]);
 
   const routeActive = (kind: Kind): boolean => {
     if (isRelay(kind)) return relay?.enabled === true && kind === relayMethod;
@@ -233,20 +259,28 @@ export function ConnectionCard({
   const primaryOption = (kind: Kind): ReactNode => {
     const checked = kind === "tailscale-https" ? tailscaleChosen : method === kind;
     const active = routeActive(kind);
+    const Icon = METHOD_ICON[kind];
     return (
       <label
         key={kind}
         className={css.methodCard}
         data-connect-route={kind}
         data-selected={checked}
+        data-active={active}
       >
         <input
           type="radio"
           name={group}
           checked={checked}
           disabled={busy}
+          className={css.srOnly}
           onChange={() => choose(kind)}
         />
+        {Icon !== undefined && (
+          <span className={css.methodIcon} aria-hidden="true">
+            <Icon size={15} strokeWidth={1.7} />
+          </span>
+        )}
         <span className={css.routeText}>
           <span className={css.routeTitle}>
             <span>{t(LABEL[kind])}</span>
@@ -284,17 +318,127 @@ export function ConnectionCard({
     );
   };
 
+  const addressBlock =
+    selected !== undefined || (relayV2Connected && link !== undefined) ? (
+      <div className={css.addressBlock}>
+        {ready && !isRelay(method) && hint === undefined && (
+          <p className={css.ready}>
+            <CheckCircle2 size={15} strokeWidth={1.7} />
+            <span>{t("connectDevices.readyHint")}</span>
+          </p>
+        )}
+        <div className={css.addressRow}>
+          {relayV2Connected && link !== undefined ? (
+            <a
+              aria-label={t("connectDevices.relay.openLink")}
+              className={`${css.input} ${css.relayAccessLink}`}
+              href={link}
+              target="_blank"
+              rel="noreferrer"
+              title={t("connectDevices.relay.openLink")}
+            >
+              <span className={css.relayAccessLinkText}>{formatRelayV2LinkDisplay(link)}</span>
+              <ExternalLink size={14} strokeWidth={1.7} />
+            </a>
+          ) : choices.length > 1 && selected !== undefined ? (
+            <Menu
+              open={addressMenu}
+              onClose={() => setAddressMenu(false)}
+              portal
+              className={css.addressMenu}
+              anchor={
+                <button
+                  aria-label={t("connectDevices.address")}
+                  type="button"
+                  className={`${css.input} ${css.addressTrigger}`}
+                  disabled={busy}
+                  aria-haspopup="menu"
+                  aria-expanded={addressMenu}
+                  onClick={() => setAddressMenu(!addressMenu)}
+                >
+                  <span>{new URL(selected.url).host}</span>
+                  <ChevronDown size={14} strokeWidth={1.7} />
+                </button>
+              }
+              items={choices.map((entry) => ({
+                id: entry.url,
+                label: new URL(entry.url).host,
+              }))}
+              selectedId={selected.url}
+              onSelect={(url) => {
+                setAddressMenu(false);
+                setSelectedUrl(url);
+              }}
+            />
+          ) : selected !== undefined ? (
+            <input
+              aria-label={t("connectDevices.address")}
+              className={css.input}
+              value={new URL(selected.url).host}
+              readOnly
+            />
+          ) : null}
+          {link !== undefined && (
+            <Button
+              variant="primary"
+              disabled={busy}
+              onClick={() => {
+                void adapter.copyText(link).then(
+                  () => setCopied("copied"),
+                  () => setCopied("failed"),
+                );
+              }}
+            >
+              <span
+                key={copied === "copied" ? "check" : "copy"}
+                className={css.copyIconPop}
+                aria-hidden="true"
+              >
+                {copied === "copied" ? (
+                  <Check size={14} strokeWidth={1.7} />
+                ) : (
+                  <Copy size={14} strokeWidth={1.7} />
+                )}
+              </span>
+              <span>
+                {t(
+                  copied === "copied"
+                    ? "connectDevices.copied"
+                    : copied === "failed"
+                      ? "connectDevices.copyFailed"
+                      : "connectDevices.copyLink",
+                )}
+              </span>
+            </Button>
+          )}
+        </div>
+      </div>
+    ) : null;
+
   return (
     <section className={css.connectionCard}>
       <div className={css.methodBar}>
-        <fieldset className={css.routes} disabled={busy}>
-          <legend className={css.fieldTitle}>{t("connectDevices.connectVia")}</legend>
+        <div className={css.routes} role="radiogroup" aria-labelledby={methodHeadingId}>
+          <div className={css.methodHeader}>
+            <span id={methodHeadingId} className={css.fieldTitle}>
+              {t("connectDevices.connectVia")}
+            </span>
+            {statusLabel !== undefined && (
+              <span className={css.status} data-active={statusActive === true}>
+                {statusLabel}
+              </span>
+            )}
+          </div>
           <div className={css.methodGrid}>{primaryMethods.map(primaryOption)}</div>
-        </fieldset>
+        </div>
       </div>
-      <div className={css.connectionMain}>
-        <div className={css.scan}>
-          {link !== undefined ? (
+      <div
+        key={tailscaleChosen ? "tailscale" : method}
+        className={css.connectionMain}
+        data-has-qr={link !== undefined}
+      >
+        {link !== undefined && (
+          <div className={css.scan}>
             <button
               type="button"
               className={css.qrButton}
@@ -303,29 +447,22 @@ export function ConnectionCard({
               disabled={busy}
               onClick={() => setRevealedLink(revealed ? undefined : link)}
             >
-              <span className={css.qrFrame}>
+              <span className={css.qrFrame} data-revealed={revealed}>
                 <QrCode
                   value={link}
                   label={t("connectDevices.qrLabel")}
                   className={revealed ? css.qr : `${css.qr} ${css.qrObscured}`}
                 />
-                {!revealed && (
-                  <span className={css.qrCover} aria-hidden="true">
-                    <IconShieldOutlineRegular size={22} />
-                    <span>{t("connectDevices.viewQr")}</span>
-                    <small>{t("connectDevices.qrSensitive")}</small>
-                  </span>
-                )}
+                <span className={css.qrCover} data-revealed={revealed} aria-hidden="true">
+                  <Shield size={18} strokeWidth={1.7} className={css.qrCoverIcon} />
+                  <span>{t("connectDevices.viewQr")}</span>
+                  <small>{t("connectDevices.qrSensitive")}</small>
+                </span>
               </span>
               {revealed && <span className={css.qrAction}>{t("connectDevices.hideQr")}</span>}
             </button>
-          ) : (
-            <div className={css.qrPlaceholder}>
-              <IconShieldOutlineRegular size={28} />
-              <span>{t(restarting ? "connectDevices.preparing" : "connectDevices.qrPending")}</span>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
         <div className={css.connectionDetails}>
           {tailscaleChosen && hasTailscaleIp && (
             <div className={css.subRoutes} role="radiogroup" aria-label="Tailscale">
@@ -364,7 +501,9 @@ export function ConnectionCard({
               onOpenV2Migration={onOpenV2Migration}
               v2MigrationPeerHint={v2MigrationPeerHint}
               t={t}
-            />
+            >
+              {addressBlock}
+            </RelayControl>
           )}
           {!isRelay(method) && (!ready || hint !== undefined) && (
             <div
@@ -375,7 +514,7 @@ export function ConnectionCard({
             >
               {hint !== undefined ? (
                 <p className={css.ready}>
-                  <IconCheckCircleOutlineRegular />
+                  <CheckCircle2 size={15} strokeWidth={1.7} />
                   <span>{t(hint)}</span>
                 </p>
               ) : restarting ? (
@@ -422,15 +561,18 @@ export function ConnectionCard({
                   )}
                 </>
               ) : (
-                <p className={css.notice}>
-                  {t(
-                    canEnable
-                      ? "connectDevices.enableImpact"
-                      : background === undefined
-                        ? "connectDevices.localListener"
-                        : "connectDevices.noAddress",
-                  )}
-                </p>
+                <>
+                  <p className={css.notice}>
+                    {t(
+                      canEnable
+                        ? "connectDevices.lanSummary"
+                        : background === undefined
+                          ? "connectDevices.localListener"
+                          : "connectDevices.noAddress",
+                    )}
+                  </p>
+                  {canEnable && <p className={css.meta}>{t("connectDevices.enableImpact")}</p>}
+                </>
               )}
               {!ready && !restarting && (
                 <div className={css.actions}>
@@ -441,7 +583,13 @@ export function ConnectionCard({
                       aria-busy={busy}
                       onClick={() => onEnable(https ? "https" : "direct")}
                     >
-                      {t(busy ? "connectDevices.preparing" : "connectDevices.enableQr")}
+                      {t(
+                        busy
+                          ? "connectDevices.preparing"
+                          : https
+                            ? "connectDevices.enableTailscale"
+                            : "connectDevices.enableLan",
+                      )}
                     </Button>
                   )}
                   {(https || !canEnable) && (
@@ -453,97 +601,7 @@ export function ConnectionCard({
               )}
             </div>
           )}
-          {(selected !== undefined || (relayV2Connected && link !== undefined)) && (
-            <div className={css.addressBlock}>
-              {ready && !isRelay(method) && hint === undefined && (
-                <p className={css.ready}>
-                  <IconCheckCircleOutlineRegular />
-                  <span>{t("connectDevices.readyHint")}</span>
-                </p>
-              )}
-              <div className={css.addressRow}>
-                {relayV2Connected && link !== undefined ? (
-                  <a
-                    aria-label={t("connectDevices.relay.openLink")}
-                    className={`${css.input} ${css.relayAccessLink}`}
-                    href={link}
-                    target="_blank"
-                    rel="noreferrer"
-                    title={t("connectDevices.relay.openLink")}
-                  >
-                    <span className={css.relayAccessLinkText}>
-                      {formatRelayV2LinkDisplay(link)}
-                    </span>
-                    <IconRightUpOutlineRegular size={14} />
-                  </a>
-                ) : choices.length > 1 && selected !== undefined ? (
-                  <Menu
-                    open={addressMenu}
-                    onClose={() => setAddressMenu(false)}
-                    portal
-                    className={css.addressMenu}
-                    anchor={
-                      <button
-                        aria-label={t("connectDevices.address")}
-                        type="button"
-                        className={`${css.input} ${css.addressTrigger}`}
-                        disabled={busy}
-                        aria-haspopup="menu"
-                        aria-expanded={addressMenu}
-                        onClick={() => setAddressMenu(!addressMenu)}
-                      >
-                        <span>{new URL(selected.url).host}</span>
-                        <IconChevronDownOutlineRegular />
-                      </button>
-                    }
-                    items={choices.map((entry) => ({
-                      id: entry.url,
-                      label: new URL(entry.url).host,
-                    }))}
-                    selectedId={selected.url}
-                    onSelect={(url) => {
-                      setAddressMenu(false);
-                      setSelectedUrl(url);
-                    }}
-                  />
-                ) : selected !== undefined ? (
-                  <input
-                    aria-label={t("connectDevices.address")}
-                    className={css.input}
-                    value={new URL(selected.url).host}
-                    readOnly
-                  />
-                ) : null}
-                {link !== undefined && (
-                  <Button
-                    variant="primary"
-                    disabled={busy}
-                    onClick={() => {
-                      void adapter.copyText(link).then(
-                        () => setCopied("copied"),
-                        () => setCopied("failed"),
-                      );
-                    }}
-                  >
-                    {copied === "copied" ? (
-                      <IconCheckOutlineRegular size={14} />
-                    ) : (
-                      <IconCopyOutlineRegular size={14} />
-                    )}
-                    <span>
-                      {t(
-                        copied === "copied"
-                          ? "connectDevices.copied"
-                          : copied === "failed"
-                            ? "connectDevices.copyFailed"
-                            : "connectDevices.copyLink",
-                      )}
-                    </span>
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
+          {(!isRelay(method) || relay === undefined) && addressBlock}
           {method === "self-hosted-relay" &&
             relay !== undefined &&
             activeRelayProtocol !== "v2" && (
@@ -553,10 +611,18 @@ export function ConnectionCard({
       </div>
       {extras.length > 0 && (
         <div className={css.moreMethods}>
-          <details className={css.other} open={extras.includes(method) ? true : undefined}>
-            <summary>{t("connectDevices.otherMethods")}</summary>
+          <DisclosureRow
+            icon={<SlidersHorizontal size={14} strokeWidth={1.7} />}
+            title={t("connectDevices.otherMethods")}
+            open={extrasOpen}
+            expandable
+            expandOnRowClick
+            onToggle={() => setExtrasOpen((open) => !open)}
+            rowClassName={css.moreMethodsRow}
+            titleClassName={css.moreMethodsTitle}
+          >
             <div className={css.extraRoutes}>{extras.map(advancedOption)}</div>
-          </details>
+          </DisclosureRow>
         </div>
       )}
     </section>

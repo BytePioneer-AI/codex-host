@@ -304,9 +304,9 @@ macOS 或 npm 卸载前，先运行 `codexhost stop` 和 `codexhost autostart of
 
 **本机令牌：** 保存在 `auth.json`，不在界面中展示，不随重新生成改变，只用于启动输出第一行的本机链接（`?token=`），`--token` 只设置它。令牌文件权限均为 `0600`（Windows 上依赖用户目录权限）。
 
-**登录：** 未登录的页面请求返回登录页，可手动输入令牌，也可打开 `#token=<token>` 链接；页面读取后立即从地址栏移除，所以访问令牌不会出现在请求 URL 或代理日志中。已登录时打开带当前令牌的链接会切换到该令牌。登录成功后写入 HttpOnly、SameSite=Lax 的 Cookie，HTTPS 访问（可信代理或中转）使用 `__Host-codexhost_token` 并带 Secure、Path=/、无 Domain，HTTP 使用 `codexhost_token`，只读取当前协议对应的名字；已有 HTTPS 登录升级后需重新登录一次；原生客户端可用 `Authorization: Bearer`。`?token=` 只接受本机令牌。
+**登录：** 未登录的页面请求返回登录页，可手动输入令牌，也可打开 `#token=<token>` 或 `?token=<token>` 链接。`#token=` 由页面脚本读取后从地址栏移除并调用 `POST /api/auth/login`；`?token=` 接受当前连接上有效的任意令牌（本机连接可换取本机令牌或访问令牌，局域网/远程连接可换取访问令牌），写入 Cookie 后 302 重定向去掉 `token` 查询参数。已登录时打开带当前令牌的链接会切换到该令牌。登录成功后写入 HttpOnly、SameSite=Lax 的 Cookie，HTTPS 访问（可信代理或中转）使用 `__Host-codexhost_token` 并带 Secure、Path=/、无 Domain，HTTP 使用 `codexhost_token`，只读取当前协议对应的名字；已有 HTTPS 登录升级后需重新登录一次；原生客户端可用 `Authorization: Bearer`。
 
-**本机访问：** 同时满足以下条件才算：已通过令牌登录；连接来自回环地址；`Host` 为 `127.0.0.1:<监听端口>` 或 `localhost:<监听端口>`；请求不带 `Forwarded` 和任何 `x-forwarded-*` 头。本机令牌与 `?token=` 查询参数在其他入口一律按无效处理，侧栏“远程访问”快捷入口也只在本机访问时显示，`/api/auth/status` 对非本机访问返回 `local: false`；这个判断不是严格的安全边界：`ssh -L` 等保留本机 `Host` 的转发无法区分，令牌持有者也可以通过终端读取本机令牌文件。只监听某个具体网卡地址时，这些条件无法满足，启动输出不附带 `?token=` 自动本机登录链接并说明原因。
+**本机访问：** 同时满足以下条件才算：已通过令牌登录；连接来自回环地址；`Host` 为 `127.0.0.1:<监听端口>` 或 `localhost:<监听端口>`；请求不带 `Forwarded` 和任何 `x-forwarded-*` 头。本机令牌在其他入口一律按无效处理，侧栏“远程访问”快捷入口也只在本机访问时显示，`/api/auth/status` 对非本机访问返回 `local: false`；这个判断不是严格的安全边界：`ssh -L` 等保留本机 `Host` 的转发无法区分，令牌持有者也可以通过终端读取本机令牌文件。只监听某个具体网卡地址时，这些条件无法满足，启动输出不附带 `?token=` 自动本机登录链接并说明原因。
 
 **无头与 SSH 终端配对：** 在运行 Web 的主机上执行 `codexhost web pair`（别名 `codexhost web --pair`）。命令复用后台 Web 和共享 Host，在交互终端下提供中/英双语配对向导（支持官方加密中转、自建加密中转、局域网直连和自定义公网地址），同时支持 `--lang <zh|en>`、`--relay <host>`、`--lan`、`--public-url <url> [--trusted-proxy <ip>]`、`--json`、`--yes`、`--non-interactive` 等命令行参数。任何无图形会话环境（含 SSH 远程会话）执行普通 `codexhost web` 时均会提示该入口，并在交互 TTY 下支持一键回车进入向导。通过局域网地址或 SSH 转发到不同端口访问时，如果提交的令牌被拒绝，Web 登录页和 HTTP 错误响应会说明本机令牌的限制，并提示用配对命令取得远程访问令牌。用法见[终端配对](web-remote-access.md#终端配对)。
 

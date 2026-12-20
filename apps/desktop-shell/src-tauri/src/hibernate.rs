@@ -24,6 +24,7 @@ struct Blockers {
     preview: bool,
     sidebar: bool,
     memory_draft: bool,
+    remote: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -53,6 +54,7 @@ impl IdleTimer {
             || blockers.preview
             || blockers.sidebar
             || blockers.memory_draft
+            || blockers.remote
         {
             return Action::Retry;
         }
@@ -119,6 +121,7 @@ fn expire(app: &AppHandle, generation: u64) {
             preview,
             sidebar: shell.sidebar_browser.has_active_tab(),
             memory_draft: view.memory_draft,
+            remote: view.active_origin.is_some(),
         };
         match view.idle.expire(generation, &mut view.page, blockers) {
             Action::Cancel => return,
@@ -180,6 +183,10 @@ mod tests {
             },
             Blockers {
                 memory_draft: true,
+                ..Blockers::default()
+            },
+            Blockers {
+                remote: true,
                 ..Blockers::default()
             },
         ] {

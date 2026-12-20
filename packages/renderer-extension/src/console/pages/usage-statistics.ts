@@ -28,6 +28,12 @@ import {
   sameUsageReading,
 } from "../usage/snapshot-equal.js";
 import { costWithCredits, indexUsageCredits, type UsageCreditsIndex } from "../usage/credits.js";
+import {
+  createHostLoadingStatus,
+  createUsageColdLoadingView,
+  createUsageSyncBar,
+  type UsageColdLoadingView,
+} from "../usage/loading.js";
 import { summaryTiles } from "../usage/summary.js";
 import type { ConsoleMessages } from "../messages.js";
 import { createModelPricesDialog } from "../model-prices.js";
@@ -133,6 +139,7 @@ function sameNameMap(
 /** Console Host method that names the installed Harness plugins. */
 const HARNESS_PLUGIN_LIST_METHOD = "codexhost/harness/plugins/list";
 const POLL_MS = 2_000;
+const FOLLOW_UP_DELAY_MS = 50;
 /** Per-machine wait budget for usage reads; leaves model-price write timeouts untouched. */
 const USAGE_READ_TIMEOUT_MS = 20_000;
 /** Wait budget for one background host-list discovery check during polling. */
@@ -592,7 +599,19 @@ export function createUsageStatisticsPage(
         projectCombo.element,
         chipSlot,
       );
-      const notices = h(document, "div", { className: "console-usage-notices" });
+      const hostStatusSlot = h(document, "div", { className: "console-usage-slot" });
+      const syncBarSlot = h(document, "div", { className: "console-usage-slot" });
+      const failureNoticeSlot = h(document, "div", { className: "console-usage-slot" });
+      const notices = h(
+        document,
+        "div",
+        { className: "console-usage-notices" },
+        hostStatusSlot,
+        syncBarSlot,
+        failureNoticeSlot,
+      );
+      const syncBar = createUsageSyncBar(document, messages);
+      let coldLoading: UsageColdLoadingView | null = null;
       const body = h(document, "div", { className: "console-usage" });
       const summarySlot = h(document, "div", { className: "console-usage-slot" });
       const trendSlot = h(document, "div", { className: "console-usage-slot" });
@@ -763,16 +782,29 @@ export function createUsageStatisticsPage(
         renderSessionsPanel(data);
       }
 
+      function showColdLoading(
+        reading: UsageStatisticsResult["reading"] | null,
+        delayReveal: boolean,
+      ): void {
+        coldLoading ??= createUsageColdLoadingView(document, messages, locale);
+        coldLoading.update({ reading, range: view.range, delayReveal });
+        if (body.childNodes.length !== 1 || body.firstChild !== coldLoading.element) {
+          body.replaceChildren(coldLoading.element);
+        }
+      }
+
       function renderBody(data: UsageStatisticsResult): void {
         projectLimitDirty = false;
         if (data.totals.requests === 0) {
           abortChartControllers();
           hasDashboardLayout = false;
+          // While the first read or remote hosts are still in flight, show live indexing progress.
+          if (!data.reading.complete || pendingHostIds.length > 0) {
+            showColdLoading(data.reading.complete ? null : data.reading, false);
+            return;
+          }
           rebuildKeepingFocus(body, [
-            // While the first read or remote hosts are still in flight, no usage yet is not "no usage".
-            data.reading.complete && pendingHostIds.length === 0
-              ? h(document, "p", { className: "console-muted" }, messages.empty)
-              : h(document, "span", {}),
+            h(document, "p", { className: "console-muted" }, messages.empty),
           ]);
           return;
         }
@@ -799,15 +831,16 @@ export function createUsageStatisticsPage(
           rebuildKeepingFocus(chipSlot, []);
           modelCombo.element.hidden = true;
           projectCombo.element.hidden = true;
-          notices.replaceChildren();
-          body.replaceChildren(
-            h(
-              document,
-              "p",
-              { className: "console-muted", role: error ? "alert" : "status" },
-              error ?? messages.loading,
-            ),
-          );
+          hostStatusSlot.replaceChildren();
+          syncBarSlot.replaceChildren();
+          failureNoticeSlot.replaceChildren();
+          if (error) {
+            body.replaceChildren(
+              h(document, "p", { className: "console-muted", role: "alert" }, error),
+            );
+            return;
+          }
+          showColdLoading(null, true);
           return;
         }
         const data = result;
@@ -898,34 +931,29 @@ export function createUsageStatisticsPage(
       }
 
       function renderNotices(data: UsageStatisticsResult): void {
-        notices.replaceChildren(
+        hostStatusSlot.replaceChildren(
           ...(pendingHostIds.length > 0
             ? [
-                h(
+                createHostLoadingStatus(
                   document,
-                  "p",
-                  { className: "console-muted", role: "status" },
                   fill(messages.hostLoading, {
                     hosts: pendingHostIds.map(hostName).join(", "),
                   }),
                 ),
               ]
             : []),
-          ...(data.reading.complete
-            ? []
-            : [
-                h(
-                  document,
-                  "p",
-                  { className: "console-muted", role: "status" },
-                  data.reading.sources > 0
-                    ? fill(messages.reading, {
-                        read: data.reading.read,
-                        sources: data.reading.sources,
-                      })
-                    : messages.readingStart,
-                ),
-              ]),
+        );
+        // Cold-start indexing progress lives in the main indexing card; warm incremental sync
+        // stays as a compact progress strip above the live dashboard without hiding charts.
+        if (!data.reading.complete && data.totals.requests > 0) {
+          syncBar.update(data.reading);
+          if (syncBarSlot.childNodes.length !== 1 || syncBarSlot.firstChild !== syncBar.element) {
+            syncBarSlot.replaceChildren(syncBar.element);
+          }
+        } else if (syncBarSlot.childNodes.length > 0) {
+          syncBarSlot.replaceChildren();
+        }
+        failureNoticeSlot.replaceChildren(
           ...hostFailures.map((failure) =>
             h(
               document,
@@ -1792,12 +1820,19 @@ export function createUsageStatisticsPage(
             !sameHostFailures(prevFailures, failures) ||
             !sameStringList(prevPending, pending);
           if (noticesChanged) renderNotices(merged);
-          if (
-            merged.totals.requests === 0 &&
-            (prevResult.reading.complete && prevPending.length === 0) !==
-              (merged.reading.complete && pending.length === 0)
-          ) {
-            renderBody(merged);
+          if (merged.totals.requests === 0) {
+            if (
+              prevResult.reading.complete !== merged.reading.complete ||
+              (prevResult.reading.complete && prevPending.length === 0) !==
+                (merged.reading.complete && pending.length === 0)
+            ) {
+              renderBody(merged);
+            } else if (
+              !merged.reading.complete &&
+              !sameUsageReading(prevResult.reading, merged.reading)
+            ) {
+              showColdLoading(merged.reading, false);
+            }
           }
           return;
         }
@@ -1968,14 +2003,37 @@ export function createUsageStatisticsPage(
         };
 
         const runHost = async (hostId: string): Promise<void> => {
+          // Keep the browser's connection pool available when polling several remote peers.
+          let canWait = hostId === LOCAL_USAGE_HOST_ID || session.hostIds.length === 1;
+          let waitForRefresh = false;
           while (!signal.aborted && !mountController.signal.aborted && activeSession === session) {
             let raw: unknown;
+            const started = performance.now();
             try {
-              raw = await readHostOnce(hostId, session.requested, signal);
+              raw = await readHostOnce(
+                hostId,
+                waitForRefresh ? { ...session.requested, waitForRefresh: true } : session.requested,
+                signal,
+              );
             } catch (err) {
               // Exit silently only when this query generation was superseded or the page unmounted.
               if (signal.aborted || mountController.signal.aborted || activeSession !== session) {
                 return;
+              }
+              // Older Hosts strictly validate the query. Only drop the optional wait flag.
+              if (
+                waitForRefresh &&
+                ((typeof err === "object" &&
+                  err !== null &&
+                  "code" in err &&
+                  err.code === -32602) ||
+                  (err instanceof Error &&
+                    err.message.includes("Invalid usage statistics request")))
+              ) {
+                canWait = false;
+                waitForRefresh = false;
+                if (!(await sleepAbortable(POLL_MS, signal))) return;
+                continue;
               }
               session.slots.set(hostId, {
                 status: "error",
@@ -1997,7 +2055,15 @@ export function createUsageStatisticsPage(
             session.slots.set(hostId, { status: "ready", result: parsed.data });
             publishSession(session);
             if (parsed.data.reading.complete) return;
-            const shouldContinue = await sleepAbortable(POLL_MS, signal);
+            // The Host spends the poll interval awaiting completion. Keep polling bounded even
+            // if a proxy ignores the wait flag and returns partial snapshots immediately.
+            const delay = waitForRefresh
+              ? Math.max(FOLLOW_UP_DELAY_MS, POLL_MS - (performance.now() - started))
+              : canWait
+                ? FOLLOW_UP_DELAY_MS
+                : POLL_MS;
+            waitForRefresh = canWait;
+            const shouldContinue = await sleepAbortable(delay, signal);
             if (!shouldContinue) return;
           }
         };

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { performance } from "node:perf_hooks";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ModernControlStore,
@@ -6,6 +7,10 @@ import {
   type ModernControlStreamSource,
 } from "../../src/modern/control-store.js";
 import { ModernRemoteConnectionError } from "../../src/modern/remote-connection.js";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 class ControlFeed implements ModernControlStreamSource {
   readonly calls: Array<{
@@ -390,10 +395,13 @@ describe("Modern projection confirmation waiters", () => {
 });
 
 describe("Modern replacement baselines", () => {
-  it("reopens one ended physical generation and replaces only journal-seeded Sessions", async () => {
+  it("renews recovery after stable generations and faults a failed replacement", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const first = new ControlFeed();
     const second = new ControlFeed();
-    const source = new ControlGenerations([first, second]);
+    const third = new ControlFeed();
+    const fourth = new ControlFeed();
+    const source = new ControlGenerations([first, second, third, fourth]);
     const store = new ModernControlStore(source);
     const ready = store.start();
     first.push(baseline());
@@ -418,10 +426,77 @@ describe("Modern replacement baselines", () => {
     await vi.waitFor(() =>
       expect(store.snapshot("loaded")?.key).toEqual({ value: "after-replacement", seq: 4 }),
     );
+    clock.mockReturnValue(10_000);
     second.end();
+    third.push(baseline({ loaded: projectionBlock(5, { key: "second-replacement" }) }));
+    await vi.waitFor(() =>
+      expect(store.snapshot("loaded")?.key).toEqual({ value: "second-replacement", seq: 5 }),
+    );
+    expect(store.fault).toBeUndefined();
+    clock.mockReturnValue(20_000);
+    third.end();
+    fourth.end();
     await expectFault(store, "unavailable");
-    expect(source.calls).toHaveLength(2);
+    expect(source.calls).toHaveLength(4);
     await store.close();
+  });
+
+  it.each([
+    { elapsed: 0, chatter: false, openingDelay: 0 },
+    { elapsed: 9_999, chatter: true, openingDelay: 0 },
+    { elapsed: 9_999, chatter: false, openingDelay: 9_000 },
+  ])(
+    "faults rapid replacement loss without renewing on baseline or projection: %j",
+    async ({ elapsed, chatter, openingDelay }) => {
+      const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+      const first = new ControlFeed();
+      const second = new ControlFeed();
+      const third = new ControlFeed();
+      const source = new ControlGenerations([first, second, third]);
+      const store = new ModernControlStore(source);
+      try {
+        const ready = store.start();
+        first.push(baseline());
+        await ready;
+        store.attach("loaded", { asOfSeq: 0, values: { key: "initial" } });
+        first.end();
+        await vi.waitFor(() => expect(second.calls).toHaveLength(1));
+        clock.mockReturnValue(openingDelay);
+        second.push(baseline({ loaded: projectionBlock(1, { key: "replacement" }) }));
+        await vi.waitFor(() => expect(store.snapshot("loaded")?.key.value).toBe("replacement"));
+        if (chatter) {
+          second.push(projection("loaded", "key", "live", 2));
+          await vi.waitFor(() => expect(store.snapshot("loaded")?.key.value).toBe("live"));
+        }
+        // A broken peer can always offer another valid baseline; that must not replenish recovery.
+        third.push(baseline({ loaded: projectionBlock(3, { key: "must-not-be-adopted" }) }));
+        third.end();
+        clock.mockReturnValue(openingDelay + elapsed);
+        second.end();
+        await expectFault(store, "unavailable");
+        expect(store.snapshot("loaded")?.key.value).toBe(chatter ? "live" : "replacement");
+        expect(third.calls).toHaveLength(0);
+      } finally {
+        await store.close();
+      }
+    },
+  );
+
+  it("cancels an opening replacement on close without waiting for its baseline timeout", async () => {
+    const first = new ControlFeed();
+    const second = new ControlFeed();
+    const store = new ModernControlStore(new ControlGenerations([first, second]), {
+      recoveryOpenTimeoutMs: 60_000,
+    });
+    const ready = store.start();
+    first.push(baseline());
+    await ready;
+    first.end();
+    await vi.waitFor(() => expect(second.calls).toHaveLength(1));
+    await store.close();
+    expect(second.signal?.aborted).toBe(true);
+    expect(second.returned).toBe(true);
+    expect(store.fault).toBeUndefined();
   });
 
   it("faults atomically when a physical replacement omits a journal-seeded Session", async () => {

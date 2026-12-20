@@ -100,7 +100,8 @@
   transition: background-color 120ms ease;
 }
 
-.peerRow + .peerRow {
+.peerRow + .peerRow,
+.peerRow + .emptyState {
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
 
@@ -761,8 +762,57 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.emptyAction {
+.emptyActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.topologyDisclosure {
+  padding: 10px 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-2);
+  min-width: 0;
+}
+
+.topologyDisclosureHeader {
+  height: auto;
+  min-height: 28px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.topologyDisclosureHeader:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.topologyDisclosureTitle {
+  font-size: var(--dsw-font-xs-13-font-size);
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.topologyDisclosureBody {
   margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  min-width: 0;
+}
+
+.topologyDisclosureBody > [data-remote-peers-topology] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+@media (pointer: coarse) {
+  .topologyDisclosureHeader {
+    min-height: 44px;
+  }
 }
 
 .errorRow {

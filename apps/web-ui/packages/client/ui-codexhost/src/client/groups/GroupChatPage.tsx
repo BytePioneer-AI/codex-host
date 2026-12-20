@@ -53,16 +53,19 @@ import type { VoiceInputLike } from "../voice-status-store.ts";
 import {
   canAccessGroupSharedMemory,
   canConfigureGroupSharedMemoryMaxBytes,
+  canToggleMemberSidebarVisibility,
   deriveMemberRuntimeStatus,
   deriveRoomDelegatedThreads,
   deriveRoomNeedsYou,
   isMemberHostOffline,
   isRemoteGroupPeerOffline,
+  resolveMemberHost,
   visibleRoomMembers,
 } from "./derive.ts";
 import { resolveGroupWorkspaceSessionId } from "./open-file.ts";
 import { GroupChatHeader } from "./GroupChatHeader.tsx";
 import { GroupInteractionTray } from "./GroupInteractionTray.tsx";
+import { GroupMemberActionModals } from "./GroupMemberActionModals.tsx";
 import { GroupMemoryModal } from "./GroupMemoryModal.tsx";
 import type {
   GroupMemberHandoffSubmitInput,
@@ -214,7 +217,7 @@ export function GroupChatPage({
   loadMoreSessions,
   loadModelCatalog,
   handoffMember,
-  supportsMemberSidebarVisibility,
+  supportsMemberSidebarVisibility = false,
   openFile,
   workspaceSidebarExpanded,
   openWorkspaceSidebar,
@@ -331,6 +334,8 @@ export function GroupChatPage({
   );
 
   const [addMemberOpen, setAddMemberOpen] = useState(false);
+  const [removingMember, setRemovingMember] = useState<GroupMember | null>(null);
+  const [resetAllRoomId, setResetAllRoomId] = useState<string | null>(null);
   const [fallbackMemoryOpen, setFallbackMemoryOpen] = useState(false);
   const [replyFocusRequest, setReplyFocusRequest] = useState<GroupComposerReplyFocusRequest | null>(
     null,
@@ -565,6 +570,8 @@ export function GroupChatPage({
       setReplyFocusRequest(null);
       setRevealAnnotationRequest(null);
       setAddMemberOpen(false);
+      setRemovingMember(null);
+      setResetAllRoomId(null);
       setFollowingTail(true);
       setSenderFilter((prev) =>
         prev.roomId === activeRoomId && prev.ids.size === 0
@@ -607,6 +614,15 @@ export function GroupChatPage({
 
   const handleOpenAddMember = useCallback(() => setAddMemberOpen(true), []);
   const handleCloseAddMember = useCallback(() => setAddMemberOpen(false), []);
+  const handleRequestRemoveMember = useCallback((member: GroupMember) => {
+    setRemovingMember(member);
+  }, []);
+  const handleRequestResetAllMembers = useCallback(() => {
+    const currentRoomId = roomRef.current?.roomId;
+    if (currentRoomId !== undefined) {
+      setResetAllRoomId(currentRoomId);
+    }
+  }, []);
   const handleClearReply = useCallback(() => {
     const currentRoomId = roomRef.current?.roomId;
     if (currentRoomId !== undefined) {
@@ -975,6 +991,28 @@ export function GroupChatPage({
     reconnectingPeerIds,
     reconnectPeer,
   } = useRemotePeers(workspacesSnapshot, { enabled: isPanelActive && room !== undefined });
+
+  const handleJumpMemberFromModal = useCallback(
+    (member: GroupMember) => {
+      const currentRoom = roomRef.current;
+      if (currentRoom === undefined) return;
+      const host = resolveMemberHost(member, currentRoom, workspacesSnapshot, remotePeersByHostId);
+      const sid = member.threadId as SessionId;
+      const isUnindexedRemote =
+        host.isRemote &&
+        member.harnessId === "codex" &&
+        member.lastDeliveredSeq <= 0 &&
+        sessionList.byId[sid] === undefined &&
+        sessionStatuses.get(sid) === undefined;
+      if (isUnindexedRemote) {
+        groupStore.showNotice(t("member.jumpPendingToast", { name: member.displayName }));
+        return;
+      }
+      setAddMemberOpen(false);
+      groupStore.jumpToMemberThread(currentRoom.roomId, member.threadId);
+    },
+    [groupStore, remotePeersByHostId, sessionList.byId, sessionStatuses, t, workspacesSnapshot],
+  );
 
   const pendingDeliveries = useMemo(
     () =>
@@ -1751,9 +1789,9 @@ export function GroupChatPage({
             onReconnectPeer={reconnectPeer}
             remotePeerOffline={remotePeerOffline}
             onOpenAddMember={handleOpenAddMember}
+            onRequestRemoveMember={handleRequestRemoveMember}
             loadModelCatalog={loadModelCatalog}
             onHandoffMember={handoffMember}
-            supportsMemberSidebarVisibility={supportsMemberSidebarVisibility}
             workspaceSidebarExpanded={isWorkspaceSidebarExpanded}
             onToggleWorkspaceSidebar={handleToggleWorkspaceSidebar}
             onOpenWorkspaceFiles={handleOpenWorkspaceFiles}
@@ -1984,6 +2022,24 @@ export function GroupChatPage({
         open={addMemberOpen}
         mode="add-member"
         existingRoom={room}
+        memberManagement={{
+          groupStore,
+          sessionStatuses,
+          harnessLabelOf,
+          effectiveLeaderMemberId:
+            state.pendingLeaderByRoom[room.roomId] !== undefined
+              ? (state.pendingLeaderByRoom[room.roomId] ?? undefined)
+              : room.leaderMemberId,
+          memberSidebarVisibilitySupported: canToggleMemberSidebarVisibility(
+            room,
+            supportsMemberSidebarVisibility,
+          ),
+          reconnectingPeerIds,
+          onReconnectPeer: reconnectPeer,
+          onJumpMemberThread: handleJumpMemberFromModal,
+          onRequestRemoveMember: handleRequestRemoveMember,
+          onRequestResetAllMembers: handleRequestResetAllMembers,
+        }}
         rolesStore={rolesStore}
         loadRoles={loadRoles}
         harnessCatalog={harnessCatalog}
@@ -1994,6 +2050,16 @@ export function GroupChatPage({
         loadMoreSessions={loadMoreSessions}
         onAddMembers={handleAddMembers}
         onClose={handleCloseAddMember}
+        t={t}
+      />
+
+      <GroupMemberActionModals
+        roomId={room.roomId}
+        groupStore={groupStore}
+        removingMember={removingMember}
+        onCloseRemoveMember={() => setRemovingMember(null)}
+        resetAllOpen={resetAllRoomId === room.roomId}
+        onCloseResetAll={() => setResetAllRoomId(null)}
         t={t}
       />
     </div>

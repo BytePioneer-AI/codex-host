@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 1,
+  "id": "command-code",
+  "name": "Command Code",
+  "version": "0.0.0",
+  "adapterApiVersion": 1,
+  "entry": "./dist/plugin.js",
+  "icon": "./assets/icon.png",
+  "launchCommand": true,
+  "installation": {
+    "commands": [
+      {
+        "terminal": "macOS / Linux / Windows · Terminal / PowerShell",
+        "command": "npm install -g command-code"
+      }
+    ],
+    "before": {
+      "en": "Requires Node.js 22 or later (including npm). The CLI installs the cmd, cmdc and command-code launchers; on Windows Command Code uses cmdc because cmd is the built-in shell.",
+      "zh-CN": "需要 Node.js 22 或更高版本（包含 npm）。CLI 会安装 cmd、cmdc 和 command-code 启动入口；Windows 上由于 cmd 是系统命令解释器，Command Code 使用 cmdc。"
+    },
+    "after": {
+      "en": "After installation, run command-code login (or cmdc login on Windows) in a terminal to sign in, then reconnect. Models, permission modes and taste profiles are read from Command Code's native configuration.",
+      "zh-CN": "安装后在终端运行 command-code login（Windows 为 cmdc login）完成登录，然后重新连接。模型、权限模式与 Taste 配置由 Command Code 原生配置提供。"
+    }
+  },
+  "links": {
+    "website": "https://commandcode.ai/",
+    "documentation": "https://commandcode.ai/docs",
+    "installation": "https://commandcode.ai/docs/quickstart"
+  }
+}

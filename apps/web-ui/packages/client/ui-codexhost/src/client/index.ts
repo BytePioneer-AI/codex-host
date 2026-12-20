@@ -1451,6 +1451,29 @@ export function apply(ctx: ClientContext): void {
         unsubGroup();
       };
     };
+    // A member Session supplies the workspace, never the destination of a group file quote.
+    const groupText = scope.locale.bind(GROUPS_NS);
+    scope.provide("previewPanelComposer", {
+      subscribe: subscribeGroupNavigation,
+      getSnapshot: () =>
+        scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID
+          ? getActiveGroupRoom()?.roomId
+          : null,
+      add: (roomId, sessionId, draft) => {
+        const room = getActiveGroupRoom();
+        if (room?.roomId !== roomId || groupSidebarSession.getSnapshot() !== sessionId)
+          return false;
+        const added = groupStore.addFileAnnotation(roomId, draft);
+        if (added) {
+          groupStore.showNotice(groupText("selection.addedToGroup", { title: room.title }), {
+            holdMs: 1800,
+          });
+        } else if (!draft.annotation) {
+          groupStore.showNotice(groupText("selection.commentUnavailable"));
+        }
+        return added;
+      },
+    });
     const selectGroupSidebarSession = (roomId: string | undefined, sessionId: SessionId): void => {
       if (roomId !== undefined) sidebarSessionByRoom.set(roomId, sessionId);
       syncGroupSidebarSession();

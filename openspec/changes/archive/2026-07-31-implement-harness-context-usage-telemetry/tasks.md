@@ -44,7 +44,7 @@
 
 ## 7. 文档与质量收敛
 
-- [x] 7.1 同步`docs/HarnessAdapter技术设计文档.md`、`docs/技术架构设计文档.md`和`docs/开发步骤清单.md`，明确Session Usage scope、Paseo借鉴边界、非持久化和已执行Gate
+- [x] 7.1 同步`docs/HarnessAdapter技术设计文档.md`、`docs/技术架构设计文档.md`和`docs/开发步骤清单.md`，明确Session Usage scope、非持久化和已执行Gate
 - [x] 7.2 运行Harness Adapter、Pi Adapter、Protocol Core、Host Runtime和Renderer聚焦测试及各受影响package typecheck/lint/format检查
 - [x] 7.3 运行`npm run check`、`npm run build`和`git diff --check`，仅记录实际执行结果与任何环境阻塞
-- [x] 7.4 运行`openspec validate implement-harness-context-usage-telemetry --strict`并审计Git状态，确认Paseo引用、真实Capture、Session统计、Prompt、账号、完整ID和本地路径未进入版本控制
+- [x] 7.4 运行`openspec validate implement-harness-context-usage-telemetry --strict`并审计Git状态，确认真实Capture、Session统计、Prompt、账号、完整ID和本地路径未进入版本控制

@@ -1,4 +1,4 @@
-/** Kettu-inspired minimalist extension card / lightweight row and non-blank fading icon. */
+/** Minimalist extension card / lightweight row and non-blank fading icon. */
 import {
   useEffect,
   useRef,

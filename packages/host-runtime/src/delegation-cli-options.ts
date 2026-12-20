@@ -18,7 +18,7 @@ const BOOLEAN_VALUE_OR_SWITCH_OPTIONS: ReadonlySet<string> = new Set([
   "--refresh-account",
 ]);
 /** Options that may be given more than once; every value is kept in order. */
-const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref"]);
+const REPEATABLE_OPTIONS: ReadonlySet<string> = new Set(["--ref", "--skip-question"]);
 
 export interface DelegationCliArguments {
   positionals: string[];

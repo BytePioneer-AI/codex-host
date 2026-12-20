@@ -162,6 +162,9 @@ describe("external client MCP endpoint", () => {
     expect(tools.find((tool) => tool.name === "thread_watch_all")).toMatchObject({
       inputSchema: { properties: { timeoutMs: { type: "integer", minimum: 1 } } },
     });
+    expect(tools.find((tool) => tool.name === "thread_watch")).toMatchObject({
+      inputSchema: { properties: { skipQuestions: { type: "array", items: { type: "string" } } } },
+    });
     expect(tools.find((tool) => tool.name === "thread_send")).toMatchObject({
       description: expect.stringContaining("steer=true"),
       inputSchema: {

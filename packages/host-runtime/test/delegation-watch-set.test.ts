@@ -541,37 +541,46 @@ it.each([true, false])("ignores late completion during registration=%s", async (
   }
 });
 
-it("reports the first question once, including commands and the rest of the roster", async () => {
-  const { service, register, pages, send } = setup();
-  try {
-    await register({
-      notifyThreadId: "lead",
-      members: [{ threadId: "a", turnId: "t" }, { threadId: "b" }],
-    });
-    pages.set("a", {
-      ...state("a"),
-      pendingQuestions: [{ turnId: "t", interactionId: "q" } as never],
-    });
-    await vi.advanceTimersByTimeAsync(21);
-    pages.set("b", state("b", "completed"));
-    await vi.advanceTimersByTimeAsync(100);
-    expect(send.mock.calls).toHaveLength(1);
-    const { message } = send.mock.calls[0]![0];
-    expect(service.suppressesTurnNotification("a", "t", "completed")).toBe(false);
-    expect(service.suppressesTurnNotification("b", "t", "completed")).toBe(false);
-    for (const line of [
-      "Read each Thread's result",
-      "memberNeedsInput",
-      "(thread://a): needsInput",
-      "(thread://b): running",
-      "thread answer a --interaction q --answers-file",
-    ])
-      expect(message).toContain(line);
-    expect(message).not.toContain("{");
-  } finally {
-    service.close();
-  }
-});
+it.each([undefined, "remote-peer:peer"])(
+  "reports the first question once, including commands and the roster (host=%s)",
+  async (hostId) => {
+    const { service, register, pages, send } = setup();
+    const target = hostId ? `a --host ${hostId}` : "a";
+    const ref = hostId ? `thread://a?hostId=${encodeURIComponent(hostId)}` : "thread://a";
+    try {
+      await register({
+        notifyThreadId: "lead",
+        members: [{ threadId: "a", turnId: "t", ...(hostId ? { hostId } : {}) }, { threadId: "b" }],
+      });
+      pages.set("a", {
+        ...state("a"),
+        pendingQuestions: [{ turnId: "t", interactionId: "q" } as never],
+      });
+      if (hostId) service.nudge("a", hostId);
+      await vi.advanceTimersByTimeAsync(21);
+      pages.set("b", state("b", "completed"));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(send.mock.calls).toHaveLength(1);
+      const { message } = send.mock.calls[0]![0];
+      expect(service.suppressesTurnNotification("a", "t", "completed")).toBe(false);
+      expect(service.suppressesTurnNotification("b", "t", "completed")).toBe(false);
+      for (const line of [
+        "Read each Thread's result",
+        "memberNeedsInput",
+        `(${ref}): needsInput`,
+        "(thread://b): running",
+        `thread answer ${target} --interaction q --answers-file`,
+        "do not ask the user the same Question",
+        `\`codexhost thread watch ${target} --skip-question q\``,
+        "Add `--skip-question <id>` for each other Question",
+      ])
+        expect(message).toContain(line);
+      expect(message).not.toContain("{");
+    } finally {
+      service.close();
+    }
+  },
+);
 
 it("rejects a denied preflight and only counts a missing member after publication", async () => {
   const save = vi.fn(async () => {});

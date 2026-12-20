@@ -123,6 +123,15 @@ describe("delegation CLI", () => {
       expect(text).toContain("--watch defaults to true");
       expect(text).toContain("--watch false");
     }
+    if (`${group} ${command}` === "thread answer") {
+      expect(text).toContain("Do not ask the user the same Question again");
+    }
+    if (`${group} ${command}` === "thread watch") {
+      expect(text).toContain("combines the existing and requested skip lists");
+      expect(text).toContain(
+        "alreadyNeedsInput keeps any existing watch that skips every pending Question",
+      );
+    }
     if (`${group} ${command}` === "thread watch-all") {
       expect(text).toContain("delegate start --watch false");
     }
@@ -977,42 +986,66 @@ describe("delegation CLI", () => {
     expect(DELEGATION_HELP).toContain('Avoid unconstrained inherit = "all"');
   });
 
-  it("watches a Thread for the calling Thread with the 29 minute default", async () => {
-    const fetchImpl = successfulFetch({
-      threadId: "child",
-      notifyThreadId: "caller",
-      state: "watching",
-      status: "running",
-      timeoutMs: 1_740_000,
-    });
-    const output = new PassThrough();
-    expect(
-      await runDelegationCli({
-        arguments: ["thread", "watch", "codex://threads/child", "--format", "compact"],
-        environment: {
-          [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:4321",
-          [DELEGATION_RUNTIME_TOKEN_ENV]: "token",
-          [DELEGATION_THREAD_ID_ENV]: "caller",
-        },
-        output,
-        fetchImpl,
-      }),
-    ).toBe(0);
-    const [url, init] = vi.mocked(fetchImpl).mock.calls[0] ?? [];
-    expect(String(url)).toContain("/v1/thread/watch");
-    expect(JSON.parse(String(init?.body))).toEqual({
-      threadId: "child",
-      notifyThreadId: "caller",
-      timeoutMs: 1_740_000,
-    });
-    expect(JSON.parse(outputText(output))).toEqual({
-      thread: "codex://threads/child",
-      notify: "codex://threads/caller",
-      state: "watching",
-      status: "running",
-      timeoutMs: 1_740_000,
-    });
-  });
+  it.each([
+    { format: "compact", skip: false },
+    { format: "compact", skip: true },
+    { format: "json", skip: true },
+  ])(
+    "watches a Thread for the caller with format=$format and skip=$skip",
+    async ({ format, skip }) => {
+      const requested = skip ? { skipQuestions: ["q-1", "--q-2"] } : {};
+      const effective = skip ? { skipQuestions: ["q-0", "q-1", "--q-2"] } : {};
+      const response = {
+        threadId: "child",
+        notifyThreadId: "caller",
+        state: "watching",
+        status: "running",
+        timeoutMs: 1_740_000,
+        ...effective,
+      };
+      const fetchImpl = successfulFetch(response);
+      const output = new PassThrough();
+      expect(
+        await runDelegationCli({
+          arguments: [
+            "thread",
+            "watch",
+            "codex://threads/child",
+            "--format",
+            format,
+            ...(skip ? ["--skip-question", "q-1", "--skip-question=--q-2"] : []),
+          ],
+          environment: {
+            [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:4321",
+            [DELEGATION_RUNTIME_TOKEN_ENV]: "token",
+            [DELEGATION_THREAD_ID_ENV]: "caller",
+          },
+          output,
+          fetchImpl,
+        }),
+      ).toBe(0);
+      const [url, init] = vi.mocked(fetchImpl).mock.calls[0] ?? [];
+      expect(String(url)).toContain("/v1/thread/watch");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        threadId: "child",
+        notifyThreadId: "caller",
+        timeoutMs: 1_740_000,
+        ...requested,
+      });
+      expect(JSON.parse(outputText(output))).toEqual(
+        format === "json"
+          ? response
+          : {
+              thread: "codex://threads/child",
+              notify: "codex://threads/caller",
+              state: "watching",
+              status: "running",
+              timeoutMs: 1_740_000,
+              ...effective,
+            },
+      );
+    },
+  );
 
   it("requires --notify when the caller Thread is unknown", async () => {
     const fetchImpl = successfulFetch({});

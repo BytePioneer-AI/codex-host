@@ -98,12 +98,17 @@ function openFailureMessage(error: unknown, fallback: string): string {
   return message === "" ? fallback : message;
 }
 
-function parseAnnotatedNodeKey(answerKey: string | undefined): string | undefined {
+function parseAnnotatedTarget(
+  answerKey: string | undefined,
+): { readonly nodeKey: string; readonly groupPart: string | null } | undefined {
   if (answerKey === undefined) return undefined;
   try {
     const parsed: unknown = JSON.parse(answerKey);
     if (Array.isArray(parsed) && typeof parsed[0] === "string") {
-      return parsed[0];
+      return {
+        nodeKey: parsed[0],
+        groupPart: typeof parsed[1] === "string" ? parsed[1] : null,
+      };
     }
   } catch {
     return undefined;
@@ -564,10 +569,11 @@ export function ChatView({
   const annotationToReveal = useInput((state) =>
     state.responseAnnotations.find((annotation) => annotation.id === viewRequest?.focus),
   );
-  const revealNodeKey =
+  const revealTarget =
     viewRequest?.view === "chat"
-      ? parseAnnotatedNodeKey(annotationToReveal?.anchor?.answerKey)
+      ? parseAnnotatedTarget(annotationToReveal?.anchor?.answerKey)
       : undefined;
+  const revealNodeKey = revealTarget?.nodeKey;
 
   // Keep the actively edited user row mounted even if the reader scrolls away
   // so IME composition, textarea focus, and selection are preserved.
@@ -618,6 +624,7 @@ export function ChatView({
           groupedView,
           nodeStore,
           nodeKey: revealNodeKey,
+          groupPart: revealTarget?.groupPart,
         });
         if (target !== null) {
           if (target.turnToExpand !== undefined) {

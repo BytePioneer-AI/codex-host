@@ -1134,7 +1134,7 @@ button.crumb:hover {
   right: calc(var(--dsh-scrollbar-width) + var(--dsh-summary-island-reserve, 0px));
   bottom: 0;
   left: 0;
-  transition: right 300ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: right var(--dsw-duration-slow) var(--dsw-ease-out);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -542,7 +542,7 @@ export interface SemanticRevealResolution {
   readonly groupKeyToExpand?: GroupKey | undefined;
 }
 
-function extractNodeSearchText(node: ChatNode): string {
+function extractNodeSearchText(node: ChatNode, groupPart?: string): string {
   if (node.kind === "user" || node.kind === "steering") {
     const parts: string[] = [];
     for (const block of node.data.content) {
@@ -554,7 +554,11 @@ function extractNodeSearchText(node: ChatNode): string {
   if (node.kind === "assistant-step") {
     const parts: string[] = [];
     for (const block of node.data.blocks) {
-      if (block.kind === "text" || block.kind === "reasoning") {
+      if (groupPart === "reasoning") {
+        if (block.kind === "reasoning") parts.push(block.text);
+      } else if (groupPart === "response") {
+        if (block.kind === "text") parts.push(block.text);
+      } else if (block.kind === "text" || block.kind === "reasoning") {
         parts.push(block.text);
       }
     }
@@ -614,14 +618,17 @@ export function findMessageRevealTarget(input: {
   const { entries, groupedView, nodeStore, messageId, query, snippet } = input;
 
   if (typeof messageId === "string" && messageId !== "") {
+    let reasoningFallback: SemanticRevealResolution | null = null;
     for (const entry of entries) {
       if (entry.kind === "node") {
         const node = nodeStore.get(entry.key) as ChatNode | undefined;
         if (messageIdOfNode(node) === messageId) {
-          return {
+          const match: SemanticRevealResolution = {
             rowKey: chatRenderKey(entry),
             turnToExpand: turnExpansionForNode(entry.key, nodeStore),
           };
+          if (entry.groupPart !== "reasoning") return match;
+          reasoningFallback ??= match;
         }
       } else {
         const group = groupedView?.groupSource(entry.key)?.getSnapshot();
@@ -629,16 +636,18 @@ export function findMessageRevealTarget(input: {
         for (const member of group.members) {
           const node = nodeStore.get(member.key) as ChatNode | undefined;
           if (messageIdOfNode(node) === messageId) {
-            return {
+            const match: SemanticRevealResolution = {
               rowKey: chatRenderKey(entry),
               turnToExpand: turnExpansionForNode(member.key, nodeStore),
               groupKeyToExpand: entry.key,
             };
+            if (member.groupPart !== "reasoning") return match;
+            reasoningFallback ??= match;
           }
         }
       }
     }
-    return null;
+    return reasoningFallback;
   }
 
   const tokens = normalizeSearchText(query)
@@ -655,7 +664,11 @@ export function findMessageRevealTarget(input: {
     if (entry.kind === "node") {
       const node = nodeStore.get(entry.key) as ChatNode | undefined;
       if (node === undefined) continue;
-      const score = scoreTextMatch(extractNodeSearchText(node), tokens, snippetProbe);
+      const score = scoreTextMatch(
+        extractNodeSearchText(node, entry.groupPart),
+        tokens,
+        snippetProbe,
+      );
       if (score > bestScore) {
         bestScore = score;
         best = {
@@ -669,7 +682,11 @@ export function findMessageRevealTarget(input: {
       for (const member of group.members) {
         const node = nodeStore.get(member.key) as ChatNode | undefined;
         if (node === undefined) continue;
-        const score = scoreTextMatch(extractNodeSearchText(node), tokens, snippetProbe);
+        const score = scoreTextMatch(
+          extractNodeSearchText(node, member.groupPart),
+          tokens,
+          snippetProbe,
+        );
         if (score > bestScore) {
           bestScore = score;
           best = {
@@ -693,26 +710,34 @@ export function findAnnotationRevealTarget(input: {
   readonly groupedView: ConversationGroupedView<"chat"> | undefined;
   readonly nodeStore: ChatNodeStore;
   readonly nodeKey: string;
+  readonly groupPart?: string | null | undefined;
 }): SemanticRevealResolution | null {
-  const { entries, groupedView, nodeStore, nodeKey } = input;
+  const { entries, groupedView, nodeStore, nodeKey, groupPart } = input;
+  const wantedPart = typeof groupPart === "string" && groupPart !== "" ? groupPart : undefined;
+  let fallback: SemanticRevealResolution | null = null;
   for (const entry of entries) {
     if (entry.kind === "node" && entry.key === nodeKey) {
-      return {
+      const match: SemanticRevealResolution = {
         rowKey: chatRenderKey(entry),
         turnToExpand: turnExpansionForNode(entry.key, nodeStore),
       };
+      if (wantedPart === undefined || entry.groupPart === wantedPart) return match;
+      fallback ??= match;
     }
     if (entry.kind === "group") {
       const group = groupedView?.groupSource(entry.key)?.getSnapshot();
       if (group === undefined) continue;
-      if (group.members.some((member) => member.key === nodeKey)) {
-        return {
+      for (const member of group.members) {
+        if (member.key !== nodeKey) continue;
+        const match: SemanticRevealResolution = {
           rowKey: chatRenderKey(entry),
           turnToExpand: turnExpansionForNode(nodeKey, nodeStore),
           groupKeyToExpand: entry.key,
         };
+        if (wantedPart === undefined || member.groupPart === wantedPart) return match;
+        fallback ??= match;
       }
     }
   }
-  return null;
+  return fallback;
 }

@@ -50,7 +50,11 @@ import {
   type ScrollDirection,
 } from "./follow-policy.ts";
 import { locateResponseAnnotation } from "./response-selection.ts";
-import { registerReflowScrollWriter, scrollMetrics } from "./scroll-metrics.ts";
+import {
+  normalizedScrollMetrics,
+  registerReflowScrollWriter,
+  scrollMetrics,
+} from "./scroll-metrics.ts";
 import { sessionRowSizeCache } from "./session-row-sizes.ts";
 import type { TurnRailItem } from "./turn-rail-items.ts";
 import type { ChatVirtualRow } from "./virtual-rows.ts";
@@ -66,6 +70,32 @@ const VIRTUAL_WINDOW_OVERSCAN = 6;
 const TOUCH_UPWARD_RELEASE_DELTA_PX = 4;
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 const UPWARD_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
+
+function innerScrollerCanConsumeVertical(
+  target: EventTarget | null,
+  stopAt: HTMLElement,
+  direction: "up" | "down",
+): boolean {
+  if (!(target instanceof Element)) return false;
+  let node: Element | null = target;
+  while (node !== null && node !== stopAt) {
+    if (node instanceof HTMLElement && typeof getComputedStyle === "function") {
+      const overflowY = getComputedStyle(node).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll") {
+        const metrics = normalizedScrollMetrics(node);
+        if (metrics.floor > 0.5) {
+          if (
+            direction === "up" ? metrics.distanceFromTop > 0.5 : metrics.distanceFromBottom > 0.5
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
 
 function isSameKeySequence(a: readonly string[], b: readonly string[]): boolean {
   if (a === b) return true;
@@ -276,16 +306,20 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const [uiState, setUiState] = useState<{
     readonly initialized: boolean;
     readonly followingTail: boolean;
+    readonly inputHeld: boolean;
     readonly showReturnButton: boolean;
     readonly activeTurn: number | null;
     readonly followGeneration: number;
   }>(() => ({
     initialized: false,
     followingTail: policyRef.current.mode === "following",
+    inputHeld: policyRef.current.inputHeld,
     showReturnButton: policyRef.current.showReturnButton,
     activeTurn: loadedTurns.at(-1)?.turn ?? null,
     followGeneration: 0,
   }));
+  const [autoPagingArmedFor, setAutoPagingArmedFor] = useState<string | null>(null);
+  const autoPagingArmed = autoPagingArmedFor === sessionId;
   const [busyTurn, setBusyTurn] = useState<number | null>(null);
 
   const initializedRef = useRef(false);
@@ -389,11 +423,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         const nextActiveTurn =
           overrides?.activeTurn !== undefined ? overrides.activeTurn : prev.activeTurn;
         const followingTail = policy.mode === "following";
+        const inputHeld = policy.inputHeld;
         const showReturnButton = policy.showReturnButton;
         const followGeneration = policy.generation;
         if (
           prev.initialized === nextInitialized &&
           prev.followingTail === followingTail &&
+          prev.inputHeld === inputHeld &&
           prev.showReturnButton === showReturnButton &&
           prev.activeTurn === nextActiveTurn &&
           prev.followGeneration === followGeneration
@@ -403,6 +439,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         return {
           initialized: nextInitialized,
           followingTail,
+          inputHeld,
           showReturnButton,
           activeTurn: nextActiveTurn,
           followGeneration,
@@ -753,6 +790,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
 
   const maybeAutoLoadEarlier = useCallback((): void => {
     const current = inputRef.current;
+    if (initializedRef.current) {
+      setAutoPagingArmedFor(current.sessionId);
+    }
     if (
       !initializedRef.current ||
       !current.historyReady ||
@@ -943,6 +983,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
 
     const onWheel = (event: WheelEvent): void => {
       if (event.ctrlKey || event.deltaY === 0) return;
+      if (innerScrollerCanConsumeVertical(event.target, el, event.deltaY < 0 ? "up" : "down")) {
+        return;
+      }
       cancelPendingNavigation();
       cancelWidthResizeRecovery();
       if (event.deltaY < 0) {
@@ -972,6 +1015,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         deltaFromStart > TOUCH_UPWARD_RELEASE_DELTA_PX ||
         deltaStep > TOUCH_UPWARD_RELEASE_DELTA_PX
       ) {
+        if (innerScrollerCanConsumeVertical(event.target, el, "up")) return;
         triggerReaderRelease();
         maybeAutoLoadEarlier();
       }
@@ -1145,6 +1189,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       typeof IntersectionObserver === "undefined" ||
       !uiState.initialized ||
       uiState.followingTail ||
+      !autoPagingArmed ||
       !historyReady ||
       !hasMore ||
       loadingOlder ||
@@ -1175,6 +1220,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     olderSentinel,
     uiState.initialized,
     uiState.followingTail,
+    autoPagingArmed,
     historyReady,
     hasMore,
     loadingOlder,
@@ -1229,6 +1275,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
           activeWriteCauseRef.current = null;
           cachedReadingRef.current = { sessionId, position: saved };
           const metrics = scrollMetrics(el);
+          setAutoPagingArmedFor((prev) => (prev === sessionId ? null : prev));
           dispatchPolicy(
             { type: "restore-landed", metrics },
             {
@@ -1326,6 +1373,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         }
       }
       const metrics = scrollMetrics(el);
+      baselineMetricsRef.current = metrics;
       dispatchPolicy({ type: "layout-metrics", metrics });
       return;
     }
@@ -1350,6 +1398,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     composerHeight,
     rows.length,
     uiState.followGeneration,
+    uiState.inputHeld,
     displayReady,
     dispatchPolicy,
     publishUiState,

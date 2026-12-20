@@ -24,7 +24,7 @@ export function HandoffHistory({
   const virtualState = useChatVirtualState();
   const cached = virtualState?.getHandoffHistory(targetId);
   const [request, setRequest] = useState<{ beforeTurn?: number } | null>(() =>
-    cached?.state === "ready"
+    cached?.state === "ready" || cached?.state === "error"
       ? null
       : cached?.beforeTurn !== undefined
         ? { beforeTurn: cached.beforeTurn }
@@ -107,7 +107,7 @@ export function HandoffHistory({
       {state === "error" ? (
         <div className={css.historyStatus} role="status">
           <span>{t("handoff.historyUnavailable")}</span>
-          <Button size="sm" onClick={() => fetchPage(request?.beforeTurn)}>
+          <Button size="sm" onClick={() => fetchPage(request?.beforeTurn ?? cached?.beforeTurn)}>
             {t("retry")}
           </Button>
         </div>

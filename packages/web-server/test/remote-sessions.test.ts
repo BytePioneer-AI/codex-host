@@ -7778,6 +7778,7 @@ it("guards remote peer tree archives against a root restored during descendants"
   peerProvider.source = (h) => (h === hostId ? source : undefined);
   const archiveWrites: Array<{ threadId: string; archived: boolean }> = [];
   let restoreRootDuringChild = true;
+  let childSucceeds = false;
   const remote = new RemoteSessions(
     events,
     async (op) => {
@@ -7811,7 +7812,10 @@ it("guards remote peer tree archives against a root restored during descendants"
               method: "thread/unarchived",
             });
           }
-          throw new RpcError("remote/request-failed", "Archive rejected by Peer.");
+          if (!childSucceeds)
+            throw new RpcError("remote/request-failed", "Archive rejected by Peer.");
+          archivedIds.add("child");
+          return {};
         }
       }
       throw new Error(`Unexpected remote op: ${op.kind}`);
@@ -7867,6 +7871,34 @@ it("guards remote peer tree archives against a root restored during descendants"
   assert.equal(archivedIds.has("root"), true);
   assert.equal(source.archiveState("root")?.archived, true);
   assert.equal(workspaces.archivedSessionIds().includes(rootId), true);
+
+  // Restore the root during a fully successful descendant cascade; outer completion must
+  // keep the restored root out of the response and local archive projections.
+  const reset = await rpc.dispatch("workspace/unarchiveSession", {
+    args: { request: { sessionId: rootId, scope: "single" } },
+  });
+  assert.ok(reset.ok, JSON.stringify(reset));
+  archiveWrites.length = 0;
+  restoreRootDuringChild = true;
+  childSucceeds = true;
+  const allSucceeded = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: rootId, scope: "tree" } },
+  });
+  assert.ok(allSucceeded.ok, JSON.stringify(allSucceeded));
+  const archivedSessionIds = (allSucceeded.value as { archivedSessionIds: string[] })
+    .archivedSessionIds;
+  assert.equal(archivedSessionIds.includes(rootId), false);
+  assert.equal(archivedSessionIds.includes(childId), true);
+  assert.deepEqual(archiveWrites, [
+    { threadId: "root", archived: true },
+    { threadId: "child", archived: true },
+  ]);
+  assert.equal(archivedIds.has("root"), false);
+  assert.equal(archivedIds.has("child"), true);
+  assert.equal(source.archiveState("root")?.archived, false);
+  assert.equal(source.archiveState("child")?.archived, true);
+  assert.equal(workspaces.archivedSessionIds().includes(rootId), false);
+  assert.equal(workspaces.archivedSessionIds().includes(childId), true);
 });
 
 it("retries an invalidated peer initial refresh instead of returning an unloaded empty view", async (t) => {

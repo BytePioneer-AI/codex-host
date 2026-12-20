@@ -5286,17 +5286,20 @@ export class RemoteSessions {
         }
         return { accepted: true };
       }
-      // Keep the confirmed row for undo even after it leaves the active catalog.
-      entry.archived = operation.archived;
-      if (peerSource) {
-        peerSource.setArchived(entry.identity.threadId, operation.archived);
-        const peerArchived = this.peerArchivedIds.get(entry.identity.hostId) ?? new Set<string>();
-        if (operation.archived) peerArchived.add(entry.identity.threadId);
-        else peerArchived.delete(entry.identity.threadId);
-        this.peerArchivedIds.set(entry.identity.hostId, peerArchived);
+      if (!usedArchivePeer) {
+        // Keep the confirmed row for undo even after it leaves the active catalog.
+        entry.archived = operation.archived;
+        if (peerSource) {
+          peerSource.setArchived(entry.identity.threadId, operation.archived);
+          const peerArchived = this.peerArchivedIds.get(entry.identity.hostId) ?? new Set<string>();
+          if (operation.archived) peerArchived.add(entry.identity.threadId);
+          else peerArchived.delete(entry.identity.threadId);
+          this.peerArchivedIds.set(entry.identity.hostId, peerArchived);
+        }
       }
       this.syncArchives();
       if (
+        !usedArchivePeer &&
         operation.archived &&
         this.dropPeerPinnedThreads(entry.identity.hostId, [entry.identity.threadId])
       ) {

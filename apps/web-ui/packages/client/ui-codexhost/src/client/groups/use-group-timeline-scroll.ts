@@ -106,7 +106,7 @@ export interface GroupTimelineScrollInput {
   readonly loadingOlder: boolean;
   readonly hasLiveEntries: boolean;
   readonly groupStore: GroupStore;
-  readonly onLoadEarlier: () => void;
+  readonly onLoadEarlier: () => void | boolean | Promise<void | boolean>;
   readonly onFollowingTailChange?: ((followingTail: boolean) => void) | undefined;
 }
 
@@ -187,6 +187,7 @@ export function useGroupTimelineScroll(
   const [viewportHeight, setViewportHeight] = useState(0);
   const [compactPadding, setCompactPadding] = useState(false);
   const [tailGrowthTick, setTailGrowthTick] = useState(0);
+  const [olderRetryTick, setOlderRetryTick] = useState(0);
 
   const initialSaved = isFilterActive ? undefined : groupStore.getScrollState(roomId);
   const policyRef = useRef<FollowPolicyState>(
@@ -218,6 +219,7 @@ export function useGroupTimelineScroll(
   const lastObservedTopRef = useRef<number | null>(null);
   const baselineMetricsRef = useRef<FollowMetrics | null>(null);
   const requestedOlderFirstSeqRef = useRef<number | null | undefined>(undefined);
+  const failedOlderFirstSeqRef = useRef<number | null | undefined>(undefined);
   const lastAllLatestSeqRef = useRef<number>(allMessages.at(-1)?.seq ?? 0);
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const captureRafRef = useRef<number | null>(null);
@@ -321,6 +323,7 @@ export function useGroupTimelineScroll(
     virtualizerNavActiveRef.current = false;
     navigationSupersededRef.current = false;
     requestedOlderFirstSeqRef.current = undefined;
+    failedOlderFirstSeqRef.current = undefined;
     lastAllLatestSeqRef.current = allMessages.at(-1)?.seq ?? 0;
     lastObservedTopRef.current = null;
     baselineMetricsRef.current = null;
@@ -336,7 +339,7 @@ export function useGroupTimelineScroll(
   messagesRef.current = messages;
   inputRef.current = input;
 
-  const firstSeq = messages[0]?.seq ?? null;
+  const allFirstSeq = allMessages[0]?.seq ?? null;
 
   const publishUiState = useCallback((overrides?: { readonly initialized?: boolean }) => {
     const policy = policyRef.current;
@@ -469,11 +472,7 @@ export function useGroupTimelineScroll(
       isIOSWebKitBrowser() && (instance.isScrolling || policyRef.current.inputHeld);
     if (!iosHoldingGesture) {
       const elementMax = el === null ? 0 : Math.max(0, el.scrollHeight - el.clientHeight);
-      const virtualMax =
-        el === null
-          ? 0
-          : Math.max(0, instance.getTotalSize() - (instance.scrollRect?.height ?? el.clientHeight));
-      const holdOffset = el === null ? 0 : virtualMax - elementMax;
+      const holdOffset = el === null ? 0 : instance.getMaxScrollOffset() - elementMax;
       if (hasUnseenScrollWrite(offset - holdOffset, el)) {
         return false;
       }
@@ -529,6 +528,28 @@ export function useGroupTimelineScroll(
     baselineMetricsRef.current = landed;
     return landed;
   }, [writeScrollTop]);
+
+  const notifyTailGrowth = useCallback((): void => {
+    if (!canWriteFollow(policyRef.current)) return;
+    const el = scrollRef.current;
+    if (el !== null && initializedRef.current) {
+      const floor = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (Math.abs(floor - el.scrollTop) > 0.5) {
+        const landed = scrollToEndFollow();
+        if (landed !== null) {
+          dispatchPolicy({ type: "layout-metrics", metrics: landed });
+        }
+        return;
+      }
+    }
+    setTailGrowthTick((n) => n + 1);
+  }, [dispatchPolicy, scrollToEndFollow]);
+
+  const clearOlderFailureForRetry = useCallback((): void => {
+    if (failedOlderFirstSeqRef.current === undefined) return;
+    failedOlderFirstSeqRef.current = undefined;
+    setOlderRetryTick((n) => n + 1);
+  }, []);
 
   const captureReadingPosition = useCallback((): {
     readonly position: SavedAnchorPosition;
@@ -654,17 +675,50 @@ export function useGroupTimelineScroll(
   const loadEarlier = useCallback((): void => {
     const current = inputRef.current;
     if (!current.hasMore || current.loadingOlder) return;
-    requestedOlderFirstSeqRef.current = messagesRef.current[0]?.seq ?? null;
+    const requestViewKey = current.viewKey;
+    const requestHeadSeq = current.allMessages[0]?.seq ?? null;
+    requestedOlderFirstSeqRef.current = requestHeadSeq;
+    failedOlderFirstSeqRef.current = undefined;
     cancelPendingNavigation();
     const el = scrollRef.current;
     const metrics = el === null ? undefined : scrollMetrics(el);
     dispatchPolicy({ type: "pause", metrics });
-    current.onLoadEarlier();
+    const markFailedIfUnchanged = (): void => {
+      if (
+        prevViewRef.current.viewKey === requestViewKey &&
+        requestedOlderFirstSeqRef.current === requestHeadSeq
+      ) {
+        requestedOlderFirstSeqRef.current = undefined;
+        failedOlderFirstSeqRef.current = requestHeadSeq;
+      }
+    };
+    try {
+      const result = current.onLoadEarlier();
+      if (result === false) {
+        markFailedIfUnchanged();
+      } else if (
+        result !== null &&
+        typeof result === "object" &&
+        "then" in result &&
+        typeof result.then === "function"
+      ) {
+        void Promise.resolve(result).then(
+          (ok) => {
+            if (ok === false) markFailedIfUnchanged();
+          },
+          () => {
+            markFailedIfUnchanged();
+          },
+        );
+      }
+    } catch {
+      markFailedIfUnchanged();
+    }
   }, [cancelPendingNavigation, dispatchPolicy]);
 
   const maybeAutoLoadEarlier = useCallback((): void => {
     const current = inputRef.current;
-    const headSeq = messagesRef.current[0]?.seq ?? null;
+    const headSeq = current.allMessages[0]?.seq ?? null;
     if (
       !initializedRef.current ||
       !current.hasMore ||
@@ -739,7 +793,7 @@ export function useGroupTimelineScroll(
         v.measure();
         const idx = messagesRef.current.findIndex((msg) => msg.messageId === anchor.anchorKey);
         if (idx >= 0) {
-          const measurement = v.measurementsCache[idx];
+          const measurement = v.getMeasurements()[idx];
           if (measurement !== undefined) {
             writeScrollTop(measurement.start + anchor.offsetInRow, "reflow");
           }
@@ -799,6 +853,7 @@ export function useGroupTimelineScroll(
       cancelPendingNavigation();
       cancelWidthResizeRecovery();
       if (event.deltaY < 0) {
+        clearOlderFailureForRetry();
         triggerReaderRelease();
         maybeAutoLoadEarlier();
       }
@@ -824,6 +879,7 @@ export function useGroupTimelineScroll(
         deltaFromStart > TOUCH_UPWARD_RELEASE_DELTA_PX ||
         deltaStep > TOUCH_UPWARD_RELEASE_DELTA_PX
       ) {
+        clearOlderFailureForRetry();
         triggerReaderRelease();
         maybeAutoLoadEarlier();
       }
@@ -834,6 +890,7 @@ export function useGroupTimelineScroll(
       touchStartY = null;
       touchLastY = null;
       dispatchPolicy({ type: "input-hold-end" });
+      notifyTailGrowth();
     };
 
     const onPointerDown = (event: PointerEvent): void => {
@@ -857,6 +914,7 @@ export function useGroupTimelineScroll(
       cancelPendingNavigation();
       cancelWidthResizeRecovery();
       if (UPWARD_KEYS.has(event.key) || (event.key === " " && event.shiftKey)) {
+        clearOlderFailureForRetry();
         triggerReaderRelease();
         maybeAutoLoadEarlier();
       }
@@ -898,6 +956,7 @@ export function useGroupTimelineScroll(
           scheduleCaptureReadingPosition();
           schedulePersistReadingPosition();
           if (direction === "up") {
+            clearOlderFailureForRetry();
             maybeAutoLoadEarlier();
           }
         }
@@ -935,8 +994,10 @@ export function useGroupTimelineScroll(
   }, [
     cancelPendingNavigation,
     cancelWidthResizeRecovery,
+    clearOlderFailureForRetry,
     dispatchPolicy,
     maybeAutoLoadEarlier,
+    notifyTailGrowth,
     scheduleCaptureReadingPosition,
     schedulePersistReadingPosition,
     triggerReaderRelease,
@@ -1024,7 +1085,8 @@ export function useGroupTimelineScroll(
       loadingOlder ||
       scrollbarDragging ||
       messages.length === 0 ||
-      requestedOlderFirstSeqRef.current === firstSeq
+      requestedOlderFirstSeqRef.current === allFirstSeq ||
+      failedOlderFirstSeqRef.current === allFirstSeq
     ) {
       return;
     }
@@ -1052,7 +1114,8 @@ export function useGroupTimelineScroll(
     loadingOlder,
     scrollbarDragging,
     messages.length,
-    firstSeq,
+    allFirstSeq,
+    olderRetryTick,
     viewKey,
     loadEarlier,
   ]);
@@ -1199,22 +1262,6 @@ export function useGroupTimelineScroll(
     dispatchPolicy,
     scrollToEndFollow,
   ]);
-
-  const notifyTailGrowth = useCallback((): void => {
-    if (!canWriteFollow(policyRef.current)) return;
-    const el = scrollRef.current;
-    if (el !== null && initializedRef.current) {
-      const floor = Math.max(0, el.scrollHeight - el.clientHeight);
-      if (Math.abs(floor - el.scrollTop) > 0.5) {
-        const landed = scrollToEndFollow();
-        if (landed !== null) {
-          dispatchPolicy({ type: "layout-metrics", metrics: landed });
-        }
-        return;
-      }
-    }
-    setTailGrowthTick((n) => n + 1);
-  }, [dispatchPolicy, scrollToEndFollow]);
 
   const revealMessageBySeq = useCallback(
     (seq: number, align: "start" | "center" = "center"): boolean => {

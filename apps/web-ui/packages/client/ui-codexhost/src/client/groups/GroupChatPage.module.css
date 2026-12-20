@@ -1500,7 +1500,7 @@
   }
 }
 
-/* Out-of-flow older-history sentinel (Orca pattern): never shifts timeline flow
+/* Out-of-flow older-history sentinel: never shifts timeline flow
    when loading labels appear/disappear or when history exhausts. */
 .olderSentinel {
   position: absolute;

@@ -942,11 +942,13 @@ export function GroupChatPage({
     [summaryIslandState.activeShiftReserve],
   );
 
-  const handleLoadEarlier = useCallback(() => {
+  const handleLoadEarlier = useCallback((): Promise<boolean> => {
     const currentRoomId = roomRef.current?.roomId;
-    if (currentRoomId !== undefined) {
-      void groupStore.loadOlderMessages(currentRoomId).catch(() => undefined);
-    }
+    if (currentRoomId === undefined) return Promise.resolve(true);
+    return groupStore.loadOlderMessages(currentRoomId).then(
+      () => true,
+      () => false,
+    );
   }, [groupStore]);
 
   const handleJumpThread = useCallback(

@@ -121,7 +121,7 @@ export interface GroupTimelineProps {
   readonly cwdOfThread?: ((threadId: string) => string | undefined) | undefined;
   readonly groupStore: GroupStore;
   readonly revealAnnotationRequest?: GroupRevealAnnotationRequest | null | undefined;
-  readonly onLoadEarlier: () => void;
+  readonly onLoadEarlier: () => void | boolean | Promise<void | boolean>;
   readonly onJumpThread: (threadId: string) => void;
   readonly onStopMember?: ((memberId: string, threadId: string) => void) | undefined;
   readonly stoppingMemberIds?: ReadonlySet<string> | undefined;
@@ -755,7 +755,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const totalSize = scroll.virtualizer.getTotalSize();
   const firstItem = virtualItems[0];
   const lastItem = virtualItems.at(-1);
-  // Exact Orca spacer geometry with negative lead margin for `@tanstack/virtual-core >= 3.22.2`
+  // Top spacer geometry with negative lead margin for `@tanstack/virtual-core >= 3.22.2`
   // iOS `_holdOffset` corrections.
   const beforeOffset = firstItem === undefined ? 0 : firstItem.start;
   const beforeSpacerHeight = Math.max(0, beforeOffset);

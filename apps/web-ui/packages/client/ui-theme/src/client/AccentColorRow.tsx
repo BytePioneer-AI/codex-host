@@ -1,14 +1,14 @@
 /**
  * Accent-color preference row registered into the General section item slot:
- * title + description on the left, Codex-style swatch dropdown (8 built-in
- * presets + native custom color picker) on the right.
+ * title on the left, swatch trigger pill on the right, and an expandable inline
+ * ColorPickerPanel (8 named presets + spectrum + hex input).
  */
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import clsx from "clsx";
 import {
+  ColorPickerPanel,
   IconChevronDownOutlineRegular,
-  Menu,
-  type MenuEntry,
+  type ColorPreset,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { PropsLocale, PropsRuntime, PropsStore } from "@deepseek-ai/dsh-client-ui-slots";
 import type {} from "@deepseek-ai/dsh-client-ui-settings/client";
@@ -22,9 +22,6 @@ import {
 import type { ThemeKey } from "./locales.ts";
 import type { createAccentColorRowStore } from "./settings-store.ts";
 import css from "./AccentColorRow.module.css";
-
-const CUSTOM_ITEM_ID = "__dsh_accent_custom__";
-const CUSTOM_SEPARATOR_ID = "__dsh_accent_custom_sep__";
 
 const PRESET_LABEL_KEYS: Readonly<Record<AccentColorPreset, ThemeKey>> = {
   default: "accentColor.default",
@@ -49,10 +46,6 @@ export type AccentColorRowComponentProps = PropsRuntime<"settings.general.item">
   PropsLocale<"settings.theme"> &
   AccentColorRowInjected;
 
-function SwatchDot({ color }: { readonly color: string }) {
-  return <span className={css.swatch} style={{ backgroundColor: color }} aria-hidden="true" />;
-}
-
 /**
  * Render the accent color row.
  * @param props - composed slot props.
@@ -61,106 +54,69 @@ function SwatchDot({ color }: { readonly color: string }) {
 export function AccentColorRow({ t, setAccentColor, useStore }: AccentColorRowComponentProps) {
   const accentColor = useStore((s) => s.accentColor);
   const [open, setOpen] = useState(false);
-  const colorInputRef = useRef<HTMLInputElement | null>(null);
 
   const isCustom = !isAccentColorPreset(accentColor);
   const currentSwatch = getAccentSwatchColor(accentColor);
-  const displayLabel = isCustom
-    ? `${t("accentColor.custom")} (${accentColor.toUpperCase()})`
-    : t(PRESET_LABEL_KEYS[accentColor]);
+  const displayLabel = isCustom ? accentColor.toUpperCase() : t(PRESET_LABEL_KEYS[accentColor]);
 
-  const items = useMemo<MenuEntry[]>(() => {
-    const presetItems: MenuEntry[] = ACCENT_COLOR_PRESETS.map((preset) => ({
-      id: preset,
-      role: "menuitemradio",
-      label: t(PRESET_LABEL_KEYS[preset]),
-      icon: <SwatchDot color={getAccentSwatchColor(preset)} />,
-    }));
-    return [
-      ...presetItems,
-      { type: "separator", id: CUSTOM_SEPARATOR_ID },
-      {
-        id: CUSTOM_ITEM_ID,
-        role: "menuitemradio",
-        label: t("accentColor.custom"),
-        icon: isCustom ? <SwatchDot color={currentSwatch} /> : undefined,
-      },
-    ];
-  }, [currentSwatch, isCustom, t]);
-
-  const handleSelect = (id: string): void => {
-    if (id === CUSTOM_ITEM_ID) {
-      setOpen(false);
-      // Defer click until menu closes so the native color picker opens cleanly.
-      queueMicrotask(() => {
-        colorInputRef.current?.click();
-      });
-      return;
-    }
-    if (isAccentColorPreset(id)) {
-      setAccentColor(id);
-    }
-    setOpen(false);
-  };
+  const presets = useMemo<readonly ColorPreset[]>(
+    () =>
+      ACCENT_COLOR_PRESETS.map((preset) => ({
+        value: getAccentSwatchColor(preset),
+        label: t(PRESET_LABEL_KEYS[preset]),
+        active: accentColor === preset,
+      })),
+    [accentColor, t],
+  );
 
   return (
-    <div className={css.row}>
-      <div className={css.rowText}>
-        <div className={css.title}>{t("accentColor.title")}</div>
-        <div className={css.desc}>{t("accentColor.description")}</div>
-      </div>
-      <div className={css.control}>
-        <input
-          ref={colorInputRef}
-          type="color"
-          className={css.hiddenColorInput}
-          value={currentSwatch}
-          aria-label={t("accentColor.customAriaLabel")}
-          tabIndex={-1}
-          onChange={(event) => {
-            const next = event.target.value.trim().toLowerCase();
-            if (/^#[0-9a-f]{6}$/u.test(next)) {
-              setAccentColor(next as AccentColorPreference);
-            }
+    <div className={css.wrapper}>
+      <div className={css.row}>
+        <div className={css.rowText}>
+          <div className={css.title}>{t("accentColor.title")}</div>
+          <div className={css.desc}>{t("accentColor.description")}</div>
+        </div>
+        <button
+          type="button"
+          className={clsx(css.trigger, open && css.triggerOpen)}
+          aria-label={t("accentColor.ariaLabel")}
+          aria-expanded={open}
+          onClick={() => {
+            setOpen((value) => !value);
           }}
-        />
-        <Menu
-          open={open}
-          onClose={() => {
-            setOpen(false);
-          }}
-          items={items}
-          selectedId={isCustom ? CUSTOM_ITEM_ID : accentColor}
-          onSelect={handleSelect}
-          align="end"
-          side="bottom"
-          portal
-          dense
-          className={css.menuAnchor}
-          listClassName={css.menuList}
-          anchor={
-            <button
-              type="button"
-              className={clsx(css.trigger, open && css.triggerOpen)}
-              data-accent-color-picker=""
-              aria-label={`${t("accentColor.ariaLabel")}: ${displayLabel}`}
-              aria-haspopup="menu"
-              aria-expanded={open}
-              onClick={() => {
-                setOpen((current) => !current);
-              }}
-            >
-              <SwatchDot color={currentSwatch} />
-              <span className={css.triggerLabel}>{displayLabel}</span>
-              <IconChevronDownOutlineRegular
-                size={13}
-                className={clsx(css.chevron, open && css.chevronOpen)}
-                aria-hidden="true"
-              />
-            </button>
-          }
-        />
+        >
+          <span
+            className={css.swatch}
+            style={{ backgroundColor: currentSwatch }}
+            aria-hidden="true"
+          />
+          <span className={css.triggerLabel}>{displayLabel}</span>
+          <IconChevronDownOutlineRegular
+            size={12}
+            className={clsx(css.chevron, open && css.chevronOpen)}
+          />
+        </button>
       </div>
+      {open && (
+        <div className={css.panelTray}>
+          <ColorPickerPanel
+            value={currentSwatch}
+            presets={presets}
+            presetsLabel={t("accentColor.ariaLabel")}
+            hexLabel={t("accentColor.customAriaLabel")}
+            onPresetSelect={(_preset, index) => {
+              const presetId = ACCENT_COLOR_PRESETS[index];
+              if (presetId !== undefined) setAccentColor(presetId);
+            }}
+            onValueChange={(hex) => {
+              const matchedPreset = ACCENT_COLOR_PRESETS.find(
+                (preset) => getAccentSwatchColor(preset).toLowerCase() === hex.toLowerCase(),
+              );
+              setAccentColor(matchedPreset ?? (hex as AccentColorPreference));
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

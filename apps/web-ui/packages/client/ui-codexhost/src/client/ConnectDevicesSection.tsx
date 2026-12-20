@@ -284,7 +284,28 @@ function ShareThisComputerPanel({
     setConfirming(null);
   };
 
-  if (view.kind === "loading") return <p className={css.meta}>{t("connectDevices.loading")}</p>;
+  if (view.kind === "loading")
+    return (
+      <div role="status" aria-busy="true" className={css.skeletonStack}>
+        <span className={css.srOnly}>{t("connectDevices.loading")}</span>
+        <div className={css.skeletonCard} aria-hidden="true">
+          <div className={css.skeletonGrid}>
+            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonTile}`} />
+          </div>
+          <div className={css.skeletonRow}>
+            <span className={`${css.skeletonBlock} ${css.skeletonLine}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+          </div>
+        </div>
+        <div className={css.skeletonCard} aria-hidden="true">
+          <div className={css.skeletonRow}>
+            <span className={`${css.skeletonBlock} ${css.skeletonSubline}`} />
+            <span className={`${css.skeletonBlock} ${css.skeletonPill}`} />
+          </div>
+        </div>
+      </div>
+    );
   if (view.kind === "disabled")
     return (
       <p className={css.notice} data-connect-notice="disabled">

@@ -1,5 +1,13 @@
 /** General Settings entry for browser installation and platform-specific help. */
-import { useId, useState, useSyncExternalStore } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type TransitionEvent,
+} from "react";
 import {
   IconChevronDownOutlineRegular,
   IconDownloadOutlineRegular,
@@ -28,12 +36,69 @@ export function PwaInstallRow({
 }: PropsRuntime<"settings.general.item"> & PropsLocale<"codexhostImport"> & PwaInstallFace) {
   const state = useSyncExternalStore(installation.store.subscribe, installation.store.getSnapshot);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [guidePhase, setGuidePhase] = useState<"closed" | "entering" | "open" | "closing">(
+    "closed",
+  );
+  const guideWrapRef = useRef<HTMLDivElement>(null);
+  const prevGuideExpandedRef = useRef(false);
   const guideId = useId();
   const descriptionId = useId();
 
+  const nativePrompt = state === "available" || state === "prompting";
+  const guideExpanded = guideOpen && state !== "installed";
+
+  useLayoutEffect(() => {
+    const wasOpen = prevGuideExpandedRef.current;
+    prevGuideExpandedRef.current = guideExpanded;
+    if (guideExpanded === wasOpen) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (guideExpanded) {
+      setGuidePhase(reduced ? "open" : "entering");
+    } else {
+      setGuidePhase(reduced ? "closed" : "closing");
+    }
+  }, [guideExpanded]);
+
+  useEffect(() => {
+    if (guidePhase === "entering") {
+      let inner = 0;
+      const outer = requestAnimationFrame(() => {
+        guideWrapRef.current?.getBoundingClientRect();
+        inner = requestAnimationFrame(() => {
+          setGuidePhase("open");
+        });
+      });
+      return () => {
+        cancelAnimationFrame(outer);
+        cancelAnimationFrame(inner);
+      };
+    }
+    if (guidePhase === "closing") {
+      const timer = window.setTimeout(() => {
+        setGuidePhase("closed");
+      }, 240);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+    return undefined;
+  }, [guidePhase]);
+
+  const handleGuideTransitionEnd = (event: TransitionEvent<HTMLDivElement>): void => {
+    if (
+      guidePhase === "closing" &&
+      event.target === event.currentTarget &&
+      event.propertyName === "grid-template-rows"
+    ) {
+      setGuidePhase("closed");
+    }
+  };
+
   if (isNativeShell()) return null;
 
-  const nativePrompt = state === "available" || state === "prompting";
   const iosInsecure = installation.guide === "ios" && !installation.secureContext;
   const summaryKey =
     installation.guide === "ios"
@@ -97,37 +162,50 @@ export function PwaInstallRow({
           </button>
         )}
       </div>
-      {guideOpen && state !== "installed" && (
-        <div id={guideId} className={css.guide}>
-          {installation.guide === "ios" ? (
-            <>
-              <ol className={css.steps}>
-                <li>{t("pwa.guide.ios.step1")}</li>
-                <li>{t("pwa.guide.ios.step2")}</li>
-                <li>{t(iosInsecure ? "pwa.guide.ios.step3Insecure" : "pwa.guide.ios.step3")}</li>
-              </ol>
-              {iosInsecure && <p className={css.guideLead}>{t("pwa.guide.iosInsecureNote")}</p>}
-            </>
-          ) : installation.guide === "insecure" ? (
-            <p className={css.guideLead}>{t("pwa.guide.insecure")}</p>
-          ) : (
-            <p className={css.guideLead}>{t(`pwa.guide.${installation.guide}`)}</p>
-          )}
-          {installation.guide === "android" && (
-            <p className={css.apkRow}>
-              <span>{t("pwa.guide.androidApk")}</span>{" "}
-              <a
-                className={css.link}
-                href={ANDROID_APK_RELEASES_URL}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <span>{t("pwa.guide.androidApkLink")}</span>
-                <IconRightUpOutlineRegular size={12} />
-              </a>
-            </p>
-          )}
-          <p className={css.note}>{t("pwa.guide.limitations")}</p>
+      {guidePhase !== "closed" && (
+        <div
+          ref={guideWrapRef}
+          id={guideId}
+          className={css.guideWrap}
+          data-phase={guidePhase}
+          aria-hidden={guidePhase === "closing" || undefined}
+          onTransitionEnd={handleGuideTransitionEnd}
+        >
+          <div className={css.guideInner}>
+            <div className={css.guide}>
+              {installation.guide === "ios" ? (
+                <>
+                  <ol className={css.steps}>
+                    <li>{t("pwa.guide.ios.step1")}</li>
+                    <li>{t("pwa.guide.ios.step2")}</li>
+                    <li>
+                      {t(iosInsecure ? "pwa.guide.ios.step3Insecure" : "pwa.guide.ios.step3")}
+                    </li>
+                  </ol>
+                  {iosInsecure && <p className={css.guideLead}>{t("pwa.guide.iosInsecureNote")}</p>}
+                </>
+              ) : installation.guide === "insecure" ? (
+                <p className={css.guideLead}>{t("pwa.guide.insecure")}</p>
+              ) : (
+                <p className={css.guideLead}>{t(`pwa.guide.${installation.guide}`)}</p>
+              )}
+              {installation.guide === "android" && (
+                <p className={css.apkRow}>
+                  <span>{t("pwa.guide.androidApk")}</span>{" "}
+                  <a
+                    className={css.link}
+                    href={ANDROID_APK_RELEASES_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <span>{t("pwa.guide.androidApkLink")}</span>
+                    <IconRightUpOutlineRegular size={12} />
+                  </a>
+                </p>
+              )}
+              <p className={css.note}>{t("pwa.guide.limitations")}</p>
+            </div>
+          </div>
         </div>
       )}
     </div>

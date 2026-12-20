@@ -180,13 +180,16 @@
 
 @media (max-width: 640px), (pointer: coarse) {
   .box {
-    height: 44px;
+    height: 36px;
     border-radius: var(--dsw-radius-md);
   }
 
-  .root[data-size="sm"] .box,
+  .root[data-size="sm"] .box {
+    height: 32px;
+  }
+
   .root[data-size="lg"] .box {
-    height: 44px;
+    height: 36px;
   }
 
   .root[data-layout="split"] .box {
@@ -199,13 +202,13 @@
   }
 
   .step {
-    width: 38px;
-    height: 38px;
+    width: 30px;
+    height: 30px;
   }
 
   .root[data-layout="split"] .step {
-    width: 38px;
-    height: 38px;
+    width: 30px;
+    height: 30px;
   }
 
   .step::before {

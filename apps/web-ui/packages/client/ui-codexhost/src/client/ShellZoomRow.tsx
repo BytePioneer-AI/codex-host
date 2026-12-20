@@ -64,7 +64,10 @@ export function ShellZoomRow({ zoom, shortcutHint, t }: ShellZoomRowProps): Reac
             }}
           >
             <span id={`${id}-value`}>{`${snapshot.percent}%`}</span>
-            <IconChevronDownOutlineRegular size={14} className={css.chevron} />
+            <IconChevronDownOutlineRegular
+              size={14}
+              className={open ? css.chevronOpen : css.chevron}
+            />
           </button>
         }
       />

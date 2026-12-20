@@ -63,7 +63,7 @@ export function BrowserChoiceRow({
       }}
     >
       {selected === undefined ? "" : t(selected.label)}
-      <IconChevronDownOutlineRegular className={css.chevron} />
+      <IconChevronDownOutlineRegular className={open ? css.chevronOpen : css.chevron} />
     </button>
   );
 

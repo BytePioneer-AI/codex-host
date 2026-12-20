@@ -218,7 +218,6 @@ export function attachPreviewScroll(params: {
         await runLoadEarlier();
         if (restore !== anchor) return;
         if (current.revision === beforeRevision && current.entries.length <= beforeCount) {
-          if (loadingOlder) continue;
           break;
         }
       }

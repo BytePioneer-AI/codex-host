@@ -292,4 +292,35 @@ describe("attachPreviewScroll", () => {
     expect(viewport.list.scrollTop).toBe(250);
     attachment.dispose();
   });
+
+  it("stops restore without retrying when loadEarlier fails while loadingOlder flushes asynchronously", async () => {
+    const viewport = createMockViewport([1, 2, 3, 4, 5]);
+    const source = createSnapshotStore(makeWindow([1, 2, 3, 4, 5], 1, "replace", true));
+    let attachment!: ReturnType<typeof attachPreviewScroll>;
+    const loadEarlier = vi.fn(async () => {
+      attachment.setLoadingOlder(true);
+      await Promise.resolve();
+      // Mimic Session.loadOlder() swallowing a failure while React commits loadingOlder=false later.
+      queueMicrotask(() => attachment.setLoadingOlder(false));
+    });
+
+    attachment = attachPreviewScroll({
+      list: viewport.list,
+      column: viewport.column,
+      source,
+      loadEarlier,
+      autoLoad: true,
+      loadingOlder: false,
+    });
+
+    viewport.setScrollTop(250);
+    source.set(makeWindow([4, 5], 2, "replace", true));
+    viewport.renderTurns([4, 5]);
+    viewport.flushFrames();
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    viewport.flushFrames();
+
+    expect(loadEarlier).toHaveBeenCalledTimes(1);
+    attachment.dispose();
+  });
 });

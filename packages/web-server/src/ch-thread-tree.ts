@@ -174,6 +174,7 @@ export class ChThreadTree {
     archivedIds: ReadonlySet<string>,
     setArchived: (id: string) => Promise<ThreadArchiveOutcome | void>,
     extraParents?: Readonly<Record<string, string>>,
+    confirmRootOutcome?: (outcome: ThreadArchiveOutcome) => boolean | Promise<boolean>,
   ): Promise<void> {
     await this.refresh();
     const children = new Map<string, string[]>();
@@ -221,8 +222,12 @@ export class ChThreadTree {
       const details: { failedSessionIds: string[]; parentArchived?: boolean } = {
         failedSessionIds,
       };
-      if (archived && rootOutcome === "archived") details.parentArchived = true;
-      else if (archived && rootOutcome === "deleted") details.parentArchived = false;
+      if (archived && (rootOutcome === "archived" || rootOutcome === "deleted")) {
+        // A restore or newer root operation can supersede the outcome while descendants
+        // are still running; omit the field so the client falls back to its own snapshot.
+        if (confirmRootOutcome === undefined || (await confirmRootOutcome(rootOutcome)))
+          details.parentArchived = rootOutcome === "archived";
+      }
       throw new RpcError(
         "session/archive-partial",
         "Some Threads could not be archived or restored.",

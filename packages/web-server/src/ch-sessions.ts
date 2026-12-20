@@ -4826,6 +4826,12 @@ export class ChSessions {
               new Set(this.workspaces.localArchivedSessionIds()),
               (member) => this.setArchived(member, archived, archived && member !== id),
               this.archiveForkParents(),
+              // A restore or newer root operation can supersede the root outcome while
+              // descendants are still running; omit it so the client falls back to its snapshot.
+              (outcome) =>
+                outcome === "deleted" ||
+                (this.workspaces.localArchivedSessionIds().includes(id) &&
+                  !this.archiveOperations.has(id)),
             );
           }
         } finally {

@@ -949,6 +949,40 @@ it("reports partial failures without rollback or skipping later descendants", as
   assert.equal(host.archivedIds.size, 0);
 });
 
+it("omits the parent archive outcome when the root is restored during descendant archiving", async (t) => {
+  const { host, add, workspaces, dispatch, mutations } = fixture(t);
+  for (const id of ["root", "child"]) add(id);
+  host.parents = { child: "root" };
+  host.failures.add("child");
+  const forward = host.request.bind(host);
+  t.mock.method(
+    host,
+    "request",
+    async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method === "thread/archive" && params.threadId === "child") {
+        host.archivedIds.delete("root");
+        host.changed("root", "thread/unarchived");
+      }
+      return forward<T>(method, params);
+    },
+  );
+  const result = await dispatch("workspace/archiveSession", {
+    sessionId: "root",
+    scope: "tree",
+  });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/archive-partial");
+  const details = result.error.details as Record<string, unknown>;
+  assert.deepEqual(details, { failedSessionIds: ["child"] });
+  assert.equal("parentArchived" in details, false);
+  assert.deepEqual(
+    mutations().map((entry) => entry.params.threadId),
+    ["root", "child"],
+  );
+  assert.equal(host.archivedIds.size, 0);
+  assert.ok(!workspaces.archivedSessionIds().includes("root"));
+});
+
 it("reports a deleted parent in archive partial failures", async (t) => {
   const { host, add, dispatch } = fixture(t);
   for (const id of ["root", "child"]) add(id);

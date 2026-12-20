@@ -380,6 +380,8 @@ describe("cross-host thread watch", () => {
       },
     ]);
     expect(parsedNeedsInput?.[0]?.note).toContain(`codexhost thread answer ${remoteLink2}`);
+    expect(parsedNeedsInput?.[0]?.note).toContain("do not ask the user the same Question");
+    expect(parsedNeedsInput?.[0]?.note).toContain(`'codexhost thread watch ${remoteLink2}'`);
 
     const clientEvents = (await eventLog.read("ci-bot", 0)).events;
     expect(clientEvents[0]).toMatchObject({

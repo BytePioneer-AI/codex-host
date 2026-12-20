@@ -235,6 +235,8 @@ describe("DelegationWatchService", () => {
       expect(fake.sent).toHaveLength(1);
       expect(fake.sent[0]?.message).toContain("request interaction-1, Turn turn-child");
       expect(fake.sent[0]?.message).toContain("codexhost thread answer");
+      expect(fake.sent[0]?.message).toContain("do not ask the user the same Question");
+      expect(fake.sent[0]?.message).toContain("'codexhost thread watch child'");
       await expect(service.watches()).resolves.toEqual({ watches: [] });
       expect(service.suppressesTurnNotification("child", "turn-child", "completed")).toBe(false);
       expect(service.suppressesTurnNotification("parent", "final", "completed")).toBe(false);

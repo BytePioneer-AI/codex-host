@@ -123,6 +123,9 @@ describe("delegation CLI", () => {
       expect(text).toContain("--watch defaults to true");
       expect(text).toContain("--watch false");
     }
+    if (`${group} ${command}` === "thread answer") {
+      expect(text).toContain("do not ask the user the same Question");
+    }
     if (`${group} ${command}` === "thread watch-all") {
       expect(text).toContain("delegate start --watch false");
     }

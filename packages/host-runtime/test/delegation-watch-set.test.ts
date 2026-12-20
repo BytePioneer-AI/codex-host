@@ -543,15 +543,17 @@ it.each([true, false])("ignores late completion during registration=%s", async (
 
 it("reports the first question once, including commands and the rest of the roster", async () => {
   const { service, register, pages, send } = setup();
+  const hostId = "remote-peer:peer";
   try {
     await register({
       notifyThreadId: "lead",
-      members: [{ threadId: "a", turnId: "t" }, { threadId: "b" }],
+      members: [{ threadId: "a", hostId, turnId: "t" }, { threadId: "b" }],
     });
     pages.set("a", {
       ...state("a"),
       pendingQuestions: [{ turnId: "t", interactionId: "q" } as never],
     });
+    service.nudge("a", hostId);
     await vi.advanceTimersByTimeAsync(21);
     pages.set("b", state("b", "completed"));
     await vi.advanceTimersByTimeAsync(100);
@@ -562,9 +564,11 @@ it("reports the first question once, including commands and the rest of the rost
     for (const line of [
       "Read each Thread's result",
       "memberNeedsInput",
-      "(thread://a): needsInput",
+      `(thread://a?hostId=${encodeURIComponent(hostId)}): needsInput`,
       "(thread://b): running",
-      "thread answer a --interaction q --answers-file",
+      `thread answer a --host ${hostId} --interaction q --answers-file`,
+      "do not ask the user the same Question",
+      `\`codexhost thread watch a --host ${hostId}\``,
     ])
       expect(message).toContain(line);
     expect(message).not.toContain("{");

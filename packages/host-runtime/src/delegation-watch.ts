@@ -220,7 +220,7 @@ function noticeNote(watch: Watch, graceMs: { local: number; remote: number }): s
         : "";
       const ref = watch.hostId ? remoteThreadLink(watch.threadId, watch.hostId) : watch.threadId;
       const answerTarget = watch.hostId ? ref : "<thread>";
-      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}' and answer it with 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>'.`;
+      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}'. The user sees this Question in that Thread and can answer it there, so do not ask the user the same Question again in a message or with your own question tool. Use 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>' only if the task or the user's earlier replies already determine the answer. Otherwise, briefly tell the user that the Question is waiting in that Thread. This one-shot watch has fired. Once the Question is answered, run 'codexhost thread watch ${ref}' again to watch for the next Question or the end of the Turn.`;
     }
     case "timedOut":
       return `Not stopped after ${duration(watch.timeoutMs)}; run 'codexhost thread watch' again to keep waiting.`;

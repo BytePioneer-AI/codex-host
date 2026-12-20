@@ -1,8 +1,8 @@
-// An enclosing `[data-conversation-scroll]` owns scrolling when present;
-// otherwise this view owns it. Each row subscribes to one stable node key.
+// Primary virtualized Chat transcript view. Owns its dedicated scrollport
+// (`[data-conversation-scroll]`) inside the non-scrolling ConversationContent host.
 
 import {
-  memo,
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ComponentProps,
+  type ReactNode,
 } from "react";
 import type {
   DraftResponseAnnotationInput,
@@ -19,7 +19,6 @@ import type {
   RenderMessageImages,
 } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { InboxState } from "@deepseek-ai/dsh-agent/types";
-import type { PendingSubmission } from "@deepseek-ai/dsh-api-session-controller/client";
 import {
   Button,
   IconChevronDownOutlineRegular,
@@ -27,6 +26,7 @@ import {
   StateDot,
   useSustainedRecovery,
 } from "@deepseek-ai/dsh-client-ui-primitives";
+import { assertNever } from "@deepseek-ai/dsh-util-values";
 import type { ChatViewSlotProps, OpenFileOptions } from "../contract/slots.ts";
 import type { ChatSnapshot } from "../contract/snapshot.ts";
 import {
@@ -36,18 +36,24 @@ import {
 } from "./MessageItem.tsx";
 import { ChatNodeSeat } from "./ChatNodeSeat.tsx";
 import { ChatGroupSeat } from "./ChatGroupSeat.tsx";
-import { chatRenderKey } from "./render-entry.ts";
-import { assertNever } from "@deepseek-ai/dsh-util-values";
 import { TurnNavigator } from "./TurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
 import { mergeTurnRailItems } from "./turn-rail-items.ts";
-import { useTailFirstHydration } from "./tail-hydration.ts";
 import { useChatScroll } from "./use-chat-scroll.ts";
+import {
+  buildVirtualRows,
+  findAnnotationRevealTarget,
+  findMessageRevealTarget,
+  type ChatVirtualRow,
+  type PendingInput,
+} from "./virtual-rows.ts";
+import { ChatVirtualStateContext, ChatVirtualUiState } from "./virtual-state-context.tsx";
 import {
   REMOTE_PEER_FILE_PROXY_PATH,
   WEB_HANDOFF_PROJECTION,
+  WEB_THREAD_PROGRESS_PROJECTION,
 } from "@codexhost/shared-contracts/constants";
-import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
+import type { NativeThreadProgress, ThreadHandoffMetadata } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
@@ -69,6 +75,8 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     nativeConnection: { state: "connected" | "reconnecting"; message?: string } | null;
     /** Cross-Harness context handoff provenance for derived Threads. */
     codexhostHandoff: ThreadHandoffMetadata | null;
+    /** Last confirmed progress of an active native Codex Turn. */
+    codexhostThreadProgress: NativeThreadProgress | null;
   }
 }
 
@@ -93,12 +101,17 @@ function openFailureMessage(error: unknown, fallback: string): string {
   return message === "" ? fallback : message;
 }
 
-function parseAnnotatedNodeKey(answerKey: string | undefined): string | undefined {
+function parseAnnotatedTarget(
+  answerKey: string | undefined,
+): { readonly nodeKey: string; readonly groupPart: string | null } | undefined {
   if (answerKey === undefined) return undefined;
   try {
     const parsed: unknown = JSON.parse(answerKey);
     if (Array.isArray(parsed) && typeof parsed[0] === "string") {
-      return parsed[0];
+      return {
+        nodeKey: parsed[0],
+        groupPart: typeof parsed[1] === "string" ? parsed[1] : null,
+      };
     }
   } catch {
     return undefined;
@@ -134,89 +147,25 @@ function observedInputs(
   return { rpcIds: observed, lastInputTurn };
 }
 
-type PendingInput = PendingSubmission | InboxState["next-step"][number];
+/** Suppress loading flicker when history returns quickly. */
+const OLDER_LOADING_LABEL_DELAY_MS = 200;
 
-export type ChatNodeListProps = Omit<
-  ComponentProps<typeof ChatNodeSeat>,
-  "nodeKey" | "groupPart"
-> & {
-  readonly entries: readonly RenderEntry[];
-  readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
-  readonly pendingInputs: readonly PendingInput[];
-  readonly lastInputTurn: number | undefined;
-};
-
-export const ChatNodeList = memo(function ChatNodeList({
-  entries,
-  useChatGroup,
-  pendingInputs,
-  lastInputTurn,
-  ...seatProps
-}: ChatNodeListProps) {
-  const rows = entries.map((entry) => {
-    switch (entry.kind) {
-      case "node":
-        return (
-          <ChatNodeSeat
-            {...seatProps}
-            key={chatRenderKey(entry)}
-            nodeKey={entry.key}
-            {...(entry.groupPart === undefined ? {} : { groupPart: entry.groupPart })}
-          />
-        );
-      case "group":
-        return (
-          <ChatGroupSeat
-            {...seatProps}
-            key={chatRenderKey(entry)}
-            groupKey={entry.key}
-            useChatGroup={useChatGroup}
-          />
-        );
-      default:
-        return assertNever(entry);
-    }
-  });
-  const pendingRows = pendingInputs.map((item) =>
-    "requestId" in item ? (
-      <PendingSubmissionBubble
-        key={item.requestId}
-        submission={item}
-        renderMessageImages={seatProps.renderMessageImages}
-        onOpenFile={seatProps.openFile}
-        t={seatProps.t}
-      />
-    ) : (
-      <PendingSteeringBubble
-        key={item.id}
-        content={item.content}
-        renderMessageImages={seatProps.renderMessageImages}
-        onOpenFile={seatProps.openFile}
-        t={seatProps.t}
-      />
-    ),
-  );
-  const tail = entries.at(-1);
-  const node = tail?.kind === "node" ? seatProps.nodeStore.get(tail.key) : undefined;
-  // An empty opening control follows one local transcript echo, never steering.
-  // All rows share this keyed list so inserting the control keeps the echo mounted.
-  if (
-    node?.kind === "turn-process" &&
-    node.location.kind === "turn" &&
-    node.location.turn.status === "open" &&
-    node.location.turn.turn !== lastInputTurn
-  ) {
-    const index = pendingInputs.findIndex(
-      (item) => "requestId" in item && item.placement === "transcript",
-    );
-    if (index !== -1) rows.splice(rows.length - 1, 0, ...pendingRows.splice(index, 1));
-  }
-  return [...rows, ...pendingRows];
-});
+function DelayedOlderLoadingLabel({ label }: { readonly label: string }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setVisible(true);
+    }, OLDER_LOADING_LABEL_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, []);
+  if (!visible) return null;
+  return <span role="status">{label}</span>;
+}
 
 /**
- * The chat view slot entry: pure component over the composed props; each
- * ordered business Node crosses the keyed renderer seat.
+ * Primary virtualized Chat view slot entry.
  */
 export function ChatView({
   connection,
@@ -252,6 +201,7 @@ export function ChatView({
   handoffGroupBindings,
   loadHandoffGroupBindings,
   clearHandoffRequest,
+  clearMessageRevealRequest,
   loadModelCatalog,
   loadHandoffRoles,
   loadTurnDiffs,
@@ -261,6 +211,7 @@ export function ChatView({
   fileMentions,
   usePresentation,
   useHandoffRequest,
+  useMessageRevealRequest,
   useProjection,
   useInput,
   inputActions,
@@ -268,17 +219,19 @@ export function ChatView({
   completeViewRequest,
   t,
 }: ChatViewSlotProps) {
+  const virtualUiState = useMemo(() => new ChatVirtualUiState(), [sessionId]);
   const order = useChat((s) => s.order);
   const browserAvailable = useBrowserAvailable((available) => available);
-  const groupedEntries = useConversation((snapshot) => snapshot.views.grouped("chat")?.entries);
+  const groupedView = useConversation((snapshot) => snapshot.views.grouped("chat"));
+  const groupedEntries = groupedView?.entries;
   const entries = useMemo<readonly RenderEntry[]>(
     () => groupedEntries ?? order.map((key) => ({ kind: "node", key: key as NodeKey })),
     [groupedEntries, order],
   );
   const nodeStore = useChat((s) => s.nodes);
-  // The rail's items are accumulated in the Chat snapshot, so this selector is
-  // both the data and its change signal: the array identity moves only when a
-  // Turn enters, leaves, or changes its preview.
+  const chatStoreState = useStore((s) => s);
+  const foldCompleted = usePresentation((policy) => policy.foldCompletedTurns);
+
   const turnNavigationItems = useChat((s) => s.navigation.items());
   const latestTurnAnchor = turnNavigationItems.at(-1)?.anchorKey;
   const runningStartTime = useChatNode(latestTurnAnchor ?? "", (node) => {
@@ -289,15 +242,12 @@ export function ChatView({
         : undefined
       : undefined;
   });
-  // Host-computed whole-log outline; the merge is view-layer only (the
-  // conversation snapshot never carries projection values).
   const turnOutline = useProjection("turnOutline");
   const railItems = useMemo(
     () => mergeTurnRailItems(turnNavigationItems, turnOutline),
     [turnNavigationItems, turnOutline],
   );
   const inbox = useProjection("inbox") as unknown as InboxState | undefined;
-  // Workspace root off the session list row: path summaries display relative to it.
   const cwd = useSessions((s) => s.byId[sessionId]?.cwd);
   const remoteHost = useSessions((s) => s.byId[sessionId]?.projectionValues?.remoteHost);
   const remoteHostId = remoteHost?.hostId;
@@ -375,8 +325,6 @@ export function ChatView({
     }),
     [cwd, isRemote, remoteFilePreview, sessionId, t],
   );
-  // The transcript column holds every rendered answer: a selection is offered
-  // the attach action only when it stays inside one of them.
   const attachSelection = useCallback(
     (annotation: DraftResponseAnnotationInput) => {
       return inputActions?.addResponseAnnotation(annotation, { focus: "end" }) !== undefined;
@@ -394,8 +342,10 @@ export function ChatView({
   const carrier = useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot);
   const recoveryLasting = useSustainedRecovery(carrier !== "connected");
   const compacting = useProjection("compacting");
+  const threadProgress = useProjection(WEB_THREAD_PROGRESS_PROJECTION);
   const handoffMeta = useProjection(WEB_HANDOFF_PROJECTION);
   const pendingHandoffRequest = useHandoffRequest((request) => request);
+  const pendingMessageReveal = useMessageRevealRequest((request) => request);
   const [handoffTarget, setHandoffTarget] = useState<{
     readonly sessionId: string;
     readonly atSeq?: number;
@@ -429,6 +379,7 @@ export function ChatView({
     });
     clearHandoffRequest(pendingHandoffRequest.seq);
   }, [clearHandoffRequest, handoffEnabled, pendingHandoffRequest, sessionId]);
+
   const openState = useSession((s) => s.openState);
   const historyError = useProjection("remoteHistoryError");
   const nativeConnection = useProjection("nativeConnection");
@@ -448,8 +399,6 @@ export function ChatView({
     message: string;
   } | null>(null);
   const [fileOpenBusy, setFileOpenBusy] = useState(false);
-  // Close/retry must ignore a settlement that started before the latest
-  // gesture; otherwise a cancelled in-flight refusal reopens the dialog.
   const fileOpenRequest = useRef(0);
 
   const requestOpenFile = useCallback(
@@ -490,9 +439,6 @@ export function ChatView({
     [inbox],
   );
   const pendingSubmissions = useSession((s) => s.pendingSubmissions);
-  // Submission echoes still awaiting their durable counterpart. `order` is the
-  // recompute trigger: durable user material always arrives as an append, and
-  // every append replaces the order array.
   const [visibleSubmissions, lastInputTurn] = useMemo(() => {
     if (pendingSubmissions.length === 0) return [pendingSubmissions, undefined] as const;
     const observed = observedInputs(order, nodeStore);
@@ -531,21 +477,17 @@ export function ChatView({
     onPendingSeqChange: setRewindPendingSeq,
   });
   const editNodeVisible =
-    messageEditing.draft &&
+    messageEditing.draft !== null &&
     order.some((key) => {
       const node = nodeStore.get(key);
       return node?.kind === "user" && node.data.seq === messageEditing.draft?.seq;
     });
-  // A local non-queued submission is visible immediately, before Host admission
-  // can report authoritative running state. Keep Stop tied to `running`, but do
-  // not leave the transcript looking idle during that round-trip.
   const showRunningStatus =
     running || pendingSubmissions.some((submission) => submission.placement !== "queued");
   const pendingInputs = useMemo(() => {
     const local = new Map(
       visibleSubmissions.map((submission) => [submission.requestId, submission]),
     );
-    // Admitted local identities outlive their bubbles until the Inbox claim watermark.
     const localIds = new Set(
       pendingSubmissions
         .filter((submission) => submission.placement !== "queued")
@@ -561,6 +503,7 @@ export function ChatView({
     });
     return [...pending, ...local.values()];
   }, [inboxSteering, pendingSubmissions, visibleSubmissions]);
+
   const renderMessageImages = useCallback<RenderMessageImages>(
     (owner) => renderSlot("conversation.message.images", { ...owner, loadImage }),
     [loadImage, renderSlot],
@@ -568,8 +511,6 @@ export function ChatView({
 
   const firstKey = order[0];
   const firstSeq = firstKey === undefined ? null : (nodeStore.get(firstKey)?.anchorSeq ?? null);
-  const lastKey = order.at(-1) ?? null;
-  const lastIsUser = lastKey !== null && nodeStore.get(lastKey)?.kind === "user";
   const latestTranscriptSubmission = visibleSubmissions.findLast(
     (submission) => submission.placement === "transcript",
   );
@@ -581,71 +522,134 @@ export function ChatView({
     latestSteering?.source.kind === "user" && "rpcId" in latestSteering.source
       ? latestSteering.source.rpcId
       : (latestSteering?.id ?? latestLocalSteering?.requestId ?? null);
-  const beforeTailPrependRef = useRef<(() => void) | undefined>(undefined);
-  const hydrationPriorityRef = useRef<"end" | "all" | null>(null);
-  const handleBeforeTailPrepend = useCallback(() => {
-    beforeTailPrependRef.current?.();
-  }, []);
-  const { visibleEntries, tailStartIndex, tailEndIndex, tailHydrating, flushTailHydration } =
-    useTailFirstHydration({
+
+  const showLoadingHint = openState === "loading" && order.length === 0;
+  const showOpenError = openState === "error" && openError !== null;
+  const showOlderError = hasMore && olderError != null;
+  const hasTopChrome = showLoadingHint || showOpenError || showOlderError;
+  const showHandoffDivider = !hasMore && handoffMeta != null;
+  const showEditRecovery = messageEditing.draft !== null && !editNodeVisible;
+  const showRewindError = messageRewind.error !== null || messageRewind.sessionError !== null;
+  const showSyncing = openState === "loading" && order.length > 0;
+
+  const rows = useMemo(
+    () =>
+      buildVirtualRows({
+        sessionId,
+        entries,
+        nodeStore,
+        groupedView,
+        chatStoreState,
+        foldCompleted,
+        pendingInputs,
+        lastInputTurn,
+        showHandoffDivider,
+        showEditRecovery,
+        showRewindError,
+        showRunningStatus,
+        showSyncing,
+        hasTopChrome,
+        isGroupOpen: (groupKey) => virtualUiState.isGroupOpen(groupKey),
+      }),
+    [
       sessionId,
       entries,
       nodeStore,
-      chatScroll,
-      viewRequest,
-      onBeforePrepend: handleBeforeTailPrepend,
-      hydrationPriorityRef,
-    });
-  const scroll = useChatScroll({
-    displayReady: openState === "open" || order.length > 0,
-    historyReady: openState === "open",
-    order,
-    renderedCount: visibleEntries.length,
-    tailStartIndex,
-    tailEndIndex,
-    tailHydrating,
-    onFlushTailHydration: flushTailHydration,
-    beforeTailPrependRef,
-    hydrationPriorityRef,
-    firstSeq,
-    lastKey,
-    running,
-    loadingOlder,
-    olderFailed: olderError != null,
-    hasMore,
-    chatScroll,
-    loadOlder,
-    loadThrough,
-    lastIsUser,
-    steeringId,
-    submissionId: latestTranscriptSubmission?.requestId ?? null,
-    loadedTurns: turnNavigationItems,
-  });
+      groupedView,
+      chatStoreState,
+      foldCompleted,
+      pendingInputs,
+      lastInputTurn,
+      showHandoffDivider,
+      showEditRecovery,
+      showRewindError,
+      showRunningStatus,
+      showSyncing,
+      hasTopChrome,
+      virtualUiState,
+    ],
+  );
+
   const annotationToReveal = useInput((state) =>
     state.responseAnnotations.find((annotation) => annotation.id === viewRequest?.focus),
   );
-  const revealNodeKey =
+  const revealTarget =
     viewRequest?.view === "chat"
-      ? parseAnnotatedNodeKey(annotationToReveal?.anchor?.answerKey)
+      ? parseAnnotatedTarget(annotationToReveal?.anchor?.answerKey)
       : undefined;
+  const revealNodeKey = revealTarget?.nodeKey;
+
+  // Keep the actively edited user row mounted even if the reader scrolls away
+  // so IME composition, textarea focus, and selection are preserved.
+  const pinnedRowKeys = useMemo(() => {
+    const keys: string[] = [];
+    const editSeq = messageEditing.draft?.seq;
+    if (editSeq !== undefined) {
+      const editRow = rows.find((row) => row.kind === "node" && row.seq === editSeq);
+      if (editRow !== undefined) keys.push(editRow.key);
+    }
+    return keys;
+  }, [messageEditing.draft?.seq, rows]);
+
+  const scroll = useChatScroll({
+    sessionId,
+    rows,
+    pinnedRowKeys,
+    displayReady: openState === "open" || order.length > 0,
+    historyReady: openState === "open",
+    firstSeq,
+    hasMore,
+    loadingOlder,
+    olderFailed: olderError != null,
+    running,
+    steeringId,
+    submissionId: latestTranscriptSubmission?.requestId ?? null,
+    loadedTurns: turnNavigationItems,
+    chatScroll,
+    loadOlder,
+    loadThrough,
+  });
+
+  const handoffGateRef = useRef<HTMLDivElement>(null);
+  useNearViewport(handoffGateRef, showHandoffDivider);
+
+  // Response annotation reveal: expand folded ancestor -> mount virtual row -> align range.
   const [revealRetry, setRevealRetry] = useState(0);
   const revealRetryRef = useRef<{ request: typeof viewRequest; attempts: number }>({
     request: null,
     attempts: 0,
   });
-  const { initialized, revealResponseAnnotation } = scroll;
-  const handoffGateRef = useRef<HTMLDivElement>(null);
-  const showHandoffDivider = !hasMore && handoffMeta != null;
-  useNearViewport(handoffGateRef, showHandoffDivider);
   useLayoutEffect(() => {
-    if (!initialized || viewRequest?.view !== "chat") return;
+    if (!scroll.initialized || viewRequest?.view !== "chat") return;
     if (annotationToReveal !== undefined) {
-      const landed = revealResponseAnnotation(annotationToReveal);
+      if (revealNodeKey !== undefined) {
+        const target = findAnnotationRevealTarget({
+          entries,
+          groupedView,
+          nodeStore,
+          nodeKey: revealNodeKey,
+          groupPart: revealTarget?.groupPart,
+        });
+        if (target !== null) {
+          if (target.turnToExpand !== undefined) {
+            actions.setTurnProcessOpen(
+              target.turnToExpand.turn,
+              target.turnToExpand.answerStep,
+              true,
+            );
+          }
+          if (target.groupKeyToExpand !== undefined) {
+            virtualUiState.setGroupOpen(target.groupKeyToExpand, true);
+          }
+          scroll.revealRowByKey(target.rowKey, "center");
+        }
+      }
+      const landed = scroll.revealResponseAnnotation(annotationToReveal);
       if (!landed && revealNodeKey !== undefined) {
         if (revealRetryRef.current.request !== viewRequest) {
           revealRetryRef.current = { request: viewRequest, attempts: 0 };
         }
-        if (revealRetryRef.current.attempts < 2) {
+        if (revealRetryRef.current.attempts < 3) {
           revealRetryRef.current.attempts += 1;
           setRevealRetry((count) => count + 1);
           return;
@@ -655,220 +659,437 @@ export function ChatView({
     revealRetryRef.current = { request: null, attempts: 0 };
     completeViewRequest();
   }, [
-    initialized,
+    scroll,
     viewRequest,
     annotationToReveal,
     revealNodeKey,
     revealRetry,
-    revealResponseAnnotation,
+    entries,
+    groupedView,
+    nodeStore,
+    actions,
+    virtualUiState,
     completeViewRequest,
   ]);
 
+  // Global Search semantic message reveal: resolve in model -> expand folded Turn/group -> scroll virtualizer to mount row.
+  const messageRevealRetryRef = useRef<{ seq: number; attempts: number }>({
+    seq: -1,
+    attempts: 0,
+  });
+  const [messageRevealRetry, setMessageRevealRetry] = useState(0);
+  useLayoutEffect(() => {
+    if (
+      !scroll.initialized ||
+      pendingMessageReveal === null ||
+      pendingMessageReveal.sessionId !== sessionId
+    ) {
+      return;
+    }
+    const target = findMessageRevealTarget({
+      entries,
+      groupedView,
+      nodeStore,
+      messageId: pendingMessageReveal.messageId,
+      query: pendingMessageReveal.query,
+      snippet: pendingMessageReveal.snippet,
+    });
+    if (target === null) {
+      if (openState === "open") {
+        clearMessageRevealRequest(pendingMessageReveal.seq);
+      }
+      return;
+    }
+    if (target.turnToExpand !== undefined) {
+      actions.setTurnProcessOpen(target.turnToExpand.turn, target.turnToExpand.answerStep, true);
+    }
+    if (target.groupKeyToExpand !== undefined) {
+      virtualUiState.setGroupOpen(target.groupKeyToExpand, true);
+    }
+    const revealed = scroll.revealRowByKey(target.rowKey, "center");
+    if (!revealed) {
+      if (messageRevealRetryRef.current.seq !== pendingMessageReveal.seq) {
+        messageRevealRetryRef.current = { seq: pendingMessageReveal.seq, attempts: 0 };
+      }
+      if (messageRevealRetryRef.current.attempts < 2) {
+        messageRevealRetryRef.current.attempts += 1;
+        setMessageRevealRetry((count) => count + 1);
+        return;
+      }
+    }
+    clearMessageRevealRequest(pendingMessageReveal.seq);
+  }, [
+    scroll,
+    pendingMessageReveal,
+    sessionId,
+    entries,
+    groupedView,
+    nodeStore,
+    openState,
+    actions,
+    virtualUiState,
+    clearMessageRevealRequest,
+    messageRevealRetry,
+  ]);
+
+  const virtualItems = scroll.virtualizer.getVirtualItems();
+  const totalSize = scroll.virtualizer.getTotalSize();
+
+  const renderVirtualRowContent = (row: ChatVirtualRow): ReactNode => {
+    switch (row.kind) {
+      case "handoff":
+        return (
+          <div ref={handoffGateRef} data-chat-near-viewport-gate="">
+            {handoffHistory && handoffMeta != null ? (
+              <HandoffHistory
+                key={sessionId}
+                targetId={sessionId}
+                handoff={handoffMeta}
+                readHistory={handoffHistory}
+                hostId={remoteHostId}
+                onOpenSource={openSession}
+                t={t}
+              />
+            ) : handoffMeta != null ? (
+              <HandoffDivider
+                handoff={handoffMeta}
+                hostId={remoteHostId}
+                onOpenSource={openSession}
+                t={t}
+              />
+            ) : null}
+          </div>
+        );
+      case "node":
+        return (
+          <ChatNodeSeat
+            nodeKey={row.nodeKey}
+            {...(row.groupPart === undefined ? {} : { groupPart: row.groupPart })}
+            actionsReveal={
+              (row.nodeKind === "user" || row.nodeKind === "steering") && !row.isLatestUserInput
+                ? "hover"
+                : undefined
+            }
+            revealNodeKey={revealNodeKey}
+            nodeStore={nodeStore}
+            useChatNode={useChatNode}
+            useChatNodeProcess={useChatNodeProcess}
+            usePresentation={usePresentation}
+            useStore={useStore}
+            actions={actions}
+            cwd={cwd}
+            openFile={requestOpenFile}
+            openSkill={openSkill}
+            inspectCall={inspectCall}
+            forkAt={forkAt}
+            handoffAt={handoffEnabled ? openHandoffAt : undefined}
+            loadTurnDiffs={loadTurnDiffs}
+            messageEditing={messageEditing}
+            messageRewind={messageRewind}
+            loadImage={loadImage}
+            renderMessageImages={renderMessageImages}
+            fileMentions={fileMentions}
+            renderSlot={renderSlot}
+            t={t}
+          />
+        );
+      case "group":
+        return (
+          <ChatGroupSeat
+            groupKey={row.groupKey}
+            useChatGroup={useChatGroup}
+            revealNodeKey={revealNodeKey}
+            nodeStore={nodeStore}
+            useChatNode={useChatNode}
+            useChatNodeProcess={useChatNodeProcess}
+            usePresentation={usePresentation}
+            useStore={useStore}
+            actions={actions}
+            cwd={cwd}
+            openFile={requestOpenFile}
+            openSkill={openSkill}
+            inspectCall={inspectCall}
+            forkAt={forkAt}
+            handoffAt={handoffEnabled ? openHandoffAt : undefined}
+            loadTurnDiffs={loadTurnDiffs}
+            messageEditing={messageEditing}
+            messageRewind={messageRewind}
+            loadImage={loadImage}
+            renderMessageImages={renderMessageImages}
+            fileMentions={fileMentions}
+            renderSlot={renderSlot}
+            t={t}
+          />
+        );
+      case "submission":
+        return (
+          <PendingSubmissionBubble
+            submission={row.submission}
+            renderMessageImages={renderMessageImages}
+            onOpenFile={requestOpenFile}
+            t={t}
+          />
+        );
+      case "steering":
+        return (
+          <PendingSteeringBubble
+            content={row.item.content}
+            renderMessageImages={renderMessageImages}
+            onOpenFile={requestOpenFile}
+            t={t}
+          />
+        );
+      case "edit-recovery":
+        return (
+          <SentMessageRecovery
+            editing={messageEditing}
+            renderMessageImages={renderMessageImages}
+            onOpenFile={requestOpenFile}
+            t={t}
+          />
+        );
+      case "rewind-error":
+        return <MessageRewindErrorBanner rewind={messageRewind} t={t} />;
+      case "running":
+        return (
+          <RunningStatus
+            startTime={runningStartTime}
+            compacting={compacting}
+            stale={statusUnconfirmed}
+            progress={threadProgress}
+            showDivider={row.showRunningDivider}
+            t={t}
+          />
+        );
+      case "syncing":
+        return (
+          <div className={css.syncing} role="status" data-history-syncing>
+            <StateDot state="ongoing" className={css.syncingIcon} />
+            <span>{t("chat.syncing")}</span>
+          </div>
+        );
+      default:
+        return assertNever(row);
+    }
+  };
+
+  const firstItem = virtualItems[0];
+  const lastItem = virtualItems.at(-1);
+  // Spacer geometry preserves negative `firstItem.start` offsets emitted by
+  // `@tanstack/virtual-core >= 3.22.2` while iOS `_holdOffset` holds an active
+  // touch/prepend correction. Without the negative lead margin, clamping
+  // `beforeSpacerHeight` to 0 pushes visible rows downward during the hold and
+  // teleports them upward when `_holdOffset` flushes.
+  const beforeOffset = firstItem === undefined ? 0 : firstItem.start - scroll.scrollMargin;
+  const beforeSpacerHeight = Math.max(0, beforeOffset);
+  const negativeLeadMargin = beforeOffset < 0 ? beforeOffset : 0;
+  const afterSpacerHeight = Math.max(
+    0,
+    totalSize - ((lastItem?.end ?? scroll.scrollMargin) - scroll.scrollMargin),
+  );
+
   return (
-    <div className={css.frame}>
-      {scroll.initialized && (
-        <TurnNavigator
-          items={railItems}
-          activeTurn={scroll.activeTurn}
-          busyTurn={scroll.busyTurn}
-          onNavigate={scroll.navigateToTurn}
-          t={t}
-        />
-      )}
-      <div className={css.root} data-chat-following-tail={scroll.followingTail ? "" : undefined}>
-        <div ref={scroll.listRef} className={css.scroll}>
-          <div ref={scroll.columnRef} className={css.column} data-chat-flow="">
-            {openState === "loading" && order.length === 0 && (
-              <div className={css.hint}>{t("chat.loadingHistory")}</div>
-            )}
-            {openState === "error" && openError !== null && (
-              <div className={css.openError} role="alert">
-                <span className={css.openErrorText}>
-                  {t("chat.loadError", { message: openError.message, code: openError.code })}
-                </span>
-                {retryOpen !== undefined && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className={css.openErrorAction}
-                    onClick={retryOpen}
-                  >
-                    {t("retry")}
-                  </Button>
-                )}
-              </div>
-            )}
-            {hasMore && (
-              <div className={css.older}>
-                {olderError != null ? (
-                  <>
+    <ChatVirtualStateContext.Provider value={virtualUiState}>
+      <div className={css.frame} data-chat-virtualized="">
+        {scroll.initialized && (
+          <TurnNavigator
+            variant="primary"
+            scrollElementRef={scroll.listRef}
+            items={railItems}
+            activeTurn={scroll.activeTurn}
+            busyTurn={scroll.busyTurn}
+            onNavigate={scroll.navigateToTurn}
+            t={t}
+          />
+        )}
+        <div className={css.root}>
+          <div ref={scroll.listRef} className={css.scroll} data-conversation-scroll="">
+            <div ref={scroll.columnRef} className={css.column} data-chat-flow="">
+              {hasMore && (
+                <div
+                  ref={scroll.olderSentinelRef}
+                  className={css.olderSentinel}
+                  style={scroll.headerInset > 0 ? { top: scroll.headerInset } : undefined}
+                  data-chat-older-sentinel=""
+                >
+                  {loadingOlder && olderError == null && (
+                    <div className={css.older}>
+                      <DelayedOlderLoadingLabel label={t("chat.loadingOlder")} />
+                    </div>
+                  )}
+                </div>
+              )}
+              <div
+                ref={scroll.topChromeRef}
+                className={css.topChrome}
+                style={
+                  hasTopChrome && scroll.headerInset > 0
+                    ? { paddingTop: scroll.headerInset + 8 }
+                    : undefined
+                }
+              >
+                {showOlderError && olderError != null && (
+                  <div className={css.older}>
                     <span role="alert">
                       {t("chat.loadOlderError", { message: olderError.message })}
                     </span>
                     <button type="button" disabled={loadingOlder} onClick={scroll.loadEarlier}>
                       {t("chat.retryOlder")}
                     </button>
-                  </>
-                ) : (
-                  <span role={loadingOlder ? "status" : undefined}>
-                    {loadingOlder ? t("chat.loadingOlder") : t("chat.scrollOlder")}
-                  </span>
+                  </div>
+                )}
+                {showLoadingHint && <div className={css.hint}>{t("chat.loadingHistory")}</div>}
+                {showOpenError && openError !== null && (
+                  <div className={css.openError} role="alert">
+                    <span className={css.openErrorText}>
+                      {t("chat.loadError", { message: openError.message, code: openError.code })}
+                    </span>
+                    {retryOpen !== undefined && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className={css.openErrorAction}
+                        onClick={retryOpen}
+                      >
+                        {t("retry")}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-            <ChatMarkdown
-              key={sessionId}
-              openExternalLink={openExternalLink}
-              openLinkInSidebar={browserAvailable ? openLinkInSidebar : undefined}
-              hideLocalFileActions={isRemote}
-              saveFileAs={!isRemote || remoteHost?.workspaceFiles ? saveFileAs : undefined}
-              resolveLink={resolveLink}
-              openFile={requestOpenFile}
-              fileImages={fileImages}
-              registerWideTable={scroll.registerWideTable}
-              t={t}
-            >
-              {showHandoffDivider && (
-                <div ref={handoffGateRef} data-chat-near-viewport-gate="">
-                  {handoffHistory ? (
-                    <HandoffHistory
-                      key={sessionId}
-                      targetId={sessionId}
-                      handoff={handoffMeta}
-                      readHistory={handoffHistory}
-                      hostId={remoteHostId}
-                      onOpenSource={openSession}
-                      t={t}
-                    />
-                  ) : (
-                    <HandoffDivider
-                      handoff={handoffMeta}
-                      hostId={remoteHostId}
-                      onOpenSource={openSession}
-                      t={t}
-                    />
-                  )}
-                </div>
-              )}
-              <ChatNodeList
-                entries={visibleEntries}
-                pendingInputs={pendingInputs}
-                lastInputTurn={lastInputTurn}
-                revealNodeKey={revealNodeKey}
-                nodeStore={nodeStore}
-                useChatGroup={useChatGroup}
-                useChatNode={useChatNode}
-                useChatNodeProcess={useChatNodeProcess}
-                usePresentation={usePresentation}
-                useStore={useStore}
-                actions={actions}
-                cwd={cwd}
+              <ChatMarkdown
+                key={sessionId}
+                openExternalLink={openExternalLink}
+                openLinkInSidebar={browserAvailable ? openLinkInSidebar : undefined}
+                hideLocalFileActions={isRemote}
+                saveFileAs={!isRemote || remoteHost?.workspaceFiles ? saveFileAs : undefined}
+                resolveLink={resolveLink}
                 openFile={requestOpenFile}
-                openSkill={openSkill}
-                inspectCall={inspectCall}
-                forkAt={forkAt}
-                handoffAt={handoffEnabled ? openHandoffAt : undefined}
-                loadTurnDiffs={loadTurnDiffs}
-                messageEditing={messageEditing}
-                messageRewind={messageRewind}
-                loadImage={loadImage}
-                renderMessageImages={renderMessageImages}
-                fileMentions={fileMentions}
-                renderSlot={renderSlot}
+                fileImages={fileImages}
+                registerWideTable={scroll.registerWideTable}
                 t={t}
-              />
-            </ChatMarkdown>
-            {messageEditing.draft && !editNodeVisible && (
-              <SentMessageRecovery
-                editing={messageEditing}
-                renderMessageImages={renderMessageImages}
-                onOpenFile={requestOpenFile}
-                t={t}
-              />
-            )}
-            <MessageRewindErrorBanner rewind={messageRewind} t={t} />
-            {showRunningStatus && (
-              <RunningStatus
-                startTime={runningStartTime}
-                compacting={compacting}
-                stale={statusUnconfirmed}
-                t={t}
-              />
-            )}
-            {openState === "loading" && order.length > 0 && (
-              <div className={css.syncing} role="status" data-history-syncing>
-                <StateDot state="ongoing" className={css.syncingIcon} />
-                <span>{t("chat.syncing")}</span>
-              </div>
-            )}
-            {/* No pending placeholders: questions (ui-user-questions) and approvals
-                (ApprovalPanel) both take over the composer, so a flow card would
-                double-render the same wait. */}
+              >
+                {beforeSpacerHeight > 0 && (
+                  <div
+                    style={{ height: beforeSpacerHeight, flex: "none" }}
+                    data-virtual-spacer="before"
+                    aria-hidden="true"
+                  />
+                )}
+                {virtualItems.map((vItem, idx) => {
+                  const row = rows[vItem.index];
+                  if (row === undefined) return null;
+                  const prevItem = idx > 0 ? virtualItems[idx - 1] : undefined;
+                  const gapHeight =
+                    prevItem === undefined ? 0 : Math.max(0, vItem.start - prevItem.end);
+                  const pendingHoverReveal =
+                    (row.kind === "submission" || row.kind === "steering") && !row.isLatestUserInput
+                      ? "hover"
+                      : undefined;
+                  return (
+                    <Fragment key={vItem.key}>
+                      {gapHeight > 0 && (
+                        <div
+                          style={{ height: gapHeight, flex: "none" }}
+                          data-virtual-spacer="gap"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div
+                        data-index={vItem.index}
+                        ref={scroll.virtualizer.measureElement}
+                        className={css.virtualRow}
+                        style={
+                          row.gapBefore > 0 || (idx === 0 && negativeLeadMargin < 0)
+                            ? {
+                                ...(row.gapBefore > 0 ? { paddingTop: row.gapBefore } : {}),
+                                ...(idx === 0 && negativeLeadMargin < 0
+                                  ? { marginTop: negativeLeadMargin }
+                                  : {}),
+                              }
+                            : undefined
+                        }
+                        data-actions-reveal={pendingHoverReveal}
+                      >
+                        {renderVirtualRowContent(row)}
+                      </div>
+                    </Fragment>
+                  );
+                })}
+                <div
+                  style={{ height: afterSpacerHeight, flex: "none" }}
+                  data-virtual-spacer="after"
+                  aria-hidden="true"
+                />
+              </ChatMarkdown>
+            </div>
           </div>
         </div>
+        {canAnnotate && (
+          <SelectionActions
+            key={sessionId}
+            labels={{
+              addToChat: t("selection.addToChat"),
+              comment: t("selection.comment"),
+              placeholder: t("selection.commentPlaceholder"),
+              submit: t("selection.commentSubmit"),
+              cancel: t("message.edit.cancel"),
+              unavailable: t("selection.commentUnavailable"),
+            }}
+            onAdd={attachSelection}
+            container={scroll.columnRef}
+          />
+        )}
+        <InlineFileHoverPreview
+          containerRef={scroll.columnRef}
+          readFilePreview={readFilePreview}
+          openFile={requestOpenFile}
+          t={t}
+        />
+        {scroll.showReturnButton && (
+          <div className={css.toBottomSlot}>
+            <button
+              type="button"
+              className={css.toBottom}
+              aria-label={t("chat.toBottom")}
+              onClick={scroll.returnToBottom}
+            >
+              <IconChevronDownOutlineRegular />
+            </button>
+          </div>
+        )}
+        {activeHandoffTarget !== null &&
+          handoff !== undefined &&
+          loadModelCatalog !== undefined && (
+            <HandoffModal
+              key={`${sessionId}:${activeHandoffTarget.atSeq ?? "latest"}:${activeHandoffTarget.initialHarnessId ?? "auto"}`}
+              open
+              atSeq={activeHandoffTarget.atSeq}
+              currentHarnessId={currentHarnessId}
+              initialHarnessId={activeHandoffTarget.initialHarnessId}
+              groupBindingsState={handoffGroupBindings?.()}
+              loadGroupBindings={loadHandoffGroupBindings}
+              loadModelCatalog={loadModelCatalog}
+              loadRoles={loadHandoffRoles}
+              onSubmit={handoff}
+              onClose={closeHandoffModal}
+              t={t}
+            />
+          )}
+        {fileOpenError !== null && (
+          <FileOpenErrorDialog
+            title={t(fileOpenError.options?.reveal ? "fileOpen.folder" : "fileOpen.title")}
+            message={fileOpenError.message}
+            busy={fileOpenBusy}
+            onClose={closeFileOpenError}
+            onRetry={() => {
+              requestOpenFile(fileOpenError.path, fileOpenError.options);
+            }}
+            t={t}
+          />
+        )}
       </div>
-      {canAnnotate && (
-        <SelectionActions
-          key={sessionId}
-          labels={{
-            addToChat: t("selection.addToChat"),
-            comment: t("selection.comment"),
-            placeholder: t("selection.commentPlaceholder"),
-            submit: t("selection.commentSubmit"),
-            cancel: t("message.edit.cancel"),
-            unavailable: t("selection.commentUnavailable"),
-          }}
-          onAdd={attachSelection}
-          container={scroll.columnRef}
-        />
-      )}
-      <InlineFileHoverPreview
-        containerRef={scroll.columnRef}
-        readFilePreview={readFilePreview}
-        openFile={requestOpenFile}
-        t={t}
-      />
-      {!scroll.followingTail && (
-        <div className={css.toBottomSlot}>
-          <button
-            type="button"
-            className={css.toBottom}
-            aria-label={t("chat.toBottom")}
-            onClick={scroll.returnToBottom}
-          >
-            <IconChevronDownOutlineRegular />
-          </button>
-        </div>
-      )}
-      {activeHandoffTarget !== null && handoff !== undefined && loadModelCatalog !== undefined && (
-        <HandoffModal
-          key={`${sessionId}:${activeHandoffTarget.atSeq ?? "latest"}:${activeHandoffTarget.initialHarnessId ?? "auto"}`}
-          open
-          atSeq={activeHandoffTarget.atSeq}
-          currentHarnessId={currentHarnessId}
-          initialHarnessId={activeHandoffTarget.initialHarnessId}
-          groupBindingsState={handoffGroupBindings?.()}
-          loadGroupBindings={loadHandoffGroupBindings}
-          loadModelCatalog={loadModelCatalog}
-          loadRoles={loadHandoffRoles}
-          onSubmit={handoff}
-          onClose={closeHandoffModal}
-          t={t}
-        />
-      )}
-      {fileOpenError !== null && (
-        <FileOpenErrorDialog
-          title={t(fileOpenError.options?.reveal ? "fileOpen.folder" : "fileOpen.title")}
-          message={fileOpenError.message}
-          busy={fileOpenBusy}
-          onClose={closeFileOpenError}
-          onRetry={() => {
-            requestOpenFile(fileOpenError.path, fileOpenError.options);
-          }}
-          t={t}
-        />
-      )}
-    </div>
+    </ChatVirtualStateContext.Provider>
   );
 }
 

@@ -34,4 +34,9 @@
     <color name="status_connected">#27BE99</color>
     <color name="status_connecting">#E8A838</color>
     <color name="status_error">#F06B6B</color>
+    <color name="notify_track_on">#ECECEC</color>
+    <color name="notify_track_off">#3B3B3B</color>
+    <color name="notify_thumb_on">#0D0D0D</color>
+    <color name="notify_thumb_off">#909090</color>
+    <color name="notify_action">#2E2E2E</color>
 </resources>

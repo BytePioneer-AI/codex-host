@@ -77,6 +77,7 @@ import {
   tailscaleStatus,
 } from "./tailscale-serve.ts";
 import {
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
@@ -168,10 +169,17 @@ import { defaultWebDataDirectory, resolveWebBundledPluginSource } from "./data-p
 import { snapshotPackagedHost } from "./packaged-host.ts";
 import {
   publicAccessUrl,
+  readLocalComputerName,
   readServiceOptions,
+  saveLocalComputerName,
   saveServiceOptions,
   SETTINGS_CHANGED_EXIT_CODE,
 } from "./background-service.ts";
+import {
+  resolveDefaultLocalComputerName,
+  resolveLocalComputerNameState,
+  type LocalComputerNameStore,
+} from "./local-computer-name.ts";
 
 declare const CODEXHOST_RELEASE_WEB: boolean;
 declare const CODEXHOST_SERVER_VERSION: string;
@@ -754,8 +762,14 @@ const peerManager = new PeerHostManager(
     },
   },
 );
+const defaultLocalComputerName = resolveDefaultLocalComputerName();
+const localComputerNameStore: LocalComputerNameStore = {
+  get: () => resolveLocalComputerNameState(readLocalComputerName(data), defaultLocalComputerName),
+  set: (name) =>
+    resolveLocalComputerNameState(saveLocalComputerName(data, name), defaultLocalComputerName),
+};
 peerManager.register(rpc, {
-  localHostname: hostname(),
+  localNameStore: localComputerNameStore,
   localDelegationAvailable: () =>
     process.env.CODEXHOST_DISABLE_PEER_DELEGATION !== "1" &&
     chHost.realtime?.peerDelegationSupported?.() === true,
@@ -869,11 +883,35 @@ const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   serveGroupDownload: (peer, attachmentId, name, request, response) =>
     peerAttachments.serveGroupDownload(peer, attachmentId, name, request, response),
 };
-const groups = new WebGroups(chHost, events, {
-  peers: () => peerManager.groupPeers(),
-  peer: (hostId) => peerManager.groupPeer(hostId),
-  memberHost: (hostId) => peerManager.memberHostMeta(hostId),
-  subscribe: (listener) => peerManager.onGroupChange(listener),
+const groups = new WebGroups(
+  chHost,
+  events,
+  {
+    peers: () => peerManager.groupPeers(),
+    peer: (hostId) => peerManager.groupPeer(hostId),
+    memberHost: (hostId) => peerManager.memberHostMeta(hostId),
+    subscribe: (listener) => peerManager.onGroupChange(listener),
+  },
+  {
+    reconcileMemberInteractions: ({ hostId, threadId }) => {
+      if (hostId !== undefined) {
+        remoteSessions.reconcilePeerThreadInteractions(hostId, threadId);
+      } else {
+        sessions.reconcileSideChatInteractions(threadId);
+      }
+    },
+  },
+);
+remoteSessions.setPeerQuestionAnsweredHandler(({ hostId, threadId, requestId, turnId, items }) => {
+  void chHost
+    .request(GROUP_RECORD_INTERACTION_ANSWER_METHOD, {
+      hostId,
+      threadId,
+      requestId,
+      ...(turnId !== undefined ? { turnId } : {}),
+      items,
+    })
+    .catch(() => undefined);
 });
 sessions.setHiddenGroupVisibilityProvider(
   () => groups.sidebarVisibility(),

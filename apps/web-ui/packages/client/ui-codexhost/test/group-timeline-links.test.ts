@@ -5,12 +5,11 @@ import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import { RemoteError, type RemoteResult } from "@deepseek-ai/dsh-typert-protocol";
 import { canUploadGroupAttachments, setGroupAttachmentsEnabled } from "../src/client/groups/api.ts";
+import { resolveGroupFileImageUrl } from "../src/client/groups/GroupTimeline.tsx";
 import {
-  addGroupUpwardGestureBudget,
-  evaluateGroupPrependScroll,
-  resolveGroupFileImageUrl,
-  type GroupPrependGuard,
-} from "../src/client/groups/GroupTimeline.tsx";
+  estimateGroupMessageSize,
+  groupRowSizeCache,
+} from "../src/client/groups/use-group-timeline-scroll.ts";
 import {
   GroupFileOpenTimeoutError,
   GroupSidebarUnavailableError,
@@ -1287,46 +1286,38 @@ describe("openGroupWorkspaceFile", () => {
     expect(parseThreadIdFromMemoryLink("codex://threads/nested/path")).toBeUndefined();
   });
 
-  it("distinguishes WebKit touch stale overwrites from legitimate upward user scroll in GroupTimeline PrependGuard", () => {
-    const makeGuard = (preTop: number, expectedTop: number): GroupPrependGuard => ({
-      viewKey: "room-1",
-      anchorSeq: 10,
-      preTop,
-      expectedTop,
-      delta: expectedTop - preTop,
-      anchorOffsetTop: 120,
-      minExpiresAt: 10_300,
-      maxExpiresAt: 11_000,
-      remainingFrames: 6,
-      frameId: null,
-      upwardGestureBudget: 0,
-      upwardGestureBudgetExpiresAt: 0,
-    });
+  it("estimates content-aware group message heights and retains measured heights across room switches", () => {
+    const shortMsg = {
+      roomId: "room-1",
+      seq: 1,
+      messageId: "m-1",
+      senderType: "user" as const,
+      content: "Hi",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-06-01T10:00:00.000Z",
+    };
+    const longMsg = {
+      ...shortMsg,
+      seq: 2,
+      messageId: "m-2",
+      senderType: "agent" as const,
+      replyToSeq: 1,
+      content: Array.from({ length: 18 }, (_, i) => `Line ${String(i + 1)} of analysis`).join("\n"),
+    };
+    expect(estimateGroupMessageSize(longMsg)).toBeGreaterThan(estimateGroupMessageSize(shortMsg));
 
-    // 1. Touch stale overwrite: finger moves +26px while WebKit reverts scrollTop 1800 -> 0.
-    const touchOverwriteGuard = makeGuard(0, 1800);
-    addGroupUpwardGestureBudget(touchOverwriteGuard, 26, 10_010);
-    expect(evaluateGroupPrependScroll(touchOverwriteGuard, 0, 10_012)).toEqual({
-      kind: "recover",
-    });
-
-    // 2. Small prepend (100px) with explicit wheel/touch upward gesture (-250px): must not snap back and clears past preTop.
-    const wheelGuard = makeGuard(500, 600);
-    addGroupUpwardGestureBudget(wheelGuard, 250, 10_010);
-    expect(evaluateGroupPrependScroll(wheelGuard, 350, 10_012)).toEqual({ kind: "clear" });
-
-    // 3. Large drop staying well above preTop (e.g. momentum/flick 900 -> 450 when preTop=100) syncs instead of snapping back.
-    const abovePreTopGuard = makeGuard(100, 900);
-    expect(evaluateGroupPrependScroll(abovePreTopGuard, 450, 10_020)).toEqual({
-      kind: "sync",
-      nextExpectedTop: 450,
-    });
-
-    // 4. Stale budget (> 120ms TTL) expires and still recovers silent WebKit overwrite back to preTop.
-    const expiredBudgetGuard = makeGuard(500, 600);
-    addGroupUpwardGestureBudget(expiredBudgetGuard, 200, 10_000);
-    expect(evaluateGroupPrependScroll(expiredBudgetGuard, 500, 10_200)).toEqual({
-      kind: "recover",
-    });
+    groupRowSizeCache.clear();
+    groupRowSizeCache.capture(
+      "room-1",
+      748,
+      new Map([
+        ["room-1:m-1", 84],
+        ["room-1:m-2", 412.5],
+      ]),
+    );
+    expect(groupRowSizeCache.getSize("room-1", "m-2", 748)).toBe(412.5);
+    expect(groupRowSizeCache.getSize("room-1", "m-2", 390)).toBeUndefined();
+    groupRowSizeCache.clear();
   });
 });

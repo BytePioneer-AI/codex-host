@@ -403,17 +403,19 @@ export function SidebarRoot({
     </Tooltip>
   );
 
+  const expandedWidth = collapsed ? lastWideWidth.current : width;
   return (
     <div
       ref={column}
       className={clsx(
         css.root,
         !wide && css.collapsed,
+        wide && expandedWidth < 180 && css.compact,
         !wide && everWide.current && css.railIn,
         collapsed && wide && css.fading,
         !pointerInside && css.quietBars,
       )}
-      style={wide ? { width: collapsed ? lastWideWidth.current : width } : undefined}
+      style={wide ? { width: expandedWidth } : undefined}
       onPointerEnter={() => {
         cancelLinger();
         setPointerInside(true);

@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ReactNode,
 } from "react";
@@ -33,28 +34,26 @@ import type { ProcessActivity } from "../contract/process-groups.ts";
 import type { ChatStoreState } from "../contract/store.ts";
 import type { ChatViewSlotProps } from "../contract/slots.ts";
 import { storedTurnProcessEntry } from "../stores.ts";
+import { computeGroupOuterHidden } from "./chat-row-visibility.ts";
 import { ChatNodeSeat } from "./ChatNodeSeat.tsx";
 import { useNearViewport } from "./near-viewport.ts";
 import { chatRenderKey } from "./render-entry.ts";
 import { processTitle } from "./step-process.ts";
-import {
-  isSearchableHiddenSupported,
-  useDeferredSearchableMount,
-  useSearchableHidden,
-} from "./searchable-hidden.ts";
 import { useDisclosure } from "./use-disclosure.ts";
 import { useProcessScroll } from "./use-process-scroll.ts";
+import { useChatVirtualState } from "./virtual-state-context.tsx";
 import css from "./ChatGroupSeat.module.css";
 
 type SeatProps = Omit<
   ComponentProps<typeof ChatNodeSeat>,
-  "nodeKey" | "groupPart" | "hiddenByAncestor" | "deferParentHydrated"
+  "nodeKey" | "groupPart" | "actionsReveal"
 >;
 type ChatGroupSeatProps = SeatProps & {
   readonly groupKey: GroupKey;
   readonly useChatGroup: ChatViewSlotProps["useChatGroup"];
 };
 const PROCESS_TITLE_MINIMUM_MS = 150;
+const NOOP_SUBSCRIBE = (): (() => void) => () => {};
 
 type ProcessTitleActivity = ProcessActivity | "thinking";
 
@@ -118,21 +117,15 @@ function useStableLiveProcessTitle(desired: LiveProcessTitle, active: boolean): 
 
 const GroupMembers = memo(function GroupMembers({
   members,
-  hiddenByAncestor,
-  hydrateFirstMemberWithParent,
   ...props
 }: SeatProps & {
   readonly members: readonly NodeReference[];
-  readonly hiddenByAncestor?: boolean | undefined;
-  readonly hydrateFirstMemberWithParent?: boolean | undefined;
 }) {
-  return members.map((member, index) => (
+  return members.map((member) => (
     <ChatNodeSeat
       {...props}
       key={chatRenderKey(member)}
       nodeKey={member.key}
-      hiddenByAncestor={hiddenByAncestor}
-      deferParentHydrated={hydrateFirstMemberWithParent === true && index === 0}
       {...(member.groupPart === undefined ? {} : { groupPart: member.groupPart })}
     />
   ));
@@ -209,15 +202,13 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
   );
 });
 
-/** Mounted interior of a process group; owns body hidden/scroll refs so remounts rebind cleanly. */
+/** Mounted interior of a process group; owns body scroll refs cleanly. */
 const ChatGroupBody = memo(function ChatGroupBody({
   groupKey,
   useChatGroup,
   members,
   closed,
   grouped,
-  outerHidden,
-  outerHydrated,
   open,
   setOpen,
   ...props
@@ -227,52 +218,10 @@ const ChatGroupBody = memo(function ChatGroupBody({
   readonly members: readonly NodeReference[];
   readonly closed: boolean | undefined;
   readonly grouped: boolean;
-  readonly outerHidden: boolean;
-  readonly outerHydrated?: boolean | undefined;
   readonly open: boolean;
   readonly setOpen: (open: boolean) => void;
 }) {
-  const [everOpened, setEverOpened] = useState(open);
-  if (open && !everOpened) {
-    setEverOpened(true);
-  }
-  const searchableHidden = isSearchableHiddenSupported();
-  const reveal = useCallback(() => {
-    setOpen(true);
-  }, [setOpen]);
-  const bodyRef = useSearchableHidden(grouped && !open, reveal);
-  const searchableReady = useDeferredSearchableMount(
-    grouped && !open,
-    bodyRef,
-    outerHydrated === true,
-  );
-  const desiredMounted = !outerHidden && (!grouped || open || everOpened);
-  const [mountedWhileVisible, setMountedWhileVisible] = useState(desiredMounted);
-  if (desiredMounted && !mountedWhileVisible) {
-    setMountedWhileVisible(true);
-  }
-  const shouldMountMembers = desiredMounted || searchableReady || mountedWhileVisible;
-  const membersHiddenByAncestor = outerHidden || (grouped && !open);
-  const hydrateFirstMemberWithParent =
-    membersHiddenByAncestor && (outerHydrated === true || (grouped && !open && searchableReady));
-  useLayoutEffect(() => {
-    if (desiredMounted || !mountedWhileVisible || searchableHidden) return;
-    const element = bodyRef.current;
-    if (element === null || !element.contains(element.ownerDocument.activeElement)) {
-      setMountedWhileVisible(false);
-      return;
-    }
-    const handleFocusOut = (event: FocusEvent): void => {
-      const next = event.relatedTarget;
-      if (!(next instanceof Node) || !element.contains(next)) {
-        setMountedWhileVisible(false);
-      }
-    };
-    element.addEventListener("focusout", handleFocusOut);
-    return () => {
-      element.removeEventListener("focusout", handleFocusOut);
-    };
-  }, [bodyRef, desiredMounted, mountedWhileVisible, searchableHidden]);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const bodyId = useId();
   const { edges, events, initialize } = useProcessScroll(bodyRef, contentRef, open, grouped);
@@ -286,6 +235,7 @@ const ChatGroupBody = memo(function ChatGroupBody({
     grouped && edges.canScrollUp ? css.fadeTop : "",
     grouped && edges.canScrollDown ? css.fadeBottom : "",
   ];
+  const shouldMountMembers = !grouped || open;
   return (
     <>
       <div hidden={!grouped}>
@@ -302,20 +252,17 @@ const ChatGroupBody = memo(function ChatGroupBody({
       <div
         ref={bodyRef}
         id={bodyId}
+        hidden={grouped && !open}
         className={classes.join(" ")}
         data-step-process-body
+        data-process-scroll-reversed={(grouped && open) || undefined}
         data-scroll-up={edges.canScrollUp || undefined}
         data-scroll-down={edges.canScrollDown || undefined}
         {...events}
       >
         {shouldMountMembers ? (
           <div ref={contentRef} className={css.content} data-step-process-content data-chat-flow="">
-            <GroupMembers
-              {...props}
-              members={members}
-              hiddenByAncestor={membersHiddenByAncestor}
-              hydrateFirstMemberWithParent={hydrateFirstMemberWithParent}
-            />
+            <GroupMembers {...props} members={members} />
           </div>
         ) : null}
       </div>
@@ -323,19 +270,47 @@ const ChatGroupBody = memo(function ChatGroupBody({
   );
 });
 
-/** Render a process group with local disclosure and the existing outer-Turn visibility. */
+/** Render a process group with preserved disclosure state and outer-Turn visibility. */
 export const ChatGroupSeat = memo(function ChatGroupSeat({
   groupKey,
   useChatGroup,
   ...props
 }: ChatGroupSeatProps) {
+  const virtualState = useChatVirtualState();
   const members = useChatGroup(groupKey, (group) => group?.members);
   const turn = useChatGroup(groupKey, (group) => group?.data.turn);
   const closed = useChatGroup(groupKey, (group) => group?.data.closed);
   const groupKind = useChatGroup(groupKey, (group) => group?.data.groupKind);
   const revision = useChatGroup(groupKey, (group) => group?.data.revision ?? 0);
   const foldCompleted = props.usePresentation((policy) => policy.foldCompletedTurns);
-  const { expanded: open, setExpanded: setOpen } = useDisclosure();
+
+  const localDisclosure = useDisclosure();
+  const hoistedOpen = useSyncExternalStore(
+    useCallback(
+      (listener) =>
+        virtualState === null
+          ? NOOP_SUBSCRIBE()
+          : virtualState.subscribeGroupOpen(groupKey, listener),
+      [virtualState, groupKey],
+    ),
+    useCallback(
+      () => (virtualState === null ? false : virtualState.isGroupOpen(groupKey)),
+      [virtualState, groupKey],
+    ),
+    () => false,
+  );
+  const open = virtualState !== null ? hoistedOpen : localDisclosure.expanded;
+  const setOpen = useCallback(
+    (next: boolean) => {
+      if (virtualState !== null) {
+        virtualState.setGroupOpen(groupKey, next);
+      } else {
+        localDisclosure.setExpanded(next);
+      }
+    },
+    [groupKey, localDisclosure, virtualState],
+  );
+
   const firstKey = members?.[0]?.key ?? "";
   const presentation = props.useChatNodeProcess(firstKey);
   const turnLocation = props.useChatNode(firstKey, (node) => {
@@ -355,57 +330,32 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
     [turn],
   );
   const stored = props.useStore(selectStored);
-  const outerHidden =
-    foldCompleted &&
-    presentation?.turnClosed === true &&
-    spec !== undefined &&
-    !alwaysOpen &&
-    stored?.answerStep !== (spec.answerStep ?? 0);
+  const outerHidden = computeGroupOuterHidden(presentation, stored, foldCompleted);
   const revealOuter = useCallback(() => {
-    if (spec !== undefined && !alwaysOpen)
+    if (spec !== undefined && !alwaysOpen) {
       props.actions.setTurnProcessOpen(spec.turn, spec.answerStep ?? 0, true);
+    }
   }, [props.actions, spec, alwaysOpen]);
-  const rootRef = useSearchableHidden(outerHidden, revealOuter);
-  const searchableHidden = isSearchableHiddenSupported();
-  const outerSearchableReady = useDeferredSearchableMount(outerHidden, rootRef);
-  const [bodyMountedWhileVisible, setBodyMountedWhileVisible] = useState(!outerHidden);
-  if (!outerHidden && !bodyMountedWhileVisible) {
-    setBodyMountedWhileVisible(true);
-  }
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
   useNearViewport(rootRef, members !== undefined && !outerHidden);
+
   const containsRevealTarget =
     props.revealNodeKey !== undefined &&
     members !== undefined &&
     members.some((member) => member.key === props.revealNodeKey);
-  const shouldMountBody =
-    !outerHidden || containsRevealTarget || outerSearchableReady || bodyMountedWhileVisible;
+
   useLayoutEffect(() => {
     if (!containsRevealTarget) return;
     if (outerHidden) revealOuter();
     if (grouped && !open) setOpen(true);
   }, [containsRevealTarget, grouped, open, outerHidden, revealOuter, setOpen]);
-  useLayoutEffect(() => {
-    if (!outerHidden || !bodyMountedWhileVisible || searchableHidden) return;
-    const element = rootRef.current;
-    if (element === null || !element.contains(element.ownerDocument.activeElement)) {
-      setBodyMountedWhileVisible(false);
-      return;
-    }
-    const handleFocusOut = (event: FocusEvent): void => {
-      const next = event.relatedTarget;
-      if (!(next instanceof Node) || !element.contains(next)) {
-        setBodyMountedWhileVisible(false);
-      }
-    };
-    element.addEventListener("focusout", handleFocusOut);
-    return () => {
-      element.removeEventListener("focusout", handleFocusOut);
-    };
-  }, [bodyMountedWhileVisible, outerHidden, rootRef, searchableHidden]);
+
   useEffect(() => {
-    if (outerHidden && rootRef.current?.hasAttribute("hidden")) setOpen(false);
-  }, [outerHidden, rootRef, setOpen]);
-  if (members === undefined) return null;
+    if (outerHidden && open) setOpen(false);
+  }, [outerHidden, open, setOpen]);
+
+  if (members === undefined || outerHidden) return null;
   const isSubagentGroup = groupKind === "subagent";
   return (
     <div
@@ -415,51 +365,39 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       data-chat-flow-key={groupKey}
       data-chat-anchor-key={`group:${groupKey}`}
       data-chat-turn={turn}
-      data-chat-paging-anchor={(grouped && !open) || undefined}
       data-step-process
       data-subagent-group={isSubagentGroup || undefined}
       data-group-expanded-mode={(!grouped && !isSubagentGroup) || undefined}
     >
-      {shouldMountBody ? (
-        isSubagentGroup ? (
-          props.renderSlot(
-            "conversation.chat.subagentGroup",
-            {
-              groupKey,
-              turn: turn ?? 0,
-              closed: closed === true,
-              revision,
-              members,
-              nodeStore: props.nodeStore,
-              open,
-              setOpen,
-            },
-            {
-              fallback: (
-                <GroupMembers
-                  {...props}
-                  members={members}
-                  hiddenByAncestor={outerHidden}
-                  hydrateFirstMemberWithParent={outerHidden && outerSearchableReady}
-                />
-              ),
-            },
-          )
-        ) : (
-          <ChatGroupBody
-            {...props}
-            groupKey={groupKey}
-            useChatGroup={useChatGroup}
-            members={members}
-            closed={closed}
-            grouped={grouped}
-            outerHidden={outerHidden}
-            outerHydrated={outerHidden && outerSearchableReady}
-            open={open}
-            setOpen={setOpen}
-          />
+      {isSubagentGroup ? (
+        props.renderSlot(
+          "conversation.chat.subagentGroup",
+          {
+            groupKey,
+            turn: turn ?? 0,
+            closed: closed === true,
+            revision,
+            members,
+            nodeStore: props.nodeStore,
+            open,
+            setOpen,
+          },
+          {
+            fallback: <GroupMembers {...props} members={members} />,
+          },
         )
-      ) : null}
+      ) : (
+        <ChatGroupBody
+          {...props}
+          groupKey={groupKey}
+          useChatGroup={useChatGroup}
+          members={members}
+          closed={closed}
+          grouped={grouped}
+          open={open}
+          setOpen={setOpen}
+        />
+      )}
     </div>
   );
 });

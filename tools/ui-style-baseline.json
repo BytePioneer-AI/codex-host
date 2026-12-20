@@ -128,14 +128,6 @@
     "apps/web-ui/packages/client/ui-chat/src/client/settings/PreferenceRow.module.css": {
       "font-size": 4
     },
-    "apps/web-ui/packages/client/ui-codexhost/src/client/AndroidHostSwitcherAction.module.css": {
-      "font-size": 2,
-      "radius": 1,
-      "color": 1
-    },
-    "apps/web-ui/packages/client/ui-codexhost/src/client/AndroidHostSwitcherAction.tsx": {
-      "inline-svg": 1
-    },
     "apps/web-ui/packages/client/ui-codexhost/src/client/CliUpdatesPopover.module.css": {
       "radius": 14,
       "font-size": 14,

@@ -16,7 +16,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager};
 
 use crate::tray::quit;
-use crate::{MAIN, set_visible};
+use crate::{MAIN, return_to_home, set_visible};
 
 /// A native menu item's original key equivalent, saved while recording a shortcut.
 struct SavedKey {
@@ -217,6 +217,12 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
             )?,
             &PredefinedMenuItem::separator(app)?,
             &item("reload", label("重新加载", "Reload"), Some("Cmd+R"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(
+                "return-home",
+                label("返回本机", "Return to This Computer"),
+                None,
+            )?,
         ],
     )?;
 
@@ -281,6 +287,7 @@ pub(crate) fn install(app: &AppHandle, locale: &str) -> tauri::Result<()> {
                     let _ = webview.reload();
                 }
             }
+            "return-home" => return_to_home(app),
             "quit" => quit(app),
             _ => (),
         }

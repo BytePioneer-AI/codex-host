@@ -41,7 +41,7 @@ import type { ChatStoreState, TurnProcessViewEntry } from "../contract/store.ts"
 import type { NS } from "../locale.ts";
 import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
-import { ChatNodeList } from "./ChatView.tsx";
+import { ChatNodeList } from "./ChatRows.tsx";
 import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
 import { RunningStatus } from "./RunningStatus.tsx";
 import css from "./ChatView.module.css";
@@ -120,6 +120,7 @@ function ReadOnlyChatViewInner({
   turnTimes,
   turnChanges,
   loadTurnDiffs,
+  bringToMain,
   loadImage,
   topBanner,
   hasOlder,
@@ -478,6 +479,7 @@ function ReadOnlyChatViewInner({
                     inspectCall={undefined}
                     forkAt={undefined}
                     handoffAt={undefined}
+                    bringToMain={bringToMain}
                     loadTurnDiffs={loadTurnDiffs}
                     messageEditing={undefined}
                     messageRewind={undefined}

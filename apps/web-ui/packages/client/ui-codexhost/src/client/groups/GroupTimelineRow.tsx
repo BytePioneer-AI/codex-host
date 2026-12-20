@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { ListChecks } from "lucide-react";
 import {
   GROUP_MEMBER_MENTION_ALL_TARGET,
   splitGroupMentionSegments,
@@ -126,6 +127,14 @@ function PrivateLockIcon({ size = 11 }: { readonly size?: number }): ReactNode {
   );
 }
 
+/** Clean trailing colons/whitespace from an interaction prompt so question marks never collide with colons. */
+export function formatInteractionAnswerPrompt(prompt: string): string {
+  return prompt
+    .trim()
+    .replace(/[:：]+$/u, "")
+    .trim();
+}
+
 function resolveRpcImageSource(
   roomId: string,
   item: GroupAttachment,
@@ -174,7 +183,6 @@ const DesktopGroupAttachmentImage = memo(function DesktopGroupAttachmentImage({
     </button>
   );
 });
-
 /** Format compact visibility label for a private group message; gracefully falls back when any recipient is missing from the roster. */
 export function formatGroupPrivateVisibilityLabel(
   visibleToMemberIds: readonly string[] | undefined,
@@ -196,6 +204,7 @@ export function formatGroupPrivateVisibilityLabel(
 export interface GroupTimelineRowProps {
   readonly msg: GroupMessage;
   readonly privateVisibilityLabel?: string | undefined;
+  readonly interactionAnswerMemberName?: string | undefined;
   readonly systemNotice?: FormattedGroupSystemNotice | undefined;
   readonly memberVisual: GroupTimelineMemberVisual | undefined;
   readonly fallbackAccent: string;
@@ -237,6 +246,7 @@ export interface GroupTimelineRowProps {
 export const GroupTimelineRow = memo(function GroupTimelineRow({
   msg,
   privateVisibilityLabel,
+  interactionAnswerMemberName,
   systemNotice,
   memberVisual,
   fallbackAccent,
@@ -367,6 +377,11 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
     const fileAttachments = msgAttachments.filter(
       (item): item is GroupAttachment => item.kind === "file",
     );
+    const interactionAnswer = msg.interactionAnswer;
+    const receiptMemberName =
+      interactionAnswer !== undefined
+        ? interactionAnswerMemberName?.trim() || interactionAnswer.memberName
+        : undefined;
     const hasText = (userParsed?.body.trim().length ?? 0) > 0;
     const useCustomRpc = hasCustomGroupRpcTransport();
     const attachmentDownloadUrl = (item: GroupAttachment): string | undefined =>
@@ -526,31 +541,74 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
         {fileAttachments.length > 0 && (
           <div className={css.msgFileList}>{fileAttachments.map(renderAttachmentCard)}</div>
         )}
-        {(hasText || msg.replyToSeq !== undefined) && (
-          <div className={clsx(css.userBubble, isPrivate && css.userBubblePrivate)}>
+        {interactionAnswer !== undefined && receiptMemberName !== undefined ? (
+          <div
+            className={clsx(css.interactionAnswerBubble, isPrivate && css.userBubblePrivate)}
+            data-group-interaction-answer=""
+          >
             {replyQuoteNode}
-            {hasText && (
-              <div>
-                {segments.map((segment, index) =>
-                  segment.kind === "mention" ? (
-                    <span
-                      key={index}
+            <div className={css.interactionAnswerHeader}>
+              <ListChecks size={12} className={css.interactionAnswerIcon} aria-hidden="true" />
+              <span className={css.interactionAnswerTitle}>
+                {t("timeline.interactionAnswerTitle", { name: receiptMemberName })}
+              </span>
+              <span className={css.interactionAnswerHint}>
+                {t("timeline.interactionAnswerHint")}
+              </span>
+            </div>
+            <dl className={css.interactionAnswerList}>
+              {interactionAnswer.items.map((item, index) => {
+                const isSkipped = item.skipped === true || item.answers.length === 0;
+                return (
+                  <div
+                    key={`${String(index)}:${item.prompt}`}
+                    className={css.interactionAnswerItem}
+                  >
+                    <dt className={css.interactionAnswerPrompt}>
+                      {formatInteractionAnswerPrompt(item.prompt)}
+                    </dt>
+                    <dd
                       className={clsx(
-                        css.mentionChip,
-                        segment.target.toLowerCase() === GROUP_MEMBER_MENTION_ALL_TARGET &&
-                          css.mentionChipAll,
+                        css.interactionAnswerValue,
+                        isSkipped && css.interactionAnswerSkipped,
                       )}
-                      data-group-mention={segment.target}
                     >
-                      @{segment.label}
-                    </span>
-                  ) : (
-                    <span key={index}>{segment.text}</span>
-                  ),
-                )}
-              </div>
-            )}
+                      {isSkipped
+                        ? t("interaction.skipped")
+                        : item.answers.join(t("timeline.nameSeparator"))}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
           </div>
+        ) : (
+          (hasText || msg.replyToSeq !== undefined) && (
+            <div className={clsx(css.userBubble, isPrivate && css.userBubblePrivate)}>
+              {replyQuoteNode}
+              {hasText && (
+                <div>
+                  {segments.map((segment, index) =>
+                    segment.kind === "mention" ? (
+                      <span
+                        key={index}
+                        className={clsx(
+                          css.mentionChip,
+                          segment.target.toLowerCase() === GROUP_MEMBER_MENTION_ALL_TARGET &&
+                            css.mentionChipAll,
+                        )}
+                        data-group-mention={segment.target}
+                      >
+                        @{segment.label}
+                      </span>
+                    ) : (
+                      <span key={index}>{segment.text}</span>
+                    ),
+                  )}
+                </div>
+              )}
+            </div>
+          )
         )}
         {clock && <div className={css.userMeta}>{clock}</div>}
       </div>

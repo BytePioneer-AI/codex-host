@@ -50,7 +50,10 @@ import {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
-} from "./group-chat.js";
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
+} from "./group-chat-pure.js";
 import { THREAD_ARCHIVE_CONFIRM_METHOD } from "./thread-archive-confirm.js";
 import { threadTreeHandoffSchema } from "./thread-tree-watch.js";
 import {
@@ -188,6 +191,9 @@ export const CLIENT_CHANNEL_METHODS = [
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_INTERACTIONS_METHOD,
+  GROUPS_RESPOND_INTERACTION_METHOD,
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   "codexhost/voice/status",
   "codexhost/voice/transcribe",
   VOICE_CONFIG_GET_METHOD,
@@ -744,6 +750,33 @@ export const clientThreadImportSourceSchema = z.object({
   nativeSessionId: z.string().min(1),
 });
 export type ClientThreadImportSource = z.infer<typeof clientThreadImportSourceSchema>;
+/** Last confirmed progress of a running native Codex Turn; volatile, never persisted. */
+export const nativeThreadProgressStageSchema = z.enum([
+  "replyStarted",
+  "replyReceived",
+  "toolStarted",
+  "toolCompleted",
+  "commandCompleted",
+  "awaitingInput",
+  "sleeping",
+]);
+export type NativeThreadProgressStage = z.infer<typeof nativeThreadProgressStageSchema>;
+export const nativeThreadProgressSchema = z.object({
+  turnId: z.string().min(1).optional(),
+  stage: nativeThreadProgressStageSchema.optional(),
+  /** Unix epoch milliseconds of the native event that established the stage. */
+  atMs: z.number().nonnegative().optional(),
+  sleep: z
+    .object({
+      itemId: z.string().min(1).optional(),
+      startedAtMs: z.number().nonnegative(),
+      durationMs: z.number().nonnegative().optional(),
+      /** Present only when both start time and duration were reported by the native event. */
+      expectedWakeAtMs: z.number().nonnegative().optional(),
+    })
+    .optional(),
+});
+export type NativeThreadProgress = z.infer<typeof nativeThreadProgressSchema>;
 export const clientThreadSnapshotSchema = z.object({
   cursor: clientChannelCursorSchema,
   /** Current interruptible Host Turn, including command Turns omitted from client history. */
@@ -800,6 +833,7 @@ export const clientThreadSnapshotSchema = z.object({
     .optional(),
   interactions: z.array(clientInteractionSchema),
   handoff: threadHandoffMetadataSchema.optional(),
+  threadProgress: nativeThreadProgressSchema.optional(),
 });
 export type ClientThreadSnapshot = z.infer<typeof clientThreadSnapshotSchema>;
 export type ClientFileOperation = NonNullable<

@@ -1,4 +1,4 @@
-/** Root-scoped main occupant hosting single or Kettu-style side-by-side split conversations. */
+/** Root-scoped main occupant hosting single or side-by-side split conversations. */
 import {
   Fragment,
   memo,
@@ -292,7 +292,7 @@ const SplitDragCatalogBridge = memo(function SplitDragCatalogBridge({
 
 /**
  * Render the Conversation workspace: identical to single-pane mode by default,
- * expanding into Kettu-style side-by-side split panes when sessions are dragged in.
+ * expanding into side-by-side split panes when sessions are dragged in.
  */
 export function ConversationPanel({
   SessionProvider,

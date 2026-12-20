@@ -10,6 +10,9 @@ import { RpcError } from "./transport.ts";
 /** Bound only ancestor metadata reads; archive traversal uses the complete Host relationship map. */
 export const THREAD_TREE_ANCESTOR_LIMIT = 64;
 
+/** State a tree member's write reports so a partial failure can confirm the selected Thread. */
+export type ThreadArchiveOutcome = "archived" | "deleted" | "superseded";
+
 export class ChThreadTree {
   private parents: Record<string, string> = {};
   private handoffs: Readonly<Record<string, { sourceThreadId: string; createdAtMs: number }>> = {};
@@ -169,7 +172,7 @@ export class ChThreadTree {
     id: string,
     archived: boolean,
     archivedIds: ReadonlySet<string>,
-    setArchived: (id: string) => Promise<void>,
+    setArchived: (id: string) => Promise<ThreadArchiveOutcome | void>,
     extraParents?: Readonly<Record<string, string>>,
   ): Promise<void> {
     await this.refresh();
@@ -193,6 +196,7 @@ export class ChThreadTree {
     const visited = new Set<string>();
     const failedSessionIds: string[] = [];
     let confirmedArchiveIds: Promise<ReadonlySet<string>> | undefined;
+    let rootOutcome: ThreadArchiveOutcome | void = undefined;
     for (const next of queue) {
       if (visited.has(next)) continue;
       visited.add(next);
@@ -204,17 +208,26 @@ export class ChThreadTree {
           confirmedArchiveIds ??= this.readArchivedIds();
           if (!(await confirmedArchiveIds).has(next)) continue;
         }
-        await setArchived(next);
+        const outcome = await setArchived(next);
+        if (next === id) rootOutcome = outcome;
       } catch (error) {
         if (next === id) throw error;
         failedSessionIds.push(next);
       }
     }
-    if (failedSessionIds.length)
+    if (failedSessionIds.length) {
+      // An archive partial failure may land before the archive push, so the
+      // selected Thread's confirmed state travels with the descendant failures.
+      const details: { failedSessionIds: string[]; parentArchived?: boolean } = {
+        failedSessionIds,
+      };
+      if (archived && rootOutcome === "archived") details.parentArchived = true;
+      else if (archived && rootOutcome === "deleted") details.parentArchived = false;
       throw new RpcError(
         "session/archive-partial",
         "Some Threads could not be archived or restored.",
-        { failedSessionIds },
+        details,
       );
+    }
   }
 }

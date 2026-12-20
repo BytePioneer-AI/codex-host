@@ -556,7 +556,10 @@ it("skips active descendants without stopping them and reports archive partial",
   const result = await dispatch("workspace/archiveSession", { sessionId: "root", scope: "tree" });
   assert.ok(!result.ok);
   assert.equal(result.error.code, "session/archive-partial");
-  assert.deepEqual(result.error.details, { failedSessionIds: ["child"] });
+  assert.deepEqual(result.error.details, {
+    failedSessionIds: ["child"],
+    parentArchived: true,
+  });
   assert.deepEqual(
     mutations().map((request) => request.params.threadId),
     ["root", "sibling", "grandchild"],
@@ -576,7 +579,33 @@ it("skips unloaded active descendants after reading their state and reports arch
   const result = await dispatch("workspace/archiveSession", { sessionId: "root", scope: "tree" });
   assert.ok(!result.ok);
   assert.equal(result.error.code, "session/archive-partial");
-  assert.deepEqual(result.error.details, { failedSessionIds: ["child"] });
+  assert.deepEqual(result.error.details, {
+    failedSessionIds: ["child"],
+    parentArchived: true,
+  });
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root", "sibling", "grandchild"],
+  );
+  assert.deepEqual([...host.archivedIds].sort(), ["grandchild", "root", "sibling"]);
+});
+
+it("skips registered descendants whose status became active after their row was cached", async (t) => {
+  const { host, add, list, dispatch, mutations } = fixture(t);
+  for (const id of ["root", "child", "grandchild", "sibling"]) add(id);
+  host.parents = { child: "root", grandchild: "child", sibling: "root" };
+  await list();
+  const child = host.threads.get("child");
+  assert.ok(child);
+  // The Host starts running the child without pushing a catalog status update.
+  child.status = { type: "active" };
+  const result = await dispatch("workspace/archiveSession", { sessionId: "root", scope: "tree" });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/archive-partial");
+  assert.deepEqual(result.error.details, {
+    failedSessionIds: ["child"],
+    parentArchived: true,
+  });
   assert.deepEqual(
     mutations().map((request) => request.params.threadId),
     ["root", "sibling", "grandchild"],
@@ -862,7 +891,10 @@ it("reports partial failures without rollback or skipping later descendants", as
   const result = await dispatch("session/archive", { sessionId: "root" });
   assert.ok(!result.ok);
   assert.equal(result.error.code, "session/archive-partial");
-  assert.deepEqual(result.error.details, { failedSessionIds: ["child"] });
+  assert.deepEqual(result.error.details, {
+    failedSessionIds: ["child"],
+    parentArchived: true,
+  });
   assert.deepEqual([...host.archivedIds], ["root", "grandchild"]);
   assert.deepEqual(
     mutations().map((request) => request.params.threadId),
@@ -876,6 +908,29 @@ it("reports partial failures without rollback or skipping later descendants", as
     ["root", "grandchild"],
   );
   assert.equal(host.archivedIds.size, 0);
+});
+
+it("reports a deleted parent in archive partial failures", async (t) => {
+  const { host, add, dispatch } = fixture(t);
+  for (const id of ["root", "child"]) add(id);
+  host.parents = { child: "root" };
+  host.failures.add("child");
+  const request = host.request.bind(host);
+  t.mock.method(
+    host,
+    "request",
+    async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+      if (method === "thread/archive" && params.threadId === "root") return { deleted: true } as T;
+      return request<T>(method, params);
+    },
+  );
+  const result = await dispatch("session/archive", { sessionId: "root" });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/archive-partial");
+  assert.deepEqual(result.error.details, {
+    failedSessionIds: ["child"],
+    parentArchived: false,
+  });
 });
 
 it("supplements historical native ancestors via ownership/list without calling thread/inspect", async (t) => {

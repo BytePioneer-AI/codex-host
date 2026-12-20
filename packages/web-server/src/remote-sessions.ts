@@ -3805,9 +3805,10 @@ export class RemoteSessions {
       });
       if (archived && this.isArchiveDeletedReply(reply)) {
         deleted.push(memberId);
-      } else {
-        updated.push(memberId);
+        return "deleted";
       }
+      updated.push(memberId);
+      return "archived";
     };
     try {
       await source.tree.archive(threadId, archived, peerArchived, setMemberArchived);

@@ -134,6 +134,7 @@ import {
   archiveCandidates,
   archiveCompletionNotice,
   archiveDescendantTotal,
+  archiveParentArchived,
   archivePartialFailureCount,
   archiveScopeFor,
   deleteCandidates,
@@ -537,6 +538,7 @@ export function apply(ctx: Context): void {
     stopActivity = false,
   ): Promise<void> => {
     let failedChildren = 0;
+    let partialError: unknown;
     try {
       await uiWorkspace.archiveSession(sessionId, {
         stopActivity,
@@ -545,10 +547,14 @@ export function apply(ctx: Context): void {
     } catch (reason: unknown) {
       const partial = archivePartialFailureCount(reason);
       if (partial === undefined) throw reason;
-      // The Host only reports failed descendants; the parent may still be archived or already gone.
       failedChildren = partial;
+      partialError = reason;
     }
-    const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
+    // A partial response confirms the parent even before the archive push updates the snapshot.
+    const archived = archiveParentArchived(
+      partialError,
+      workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
+    );
     notify(archiveCompletionNotice(sessionId, archived, { stopActivity, failedChildren }));
   };
   const requestArchive = (sessionId: SessionId, includeChildren: boolean): void => {

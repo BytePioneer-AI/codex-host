@@ -3050,17 +3050,19 @@ export class ChSessions {
           "session/not-started",
           "Send the first message before archiving this Thread.",
         );
-      if (!this.threads.hasHarness(id)) {
-        const { thread, harnessId } = await this.readThread(id);
-        this.setRow(id, thread);
-        this.threads.setHarness(id, harnessId);
+      // Registered descendants may have become active since their cached row; both
+      // unloaded rows and registered descendants refresh from the Host before the check.
+      const read =
+        !this.threads.hasHarness(id) || rejectActive ? await this.readThread(id) : undefined;
+      if (read) {
+        this.setRow(id, read.thread);
+        if (!this.threads.hasHarness(id)) this.threads.setHarness(id, read.harnessId);
       }
-      // Unloaded descendants are only known to be idle after the read above refreshes the row.
       if (rejectActive && this.archiveDescendantActive(id))
         throw new RpcError("workspace/session-active", "Session is still running.", {
           activity: [],
         });
-      const owner = await this.readOwnership(id);
+      const owner = read?.ownership ?? (await this.readOwnership(id));
       if (this.archiveOperations.get(id) !== operation) {
         return archived && !this.threads.hasHarness(id) ? "deleted" : "superseded";
       }
@@ -3223,7 +3225,7 @@ export class ChSessions {
     ]);
     if (thread.id !== id || (owner.owner === "external" && thread.modelProvider !== "codexhost"))
       throw new RpcError("session/ownership-unconfirmed", "Thread identity was not confirmed.");
-    return { thread, harnessId: owner.harnessId };
+    return { thread, harnessId: owner.harnessId, ownership: owner };
   }
 
   register(rpc: RpcRegistry, streams: StreamRegistry): void {
@@ -4741,9 +4743,7 @@ export class ChSessions {
               id,
               archived,
               new Set(this.workspaces.localArchivedSessionIds()),
-              async (member) => {
-                await this.setArchived(member, archived, archived && member !== id);
-              },
+              (member) => this.setArchived(member, archived, archived && member !== id),
               this.archiveForkParents(),
             );
           }

@@ -37,6 +37,7 @@ import {
   archiveCandidates,
   archiveCompletionNotice,
   archiveDescendantTotal,
+  archiveParentArchived,
   archivePartialFailureCount,
   archiveScopeFor,
   deleteCandidates,
@@ -823,6 +824,37 @@ it("counts failed descendants only for an archive partial failure", () => {
   });
   assert.equal(archivePartialFailureCount(active), undefined);
   assert.equal(archivePartialFailureCount(new Error("other")), undefined);
+});
+
+it("prefers the host-confirmed parent archive outcome over a stale snapshot after partial failure", () => {
+  const partial = (details: unknown) =>
+    Object.assign(new Error("partial"), {
+      name: "WorkspaceArchiveError",
+      rpcError: { code: "session/archive-partial", details },
+    });
+  assert.equal(
+    archiveParentArchived(partial({ failedSessionIds: ["child"], parentArchived: true }), false),
+    true,
+  );
+  assert.equal(
+    archiveParentArchived(partial({ failedSessionIds: ["child"], parentArchived: false }), true),
+    false,
+  );
+  assert.equal(archiveParentArchived(partial({ failedSessionIds: ["child"] }), true), true);
+  assert.equal(archiveParentArchived(partial({ failedSessionIds: ["child"] }), false), false);
+  assert.equal(
+    archiveParentArchived(partial({ failedSessionIds: ["child"], parentArchived: "yes" }), false),
+    false,
+  );
+  assert.equal(archiveParentArchived(new Error("other"), true), true);
+  assert.deepEqual(
+    archiveCompletionNotice(
+      id("root"),
+      archiveParentArchived(partial({ failedSessionIds: ["child"], parentArchived: true }), false),
+      { stopActivity: false, failedChildren: 1 },
+    ),
+    { kind: "archived", sessionId: id("root"), failedChildren: 1 },
+  );
 });
 
 it("collects delete candidates in leaf-first order including archived children while excluding forks", () => {

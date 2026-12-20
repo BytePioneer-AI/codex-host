@@ -84,13 +84,29 @@ export function archiveScopeFor(includeChildren: boolean): "single" | "tree" {
   return includeChildren ? "tree" : "single";
 }
 
-/** Failed descendant count reported by a `session/archive-partial` error, if any. */
-export function archivePartialFailureCount(reason: unknown): number | undefined {
+function archivePartial(reason: unknown): { readonly details: unknown } | undefined {
   if (!(reason instanceof Error) || reason.name !== "WorkspaceArchiveError") return undefined;
   const rpcError = (reason as { rpcError?: { code?: unknown; details?: unknown } }).rpcError;
   if (rpcError?.code !== "session/archive-partial") return undefined;
-  const details = rpcError.details as { failedSessionIds?: unknown } | undefined;
+  return { details: rpcError.details };
+}
+
+/** Failed descendant count reported by a `session/archive-partial` error, if any. */
+export function archivePartialFailureCount(reason: unknown): number | undefined {
+  const partial = archivePartial(reason);
+  if (partial === undefined) return undefined;
+  const details = partial.details as { failedSessionIds?: unknown } | undefined;
   return Array.isArray(details?.failedSessionIds) ? details.failedSessionIds.length : 0;
+}
+
+/**
+ * Whether the parent is archived after an archive write. A `session/archive-partial`
+ * response carries the Host-confirmed parent outcome, which outranks the Workspace
+ * snapshot because the archive push may not have arrived yet.
+ */
+export function archiveParentArchived(reason: unknown, snapshotArchived: boolean): boolean {
+  const details = archivePartial(reason)?.details as { parentArchived?: unknown } | undefined;
+  return typeof details?.parentArchived === "boolean" ? details.parentArchived : snapshotArchived;
 }
 
 /**

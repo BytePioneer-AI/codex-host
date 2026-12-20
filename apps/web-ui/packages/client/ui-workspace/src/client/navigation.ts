@@ -1262,8 +1262,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         reason instanceof Error &&
         reason.name === "WorkspaceArchiveError" &&
         (reason as WorkspaceArchiveError).rpcError.code === "session/archive-partial"
-      )
-        this.clearMain();
+      ) {
+        // The partial response confirms the parent before the archive push lands, so
+        // leaving the unavailable view replaces the entry instead of adding one.
+        this.history.replacing(() => {
+          this.clearMain();
+        });
+      }
       throw reason;
     }
     if (this.mainReference?.sessionId === sessionId) this.clearMain();

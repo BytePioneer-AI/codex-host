@@ -837,10 +837,19 @@ export const GroupTimeline = memo(function GroupTimeline({
         t,
       ) ?? undefined;
 
+    const interactionAnswerMemberName =
+      msg.interactionAnswer === undefined
+        ? undefined
+        : ((msg.interactionAnswer.memberId !== undefined
+            ? (memberVisualById.get(msg.interactionAnswer.memberId)?.displayName ??
+              memberById.get(msg.interactionAnswer.memberId)?.displayName)
+            : undefined) ?? msg.interactionAnswer.memberName);
+
     return (
       <GroupTimelineRow
         msg={msg}
         privateVisibilityLabel={privateVisibilityLabel}
+        interactionAnswerMemberName={interactionAnswerMemberName}
         systemNotice={systemNotice}
         memberVisual={memberVisual}
         fallbackAccent={PLAIN_HARNESS_ACCENT}

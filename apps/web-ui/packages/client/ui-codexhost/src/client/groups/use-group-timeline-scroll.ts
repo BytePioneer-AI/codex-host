@@ -74,6 +74,13 @@ export function estimateGroupMessageSize(msg: GroupMessage): number {
   if (msg.senderType === "system") {
     return 36;
   }
+  if (msg.interactionAnswer !== undefined) {
+    const itemCount = msg.interactionAnswer.items.length;
+    let height = 74 + itemCount * 52;
+    if (msg.replyToSeq !== undefined) height += 34;
+    if (msg.visibleToMemberIds && msg.visibleToMemberIds.length > 0) height += 22;
+    return Math.max(88, Math.min(height, 1_600)) + ROW_GAP_PX;
+  }
   const isUser = msg.senderType === "user";
   const charsPerLine = isUser ? 48 : 68;
   const lines = estimateMarkdownVisualLines(msg.content, charsPerLine);

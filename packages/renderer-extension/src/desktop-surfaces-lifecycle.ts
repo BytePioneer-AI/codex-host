@@ -2005,10 +2005,19 @@ export function installDesktopSurfacesLifecycle(
     if (client === subscribedGroupsClient) return;
     unsubscribeGroupsClient?.();
     subscribedGroupsClient = client;
+    const unsubscribeGroups = client.subscribeGroupsChanged?.((event) => {
+      for (const listener of [...groupChangeListeners]) listener(event);
+    });
+    const unsubscribeInteractions = client.subscribeInteractionsChanged?.(() => {
+      for (const listener of [...groupChangeListeners]) listener({});
+    });
     unsubscribeGroupsClient =
-      client.subscribeGroupsChanged?.((event) => {
-        for (const listener of [...groupChangeListeners]) listener(event);
-      }) ?? null;
+      unsubscribeGroups || unsubscribeInteractions
+        ? () => {
+            unsubscribeGroups?.();
+            unsubscribeInteractions?.();
+          }
+        : null;
     // A usable client is required before the sidebar can load its first room list.
     for (const listener of [...groupChangeListeners]) listener({});
   };

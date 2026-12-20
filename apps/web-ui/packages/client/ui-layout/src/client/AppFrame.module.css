@@ -685,7 +685,8 @@
    letting horizontal mid-content swipes stay in Pointer Events without
    cancelling into browser pan-x. Horizontally scrollable descendants keep
    native pan-x scrolling inside their own scrollport. */
-.frame[data-phone] :global([data-conversation-scroll]) {
+.frame[data-phone] :global([data-conversation-scroll]),
+.frame[data-phone] :global([data-group-timeline-scroll]) {
   touch-action: pan-y pinch-zoom;
 }
 

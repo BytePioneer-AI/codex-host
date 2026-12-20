@@ -1402,24 +1402,22 @@
 }
 
 .timelineScroll {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-x: clip;
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior-y: none;
-  will-change: scroll-position;
-  padding: 20px
+  overflow-anchor: none;
+  scroll-behavior: auto;
+  padding: 0
     max(
       calc(var(--dsh-composer-side-clearance, 16px) + 16px),
       calc(var(--dsh-summary-island-reserve, 0px) * 1.08)
     )
-    24px calc(var(--dsh-composer-side-clearance, 16px) + 16px);
+    0 calc(var(--dsh-composer-side-clearance, 16px) + 16px);
   transition: padding-right 300ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.timelineScroll[data-group-following-tail] {
-  overflow-anchor: none;
 }
 
 .toBottomSlot {
@@ -1485,12 +1483,12 @@
 }
 
 .timelineInner {
+  position: relative;
   max-width: var(--dsh-chat-content-width, 748px);
   width: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
   --dsh-summary-island-reserve: initial;
 }
 
@@ -1502,24 +1500,32 @@
   }
 }
 
-.loadEarlierWrap {
+/* Out-of-flow older-history sentinel (Orca pattern): never shifts timeline flow
+   when loading labels appear/disappear or when history exhausts. */
+.olderSentinel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 36px;
   display: flex;
+  align-items: center;
   justify-content: center;
+  pointer-events: none;
+  z-index: 4;
 }
 
-.loadEarlierBtn {
-  padding: 4px 12px;
-  border: 0;
-  border-radius: var(--dsw-radius-sm, 6px);
-  background: var(--dsw-alias-interactive-bg-hover-solid);
-  color: var(--dsw-alias-label-secondary);
+.olderLoadingLabel {
   font-size: 12px;
-  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+  -webkit-user-select: none;
+  user-select: none;
 }
 
-.loadEarlierBtn:disabled {
-  opacity: 0.6;
-  cursor: default;
+.virtualRow {
+  min-width: 0;
+  box-sizing: border-box;
+  padding-bottom: 20px;
 }
 
 .emptyTimeline,
@@ -1933,7 +1939,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 2px;
+  padding: 2px 0 24px;
 }
 
 .liveRow {
@@ -3466,7 +3472,11 @@
   }
 
   .timelineScroll {
-    padding: 14px 12px 18px;
+    padding: 0 12px;
+  }
+
+  .liveStack {
+    padding-bottom: 18px;
   }
 
   .toBottomSlot {

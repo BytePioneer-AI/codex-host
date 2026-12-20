@@ -14,7 +14,7 @@ export interface Columns {
 /** Center width protected while the normal right column is open. */
 export const CENTER_MIN = 400;
 /** Sidebar drag clamp floor. */
-export const SIDEBAR_MIN = 264;
+export const SIDEBAR_MIN = 132;
 /** Sidebar drag clamp ceiling. */
 export const SIDEBAR_MAX = 420;
 /** Sidebar width before any user drag. */

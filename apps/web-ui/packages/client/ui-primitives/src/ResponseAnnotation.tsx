@@ -854,7 +854,7 @@ export function ResponseAnnotationTray({
         >
           <div className={css.trayHead}>
             <span className={css.trayCount}>{labels.count(trayRows.length)}</span>
-            {canClearAll && (
+            {canClearAll && (quoteChips.length === 0 || canRemove) && (
               <button
                 type="button"
                 className={css.trayClear}
@@ -865,7 +865,12 @@ export function ResponseAnnotationTray({
                   skipBlurCommitRef.current = true;
                   setEditingId(null);
                   setHovered(null);
-                  onClearAll();
+                  // Keep clear-all scoped to the rows displayed in this tray.
+                  if (quoteChips.length === 0) {
+                    onClearAll();
+                  } else {
+                    for (const { item } of trayRows) onRemove?.(item.id);
+                  }
                 }}
               >
                 {labels.clearAll}

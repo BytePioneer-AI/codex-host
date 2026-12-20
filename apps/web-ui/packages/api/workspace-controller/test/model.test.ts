@@ -260,4 +260,70 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(archiveSessionMock).toHaveBeenCalledWith({ sessionId: "root", scope: "single" });
     expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
   });
+
+  it("runs a tree archive after an in-flight single archive settles", async () => {
+    const resolvers: Array<(value: { ok: true; value: { archivedSessionIds: string[] } }) => void> =
+      [];
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+      }),
+    );
+    model.replaceBaseline({ items: [], archivedSessionIds: [], pinnedSessionIds: [child] });
+
+    const single = model.archiveSession(root);
+    await Promise.resolve();
+    expect(archiveSessionMock).toHaveBeenCalledTimes(1);
+    expect(archiveSessionMock).toHaveBeenCalledWith({ sessionId: "root", scope: "single" });
+
+    const tree = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    expect(archiveSessionMock).toHaveBeenCalledTimes(1);
+
+    resolvers[0]?.({ ok: true, value: { archivedSessionIds: ["root"] } });
+    expect(await single).toEqual({ ok: true, value: { archivedSessionIds: ["root"] } });
+    await vi.waitFor(() => expect(archiveSessionMock).toHaveBeenCalledTimes(2));
+    expect(archiveSessionMock).toHaveBeenLastCalledWith({ sessionId: "root", scope: "tree" });
+
+    resolvers[1]?.({ ok: true, value: { archivedSessionIds: ["root", "child"] } });
+    expect(await tree).toEqual({
+      ok: true,
+      value: { archivedSessionIds: ["root", "child"] },
+    });
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root", "child"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
+  });
+
+  it("shares one request for repeated equivalent options", async () => {
+    let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveRpc = resolve;
+        }),
+    );
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+      }),
+    );
+    model.replaceBaseline({ items: [], archivedSessionIds: [], pinnedSessionIds: [] });
+
+    const first = model.archiveSession(root);
+    const second = model.archiveSession(root, { scope: "single", stopActivity: false });
+    expect(second).toBe(first);
+    await Promise.resolve();
+    expect(archiveSessionMock).toHaveBeenCalledTimes(1);
+    expect(archiveSessionMock).toHaveBeenCalledWith({ sessionId: "root", scope: "single" });
+
+    resolveRpc({ ok: true, value: { archivedSessionIds: ["root"] } });
+    await Promise.all([first, second]);
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["root"]);
+  });
 });

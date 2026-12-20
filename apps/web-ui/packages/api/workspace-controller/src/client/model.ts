@@ -119,7 +119,12 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   /** In-flight archives overlay Host state until their writes settle. */
   private readonly pendingArchives = new Map<
     WorkspaceArchiveSessionRequest["sessionId"],
-    { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> }
+    {
+      observed: boolean;
+      scope: "single" | "tree";
+      stopActivity: boolean;
+      promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
+    }
   >();
   /** Latest pin-set request; a later request or a pushed set supersedes it. */
   private pinRequestSeq = 0;
@@ -234,7 +239,9 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
 
   /**
    * Optimistically archive one Session, rolling back to Host state on failure.
-   * Repeated clicks share a write; pushed confirmation supersedes its local overlay.
+   * Repeated clicks with the same options share a write; a different scope or activity
+   * option waits for the in-flight write and then runs; pushed confirmation supersedes
+   * the local overlay.
    * @param sessionId - Session to archive.
    * @param options - `stopActivity` asks the Host to stop the Session's running
    *   work instead of refusing; `scope` defaults to `"single"` and `"tree"`
@@ -245,18 +252,32 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     sessionId: WorkspaceArchiveSessionRequest["sessionId"],
     options: Pick<WorkspaceArchiveSessionRequest, "stopActivity" | "scope"> = {},
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
-    const pending = this.pendingArchives.get(sessionId);
-    if (pending !== undefined) return pending.promise;
-    this.archiveRequestSeq++;
     const scope = options.scope ?? "single";
-    const request: { observed: boolean; promise: Promise<RemoteResult<WorkspaceArchiveValue>> } = {
+    const stopActivity = options.stopActivity === true;
+    const pending = this.pendingArchives.get(sessionId);
+    if (pending !== undefined) {
+      if (pending.scope === scope && pending.stopActivity === stopActivity) return pending.promise;
+      // Different options must still reach the Host, so wait for the in-flight write first.
+      return pending.promise
+        .catch(() => undefined)
+        .then(() => this.archiveSession(sessionId, options));
+    }
+    this.archiveRequestSeq++;
+    const request: {
+      observed: boolean;
+      scope: "single" | "tree";
+      stopActivity: boolean;
+      promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
+    } = {
       observed: false,
+      scope,
+      stopActivity,
       promise: Promise.resolve().then(async () => {
         try {
           const result = await this.remote.archiveSession({
             sessionId,
             scope,
-            ...(options.stopActivity === true ? { stopActivity: true } : {}),
+            ...(stopActivity ? { stopActivity: true } : {}),
           });
           if (result.ok && this.pendingArchives.get(sessionId) === request && !request.observed) {
             // Apply this write only: complete unary sets can predate other writes or frames.

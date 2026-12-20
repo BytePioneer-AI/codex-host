@@ -33,16 +33,26 @@ const REMOTE_DEBOUNCE_MS = 150;
 const JUMP_TRANSIENT_HIGHLIGHT_MS = 2600;
 const FIND_SCROLL_TOP_MARGIN_PX = 76;
 
+export interface ChatFindRevealTarget {
+  readonly seq?: number;
+  readonly messageId?: string;
+  readonly query?: string;
+  readonly snippet?: string;
+}
+
 export interface UseChatFindOptions {
   readonly sessionId: SessionId;
   readonly openState: "loading" | "open" | "error";
   readonly hasMore: boolean;
+  readonly virtualized?: boolean;
   readonly firstSeq: number | null;
   readonly renderedCount: number;
+  readonly renderedKey?: string;
   readonly scopeRef?: RefObject<HTMLDivElement | null>;
   readonly columnRef: RefObject<HTMLDivElement | null>;
   readonly loadThrough: (seq: SessionSeq) => Promise<void>;
   readonly flushTailHydration: () => void;
+  readonly revealTarget?: (target: ChatFindRevealTarget) => boolean;
 }
 
 export interface ChatFindState {
@@ -73,12 +83,16 @@ function waitAnimationFrame(): Promise<void> {
 
 async function waitForMessageElement(
   columnRef: RefObject<HTMLDivElement | null>,
-  target: { readonly seq?: number; readonly messageId?: string },
+  target: ChatFindRevealTarget,
   isCancelled: () => boolean,
   maxFrames = 12,
+  revealTarget?: (target: ChatFindRevealTarget) => boolean,
 ): Promise<HTMLElement | null> {
   for (let i = 0; i < maxFrames; i += 1) {
     if (isCancelled()) return null;
+    if (i < 3) {
+      revealTarget?.(target);
+    }
     const container = columnRef.current;
     if (container !== null) {
       const found = findMessageElement(container, target);
@@ -100,12 +114,15 @@ export function useChatFind({
   sessionId,
   openState,
   hasMore,
+  virtualized = false,
   firstSeq,
   renderedCount,
+  renderedKey,
   scopeRef,
   columnRef,
   loadThrough,
   flushTailHydration,
+  revealTarget,
 }: UseChatFindOptions): ChatFindState {
   const [open, setOpen] = useState(false);
   const [query, setQueryState] = useState("");
@@ -140,10 +157,15 @@ export function useChatFind({
   activeIndexRef.current = activeIndex;
   const hasMoreRef = useRef(hasMore);
   hasMoreRef.current = hasMore;
+  const useBackendSearch = hasMore || virtualized;
+  const useBackendSearchRef = useRef(useBackendSearch);
+  useBackendSearchRef.current = useBackendSearch;
   const firstSeqRef = useRef(firstSeq);
   firstSeqRef.current = firstSeq;
+  const revealTargetRef = useRef(revealTarget);
+  revealTargetRef.current = revealTarget;
   const lastSessionIdRef = useRef(sessionId);
-  const lastRenderedCountRef = useRef(renderedCount);
+  const lastRenderedKeyRef = useRef(`${renderedCount}:${renderedKey ?? ""}`);
 
   const clearTransientTimer = useCallback(() => {
     if (transientClearTimerRef.current !== undefined && typeof window !== "undefined") {
@@ -271,7 +293,7 @@ export function useChatFind({
       clearTransientTimer();
       setJumping(false);
 
-      if (!hasMoreRef.current || domFallbackRef.current) {
+      if (!useBackendSearchRef.current || domFallbackRef.current) {
         // Path A (or degraded DOM fallback): pure DOM navigation + auto-expand.
         flushTailHydration();
         const container = columnRef.current;
@@ -322,7 +344,17 @@ export function useChatFind({
       }
 
       flushTailHydration();
-      const messageEl = await waitForMessageElement(columnRef, target, isCancelled);
+      const messageEl = await waitForMessageElement(
+        columnRef,
+        {
+          seq: target.seq,
+          ...(target.messageId !== undefined ? { messageId: target.messageId } : {}),
+          query: rawQuery,
+        },
+        isCancelled,
+        18,
+        revealTargetRef.current,
+      );
       if (isCancelled()) return;
       if (messageEl === null) {
         highlightVisibleDom(folded);
@@ -370,12 +402,12 @@ export function useChatFind({
     const myReqSeq = ++requestSeqRef.current;
     const prevCriteria = prevSearchCriteriaRef.current;
     const onlyHasMoreFlippedToFalse =
-      !hasMore &&
+      !useBackendSearch &&
       prevCriteria !== null &&
       prevCriteria.sessionId === sessionId &&
       prevCriteria.folded === folded &&
       prevCriteria.hasMore;
-    prevSearchCriteriaRef.current = { sessionId, folded, hasMore };
+    prevSearchCriteriaRef.current = { sessionId, folded, hasMore: useBackendSearch };
 
     if (!onlyHasMoreFlippedToFalse) {
       jumpSeqRef.current += 1;
@@ -394,7 +426,7 @@ export function useChatFind({
       return;
     }
 
-    if (!hasMore) {
+    if (!useBackendSearch) {
       // Path A: instant DOM search (<5ms, zero network round-trips).
       const priorTarget = onlyHasMoreFlippedToFalse
         ? resolveVirtualTarget(remoteHitsRef.current, activeIndexRef.current)
@@ -513,7 +545,7 @@ export function useChatFind({
   }, [
     open,
     query,
-    hasMore,
+    useBackendSearch,
     sessionId,
     columnRef,
     flushTailHydration,
@@ -521,18 +553,19 @@ export function useChatFind({
     highlightVisibleDom,
   ]);
 
-  // Keep highlights synced when rendered message count changes (streaming or on-demand page load)
+  // Keep highlights synced when rendered message count or virtual window changes
   // without resetting the user's current activeIndex or re-firing backend RPCs.
   useEffect(() => {
-    if (lastRenderedCountRef.current === renderedCount) return;
-    lastRenderedCountRef.current = renderedCount;
+    const nextRenderSig = `${renderedCount}:${renderedKey ?? ""}`;
+    if (lastRenderedKeyRef.current === nextRenderSig) return;
+    lastRenderedKeyRef.current = nextRenderSig;
     if (!openRef.current) return;
     const folded = foldFindQuery(queryRef.current);
     if (folded.length === 0) return;
     const container = columnRef.current;
     if (container === null) return;
 
-    if (!hasMoreRef.current || domFallbackRef.current) {
+    if (!useBackendSearchRef.current || domFallbackRef.current) {
       const matches = collectConversationMatches(container, folded);
       domMatchesRef.current = matches;
       const nextTotal = matches.length;
@@ -560,7 +593,7 @@ export function useChatFind({
           }
         : undefined,
     );
-  }, [renderedCount, columnRef, highlightOwner, highlightVisibleDom]);
+  }, [renderedCount, renderedKey, columnRef, highlightOwner, highlightVisibleDom]);
 
   const setQuery = useCallback((next: string) => {
     setQueryState(next);
@@ -689,9 +722,12 @@ export function useChatFind({
         {
           ...(targetSeq !== undefined ? { seq: targetSeq } : {}),
           ...(targetMessageId !== undefined ? { messageId: targetMessageId } : {}),
+          query: jump.query,
+          snippet: jump.snippet,
         },
         isCancelled,
         24,
+        revealTargetRef.current,
       );
       if (isCancelled() || messageEl === null) return;
 

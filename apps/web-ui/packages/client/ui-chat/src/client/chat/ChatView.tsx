@@ -983,16 +983,52 @@ export function ChatView({
     totalSize - ((lastItem?.end ?? scroll.scrollMargin) - scroll.scrollMargin),
   );
 
+  const revealFindTarget = useCallback(
+    (target: {
+      readonly seq?: number;
+      readonly messageId?: string;
+      readonly query?: string;
+      readonly snippet?: string;
+    }): boolean => {
+      const resolved = findMessageRevealTarget({
+        entries,
+        groupedView,
+        nodeStore,
+        messageId: target.messageId,
+        seq: target.seq,
+        query: target.query ?? "",
+        snippet: target.snippet ?? "",
+      });
+      if (resolved === null) return false;
+      if (resolved.turnToExpand !== undefined) {
+        actions.setTurnProcessOpen(
+          resolved.turnToExpand.turn,
+          resolved.turnToExpand.answerStep,
+          true,
+        );
+      }
+      if (resolved.groupKeyToExpand !== undefined) {
+        virtualUiState.setGroupOpen(resolved.groupKeyToExpand, true);
+      }
+      return scroll.revealRowByKey(resolved.rowKey, "center");
+    },
+    [actions, entries, groupedView, nodeStore, scroll, virtualUiState],
+  );
+
+  const virtualWindowKey = `${String(firstItem?.key ?? "")}:${String(lastItem?.key ?? "")}:${virtualItems.length}`;
   const find = useChatFind({
     sessionId,
     openState,
     hasMore,
+    virtualized: true,
     firstSeq,
     renderedCount: virtualItems.length,
+    renderedKey: virtualWindowKey,
     scopeRef: frameRef,
     columnRef: scroll.columnRef,
     loadThrough,
     flushTailHydration: () => {},
+    revealTarget: revealFindTarget,
   });
 
   return (

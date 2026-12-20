@@ -599,10 +599,11 @@ export function findMessageRevealTarget(input: {
   readonly groupedView: ConversationGroupedView<"chat"> | undefined;
   readonly nodeStore: ChatNodeStore;
   readonly messageId?: string | undefined;
+  readonly seq?: number | undefined;
   readonly query: string;
   readonly snippet: string;
 }): SemanticRevealResolution | null {
-  const { entries, groupedView, nodeStore, messageId, query, snippet } = input;
+  const { entries, groupedView, nodeStore, messageId, seq, query, snippet } = input;
 
   if (typeof messageId === "string" && messageId !== "") {
     let reasoningFallback: SemanticRevealResolution | null = null;
@@ -634,7 +635,40 @@ export function findMessageRevealTarget(input: {
         }
       }
     }
-    return reasoningFallback;
+    if (reasoningFallback !== null || seq === undefined) return reasoningFallback;
+  }
+
+  if (typeof seq === "number" && Number.isFinite(seq)) {
+    let reasoningFallback: SemanticRevealResolution | null = null;
+    for (const entry of entries) {
+      if (entry.kind === "node") {
+        const node = nodeStore.get(entry.key) as ChatNode | undefined;
+        if (node?.anchorSeq === seq) {
+          const match: SemanticRevealResolution = {
+            rowKey: chatRenderKey(entry),
+            turnToExpand: turnExpansionForNode(entry.key, nodeStore),
+          };
+          if (entry.groupPart !== "reasoning") return match;
+          reasoningFallback ??= match;
+        }
+      } else {
+        const group = groupedView?.groupSource(entry.key)?.getSnapshot();
+        if (group === undefined) continue;
+        for (const member of group.members) {
+          const node = nodeStore.get(member.key) as ChatNode | undefined;
+          if (node?.anchorSeq === seq) {
+            const match: SemanticRevealResolution = {
+              rowKey: chatRenderKey(entry),
+              turnToExpand: turnExpansionForNode(member.key, nodeStore),
+              groupKeyToExpand: entry.key,
+            };
+            if (member.groupPart !== "reasoning") return match;
+            reasoningFallback ??= match;
+          }
+        }
+      }
+    }
+    if (reasoningFallback !== null) return reasoningFallback;
   }
 
   const tokens = normalizeSearchText(query)

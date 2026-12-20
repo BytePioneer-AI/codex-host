@@ -1819,6 +1819,8 @@ export class AppServerHost {
           this.#clearDelegatedActivity(threadId);
         for (const entry of this.#officialPendingInteractionKinds.values())
           this.#clearDelegatedActivity(entry.threadId);
+        for (const threadId of this.#client.pendingNativeInteractionThreadIds())
+          this.#clearDelegatedActivity(threadId);
         this.#activeOfficialTurns.clear();
         this.#announcedOfficialThreadIds.clear();
         this.#threadPins?.invalidate();
@@ -2433,10 +2435,26 @@ export class AppServerHost {
       options.externalOnly ? options.sharedThreads : undefined,
     );
     const unregisterDelegationApi = options.onDelegationApi?.(this.#delegationApi);
-    this.#unsubscribeDelegatedThreadActivity =
+    const stopSharedActivity =
       options.delegatedThreadActivity?.subscribe((threadId) => {
         this.clientEvents.changed(threadId, DELEGATED_THREAD_ACTIVITY_METHOD);
       }) ?? (() => {});
+    const stopLocalInteractionSync = options.delegatedThreadActivity
+      ? this.clientEvents.subscribe((event) => {
+          if (
+            event.type === "changed" &&
+            (event.method === "codexhost/thread/questions/updated" ||
+              event.method === "serverRequest/resolved") &&
+            !this.#externalRuntime.get(event.threadId)
+          ) {
+            this.#syncOfficialDelegatedActivity(event.threadId);
+          }
+        })
+      : () => {};
+    this.#unsubscribeDelegatedThreadActivity = () => {
+      stopSharedActivity();
+      stopLocalInteractionSync();
+    };
     this.#unregisterDelegationApi =
       typeof unregisterDelegationApi === "function" ? unregisterDelegationApi : undefined;
     this.#turnProjection = new ExternalTurnProjection({

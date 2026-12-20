@@ -6,6 +6,8 @@ import { MappingStore } from "@codexhost/mapping-store";
 import type { JsonObject } from "@codexhost/protocol-core";
 import {
   DELEGATED_THREAD_ACTIVITY_METHOD,
+  harnessIdSchema,
+  hostThreadIdSchema,
   type ClientChannelEvent,
 } from "@codexhost/shared-contracts";
 import {
@@ -228,6 +230,120 @@ describe("delegated child activity across Host connections", () => {
       viewer.host.close();
       owner.host.close();
       await Promise.allSettled([viewer.running, owner.running]);
+      await mappingStore.close();
+      rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it("clears externalOnly official delegated activity on local Skip and backend stop", async () => {
+    const activity = new DelegatedThreadActivity();
+    const directory = mkdtempSync(path.join(tmpdir(), "delegated-thread-external-only-"));
+    const mappingStore = new MappingStore({ directory });
+    await mappingStore.initialize();
+    const childThreadId = "official-delegated-child";
+    await mappingStore.createDelegation({
+      delegationId: hostThreadIdSchema.parse("del-official-1"),
+      parentHostThreadId: hostThreadIdSchema.parse("parent-thread-1"),
+      childHostThreadId: hostThreadIdSchema.parse(childThreadId),
+      sourceHarnessId: harnessIdSchema.parse("codex"),
+      targetHarnessId: harnessIdSchema.parse("codex"),
+      taskDigest: "a".repeat(64),
+    });
+    const host = createFixture({
+      externalOnly: true,
+      delegatedThreadActivity: activity,
+      mappingStore,
+      mappingStoreDirectory: directory,
+      closeMappingStoreOnExit: false,
+    });
+    try {
+      const official = new JsonLineCollector(host.official.stdin);
+      host.official.stdin.on("data", () => {
+        for (const request of official.messages.splice(0)) {
+          if (request.id === undefined) continue;
+          const result =
+            request.method === "initialize"
+              ? { userAgent: "fixture" }
+              : request.method === "thread/turns/list" || request.method === "thread/queue/list"
+                ? { data: [], nextCursor: null }
+                : {
+                    thread: {
+                      id: childThreadId,
+                      cwd: "/synthetic",
+                      modelProvider: "openai",
+                      name: childThreadId,
+                      createdAt: 1,
+                      updatedAt: 2,
+                      status: { type: "idle", activeFlags: [] },
+                      turns: [],
+                    },
+                  };
+          writeRequest(host.official.stdout, { id: request.id, result });
+        }
+      });
+
+      await vi.waitFor(() => host.mappingStore.listThreads());
+      // Wake the lazy official runtime connection on externalOnly Host.
+      await host.host.handleClientRequest("thread/read", { threadId: childThreadId });
+
+      // 1. Official async question arrives on externalOnly Host -> shared activity shows question.
+      writeRequest(host.official.stdout, {
+        method: "item/completed",
+        params: {
+          threadId: childThreadId,
+          turnId: "turn-1",
+          item: {
+            id: "call-question",
+            type: "agentMessage",
+            delivery: "async",
+            text: "Choose a direction\n- Keep\n- Replace",
+            questions: [{ title: "Choose a direction", options: ["Keep", "Replace"] }],
+          },
+        },
+      });
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toEqual({ running: true, pendingKind: "question" });
+      });
+
+      // Skipping the native async question locally emits codexhost/thread/questions/updated
+      // without observeNativeMessage; shared activity must clear pendingKind immediately.
+      const snapshot = await host.host.clientSnapshot(childThreadId);
+      const pending = snapshot.interactions[0];
+      expect(pending?.requestId).toBeTruthy();
+      const questionId = JSON.stringify(["request_user_input_async", "call-question", 0]);
+
+      const skipReply = await host.host.respondClient({
+        epoch: host.host.clientEvents.epoch,
+        threadId: childThreadId,
+        requestId: pending!.requestId,
+        result: { answers: { [questionId]: { answers: [] } } },
+      });
+      expect(skipReply.resolved).toBe(true);
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toBeUndefined();
+      });
+
+      // 2. Official blocking interaction arrives and then backend stops -> activity is cleared.
+      writeRequest(host.official.stdout, {
+        id: "srv-req-1",
+        method: "item/tool/requestUserInput",
+        params: {
+          threadId: childThreadId,
+          turnId: "turn-2",
+          questions: [{ id: "q2", header: "Confirm", question: "Continue?" }],
+        },
+      });
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toEqual({ running: true, pendingKind: "question" });
+      });
+
+      host.official.emit("exit", 0, null);
+      await vi.waitFor(() => {
+        expect(activity.get(childThreadId)).toBeUndefined();
+      });
+    } finally {
+      host.host.close();
+      await Promise.allSettled([host.running]);
       await mappingStore.close();
       rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }

@@ -51,12 +51,19 @@ export function comparableDesktopPath(value: string, platform: NodeJS.Platform):
 }
 
 function canonicalExistingPath(value: string, platform: NodeJS.Platform): string | undefined {
-  try {
-    const resolved = realpathSync(value);
-    return platform === "win32" ? stripWindowsExtendedPrefix(resolved) : resolved;
-  } catch {
-    return undefined;
+  const candidates =
+    platform === "win32" && value.startsWith("\\\\?\\")
+      ? [stripWindowsExtendedPrefix(value), value]
+      : [value];
+  for (const candidate of candidates) {
+    try {
+      const resolved = realpathSync.native(candidate);
+      return platform === "win32" ? stripWindowsExtendedPrefix(resolved) : resolved;
+    } catch {
+      // Retry with the verbatim extended-length path when MAX_PATH rejects the stripped form.
+    }
   }
+  return undefined;
 }
 
 function sameDesktopPath(left: string, right: string, platform: NodeJS.Platform): boolean {

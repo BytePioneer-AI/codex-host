@@ -30,13 +30,15 @@ interface MediaResource {
   readonly version: string;
 }
 
+type MediaReadError = "media.notFound" | "media.readFailed";
+
 interface MediaInjected {
   readonly kind: (typeof MEDIA_PREVIEWS)[number]["kind"];
   readonly source: (
     address: string,
     revision: number,
     signal: AbortSignal,
-  ) => Promise<MediaResource>;
+  ) => Promise<MediaResource | MediaReadError>;
 }
 
 type MediaProps = DocumentPreviewProps & PropsLocale<"codexhostImport"> & MediaInjected;
@@ -74,7 +76,10 @@ export function registerMediaPreview(ctx: Context): void {
                     file.path,
                     signal,
                   );
-                  if (!meta.ok) throw new Error(meta.error.message);
+                  if (!meta.ok)
+                    return meta.error.code === "workspace-file/not-found"
+                      ? "media.notFound"
+                      : "media.readFailed";
                   const query = new URLSearchParams({
                     sessionId: file.sessionId,
                     path: file.path,
@@ -114,7 +119,9 @@ function MediaPlayer({
   readonly request: Extract<DocumentPreviewProps["content"], { kind: "renderer" }>;
 }): ReactNode {
   const [media, setMedia] = useState<MediaResource>();
-  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const [state, setState] = useState<
+    "loading" | "ready" | MediaReadError | "audio.failed" | "video.failed"
+  >("loading");
   const player = useRef<HTMLMediaElement | null>(null);
   const settled = useRef(request);
   useLayoutEffect(() => {
@@ -123,14 +130,15 @@ function MediaPlayer({
   useEffect(() => {
     const controller = new AbortController();
     void source(resourceAddress, request.revision, controller.signal)
+      .catch((): MediaReadError => "media.readFailed")
       .then((value) => {
-        if (!controller.signal.aborted) setMedia(value);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setState("failed");
+        if (controller.signal.aborted) return;
+        if (typeof value === "string") {
+          setState(value);
           settled.current.failed();
+          return;
         }
+        setMedia(value);
       });
     return () => controller.abort();
   }, [resourceAddress, source, request.revision]);
@@ -152,7 +160,7 @@ function MediaPlayer({
     if (media) settled.current.loaded(media.version);
   };
   const failed = () => {
-    setState("failed");
+    setState(kind === "audio" ? "audio.failed" : "video.failed");
     settled.current.failed();
   };
   return (
@@ -167,10 +175,10 @@ function MediaPlayer({
           {kind === "audio" ? t("audio.loading") : t("video.loading")}
         </p>
       )}
-      {state === "failed" ? (
+      {state !== "loading" && state !== "ready" ? (
         <div className={css.failure}>
           <p className={css.status} role="alert">
-            {kind === "audio" ? t("audio.failed") : t("video.failed")}
+            {t(state)}
           </p>
           <Button variant="outline" size="sm" onClick={request.reload}>
             {t("video.retry")}

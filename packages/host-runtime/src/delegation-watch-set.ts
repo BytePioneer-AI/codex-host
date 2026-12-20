@@ -193,7 +193,7 @@ export function formatSetNotice(record: PersistedWatchSet) {
       const watchCommand = `codexhost thread watch ${target}`;
       const note =
         m.state === "needsInput"
-          ? `Read the question with \`codexhost thread read ${target}\`. The user can see and answer it in that Thread, so do not ask the user the same Question again in a message or with a tool. If the task or earlier user replies already determine the answer, use \`codexhost thread answer ${target} --interaction ${commandArg(m.interactionId!)} --answers-file <file>\` and run \`${watchCommand}\` again. Otherwise, briefly tell the user the Question is waiting there and run \`${watchCommand} --skip-question ${commandArg(m.interactionId!)}\`.`
+          ? `Read the question with \`codexhost thread read ${target}\`. The user can see and answer it in that Thread, so do not ask the user the same Question again in a message or with a tool. If the task or earlier user replies already determine the answer, use \`codexhost thread answer ${target} --interaction ${commandArg(m.interactionId!)} --answers-file <file>\` and run \`${watchCommand}\` again. Otherwise, briefly tell the user the Question is waiting there and run \`${watchCommand} --skip-question ${commandArg(m.interactionId!)}\`. Add \`--skip-question <id>\` for each other Question that \`thread read\` shows the user still needs to answer.`
           : m.note;
       return { ...m, outcome: m.state, note };
     }),

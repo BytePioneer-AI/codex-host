@@ -212,6 +212,10 @@ function duration(milliseconds: number): string {
     : `${Math.round(milliseconds / 60_000)} min`;
 }
 
+function reportedSkips(watch: Watch): Pick<ThreadWatchResult, "skipQuestions"> {
+  return watch.skipQuestions?.length ? { skipQuestions: [...watch.skipQuestions] } : {};
+}
+
 function noticeNote(watch: Watch, graceMs: { local: number; remote: number }): string | undefined {
   switch (watch.outcome) {
     case "needsInput": {
@@ -221,11 +225,19 @@ function noticeNote(watch: Watch, graceMs: { local: number; remote: number }): s
         : "";
       const ref = watch.hostId ? remoteThreadLink(watch.threadId, watch.hostId) : watch.threadId;
       const answerTarget = watch.hostId ? ref : "<thread>";
-      const watchCommand = `codexhost thread watch ${commandArg(ref)}`;
+      const watchCommand = (questions: readonly string[]) =>
+        [
+          `codexhost thread watch ${commandArg(ref)}`,
+          ...questions.map(
+            (id) => `--skip-question${id.startsWith("--") ? "=" : " "}${commandArg(id)}`,
+          ),
+        ].join(" ");
+      const skipped = watch.skipQuestions ?? [];
+      const afterAnswer = watchCommand(skipped);
       const rearm = watch.interactionId
-        ? `run \`${watchCommand} --skip-question ${commandArg(watch.interactionId)}\`.`
-        : `run \`${watchCommand}\` after they answer.`;
-      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}'. The user can see and answer it in that Thread, so do not ask the user the same Question again in a message or with a tool. If the task or earlier user replies already determine the answer, use 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>' and run \`${watchCommand}\` again. Otherwise, briefly tell the user the Question is waiting there and ${rearm}`;
+        ? `run \`${watchCommand([...new Set([...skipped, watch.interactionId])])}\`. Add \`--skip-question <id>\` for each other Question that \`thread read\` shows the user still needs to answer.`
+        : `run \`${afterAnswer}\` after they answer.`;
+      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}'. The user can see and answer it in that Thread, so do not ask the user the same Question again in a message or with a tool. If the task or earlier user replies already determine the answer, use 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>' and run \`${afterAnswer}\` again. Otherwise, briefly tell the user the Question is waiting there and ${rearm}`;
     }
     case "timedOut":
       return `Not stopped after ${duration(watch.timeoutMs)}; run 'codexhost thread watch' again to keep waiting.`;
@@ -843,15 +855,19 @@ export class DelegationWatchService {
       timeoutMs: input.timeoutMs,
     };
     if (terminal(target.status)) return { ...result, state: "alreadyTerminal" };
+    const pendingQuestions = target.pendingQuestions ?? [];
+    const hasUnskippedQuestion = (skipQuestions?: string[]) =>
+      pendingQuestions.some((q) => !skipQuestions?.includes(q.interactionId));
     // Return immediately if any pending Question is outside the requested skip list.
-    if (target.pendingQuestions?.some((q) => !input.skipQuestions?.includes(q.interactionId))) {
+    if (hasUnskippedQuestion(input.skipQuestions)) {
       for (const watch of [...this.#watches]) {
         if (
           !watch.barrier &&
           watch.state === "watching" &&
           watch.hostId === hostId &&
           watch.threadId === input.threadId &&
-          watch.notifyThreadId === input.notifyThreadId
+          watch.notifyThreadId === input.notifyThreadId &&
+          hasUnskippedQuestion(watch.skipQuestions)
         )
           this.#remove(watch);
       }
@@ -859,30 +875,55 @@ export class DelegationWatchService {
       return {
         ...result,
         state: "alreadyNeedsInput",
-        pendingQuestions: target.pendingQuestions,
+        pendingQuestions,
       };
     }
-    const existing = this.#watching(input.threadId, input.notifyThreadId, hostId);
-    if (existing) return { ...result, state: "watching", timeoutMs: existing.timeoutMs };
+    const requestedSkips = [...new Set(input.skipQuestions)];
+    const findActiveWatch = () => this.#watching(input.threadId, input.notifyThreadId, hostId);
+    while (findActiveWatch()) {
+      const reused = await this.#enqueue(async (): Promise<ThreadWatchResult | undefined> => {
+        const existing = findActiveWatch();
+        if (!existing) return;
+        const previousSkips = existing.skipQuestions;
+        if (requestedSkips.some((id) => !previousSkips?.includes(id))) {
+          existing.skipQuestions = [...new Set([...(previousSkips ?? []), ...requestedSkips])];
+          try {
+            await this.#store?.save(persisted(existing));
+          } catch (error) {
+            if (previousSkips) existing.skipQuestions = previousSkips;
+            else delete existing.skipQuestions;
+            throw new DelegationControlError(
+              "INTERNAL_ERROR",
+              `Could not persist Thread watch: ${errorMessage(error)}`,
+            );
+          }
+        }
+        return {
+          ...result,
+          state: "watching",
+          timeoutMs: existing.timeoutMs,
+          ...reportedSkips(existing),
+        };
+      });
+      if (reused) return reused;
+    }
     const now = Date.now();
-    await this.#add(
-      {
-        id: randomUUID(),
-        ...(hostId ? { hostId } : {}),
-        ...(input.skipQuestions?.length ? { skipQuestions: [...input.skipQuestions] } : {}),
-        threadId: input.threadId,
-        notifyThreadId: input.notifyThreadId,
-        state: "watching",
-        registeredAt: new Date(now).toISOString(),
-        timeoutMs: input.timeoutMs,
-        deadline: now + input.timeoutMs,
-        nextObserveAt: now + (hostId ? this.#remotePollIntervalMs : this.#pollIntervalMs),
-        nudgeEpoch: 0,
-        ...(target.title ? { title: target.title } : {}),
-      },
-      "Could not persist Thread watch",
-    );
-    return { ...result, state: "watching" };
+    const watch: Watch = {
+      id: randomUUID(),
+      ...(hostId ? { hostId } : {}),
+      ...(requestedSkips.length ? { skipQuestions: requestedSkips } : {}),
+      threadId: input.threadId,
+      notifyThreadId: input.notifyThreadId,
+      state: "watching",
+      registeredAt: new Date(now).toISOString(),
+      timeoutMs: input.timeoutMs,
+      deadline: now + input.timeoutMs,
+      nextObserveAt: now + (hostId ? this.#remotePollIntervalMs : this.#pollIntervalMs),
+      nudgeEpoch: 0,
+      ...(target.title ? { title: target.title } : {}),
+    };
+    await this.#add(watch, "Could not persist Thread watch");
+    return { ...result, state: "watching", ...reportedSkips(watch) };
   }
 
   /**
@@ -1933,7 +1974,7 @@ export class DelegationWatchService {
       timeoutMs,
     };
     const existing = this.#watching(threadId, notifyThreadId);
-    if (existing) return { ...result, timeoutMs: existing.timeoutMs };
+    if (existing) return { ...result, timeoutMs: existing.timeoutMs, ...reportedSkips(existing) };
     const now = Date.now();
     const watch: Watch = {
       id: randomUUID(),

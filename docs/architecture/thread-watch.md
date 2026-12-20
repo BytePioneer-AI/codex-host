@@ -10,7 +10,7 @@
 
 - 只有两个 Thread：被观察的 Thread 和被通知的 Thread。与委派的父子关系无关，任意两个不同的 Thread 都可以。
 - 一次性。被观察 Thread 停下、出现未跳过的待答题，或 watch 到期，哪个先到就通知一次，随后 watch 消失。换了一个仍在运行的 Turn 不会通知。`thread unwatch` 在不停下被观察 Thread 的情况下删除 watch（见[摘除](#摘除thread-unwatch)）；主动 `thread cancel` 成功接受取消请求时，会删除被取消 Thread 上的全部 watch（含内存和存盘记录），不再投递其通知。取消失败或返回 `cancelled=false` 时保留 watch；想继续等就再注册一次。
-- 每次注册各自兑现。同一对 Thread 仍在观察中时重复注册，若返回已有的 watch，则沿用它的期限和跳过列表。该 watch 已停下、通知仍在待送达时再次注册（例如 Thread 又开始了新一轮），会新建一个 watch 观察下一次停下，旧通知照常送达。
+- 每次注册各自兑现。同一对 Thread 重复注册时，若复用仍在观察中的 watch，则沿用原期限，将新传入的跳过列表与已有列表合并去重。该 watch 已停下、通知仍在待送达时再次注册（例如 Thread 又开始了新一轮），会新建一个 watch 观察下一次停下，旧通知照常送达。
 - 通知只报告执行状态：Thread 链接和结果，不注明 Turn；同一 Thread 不同轮次的结果以 `thread read` 读到的为准。通知不包含会话正文或摘要，也不代表工作被验收。接收方应自行 `thread read`。
 
 ## 通知格式
@@ -75,9 +75,9 @@ EOF
 
 默认观察 29 分钟，`--timeout-ms` 可调整；到期报告 `timedOut`，需要继续等待时再注册一次。
 
-注册和轮询都优先判断终态。已是终态时返回 `alreadyTerminal` 或报告终态结果。非终态 Thread 若有任何未跳过的待答题，注册时返回 `alreadyNeedsInput` 和 `pendingQuestions`，观察时报告 `needsInput`。这两种即时返回都不注册，也不发通知。
+注册和轮询都优先判断终态。已是终态时返回 `alreadyTerminal` 或报告终态结果。非终态 Thread 若有任何未跳过的待答题，注册时返回 `alreadyNeedsInput` 和 `pendingQuestions`，观察时报告 `needsInput`。这两种即时返回都不新建 watch。返回 `alreadyNeedsInput` 时，Host 只移除同一对 Thread 中会重复报告当前待答题的 watch，已跳过全部当前待答题的 watch 继续观察。
 
-单路 `thread watch` 可重复传入 `--skip-question <interactionId>`。当前待答题都在列表中时，可在用户回答前注册，等待终态、列表外的问题或到期。跳过列表随 watch 保存在本机，重启恢复或改绑接收方时继续使用。配对 Peer 的题目由本机按同一规则判断。`thread watch-all` 结算为待答时，也可以对该成员重新注册单路 watch。
+单路 `thread watch` 可重复传入 `--skip-question <interactionId>`。当前待答题都在列表中时，可在用户回答前注册，等待终态、列表外的问题或到期。注册成功时，若实际生效的跳过列表非空，响应会带上 `skipQuestions`，新建和复用的 watch 都适用。跳过列表随 watch 保存在本机，重启恢复或改绑接收方时继续使用。配对 Peer 的题目由本机按同一规则判断。`thread watch-all` 结算为待答时，也可以对该成员重新注册单路 watch。
 
 问题请求本身来自结构化原生请求，读取与回答方式见[委派问题交互](delegation-questions.md)；题目不改变 Thread 的实际执行状态。异步题可以在 Thread 空闲时仍待答；此时终态优先，调用方应在收到终态通知或 `alreadyTerminal` 后 read，查看并处理仍未答的题目。
 

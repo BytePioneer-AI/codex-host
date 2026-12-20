@@ -126,6 +126,12 @@ describe("delegation CLI", () => {
     if (`${group} ${command}` === "thread answer") {
       expect(text).toContain("Do not ask the user the same Question again");
     }
+    if (`${group} ${command}` === "thread watch") {
+      expect(text).toContain("combines the existing and requested skip lists");
+      expect(text).toContain(
+        "alreadyNeedsInput keeps any existing watch that skips every pending Question",
+      );
+    }
     if (`${group} ${command}` === "thread watch-all") {
       expect(text).toContain("delegate start --watch false");
     }
@@ -981,21 +987,23 @@ describe("delegation CLI", () => {
   });
 
   it.each([
-    { skipOptions: [], skipQuestions: [] },
-    {
-      skipOptions: ["--skip-question", "q-1", "--skip-question=--q-2"],
-      skipQuestions: ["q-1", "--q-2"],
-    },
+    { format: "compact", skip: false },
+    { format: "compact", skip: true },
+    { format: "json", skip: true },
   ])(
-    "watches a Thread for the caller with the default timeout and skipped Questions $skipQuestions",
-    async ({ skipOptions, skipQuestions }) => {
-      const fetchImpl = successfulFetch({
+    "watches a Thread for the caller with format=$format and skip=$skip",
+    async ({ format, skip }) => {
+      const requested = skip ? { skipQuestions: ["q-1", "--q-2"] } : {};
+      const effective = skip ? { skipQuestions: ["q-0", "q-1", "--q-2"] } : {};
+      const response = {
         threadId: "child",
         notifyThreadId: "caller",
         state: "watching",
         status: "running",
         timeoutMs: 1_740_000,
-      });
+        ...effective,
+      };
+      const fetchImpl = successfulFetch(response);
       const output = new PassThrough();
       expect(
         await runDelegationCli({
@@ -1004,8 +1012,8 @@ describe("delegation CLI", () => {
             "watch",
             "codex://threads/child",
             "--format",
-            "compact",
-            ...skipOptions,
+            format,
+            ...(skip ? ["--skip-question", "q-1", "--skip-question=--q-2"] : []),
           ],
           environment: {
             [DELEGATION_RUNTIME_ENDPOINT_ENV]: "http://127.0.0.1:4321",
@@ -1022,15 +1030,20 @@ describe("delegation CLI", () => {
         threadId: "child",
         notifyThreadId: "caller",
         timeoutMs: 1_740_000,
-        ...(skipQuestions.length ? { skipQuestions } : {}),
+        ...requested,
       });
-      expect(JSON.parse(outputText(output))).toEqual({
-        thread: "codex://threads/child",
-        notify: "codex://threads/caller",
-        state: "watching",
-        status: "running",
-        timeoutMs: 1_740_000,
-      });
+      expect(JSON.parse(outputText(output))).toEqual(
+        format === "json"
+          ? response
+          : {
+              thread: "codex://threads/child",
+              notify: "codex://threads/caller",
+              state: "watching",
+              status: "running",
+              timeoutMs: 1_740_000,
+              ...effective,
+            },
+      );
     },
   );
 

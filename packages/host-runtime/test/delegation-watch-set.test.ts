@@ -572,6 +572,7 @@ it.each([undefined, "remote-peer:peer"])(
         `thread answer ${target} --interaction q --answers-file`,
         "do not ask the user the same Question",
         `\`codexhost thread watch ${target} --skip-question q\``,
+        "Add `--skip-question <id>` for each other Question",
       ])
         expect(message).toContain(line);
       expect(message).not.toContain("{");

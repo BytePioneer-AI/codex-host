@@ -336,9 +336,9 @@
   --acct-action-col: 28px;
   --acct-col-gap: 20px;
   --account-border: light-dark(rgb(13 13 13 / 9.5%), rgb(255 255 255 / 10%));
-  --account-surface: light-dark(#ffffff, #222225);
-  --account-head: light-dark(#fafafa, #1c1c1f);
-  --account-row-hover: light-dark(#f7f8fa, #27272c);
+  --account-surface: light-dark(#ffffff, var(--settings-panel));
+  --account-head: light-dark(#fafafa, var(--settings-inset));
+  --account-row-hover: light-dark(#f7f8fa, var(--settings-surface));
   --account-muted: light-dark(#666670, #9c9ca6);
   --account-rail: light-dark(rgb(13 13 13 / 8.5%), rgb(255 255 255 / 11%));
   --account-rail-active: light-dark(#16784a, #4ade80);
@@ -1564,7 +1564,7 @@
 
 .accounts-popover__confirm-danger {
   border: 0;
-  background: var(--settings-danger);
+  background: light-dark(#b42318, #dc2626);
   color: #ffffff;
 }
 
@@ -2385,6 +2385,12 @@
   }
 }
 
+@media (max-width: 640px), (pointer: coarse) {
+  .settings-credential-dialog input {
+    font-size: 16px;
+  }
+}
+
 @media (pointer: coarse) {
   .settings-account-toolbar input[type="search"],
   .accounts-cmd__input {
@@ -2468,7 +2474,8 @@
 @media (prefers-reduced-motion: reduce) {
   .accounts-popover,
   .accounts-cmd-dialog,
-  .settings-account-login-banner__dot {
+  .settings-account-login-banner__dot,
+  .settings-account-refresh-slot-btn[data-loading="true"] svg {
     animation: none;
   }
 

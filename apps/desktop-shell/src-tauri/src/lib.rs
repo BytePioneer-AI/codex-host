@@ -2529,6 +2529,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn declares_window_chrome_for_loopback_and_remote_origins_with_ports() {
+        let capabilities: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/window-chrome.json")).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert_eq!(capabilities["webviews"], serde_json::json!([crate::MAIN]));
+        assert_eq!(capabilities["local"], serde_json::json!(true));
+        let urls: Vec<tauri::utils::acl::RemoteUrlPattern> =
+            serde_json::from_value::<Vec<String>>(capabilities["remote"]["urls"].clone())
+                .unwrap()
+                .into_iter()
+                .map(|pattern| pattern.parse().unwrap())
+                .collect();
+        for origin in [
+            "http://127.0.0.1:4400/",
+            "http://localhost:4400/",
+            "http://peer.example/",
+            "https://peer.example/",
+            "https://peer.example:8443/",
+        ] {
+            let parsed = Url::parse(origin).unwrap();
+            assert!(
+                urls.iter().any(|pattern| pattern.test(&parsed)),
+                "window-chrome remote.urls must match {origin}"
+            );
+        }
+        assert!(
+            config["app"]["security"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "window-chrome"),
+            "tauri.conf.json must enable the window-chrome capability"
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn keeps_the_dock_icon_for_badge_modes_while_the_main_window_is_hidden() {

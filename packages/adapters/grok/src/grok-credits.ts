@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { commandInvocation } from "@codexhost/harness-discovery";
 import type { HarnessAccountSnapshot, HarnessLocalizations } from "@codexhost/shared-contracts";
 import os from "node:os";
 import path from "node:path";
+
+import { resolveGrokExecutable } from "./command.js";
 
 export const GROK_CREDITS_ENDPOINT = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 /** The native CLI reads the subscription name from here (`subscription_tier_display`). */
@@ -25,6 +29,7 @@ export interface GrokCreditsSnapshot {
 }
 
 export interface FetchGrokCreditsInput {
+  command?: string;
   environment?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   now?: Date;
@@ -188,6 +193,76 @@ function selectAccessToken(
   return null;
 }
 
+/** Unified Grok Build owns the sign-in. Never forward its credentials to xAI billing. */
+async function unifiedAccount(
+  auth: unknown,
+  environment: NodeJS.ProcessEnv,
+  input: FetchGrokAccountInput,
+): Promise<HarnessAccountSnapshot | null> {
+  if (
+    input.signal?.aborted ||
+    !isRecord(auth) ||
+    !Object.values(auth).some(
+      (entry) =>
+        isRecord(entry) &&
+        entry.auth_mode === "oidc" &&
+        entry.oidc_issuer === "https://cursor.com" &&
+        entry.api_origin === "https://api2.cursor.sh",
+    )
+  )
+    return null;
+
+  const executable = resolveGrokExecutable({
+    environment,
+    ...(input.command ? { command: input.command } : {}),
+  });
+  const env = { ...environment };
+  for (const name of Object.keys(env)) {
+    if (/^CODEXHOST_(CLIENT|RUNTIME)_/iu.test(name)) delete env[name];
+  }
+  const invocation = commandInvocation(executable, ["usage", "--json"], env);
+  const output = await new Promise<string>((resolve, reject) => {
+    const child = execFile(
+      invocation.command,
+      invocation.arguments,
+      {
+        cwd: os.homedir(),
+        env,
+        encoding: "utf8",
+        timeout: REQUEST_TIMEOUT_MS,
+        maxBuffer: 64 * 1024,
+        windowsHide: true,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+        signal: input.signal,
+      },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    );
+    child.stdin?.end();
+  });
+  const usage: unknown = JSON.parse(output);
+  if (!isRecord(usage) || usage.status !== "ok" || usage.partialFailure != null) return null;
+  const { usedPercent, period, resetsAt } = usage;
+  if (
+    typeof usedPercent !== "number" ||
+    !Number.isFinite(usedPercent) ||
+    usedPercent < 0 ||
+    usedPercent > 100 ||
+    (period !== "weekly" && period !== "monthly") ||
+    typeof resetsAt !== "string" ||
+    !/(?:Z|[+-]\d\d:\d\d)$/iu.test(resetsAt) ||
+    !(Date.parse(resetsAt) > (input.now?.getTime() ?? Date.now()))
+  )
+    return null;
+  const plan =
+    input.includePlan === false
+      ? undefined
+      : parseGrokPlan({ subscription_tier_display: usage.plan });
+  return {
+    credits: { usedPercent, periodType: period, resetsAt },
+    ...(plan ? { plan } : {}),
+  };
+}
+
 export async function fetchGrokAccount(
   input: FetchGrokAccountInput = {},
 ): Promise<HarnessAccountSnapshot | null> {
@@ -205,8 +280,9 @@ export async function fetchGrokAccount(
     const raw = input.readAuthFile
       ? await input.readAuthFile(authPath)
       : await readFile(authPath, "utf8");
-    const token = selectAccessToken(JSON.parse(raw) as unknown, now);
-    if (!token) return null;
+    const auth: unknown = JSON.parse(raw);
+    const token = selectAccessToken(auth, now);
+    if (!token) return await unifiedAccount(auth, environment, input);
     const fetchImpl = input.fetch ?? fetch;
     const request = (url: string, timeoutMs: number): Promise<Response> =>
       fetchImpl(url, {

@@ -1660,10 +1660,12 @@ export class GrokAdapter implements HarnessAdapter {
   #creditsRefresh: Promise<GrokCreditsSnapshot | null> | null = null;
   #creditsGeneration = 0;
   readonly #accountAbort = new AbortController();
+  readonly #quotaCommand: string | undefined;
 
   constructor(options: GrokAdapterOptions = {}, dependencies?: GrokAdapterDependencies) {
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
     this.#environment = options.environment;
+    this.#quotaCommand = options.command;
     this.sessionImport = new GrokSessionImport(options.environment);
     this.usageStatistics = createGrokUsageStatistics(options.environment ?? process.env);
     this.#toolOutputLimit = options.toolOutputLimit ?? DEFAULT_GROK_TOOL_OUTPUT_LIMIT;
@@ -1675,13 +1677,15 @@ export class GrokAdapter implements HarnessAdapter {
     this.#fetchCredits =
       this.#dependencies.fetchCredits ??
       ((input) =>
-        fetchGrokCredits(
-          input.environment
+        fetchGrokCredits({
+          ...(options.command ? { command: options.command } : {}),
+          ...(input.environment
             ? { environment: input.environment }
             : this.#environment
               ? { environment: this.#environment }
-              : {},
-        ));
+              : {}),
+          signal: this.#accountAbort.signal,
+        }));
     this.#authCapability = new GrokAuthCapability({
       environment: () => ({ ...process.env, ...this.#environment }),
       ...(options.authSlotsDir ? { authSlotsDir: options.authSlotsDir } : {}),
@@ -1741,6 +1745,7 @@ export class GrokAdapter implements HarnessAdapter {
     if (this.#closePromise) return null;
     const effectiveEnv = await this.#effectiveEnvironment();
     const account = await (this.#dependencies.fetchAccount ?? fetchGrokAccount)({
+      ...(this.#quotaCommand ? { command: this.#quotaCommand } : {}),
       ...(effectiveEnv ? { environment: effectiveEnv } : {}),
       signal: this.#accountAbort.signal,
     });

@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -43,6 +46,78 @@ describe("Grok account discovery", () => {
           JSON.stringify({ config: { creditUsagePercent: 0, currentPeriod: { type: "WEEKLY" } } }),
         ),
     ),
+  });
+
+  it("reads unified plan usage via the selected Grok CLI without sending its token to xAI", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "grok usage "));
+    try {
+      const input = fixture();
+      const resetsAt = zeroUsageConfig.currentPeriod.end;
+      const unified = {
+        oidc_issuer: "https://cursor.com",
+        api_origin: "https://api2.cursor.sh",
+        auth_mode: "oidc",
+        key: "fixture-only",
+      };
+      await writeFile(path.join(home, "auth.json"), JSON.stringify({ unified }));
+      const command = path.join(home, process.platform === "win32" ? "grok.cmd" : "grok");
+      const script = path.join(home, "fixture.cjs");
+      await writeFile(
+        command,
+        process.platform === "win32"
+          ? `@"${process.execPath}" "${script}" %*\r\n`
+          : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      await writeFile(
+        script,
+        `
+        if (process.argv.slice(2).join(" ") !== "usage --json" || process.env.CODEXHOST_RUNTIME_TOKEN) process.exit(1);
+        console.log(process.env.FIXTURE_USAGE);
+      `,
+      );
+      const options = {
+        command,
+        environment: {
+          GROK_HOME: home,
+          CODEXHOST_RUNTIME_TOKEN: "fixture-runtime",
+          FIXTURE_USAGE: JSON.stringify({
+            status: "ok",
+            period: "weekly",
+            usedPercent: 12.5027,
+            resetsAt,
+            plan: " Premium ",
+            partialFailure: null,
+            payAsYouGo: { usedCents: 999 },
+          }),
+        },
+        now,
+        fetch: input.fetch,
+      };
+      const credits = { periodType: "weekly", usedPercent: 12.5027, resetsAt };
+      expect(await fetchGrokAccount(options)).toEqual({ credits, plan: "Premium" });
+      expect(await fetchGrokCredits(options)).toEqual({ ...credits, fetchedAt: now.toISOString() });
+      for (const invalid of [
+        { partialFailure: "unavailable" },
+        { usedPercent: -1 },
+        { usedPercent: "0" },
+        { resetsAt: "2026-08-01T00:00:00Z" },
+        { resetsAt: "invalid" },
+        { period: "unknown" },
+      ]) {
+        options.environment.FIXTURE_USAGE = JSON.stringify({
+          status: "ok",
+          period: "weekly",
+          usedPercent: 0,
+          resetsAt,
+          ...invalid,
+        });
+        expect(await fetchGrokAccount(options)).toBeNull();
+      }
+      expect(input.fetch).not.toHaveBeenCalled();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it("returns only public identity and real quota, including zero usage", async () => {

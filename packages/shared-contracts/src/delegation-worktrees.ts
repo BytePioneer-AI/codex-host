@@ -75,6 +75,8 @@ export const worktreeLaunchParamsSchema = draft.extend({
   revision,
   requestId: z.string().uuid(),
   acknowledgedExecution: execution,
+  /** Only inspect an existing batch. Never dispatch when the original request was lost. */
+  lookupOnly: z.literal(true).optional(),
 });
 export type WorktreeLaunchParams = z.infer<typeof worktreeLaunchParamsSchema>;
 

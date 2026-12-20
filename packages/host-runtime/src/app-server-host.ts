@@ -2139,6 +2139,7 @@ export class AppServerHost {
     this.#roomTasks = new RoomTaskService({
       directory: path.join(codexhostHome, "room-tasks"),
       room: (roomId) => this.#repository.getGroupRoom(roomId),
+      whileRostersFrozen: (work) => this.#groups.whileRostersFrozen(work),
       publicSource: async (roomId, seq) => {
         const { messages } = await this.#repository.readGroupMessages(roomId, {
           fromSeq: seq, toSeq: seq, limit: 1,

@@ -88,6 +88,7 @@ async function fixture() {
   function open() {
     return new RoomTaskService({
       directory,
+      whileRostersFrozen: (work) => work(),
       room: async (id) => (id === roomId ? structuredClone(room) : null),
       publicSource: async (id, seq) =>
         messages.some((m) => m.roomId === id && m.seq === seq && !m.visibleToMemberIds),

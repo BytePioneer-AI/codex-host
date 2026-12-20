@@ -5,6 +5,7 @@ import {
   applyWorktreeLaunchResult,
   applyWorktreePreviewSuccess,
   beginWorktreeLaunch,
+  worktreeStatusRequest,
   beginWorktreePreview,
   buildWorktreeDraftTargets,
   buildWorktreePreviewParams,
@@ -64,7 +65,7 @@ function previewReadyFor(
         },
       ],
     },
-    inFlightRequestId: undefined,
+    pendingLaunch: undefined,
   };
 }
 
@@ -185,6 +186,8 @@ describe("separate worktrees preview and launch model", () => {
     }
     const lost = applyWorktreeBlock(state, { kind: "offline", message: "timeout" });
     expect(lost.block?.kind).toBe("unknown");
+    expect(worktreeStatusRequest(lost)).toEqual({ ...started!.params, lookupOnly: true });
+    expect(worktreeStatusRequest(state)).toBeUndefined();
     expect(lost.launchRows.map((row) => row.path)).toEqual([
       "D:/worktrees/claude",
       "D:/worktrees/codex",
@@ -261,7 +264,7 @@ describe("separate worktrees preview and launch model", () => {
       base: "f".repeat(40),
       cwd: "/repo",
       dirty: false,
-      execution: "unattended-full-access",
+      execution: "unattended-full-access" as const,
       targets: [
         {
           id: baseTargets[0]!.id,
@@ -337,5 +340,20 @@ describe("separate worktrees preview and launch model", () => {
     expect(canRequestPreview(returnToWorktreeEdit(state))).toBe(false);
     expect(state.completedIds.has(baseTargets[0]!.id)).toBe(true);
     expect(state.preview).toBeUndefined();
+    const recovered = applyWorktreeLaunchResult(
+      { ...state, phase: "launching" },
+      {
+        status: "result",
+        targets: baseTargets.map((row, index) => ({
+          status: "started",
+          id: row.id,
+          branch: row.branch,
+          path: `/wt/${row.id}`,
+          threadId: `child-${index + 2}` as never,
+        })),
+      },
+    );
+    expect(recovered.launchRows.map((row) => row.threadId)).toEqual(["child-2", "child-3"]);
+    expect(worktreeStatusRequest(recovered)).toBeUndefined();
   });
 });

@@ -175,25 +175,28 @@ it("keeps every room responsive during a slow feedback send and holds only roste
     return (await store.getGroupRoom(a.roomId))?.members[0]?.status;
   });
 
-  await host.post({ roomId: a.roomId, content: "same room, during the send" });
-  await peer.post({ roomId: b.roomId, content: "other room, other Host" });
-  const { memoryVersion } = await peer.readMemory({ roomId: b.roomId });
-  await host.updateMemory({ roomId: b.roomId, content: "notes", expectedVersion: memoryVersion });
-  expect((await host.get({ roomId: a.roomId })).room?.members[0]?.status).toBe("active");
-
+  // Queue both mutations first. Neither may hold the room lock while waiting for the send.
   const settled: string[] = [];
   const removal = peer
     .removeMember({ roomId: a.roomId, memberId: a.members[0]!.memberId })
     .then(() => settled.push("removed"));
   const deletion = host.delete({ roomId: b.roomId }).then(() => settled.push("deleted"));
-  await new Promise((resolve) => setTimeout(resolve, 25));
-  expect(settled).toEqual([]);
-
-  finishSend();
+  try {
+    await host.post({ roomId: a.roomId, content: "same room, during the send" });
+    await peer.post({ roomId: b.roomId, content: "other room, other Host" });
+    const { memoryVersion } = await peer.readMemory({ roomId: b.roomId });
+    await host.updateMemory({ roomId: b.roomId, content: "notes", expectedVersion: memoryVersion });
+    expect((await host.get({ roomId: a.roomId })).room?.members[0]?.status).toBe("active");
+    expect(settled).toEqual([]);
+  } finally {
+    finishSend();
+  }
   await expect(send).resolves.toBe("active");
   await Promise.all([removal, deletion]);
   expect(settled.sort()).toEqual(["deleted", "removed"]);
   expect((await store.getGroupRoom(a.roomId))?.members[0]?.status).toBe("removed");
+  expect((await store.getGroupRoom(a.roomId))?.lastSeq).toBeGreaterThan(a.lastSeq);
+  expect(await store.getGroupRoom(b.roomId)).toBeNull();
 });
 
 it("invalidates live steer targets when a turn completes silently without pending wakes", async () => {

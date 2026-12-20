@@ -250,6 +250,8 @@ it("starts each child through normal delegation, keeps independent outcomes and 
   const draft = f.draft([{ harnessId: "codex" as never }, {}]);
   const preview = await batch.preview(draft);
   const params = { ...draft, revision: preview.revision, requestId: crypto.randomUUID() };
+  await expect(batch.launch({ ...params, lookupOnly: true })).resolves.toEqual({ status: "stale" });
+  expect(f.recorded.size).toBe(0);
   const [first, second] = await Promise.all([batch.launch(params), batch.launch(params)]);
   expect(second).toBe(first);
   const result = worktreeLaunchResultSchema.parse(first);
@@ -287,7 +289,9 @@ it("starts each child through normal delegation, keeps independent outcomes and 
 
   // A lost response replayed after restart reports the durable start and dispatches nothing.
   const restarted = new WorktreeBatch(f.deps);
-  const replay = worktreeLaunchResultSchema.parse(await restarted.launch(params));
+  const replay = worktreeLaunchResultSchema.parse(
+    await restarted.launch({ ...params, lookupOnly: true }),
+  );
   expect(replay).toMatchObject({
     status: "result",
     targets: [
@@ -379,6 +383,9 @@ it("routes worktree client calls through schema validation to the Host batch", a
   });
   expect(preview).toHaveBeenCalledTimes(1);
   expect(launch).toHaveBeenCalledWith(params);
+  const lookup = { ...params, lookupOnly: true };
+  await channel.handleClientRequest(WORKTREE_LAUNCH_METHOD, lookup);
+  expect(launch).toHaveBeenLastCalledWith(lookup);
   expect(await host().handleClientRequest(WORKTREE_PREVIEW_METHOD, draft)).toEqual({
     error: { code: -32601, message: "Separate worktrees are unavailable" },
   });

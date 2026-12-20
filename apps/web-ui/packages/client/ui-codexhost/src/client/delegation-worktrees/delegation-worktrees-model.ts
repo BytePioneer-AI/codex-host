@@ -66,8 +66,8 @@ export interface WorktreeFlowState {
   readonly block: WorktreeBlock | undefined;
   /** Target ids that already started; never included in a later launch. */
   readonly completedIds: ReadonlySet<string>;
-  /** Active launch request id while phase is launching; undefined otherwise. */
-  readonly inFlightRequestId: string | undefined;
+  /** Keep the exact confirmed batch until its outcome is known or the dialog closes. */
+  readonly pendingLaunch: WorktreeLaunchParams | undefined;
 }
 
 const TARGET_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u;
@@ -214,7 +214,7 @@ export function createWorktreeFlowState(
     launchRows: [],
     block: undefined,
     completedIds: new Set(),
-    inFlightRequestId: undefined,
+    pendingLaunch: undefined,
   };
 }
 
@@ -228,7 +228,7 @@ export function replaceWorktreeTargets(
     phase: "edit",
     preview: undefined,
     block: undefined,
-    inFlightRequestId: undefined,
+    pendingLaunch: undefined,
   };
 }
 
@@ -356,7 +356,7 @@ export function canConfirmLaunch(state: WorktreeFlowState): boolean {
     )
   )
     return false;
-  if (state.inFlightRequestId !== undefined) return false;
+  if (state.pendingLaunch !== undefined) return false;
   if (!validateWorktreeDraft(state).ok) return false;
   if (previewHasBlockingIssues(state.preview, state.completedIds)) return false;
   return true;
@@ -369,7 +369,7 @@ export function beginWorktreePreview(state: WorktreeFlowState): WorktreeFlowStat
     phase: "previewing",
     preview: undefined,
     block: undefined,
-    inFlightRequestId: undefined,
+    pendingLaunch: undefined,
   };
 }
 
@@ -409,7 +409,7 @@ export function applyWorktreeBlock(
     phase: "blocked",
     preview: rejected ? undefined : state.preview,
     block,
-    inFlightRequestId: undefined,
+    pendingLaunch: undefined,
   };
 }
 
@@ -432,10 +432,17 @@ export function beginWorktreeLaunch(
       ...state,
       phase: "launching",
       block: undefined,
-      inFlightRequestId: requestId,
+      pendingLaunch: params,
     },
     params,
   };
+}
+
+export function worktreeStatusRequest(state: WorktreeFlowState): WorktreeLaunchParams | undefined {
+  if (state.phase !== "blocked" || state.block?.kind !== "unknown" || !state.pendingLaunch) {
+    return undefined;
+  }
+  return { ...state.pendingLaunch, lookupOnly: true };
 }
 
 export function applyWorktreeLaunchResult(
@@ -455,6 +462,8 @@ export function applyWorktreeLaunchResult(
   );
   let sawUnknown = false;
   for (const row of result.targets) {
+    // A status check returns the entire original batch, including known successes.
+    if (state.completedIds.has(row.id)) continue;
     if (row.status === "started") {
       completedIds.add(row.id);
       launchRows.push({
@@ -484,7 +493,6 @@ export function applyWorktreeLaunchResult(
       launchRows,
       completedIds,
       block: { kind: "unknown", message: "unknown" },
-      inFlightRequestId: undefined,
       preview: undefined,
     };
   }
@@ -494,7 +502,7 @@ export function applyWorktreeLaunchResult(
     launchRows,
     completedIds,
     block: undefined,
-    inFlightRequestId: undefined,
+    pendingLaunch: undefined,
     // Keep preview paths visible after partial failure; hide on full success edit return.
     preview: state.preview,
   };
@@ -508,7 +516,7 @@ export function returnToWorktreeEdit(state: WorktreeFlowState): WorktreeFlowStat
     phase: "edit",
     preview: undefined,
     block: undefined,
-    inFlightRequestId: undefined,
+    pendingLaunch: undefined,
     launchRows: state.launchRows.filter((row) => state.completedIds.has(row.id)),
   };
 }

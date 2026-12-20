@@ -30,6 +30,7 @@ import {
   shortenWorktreeSha,
   updateWorktreeTarget,
   validateWorktreeDraft,
+  worktreeStatusRequest,
   type WorktreeCatalogHarness,
   type WorktreeDraftTarget,
   type WorktreeFlowState,
@@ -162,6 +163,26 @@ export function SeparateWorktreesDialog({
     }
   }, [state]);
 
+  const onCheckStatus = useCallback(async () => {
+    const params = worktreeStatusRequest(state);
+    if (!params || launchLock.current) return;
+    launchLock.current = true;
+    const checking = { ...state, phase: "launching" as const };
+    setState(checking);
+    try {
+      const result = await worktreesApi.launch(params);
+      setState((current) => {
+        if (current !== checking) return current;
+        return result.status === "stale" ? state : applyWorktreeLaunchResult(current, result);
+      });
+    } catch {
+      // No receipt is not evidence that it is safe to start a new batch.
+      setState((current) => (current === checking ? state : current));
+    } finally {
+      launchLock.current = false;
+    }
+  }, [state]);
+
   const catalogOptions = useMemo(
     () =>
       catalog.map((row) => ({
@@ -199,7 +220,11 @@ export function SeparateWorktreesDialog({
           {state.phase === "previewing" ? t("dialog.previewing") : t("dialog.preview")}
         </Button>
       ) : null}
-      {state.phase === "preview" || state.phase === "launching" ? (
+      {uncertain && state.pendingLaunch ? (
+        <Button type="button" variant="outline" onClick={() => void onCheckStatus()} disabled={busy}>
+          {busy ? t("dialog.checking") : t("dialog.checkStatus")}
+        </Button>
+      ) : state.phase === "preview" || state.phase === "launching" ? (
         <Button
           type="button"
           variant="primary"

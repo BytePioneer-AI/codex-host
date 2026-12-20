@@ -144,6 +144,8 @@ export class WorktreeBatch {
         : Promise.reject(unsupported(DIFFERENT_LAUNCH));
     }
     const result = this.#launch(params, fingerprint);
+    // A lookup must not reserve an ID or hide a later receipt.
+    if (params.lookupOnly) return result;
     this.#launches.set(params.requestId, { fingerprint, result });
     // A stale or rejected request dispatched nothing, so the same ID may be confirmed again.
     void result.then(
@@ -163,6 +165,7 @@ export class WorktreeBatch {
       throw unsupported("This request ID has an unreadable launch record; nothing was started");
     if (stored.kind === "found" && stored.manifest.identity !== identity)
       throw unsupported(DIFFERENT_LAUNCH);
+    if (params.lookupOnly && stored.kind !== "found") return { status: "stale" };
     const recorded = await Promise.all(
       params.targets.map((target) =>
         this.#deps.findRequest(worktreeChildRequestId(params.requestId, target.id)),

@@ -98,6 +98,7 @@ let sends: ThreadSendInput[];
 let send: (input: ThreadSendInput) => Promise<ThreadSendResult>;
 let read: (input: ThreadReadInput) => Promise<DelegationThreadSnapshot>;
 let service: RoomTaskService;
+let rosterFrozen = false;
 let makeService: (loadRoom?: () => Promise<GroupRoom>) => RoomTaskService;
 
 const storeFile = () => path.join(directory, `${ROOM}.json`);
@@ -117,6 +118,14 @@ beforeEach(async () => {
   makeService = (loadRoom = async () => room) =>
     new RoomTaskService({
       directory,
+      whileRostersFrozen: async (work) => {
+        rosterFrozen = true;
+        try {
+          return await work();
+        } finally {
+          rosterFrozen = false;
+        }
+      },
       room: async (roomId) => (roomId === ROOM ? loadRoom() : null),
       publicSource: async (_roomId, seq) => seq !== 7,
       api: {
@@ -321,6 +330,25 @@ describe("RoomTaskService", () => {
     expect(await code(create(2, draft(BOB)))).toBe("UNSUPPORTED");
     room.members[2] = member(BOB, "bob", "thread-alice-2");
     expect(await code(create(2, draft(BOB)))).toBe("CONFLICT");
+  });
+
+  it("keeps the roster frozen from the final owner read through asynchronous dispatch", async () => {
+    const task = (await create(0, draft(ALICE))).tasks[0]!;
+    const observed: boolean[] = [];
+    service = makeService(async () => {
+      observed.push(rosterFrozen);
+      return room;
+    });
+    const respond = send;
+    send = async (input) => {
+      await Promise.resolve();
+      observed.push(rosterFrozen);
+      return respond(input);
+    };
+    await start(task.id, 1);
+    expect(observed.slice(-2)).toEqual([true, true]);
+    expect(rosterFrozen).toBe(false);
+    expect(sends).toHaveLength(1);
   });
 
   it("checks the current owner after persisting the attempt and before sending", async () => {

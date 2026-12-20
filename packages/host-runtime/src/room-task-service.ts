@@ -63,6 +63,7 @@ const FINISHED: ReadonlySet<TaskStatus> = new Set(["done", "stopped"]);
 export interface RoomTaskServiceArgs {
   directory: string;
   room: (roomId: string) => Promise<GroupRoom | null>;
+  whileRostersFrozen: <T>(work: () => Promise<T>) => Promise<T>;
   /** True only when `seq` is a public (non-private) message of the room. */
   publicSource: (roomId: string, seq: number) => Promise<boolean>;
   api: Pick<DelegationControlApi, "send" | "read">;
@@ -88,12 +89,14 @@ function readOnlyRollback(): boolean {
 export class RoomTaskService {
   readonly #store: RoomTaskStore;
   readonly #room: RoomTaskServiceArgs["room"];
+  readonly #whileRostersFrozen: RoomTaskServiceArgs["whileRostersFrozen"];
   readonly #publicSource: RoomTaskServiceArgs["publicSource"];
   readonly #api: RoomTaskServiceArgs["api"];
 
   constructor(args: RoomTaskServiceArgs) {
     this.#store = new RoomTaskStore(args.directory);
     this.#room = args.room;
+    this.#whileRostersFrozen = args.whileRostersFrozen;
     this.#publicSource = args.publicSource;
     this.#api = args.api;
   }
@@ -330,16 +333,18 @@ export class RoomTaskService {
     let outcome: Observation;
     let ownerConfirmed = false;
     try {
-      // The task lock does not cover roster changes during preflight or the sending write.
-      const latest = await this.#room(state.roomId);
-      if (!latest || latest.roomId !== state.roomId || latest.remote) {
-        fail("CONFLICT", "The local room could not be confirmed");
-      }
-      assertOwnerThread(latest, task);
-      ownerConfirmed = true;
-      const sent = await this.#api.send({
-        threadId,
-        message: dispatchMessage(latest, task.id, task.sourceSeq, step),
+      // Recheck after persisting the attempt and keep the seat bound until dispatch settles.
+      const sent = await this.#whileRostersFrozen(async () => {
+        const latest = await this.#room(state.roomId);
+        if (!latest || latest.roomId !== state.roomId || latest.remote) {
+          fail("CONFLICT", "The local room could not be confirmed");
+        }
+        assertOwnerThread(latest, task);
+        ownerConfirmed = true;
+        return this.#api.send({
+          threadId,
+          message: dispatchMessage(latest, task.id, task.sourceSeq, step),
+        });
       });
       outcome =
         sent.threadId === threadId &&

@@ -2059,8 +2059,28 @@ export class GroupRoomHost {
     });
   }
 
+  // Release the room queue before waiting. A freeze can begin during the read, so check
+  // again under the lock and retry with a fresh room. The callback enters #fenced before
+  // its first await, registering the write before a new freeze can start.
+  async #withRosterEdit<T>(
+    roomId: string,
+    changesBinding: boolean,
+    edit: (room: GroupRoom | null) => Promise<T>,
+  ): Promise<T> {
+    for (;;) {
+      while (changesBinding && this.#fence.held) await this.#fence.held;
+      const result = await this.#lock(roomId, async () => {
+        const room = await this.options.store.getGroupRoom(roomId);
+        if (changesBinding && this.#fence.held) return null;
+        if (room && room.roomId !== roomId) throw invalid("Group Room identity changed");
+        return { value: await edit(room) };
+      });
+      if (result) return result.value;
+    }
+  }
+
   delete({ roomId }: { roomId: string }) {
-    return this.#lock(roomId, async () => {
+    return this.#withRosterEdit(roomId, true, async () => {
       const deleted = await this.#fenced(roomId, null, () =>
         this.options.store.deleteGroupRoom(roomId),
       );
@@ -2121,8 +2141,9 @@ export class GroupRoomHost {
   }
 
   updateMember({ roomId, memberId, ...patch }: GroupsUpdateMemberParams) {
-    return this.#lock(roomId, async () => {
-      const room = await this.#room(roomId);
+    return this.#withRosterEdit(roomId, patch.status !== undefined, async (room) => {
+      if (!room) throw invalid(`Group Room not found: ${roomId}`);
+      this.#syncRoomMembershipIndex(room);
       const member = room.members.find((m) => m.memberId === memberId);
       if (!member) throw invalid("Group member not found");
       const wasRemoved = member.status === "removed";
@@ -2344,7 +2365,7 @@ export class GroupRoomHost {
   /**
    * Runs `work` while no room roster (seat Thread, status, cwd, Host) can change and no room can be
    * deleted, in any room on the shared lock map. Messages, memory, reads and wakes keep running;
-   * only a write that would change a roster waits, inside its own room lock. `work` must not wait
+   * member status changes and deletions wait outside the room lock. `work` must not wait
    * on a roster change.
    */
   async whileRostersFrozen<T>(work: () => Promise<T>): Promise<T> {

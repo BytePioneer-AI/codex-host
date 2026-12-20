@@ -1036,7 +1036,17 @@ button.crumb:hover {
       180deg,
       transparent 0px,
       color-mix(in srgb, var(--dsw-alias-bg-base) 60%, transparent) 36px,
-      color-mix(in srgb, var(--dsw-alias-bg-base) 60%, transparent) calc(100% - 28px),
+      var(--dsw-alias-bg-base)
+        calc(
+          100% -
+            max(
+              calc(36px + var(--dsh-content-font-delta-secondary, 0px)),
+              calc(
+                env(safe-area-inset-bottom, 0px) + 12px +
+                  var(--dsh-content-font-delta-secondary, 0px)
+              )
+            )
+        ),
       var(--dsw-alias-bg-base) 100%
     );
   }

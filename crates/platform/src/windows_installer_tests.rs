@@ -157,9 +157,8 @@ fn closes_only_the_selected_installation_and_releases_its_executable() {
 
 #[test]
 fn shared_console_caller_survives_restart_manager_shutdown() {
-    let root = Directory(
-        std::env::temp_dir().join(format!("codexhost shared-{}", std::process::id())),
-    );
+    let root =
+        Directory(std::env::temp_dir().join(format!("codexhost shared-{}", std::process::id())));
     let selected = root.0.join("codexhost/runtime/node.exe");
     fs::create_dir_all(selected.parent().unwrap()).unwrap();
     fs::copy(std::env::current_exe().unwrap(), &selected).unwrap();

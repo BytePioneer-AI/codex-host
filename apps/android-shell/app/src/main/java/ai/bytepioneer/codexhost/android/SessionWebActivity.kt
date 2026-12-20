@@ -446,7 +446,7 @@ internal class SessionWebActivity : NativeActivity() {
                 if (relayV2 == null) {
                     val cookies = BrowserBoundary.cookiesFor(id)
                     val hasCookie = cookies.getCookie(selected.address).orEmpty().split(';').any { part ->
-                        part.substringBefore('=').trim() == selected.cookieName && part.substringAfter('=', "").isNotEmpty()
+                        selected.matchesCookieName(part.substringBefore('=').trim()) && part.substringAfter('=', "").isNotEmpty()
                     }
                     if (!hasCookie || forceRefresh) {
                         when (val auth = withContext(Dispatchers.IO) { AuthSessionClient().login(selected, token) }) {

@@ -140,6 +140,7 @@ struct View {
     pending_notification: Option<notifications::NotificationClickPayload>,
     home_login: Option<Url>,
     installed_home_origin: Option<String>,
+    home_nav_seq: u64,
     active_origin: Option<Url>,
     home_meta: Option<HomeComputerMeta>,
     pending_route: Option<String>,
@@ -503,11 +504,57 @@ fn random_home_origin_nonce() -> String {
     out
 }
 
-fn sync_webview_home_origin(app: &AppHandle, login_url: &Url) {
+fn should_navigate_home_after_sync(
+    stopping: bool,
+    page: &Page,
+    home_login: Option<&Url>,
+    active_origin: Option<&Url>,
+    target: &Url,
+    expected_nav_seq: u64,
+    current_nav_seq: u64,
+) -> bool {
+    !stopping
+        && expected_nav_seq == current_nav_seq
+        && matches!(page, Page::Web)
+        && active_origin.is_none()
+        && home_login.is_some_and(|home| is_same_web_origin(target, home))
+}
+
+fn navigate_home_if_still_active(app: &AppHandle, url: Url, expected_nav_seq: u64) {
+    let shell = app.state::<Shell>();
+    let allowed = {
+        let view = shell.view.lock().unwrap();
+        should_navigate_home_after_sync(
+            shell.launcher.is_stopping(),
+            &view.page,
+            view.home_login.as_ref(),
+            view.active_origin.as_ref(),
+            &url,
+            expected_nav_seq,
+            view.home_nav_seq,
+        )
+    };
+    if allowed {
+        navigate(app, url);
+    }
+}
+
+fn sync_webview_home_origin(app: &AppHandle, login_url: &Url, navigate_after: Option<Url>) {
     let Some(home_origin) = navigation::origin_string(login_url) else {
+        if let Some(url) = navigate_after {
+            navigate(app, url);
+        }
         return;
     };
     let shell = app.state::<Shell>();
+    let nav_seq = navigate_after.as_ref().map(|_| {
+        let mut view = shell.view.lock().unwrap();
+        view.home_nav_seq = view.home_nav_seq.wrapping_add(1);
+        view.home_nav_seq
+    });
+    let Some(webview) = app.get_webview(MAIN) else {
+        return;
+    };
     let needs_script = {
         let mut view = shell.view.lock().unwrap();
         if view.installed_home_origin.as_deref() == Some(home_origin.as_str()) {
@@ -518,19 +565,27 @@ fn sync_webview_home_origin(app: &AppHandle, login_url: &Url) {
         }
     };
     if !needs_script {
+        if let Some(url) = navigate_after {
+            navigate(app, url);
+        }
         return;
     }
-    let Some(webview) = app.get_webview(MAIN) else {
-        return;
-    };
     let sync_script = navigation::home_origin_sync_script(&shell.home_origin_nonce, &home_origin);
+    let pending_nav = Arc::new(Mutex::new(navigate_after.zip(nav_seq)));
+    let flush_pending = |app: &AppHandle, pending: &Arc<Mutex<Option<(Url, u64)>>>| {
+        if let Some((url, seq)) = pending.lock().unwrap().take() {
+            navigate_home_if_still_active(app, url, seq);
+        }
+    };
     #[cfg(target_os = "macos")]
     {
         if let (Ok(origin_c), Ok(script_c)) = (
             std::ffi::CString::new(home_origin),
             std::ffi::CString::new(sync_script),
         ) {
-            let _ = webview.with_webview(move |platform| {
+            let app_done = app.clone();
+            let pending_done = Arc::clone(&pending_nav);
+            let scheduled = webview.with_webview(move |platform| {
                 unsafe extern "C" {
                     fn codexhost_sync_home_origin(
                         webview: *mut std::ffi::c_void,
@@ -545,25 +600,61 @@ fn sync_webview_home_origin(app: &AppHandle, login_url: &Url) {
                         script_c.as_ptr(),
                     );
                 }
+                if let Some((url, seq)) = pending_done.lock().unwrap().take() {
+                    navigate_home_if_still_active(&app_done, url, seq);
+                }
             });
+            if scheduled.is_err() {
+                flush_pending(app, &pending_nav);
+            }
+        } else {
+            flush_pending(app, &pending_nav);
         }
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = webview.with_webview(move |platform| {
+        let app_done = app.clone();
+        let pending_done = Arc::clone(&pending_nav);
+        let scheduled = webview.with_webview(move |platform| {
             linux_file_drop::add_document_start_script(&platform.inner(), &sync_script);
+            if let Some((url, seq)) = pending_done.lock().unwrap().take() {
+                navigate_home_if_still_active(&app_done, url, seq);
+            }
         });
+        if scheduled.is_err() {
+            flush_pending(app, &pending_nav);
+        }
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = webview.with_webview(move |platform| {
-            let _ =
-                windows_file_drop::add_document_start_script(&platform.controller(), &sync_script);
+        let app_done = app.clone();
+        let pending_done = Arc::clone(&pending_nav);
+        let scheduled = webview.with_webview(move |platform| {
+            let app_cb = app_done.clone();
+            let pending_cb = Arc::clone(&pending_done);
+            let added = windows_file_drop::add_document_start_script(
+                &platform.controller(),
+                &sync_script,
+                move || {
+                    if let Some((url, seq)) = pending_cb.lock().unwrap().take() {
+                        navigate_home_if_still_active(&app_cb, url, seq);
+                    }
+                },
+            );
+            if added.is_err()
+                && let Some((url, seq)) = pending_done.lock().unwrap().take()
+            {
+                navigate_home_if_still_active(&app_done, url, seq);
+            }
         });
+        if scheduled.is_err() {
+            flush_pending(app, &pending_nav);
+        }
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (webview, sync_script);
+        flush_pending(app, &pending_nav);
     }
 }
 
@@ -583,7 +674,7 @@ fn web_event(app: &AppHandle, event: WebEvent) {
             view.web_content_recovery.clear_tripped();
             if viewing_remote && view.pending_route.is_none() {
                 drop(view);
-                sync_webview_home_origin(app, &ready.login_url);
+                sync_webview_home_origin(app, &ready.login_url, None);
                 return;
             }
             view.page = Page::Web;
@@ -593,8 +684,7 @@ fn web_event(app: &AppHandle, event: WebEvent) {
                 navigation::apply_host_route(&mut url, &route);
             }
             drop(view);
-            sync_webview_home_origin(app, &ready.login_url);
-            navigate(app, url);
+            sync_webview_home_origin(app, &ready.login_url, Some(url));
             return;
         }
         WebEvent::Reconnecting => {
@@ -2172,6 +2262,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 pending_notification: None,
                 home_login: None,
                 installed_home_origin: None,
+                home_nav_seq: 0,
                 active_origin: None,
                 home_meta: None,
                 pending_route: options.route,
@@ -2720,6 +2811,7 @@ mod tests {
             pending_notification: Some(target.clone()),
             home_login: Some(login.clone()),
             installed_home_origin: None,
+            home_nav_seq: 0,
             active_origin: None,
             home_meta: None,
             pending_route: None,
@@ -2907,6 +2999,68 @@ mod tests {
             allow_navigation(&Page::Web, Some(&home), Some(&ssh_tunnel), &wrong_port),
             Navigation::Browser
         );
+    }
+
+    #[test]
+    fn skips_deferred_home_navigation_if_window_left_home_before_sync_completed() {
+        let home = Url::parse("http://127.0.0.1:4400/?token=home-secret").unwrap();
+        let next_home = Url::parse("http://127.0.0.1:4401/?token=new-secret").unwrap();
+        let remote = Url::parse("https://peer.example.com/").unwrap();
+
+        assert!(super::should_navigate_home_after_sync(
+            false,
+            &Page::Web,
+            Some(&home),
+            None,
+            &home,
+            1,
+            1
+        ));
+        assert!(!super::should_navigate_home_after_sync(
+            false,
+            &Page::Web,
+            Some(&home),
+            None,
+            &home,
+            1,
+            2
+        ));
+        assert!(!super::should_navigate_home_after_sync(
+            true,
+            &Page::Web,
+            Some(&home),
+            None,
+            &home,
+            1,
+            1
+        ));
+        assert!(!super::should_navigate_home_after_sync(
+            false,
+            &Page::Loading(Status::Reconnecting, None),
+            Some(&home),
+            None,
+            &home,
+            1,
+            1
+        ));
+        assert!(!super::should_navigate_home_after_sync(
+            false,
+            &Page::Web,
+            Some(&home),
+            Some(&remote),
+            &home,
+            1,
+            1
+        ));
+        assert!(!super::should_navigate_home_after_sync(
+            false,
+            &Page::Web,
+            Some(&next_home),
+            None,
+            &home,
+            1,
+            1
+        ));
     }
 
     #[test]

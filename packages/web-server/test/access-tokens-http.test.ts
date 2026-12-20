@@ -711,6 +711,8 @@ it("isolates loopback cookies across SSH tunnel ports without breaking legacy se
   assert.equal(remoteLogin.status, 200);
   applySetCookies(remoteLogin.headers["set-cookie"]);
   assert.equal(jar.size, 2);
+  const remoteCookieName = [...jar.keys()].find((name) => name !== localCookieName);
+  assert.match(remoteCookieName ?? "", /^codexhost_token_[0-9a-f]{12}$/u);
 
   // 3. Switch back to local host A — local cookie was never overwritten.
   const backToLocal = await send(localHost.base, "/api/auth/status", { headers: cookieHeader() });
@@ -752,4 +754,26 @@ it("isolates loopback cookies across SSH tunnel ports without breaking legacy se
   assert.equal(legacyRes.status, 200);
   applySetCookies(legacyRes.headers["set-cookie"]);
   assert.equal(jar.has(localCookieName!), true);
+
+  // 7. Non-loopback LAN hosts with an explicit port keep the standard `codexhost_token` cookie
+  // for existing Android/mobile clients, while still accepting any previously scoped cookie.
+  const lanLogin = await send(remoteHost.base, "/api/auth/login", {
+    method: "POST",
+    headers: { host: "192.168.1.5:4400" },
+    body: JSON.stringify({ token: remoteAccess.secret }),
+  });
+  assert.equal(lanLogin.status, 200);
+  const lanCookie = String(lanLogin.headers["set-cookie"]);
+  assert.match(lanCookie, /^codexhost_token=/u);
+
+  // A stale standard cookie must not shadow a valid instance-scoped fallback cookie on LAN HTTP.
+  const lanFallbackRes = await send(remoteHost.base, "/api/auth/status", {
+    headers: {
+      host: "192.168.1.5:4400",
+      cookie: `codexhost_token=stale-invalid-token; ${remoteCookieName}=${encodeURIComponent(remoteAccess.secret)}`,
+    },
+  });
+  assert.equal(lanFallbackRes.status, 200);
+  assert.deepEqual(JSON.parse(lanFallbackRes.body), { authenticated: true, local: false });
+  assert.match(String(lanFallbackRes.headers["set-cookie"]), /^codexhost_token=/u);
 });

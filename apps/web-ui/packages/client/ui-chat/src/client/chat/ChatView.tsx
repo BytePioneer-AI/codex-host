@@ -332,6 +332,8 @@ export function ChatView({
     [inputActions],
   );
   const running = useSession((s) => s.running);
+  const localRunStartTime = useSession((s) => s.localRunStartTime);
+  const effectiveRunningStartTime = localRunStartTime ?? runningStartTime;
   const subagent = useSession((s) => s.subagent);
   const removed = useSession((s) => s.removed);
   const canAnnotate =
@@ -853,7 +855,7 @@ export function ChatView({
       case "running":
         return (
           <RunningStatus
-            startTime={runningStartTime}
+            startTime={effectiveRunningStartTime}
             compacting={compacting}
             stale={statusUnconfirmed}
             progress={threadProgress}

@@ -428,7 +428,25 @@ describe("DeepSeek executable generation probe", () => {
     });
   });
 
-  it("still rejects when real stderr accompanies ambient Node warnings", async () => {
+  it("accepts version probes whose only stderr is the macOS Electron codesign ENOENT line", async () => {
+    const child = childProcess();
+    const pending = probeDeepSeekExecutableGeneration(
+      { command: executable() },
+      dependencies(child),
+    );
+    child.stdout.emit("data", "0.2.0-rc.2\n");
+    child.stderr.emit(
+      "data",
+      '[1220/115556.982747:ERROR:electron/shell/common/mac/codesign_util.cc:131] SecCodeCopyGuestWithAttributes: Error Domain=NSOSStatusErrorDomain Code=100002 "ENOENT: No such file or directory" (100002)\n',
+    );
+    close(child, 0);
+    await expect(pending).resolves.toMatchObject({
+      generation: "modern",
+      version: "0.2.0-rc.2",
+    });
+  });
+
+  it("still rejects when real stderr accompanies benign warnings", async () => {
     const child = childProcess();
     const pending = probeDeepSeekExecutableGeneration(
       { command: executable() },
@@ -442,6 +460,10 @@ describe("DeepSeek executable generation probe", () => {
     child.stderr.emit(
       "data",
       "(Use `node --trace-warnings ...` to show where the warning was created)\n",
+    );
+    child.stderr.emit(
+      "data",
+      '[1220/115556.982747:ERROR:electron/shell/common/mac/codesign_util.cc:131] SecCodeCopyGuestWithAttributes: Error Domain=NSOSStatusErrorDomain Code=100002 "ENOENT: No such file or directory" (100002)\n',
     );
     child.stderr.emit("data", "EADDRINUSE port 3080 is taken\n");
     close(child, 0);

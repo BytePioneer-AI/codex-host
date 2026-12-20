@@ -149,6 +149,7 @@ import {
 import type { PickerSettingsEntry } from "./renderer-agent-picker.js";
 import { rendererSettingsMessages } from "./settings/localization.js";
 import { installRendererSidebarThreadState } from "./renderer-sidebar-thread-state.js";
+import { installRendererSidebarProjectPagination } from "./renderer-sidebar-project-pagination.js";
 import { createRendererUsageStatisticsSource } from "./renderer-usage-statistics-source.js";
 import { createRendererSkillLibrary, type RendererSkillContext } from "./renderer-skill-library.js";
 import { installRendererSkillReferences } from "./renderer-skill-reference.js";
@@ -1230,6 +1231,7 @@ export function installRendererBindingProbe(
       ...(avatarUrl ? { avatarUrl } : {}),
     };
   };
+  const stopSidebarProjectPagination = installRendererSidebarProjectPagination();
   const sidebarThreadState = installRendererSidebarThreadState();
   const catalogForWindow = sidebarCatalogForWindow(() => loadSidebarCatalog(window));
   const sidebarDom = new BrowserSidebarAgentIconDom(document);
@@ -5699,6 +5701,7 @@ export function installRendererBindingProbe(
       disposeSkillReferences();
       stopSidebarClosures();
       sidebarAgentIcons.dispose();
+      stopSidebarProjectPagination();
       sidebarThreadState.dispose();
       nativeScheduleControls.dispose();
       settingsLifecycle.dispose();

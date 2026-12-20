@@ -174,7 +174,7 @@ export class RoomFeedbackService {
         const locked = await this.#resolve(item.selection, item.preview.previewId, false).catch(
           () => null,
         );
-        if (!same(locked, false)) return null;
+        if (!same(locked, false) || Date.now() >= item.expires) return null;
         delivered = true;
         return this.options.api.send({ threadId, message });
       });

@@ -27,7 +27,7 @@ Select lines in a tracked text diff, enter your note and choose **Draft for owne
 
 Use an attached branch and the repository root as the owner's working folder. The Host requires one matching path claim across local rooms. Finished tasks still count and stopped tasks do not. A private child or separate worktree does not inherit an assignment. Subfolders, detached HEAD, unsupported files and ambiguous claims can prevent a preview.
 
-The preview expires in five minutes or when the Host restarts. Changes to the board, owner or diff can invalidate it. Select the current lines again. If delivery is unknown, inspect the Thread before creating another draft. Confirmation protects one preview against repeated clicks. A new draft is a different request.
+The preview expires in five minutes or when the Host restarts. The Host must begin sending before expiry, even if you confirmed earlier. Changes to the board, owner or diff can invalidate it. Select the current lines again. If delivery is unknown, inspect the Thread before creating another draft. Confirmation protects one preview against repeated clicks. A new draft is a different request.
 
 ## Local recovery and rollback
 

@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { WorktreeLaunchParams } from "@codexhost/shared-contracts";
 
@@ -155,7 +155,8 @@ export async function createWorktreeBatchManifest(
 ): Promise<void> {
   const file = manifestFile(environment, manifest.requestId);
   await mkdir(path.dirname(file), { recursive: true });
-  const handle = await open(file, "wx");
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  const handle = await open(temporary, "wx", 0o600);
   try {
     try {
       await handle.writeFile(JSON.stringify(manifest), "utf8");
@@ -163,11 +164,11 @@ export async function createWorktreeBatchManifest(
     } finally {
       await handle.close();
     }
-  } catch (error) {
-    // A concurrent lookup may already have observed retirement. Never reopen that ID,
-    // even on a sync error. An incomplete marker remains unreadable and fails closed.
-    if (!("retired" in manifest)) await rm(file, { force: true }).catch(() => undefined);
-    throw error;
+    // Only a complete record can claim the ID. Unlike rename, link cannot replace
+    // a concurrent launch or retirement that already won.
+    await link(temporary, file);
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined);
   }
 }
 

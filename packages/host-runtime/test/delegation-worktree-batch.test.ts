@@ -10,6 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -39,6 +40,11 @@ import {
   startWithDelegationWorktree,
 } from "../src/delegation-worktree.js";
 import { DelegationControlError, type DelegationStartInput } from "../src/delegation-types.js";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 const cleanups: string[] = [];
 afterEach(() => {
@@ -675,6 +681,30 @@ it("replays recorded paths and outcomes after the worktrees root setting changed
   });
   if (orphaned.status === "result") expect(orphaned.targets[0]).not.toHaveProperty("threadId");
   expect(f.starts).toHaveLength(1);
+}, 60_000);
+
+it("keeps an interrupted record invisible and lets the owner close the request", async () => {
+  const f = fixture();
+  const batch = new WorktreeBatch(f.deps);
+  const draft = f.draft([{}]);
+  const { revision } = await batch.preview(draft);
+  const params = { ...draft, revision, requestId: crypto.randomUUID() };
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  // Stop after file creation, before any bytes are written or the writer can clean up.
+  vi.mocked(open).mockImplementationOnce(async (...args) => {
+    const handle = await fs.open(...args);
+    await handle.close();
+    throw new Error("writer interrupted");
+  });
+  await expect(batch.launch(params)).rejects.toThrow(/writer interrupted/);
+  const restarted = new WorktreeBatch(f.deps);
+  await expect(restarted.launch({ ...params, lookupOnly: true })).resolves.toEqual({
+    status: "stale",
+  });
+  await expect(restarted.launch({ ...params, retireIfMissing: true })).resolves.toEqual({
+    status: "retired",
+  });
+  expect(f.starts).toEqual([]);
 }, 60_000);
 
 it("fails closed on a damaged, missing or unwritable launch record", async () => {

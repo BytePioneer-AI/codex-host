@@ -204,6 +204,27 @@ it.each([
   expect(await f.service.execute(request)).toEqual({ status: "stale" });
   expect(f.send).not.toHaveBeenCalled();
 });
+it("rejects a preview that expires during the final locked recipient check", async () => {
+  const f = fixture();
+  const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    const request = await f.prepare();
+    const exclusive = f.opts.exclusive;
+    f.opts.exclusive = (work) =>
+      exclusive(() => {
+        f.opts.api.read = async () => {
+          now.mockReturnValue(301_000);
+          return f.thread;
+        };
+        return work();
+      });
+    expect(await f.service.execute(request)).toEqual({ status: "stale" });
+    expect(f.send).not.toHaveBeenCalled();
+  } finally {
+    now.mockRestore();
+  }
+});
+
 it("does not send twice after a lost acknowledgement", async () => {
   const f = fixture();
   const request = await f.prepare();

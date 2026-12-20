@@ -612,7 +612,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Featured: lightweight 3-column Kettu-style cards (0.5px hairline shadow ring, no harsh 1px border) */
+/* Featured: lightweight 3-column showcase cards (0.5px hairline shadow ring, no harsh 1px border) */
 .featuredGrid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1621,7 +1621,7 @@
   box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 10%);
 }
 
-/* Built-in default category tiles: Kettu-style flat solid tile with 0.5px hairline ring and crisp white glyph */
+/* Built-in default category tiles: flat solid tile with 0.5px hairline ring and crisp white glyph */
 .icon[data-icon-kind="fallback"][data-icon-category] {
   color: #ffffff;
   box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 8%);

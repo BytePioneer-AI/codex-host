@@ -22,7 +22,7 @@
 - 不在本切片投影Claude Tool、File Change、Question、Approval、Reasoning、Usage、MCP、Skills或Hooks。
 - 不实现Snapshot、Mapping Store、跨重启Thread、Resume、Fork、Detach或Model Catalog。
 - 不默认展示Claude、不加入公开发布包、不声明Windows支持，也不解决OAuth资格、计费或二进制重分发决策。
-- 不复制Paseo Provider、Timeline或Diff推断实现。
+- 不引入第三方持久化 Provider、Timeline 或 Diff 推断实现。
 
 ## Decisions
 

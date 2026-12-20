@@ -2,7 +2,7 @@
 
 A real Claude Code Session showed two native `user` records inserted by model selection between already mapped conversation Turns: a `<command-name>/model</command-name>` envelope and `<local-command-stdout>Set model to ...</local-command-stdout>`. `mapClaudeSnapshot()` currently classifies every text-bearing `user` record as human. `ExternalThreadRepository.alignSnapshot()` correctly verifies that persisted identities remain a subsequence of the Native Snapshot, but then calls append-oriented `upsertTurnMappings()`. A first recovery from `[A, D]` against `[A, B, C, D]` therefore persists `[A, D, B, C]`; a second recovery rejects that order.
 
-Paseo independently classifies Claude transcript noise at its Provider boundary, including exact local-command output wrappers, before creating user Timeline entries. It also avoids this exact alignment failure by owning a persistent Timeline rather than a Host-to-Native identity sequence. codexhost can borrow the boundary-classification approach, but its PRD requires the Native Session to remain the only Transcript source and Mapping Store identities to support exact Fork and rollback.
+Classifying Claude transcript noise at the Adapter boundary (including exact local-command output wrappers) prevents control records from appearing as user Turns. Unlike implementations that own a persistent Timeline, codexhost's PRD requires the Native Session to remain the only Transcript source and Mapping Store identities to support exact Fork and rollback.
 
 ## Goals / Non-Goals
 
@@ -16,7 +16,7 @@ Paseo independently classifies Claude transcript noise at its Provider boundary,
 
 **Non-Goals:**
 
-- Persist a Paseo-style normalized Timeline or any second Transcript.
+- Persist a normalized Timeline or any second Transcript.
 - Ignore arbitrary Snapshot mismatches, deleted Native Turns, reordered existing Turns, or changed identity associations.
 - Change Claude SDK model-selection behavior or route slash commands in Host Runtime.
 - Automatically rewrite the diagnosed live revision or mutate a Claude Native Session.
@@ -25,7 +25,7 @@ Paseo independently classifies Claude transcript noise at its Provider boundary,
 
 ### 1. Classify transcript noise at the Claude Adapter boundary
 
-The Claude history mapper will independently implement a small content classifier inspired by Paseo's behavior. A `user` record remains human only when it has visible text and is not native metadata (`isSynthetic`, `isMeta`, or `toolUseResult`) and its visible text is not entirely composed of known control wrappers.
+The Claude history mapper will independently implement a small content classifier at the Adapter boundary. A `user` record remains human only when it has visible text and is not native metadata (`isSynthetic`, `isMeta`, or `toolUseResult`) and its visible text is not entirely composed of known control wrappers.
 
 Known control wrappers for this change are complete `<local-command-stdout>` and `<local-command-caveat>` values plus a Claude command envelope whose `<command-name>` is exactly `/model`. Matching is bounded to complete wrappers or the exact command-name tag; ordinary text mentioning these strings remains visible. Other slash command envelopes remain human because the PRD leaves slash-command interpretation to the Harness and they can represent genuine user prompts.
 
@@ -37,7 +37,7 @@ Alternative: discard every `<command-name>` record. Rejected because this would 
 
 `alignSnapshot()` continues to require every persisted Native Turn to appear exactly once and in the same relative order in the latest Snapshot. A missing existing Turn, reordered existing pair, cross-Session identity, or changed Host/Native association still fails before writing.
 
-This is intentionally stricter than Paseo's Timeline hydration because codexhost uses persisted identities for Desktop Turn stability and exact Fork/rollback boundaries.
+This is intentionally stricter than Timeline-hydration approaches because codexhost uses persisted identities for Desktop Turn stability and exact Fork/rollback boundaries.
 
 ### 3. Reconcile a complete ordered mapping set atomically
 
@@ -57,7 +57,7 @@ The code change prevents new bad ordering but cannot infer whether an already in
 - [Filtering `/model` could hide a manually typed control action] -> Model selection is control-plane state rather than conversational content; all other slash-command envelopes remain visible.
 - [Complete replacement could conceal Native history loss] -> Require the prior mapping sequence to remain a complete ordered subsequence and reject removals or reorderings before durable replacement.
 - [Store write fails during reconciliation] -> Reuse existing atomic replacement and index commit behavior so the prior durable and in-memory record remains authoritative.
-- [Paseo licensing or ownership differs] -> Reimplement only the observed classification behavior; do not copy source, persistent Timeline, or Provider architecture.
+- [External implementation licensing or ownership differs] -> Implement the classification behavior independently without copying source, persistent Timeline, or Provider architecture.
 
 ## Migration Plan
 

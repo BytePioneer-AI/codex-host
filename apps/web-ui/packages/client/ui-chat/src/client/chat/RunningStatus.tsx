@@ -15,6 +15,7 @@ interface RunningStatusProps {
   readonly stale?: boolean;
   /** Last confirmed native Codex progress; absent for other Harnesses. */
   readonly progress?: NativeThreadProgress | null | undefined;
+  readonly showDivider?: boolean | undefined;
   readonly t: ChatViewSlotProps["t"];
 }
 
@@ -28,6 +29,7 @@ export const RunningStatus = memo(function RunningStatus({
   compacting,
   stale,
   progress,
+  showDivider,
   t,
 }: RunningStatusProps) {
   const [now, setNow] = useState(Date.now);
@@ -63,7 +65,11 @@ export const RunningStatus = memo(function RunningStatus({
       ? t("message.compaction.running")
       : t("chat.deepDiving");
   return (
-    <div className={css.running} data-chat-running>
+    <div
+      className={css.running}
+      data-chat-running
+      data-running-divider={showDivider === true ? "" : undefined}
+    >
       <span className={a11yCss.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">
         {progressView === undefined ? statusLabel : `${statusLabel} · ${progressView.text}`}
       </span>

@@ -327,9 +327,12 @@ button.crumb:hover {
 
 /* Pad `.viewArea` rather than `.scrollBody`: WebKit offsets `position: sticky`
    descendants by the scroll container's `padding-top`, which pins headers below
-   the floating glass chrome while scrolled lines bleed out above them. */
+   the floating glass chrome while scrolled lines bleed out above them.
+   Virtualized ChatView runs full-bleed underneath the floating header and
+   applies the measured header inset inside its own virtualizer paddingStart. */
 :global([data-phone])
   .root[data-phase="active"]:not(:has(:global([data-slot="conversation.header.notice"]) > *))
+  .scrollBody:not(:has([data-chat-virtualized]))
   .viewArea {
   padding-top: var(--dsh-phone-header-height);
 }
@@ -1110,11 +1113,36 @@ button.crumb:hover {
   transition: right 300ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* Virtualized primary Chat owns its own dedicated inner scrollport:
+   `.scrollBody` becomes a non-scrolling layout host (`overflow: hidden`) while
+   `.composerSeat` overlays its bottom edge and `.widthHandle` stays active. */
+.scrollBody:has([data-chat-virtualized]) {
+  position: relative;
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+.scrollBody:has([data-chat-virtualized]) > :global([data-slot="conversation.session"]) > .viewArea {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  will-change: auto;
+}
+
+.scrollBody:has([data-chat-virtualized]) > .composerSeat {
+  position: absolute;
+  right: calc(var(--dsh-scrollbar-width) + var(--dsh-summary-island-reserve, 0px));
+  bottom: 0;
+  left: 0;
+  transition: right var(--dsw-duration-slow) var(--dsw-ease-out);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .widthHandle[data-side="left"],
   .widthHandle[data-side="right"],
   .scrollBody,
-  .scrollBody:has([data-conversation-composer-overlay]) > .composerSeat {
+  .scrollBody:has([data-conversation-composer-overlay]) > .composerSeat,
+  .scrollBody:has([data-chat-virtualized]) > .composerSeat {
     transition: none;
   }
 }

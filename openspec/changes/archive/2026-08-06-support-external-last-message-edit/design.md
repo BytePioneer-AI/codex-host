@@ -4,7 +4,7 @@ Codex Desktop `26.727.40816` 的最后一条消息编辑流程已经完整存在
 
 当前 Native Session 继续作为完整历史唯一事实源。Host 不解释 Pi Entry、Claude Message 或可见 Transcript；各 HarnessAdapter 通过公开的结构化原生能力实现历史派生。底层可以创建新的 Native Session，但 Desktop 可见的 Host Thread 身份保持不变。
 
-Paseo 证明 Pi/Claude 可以实现更通用的任意 User Message Rewind，但 Codex Desktop 当前没有该交互。本设计只覆盖 Desktop 已有的最后一条可编辑文本消息，不复制 AGPL 代码，也不引入通用 Rewind、自有 UI 或文件恢复。
+虽然 Pi/Claude 原生支持更通用的任意 User Message Rewind，但 Codex Desktop 当前没有该交互。本设计只覆盖 Desktop 已有的最后一条可编辑文本消息，不复制第三方 AGPL 代码，也不引入通用 Rewind、自有 UI 或文件恢复。
 
 ## Goals / Non-Goals
 

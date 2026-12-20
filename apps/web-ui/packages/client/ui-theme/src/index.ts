@@ -2,13 +2,15 @@
 import type {} from "@deepseek-ai/dsh-settings";
 
 import type { Volatile } from "@deepseek-ai/cordis";
-import type { ThemePreference } from "./theme-settings.ts";
+import type { AccentColorPreference, ThemePreference } from "./theme-settings.ts";
 import z from "@deepseek-ai/schemastery";
 
 import type { Context } from "@deepseek-ai/cordis";
 import type {} from "@deepseek-ai/dsh-host-webserver";
 import { bootThemeInjections } from "./boot-theme.ts";
 import {
+  ACCENT_COLOR_PATTERN,
+  DEFAULT_ACCENT_COLOR,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
@@ -21,10 +23,15 @@ import {
 } from "./theme-settings.ts";
 
 export {
+  ACCENT_COLOR_FIELD,
+  ACCENT_COLOR_PATTERN,
+  ACCENT_COLOR_PRESETS,
+  ACCENT_COLOR_TOKEN_NAMES,
   buildCodeFontFamilyStack,
   buildUiFontFamilyStack,
   CODE_FONT_FIELD,
   CODE_FONT_VARIABLE,
+  DEFAULT_ACCENT_COLOR,
   DEFAULT_CODE_FONT,
   DEFAULT_CODE_FONT_STACK,
   DEFAULT_FONT_SIZE,
@@ -36,8 +43,13 @@ export {
   FONT_SIZE_FIELD,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  getAccentSwatchColor,
+  isAccentColorPreset,
+  normalizeAccentColor,
   normalizeFontName,
+  parseAccentColorInput,
   parseFontNameInput,
+  resolveAccentColorTokens,
   serializeCssFontName,
   THEME_PREFERENCE_FIELD,
   THEME_PREFERENCES,
@@ -45,6 +57,8 @@ export {
   UI_FONT_FIELD,
   UI_FONT_OVERRIDE_VARIABLE,
   UI_FONT_VARIABLE,
+  type AccentColorPreference,
+  type AccentColorPreset,
   type ThemePreference,
   type ThemeSettings,
 } from "./theme-settings.ts";
@@ -59,6 +73,8 @@ export interface Config {
   uiFont: Volatile<string>;
   /** Optional local code font family name. */
   codeFont: Volatile<string>;
+  /** Accent color preset id or custom `#rrggbb` hex. */
+  accentColor: Volatile<AccentColorPreference>;
 }
 
 /** Live theme and typography preferences. */
@@ -86,6 +102,11 @@ export const Config = z.object({
     .pattern(FONT_NAME_PATTERN)
     .default(DEFAULT_CODE_FONT)
     .volatile(),
+  accentColor: z
+    .string()
+    .pattern(ACCENT_COLOR_PATTERN)
+    .default(DEFAULT_ACCENT_COLOR)
+    .volatile() as unknown as z<Volatile<AccentColorPreference>>,
 });
 
 /** Supply the current palette before browser plugins start.
@@ -105,6 +126,7 @@ export function apply(ctx: Context, config: Config): void {
           config.fontSize.get(),
           config.uiFont.get(),
           config.codeFont.get(),
+          config.accentColor.get(),
         ),
       );
     },

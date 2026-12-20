@@ -376,7 +376,7 @@
 .toBottomSlot {
   position: absolute;
   right: 0;
-  bottom: 16px;
+  bottom: 14px;
   left: 0;
   /* Above transcript sticky chrome (CodeBlock banners 6, pinned compaction
      header and turn rail 7) and below the composer seat (9, ConversationRoot),
@@ -384,11 +384,7 @@
   z-index: 8;
   height: 0;
   display: flex;
-  justify-content: flex-end;
-  padding-right: max(
-    calc(var(--dsh-composer-side-clearance) + 16px),
-    calc((100% - var(--dsh-chat-content-width)) / 2)
-  );
+  justify-content: center;
   pointer-events: none;
   -webkit-user-select: none;
   user-select: none;
@@ -397,19 +393,19 @@
 .frame[data-chat-virtualized] .toBottomSlot {
   /* Clears the overlaid composer stack (docks + input card + stats): rides
      --dsh-composer-height published on the outer host by ConversationContent. */
-  bottom: calc(var(--dsh-composer-height, 152px) + 16px);
+  bottom: calc(var(--dsh-composer-height, 152px) + 12px);
 }
 
 .toBottom {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  margin-top: -34px;
+  width: 32px;
+  height: 32px;
+  margin-top: -32px;
   padding: 0;
   border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
   border-radius: 100px;
   corner-shape: round;
   color: var(--dsw-alias-label-primary);

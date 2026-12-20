@@ -104,11 +104,11 @@
 }
 
 @media (hover: hover) {
-  :global([role="tree"]:not([data-glide-active="true"])) .moreChildren:hover {
+  :global([role="tree"]:not([data-glide-active="true"])) .moreChildren[data-hovered="true"] {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .moreChildren:hover {
+  .moreChildren[data-hovered="true"] {
     color: var(--dsw-alias-label-secondary);
   }
 }
@@ -140,12 +140,12 @@
   border: 0;
   border-radius: 5px;
   background: transparent;
-  color: color-mix(in srgb, var(--dsw-alias-label-tertiary) 86%, transparent);
+  color: var(--dsw-alias-label-tertiary);
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
-  line-height: 15px;
+  line-height: 16px;
   text-align: start;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -185,7 +185,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .summary:hover {
+  :global([role="tree"]) [data-row-key][data-hovered="true"] .summary:hover {
     background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
   }
 }

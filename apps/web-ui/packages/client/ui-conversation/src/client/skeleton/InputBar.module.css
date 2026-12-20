@@ -89,17 +89,16 @@
   gap: 10px;
   width: 100%;
   min-width: 0;
-  max-width: var(--dsh-composer-card-max-width);
-  padding-top: 10px;
+  padding-top: 14px;
   border: 0;
   --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke);
-  border-radius: var(--radius-composer, 24px);
+  border-radius: var(--radius-composer, 22px);
   corner-shape: round;
   background: var(--composer-surface, var(--dsw-specific-input-major));
   box-shadow: var(--dsw-elevation-composer);
   transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
   font-size: var(--dsh-content-font-size, 14px);
-  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  line-height: calc(21px + var(--dsh-content-font-delta, 0px));
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
@@ -323,11 +322,11 @@
 .input {
   box-sizing: border-box;
   min-height: 36px;
-  padding: 4px 10px 0 16px;
+  padding: 1px 12px 0 16px;
   font-family: var(--dsw-font-family);
   font-size: inherit;
   line-height: inherit;
-  letter-spacing: -0.006em;
+  letter-spacing: 0;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: anywhere;
@@ -366,9 +365,9 @@
    36px floor. */
 .placeholder {
   position: absolute;
-  inset: 4px 10px auto 16px;
+  inset: 1px 12px auto 16px;
   color: var(--dsw-alias-label-caption);
-  letter-spacing: -0.006em;
+  letter-spacing: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -423,7 +422,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 2px 10px 8px;
+  padding: 2px 8px 8px;
   min-width: 0;
   container-type: inline-size;
   -webkit-user-select: none;
@@ -479,7 +478,7 @@
   border-radius: 999px;
   corner-shape: round;
   background: transparent;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
   cursor: pointer;
   transition:
     background-color 120ms ease,
@@ -533,14 +532,14 @@
   cursor: default;
 }
 
-/* Codex Desktop monochrome circular send/stop button (solid ink in light,
-   solid soft white in dark) with crisp contrast and restrained disabled opacity. */
+/* Concentric 28px circular send/stop button matching Codex Desktop's
+   22px composer radius (14px button radius + 8px edge inset). */
 .primary {
   display: grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: 999px;
   corner-shape: round;
@@ -551,7 +550,6 @@
     background-color 140ms ease,
     opacity 140ms ease,
     transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
-  transform: translateY(-1px);
 }
 
 .primary:hover:not(:disabled) {
@@ -559,7 +557,7 @@
 }
 
 .primary:active:not(:disabled) {
-  transform: translateY(-1px) scale(0.92);
+  transform: scale(0.92);
 }
 
 .primary:disabled {
@@ -744,16 +742,13 @@
   background-clip: padding-box;
 }
 
-.row[data-phone-toolbar] .add {
+.row[data-phone-toolbar] .add,
+.row[data-phone-toolbar] .primary {
   border: 8px solid transparent;
 }
 
-.row[data-phone-toolbar] .primary {
-  border: 7px solid transparent;
-}
-
 .row[data-phone-toolbar] .primary:active:not(:disabled) {
-  transform: translateY(-2px) scale(0.92);
+  transform: scale(0.92);
 }
 
 /* Voice/activity takeover uses the resident desktop groups in normal flow. */

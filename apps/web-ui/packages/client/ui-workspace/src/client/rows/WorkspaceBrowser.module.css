@@ -147,7 +147,7 @@
   box-sizing: border-box;
   border-radius: 6px;
   overflow: hidden;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .root:not(.rail) .sectionHeader {
@@ -167,9 +167,9 @@
 }
 
 .sectionLabel {
-  font-size: 13px;
+  font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
-  letter-spacing: -0.006em;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   flex: none;
   max-width: 45%;
   min-width: 0;
@@ -771,11 +771,13 @@
 }
 
 @media (hover: hover) {
-  :global([role="tree"]:not([data-glide-active="true"])) .sessionOverflowButton:hover {
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .sessionOverflowButton[data-row-key][data-hovered="true"] {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .sessionOverflowButton:hover {
+  .sessionOverflowButton[data-row-key][data-hovered="true"],
+  .sessionOverflowButton:not([data-row-key]):hover {
     color: var(--dsw-alias-label-secondary);
   }
 }

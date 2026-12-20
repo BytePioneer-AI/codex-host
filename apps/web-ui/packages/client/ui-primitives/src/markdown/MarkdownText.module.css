@@ -15,27 +15,27 @@
 
 .markdown h1 {
   font: var(--dsw-font-markdown-h1);
-  margin: 32px 0 16px;
+  margin: 18px 0 8px;
 }
 
 .markdown h2 {
   font: var(--dsw-font-markdown-h2);
-  margin: 32px 0 16px;
+  margin: 16px 0 6px;
 }
 
 .markdown h3 {
   font: var(--dsw-font-markdown-h3);
-  margin: 32px 0 16px;
+  margin: 14px 0 4px;
 }
 
 .markdown h4 {
   font: var(--dsw-font-markdown-h4);
-  margin: 16px 0;
+  margin: 14px 0 4px;
 }
 
 .markdown :where(h5, h6) {
   font: var(--dsw-font-markdown-base-strong);
-  margin: 16px 0;
+  margin: 12px 0 4px;
 }
 
 .markdown :where(h1, h2, h3, h4, h5, h6) strong {
@@ -43,7 +43,7 @@
 }
 
 .markdown p {
-  margin: 16px 0;
+  margin: 12px 0;
 }
 
 /* Tighten h4–h6 against a following list (design: 8px gap). */
@@ -104,8 +104,8 @@
 }
 
 .markdown :where(ul, ol) {
-  margin: 16px 0;
-  padding-left: 18px;
+  margin: 10px 0;
+  padding-left: 22px;
 }
 
 .markdown li:not(:first-child) {
@@ -117,8 +117,9 @@
 }
 
 .markdown li::marker {
-  line-height: 24px;
-  color: var(--dsw-alias-label-secondary);
+  line-height: 23px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
 }
 
 /* Nested ol under ul/ol: markers inside (models sometimes emit this shape). */
@@ -159,7 +160,7 @@
 }
 
 .markdown pre {
-  margin: 16px 0;
+  margin: 12px 0;
   font-family: var(--ds-font-family-code);
   overflow: auto;
 }
@@ -170,11 +171,12 @@
   font: var(--dsw-font-markdown-code);
   font-family: var(--ds-font-family-code);
   font-variant-ligatures: none;
-  font-size: 0.875em !important;
+  font-size: 0.92em !important;
   background-color: var(--dsw-alias-markdown-inline-code);
-  border: 0.5px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-sm);
-  padding: 1.5px 5px;
+  border: none;
+  /* ui-style-allow: Codex Desktop inline code chip radius */
+  border-radius: 6px;
+  padding: 1px 6px;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }

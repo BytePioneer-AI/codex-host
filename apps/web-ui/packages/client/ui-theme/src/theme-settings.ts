@@ -20,6 +20,302 @@ export const UI_FONT_FIELD = "uiFont";
 /** Field carrying the optional local code font family name. */
 export const CODE_FONT_FIELD = "codeFont";
 
+/** Field carrying the accent color preset or custom 6-digit hex. */
+export const ACCENT_COLOR_FIELD = "accentColor";
+
+/** Built-in accent color presets matching Codex Desktop's Appearance picker. */
+export const ACCENT_COLOR_PRESETS = [
+  "default",
+  "blue",
+  "green",
+  "yellow",
+  "pink",
+  "orange",
+  "purple",
+  "black",
+] as const;
+
+/** Built-in accent preset id. */
+export type AccentColorPreset = (typeof ACCENT_COLOR_PRESETS)[number];
+
+/** Persisted accent color: a named preset or a normalized `#rrggbb` hex string. */
+export type AccentColorPreference = AccentColorPreset | `#${string}`;
+
+/** Default accent color when the user-settings document has no override. */
+export const DEFAULT_ACCENT_COLOR: AccentColorPreset = "default";
+
+/** Validation pattern for persisted accent color values. */
+export const ACCENT_COLOR_PATTERN =
+  /^(?:default|blue|green|yellow|pink|orange|purple|black|#[0-9a-fA-F]{6})$/u;
+
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/u;
+
+/** Soft accent ramps aligned with Codex Desktop's accent palette. */
+interface AccentRamp {
+  readonly swatch: string;
+  readonly light: {
+    readonly primary: string;
+    readonly link: string;
+    readonly soft: string;
+    readonly buttonFill: string;
+    readonly buttonHover: string;
+    readonly submitFill: string;
+    readonly submitHover: string;
+    readonly submitText: string;
+    readonly bubble: string;
+    readonly bubbleHighlight: string;
+    readonly bubbleText: string;
+  };
+  readonly dark: {
+    readonly primary: string;
+    readonly link: string;
+    readonly soft: string;
+    readonly buttonFill: string;
+    readonly buttonHover: string;
+    readonly submitFill: string;
+    readonly submitHover: string;
+    readonly submitText: string;
+    readonly bubble: string;
+    readonly bubbleHighlight: string;
+    readonly bubbleText: string;
+  };
+}
+
+const BLUE_RAMP: AccentRamp = {
+  swatch: "#3a83f7",
+  light: {
+    primary: "#3a83f7",
+    link: "#2c67c5",
+    soft: "#e8f3fe",
+    buttonFill: "#2c67c5",
+    buttonHover: "#1f4e94",
+    submitFill: "#2c67c5",
+    submitHover: "#1f4e94",
+    submitText: "#ffffff",
+    bubble: "#e8f3fe",
+    bubbleHighlight: "#d1e5fd",
+    bubbleText: "#0c274a",
+  },
+  dark: {
+    primary: "#63a8f8",
+    link: "#63a8f8",
+    soft: "#133463",
+    buttonFill: "#539af8",
+    buttonHover: "#63a8f8",
+    submitFill: "#3a83f7",
+    submitHover: "#539af8",
+    submitText: "#ffffff",
+    bubble: "#173e76",
+    bubbleHighlight: "#1f4e94",
+    bubbleText: "#f6fafe",
+  },
+};
+
+const ACCENT_RAMPS: Readonly<Record<AccentColorPreset, AccentRamp>> = {
+  default: BLUE_RAMP,
+  blue: BLUE_RAMP,
+  green: {
+    swatch: "#53b559",
+    light: {
+      primary: "#48a04c",
+      link: "#3a843f",
+      soft: "#def3e5",
+      buttonFill: "#3a843f",
+      buttonHover: "#2c6732",
+      submitFill: "#53b559",
+      submitHover: "#48a04c",
+      submitText: "#ffffff",
+      bubble: "#def3e5",
+      bubbleHighlight: "#c6ebd2",
+      bubbleText: "#14361a",
+    },
+    dark: {
+      primary: "#6bc67f",
+      link: "#83d197",
+      soft: "#1f4e25",
+      buttonFill: "#53b559",
+      buttonHover: "#6bc67f",
+      submitFill: "#48a04c",
+      submitHover: "#53b559",
+      submitText: "#ffffff",
+      bubble: "#2c6732",
+      bubbleHighlight: "#3a843f",
+      bubbleText: "#effaf3",
+    },
+  },
+  yellow: {
+    swatch: "#f6c543",
+    light: {
+      primary: "#d9a337",
+      link: "#95611f",
+      soft: "#fdf6dc",
+      buttonFill: "#b8802b",
+      buttonHover: "#95611f",
+      submitFill: "#f6c543",
+      submitHover: "#d9a337",
+      submitText: "#1a1c1f",
+      bubble: "#fdf6dc",
+      bubbleHighlight: "#faecc0",
+      bubbleText: "#51300c",
+    },
+    dark: {
+      primary: "#f6c543",
+      link: "#f9dc78",
+      soft: "#734615",
+      buttonFill: "#d9a337",
+      buttonHover: "#f6c543",
+      submitFill: "#d9a337",
+      submitHover: "#f6c543",
+      submitText: "#1a1c1f",
+      bubble: "#734615",
+      bubbleHighlight: "#95611f",
+      bubbleText: "#fefbee",
+    },
+  },
+  pink: {
+    swatch: "#f077af",
+    light: {
+      primary: "#cf6194",
+      link: "#ab4f7a",
+      soft: "#fdedf4",
+      buttonFill: "#ab4f7a",
+      buttonHover: "#873e60",
+      submitFill: "#f077af",
+      submitHover: "#cf6194",
+      submitText: "#ffffff",
+      bubble: "#fdedf4",
+      bubbleHighlight: "#fbd7e7",
+      bubbleText: "#462132",
+    },
+    dark: {
+      primary: "#f68ebc",
+      link: "#f8a6c8",
+      soft: "#663049",
+      buttonFill: "#f077af",
+      buttonHover: "#f68ebc",
+      submitFill: "#f077af",
+      submitHover: "#f68ebc",
+      submitText: "#ffffff",
+      bubble: "#873e60",
+      bubbleHighlight: "#ab4f7a",
+      bubbleText: "#fef8fb",
+    },
+  },
+  orange: {
+    swatch: "#ee7c37",
+    light: {
+      primary: "#d25e28",
+      link: "#ac4f23",
+      soft: "#fbe8db",
+      buttonFill: "#ac4f23",
+      buttonHover: "#87401d",
+      submitFill: "#ee7c37",
+      submitHover: "#d25e28",
+      submitText: "#ffffff",
+      bubble: "#fbe8db",
+      bubbleHighlight: "#f6d4be",
+      bubbleText: "#45240d",
+    },
+    dark: {
+      primary: "#ef8b57",
+      link: "#f1a275",
+      soft: "#653218",
+      buttonFill: "#ee7c37",
+      buttonHover: "#ef8b57",
+      submitFill: "#d25e28",
+      submitHover: "#ee7c37",
+      submitText: "#ffffff",
+      bubble: "#87401d",
+      bubbleHighlight: "#ac4f23",
+      bubbleText: "#fdf5f1",
+    },
+  },
+  purple: {
+    swatch: "#8952ee",
+    light: {
+      primary: "#7849d1",
+      link: "#643cae",
+      soft: "#ede5fc",
+      buttonFill: "#7849d1",
+      buttonHover: "#643cae",
+      submitFill: "#8952ee",
+      submitHover: "#7849d1",
+      submitText: "#ffffff",
+      bubble: "#ede5fc",
+      bubbleHighlight: "#ded0fa",
+      bubbleText: "#291947",
+    },
+    dark: {
+      primary: "#a67df2",
+      link: "#b897f4",
+      soft: "#3b2366",
+      buttonFill: "#8952ee",
+      buttonHover: "#a67df2",
+      submitFill: "#7849d1",
+      submitHover: "#8952ee",
+      submitText: "#ffffff",
+      bubble: "#4e2f88",
+      bubbleHighlight: "#643cae",
+      bubbleText: "#f8f5fd",
+    },
+  },
+  black: {
+    swatch: "#1a1c1f",
+    light: {
+      primary: "#1a1c1f",
+      link: "#2c67c5",
+      soft: "#ededed",
+      buttonFill: "#1a1c1f",
+      buttonHover: "#393939",
+      submitFill: "#1a1c1f",
+      submitHover: "#393939",
+      submitText: "#ffffff",
+      bubble: "#f3f3f3",
+      bubbleHighlight: "#e5e5e5",
+      bubbleText: "#1a1c1f",
+    },
+    dark: {
+      primary: "#e5e5e5",
+      link: "#63a8f8",
+      soft: "#303030",
+      buttonFill: "#e5e5e5",
+      buttonHover: "#ffffff",
+      submitFill: "#f2f2f2",
+      submitHover: "#dcdcdc",
+      submitText: "#1a1c1f",
+      bubble: "rgb(50 50 50 / 85%)",
+      bubbleHighlight: "#3f3f3f",
+      bubbleText: "#ffffff",
+    },
+  },
+};
+
+/** CSS variable names written by the accent color engine. */
+export const ACCENT_COLOR_TOKEN_NAMES = [
+  "--dsw-alias-brand-primary",
+  "--dsw-alias-brand-primary-new-colorprimary-new-color",
+  "--dsw-alias-button-primary-fill",
+  "--dsw-alias-button-primary-hover",
+  "--dsw-alias-label-primary-foreground",
+  "--dsw-alias-state-business-primary",
+  "--dsw-alias-state-business-tertiary",
+  "--dsw-alias-link",
+  "--dsw-alias-button-info-fill",
+  "--dsw-alias-button-info-hover",
+  "--dsw-specific-bubble",
+  "--dsw-specific-bubble-highlight",
+  "--dsw-specific-bubble-text",
+] as const;
+
+function hexNeedsDarkForeground(hex: string): boolean {
+  const r = Number.parseInt(hex.slice(1, 3), 16) / 255;
+  const g = Number.parseInt(hex.slice(3, 5), 16) / 255;
+  const b = Number.parseInt(hex.slice(5, 7), 16) / 255;
+  const linear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  return luminance > 0.36;
+}
+
 /** CSS custom property carrying the interface font stack. */
 export const UI_FONT_VARIABLE = "--dsw-font-family";
 
@@ -83,6 +379,8 @@ export interface ThemeSettings {
   uiFont: string;
   /** Optional single local code font name (empty string restores default). */
   codeFont: string;
+  /** Accent color preset id or normalized `#rrggbb` custom hex. */
+  accentColor: AccentColorPreference;
 }
 
 const fontFieldSchema = z
@@ -90,6 +388,11 @@ const fontFieldSchema = z
   .max(FONT_NAME_MAX_LENGTH)
   .pattern(FONT_NAME_PATTERN)
   .default(DEFAULT_UI_FONT);
+
+const accentColorFieldSchema = z
+  .string()
+  .pattern(ACCENT_COLOR_PATTERN)
+  .default(DEFAULT_ACCENT_COLOR) as unknown as z<AccentColorPreference>;
 
 /** Durable theme schema; also the wire envelope the browser scope validates against. */
 export const ThemeSettingsSchema: z<ThemeSettings> = z.object({
@@ -102,7 +405,110 @@ export const ThemeSettingsSchema: z<ThemeSettings> = z.object({
     .default(DEFAULT_FONT_SIZE),
   [UI_FONT_FIELD]: fontFieldSchema,
   [CODE_FONT_FIELD]: fontFieldSchema,
+  [ACCENT_COLOR_FIELD]: accentColorFieldSchema,
 });
+
+/** Return whether a candidate value is a built-in accent preset id. */
+export function isAccentColorPreset(value: unknown): value is AccentColorPreset {
+  return ACCENT_COLOR_PRESETS.some((preset) => preset === value);
+}
+
+/**
+ * Normalize one accent color value from storage, settings, or user input.
+ * Accepts built-in preset ids and 6-digit `#rrggbb` hex strings (lowercased);
+ * invalid values fall back to {@link DEFAULT_ACCENT_COLOR}.
+ */
+export function normalizeAccentColor(value: unknown): AccentColorPreference {
+  if (typeof value !== "string") return DEFAULT_ACCENT_COLOR;
+  const trimmed = value.trim().toLowerCase();
+  if (isAccentColorPreset(trimmed)) return trimmed;
+  if (HEX_COLOR_PATTERN.test(trimmed)) return trimmed as `#${string}`;
+  return DEFAULT_ACCENT_COLOR;
+}
+
+/**
+ * Parse and validate one raw accent color input.
+ * @returns normalized accent color when valid, or `{ ok: false }` when invalid.
+ */
+export function parseAccentColorInput(
+  raw: string,
+): { readonly ok: true; readonly value: AccentColorPreference } | { readonly ok: false } {
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === "") return { ok: true, value: DEFAULT_ACCENT_COLOR };
+  if (isAccentColorPreset(trimmed)) return { ok: true, value: trimmed };
+  if (HEX_COLOR_PATTERN.test(trimmed)) return { ok: true, value: trimmed as `#${string}` };
+  return { ok: false };
+}
+
+/** Return the preview swatch hex color for a preset or custom `#rrggbb` accent. */
+export function getAccentSwatchColor(value: unknown): string {
+  const normalized = normalizeAccentColor(value);
+  return isAccentColorPreset(normalized) ? ACCENT_RAMPS[normalized].swatch : normalized;
+}
+
+/**
+ * Resolve CSS token overrides for one accent color and active color scheme.
+ * Built-in presets map to Codex Desktop's calibrated ramps; custom `#rrggbb`
+ * values derive legible light and dark tints via `color-mix`.
+ */
+export function resolveAccentColorTokens(
+  accentColor: unknown,
+  scheme: "light" | "dark",
+): Record<string, string> {
+  const normalized = normalizeAccentColor(accentColor);
+  if (isAccentColorPreset(normalized)) {
+    const mode = ACCENT_RAMPS[normalized][scheme];
+    return {
+      "--dsw-alias-brand-primary": mode.submitFill,
+      "--dsw-alias-brand-primary-new-colorprimary-new-color": mode.primary,
+      "--dsw-alias-button-primary-fill": mode.submitFill,
+      "--dsw-alias-button-primary-hover": mode.submitHover,
+      "--dsw-alias-label-primary-foreground": mode.submitText,
+      "--dsw-alias-state-business-primary": mode.primary,
+      "--dsw-alias-state-business-tertiary": mode.soft,
+      "--dsw-alias-link": mode.link,
+      "--dsw-alias-button-info-fill": mode.buttonFill,
+      "--dsw-alias-button-info-hover": mode.buttonHover,
+      "--dsw-specific-bubble": mode.bubble,
+      "--dsw-specific-bubble-highlight": mode.bubbleHighlight,
+      "--dsw-specific-bubble-text": mode.bubbleText,
+    };
+  }
+  const hex = normalized;
+  const foreground = hexNeedsDarkForeground(hex) ? "#1a1c1f" : "#ffffff";
+  if (scheme === "light") {
+    return {
+      "--dsw-alias-brand-primary": hex,
+      "--dsw-alias-brand-primary-new-colorprimary-new-color": hex,
+      "--dsw-alias-button-primary-fill": hex,
+      "--dsw-alias-button-primary-hover": `color-mix(in srgb, ${hex} 86%, #000000)`,
+      "--dsw-alias-label-primary-foreground": foreground,
+      "--dsw-alias-state-business-primary": hex,
+      "--dsw-alias-state-business-tertiary": `color-mix(in srgb, ${hex} 12%, #ffffff)`,
+      "--dsw-alias-link": `color-mix(in srgb, ${hex} 82%, #000000)`,
+      "--dsw-alias-button-info-fill": `color-mix(in srgb, ${hex} 88%, #000000)`,
+      "--dsw-alias-button-info-hover": `color-mix(in srgb, ${hex} 76%, #000000)`,
+      "--dsw-specific-bubble": `color-mix(in srgb, ${hex} 12%, #ffffff)`,
+      "--dsw-specific-bubble-highlight": `color-mix(in srgb, ${hex} 20%, #ffffff)`,
+      "--dsw-specific-bubble-text": `color-mix(in srgb, ${hex} 40%, #0d0d0d)`,
+    };
+  }
+  return {
+    "--dsw-alias-brand-primary": hex,
+    "--dsw-alias-brand-primary-new-colorprimary-new-color": `color-mix(in srgb, ${hex} 76%, #ffffff)`,
+    "--dsw-alias-button-primary-fill": hex,
+    "--dsw-alias-button-primary-hover": `color-mix(in srgb, ${hex} 86%, #ffffff)`,
+    "--dsw-alias-label-primary-foreground": foreground,
+    "--dsw-alias-state-business-primary": `color-mix(in srgb, ${hex} 76%, #ffffff)`,
+    "--dsw-alias-state-business-tertiary": `color-mix(in srgb, ${hex} 24%, #181818)`,
+    "--dsw-alias-link": `color-mix(in srgb, ${hex} 72%, #ffffff)`,
+    "--dsw-alias-button-info-fill": `color-mix(in srgb, ${hex} 84%, #ffffff)`,
+    "--dsw-alias-button-info-hover": `color-mix(in srgb, ${hex} 74%, #ffffff)`,
+    "--dsw-specific-bubble": `color-mix(in srgb, ${hex} 34%, #181818)`,
+    "--dsw-specific-bubble-highlight": `color-mix(in srgb, ${hex} 44%, #181818)`,
+    "--dsw-specific-bubble-text": `color-mix(in srgb, ${hex} 10%, #ffffff)`,
+  };
+}
 
 /**
  * Narrow one wire or registry value to a persistable preference.

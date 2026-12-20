@@ -156,9 +156,9 @@
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;
-  font-size: 13.5px;
+  font-size: var(--dsw-font-s-14-font-size);
   line-height: 20px;
-  letter-spacing: var(--dsw-tracking-ui, -0.008em);
+  letter-spacing: var(--dsw-tracking-ui, 0em);
   color: var(--dsw-alias-label-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -273,13 +273,13 @@ button.crumb:hover {
 }
 
 :global([data-split-pane="true"]) .body {
-  --dsh-chat-content-width: min(calc(100% - 32px), 920px);
+  --dsh-chat-content-width: min(calc(100% - 32px), 768px);
   --dsh-composer-side-clearance: 10px;
   --dsh-composer-dock-inset: 8px;
 }
 
 :global([data-split-pane="true"]) .body .composerSeat {
-  --dsh-composer-card-max-width: min(calc(100% - 20px), 780px);
+  --dsh-composer-card-max-width: min(calc(100% - 20px), 788px);
 }
 
 :global([data-split-pane="true"]) .widthHandle {
@@ -856,7 +856,7 @@ button.crumb:hover {
      the seat because it is the chain's only shared ancestor — fallback and
      elected overlay are siblings — and custom properties inherit down to
      whichever entry is mounted. */
-  --dsh-composer-card-max-width: min(calc(var(--dsh-chat-content-width) - 16px), 780px);
+  --dsh-composer-card-max-width: min(calc(var(--dsh-chat-content-width) + 20px), 940px);
   --dsh-composer-text-max-height: 336px;
 }
 
@@ -909,12 +909,11 @@ button.crumb:hover {
   flex-direction: column;
   min-height: 0;
 
-  /* Shared width axis for the transcript, dock cards, composer, and takeover
-     cards. Main width controls publish the live body width and optional user
-     preference; embedded occurrences override this adaptive axis below. */
+  /* Shared width axis aligned with Codex Desktop's 48rem (768px) reading column,
+     while keeping user drag-resize support via --dsh-chat-user-width. */
   --dsh-chat-content-width-resolved: var(
     --dsh-chat-user-width,
-    clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
+    clamp(640px, calc(var(--dsh-conversation-column-width) * 0.72), 768px)
   );
   --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
   --dsh-composer-side-clearance: 16px;
@@ -923,13 +922,13 @@ button.crumb:hover {
 
 .embeddedBody {
   overflow: hidden;
-  --dsh-chat-content-width: min(calc(100% - 32px), 920px);
+  --dsh-chat-content-width: min(calc(100% - 32px), 768px);
   --dsh-composer-side-clearance: 8px;
   --dsh-composer-dock-inset: 8px;
 }
 
 .embeddedBody .composerSeat {
-  --dsh-composer-card-max-width: min(calc(100% - 16px), 780px);
+  --dsh-composer-card-max-width: min(calc(100% - 16px), 788px);
 }
 
 .scrollBody {

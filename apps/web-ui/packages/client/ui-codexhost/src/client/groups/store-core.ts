@@ -39,7 +39,7 @@ import type {
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "./api.ts";
-import type { GroupComposerDraftStore } from "./composer-drafts.ts";
+import type { GroupComposerDraftStore, GroupDraftAnnotationInput } from "./composer-drafts.ts";
 import {
   deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
@@ -447,6 +447,11 @@ export class GroupStoreCore {
       },
     });
     return this.chatRuntime;
+  }
+
+  /** File previews can be restored before the lazy group composer has mounted. */
+  addFileAnnotation(roomId: string, draft: GroupDraftAnnotationInput): boolean {
+    return this.chatRuntime?.composerDrafts.addAnnotation(roomId, draft) ?? false;
   }
 
   get composerDrafts(): GroupComposerDraftStore {

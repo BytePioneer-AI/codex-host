@@ -1,8 +1,9 @@
-import type {
-  ContributorEntry,
-  ContributorReleaseTag,
-  ContributorsDataset,
-  ContributorTier,
+import {
+  mergeContributorAliases,
+  type ContributorEntry,
+  type ContributorReleaseTag,
+  type ContributorsDataset,
+  type ContributorTier,
 } from "./contributors-data.js";
 
 const TIERS: readonly ContributorTier[] = ["core", "active", "regular", "community"];
@@ -319,8 +320,8 @@ const CONTRIBUTORS: readonly ContributorEntry[] = RAW_CONTRIBUTORS.map(
   },
 );
 
-export const BUNDLED_CONTRIBUTORS_DATA: ContributorsDataset = {
+export const BUNDLED_CONTRIBUTORS_DATA: ContributorsDataset = mergeContributorAliases({
   stats: RAW_STATS,
   tags: TAGS,
   contributors: CONTRIBUTORS,
-};
+});

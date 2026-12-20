@@ -75,6 +75,96 @@ const REMOTE_CONTRIBUTORS_CACHE_TTL_MS = 5 * 60 * 1000;
 const REMOTE_CONTRIBUTORS_TIMEOUT_MS = 4500;
 const VALID_TIERS = new Set<ContributorTier>(["core", "active", "regular", "community"]);
 
+/** Secondary GitHub accounts belonging to the same maintainer, folded into their primary login. */
+const CONTRIBUTOR_LOGIN_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  iruriq: "BytePioneer-AI",
+});
+
+export function mergeContributorAliases(dataset: ContributorsDataset): ContributorsDataset {
+  const byCanonicalLower = new Map<string, ContributorEntry>();
+  const order: string[] = [];
+  let mergedAny = false;
+
+  for (const entry of dataset.contributors) {
+    const rawLower = entry.login.toLowerCase();
+    const canonicalLogin = CONTRIBUTOR_LOGIN_ALIASES[rawLower] ?? entry.login;
+    const isAlias = rawLower in CONTRIBUTOR_LOGIN_ALIASES;
+    const canonicalLower = canonicalLogin.toLowerCase();
+    const existing = byCanonicalLower.get(canonicalLower);
+
+    if (!existing) {
+      order.push(canonicalLower);
+      if (isAlias) {
+        mergedAny = true;
+        byCanonicalLower.set(canonicalLower, {
+          ...entry,
+          login: canonicalLogin,
+          url: `https://github.com/${encodeURIComponent(canonicalLogin)}`,
+        });
+      } else {
+        byCanonicalLower.set(canonicalLower, entry);
+      }
+      continue;
+    }
+
+    mergedAny = true;
+    const primary = isAlias ? existing : entry;
+    const secondary = isAlias ? entry : existing;
+    const earlier = primary.firstTagIndex <= secondary.firstTagIndex ? primary : secondary;
+    const contributions = primary.contributions + secondary.contributions;
+    const prs = primary.prs + secondary.prs;
+
+    byCanonicalLower.set(canonicalLower, {
+      id: primary.id,
+      login: canonicalLogin,
+      avatar: primary.avatar,
+      url: primary.url,
+      contributions,
+      prs,
+      firstTag: earlier.firstTag,
+      firstTagIndex: earlier.firstTagIndex,
+      firstDate: earlier.firstDate,
+      tier: deriveTier(contributions, undefined),
+    });
+  }
+
+  if (!mergedAny) return dataset;
+
+  const mergedContributors = order
+    .map((key) => byCanonicalLower.get(key)!)
+    .sort(
+      (a, b) =>
+        b.contributions - a.contributions || b.prs - a.prs || a.firstTagIndex - b.firstTagIndex,
+    );
+
+  const newCounts = new Array<number>(dataset.tags.length).fill(0);
+  for (const c of mergedContributors) {
+    const idx = Math.max(0, Math.min(dataset.tags.length - 1, c.firstTagIndex));
+    newCounts[idx] = (newCounts[idx] ?? 0) + 1;
+  }
+
+  let runningTotal = 0;
+  const mergedTags: ContributorReleaseTag[] = dataset.tags.map((tag, idx) => {
+    const added = newCounts[idx] ?? 0;
+    runningTotal += added;
+    return {
+      ...tag,
+      newContributors: added,
+      totalContributors: runningTotal,
+    };
+  });
+
+  const removedCount = dataset.contributors.length - mergedContributors.length;
+  return {
+    stats: {
+      ...dataset.stats,
+      contributors: Math.max(mergedContributors.length, dataset.stats.contributors - removedCount),
+    },
+    tags: mergedTags,
+    contributors: mergedContributors,
+  };
+}
+
 interface RemoteContributorsCacheEntry {
   readonly url: string;
   readonly fetchedAt: number;
@@ -190,7 +280,7 @@ export function parseContributorsPayload(payload: unknown): ContributorsDataset 
     contributors.reduce((sum, entry) => sum + entry.prs, 0),
   );
 
-  return {
+  return mergeContributorAliases({
     stats: {
       contributors: Math.max(contributors.length, asNonNegativeInt(rawStats.contributors, 0)),
       prs: totalPrs,
@@ -207,7 +297,7 @@ export function parseContributorsPayload(payload: unknown): ContributorsDataset 
     },
     tags,
     contributors,
-  };
+  });
 }
 
 export function contributorsFingerprint(data: ContributorsDataset): string {

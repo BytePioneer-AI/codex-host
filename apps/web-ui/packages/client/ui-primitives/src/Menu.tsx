@@ -295,6 +295,7 @@ const MEASURE_STYLE: CSSProperties = { visibility: "hidden", left: 0, top: 0 };
  * gap and a brief overshoot survivable; coming back cancels the close.
  * @param props.dense - reduce vertical row spacing without changing the standard typography or card width.
  * @param props.compact - use reduced menu typography and spacing.
+ * @param props.slidingHighlight - enable the menu-wide sliding hover/focus indicator (default true; disable when children manage their own column highlights).
  * @param props.getAnchorRect - portal mode only: supply the anchor rect
  * directly (e.g. from a host-owned trigger button) instead of measuring the
  * Menu's own wrapper span. Required when the wrapper isn't itself laid out at
@@ -334,6 +335,7 @@ export function Menu({
   dense = false,
   compact = false,
   autoFocus = false,
+  slidingHighlight = true,
   selection = "check",
   getAnchorRect,
   focusReturnTarget,
@@ -367,6 +369,7 @@ export function Menu({
   closeOnPointerLeave?: boolean;
   dense?: boolean;
   compact?: boolean;
+  slidingHighlight?: boolean;
   selection?: "check" | "fill";
   getAnchorRect?: () => DOMRect | null;
   focusReturnTarget?: HTMLElement | undefined;
@@ -893,7 +896,7 @@ export function Menu({
         role="presentation"
         itemSelector={MAIN_SLIDE_ITEM_SELECTOR}
         indicatorClassName={css.slideIndicator}
-        disabled={phoneView || menuLeaving}
+        disabled={!slidingHighlight || phoneView || menuLeaving}
       >
         {phoneView && phoneSidebarDetails}
         {items.map(renderEntry)}
@@ -905,7 +908,7 @@ export function Menu({
           role="presentation"
           itemSelector={MAIN_SLIDE_ITEM_SELECTOR}
           indicatorClassName={css.slideIndicator}
-          disabled={phoneView || menuLeaving}
+          disabled={!slidingHighlight || phoneView || menuLeaving}
         >
           {footer.map(renderEntry)}
         </SlidingListHighlight>

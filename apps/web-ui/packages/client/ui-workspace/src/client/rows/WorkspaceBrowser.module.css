@@ -772,11 +772,13 @@
 }
 
 @media (hover: hover) {
-  :global([role="tree"]:not([data-glide-active="true"])) .sessionOverflowButton:hover {
+  :global([role="tree"]:not([data-glide-active="true"]))
+    .sessionOverflowButton[data-row-key][data-hovered="true"] {
     background: var(--dsw-alias-interactive-bg-hover);
   }
 
-  .sessionOverflowButton:hover {
+  .sessionOverflowButton[data-row-key][data-hovered="true"],
+  .sessionOverflowButton:not([data-row-key]):hover {
     color: var(--dsw-alias-label-secondary);
   }
 }

@@ -1430,7 +1430,7 @@ export class ChSessions {
           "api-session/added",
           await this.summary(row, undefined, counts, archiveCounts),
         );
-      if (published !== undefined) this.publishedCatalog?.set(id, key);
+      if (published !== undefined && !seeds.has(id)) this.publishedCatalog?.set(id, key);
     }
   }
   private async publishCatalogChanges(

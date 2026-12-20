@@ -605,7 +605,7 @@ it("projects the archive descendant count across archived bridges, limited pages
 });
 
 it("updates an existing Fork parent's archive count when a direct load discovers the Fork", async (t) => {
-  const { host, add, list, call, events } = fixture(t);
+  const { host, add, list, call, events, sessions } = fixture(t);
   nativeCodex(host);
   add("root");
   const fork = add("native-fork");
@@ -633,6 +633,9 @@ it("updates an existing Fork parent's archive count when a direct load discovers
         event === "api-session/added" && (value as Summary).sessionId === fork.id,
     ),
   );
+  const published = (sessions as unknown as { publishedCatalog?: Map<string, string> })
+    .publishedCatalog;
+  assert.equal(published?.has(fork.id) ?? false, false);
   host.pageIds = undefined;
   const refreshed = await list();
   assert.equal(

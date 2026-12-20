@@ -18,7 +18,7 @@ import {
   desktopNativeMcpOverrides,
   desktopStdioConfig,
 } from "./desktop-mcp-config.js";
-import { createDesktopMcpTrust } from "./desktop-mcp-trust.js";
+import { createDesktopMcpTrust, type TrustedAppToolsInvocation } from "./desktop-mcp-trust.js";
 import { jsonBody } from "./delegation-control-server.js";
 import { OfficialProcessLifecycle } from "./official-process-lifecycle.js";
 import { MAX_MCP_REQUEST_BYTES, runDesktopMcpClient } from "./desktop-mcp-client.js";
@@ -133,6 +133,7 @@ interface Profile {
   args: string[];
   env: Record<string, string>;
   cwd?: string;
+  refreshAppTools?: (current: TrustedAppToolsInvocation) => TrustedAppToolsInvocation | undefined;
   sessions: Map<string, DesktopMcpSession>;
 }
 
@@ -300,9 +301,24 @@ class DesktopMcpSession {
   }
 
   #createStdioHandle(): ActiveStdioHandle {
-    const encodedTarget = Buffer.from(
-      JSON.stringify([this.#profile.command, ...this.#profile.args]),
-    ).toString("base64");
+    let target: { command: string; args: string[]; cwd?: string } = this.#profile;
+    if (this.#profile.refreshAppTools) {
+      const current =
+        target.cwd === undefined
+          ? undefined
+          : { command: target.command, args: target.args, cwd: target.cwd };
+      const refreshed = current ? this.#profile.refreshAppTools(current) : undefined;
+      if (!refreshed) throw new Error("Trusted codex-app-tools MCP path is unavailable");
+      if (refreshed !== current) {
+        this.#profile.command = refreshed.command;
+        this.#profile.args = refreshed.args;
+        this.#profile.cwd = refreshed.cwd;
+      }
+      target = refreshed;
+    }
+    const encodedTarget = Buffer.from(JSON.stringify([target.command, ...target.args])).toString(
+      "base64",
+    );
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [
@@ -313,7 +329,7 @@ class DesktopMcpSession {
         encodedTarget,
       ],
       env: this.#profile.env,
-      ...(this.#profile.cwd === undefined ? {} : { cwd: this.#profile.cwd }),
+      ...(target.cwd === undefined ? {} : { cwd: target.cwd }),
       stderr: "pipe",
       maxBufferSize: Number.MAX_SAFE_INTEGER,
     });
@@ -661,6 +677,10 @@ export async function createDesktopMcpBridge(options: {
       .digest("hex");
     let profile = configurations.get(signature);
     if (!profile) {
+      const appToolsEnvVars =
+        appTools && definition.env_vars.includes(DESKTOP_APP_TOOLS_PIPE_ENV)
+          ? [DESKTOP_APP_TOOLS_PIPE_ENV]
+          : undefined;
       profile = {
         id: randomUUID(),
         token: randomBytes(32).toString("base64url"),
@@ -669,6 +689,12 @@ export async function createDesktopMcpBridge(options: {
         args,
         env: childEnv,
         ...(cwd === undefined ? {} : { cwd }),
+        ...(appToolsEnvVars
+          ? {
+              refreshAppTools: (current: TrustedAppToolsInvocation) =>
+                trust.refreshTrustedAppToolsServer(current, appToolsEnvVars),
+            }
+          : {}),
         sessions: new Map(),
       };
       profiles.set(profile.id, profile);

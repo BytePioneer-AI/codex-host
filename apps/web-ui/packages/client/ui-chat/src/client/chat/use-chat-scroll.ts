@@ -57,7 +57,7 @@ import {
 } from "./scroll-metrics.ts";
 import { sessionRowSizeCache } from "./session-row-sizes.ts";
 import type { TurnRailItem } from "./turn-rail-items.ts";
-import type { ChatVirtualRow } from "./virtual-rows.ts";
+import { estimateChatRowSize, type ChatRowLayout, type ChatVirtualRow } from "./virtual-rows.ts";
 import { WideTableRegistry } from "./wide-table-registry.ts";
 
 export { computePreSubmitDistanceFromBottom, OWN_INPUT_FOLLOW_THRESHOLD_PX };
@@ -70,6 +70,17 @@ const VIRTUAL_WINDOW_OVERSCAN = 6;
 const TOUCH_UPWARD_RELEASE_DELTA_PX = 4;
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 const UPWARD_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
+
+function readRowLayout(width?: number): ChatRowLayout {
+  if (typeof window === "undefined") return { width: 748, fontSize: 14, coarsePointer: false };
+  const size = document.body.style.getPropertyValue("--dsh-content-font-size");
+  return {
+    // Before the column mounts, allow for the scrollport and composer side padding.
+    width: width ?? Math.min(748, Math.max(1, window.innerWidth - 64)),
+    fontSize: Number.parseFloat(size) || 14,
+    coarsePointer: window.matchMedia?.("(pointer: coarse)").matches ?? false,
+  };
+}
 
 function innerScrollerCanConsumeVertical(
   target: EventTarget | null,
@@ -351,6 +362,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const widthResizeRafRef = useRef<number | null>(null);
   const widthResizeSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastColumnWidthRef = useRef<number | null>(null);
+  const rowLayoutRef = useRef<ChatRowLayout | null>(null);
   const prevPaddingStartRef = useRef(paddingStart);
   const virtualizerRef = useRef<Virtualizer<HTMLDivElement, HTMLDivElement> | null>(null);
 
@@ -394,6 +406,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       }
       v?.itemSizeCache.clear();
     }
+    rowLayoutRef.current = readRowLayout(lastColumnWidthRef.current || undefined);
     prevSessionIdRef.current = sessionId;
     initializedRef.current = false;
     pendingJumpRef.current = null;
@@ -415,36 +428,35 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   inputRef.current = input;
   latestTurnRef.current = loadedTurns.at(-1)?.turn ?? null;
 
+  // Avoid queuing a second ChatView render after the virtualizer's synchronous scroll render.
+  const publishedUi = useRef(uiState);
   const publishUiState = useCallback(
     (overrides?: { readonly initialized?: boolean; readonly activeTurn?: number | null }) => {
       const policy = policyRef.current;
       const nextInitialized = overrides?.initialized ?? initializedRef.current;
-      setUiState((prev) => {
-        const nextActiveTurn =
-          overrides?.activeTurn !== undefined ? overrides.activeTurn : prev.activeTurn;
-        const followingTail = policy.mode === "following";
-        const inputHeld = policy.inputHeld;
-        const showReturnButton = policy.showReturnButton;
-        const followGeneration = policy.generation;
-        if (
-          prev.initialized === nextInitialized &&
-          prev.followingTail === followingTail &&
-          prev.inputHeld === inputHeld &&
-          prev.showReturnButton === showReturnButton &&
-          prev.activeTurn === nextActiveTurn &&
-          prev.followGeneration === followGeneration
-        ) {
-          return prev;
-        }
-        return {
-          initialized: nextInitialized,
-          followingTail,
-          inputHeld,
-          showReturnButton,
-          activeTurn: nextActiveTurn,
-          followGeneration,
-        };
-      });
+      const prev = publishedUi.current;
+      const activeTurn =
+        overrides?.activeTurn !== undefined ? overrides.activeTurn : prev.activeTurn;
+      const followingTail = policy.mode === "following";
+      if (
+        prev.initialized === nextInitialized &&
+        prev.followingTail === followingTail &&
+        prev.inputHeld === policy.inputHeld &&
+        prev.showReturnButton === policy.showReturnButton &&
+        prev.activeTurn === activeTurn &&
+        prev.followGeneration === policy.generation
+      ) {
+        return;
+      }
+      publishedUi.current = {
+        initialized: nextInitialized,
+        followingTail,
+        inputHeld: policy.inputHeld,
+        showReturnButton: policy.showReturnButton,
+        activeTurn,
+        followGeneration: policy.generation,
+      };
+      setUiState(publishedUi.current);
     },
     [],
   );
@@ -461,7 +473,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         marksRef.current.clearFollowMarks();
       }
       const el = listRef.current;
-      if (el !== null) {
+      if (el !== null && prev.mode !== next.mode) {
         el.toggleAttribute("data-chat-following-tail", next.mode === "following");
       }
       publishUiState(overrides);
@@ -504,12 +516,13 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
   const estimateSize = useCallback((index: number) => {
     const row = rowsRef.current[index];
     if (row === undefined) return 96;
+    rowLayoutRef.current ??= readRowLayout();
     return (
       sessionRowSizeCache.getSize(
         inputRef.current.sessionId,
         row.key,
         lastColumnWidthRef.current,
-      ) ?? row.estimatedSize
+      ) ?? estimateChatRowSize(row, rowLayoutRef.current)
     );
   }, []);
 
@@ -761,7 +774,12 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     const el = listRef.current;
     const v = virtualizerRef.current;
     if (el === null || v === null) return;
-    const activeTurn = resolveTurnAtReadingLine(v, rowsRef.current, el.scrollTop, el.clientHeight);
+    const activeTurn = resolveTurnAtReadingLine(
+      v,
+      rowsRef.current,
+      v.scrollOffset ?? el.scrollTop,
+      el.clientHeight,
+    );
     publishUiState({ activeTurn });
   }, [publishUiState]);
 
@@ -790,7 +808,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
 
   const maybeAutoLoadEarlier = useCallback((): void => {
     const current = inputRef.current;
-    if (initializedRef.current) {
+    if (initializedRef.current && current.hasMore) {
       setAutoPagingArmedFor(current.sessionId);
     }
     if (
@@ -809,7 +827,8 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     // Fallback for short conversations (no scroll range yet) or environments without IntersectionObserver.
     const shortContent = el.scrollHeight <= el.clientHeight + 4;
     if (!shortContent && typeof IntersectionObserver !== "undefined") return;
-    if (el.scrollTop > OLDER_HISTORY_PREFETCH_PX) return;
+    const top = virtualizerRef.current?.scrollOffset ?? el.scrollTop;
+    if (top > OLDER_HISTORY_PREFETCH_PX) return;
     loadEarlier();
   }, [loadEarlier]);
 
@@ -892,6 +911,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       const nextColWidth = Math.round((col ?? el).getBoundingClientRect().width);
       const prevColWidth = lastColumnWidthRef.current;
       lastColumnWidthRef.current = nextColWidth;
+      if (nextColWidth > 0 && prevColWidth !== nextColWidth) {
+        rowLayoutRef.current = readRowLayout(nextColWidth);
+      }
 
       if (prevColWidth === null || Math.abs(nextColWidth - prevColWidth) < 1) {
         return;
@@ -970,6 +992,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     if (el === null) return;
     let touchStartY: number | null = null;
     let touchLastY: number | null = null;
+    let touchReleased = false;
     let scrollbarHeld = false;
 
     const releaseScrollbarHold = (): void => {
@@ -997,6 +1020,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
     const onTouchStart = (event: TouchEvent): void => {
       if (event.touches.length !== 1) return;
       const y = event.touches[0]!.clientY;
+      touchReleased = false;
       touchStartY = y;
       touchLastY = y;
       cancelPendingNavigation();
@@ -1010,6 +1034,8 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       const deltaFromStart = y - touchStartY;
       const deltaStep = touchLastY === null ? 0 : y - touchLastY;
       touchLastY = y;
+      // Once the outer list owns this drag, scroll events drive subsequent paging.
+      if (touchReleased && policyRef.current.mode === "released") return;
       // Finger dragging downward scrolls the viewport upward toward older history.
       if (
         deltaFromStart > TOUCH_UPWARD_RELEASE_DELTA_PX ||
@@ -1017,6 +1043,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       ) {
         if (innerScrollerCanConsumeVertical(event.target, el, "up")) return;
         triggerReaderRelease();
+        touchReleased = policyRef.current.mode === "released";
         maybeAutoLoadEarlier();
       }
     };
@@ -1178,9 +1205,7 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
 
   // IntersectionObserver older-history autoload: observes the out-of-flow
   // top sentinel with a 600px prefetch rootMargin once the reader is released.
-  // Re-observes cleanly after each page settles (`firstSeq` / `loadingOlder`),
-  // loading one page at a time so prepends push the sentinel back out of range
-  // without burst-prepending multiple pages mid-drag.
+  // ChatView positions the sentinel at the drawn history start, including held prepends.
   useEffect(() => {
     const root = listRef.current;
     if (

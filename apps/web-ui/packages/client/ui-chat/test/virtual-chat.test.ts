@@ -18,6 +18,7 @@ import type {
 } from "../src/client/contract/snapshot.ts";
 import {
   buildVirtualRows,
+  estimateChatRowSize,
   findAnnotationRevealTarget,
   findMessageRevealTarget,
 } from "../src/client/chat/virtual-rows.ts";
@@ -233,11 +234,13 @@ describe("virtual-rows semantic projection", () => {
       ["u1", userNode("u1", "msg-u1", 1, "Short", 10)],
       ["a1", assistantNode("a1", "msg-a1", 1, 1, shortReply, 11)],
       ["a2", assistantNode("a2", "msg-a2", 2, 1, longReply, 21)],
+      ["a3", assistantNode("a3", "msg-a3", 3, 1, "文字".repeat(22), 31)],
     ]);
     const entries: RenderEntry[] = [
       { kind: "node", key: "u1" as NodeKey },
       { kind: "node", key: "a1" as NodeKey, groupPart: "response" },
       { kind: "node", key: "a2" as NodeKey, groupPart: "response" },
+      { kind: "node", key: "a3" as NodeKey, groupPart: "response" },
     ];
     const rows = buildVirtualRows({
       sessionId: "s-est",
@@ -255,8 +258,18 @@ describe("virtual-rows semantic projection", () => {
       showSyncing: false,
       hasTopChrome: false,
     });
-    expect(rows[1]!.estimatedSize).toBeLessThan(160);
-    expect(rows[2]!.estimatedSize).toBeGreaterThan(500);
+    const desktop = { width: 748, fontSize: 14, coarsePointer: false };
+    const phone = { width: 326, fontSize: 14, coarsePointer: true };
+    expect(estimateChatRowSize(rows[0]!, phone)).toBeGreaterThan(
+      estimateChatRowSize(rows[0]!, desktop),
+    );
+    expect(estimateChatRowSize(rows[3]!, phone)).toBeGreaterThan(
+      estimateChatRowSize(rows[3]!, desktop),
+    );
+    // A plain reply has no action bar of its own. The turn tail is a separate row.
+    expect(estimateChatRowSize(rows[1]!, desktop)).toBe(rows[1]!.gapBefore + 23);
+    expect(estimateChatRowSize(rows[1]!, desktop)).toBeLessThan(160);
+    expect(estimateChatRowSize(rows[2]!, desktop)).toBeGreaterThan(500);
   });
 
   it("omits folded Turn-process members and hidden groups from virtual rows until the Turn is expanded", () => {

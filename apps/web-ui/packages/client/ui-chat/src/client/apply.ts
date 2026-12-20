@@ -40,7 +40,12 @@ import type { ChatSnapshot } from "./contract/snapshot.ts";
 import { EMPTY_CHAT_SNAPSHOT } from "./contract/snapshot.ts";
 import { ApprovalCommand } from "./chat/ApprovalCommand.tsx";
 import { ChatView } from "./chat/ChatView.tsx";
-import { ReadOnlyChatView, type ReadOnlyChatInjected } from "./chat/ReadOnlyChatView.tsx";
+import {
+  ReadOnlyChatView,
+  ReadOnlySessionPreview,
+  type ReadOnlyChatInjected,
+  type SessionPreviewInjected,
+} from "./chat/ReadOnlyChatView.tsx";
 import { registerChatNodeRenderers } from "./chat/register-node-renderers.ts";
 import { registerConversationNodes } from "./conversation-nodes/register.ts";
 import { QuotaNoticeHost } from "./chat/QuotaNoticeHost.tsx";
@@ -240,6 +245,19 @@ export function apply(ctx: Context): void {
     ),
   );
 
+  const sessionImages = (sessionId: SessionId) =>
+    Object.assign(
+      (attachment: ImageAttachmentRef) => ctx.uiConversation.imageUrl(sessionId, attachment),
+      {
+        peek: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.peekImageUrl(sessionId, attachment),
+        dimensions: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.peekImageDimensions(sessionId, attachment),
+        loadOriginal: (attachment: ImageAttachmentRef) =>
+          ctx.uiConversation.originalImageUrl(sessionId, attachment),
+      },
+    );
+
   ctx.slots.inject("conversation.view", () => {
     const disposeView = ctx.slots.register(
       {
@@ -345,18 +363,7 @@ export function apply(ctx: Context): void {
               void session.loadOlder();
             },
             loadThrough: (seq) => session.loadThrough(seq),
-            loadImage: Object.assign(
-              (attachment: ImageAttachmentRef) =>
-                ctx.uiConversation.imageUrl(sessionId, attachment),
-              {
-                peek: (attachment: ImageAttachmentRef) =>
-                  ctx.uiConversation.peekImageUrl(sessionId, attachment),
-                dimensions: (attachment: ImageAttachmentRef) =>
-                  ctx.uiConversation.peekImageDimensions(sessionId, attachment),
-                loadOriginal: (attachment: ImageAttachmentRef) =>
-                  ctx.uiConversation.originalImageUrl(sessionId, attachment),
-              },
-            ),
+            loadImage: sessionImages(sessionId),
             chatScroll: {
               save: (position) => {
                 if (position === null) chatScrollPositions.delete(sessionId);
@@ -489,6 +496,28 @@ export function apply(ctx: Context): void {
         inject: injectReadOnlyChat,
       },
       ReadOnlyChatView,
+    ),
+  );
+
+  ctx.slots.inject("conversation.chat.preview", () =>
+    ctx.slots.register(
+      {
+        name: "conversation.chat.preview",
+        locale: NS,
+        inject: (sessionId: SessionId): SessionPreviewInjected => {
+          const binding = ctx.sessions.binding(sessionId);
+          if (!binding) throw new Error("ui-chat: preview session is no longer available");
+          const diffs = ctx.get("chatTurnDiffs");
+          return {
+            ...injectReadOnlyChat(),
+            source: binding.eventSource,
+            loadImage: sessionImages(sessionId),
+            loadOlder: () => binding.session.loadOlder(),
+            ...(diffs ? { loadTurnDiffs: (turn, path) => diffs.read(sessionId, turn, path) } : {}),
+          };
+        },
+      },
+      ReadOnlySessionPreview,
     ),
   );
 

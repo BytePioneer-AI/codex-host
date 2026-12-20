@@ -35,7 +35,7 @@ export function summaryTiles(
         {},
         value,
         approximation
-          ? h(document, "small", { className: "console-usage-tile__detail" }, ` ${approximation}`)
+          ? h(document, "small", { className: "console-usage-tile__detail" }, approximation)
           : null,
       ),
     );

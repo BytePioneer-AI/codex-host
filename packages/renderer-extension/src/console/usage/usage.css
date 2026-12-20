@@ -333,10 +333,19 @@
 }
 
 .console-usage-tile strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 2px;
   font-size: 22px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+
+.console-usage-tile__detail {
+  white-space: nowrap;
 }
 
 .console-usage-tile__detail,

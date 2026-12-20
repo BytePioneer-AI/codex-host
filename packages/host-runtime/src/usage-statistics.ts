@@ -45,6 +45,7 @@ import {
 } from "./model-prices.js";
 
 const STALE_AFTER_MS = 10_000;
+const REFRESH_WAIT_MS = 2_000;
 /** Without a request for this long, the parsed fingerprints leave memory until the next request. */
 const IDLE_RELEASE_MS = 10 * 60_000;
 /** At most one checkpoint flush of a Harness's cache per interval while its sessions keep growing. */
@@ -74,8 +75,25 @@ function parseIsoDateUtcMs(date: string): number {
   return Date.UTC(year ?? 1970, (month ?? 1) - 1, day ?? 1);
 }
 
-function computeUtcRangeBounds(from: string | null, to: string): UtcRangeBounds | null {
+function computeUtcRangeBounds(
+  from: string | null,
+  to: string,
+  zone: string,
+): UtcRangeBounds | null {
   if (from === null) return null;
+  if (zone === Intl.DateTimeFormat().resolvedOptions().timeZone) {
+    const start = new Date(`${from}T00:00:00`);
+    const end = new Date(`${to}T00:00:00`);
+    end.setDate(end.getDate() + 1);
+    // A midnight transition can repeat or skip part of a civil date. Keep the padded path
+    // around offset changes and for viewers in a different time zone.
+    const stable = (boundary: Date) =>
+      new Date(boundary.getTime() - 24 * HOUR_MS).getTimezoneOffset() ===
+      new Date(boundary.getTime() + 24 * HOUR_MS).getTimezoneOffset();
+    if (start < end && stable(start) && stable(end)) {
+      return { minMs: start.getTime(), maxMs: end.getTime() - 1 };
+    }
+  }
   // Pad generously around UTC midnights to cover all IANA offsets (UTC-12..UTC+14) and DST shifts.
   return {
     minMs: parseIsoDateUtcMs(from) - 36 * HOUR_MS,
@@ -92,14 +110,12 @@ const MAX_RESULT_CACHE = 24;
 
 type PureUsageStatisticsResult = Omit<UsageStatisticsResult, "reading" | "failures">;
 
-interface RangeOptionsSnapshot {
-  readonly options: UsageStatisticsResult["options"];
-  readonly modelLabels: UsageStatisticsResult["modelLabels"];
-}
+type RangeOptionsSnapshot = Readonly<Pick<UsageStatisticsResult, "options" | "modelLabels">>;
 
 interface CachedAggregation {
   readonly result: PureUsageStatisticsResult;
   readonly unlistedModel: boolean;
+  readonly incomplete?: boolean;
 }
 
 function lruGet<K, V>(cache: Map<K, V>, key: K): V | undefined {
@@ -269,6 +285,7 @@ export class UsageStatistics {
   #loaded: Promise<void> | null = null;
   #verifying: Promise<boolean> | null = null;
   #refreshing: Promise<void> | null = null;
+  readonly #refreshWaiters = new Set<() => void>();
   #refreshedAtMs = 0;
   #invalidationEpoch = 0;
   #modelLabels = new Map<string, Readonly<Record<string, string>>>();
@@ -298,6 +315,7 @@ export class UsageStatistics {
   close(): void {
     clearTimeout(this.#releaseTimer);
     this.#abort.abort();
+    for (const finish of this.#refreshWaiters) finish();
     this.#calendars.clear();
     this.#optionsCache.clear();
     this.#resultCache.clear();
@@ -311,6 +329,19 @@ export class UsageStatistics {
   async get(params: UsageStatisticsParams | UsageStatisticsRange): Promise<UsageStatisticsResult> {
     this.#requestedAtMs = this.#now();
     if (!this.#releaseTimer) this.#scheduleRelease(IDLE_RELEASE_MS);
+    // Only follow-up reads wait. Check disk state, enabled plugins, prices and midnight after waiting.
+    if (typeof params !== "string" && params.waitForRefresh && this.#refreshing) {
+      // Detach timed-out callers even if a reader never settles.
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          this.#refreshWaiters.delete(finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, REFRESH_WAIT_MS);
+        this.#refreshWaiters.add(finish);
+      });
+    }
     await this.#load();
     if (this.#sources) {
       const enabled = new Set(this.#sources().map(({ harness }) => harness));
@@ -345,8 +376,7 @@ export class UsageStatistics {
       to: pure.to,
       filters: pure.filters,
       reading: {
-        // Complete once every source has been read at least once; later refreshes only add.
-        complete: this.#refreshedAtMs > 0 && this.#refreshing === null,
+        complete: !aggregated.incomplete && this.#refreshedAtMs > 0 && this.#refreshing === null,
         sources: this.#progress.sources,
         read: this.#progress.read,
       },
@@ -491,6 +521,8 @@ export class UsageStatistics {
         this.#refreshing = null;
         if (!this.#abort.signal.aborted && this.#invalidationEpoch !== epochAtStart) {
           this.#startRefresh();
+        } else {
+          for (const finish of this.#refreshWaiters) finish();
         }
       });
   }
@@ -535,7 +567,9 @@ export class UsageStatistics {
     if (signal.aborted) return;
     const nextModelLabels = new Map<string, Readonly<Record<string, string>>>();
     for (const item of discovered) {
-      if (item.labels) nextModelLabels.set(item.harness, item.labels);
+      if (item.labels && Object.keys(item.labels).length > 0) {
+        nextModelLabels.set(item.harness, item.labels);
+      }
       if ("ids" in item && item.ids) {
         listed.push({ harness: item.harness, capability: item.capability, ids: item.ids });
         this.#progress.sources += item.ids.length;
@@ -549,6 +583,9 @@ export class UsageStatistics {
       this.#modelLabelsRevision += 1;
     }
     for (const { harness, capability, ids } of listed) {
+      // First discovery of an empty reader cannot change the data. Existing readers still need
+      // the deletion pass when their last source disappears.
+      if (!ids.length && !this.#caches.has(harness)) continue;
       const cache = this.#cache(harness);
       await verifyPersistedHarnessCache(this.#file(harness), cache);
       if (signal.aborted) return;
@@ -699,16 +736,20 @@ export class UsageStatistics {
     const modelFilter = params.model;
     const projectFilter = params.project;
     const dataStateKey = this.#dataStateKey();
-    const rangeOptionsKey = JSON.stringify([dataStateKey, from, to, calendar.timeZone]);
-    const resultCacheKey = JSON.stringify([
-      rangeOptionsKey,
-      lookup.revision,
-      range,
-      harnessFilter,
-      filterKey(modelFilter),
-      filterKey(projectFilter),
-      day,
-    ]);
+    const optionsKey = (start: string | null) =>
+      JSON.stringify([dataStateKey, start, to, calendar.timeZone]);
+    const rangeOptionsKey = optionsKey(from);
+    const resultKey = (span: UsageStatisticsRange, options: string, date: string | null) =>
+      JSON.stringify([
+        options,
+        lookup.revision,
+        span,
+        harnessFilter,
+        filterKey(modelFilter),
+        filterKey(projectFilter),
+        date,
+      ]);
+    const resultCacheKey = resultKey(range, rangeOptionsKey, day);
 
     const cached = lruGet(this.#resultCache, resultCacheKey);
     if (cached) return Promise.resolve(cached);
@@ -719,7 +760,31 @@ export class UsageStatistics {
     const promise = Promise.resolve().then(() => {
       const hitAfterMicrotask = lruGet(this.#resultCache, resultCacheKey);
       if (hitAfterMicrotask) return hitAfterMicrotask;
-      const { aggregated, incomplete } = this.#aggregate({
+      // Selecting a day keeps the full trend and filter choices. Only that day's detail changes.
+      const whole = day
+        ? lruGet(this.#resultCache, resultKey(range, rangeOptionsKey, null))
+        : undefined;
+      const today =
+        whole && day === to
+          ? lruGet(this.#resultCache, resultKey("today", optionsKey(to), null))
+          : undefined;
+      if (whole && today) {
+        const selected = {
+          unlistedModel: whole.unlistedModel,
+          result: {
+            ...today.result,
+            range,
+            from,
+            filters: { ...whole.result.filters, date: day },
+            daily: whole.result.daily,
+            options: whole.result.options,
+            modelLabels: whole.result.modelLabels,
+          },
+        };
+        lruSet(this.#resultCache, resultCacheKey, selected, MAX_RESULT_CACHE);
+        return selected;
+      }
+      const aggregated = this.#aggregate({
         range,
         calendar,
         from,
@@ -730,8 +795,9 @@ export class UsageStatistics {
         projectFilter,
         lookup,
         rangeOptionsKey,
+        whole,
       });
-      if (!incomplete) {
+      if (!aggregated.incomplete) {
         lruSet(this.#resultCache, resultCacheKey, aggregated, MAX_RESULT_CACHE);
       }
       return aggregated;
@@ -757,7 +823,8 @@ export class UsageStatistics {
     projectFilter: string | null | undefined;
     lookup: ModelPriceLookup;
     rangeOptionsKey: string;
-  }): { aggregated: CachedAggregation; incomplete: boolean } {
+    whole: CachedAggregation | undefined;
+  }): CachedAggregation {
     const {
       range,
       calendar,
@@ -769,16 +836,17 @@ export class UsageStatistics {
       projectFilter,
       lookup,
       rangeOptionsKey,
+      whole,
     } = context;
 
-    const cachedOptions = lruGet(this.#optionsCache, rangeOptionsKey);
+    const cachedOptions = whole?.result ?? lruGet(this.#optionsCache, rangeOptionsKey);
     const pruneToSingleHarness = harnessFilter !== null && cachedOptions !== undefined;
 
     const resolvedPrices = new Map<
       string,
       { userPrice: ModelPrice | null; listPrice: ModelPrice | null; listLookedUp: boolean }
     >();
-    let unlistedModel = false;
+    let unlistedModel = whole?.unlistedModel ?? false;
     const priceInfoOf = (model: string) => {
       let info = resolvedPrices.get(model);
       if (info === undefined) {
@@ -788,15 +856,16 @@ export class UsageStatistics {
       return info;
     };
 
-    const harnesses = pruneToSingleHarness ? null : new Set<string>();
-    const models = pruneToSingleHarness ? null : new Set<string | null>();
-    const modelLabelsByHarness = pruneToSingleHarness
+    const harnesses = cachedOptions ? null : new Set<string>();
+    const models = cachedOptions ? null : new Set<string | null>();
+    const modelLabelsByHarness = cachedOptions
       ? null
       : new Map<string, Map<string, { harness: string; model: string; label: string }>>();
     let modelLabelCount = 0;
-    const projects = pruneToSingleHarness ? null : new Set<string | null>();
+    const projects = cachedOptions ? null : new Set<string | null>();
 
     const totals = emptyTotals();
+    let trend = whole?.result.daily;
     const dailyByHarness = new Map<string, Map<string, UsageStatisticsTotals>>();
     const hourlySlots: Array<UsageStatisticsTotals | undefined> = new Array(168);
     const byHarness = new Map<string, UsageStatisticsTotals>();
@@ -819,7 +888,10 @@ export class UsageStatistics {
       totals: UsageStatisticsTotals;
     };
     const sessionsByHarness = new Map<string, Map<string, SessionGroup>>();
-    const utcBounds = computeUtcRangeBounds(from, to);
+    const utcBounds =
+      whole && day
+        ? computeUtcRangeBounds(day, day, calendar.timeZone)
+        : computeUtcRangeBounds(from, to, calendar.timeZone);
     let cacheCorruptedDuringRead = false;
     let scanIncomplete = false;
 
@@ -855,9 +927,10 @@ export class UsageStatistics {
         (entry) => {
           const { date, weekday, hour } = calendar.at(entry.occurredAtMs);
           if ((from !== null && date < from) || date > to) return;
+          if (whole && date !== day) return;
           const model = entry.model ?? null;
           const project = entry.cwd ?? null;
-          if (!pruneToSingleHarness) {
+          if (!cachedOptions) {
             if (!harnessSeenInRange) {
               harnesses!.add(harness);
               harnessSeenInRange = true;
@@ -908,9 +981,9 @@ export class UsageStatistics {
             }
           }
 
-          if (date === lastDate && lastDailyBucket !== null) {
+          if (!trend && date === lastDate && lastDailyBucket !== null) {
             addEntry(lastDailyBucket, entry, cost);
-          } else {
+          } else if (!trend) {
             if (harnessDaily === null) {
               harnessDaily = new Map();
               dailyByHarness.set(harness, harnessDaily);
@@ -998,12 +1071,12 @@ export class UsageStatistics {
             addEntry(session.totals, entry, cost);
           }
         },
+        cachedOptions ? { model: modelFilter, project: projectFilter } : undefined,
       );
-      if (scanStatus === "corrupt") {
-        cacheCorruptedDuringRead = true;
+      if (scanStatus !== "complete") {
+        if (scanStatus === "corrupt") cacheCorruptedDuringRead = true;
         scanIncomplete = true;
-      } else if (scanStatus === "busy") {
-        scanIncomplete = true;
+        trend = trend?.filter((row) => row.harness !== harness);
       }
     }
 
@@ -1066,8 +1139,8 @@ export class UsageStatistics {
             : TEXT_COLLATOR.compare(left, right);
 
     let optionsSnapshot: RangeOptionsSnapshot;
-    if (pruneToSingleHarness) {
-      optionsSnapshot = cachedOptions!;
+    if (cachedOptions) {
+      optionsSnapshot = cachedOptions;
     } else {
       const modelLabels: Array<{ harness: string; model: string; label: string }> = [];
       for (const harnessLabels of modelLabelsByHarness!.values()) {
@@ -1106,44 +1179,43 @@ export class UsageStatistics {
 
     return {
       incomplete: scanIncomplete,
-      aggregated: {
-        unlistedModel,
-        result: {
-          range,
-          from,
-          to,
-          filters: {
-            harness: harnessFilter,
-            model: modelFilter ?? null,
-            unknownModel: modelFilter === null,
-            project: projectFilter ?? null,
-            unknownProject: projectFilter === null,
-            date: day,
-          },
-          options: optionsSnapshot.options,
-          modelLabels: optionsSnapshot.modelLabels,
-          credits: creditRows
-            .sort(
-              (left, right) =>
-                TEXT_COLLATOR.compare(left.harness, right.harness) ||
-                byName(left.model, right.model),
-            )
-            .slice(0, 4096),
-          totals,
-          daily: dailyRows.sort(
+      unlistedModel,
+      result: {
+        range,
+        from,
+        to,
+        filters: {
+          harness: harnessFilter,
+          model: modelFilter ?? null,
+          unknownModel: modelFilter === null,
+          project: projectFilter ?? null,
+          unknownProject: projectFilter === null,
+          date: day,
+        },
+        options: optionsSnapshot.options,
+        modelLabels: optionsSnapshot.modelLabels,
+        credits: creditRows
+          .sort(
+            (left, right) =>
+              TEXT_COLLATOR.compare(left.harness, right.harness) || byName(left.model, right.model),
+          )
+          .slice(0, 4096),
+        totals,
+        daily:
+          trend ??
+          dailyRows.sort(
             (left, right) =>
               (left.date < right.date ? -1 : left.date > right.date ? 1 : 0) ||
               TEXT_COLLATOR.compare(left.harness, right.harness),
           ),
-          hourly: hourlyRows,
-          byHarness: grouped(byHarness, (name) => ({ harness: name })),
-          byModel: grouped(byModel, (name) => ({ model: name }))
-            .slice(0, 4096)
-            .map((row) => ({ ...row, harnessPricedRequests: harnessPriced.get(row.model) ?? 0 })),
-          byProject: grouped(byProject, (name) => ({ project: name })).slice(0, 4096),
-          sessions: sessionList,
-          recentSessions,
-        },
+        hourly: hourlyRows,
+        byHarness: grouped(byHarness, (name) => ({ harness: name })),
+        byModel: grouped(byModel, (name) => ({ model: name }))
+          .slice(0, 4096)
+          .map((row) => ({ ...row, harnessPricedRequests: harnessPriced.get(row.model) ?? 0 })),
+        byProject: grouped(byProject, (name) => ({ project: name })).slice(0, 4096),
+        sessions: sessionList,
+        recentSessions,
       },
     };
   }

@@ -253,6 +253,7 @@ export {
   subscribeRoleAvatars,
 } from "./role-avatars.ts";
 export type { RoleAvatarIdentity } from "./role-avatars.ts";
+export { groupAvatarUrl, setGroupAvatarUrlResolver } from "./group-avatars.ts";
 export { IconFileDiffOutlineRegular } from "./icons/file-diff.tsx";
 export { IconBellOutlineRegular } from "./icons/bell.tsx";
 export * from "./icons/index.tsx";
@@ -281,6 +282,8 @@ export { ReferenceIconMedium, ReferenceIconRegular, RoleBadgeGlyph } from "./Ref
 export type { ReferenceIconKind, ReferenceIconProps } from "./ReferenceIcon.tsx";
 export { LinkIconMedium, LinkIconRegular, classifyLinkPath } from "./LinkIcon.tsx";
 export type { LinkIconKind, LinkIconProps } from "./LinkIcon.tsx";
+export { OsPlatformIcon, normalizeOsPlatform } from "./OsPlatformIcon.tsx";
+export type { OsPlatformIconProps, OsPlatformKind } from "./OsPlatformIcon.tsx";
 export { FileTypeIcon, classifyFileType, fileExtension } from "./FileTypeIcon.tsx";
 export type {
   CodeFileType,
@@ -328,3 +331,57 @@ export { relativeTime } from "./relative-time.ts";
 export type { RelativeTime, RelativeTimeUnit } from "./relative-time.ts";
 export { rankByName } from "./rank-by-name.ts";
 export { isDarwinDesktop } from "./darwin-desktop.ts";
+
+/* ==================== Virtualized Transcript Scroll Primitives ==================== */
+
+export {
+  canWriteFollow,
+  computeDistanceFromBottom,
+  computePreSubmitDistanceFromBottom,
+  computeShowReturnButton,
+  createFollowPolicyState,
+  hasUnseenScrollWrite,
+  MAX_PROGRAMMATIC_MARKS,
+  OWN_INPUT_FOLLOW_THRESHOLD_PX,
+  PROGRAMMATIC_SCROLL_TOLERANCE_PX,
+  ProgrammaticScrollMarks,
+  REATTACH_DISTANCE_PX,
+  reduceFollowPolicy,
+  shouldAdjustForRowResize,
+  SHOW_RETURN_BUTTON_DISTANCE_PX,
+} from "./chat-scroll/follow-policy.ts";
+export type {
+  FollowMetrics,
+  FollowMode,
+  FollowPolicyAction,
+  FollowPolicyState,
+  ProgrammaticScrollMark,
+  ScrollCause,
+  ScrollDirection,
+} from "./chat-scroll/follow-policy.ts";
+export {
+  applyMarkedReflowScroll,
+  isReversedVerticalScroller,
+  logicalToRawScrollTop,
+  normalizedScrollMetrics,
+  normalizeScrollPosition,
+  registerReflowScrollWriter,
+  scrollMetrics,
+  writeLogicalScrollTop,
+} from "./chat-scroll/scroll-metrics.ts";
+export type { NormalizedScrollMetrics, ViewportMetrics } from "./chat-scroll/scroll-metrics.ts";
+export {
+  MAX_KEPT_ROW_SIZE_SESSIONS,
+  SessionRowSizeCache,
+  sessionRowSizeCache,
+} from "./chat-scroll/session-row-sizes.ts";
+export type { SessionRowSizeEntry } from "./chat-scroll/session-row-sizes.ts";
+export {
+  estimateMarkdownVisualLines,
+  isEditableScrollTarget,
+  isIOSWebKitBrowser,
+  measureExactBlockHeight,
+  OLDER_HISTORY_PREFETCH_PX,
+  useRetainedKeySequence,
+  VIRTUAL_WINDOW_OVERSCAN,
+} from "./chat-scroll/virtual-helpers.ts";

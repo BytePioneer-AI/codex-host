@@ -22,7 +22,6 @@ import type {
 import type { AssistantBlock } from "../contract/snapshot.ts";
 import { markdownLabels } from "../markdown-labels.ts";
 import { ReasoningRow } from "./ReasoningRow.tsx";
-import { useSearchableHidden } from "./searchable-hidden.ts";
 import css from "./AssistantMarkdown.module.css";
 
 function ViewedImages({
@@ -126,7 +125,6 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
   useDisclosure,
   reasoningHidden = false,
   usePresentation,
-  revealProcess,
   mentions,
   fileCitations,
   responseAnnotations,
@@ -170,17 +168,19 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
         );
         break;
       case "reasoning":
-        rendered.push(
-          <ProcessReasoning key={i} hidden={reasoningHidden} reveal={revealProcess}>
-            <ReasoningRow
-              text={block.text}
-              running={streaming && i === last}
-              usePresentation={usePresentation}
-              useDisclosure={useDisclosure}
-              t={t}
-            />
-          </ProcessReasoning>,
-        );
+        if (!reasoningHidden) {
+          rendered.push(
+            <div key={i} data-turn-process-inline="">
+              <ReasoningRow
+                text={block.text}
+                running={streaming && i === last}
+                usePresentation={usePresentation}
+                useDisclosure={useDisclosure}
+                t={t}
+              />
+            </div>,
+          );
+        }
         break;
       case "image": {
         // Consecutive image blocks share one gallery so several images tile
@@ -255,22 +255,3 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({
     </div>
   );
 });
-
-function ProcessReasoning({
-  hidden,
-  reveal,
-  children,
-}: {
-  hidden: boolean;
-  reveal?: (() => void) | undefined;
-  children: ReactNode;
-}) {
-  const ref = useSearchableHidden(hidden, reveal ?? NOOP);
-  return (
-    <div ref={ref} data-turn-process-inline={hidden || undefined}>
-      {children}
-    </div>
-  );
-}
-
-const NOOP = (): void => {};

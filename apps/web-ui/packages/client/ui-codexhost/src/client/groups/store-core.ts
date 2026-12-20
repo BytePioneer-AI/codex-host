@@ -304,6 +304,8 @@ export interface GroupScrollState {
   readonly followingTail: boolean;
   readonly anchorSeq?: number | undefined;
   readonly anchorOffsetTop?: number | undefined;
+  readonly anchorKey?: string | undefined;
+  readonly offsetInRow?: number | undefined;
 }
 
 export interface GroupStoreCallbacks {
@@ -395,6 +397,12 @@ export class GroupStoreCore {
   private readonly leaderErrorRawByRoom = new Map<string, unknown>();
   private readonly notifiedLeaderErrorSeqByRoom = new Map<string, number>();
   private readonly deletedRoomIds = new Set<string>();
+  private readonly pendingMemberVisibility = new Map<
+    string,
+    { readonly seq: number; readonly showInSidebar: boolean; baseline: boolean }
+  >();
+  private readonly memberVisibilityChains = new Map<string, Promise<void>>();
+  private memberVisibilitySeq = 0;
   /** Per-room reading scroll memory so revisiting a group restores where the reader left off. */
   private scrollStateByRoom = new Map<string, GroupScrollState>();
   private followingTailByRoom = new Map<string, boolean>();
@@ -987,9 +995,73 @@ export class GroupStoreCore {
   }
 
   async updateMember(params: GroupsUpdateMemberParams): Promise<GroupRoom> {
-    const { room } = await groupsApi.updateMember(params);
-    this.upsertRoom(room);
-    return room;
+    if (params.showInSidebar === undefined) {
+      const { room } = await groupsApi.updateMember(params);
+      this.upsertRoom(room);
+      return room;
+    }
+    const key = `${params.roomId}\0${params.memberId}`;
+    const existingPending = this.pendingMemberVisibility.get(key);
+    const prevRoom = this.store.getSnapshot().rooms.find((item) => item.roomId === params.roomId);
+    const prevMember = prevRoom?.members.find((member) => member.memberId === params.memberId);
+    const baseline =
+      existingPending !== undefined
+        ? existingPending.baseline
+        : prevMember?.showInSidebar !== false;
+    const seq = ++this.memberVisibilitySeq;
+    this.pendingMemberVisibility.set(key, {
+      seq,
+      showInSidebar: params.showInSidebar,
+      baseline,
+    });
+    this.patchMemberVisibilityLocal(params.roomId, params.memberId, params.showInSidebar);
+
+    const prevChain = this.memberVisibilityChains.get(key);
+    let releaseChain!: () => void;
+    const currentChain = new Promise<void>((resolve) => {
+      releaseChain = resolve;
+    });
+    const nextChain = prevChain !== undefined ? prevChain.then(() => currentChain) : currentChain;
+    this.memberVisibilityChains.set(key, nextChain);
+
+    if (prevChain !== undefined) {
+      await prevChain;
+    }
+    try {
+      if (this.deletedRoomIds.has(params.roomId)) {
+        const latest = this.pendingMemberVisibility.get(key);
+        if (latest !== undefined && latest.seq === seq) {
+          this.pendingMemberVisibility.delete(key);
+        }
+        throw new Error("Group room was deleted");
+      }
+      const { room } = await groupsApi.updateMember(params);
+      const latest = this.pendingMemberVisibility.get(key);
+      if (latest !== undefined) {
+        if (latest.seq === seq) {
+          this.pendingMemberVisibility.delete(key);
+        } else {
+          const confirmed = room.members.find((member) => member.memberId === params.memberId);
+          if (confirmed !== undefined) {
+            latest.baseline = confirmed.showInSidebar !== false;
+          }
+        }
+      }
+      this.upsertRoom(room);
+      return room;
+    } catch (error: unknown) {
+      const latest = this.pendingMemberVisibility.get(key);
+      if (latest !== undefined && latest.seq === seq) {
+        this.pendingMemberVisibility.delete(key);
+        this.patchMemberVisibilityLocal(params.roomId, params.memberId, latest.baseline);
+      }
+      throw error;
+    } finally {
+      releaseChain();
+      if (this.memberVisibilityChains.get(key) === nextChain) {
+        this.memberVisibilityChains.delete(key);
+      }
+    }
   }
 
   async removeMember(roomId: string, memberId: string): Promise<GroupRoom> {
@@ -1614,12 +1686,56 @@ export class GroupStoreCore {
     this.replaceRooms(merged, failedHostIds);
   }
 
+  private applyPendingMemberVisibility(room: GroupRoom): GroupRoom {
+    if (this.pendingMemberVisibility.size === 0) return room;
+    let changed = false;
+    const members = room.members.map((member) => {
+      const pending = this.pendingMemberVisibility.get(`${room.roomId}\0${member.memberId}`);
+      if (pending === undefined || member.showInSidebar === pending.showInSidebar) {
+        return member;
+      }
+      changed = true;
+      return { ...member, showInSidebar: pending.showInSidebar };
+    });
+    return changed ? { ...room, members } : room;
+  }
+
+  private patchMemberVisibilityLocal(
+    roomId: string,
+    memberId: string,
+    showInSidebar: boolean,
+  ): void {
+    const snap = this.store.getSnapshot();
+    const existing = snap.rooms.find((item) => item.roomId === roomId);
+    if (existing === undefined) return;
+    let changed = false;
+    const members = existing.members.map((member) => {
+      if (member.memberId !== memberId || member.showInSidebar === showInSidebar) {
+        return member;
+      }
+      changed = true;
+      return { ...member, showInSidebar };
+    });
+    if (!changed) return;
+    const patched: GroupRoom = { ...existing, members };
+    const next = snap.rooms.map((item) => (item.roomId === roomId ? patched : item));
+    this.store.update((draft) => {
+      draft.rooms = next;
+    });
+    this.syncSidebarRooms(next);
+    this.syncSidebarMeta();
+  }
+
   private replaceRooms(rooms: readonly GroupRoom[], failedHostIds: readonly string[] = []): void {
     const snap = this.store.getSnapshot();
     const prevRooms = snap.rooms;
-    this.trackGroupMemberActivity(prevRooms, rooms);
+    const overlaid =
+      this.pendingMemberVisibility.size === 0
+        ? rooms
+        : rooms.map((room) => this.applyPendingMemberVisibility(room));
+    this.trackGroupMemberActivity(prevRooms, overlaid);
     const prevById = new Map(prevRooms.map((room) => [room.roomId, room] as const));
-    const stabilized = rooms.map((room) => {
+    const stabilized = overlaid.map((room) => {
       const prev = prevById.get(room.roomId);
       return prev !== undefined && sameJsonValue(prev, room) ? prev : room;
     });
@@ -1672,7 +1788,7 @@ export class GroupStoreCore {
     const snap = this.store.getSnapshot();
     const current = snap.rooms;
     const existing = current.find((item) => item.roomId === room.roomId);
-    const merged = mergeRoomSnapshot(existing, room);
+    const merged = this.applyPendingMemberVisibility(mergeRoomSnapshot(existing, room));
     this.trackGroupMemberActivity(current, [merged]);
     const next = sortRooms([...current.filter((item) => item.roomId !== merged.roomId), merged]);
     const roomsUnchanged = sameRoomArrayRefs(current, next);
@@ -1704,6 +1820,12 @@ export class GroupStoreCore {
 
   private removeRoomLocal(roomId: string): void {
     this.deletedRoomIds.add(roomId);
+    for (const key of this.pendingMemberVisibility.keys()) {
+      if (key.startsWith(`${roomId}\0`)) this.pendingMemberVisibility.delete(key);
+    }
+    for (const key of this.memberVisibilityChains.keys()) {
+      if (key.startsWith(`${roomId}\0`)) this.memberVisibilityChains.delete(key);
+    }
     this.chatRuntime?.leaderQueue.clearRoom(roomId);
     this.leaderErrorRawByRoom.delete(roomId);
     this.notifiedLeaderErrorSeqByRoom.delete(roomId);

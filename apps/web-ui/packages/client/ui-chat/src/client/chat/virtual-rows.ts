@@ -1,0 +1,743 @@
+/**
+ * Pure semantic virtual row projection, size estimation, and message/annotation
+ * target resolution for the virtualized primary Chat transcript.
+ */
+import type {
+  ConversationGroupedView,
+  GroupKey,
+  RenderEntry,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type { InboxState } from "@deepseek-ai/dsh-agent/types";
+import type { PendingSubmission } from "@deepseek-ai/dsh-api-session-controller/client";
+import type { ChatNode } from "../contract/chat-nodes.ts";
+import type { ChatNodeStore } from "../contract/snapshot.ts";
+import type { ChatStoreState } from "../contract/store.ts";
+import { storedTurnProcessEntry } from "../stores.ts";
+import {
+  computeGroupOuterHidden,
+  computeNodeProcessState,
+  messageIdOfNode,
+} from "./chat-row-visibility.ts";
+import { chatRenderKey } from "./render-entry.ts";
+
+export type PendingInput = PendingSubmission | InboxState["next-step"][number];
+
+export interface VirtualRowBase {
+  readonly key: string;
+  readonly gapBefore: number;
+  readonly turn: number | null;
+  readonly isLatestUserInput: boolean;
+  readonly estimatedSize: number;
+}
+
+export type ChatVirtualRow =
+  | (VirtualRowBase & {
+      readonly kind: "handoff";
+      readonly sessionId: string;
+    })
+  | (VirtualRowBase & {
+      readonly kind: "node";
+      readonly nodeKey: string;
+      readonly groupPart?: string | undefined;
+      readonly nodeKind: ChatNode["kind"];
+      readonly compactAnswer: boolean;
+      readonly messageId?: string | undefined;
+      readonly seq?: number | undefined;
+    })
+  | (VirtualRowBase & {
+      readonly kind: "group";
+      readonly groupKey: GroupKey;
+      readonly groupKind: string | undefined;
+    })
+  | (VirtualRowBase & {
+      readonly kind: "submission";
+      readonly submission: PendingSubmission;
+    })
+  | (VirtualRowBase & {
+      readonly kind: "steering";
+      readonly item: InboxState["next-step"][number];
+    })
+  | (VirtualRowBase & {
+      readonly kind: "edit-recovery";
+    })
+  | (VirtualRowBase & {
+      readonly kind: "rewind-error";
+    })
+  | (VirtualRowBase & {
+      readonly kind: "running";
+      readonly showRunningDivider: boolean;
+    })
+  | (VirtualRowBase & {
+      readonly kind: "syncing";
+    });
+
+export interface BuildVirtualRowsInput {
+  readonly sessionId: string;
+  readonly entries: readonly RenderEntry[];
+  readonly nodeStore: ChatNodeStore;
+  readonly groupedView: ConversationGroupedView<"chat"> | undefined;
+  readonly chatStoreState: Readonly<ChatStoreState>;
+  readonly foldCompleted: boolean;
+  readonly pendingInputs: readonly PendingInput[];
+  readonly lastInputTurn: number | undefined;
+  readonly showHandoffDivider: boolean;
+  readonly showEditRecovery: boolean;
+  readonly showRewindError: boolean;
+  readonly showRunningStatus: boolean;
+  readonly showSyncing: boolean;
+  /** True when top chrome (e.g. `older` / `open-error`) renders above row 0. */
+  readonly hasTopChrome: boolean;
+  /** Optional lookup for user-expanded process group height estimation. */
+  readonly isGroupOpen?: ((groupKey: string) => boolean) | undefined;
+}
+
+function turnOfNode(node: ChatNode | undefined): number | null {
+  const location = node?.location;
+  if (location?.kind === "turn" || location?.kind === "step") {
+    return location.turn.turn;
+  }
+  return null;
+}
+
+const ESTIMATE_CHARS_PER_LINE = 64;
+const ESTIMATE_LINE_HEIGHT_PX = 23;
+const ESTIMATE_MAX_LINES = 52;
+
+/** Fast O(1)-bounded line estimator for Markdown text. */
+function estimateMarkdownLines(text: string): number {
+  if (text.length === 0) return 0;
+  let lines = 0;
+  let lineStart = 0;
+  const maxScan = Math.min(text.length, ESTIMATE_MAX_LINES * ESTIMATE_CHARS_PER_LINE);
+  for (let i = 0; i <= maxScan; i += 1) {
+    if (i === maxScan || text.charCodeAt(i) === 10) {
+      const len = i - lineStart;
+      // Approximate CJK width (~1.6x ASCII) conservatively via 64 chars/line.
+      lines += Math.max(1, Math.ceil(len / ESTIMATE_CHARS_PER_LINE));
+      lineStart = i + 1;
+      if (lines >= ESTIMATE_MAX_LINES) return ESTIMATE_MAX_LINES;
+    }
+  }
+  return lines;
+}
+
+function estimateAssistantStepSize(node: ChatNode, groupPart: string | undefined): number {
+  if (groupPart === "reasoning") return 40;
+  const data = node.data as {
+    readonly blocks?: readonly { readonly kind?: string; readonly text?: string }[];
+    readonly content?: string;
+  };
+  let totalLines = 0;
+  if (typeof data.content === "string" && data.content.length > 0) {
+    totalLines += estimateMarkdownLines(data.content);
+  } else if (Array.isArray(data.blocks)) {
+    for (const block of data.blocks) {
+      if (block.kind === "reasoning") continue;
+      if (typeof block.text === "string" && block.text.length > 0) {
+        totalLines += estimateMarkdownLines(block.text);
+        if (totalLines >= ESTIMATE_MAX_LINES) break;
+      }
+    }
+  }
+  if (totalLines === 0) return 140;
+  return Math.max(64, Math.min(1280, Math.round(totalLines * ESTIMATE_LINE_HEIGHT_PX + 56)));
+}
+
+function estimateUserMessageSize(node: ChatNode): number {
+  const data = node.data as {
+    readonly content?: string | readonly { readonly type?: string; readonly text?: string }[];
+  };
+  let text = "";
+  if (typeof data.content === "string") {
+    text = data.content;
+  } else if (Array.isArray(data.content)) {
+    for (const part of data.content) {
+      if (part?.type === "text" && typeof part.text === "string") {
+        text += (text.length > 0 ? "\n" : "") + part.text;
+        if (text.length >= 12 * ESTIMATE_CHARS_PER_LINE) break;
+      }
+    }
+  }
+  if (text.length === 0) return 72;
+  const lines = Math.min(12, estimateMarkdownLines(text));
+  return Math.max(56, Math.min(340, Math.round(lines * ESTIMATE_LINE_HEIGHT_PX + 44)));
+}
+
+function estimateNodeSize(node: ChatNode, groupPart: string | undefined): number {
+  switch (node.kind) {
+    case "user":
+    case "steering":
+      return estimateUserMessageSize(node);
+    case "assistant-step":
+      return estimateAssistantStepSize(node, groupPart);
+    case "turn-process":
+      return 48;
+    case "turn-tail":
+      return 40;
+    case "tool-call":
+      return 56;
+    case "compaction":
+    case "command":
+      return 52;
+    case "turn-error":
+    case "turn-max-tokens":
+    case "model-retry":
+      return 48;
+    default:
+      return 72;
+  }
+}
+
+interface RawRow {
+  readonly key: string;
+  readonly kind: ChatVirtualRow["kind"];
+  readonly turn: number | null;
+  readonly estimatedSize: number;
+  readonly isUserInput: boolean;
+  readonly isOutputForRunningDivider: boolean;
+  readonly isTurnProcessHeader: boolean;
+  readonly isCompactAnswer: boolean;
+  readonly isResponsePart: boolean;
+  readonly build: (
+    gapBefore: number,
+    isLatestUserInput: boolean,
+    showRunningDivider: boolean,
+  ) => ChatVirtualRow;
+}
+
+function computeGapBefore(
+  index: number,
+  current: RawRow,
+  prev: RawRow | undefined,
+  hasTopChrome: boolean,
+): number {
+  if (index === 0 && !hasTopChrome) return 0;
+  if (current.kind === "running") return 12;
+  if (
+    current.isTurnProcessHeader ||
+    current.isCompactAnswer ||
+    (prev !== undefined && prev.isTurnProcessHeader)
+  ) {
+    return 16;
+  }
+  if (current.isResponsePart || (prev !== undefined && prev.isResponsePart)) {
+    return 12;
+  }
+  return 6;
+}
+
+/**
+ * Project the committed Chat state into a flat, visibility-filtered, ordered
+ * virtual row list with stable keys, semantic spacing, latest-user-input flags,
+ * and running-divider flags.
+ */
+export function buildVirtualRows(input: BuildVirtualRowsInput): readonly ChatVirtualRow[] {
+  const raw: RawRow[] = [];
+
+  if (input.showHandoffDivider) {
+    const sessionId = input.sessionId;
+    raw.push({
+      key: `handoff:${sessionId}`,
+      kind: "handoff",
+      turn: null,
+      estimatedSize: 48,
+      isUserInput: false,
+      isOutputForRunningDivider: false,
+      isTurnProcessHeader: false,
+      isCompactAnswer: false,
+      isResponsePart: false,
+      build: (gapBefore, isLatestUserInput) => ({
+        kind: "handoff",
+        key: `handoff:${sessionId}`,
+        sessionId,
+        gapBefore,
+        turn: null,
+        isLatestUserInput,
+        estimatedSize: 48,
+      }),
+    });
+  }
+
+  // Mirror ChatNodeList's exact empty-opening-control splicing rule:
+  // an empty opening `turn-process` follows one local transcript echo, never steering.
+  const tail = input.entries.at(-1);
+  const tailNode = tail?.kind === "node" ? input.nodeStore.get(tail.key) : undefined;
+  let splicedSubmissionIndex = -1;
+  if (
+    tailNode?.kind === "turn-process" &&
+    tailNode.location.kind === "turn" &&
+    tailNode.location.turn.status === "open" &&
+    tailNode.location.turn.turn !== input.lastInputTurn
+  ) {
+    splicedSubmissionIndex = input.pendingInputs.findIndex(
+      (item) => "requestId" in item && item.placement === "transcript",
+    );
+  }
+
+  const pushPendingItem = (item: PendingInput): void => {
+    if ("requestId" in item) {
+      const key = `pending:${item.requestId}`;
+      raw.push({
+        key,
+        kind: "submission",
+        turn: null,
+        estimatedSize: 96,
+        isUserInput: true,
+        isOutputForRunningDivider: false,
+        isTurnProcessHeader: false,
+        isCompactAnswer: false,
+        isResponsePart: false,
+        build: (gapBefore, isLatestUserInput) => ({
+          kind: "submission",
+          key,
+          submission: item,
+          gapBefore,
+          turn: null,
+          isLatestUserInput,
+          estimatedSize: 96,
+        }),
+      });
+    } else {
+      const key = `steering:${item.id}`;
+      raw.push({
+        key,
+        kind: "steering",
+        turn: null,
+        estimatedSize: 96,
+        isUserInput: true,
+        isOutputForRunningDivider: false,
+        isTurnProcessHeader: false,
+        isCompactAnswer: false,
+        isResponsePart: false,
+        build: (gapBefore, isLatestUserInput) => ({
+          kind: "steering",
+          key,
+          item,
+          gapBefore,
+          turn: null,
+          isLatestUserInput,
+          estimatedSize: 96,
+        }),
+      });
+    }
+  };
+
+  for (let i = 0; i < input.entries.length; i += 1) {
+    const entry = input.entries[i]!;
+    if (splicedSubmissionIndex !== -1 && i === input.entries.length - 1) {
+      pushPendingItem(input.pendingInputs[splicedSubmissionIndex]!);
+    }
+
+    if (entry.kind === "node") {
+      const node = input.nodeStore.get(entry.key) as ChatNode | undefined;
+      if (node === undefined) continue;
+      const processPresentation = input.nodeStore.processSource(entry.key).getSnapshot();
+      const specTurn = processPresentation?.spec.turn;
+      const storedEntry =
+        specTurn === undefined ? undefined : storedTurnProcessEntry(input.chatStoreState, specTurn);
+      const processState = computeNodeProcessState(
+        node,
+        processPresentation,
+        storedEntry,
+        input.foldCompleted,
+        entry.groupPart,
+      );
+      if (processState.processHidden) continue;
+
+      const key = chatRenderKey(entry);
+      const turn = turnOfNode(node);
+      const messageId = messageIdOfNode(node);
+      const seq = node.kind === "user" ? node.data.seq : undefined;
+      const isUserInput = node.kind === "user" || node.kind === "steering";
+      const isOutputForRunningDivider =
+        node.kind !== "user" && node.kind !== "steering" && node.kind !== "turn-trigger";
+      const estimatedSize = estimateNodeSize(node, entry.groupPart);
+
+      raw.push({
+        key,
+        kind: "node",
+        turn,
+        estimatedSize,
+        isUserInput,
+        isOutputForRunningDivider,
+        isTurnProcessHeader: node.kind === "turn-process",
+        isCompactAnswer: processState.compactAnswer,
+        isResponsePart: entry.groupPart === "response",
+        build: (gapBefore, isLatestUserInput) => ({
+          kind: "node",
+          key,
+          nodeKey: entry.key,
+          ...(entry.groupPart === undefined ? {} : { groupPart: entry.groupPart }),
+          nodeKind: node.kind,
+          compactAnswer: processState.compactAnswer,
+          ...(messageId === undefined ? {} : { messageId }),
+          ...(seq === undefined ? {} : { seq }),
+          gapBefore,
+          turn,
+          isLatestUserInput,
+          estimatedSize,
+        }),
+      });
+    } else {
+      const group = input.groupedView?.groupSource(entry.key)?.getSnapshot();
+      if (group === undefined || group.members.length === 0) continue;
+      const firstKey = group.members[0]?.key ?? "";
+      const firstProcess = input.nodeStore.processSource(firstKey).getSnapshot();
+      const groupTurn = group.data.turn;
+      const storedEntry =
+        groupTurn === undefined
+          ? undefined
+          : storedTurnProcessEntry(input.chatStoreState, groupTurn);
+      if (computeGroupOuterHidden(firstProcess, storedEntry, input.foldCompleted)) {
+        continue;
+      }
+
+      const key = chatRenderKey(entry);
+      const isOpen = input.isGroupOpen?.(entry.key) === true;
+      const estimatedSize = isOpen ? Math.min(400, 36 + group.members.length * 44) : 36;
+
+      raw.push({
+        key,
+        kind: "group",
+        turn: groupTurn ?? null,
+        estimatedSize,
+        isUserInput: false,
+        isOutputForRunningDivider: true,
+        isTurnProcessHeader: false,
+        isCompactAnswer: false,
+        isResponsePart: false,
+        build: (gapBefore, isLatestUserInput) => ({
+          kind: "group",
+          key,
+          groupKey: entry.key,
+          groupKind: group.data.groupKind,
+          gapBefore,
+          turn: groupTurn ?? null,
+          isLatestUserInput,
+          estimatedSize,
+        }),
+      });
+    }
+  }
+
+  for (let i = 0; i < input.pendingInputs.length; i += 1) {
+    if (i === splicedSubmissionIndex) continue;
+    pushPendingItem(input.pendingInputs[i]!);
+  }
+
+  if (input.showEditRecovery) {
+    raw.push({
+      key: "status:edit-recovery",
+      kind: "edit-recovery",
+      turn: null,
+      estimatedSize: 160,
+      isUserInput: false,
+      isOutputForRunningDivider: false,
+      isTurnProcessHeader: false,
+      isCompactAnswer: false,
+      isResponsePart: false,
+      build: (gapBefore, isLatestUserInput) => ({
+        kind: "edit-recovery",
+        key: "status:edit-recovery",
+        gapBefore,
+        turn: null,
+        isLatestUserInput,
+        estimatedSize: 160,
+      }),
+    });
+  }
+
+  if (input.showRewindError) {
+    raw.push({
+      key: "status:rewind-error",
+      kind: "rewind-error",
+      turn: null,
+      estimatedSize: 48,
+      isUserInput: false,
+      isOutputForRunningDivider: false,
+      isTurnProcessHeader: false,
+      isCompactAnswer: false,
+      isResponsePart: false,
+      build: (gapBefore, isLatestUserInput) => ({
+        kind: "rewind-error",
+        key: "status:rewind-error",
+        gapBefore,
+        turn: null,
+        isLatestUserInput,
+        estimatedSize: 48,
+      }),
+    });
+  }
+
+  if (input.showRunningStatus) {
+    raw.push({
+      key: "status:running",
+      kind: "running",
+      turn: null,
+      estimatedSize: 44,
+      isUserInput: false,
+      isOutputForRunningDivider: false,
+      isTurnProcessHeader: false,
+      isCompactAnswer: false,
+      isResponsePart: false,
+      build: (gapBefore, isLatestUserInput, showRunningDivider) => ({
+        kind: "running",
+        key: "status:running",
+        showRunningDivider,
+        gapBefore,
+        turn: null,
+        isLatestUserInput,
+        estimatedSize: 44,
+      }),
+    });
+  }
+
+  if (input.showSyncing) {
+    raw.push({
+      key: "status:syncing",
+      kind: "syncing",
+      turn: null,
+      estimatedSize: 36,
+      isUserInput: false,
+      isOutputForRunningDivider: false,
+      isTurnProcessHeader: false,
+      isCompactAnswer: false,
+      isResponsePart: false,
+      build: (gapBefore, isLatestUserInput) => ({
+        kind: "syncing",
+        key: "status:syncing",
+        gapBefore,
+        turn: null,
+        isLatestUserInput,
+        estimatedSize: 36,
+      }),
+    });
+  }
+
+  // Locate the single latest user/steering/pending input row across the full transcript.
+  let latestUserInputIndex = -1;
+  for (let i = raw.length - 1; i >= 0; i -= 1) {
+    if (raw[i]!.isUserInput) {
+      latestUserInputIndex = i;
+      break;
+    }
+  }
+
+  const rows: ChatVirtualRow[] = new Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) {
+    const current = raw[i]!;
+    const prev = i > 0 ? raw[i - 1] : undefined;
+    const gapBefore = computeGapBefore(i, current, prev, input.hasTopChrome);
+    const isLatestUserInput = i === latestUserInputIndex;
+    const showRunningDivider =
+      current.kind === "running" && prev !== undefined && prev.isOutputForRunningDivider;
+    rows[i] = current.build(gapBefore, isLatestUserInput, showRunningDivider);
+  }
+  return rows;
+}
+
+export interface SemanticRevealResolution {
+  readonly rowKey: string;
+  readonly turnToExpand?: { readonly turn: number; readonly answerStep: number } | undefined;
+  readonly groupKeyToExpand?: GroupKey | undefined;
+}
+
+function extractNodeSearchText(node: ChatNode, groupPart?: string): string {
+  if (node.kind === "user" || node.kind === "steering") {
+    const parts: string[] = [];
+    for (const block of node.data.content) {
+      const b = block as { type?: string; text?: string };
+      if (b.type === "text" && typeof b.text === "string") parts.push(b.text);
+    }
+    return parts.join(" ");
+  }
+  if (node.kind === "assistant-step") {
+    const parts: string[] = [];
+    for (const block of node.data.blocks) {
+      if (groupPart === "reasoning") {
+        if (block.kind === "reasoning") parts.push(block.text);
+      } else if (groupPart === "response") {
+        if (block.kind === "text") parts.push(block.text);
+      } else if (block.kind === "text" || block.kind === "reasoning") {
+        parts.push(block.text);
+      }
+    }
+    return parts.join(" ");
+  }
+  return "";
+}
+
+function normalizeSearchText(raw: string): string {
+  return raw.replaceAll("…", " ").replaceAll("...", " ").replace(/\s+/gu, " ").trim().toLowerCase();
+}
+
+function scoreTextMatch(text: string, tokens: readonly string[], snippetProbe: string): number {
+  const normalized = normalizeSearchText(text);
+  if (normalized === "") return 0;
+  let score = 0;
+  if (snippetProbe.length >= 6 && normalized.includes(snippetProbe)) {
+    score += 120;
+  }
+  let matchedTokens = 0;
+  for (const token of tokens) {
+    if (normalized.includes(token)) matchedTokens += 1;
+  }
+  if (tokens.length > 0) {
+    if (matchedTokens === 0 && score === 0) return 0;
+    score += matchedTokens * 30;
+    if (matchedTokens === tokens.length) score += 40;
+  }
+  return score;
+}
+
+function turnExpansionForNode(
+  nodeKey: string,
+  nodeStore: ChatNodeStore,
+): { readonly turn: number; readonly answerStep: number } | undefined {
+  const proc = nodeStore.processSource(nodeKey).getSnapshot();
+  if (proc === undefined || proc.alwaysOpen === true || !proc.turnClosed) return undefined;
+  return { turn: proc.spec.turn, answerStep: proc.spec.answerStep ?? 0 };
+}
+
+/**
+ * Resolve a Global Search message-reveal request against the loaded Chat model
+ * (including folded Turns and collapsed process groups) so the virtualizer can
+ * expand any hiding ancestor and scroll the row into the mounted DOM window.
+ *
+ * When `messageId` is provided, only an exact `messageId` match is accepted
+ * (never falls back to highlighting a different message).
+ */
+export function findMessageRevealTarget(input: {
+  readonly entries: readonly RenderEntry[];
+  readonly groupedView: ConversationGroupedView<"chat"> | undefined;
+  readonly nodeStore: ChatNodeStore;
+  readonly messageId?: string | undefined;
+  readonly query: string;
+  readonly snippet: string;
+}): SemanticRevealResolution | null {
+  const { entries, groupedView, nodeStore, messageId, query, snippet } = input;
+
+  if (typeof messageId === "string" && messageId !== "") {
+    let reasoningFallback: SemanticRevealResolution | null = null;
+    for (const entry of entries) {
+      if (entry.kind === "node") {
+        const node = nodeStore.get(entry.key) as ChatNode | undefined;
+        if (messageIdOfNode(node) === messageId) {
+          const match: SemanticRevealResolution = {
+            rowKey: chatRenderKey(entry),
+            turnToExpand: turnExpansionForNode(entry.key, nodeStore),
+          };
+          if (entry.groupPart !== "reasoning") return match;
+          reasoningFallback ??= match;
+        }
+      } else {
+        const group = groupedView?.groupSource(entry.key)?.getSnapshot();
+        if (group === undefined) continue;
+        for (const member of group.members) {
+          const node = nodeStore.get(member.key) as ChatNode | undefined;
+          if (messageIdOfNode(node) === messageId) {
+            const match: SemanticRevealResolution = {
+              rowKey: chatRenderKey(entry),
+              turnToExpand: turnExpansionForNode(member.key, nodeStore),
+              groupKeyToExpand: entry.key,
+            };
+            if (member.groupPart !== "reasoning") return match;
+            reasoningFallback ??= match;
+          }
+        }
+      }
+    }
+    return reasoningFallback;
+  }
+
+  const tokens = normalizeSearchText(query)
+    .split(" ")
+    .filter((token) => token.length > 0);
+  const snippetClean = normalizeSearchText(snippet);
+  const snippetProbe = snippetClean.length >= 8 ? snippetClean.slice(0, 48) : snippetClean;
+  if (tokens.length === 0 && snippetProbe === "") return null;
+
+  let best: SemanticRevealResolution | null = null;
+  let bestScore = 0;
+
+  for (const entry of entries) {
+    if (entry.kind === "node") {
+      const node = nodeStore.get(entry.key) as ChatNode | undefined;
+      if (node === undefined) continue;
+      const score = scoreTextMatch(
+        extractNodeSearchText(node, entry.groupPart),
+        tokens,
+        snippetProbe,
+      );
+      if (score > bestScore) {
+        bestScore = score;
+        best = {
+          rowKey: chatRenderKey(entry),
+          turnToExpand: turnExpansionForNode(entry.key, nodeStore),
+        };
+      }
+    } else {
+      const group = groupedView?.groupSource(entry.key)?.getSnapshot();
+      if (group === undefined) continue;
+      for (const member of group.members) {
+        const node = nodeStore.get(member.key) as ChatNode | undefined;
+        if (node === undefined) continue;
+        const score = scoreTextMatch(
+          extractNodeSearchText(node, member.groupPart),
+          tokens,
+          snippetProbe,
+        );
+        if (score > bestScore) {
+          bestScore = score;
+          best = {
+            rowKey: chatRenderKey(entry),
+            turnToExpand: turnExpansionForNode(member.key, nodeStore),
+            groupKeyToExpand: entry.key,
+          };
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Resolve a response-annotation's target `nodeKey` (top-level or inside a
+ * process group) to its virtual row key and any enclosing disclosures to expand.
+ */
+export function findAnnotationRevealTarget(input: {
+  readonly entries: readonly RenderEntry[];
+  readonly groupedView: ConversationGroupedView<"chat"> | undefined;
+  readonly nodeStore: ChatNodeStore;
+  readonly nodeKey: string;
+  readonly groupPart?: string | null | undefined;
+}): SemanticRevealResolution | null {
+  const { entries, groupedView, nodeStore, nodeKey, groupPart } = input;
+  const wantedPart = typeof groupPart === "string" && groupPart !== "" ? groupPart : undefined;
+  let fallback: SemanticRevealResolution | null = null;
+  for (const entry of entries) {
+    if (entry.kind === "node" && entry.key === nodeKey) {
+      const match: SemanticRevealResolution = {
+        rowKey: chatRenderKey(entry),
+        turnToExpand: turnExpansionForNode(entry.key, nodeStore),
+      };
+      if (wantedPart === undefined || entry.groupPart === wantedPart) return match;
+      fallback ??= match;
+    }
+    if (entry.kind === "group") {
+      const group = groupedView?.groupSource(entry.key)?.getSnapshot();
+      if (group === undefined) continue;
+      for (const member of group.members) {
+        if (member.key !== nodeKey) continue;
+        const match: SemanticRevealResolution = {
+          rowKey: chatRenderKey(entry),
+          turnToExpand: turnExpansionForNode(nodeKey, nodeStore),
+          groupKeyToExpand: entry.key,
+        };
+        if (wantedPart === undefined || member.groupPart === wantedPart) return match;
+        fallback ??= match;
+      }
+    }
+  }
+  return fallback;
+}

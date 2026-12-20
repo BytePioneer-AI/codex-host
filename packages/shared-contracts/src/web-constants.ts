@@ -31,6 +31,7 @@ export const WEB_CONNECT_DEVICES_ALLOWED_METHODS = [
   "codexhost/tailscaleServeSet",
   "codexhost/relaySet",
   "codexhost/remote-peers/list",
+  "codexhost/remote-peers/setLocalName",
   "codexhost/remote-peers/add",
   "codexhost/remote-peers/update",
   "codexhost/remote-peers/remove",

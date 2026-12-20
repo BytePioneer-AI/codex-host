@@ -18,6 +18,7 @@ export function LazyCommandPalette({
   searchMessages,
   searchWorkspaceFiles,
   openSession,
+  revealMessage,
   openWorkspaceFile,
   startSessionInWorkspace,
   openSettingsSection,
@@ -48,6 +49,7 @@ export function LazyCommandPalette({
             searchMessages={searchMessages}
             searchWorkspaceFiles={searchWorkspaceFiles}
             openSession={openSession}
+            revealMessage={revealMessage}
             openWorkspaceFile={openWorkspaceFile}
             startSessionInWorkspace={startSessionInWorkspace}
             openSettingsSection={openSettingsSection}

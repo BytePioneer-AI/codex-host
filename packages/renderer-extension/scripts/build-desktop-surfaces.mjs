@@ -11,6 +11,7 @@ import { build as viteBuild } from "vite";
 const CSS_PLACEHOLDER = "__CODEXHOST_DESKTOP_SURFACES_CSS_PLACEHOLDER__";
 const DOCUMENT_CSS_PLACEHOLDER = "__CODEXHOST_DESKTOP_SURFACES_DOCUMENT_CSS_PLACEHOLDER__";
 const BUILTIN_AVATARS_PLACEHOLDER = "__CODEXHOST_DESKTOP_BUILTIN_ROLE_AVATARS__";
+const BUILTIN_GROUP_AVATARS_PLACEHOLDER = "__CODEXHOST_DESKTOP_BUILTIN_GROUP_AVATARS__";
 const CODEX_ICON_PLACEHOLDER = "__CODEXHOST_DESKTOP_CODEX_ICON_DATA_URL__";
 
 const VIRTUAL_STUBS = {
@@ -93,24 +94,33 @@ button, input, textarea, select {
 }
 `;
 
-export async function loadBuiltinRoleAvatars(packageRoot) {
-  const repoRoot = path.resolve(packageRoot, "../..");
-  const builtinAvatarsDir = path.resolve(
-    repoRoot,
-    "apps/web-ui/apps/web/public/role-avatars/builtin",
-  );
-  const avatarFiles = (await readdir(builtinAvatarsDir)).filter((f) => f.endsWith(".webp")).sort();
+async function loadBuiltinWebpAvatars(dirPath) {
+  const avatarFiles = (await readdir(dirPath)).filter((f) => f.endsWith(".webp")).sort();
   const builtinAvatarsMap = {};
   for (const file of avatarFiles) {
     const id = file.slice(0, -".webp".length);
-    const bytes = await readFile(path.resolve(builtinAvatarsDir, file));
+    const bytes = await readFile(path.resolve(dirPath, file));
     builtinAvatarsMap[id] = `data:image/webp;base64,${bytes.toString("base64")}`;
   }
   return builtinAvatarsMap;
 }
 
+export async function loadBuiltinRoleAvatars(packageRoot) {
+  const repoRoot = path.resolve(packageRoot, "../..");
+  return loadBuiltinWebpAvatars(
+    path.resolve(repoRoot, "apps/web-ui/apps/web/public/role-avatars/builtin"),
+  );
+}
+
+export async function loadBuiltinGroupAvatars(packageRoot) {
+  const repoRoot = path.resolve(packageRoot, "../..");
+  return loadBuiltinWebpAvatars(
+    path.resolve(repoRoot, "apps/web-ui/apps/web/public/group-avatars/builtin"),
+  );
+}
+
 export async function buildDesktopSurfaces(packageRoot, options = {}) {
-  const { inlineBuiltinAvatars = true } = options;
+  const { inlineBuiltinAvatars = true, inlineBuiltinGroupAvatars = true } = options;
   const repoRoot = path.resolve(packageRoot, "../..");
   const webUiRoot = path.resolve(repoRoot, "apps/web-ui");
   const entryPath = path.resolve(
@@ -136,6 +146,7 @@ export async function buildDesktopSurfaces(packageRoot, options = {}) {
       __DESKTOP_SURFACES_CSS__: JSON.stringify(CSS_PLACEHOLDER),
       __DESKTOP_SURFACES_DOCUMENT_CSS__: JSON.stringify(DOCUMENT_CSS_PLACEHOLDER),
       __DESKTOP_BUILTIN_ROLE_AVATARS__: BUILTIN_AVATARS_PLACEHOLDER,
+      __DESKTOP_BUILTIN_GROUP_AVATARS__: BUILTIN_GROUP_AVATARS_PLACEHOLDER,
       __DESKTOP_CODEX_ICON_DATA_URL__: JSON.stringify(CODEX_ICON_PLACEHOLDER),
     },
     build: {
@@ -193,6 +204,9 @@ export async function buildDesktopSurfaces(packageRoot, options = {}) {
   ].join("\n");
 
   const builtinAvatarsMap = inlineBuiltinAvatars ? await loadBuiltinRoleAvatars(packageRoot) : {};
+  const builtinGroupAvatarsMap = inlineBuiltinGroupAvatars
+    ? await loadBuiltinGroupAvatars(packageRoot)
+    : {};
   const codexPngBytes = await readFile(path.resolve(webUiRoot, "apps/web/public/codex.png"));
   const codexIconDataUrl = `data:image/png;base64,${codexPngBytes.toString("base64")}`;
 
@@ -206,11 +220,13 @@ export async function buildDesktopSurfaces(packageRoot, options = {}) {
     .replaceAll(placeholderLiteral, () => JSON.stringify(combinedShadowCss))
     .replaceAll(docCssPlaceholderLiteral, () => JSON.stringify(documentCss))
     .replaceAll(BUILTIN_AVATARS_PLACEHOLDER, () => JSON.stringify(builtinAvatarsMap))
+    .replaceAll(BUILTIN_GROUP_AVATARS_PLACEHOLDER, () => JSON.stringify(builtinGroupAvatarsMap))
     .replaceAll(JSON.stringify(CODEX_ICON_PLACEHOLDER), () => JSON.stringify(codexIconDataUrl));
   if (
     finalJs.includes(CSS_PLACEHOLDER) ||
     finalJs.includes(DOCUMENT_CSS_PLACEHOLDER) ||
     finalJs.includes(BUILTIN_AVATARS_PLACEHOLDER) ||
+    finalJs.includes(BUILTIN_GROUP_AVATARS_PLACEHOLDER) ||
     finalJs.includes(CODEX_ICON_PLACEHOLDER)
   ) {
     throw new Error("Desktop surfaces build left unreplaced placeholder tokens");

@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { Users } from "lucide-react";
 import { DEFAULT_GROUP_MAX_AGENT_HOPS } from "@codexhost/shared-contracts/group-chat";
 import { localizeHarnessPresentation } from "@codexhost/shared-contracts/constants";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts/remote-peers";
@@ -21,6 +22,7 @@ import {
   selectionKeyToRoleModel,
   type AgentRole,
   type GroupCreateMemberInput,
+  type GroupMember,
   type GroupRoom,
   type GroupUnmentionedPolicy,
   type HarnessPermissionModeId,
@@ -30,6 +32,7 @@ import {
 import type { ModelCatalog, ModelProviderGroup } from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionId, SessionListState } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { WorkspaceSnapshot } from "@deepseek-ai/dsh-api-workspace-controller/client";
+import type { SessionStatusSnapshot } from "@deepseek-ai/dsh-client-ui-session/client";
 import type { HostObservable, TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import { workspaceTitleOf } from "@deepseek-ai/dsh-util-workspace-path";
 import {
@@ -37,12 +40,16 @@ import {
   IconCheckOutlineRegular,
   IconCloseOutlineRegular,
   IconPlusOutlineRegular,
+  IconRefreshOutlineRegular,
   IconSearchOutlineRegular,
   IconWarningOutlineRegular,
   Modal,
   PermissionIconFullAccessRegular,
   RoleBadgeGlyph,
+  SlidingTabs,
   Switch,
+  Tooltip,
+  type SlidingTabOption,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SelectField } from "../SelectField.tsx";
 import { RoleHarnessIcon } from "../roles/RoleHarnessIcon.tsx";
@@ -54,6 +61,7 @@ import {
   remotePeerIdFromHostId,
   remoteSessionHostIdOf,
   resolveGroupEditorWorktreeState,
+  visibleRoomMembers,
   type GroupEditorCwdInspection,
 } from "./derive.ts";
 import {
@@ -62,7 +70,9 @@ import {
   reconcileDefaultHighestPermissionModes,
 } from "./group-editor-permissions.ts";
 import { PLAIN_HARNESS_ACCENT, resolveAccentHex, RoleBezelAvatar } from "./GroupAvatarStack.tsx";
+import { GroupMemberManagement } from "./GroupMemberManagement.tsx";
 import { useImeGuard } from "./ime-guard.ts";
+import type { GroupStore } from "./store.ts";
 import {
   groupMemberPermissionKey,
   useMixedGroupMemberPermissionModes,
@@ -136,10 +146,24 @@ function hostStateLabelKey(
   }
 }
 
+export interface GroupEditorMemberManagementProps {
+  readonly groupStore: GroupStore;
+  readonly sessionStatuses: SessionStatusSnapshot;
+  readonly harnessLabelOf: (harnessId: string) => string;
+  readonly effectiveLeaderMemberId?: string | undefined;
+  readonly memberSidebarVisibilitySupported: boolean;
+  readonly reconnectingPeerIds?: ReadonlySet<string> | undefined;
+  readonly onReconnectPeer?: ((peerId: string) => Promise<void>) | undefined;
+  readonly onJumpMemberThread: (member: GroupMember) => void;
+  readonly onRequestRemoveMember: (member: GroupMember) => void;
+  readonly onRequestResetAllMembers: () => void;
+}
+
 export interface GroupEditorModalProps {
   readonly open: boolean;
   readonly mode: "create" | "add-member";
   readonly existingRoom?: GroupRoom | undefined;
+  readonly memberManagement?: GroupEditorMemberManagementProps | undefined;
   readonly rolesStore: HostObservable<RolesPageStoreState>;
   readonly loadRoles: () => Promise<readonly AgentRole[]>;
   readonly harnessCatalog: HostObservable<RolesPageCatalogState>;
@@ -259,6 +283,7 @@ function GroupEditorModalContent({
   open,
   mode,
   existingRoom,
+  memberManagement,
   rolesStore,
   loadRoles,
   harnessCatalog,
@@ -332,6 +357,14 @@ function GroupEditorModalContent({
     Readonly<Record<string, GroupEditorCwdInspection>>
   >({});
   const [tab, setTab] = useState<PickerTab>("roles");
+  const pickerTabOptions = useMemo<SlidingTabOption<PickerTab>[]>(
+    () =>
+      (["roles", "harnesses", "existing"] as const).map((key) => ({
+        value: key,
+        label: t(`editor.tab.${key}`),
+      })),
+    [t],
+  );
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<DraftMember[]>([]);
   const [remoteCatalogByHost, setRemoteCatalogByHost] = useState<
@@ -1456,7 +1489,17 @@ function GroupEditorModalContent({
     }
   };
 
-  const modalTitle = mode === "create" ? t("editor.createTitle") : t("editor.addTitle");
+  const isManageMode =
+    mode === "add-member" && existingRoom !== undefined && memberManagement !== undefined;
+  const existingMembers = useMemo(
+    () => (existingRoom !== undefined ? visibleRoomMembers(existingRoom) : []),
+    [existingRoom],
+  );
+  const modalTitle = isManageMode
+    ? t("editor.manageTitle")
+    : mode === "create"
+      ? t("editor.createTitle")
+      : t("editor.addTitle");
   const canSubmit = !submitting && selected.length > 0 && !remotePeerOffline;
   const worktreeNotice = useMemo(() => {
     switch (worktreeState.noticeKind) {
@@ -1481,7 +1524,9 @@ function GroupEditorModalContent({
       ? title.trim().length === 0
         ? t("editor.footerAutoName")
         : t("editor.footerSelectedCount", { count: String(selected.length) })
-      : t("editor.footerAddHint");
+      : isManageMode && selected.length === 0
+        ? t("editor.footerManageHint")
+        : t("editor.footerAddHint");
 
   const primaryCtaLabel =
     mode === "create"
@@ -1805,22 +1850,40 @@ function GroupEditorModalContent({
             ) : null)}
 
           <div className={css.pickerToolbar}>
-            <div className={css.tabs} role="tablist">
-              {(["roles", "harnesses", "existing"] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  role="tab"
-                  aria-selected={tab === key}
-                  className={clsx(css.tab, tab === key && css.tabActive)}
-                  onClick={() => {
-                    userTouchedTabRef.current = true;
-                    setTab(key);
-                  }}
-                >
-                  {t(`editor.tab.${key}`)}
-                </button>
-              ))}
+            <div
+              style={{ display: "contents" }}
+              onPointerDownCapture={(event) => {
+                if (
+                  event.pointerType !== "touch" &&
+                  event.target instanceof Element &&
+                  event.target.closest("[data-st-opt]") !== null
+                ) {
+                  userTouchedTabRef.current = true;
+                }
+              }}
+              onClickCapture={(event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest("[data-st-opt]") !== null
+                ) {
+                  userTouchedTabRef.current = true;
+                }
+              }}
+            >
+              <SlidingTabs
+                className={css.tabs}
+                variant="tray"
+                size="sm"
+                kind="tabs"
+                fullWidth
+                aria-label={t("editor.tab.roles")}
+                value={tab}
+                options={pickerTabOptions}
+                onChange={(key) => {
+                  userTouchedTabRef.current = true;
+                  setTab(key);
+                }}
+              />
             </div>
             <div className={css.searchBox}>
               <IconSearchOutlineRegular size={13} className={css.searchIcon} />
@@ -2122,28 +2185,39 @@ function GroupEditorModalContent({
           </div>
         </div>
 
-        {/* Right Column: Selected Roster */}
-        <aside className={css.rosterColumn} aria-label={t("editor.selectedHeading")}>
-          <div className={css.rosterHeader}>
-            <span className={css.rosterTitle}>{t("editor.selectedHeading")}</span>
-            <span className={clsx(css.rosterCount, selected.length > 0 && css.rosterCountActive)}>
-              {selected.length}
-            </span>
-          </div>
+        {/* Right Column: Selected Roster / Current Member Management */}
+        <aside
+          className={css.rosterColumn}
+          aria-label={
+            isManageMode ? t("editor.currentMembersHeading") : t("editor.selectedHeading")
+          }
+        >
+          {!isManageMode && (
+            <>
+              <div className={css.rosterHeader}>
+                <span className={css.rosterTitle}>{t("editor.selectedHeading")}</span>
+                <span
+                  className={clsx(css.rosterCount, selected.length > 0 && css.rosterCountActive)}
+                >
+                  {selected.length}
+                </span>
+              </div>
 
-          {worktreeNotice !== null && (
-            <div
-              className={clsx(
-                css.worktreeNotice,
-                worktreeNotice.warning && css.worktreeNoticeWarning,
+              {worktreeNotice !== null && (
+                <div
+                  className={clsx(
+                    css.worktreeNotice,
+                    worktreeNotice.warning && css.worktreeNoticeWarning,
+                  )}
+                  role="status"
+                >
+                  {worktreeNotice.text}
+                </div>
               )}
-              role="status"
-            >
-              {worktreeNotice.text}
-            </div>
+            </>
           )}
 
-          {selected.length === 0 ? (
+          {!isManageMode && selected.length === 0 ? (
             <div className={css.rosterEmpty}>
               <svg
                 className={css.rosterEmptyIcon}
@@ -2172,12 +2246,34 @@ function GroupEditorModalContent({
             </div>
           ) : (
             <div
-              className={css.rosterList}
+              className={isManageMode ? css.rosterManageScroll : css.rosterList}
               role={mode === "create" && leaderModeEnabled ? "radiogroup" : undefined}
               aria-label={
                 mode === "create" && leaderModeEnabled ? t("editor.leaderMode") : undefined
               }
             >
+              {isManageMode && selected.length > 0 && (
+                <div className={css.rosterPendingHeader} data-group-editor-pending-header="">
+                  <span className={css.rosterSectionTitleGroup}>
+                    <span className={css.rosterTitle}>{t("editor.pendingAddHeading")}</span>
+                    <span className={clsx(css.rosterCount, css.rosterCountActive)}>
+                      {selected.length}
+                    </span>
+                  </span>
+                </div>
+              )}
+              {isManageMode && selected.length > 0 && worktreeNotice !== null && (
+                <div
+                  className={clsx(
+                    css.worktreeNotice,
+                    css.worktreeNoticeInline,
+                    worktreeNotice.warning && css.worktreeNoticeWarning,
+                  )}
+                  role="status"
+                >
+                  {worktreeNotice.text}
+                </div>
+              )}
               {selected.map((item) => {
                 const isLeader =
                   mode === "create" && leaderModeEnabled && effectiveLeaderKey === item.key;
@@ -2549,6 +2645,85 @@ function GroupEditorModalContent({
                   </div>
                 );
               })}
+
+              {isManageMode && existingRoom !== undefined && memberManagement !== undefined && (
+                <section
+                  className={clsx(
+                    css.rosterCurrentSection,
+                    selected.length > 0 && css.rosterCurrentSectionSeparated,
+                  )}
+                  aria-label={t("editor.currentMembersHeading")}
+                  data-group-editor-current-members=""
+                >
+                  <div className={css.rosterSectionHeader}>
+                    <span className={css.rosterSectionTitleGroup}>
+                      <span className={css.rosterTitle}>{t("editor.currentMembersHeading")}</span>
+                      <span className={css.rosterCount}>{existingMembers.length}</span>
+                    </span>
+                    {existingMembers.length > 0 && (
+                      <Tooltip
+                        label={
+                          remotePeerOffline
+                            ? t("header.addMemberRemoteOffline", { host: remoteHostDisplayName })
+                            : t("member.resetAll")
+                        }
+                        side="bottom"
+                        align="end"
+                        disabled={!remotePeerOffline}
+                      >
+                        <button
+                          type="button"
+                          className={css.rosterResetBtn}
+                          disabled={remotePeerOffline}
+                          onClick={memberManagement.onRequestResetAllMembers}
+                        >
+                          <IconRefreshOutlineRegular size={12} />
+                          <span>{t("member.resetAll")}</span>
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
+                  {existingMembers.length === 0 && selected.length === 0 ? (
+                    <div className={css.rosterEmpty}>
+                      <Users
+                        size={28}
+                        strokeWidth={1.7}
+                        className={css.rosterEmptyIcon}
+                        aria-hidden="true"
+                      />
+                      <p className={css.rosterEmptyText}>{t("editor.selectedEmpty")}</p>
+                    </div>
+                  ) : existingMembers.length > 0 ? (
+                    <GroupMemberManagement
+                      room={existingRoom}
+                      members={existingMembers}
+                      effectiveLeaderMemberId={memberManagement.effectiveLeaderMemberId}
+                      sessionList={sessionsSnapshot}
+                      sessionStatuses={memberManagement.sessionStatuses}
+                      workspacesSnapshot={workspacesSnapshot}
+                      peersByHostId={remotePeersByHostId}
+                      reconnectingPeerIds={memberManagement.reconnectingPeerIds}
+                      onReconnectPeer={memberManagement.onReconnectPeer}
+                      groupStore={memberManagement.groupStore}
+                      harnessLabelOf={memberManagement.harnessLabelOf}
+                      active={open}
+                      hideHeader
+                      memberSidebarVisibilitySupported={
+                        memberManagement.memberSidebarVisibilitySupported
+                      }
+                      canAddMembers={false}
+                      actionsDisabled={submitting}
+                      onOpenAddMember={() => undefined}
+                      onJumpMemberThread={(member) => {
+                        if (submitting) return;
+                        memberManagement.onJumpMemberThread(member);
+                      }}
+                      onRequestRemoveMember={memberManagement.onRequestRemoveMember}
+                      t={t}
+                    />
+                  ) : null}
+                </section>
+              )}
             </div>
           )}
         </aside>
@@ -2558,22 +2733,35 @@ function GroupEditorModalContent({
       <div className={css.footer}>
         <span className={css.footerNote}>{footerNote}</span>
         <div className={css.footerActions}>
-          <button
-            type="button"
-            className={css.cancelButton}
-            disabled={submitting}
-            onClick={onClose}
-          >
-            {t("cancel")}
-          </button>
-          <button
-            type="button"
-            className={css.submitButton}
-            disabled={!canSubmit}
-            onClick={() => void handleSubmit()}
-          >
-            {primaryCtaLabel}
-          </button>
+          {isManageMode && selected.length === 0 ? (
+            <button
+              type="button"
+              className={css.submitButton}
+              disabled={submitting}
+              onClick={onClose}
+            >
+              {t("editor.doneButton")}
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={css.cancelButton}
+                disabled={submitting}
+                onClick={onClose}
+              >
+                {t("cancel")}
+              </button>
+              <button
+                type="button"
+                className={css.submitButton}
+                disabled={!canSubmit}
+                onClick={() => void handleSubmit()}
+              >
+                {primaryCtaLabel}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </Modal>

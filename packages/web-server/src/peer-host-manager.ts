@@ -42,6 +42,11 @@ import {
 } from "./peer-ssh-tunnel.ts";
 import type { PeerLatestReleaseCache } from "./peer-latest-release.ts";
 import { PeerUpgradeCoordinator } from "./peer-upgrade-coordinator.ts";
+import { resolvePeerSwitchTarget } from "./peer-switch-target.ts";
+import {
+  resolveLocalComputerNameState,
+  type LocalComputerNameStore,
+} from "./local-computer-name.ts";
 import { PeerThreadSource, type PeerThreadProjector } from "./peer-thread-source.ts";
 import { translateContentTextParts, translateThreadLinksFromPeer } from "./peer-thread-links.ts";
 import { RpcError, type EventHub, type RpcRegistry } from "./transport.ts";
@@ -122,6 +127,7 @@ const peerNodeId = (client: PeerHostClient) =>
 
 export interface PeerHostRegisterOptions {
   localHostname?: string;
+  localNameStore?: LocalComputerNameStore;
   localDelegationAvailable?: () => boolean;
   localHarnesses?: () => Promise<c.DelegationHostHarnessOption[]>;
 }
@@ -577,6 +583,7 @@ export class PeerHostManager {
       sharedMemory: client.manifest?.capabilities?.groupSharedMemory === 1,
       leaderMode: client.manifest?.capabilities?.groupLeaderMode === 1,
       sharedMemoryMaxBytes: client.manifest?.capabilities?.groupSharedMemoryMaxBytes === 1,
+      roomAvatar: client.manifest?.capabilities?.groupRoomAvatar === 1,
       host,
     };
   }
@@ -1490,12 +1497,18 @@ export class PeerHostManager {
 
   register(rpc: RpcRegistry, options: PeerHostRegisterOptions = {}) {
     peerManagersByRpc.set(rpc, this);
+    const readLocalName = () => {
+      if (options.localNameStore) return options.localNameStore.get();
+      const fallback = options.localHostname?.trim().slice(0, 255) ?? "";
+      return resolveLocalComputerNameState(null, fallback);
+    };
     rpc.register(c.DELEGATION_REMOTE_HOSTS_METHOD, async (args, ctx) => {
       if (!ctx.auth) throw new RpcError("auth/required", "Authentication required");
       const { sessionHostId } = c.delegationRemoteHostsParamsSchema.parse(requestOf(args));
+      const effectiveLocalHostname = readLocalName().localHostname;
       return c.delegationRemoteHostsResultSchema.parse({
         hosts: this.delegationRemoteHosts(sessionHostId ?? "local", {
-          ...(options.localHostname === undefined ? {} : { hostname: options.localHostname }),
+          ...(effectiveLocalHostname ? { hostname: effectiveLocalHostname } : {}),
           ...(options.localDelegationAvailable === undefined
             ? {}
             : { delegationAvailable: options.localDelegationAvailable() }),
@@ -1524,12 +1537,44 @@ export class PeerHostManager {
             ? await this.latestRelease.resolve({ waitMs: 1_200, force: forceLatest })
             : undefined;
           const localVersion = c.formatRemotePeerVersion(this.localVersion);
+          const nameState = readLocalName();
           return {
+            ...(nameState.localHostname ? { localHostname: nameState.localHostname } : {}),
+            ...(nameState.localDefaultHostname
+              ? { localDefaultHostname: nameState.localDefaultHostname }
+              : {}),
+            localCustomName: nameState.localCustomName,
             localPlatform: process.platform,
             ...(localVersion !== undefined ? { localVersion } : {}),
             ...(latestVersion !== undefined ? { latestVersion } : {}),
+            localClient: ctx.loopback === true && !ctx.relay,
             peers: [...this.clients.values()].map((p) => this.summarize(p)),
           };
+        }
+        if (action === "setLocalName") {
+          if (!options.localNameStore) {
+            throw new RpcError(
+              "remote/unsupported",
+              "Local computer name updates are not configured on this server",
+            );
+          }
+          const { name } = c.remotePeerSetLocalNameParamsSchema.parse(input);
+          const updated = options.localNameStore.set(name);
+          this.changed();
+          return c.remotePeerSetLocalNameResultSchema.parse(updated);
+        }
+        if (action === "switchTarget") {
+          const { peerId } = c.remotePeerSwitchTargetParamsSchema.parse(input);
+          const client = this.clients.get(peerId);
+          if (!client) throw new RpcError("remote/not-found", "Remote peer not found");
+          return c.remotePeerSwitchTargetResultSchema.parse(
+            await resolvePeerSwitchTarget({
+              client,
+              tunnel: this.tunnels.get(peerId),
+              isLocalClient: ctx.loopback === true && !ctx.relay,
+              signal: ctx.signal,
+            }),
+          );
         }
         if (action === "listSshConfigHosts") {
           return c.remotePeerListSshConfigHostsResultSchema.parse({

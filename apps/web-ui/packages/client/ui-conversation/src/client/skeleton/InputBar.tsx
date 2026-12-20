@@ -25,7 +25,10 @@ import {
   Toast,
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
-import type { ResponseAnnotationTrayLabels } from "@deepseek-ai/dsh-client-ui-primitives";
+import type {
+  ResponseAnnotationLabels,
+  ResponseAnnotationTrayLabels,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 // Type-only: the `plan` projection key merge (the TodoDock posture — the
 // composer reads a host-computed value; the domain owns the key).
 import type {} from "@deepseek-ai/dsh-plan-mode/client";
@@ -168,12 +171,30 @@ export const InputBar = memo(function InputBar({
     }),
     [t],
   );
+  const annotationCardLabels = useMemo<ResponseAnnotationLabels>(
+    () => ({
+      label: (index) => t("annotation.label", { index }),
+      railLabel: (index) => `${String(index)}.`,
+      selectedText: t("annotation.quotedText"),
+      userComment: t("annotation.userComment"),
+      railTitle: (index, excerpt) => `${String(index)}. ${excerpt}`,
+      remove: (index) => t("annotation.remove", { index }),
+      editPlaceholder: t("annotation.editPlaceholder"),
+      save: t("annotation.save"),
+      cancel: t("annotation.cancel"),
+      removeAction: t("annotation.removeAction"),
+    }),
+    [t],
+  );
   const annotationTrayItems = useMemo(
     () =>
       responseAnnotations.map((annotation) => ({
         id: annotation.id,
         text: annotation.text,
         ...(annotation.annotation === undefined ? {} : { annotation: annotation.annotation }),
+        ...(annotation.from === undefined ? {} : { from: annotation.from }),
+        ...(annotation.sourceId === undefined ? {} : { sourceId: annotation.sourceId }),
+        ...(annotation.seq === undefined ? {} : { seq: annotation.seq }),
         canReveal: annotation.anchor !== undefined,
       })),
     [responseAnnotations],
@@ -1124,6 +1145,7 @@ export const InputBar = memo(function InputBar({
                 hoveredId={hoveredAnnotationId}
                 disabled={locked || machineBusy}
                 labels={annotationTrayLabels}
+                cardLabels={annotationCardLabels}
                 onHover={(id) => {
                   inputActions?.hoverResponseAnnotation(id as DraftAttachmentId | null);
                 }}

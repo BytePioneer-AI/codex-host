@@ -43,7 +43,9 @@
    stable, and devices without hover keep every row visible. */
 @media (hover: hover) {
   [data-actions-reveal="hover"] .actions,
-  :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
       ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
     )
     .actions {
@@ -56,11 +58,15 @@
 
   [data-actions-reveal="hover"]:hover .actions,
   [data-actions-reveal="hover"]:focus-within .actions,
-  :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
       ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
     ):hover
     .actions,
-  :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
+  :not([data-chat-virtualized])
+    > *
+    :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"]):has(
       ~ :is([data-chat-flow-kind="user"], [data-chat-flow-kind="steering"])
     ):focus-within
     .actions {
@@ -163,6 +169,18 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .actions {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .action {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

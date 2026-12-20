@@ -9,7 +9,6 @@ import {
 import { WebSocket, createWebSocketStream } from "ws";
 import { StreamThreadPeer, type SharedThreadPeer } from "./shared-thread-peer.js";
 import { isDesktopContextVariable } from "./desktop-context-environment.js";
-import { createDesktopMcpBridge } from "./desktop-mcp-bridge.js";
 import {
   CODEX_RUNTIME_REMOVED_MESSAGE,
   CodexRuntimeFilesRemovedError,
@@ -132,7 +131,9 @@ export async function runLocalDesktopBridge(
     throw new Error("Independent Host requires the native Launcher");
   const mcp =
     platform === "darwin" || platform === "win32"
-      ? await createDesktopMcpBridge({
+      ? await (
+          await import("./desktop-mcp-bridge.js")
+        ).createDesktopMcpBridge({
           runtimePath: runtime,
           native: { executable: stockCodex, arguments: arguments_ },
           nodeReplPath: path.join(

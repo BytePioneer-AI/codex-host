@@ -2509,7 +2509,8 @@ export class ExternalThreadRuntime {
     const derived = deriveExternalThreadUsage(thread, prices);
     const values = extractPersistedUsageValues(derived);
     if (values === null) {
-      return thread.usageSnapshotCleared && thread.record.usageSnapshot
+      return (thread.usageSnapshotCleared || thread.latestUsage?.tokenUsageUnknown === true) &&
+        thread.record.usageSnapshot
         ? { values: null, clearEpoch }
         : undefined;
     }

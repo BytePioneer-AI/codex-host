@@ -43,41 +43,10 @@
   color: var(--dsw-alias-label-primary);
   font-size: 14px;
   line-height: 22px;
-  cursor: pointer;
 }
 
-.acknowledgement input {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 3px 0 0;
-  accent-color: var(--dsw-alias-button-primary-fill);
-  cursor: pointer;
-  transition: transform var(--dsw-duration-instant) var(--dsw-ease-snappy);
-}
-
-.acknowledgement:active:not(:has(input:disabled)) input {
-  transform: scale(0.92);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .acknowledgement input {
-    transition: none;
-  }
-
-  .acknowledgement:active:not(:has(input:disabled)) input {
-    transform: none;
-  }
-}
-
-.acknowledgement input:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid
-    var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 2px;
-}
-
-.acknowledgement input:disabled {
-  cursor: default;
+.acknowledgement > :first-child {
+  margin-top: 3px;
 }
 
 .modalAction {

@@ -11,6 +11,32 @@
   }
 }
 
+@keyframes drawerSlideOut {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(18px) scale(0.985);
+  }
+}
+
+@keyframes drawerMaskIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes drawerMaskOut {
+  to {
+    opacity: 0;
+  }
+}
+
 @keyframes stageAuraPulse {
   0%,
   100% {
@@ -37,22 +63,33 @@
   box-sizing: border-box;
 }
 
+.root[data-leaving="true"] {
+  pointer-events: none;
+}
+
 .mask {
   position: absolute;
   inset: 0;
   background: rgb(15 20 32 / 28%);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  animation: drawerMaskIn var(--dsw-duration-normal) var(--dsw-ease-out) both;
+}
+
+.root[data-leaving="true"] .mask {
+  animation: drawerMaskOut var(--dsw-duration-normal) var(--dsw-ease-in) both;
 }
 
 :global(body[data-ds-dark-theme]) .mask {
   background: rgb(4 6 12 / 58%);
 }
 
-/* Floating glassmorphic studio sheet */
+/* Floating glassmorphic studio sheet: keep backdrop-filter on an isolated ::before
+ * backing layer so slide enter/exit and width transitions avoid three-layer repaint jank. */
 .drawer {
   position: relative;
   z-index: 1;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   width: min(856px, calc(100vw - 28px));
@@ -62,26 +99,43 @@
   box-sizing: border-box;
   border-radius: 22px;
   border: 1px solid rgb(255 255 255 / 72%);
-  background: linear-gradient(160deg, rgb(252 253 255 / 92%) 0%, rgb(245 247 252 / 90%) 100%);
-  backdrop-filter: blur(28px) saturate(155%);
-  -webkit-backdrop-filter: blur(28px) saturate(155%);
+  background: transparent;
   box-shadow:
     0 24px 64px -18px rgb(15 23 42 / 24%),
     0 4px 16px -4px rgb(15 23 42 / 10%),
     inset 0 1px 0 rgb(255 255 255 / 95%);
   outline: none;
   overflow: hidden;
-  animation: drawerSlideIn 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: drawerSlideIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
   transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.drawer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: linear-gradient(160deg, rgb(252 253 255 / 92%) 0%, rgb(245 247 252 / 90%) 100%);
+  backdrop-filter: blur(28px) saturate(155%);
+  -webkit-backdrop-filter: blur(28px) saturate(155%);
+  pointer-events: none;
+}
+
+.root[data-leaving="true"] .drawer {
+  animation: drawerSlideOut var(--dsw-duration-normal) var(--dsw-ease-in) both;
 }
 
 :global(body[data-ds-dark-theme]) .drawer {
   border-color: rgb(255 255 255 / 14%);
-  background: linear-gradient(160deg, rgb(24 26 35 / 92%) 0%, rgb(16 18 25 / 94%) 100%);
   box-shadow:
     0 28px 72px -16px rgb(0 0 0 / 74%),
     0 0 0 0.5px color-mix(in srgb, var(--stage-accent, #8e8a84) 24%, transparent),
     inset 0 1px 0 rgb(255 255 255 / 14%);
+}
+
+:global(body[data-ds-dark-theme]) .drawer::before {
+  background: linear-gradient(160deg, rgb(24 26 35 / 92%) 0%, rgb(16 18 25 / 94%) 100%);
 }
 
 .drawerExpanded {
@@ -1144,7 +1198,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .drawer {
+  .mask,
+  .drawer,
+  .root[data-leaving="true"] .mask,
+  .root[data-leaving="true"] .drawer {
     animation: none;
   }
 

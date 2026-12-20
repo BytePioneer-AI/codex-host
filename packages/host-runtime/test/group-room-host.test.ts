@@ -11115,3 +11115,45 @@ it("lists, responds to, and passively writes back native Codex synchronous and a
     );
   });
 });
+
+it("group room persists, updates, and clears room avatar via groups/create and groups/update", async () => {
+  const { call, create } = await setup();
+  const created = await create([{ kind: "harness", harnessId: "pi" }], {
+    title: "Avatar Room",
+    avatar: "builtin:otter-core-dev",
+  });
+  expect(created.avatar).toBe("builtin:otter-core-dev");
+
+  const fetched = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: created.roomId }),
+  );
+  expect(fetched.room?.avatar).toBe("builtin:otter-core-dev");
+
+  const toStack = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, avatar: "stack" }),
+  );
+  expect(toStack.room.avatar).toBe("stack");
+
+  const toStudio = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, {
+      roomId: created.roomId,
+      avatar: "builtin:studio-architecture",
+    }),
+  );
+  expect(toStudio.room.avatar).toBe("builtin:studio-architecture");
+
+  const toMosaic = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, avatar: "mosaic" }),
+  );
+  expect(toMosaic.room.avatar).toBe("mosaic");
+
+  const cleared = groupsUpdateResultSchema.parse(
+    await call(GROUPS_UPDATE_METHOD, { roomId: created.roomId, avatar: null }),
+  );
+  expect(cleared.room.avatar).toBeUndefined();
+
+  const reloaded = groupsGetResultSchema.parse(
+    await call(GROUPS_GET_METHOD, { roomId: created.roomId }),
+  );
+  expect(reloaded.room?.avatar).toBeUndefined();
+});

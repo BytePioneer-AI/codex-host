@@ -37,6 +37,59 @@ export const GROUP_ATTACHMENT_IMAGE_MEDIA_TYPES = [
   "image/gif",
 ] as const;
 
+export const BUILTIN_GROUP_AVATAR_OTTER_IDS = [
+  "otter-core-dev",
+  "otter-design-studio",
+  "otter-architecture",
+  "otter-release-ops",
+  "otter-research",
+  "otter-brainstorm",
+  "otter-oncall-patrol",
+  "otter-qa-debug",
+  "otter-team-lounge",
+] as const;
+
+export const BUILTIN_GROUP_AVATAR_STUDIO_IDS = [
+  "studio-core-dev",
+  "studio-design-studio",
+  "studio-architecture",
+  "studio-release-ops",
+  "studio-research",
+  "studio-brainstorm",
+  "studio-oncall-patrol",
+  "studio-qa-debug",
+  "studio-team-lounge",
+] as const;
+
+export const BUILTIN_GROUP_AVATAR_IDS = [
+  ...BUILTIN_GROUP_AVATAR_OTTER_IDS,
+  ...BUILTIN_GROUP_AVATAR_STUDIO_IDS,
+] as const;
+
+export type BuiltinGroupAvatarId = (typeof BUILTIN_GROUP_AVATAR_IDS)[number];
+export type BuiltinGroupAvatar = `builtin:${BuiltinGroupAvatarId}`;
+export type GroupRoomAvatar = "mosaic" | "stack" | BuiltinGroupAvatar;
+
+const BUILTIN_GROUP_AVATAR_ID_SET: ReadonlySet<string> = new Set(BUILTIN_GROUP_AVATAR_IDS);
+
+export function isBuiltinGroupAvatarId(value: string): value is BuiltinGroupAvatarId {
+  return BUILTIN_GROUP_AVATAR_ID_SET.has(value);
+}
+
+export function isGroupRoomAvatar(value: unknown): value is GroupRoomAvatar {
+  if (value === "mosaic" || value === "stack") return true;
+  return (
+    typeof value === "string" &&
+    value.startsWith("builtin:") &&
+    isBuiltinGroupAvatarId(value.slice("builtin:".length))
+  );
+}
+
+/** Resolve an optional or unrecognized room avatar into a valid display mode (`"mosaic"` by default). */
+export function resolveGroupRoomAvatar(avatar: string | null | undefined): GroupRoomAvatar {
+  return isGroupRoomAvatar(avatar) ? avatar : "mosaic";
+}
+
 export function normalizeGroupFormerThreadIds<T extends string>(ids: readonly T[]): T[] {
   const recent = new Set<T>();
   for (let i = ids.length - 1; i >= 0 && recent.size < MAX_FORMER_THREAD_IDS_PER_SEAT; i--) {

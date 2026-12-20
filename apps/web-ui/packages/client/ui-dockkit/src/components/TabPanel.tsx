@@ -356,8 +356,16 @@ export function TabStrip({
 }): ReactNode {
   // The open context menu and the chip that opened it; the menu positions
   // itself against that chip from its portal.
+  const menuSeqRef = useRef(0);
   const [menu, setMenu] = useState<
-    { readonly tabId: TabId; readonly tab: TabRecord; readonly anchor: HTMLElement } | undefined
+    | {
+        readonly tabId: TabId;
+        readonly tab: TabRecord;
+        readonly anchor: HTMLElement;
+        readonly seq: number;
+        readonly closing: boolean;
+      }
+    | undefined
   >(undefined);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [closeAll, setCloseAll] = useState<{
@@ -546,7 +554,13 @@ export function TabStrip({
                     (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))
                   ) {
                     event.preventDefault();
-                    setMenu({ tabId, tab, anchor: event.currentTarget });
+                    setMenu({
+                      tabId,
+                      tab,
+                      anchor: event.currentTarget,
+                      seq: ++menuSeqRef.current,
+                      closing: false,
+                    });
                     return;
                   }
                   if (
@@ -571,7 +585,11 @@ export function TabStrip({
                 onContextMenu={(event) => {
                   event.preventDefault();
                   const anchor = event.currentTarget;
-                  setMenu((current) => (current?.tab === tab ? undefined : { tabId, tab, anchor }));
+                  setMenu((current) =>
+                    current?.tab === tab && !current.closing
+                      ? undefined
+                      : { tabId, tab, anchor, seq: ++menuSeqRef.current, closing: false },
+                  );
                 }}
               >
                 <span className={css.tabTitleSlot}>
@@ -607,6 +625,7 @@ export function TabStrip({
                 )}
                 {active && menu?.tab === tab && (
                   <TabMenu
+                    key={menu.seq}
                     labels={callbacks.labels}
                     anchor={menu.anchor}
                     onFloat={
@@ -628,8 +647,15 @@ export function TabStrip({
                           }
                         : undefined
                     }
+                    onCloseStart={() => {
+                      const seq = menu.seq;
+                      setMenu((current) =>
+                        current?.seq === seq ? { ...current, closing: true } : current,
+                      );
+                    }}
                     onDismiss={() => {
-                      setMenu(undefined);
+                      const seq = menu.seq;
+                      setMenu((current) => (current?.seq === seq ? undefined : current));
                     }}
                     bulkActions={[
                       {

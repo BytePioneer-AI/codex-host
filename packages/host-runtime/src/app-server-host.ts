@@ -241,6 +241,7 @@ import type {
 import {
   parseHarnessAccountBalance,
   parseHarnessAccountCredits,
+  nativeUsageForPublication,
   type HostEvent,
   type HostUsage,
 } from "@codexhost/harness-adapter";
@@ -15091,7 +15092,7 @@ export class AppServerHost {
       return usage;
     } catch (error) {
       this.#diagnose(error);
-      return thread.latestUsage;
+      return nativeUsageForPublication(thread.latestUsage);
     }
   }
 

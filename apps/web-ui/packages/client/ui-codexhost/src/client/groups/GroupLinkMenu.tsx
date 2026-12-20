@@ -1,24 +1,18 @@
 /** Context menu for Markdown/file links and full-screen image lightbox in Group Chat timeline. */
-import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import clsx from "clsx";
+import { useCallback, type ReactNode } from "react";
 import type { GroupRoom } from "@codexhost/shared-contracts";
 import { isRelayV2NoSw } from "@deepseek-ai/dsh-client-store";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
   classifyLinkPath,
-  focusWithoutRing,
-  IconCloseOutlineRegular,
   IconDownloadOutlineMedium,
   IconFolderOpenOutlineMedium,
   IconLinkOutlineMedium,
   IconRightUpOutlineMedium,
-  ImageAnnotatorOverlay,
+  ImageLightbox,
   LinkIconMedium,
   Menu,
   MenuItemButton,
-  useModalLayer,
-  usePortalContainer,
   type ImageAnnotatorLabels,
   type ImageLightboxAnnotateProps,
 } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -61,117 +55,36 @@ export function GroupImageLightbox({
   readonly annotate?: ImageLightboxAnnotateProps | undefined;
   readonly annotatorLabels?: Partial<ImageAnnotatorLabels> | undefined;
 }): ReactNode {
-  const portalContainer = usePortalContainer();
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const imageRef = useRef<HTMLImageElement | null>(null);
-  const suppressBackdropCloseRef = useRef(false);
-  const returnFocusTargetRef = useRef<HTMLElement | null>(null);
-  returnFocusTargetRef.current = image?.returnFocusTarget ?? null;
-  const open = image !== null;
   const rpcImage = useGroupAttachmentImage(image?.rpcSource ?? null);
   const resolvedUrl = rpcImage.url ?? image?.url;
-  const annotatable = annotate !== undefined && resolvedUrl !== undefined;
 
-  useModalLayer(dialogRef, open, onClose);
+  if (typeof document === "undefined") return null;
 
-  useLayoutEffect(() => {
-    if (!open) return;
-    const explicitTarget = returnFocusTargetRef.current;
-    const dialogElement = dialogRef.current;
-    return () => {
-      if (
-        !(explicitTarget instanceof HTMLElement) ||
-        !explicitTarget.isConnected ||
-        explicitTarget.matches(":disabled")
-      ) {
-        return;
-      }
-      const doc = explicitTarget.ownerDocument;
-      const active = doc.activeElement;
-      if (
-        active === null ||
-        active === doc.body ||
-        active === doc.documentElement ||
-        (dialogElement !== null && dialogElement.contains(active))
-      ) {
-        focusWithoutRing(explicitTarget);
-      }
-    };
-  }, [open]);
-
-  if (image === null || typeof document === "undefined") return null;
-
-  return createPortal(
-    <div
-      ref={dialogRef}
-      className={clsx(css.imageLightbox, annotatable && css.imageLightboxAnnotatable)}
-      role="dialog"
-      aria-modal="true"
-      aria-label={image.name}
-      data-image-annotator-native={annotatable ? "" : undefined}
-      tabIndex={-1}
-      onMouseDown={() => {
-        const editingText =
-          document.activeElement?.matches("[data-image-annotator-text-editor]") === true;
-        suppressBackdropCloseRef.current = editingText;
-        if (editingText) {
-          (document.activeElement as HTMLElement).blur();
-        }
+  return (
+    <ImageLightbox
+      open={image !== null}
+      src={resolvedUrl ?? ""}
+      alt={image?.name ?? ""}
+      labels={{
+        dialog: image?.name ?? closeLabel,
+        close: closeLabel,
+        annotator: annotatorLabels,
       }}
-      onClick={() => {
-        if (suppressBackdropCloseRef.current) {
-          suppressBackdropCloseRef.current = false;
-          return;
-        }
-        onClose();
-      }}
-    >
-      <button
-        type="button"
-        className={css.imageLightboxClose}
-        aria-label={closeLabel}
-        data-modal-autofocus=""
-        onClick={(event) => {
-          event.stopPropagation();
-          onClose();
-        }}
-      >
-        <IconCloseOutlineRegular size={16} />
-      </button>
-      {resolvedUrl !== undefined ? (
-        <>
-          <img
-            ref={imageRef}
-            src={resolvedUrl}
-            alt={image.name}
-            draggable={false}
-            className={css.imageLightboxImg}
-            onClick={(event) => event.stopPropagation()}
-          />
-          {annotate !== undefined && (
-            <ImageAnnotatorOverlay
-              imageRef={imageRef}
-              dialogRef={dialogRef}
-              src={resolvedUrl}
-              fileName={annotate.fileName ?? image.name}
-              labels={annotatorLabels}
-              onInsert={annotate.onInsert}
-              onReplace={annotate.onReplace}
-              onClose={onClose}
-            />
-          )}
-        </>
-      ) : (
-        <div className={css.msgFileCard} role="status" onClick={(event) => event.stopPropagation()}>
-          <span>
-            {rpcImage.status === "error"
-              ? (failedLabel ?? image.name)
-              : (loadingLabel ?? image.name)}
-          </span>
-        </div>
-      )}
-    </div>,
-    portalContainer,
+      annotate={resolvedUrl !== undefined ? annotate : undefined}
+      fallback={
+        image !== null && resolvedUrl === undefined ? (
+          <div className={css.msgFileCard} role="status">
+            <span>
+              {rpcImage.status === "error"
+                ? (failedLabel ?? image.name)
+                : (loadingLabel ?? image.name)}
+            </span>
+          </div>
+        ) : undefined
+      }
+      returnFocusTarget={image?.returnFocusTarget}
+      onClose={onClose}
+    />
   );
 }
 

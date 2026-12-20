@@ -33,7 +33,11 @@ import type {
 } from "./contract/slots.ts";
 import type { InputNotice } from "./contract/input.ts";
 import type { ReferenceInsert } from "./contract/draft-editor.ts";
-import { createConversationStore, readConversationViewPreference } from "./stores.ts";
+import {
+  createConversationStore,
+  readConversationViewPreference,
+  writeConversationViewPreference,
+} from "./stores.ts";
 import { describeDroppedFolder, hostPathReferenceInsert } from "./host-path-reference.ts";
 import { imageSizeText } from "./image-labels.ts";
 import { ConversationController, isImageMediaType } from "./service.ts";
@@ -205,6 +209,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), "ui-conversation: dictionaries");
   const t = ctx.locale.bind(NS);
   const conversationStore = createConversationStore();
+  const viewSetters = new Map<SessionId, (view: string) => void>();
   const registerFileIntake = createComposerFileIntake();
   const submissionPolicy = new ComposerSubmissionPolicy(
     ctx.configForms.get<ConversationSettings>(CONVERSATION_SETTINGS_NAMESPACE),
@@ -555,6 +560,7 @@ export function apply(ctx: Context, config: Config = Config({})): void {
           sessionId: SessionId,
           actions: BoundActions<typeof conversationStore>,
         ): ConversationSessionInjected => {
+          viewSetters.set(sessionId, actions.setView);
           const openView = (view: string, focus: string): void => {
             if (!viewTabs().some((tab) => tab.id === view)) return;
             activateView(sessionId, view);
@@ -1032,6 +1038,14 @@ export function apply(ctx: Context, config: Config = Config({})): void {
     splitWorkspace: splitController.visibleWorkspaceSnapshot,
     focusSplitSession: (sessionId) => {
       splitController.focusSession(sessionId);
+    },
+    activateChatView: (sessionId) => {
+      const active = resolveActiveView(viewTabs(), "chat");
+      if (active === undefined) return;
+      activateView(sessionId, active.id);
+      const setView = viewSetters.get(sessionId);
+      if (setView !== undefined) setView(active.id);
+      else writeConversationViewPreference(sessionId, active.id);
     },
   });
   ctx.plugin(todoDockEntry);

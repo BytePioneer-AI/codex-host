@@ -54,6 +54,7 @@
     clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 920px)
   );
   --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
+  --dsh-composer-card-max-width: min(calc(var(--dsh-chat-content-width) - 16px), 780px);
   --dsh-composer-side-clearance: 16px;
 }
 
@@ -417,6 +418,14 @@
   display: inline-flex;
 }
 
+.headerActionsDivider {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--dsw-alias-border-l1);
+}
+
 .headerActionBtn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -730,6 +739,51 @@
 
 .memberStrip::-webkit-scrollbar {
   display: none;
+}
+
+.memberAddTooltipWrap {
+  display: inline-flex;
+  flex: none;
+}
+
+.memberAddBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: var(--dsw-radius-pill);
+  border: 1px dashed var(--dsw-alias-border-l2);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  box-sizing: border-box;
+  -webkit-app-region: no-drag;
+  touch-action: manipulation;
+  transition: transform var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.memberAddBtn:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.memberAddBtn:active:not(:disabled) {
+  transform: scale(var(--dsw-press-scale-sm));
+}
+
+.memberAddBtn:focus-visible {
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+
+.memberAddBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .memberPill {
@@ -1348,24 +1402,22 @@
 }
 
 .timelineScroll {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   overflow-x: clip;
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior-y: none;
-  will-change: scroll-position;
-  padding: 20px
+  overflow-anchor: none;
+  scroll-behavior: auto;
+  padding: 0
     max(
       calc(var(--dsh-composer-side-clearance, 16px) + 16px),
       calc(var(--dsh-summary-island-reserve, 0px) * 1.08)
     )
-    24px calc(var(--dsh-composer-side-clearance, 16px) + 16px);
+    0 calc(var(--dsh-composer-side-clearance, 16px) + 16px);
   transition: padding-right 300ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.timelineScroll[data-group-following-tail] {
-  overflow-anchor: none;
 }
 
 .toBottomSlot {
@@ -1431,12 +1483,12 @@
 }
 
 .timelineInner {
+  position: relative;
   max-width: var(--dsh-chat-content-width, 748px);
   width: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 20px;
   --dsh-summary-island-reserve: initial;
 }
 
@@ -1448,24 +1500,32 @@
   }
 }
 
-.loadEarlierWrap {
+/* Out-of-flow older-history sentinel: never shifts timeline flow
+   when loading labels appear/disappear or when history exhausts. */
+.olderSentinel {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 36px;
   display: flex;
+  align-items: center;
   justify-content: center;
+  pointer-events: none;
+  z-index: 4;
 }
 
-.loadEarlierBtn {
-  padding: 4px 12px;
-  border: 0;
-  border-radius: var(--dsw-radius-sm, 6px);
-  background: var(--dsw-alias-interactive-bg-hover-solid);
-  color: var(--dsw-alias-label-secondary);
+.olderLoadingLabel {
   font-size: 12px;
-  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+  -webkit-user-select: none;
+  user-select: none;
 }
 
-.loadEarlierBtn:disabled {
-  opacity: 0.6;
-  cursor: default;
+.virtualRow {
+  min-width: 0;
+  box-sizing: border-box;
+  padding-bottom: 20px;
 }
 
 .emptyTimeline,
@@ -1966,7 +2026,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 2px;
+  padding: 2px 0 24px;
 }
 
 .liveRow {
@@ -2378,7 +2438,6 @@
 /* ==================== Bottom Composer (Mirrors Native InputBar) ==================== */
 
 .composerDock {
-  --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -2422,7 +2481,7 @@
   padding: 4px;
   border-radius: var(--dsw-radius-lg, 12px);
   border: 0.5px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
+  --dsw-menu-surface-fill: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1));
   box-shadow: var(--dsw-elevation-panel);
   z-index: 20;
   display: flex;
@@ -2435,6 +2494,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.mentionHighlight {
+  border-radius: var(--dsw-radius-md);
 }
 
 .mentionEmpty {
@@ -2460,6 +2523,8 @@
 }
 
 .mentionOption {
+  position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2479,8 +2544,7 @@
   font-weight: 550;
 }
 
-.mentionOption:hover,
-.mentionOptionActive {
+.mentionList[data-highlight-disabled] .mentionOptionActive {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
@@ -3648,9 +3712,6 @@
 @media (max-width: 720px) {
   .pageMain {
     --dsh-chat-content-width: 100%;
-  }
-
-  .composerDock {
     --dsh-composer-card-max-width: 100%;
   }
 
@@ -3697,7 +3758,11 @@
   }
 
   .timelineScroll {
-    padding: 14px 12px 18px;
+    padding: 0 12px;
+  }
+
+  .liveStack {
+    padding-bottom: 18px;
   }
 
   .toBottomSlot {
@@ -3819,6 +3884,16 @@
     inset-inline: -4px -8px;
   }
 
+  .memberAddBtn {
+    position: relative;
+  }
+
+  .memberAddBtn::after {
+    content: "";
+    position: absolute;
+    inset: -9px;
+  }
+
   .filterMenu [role="menuitem"],
   .filterMenu [role="menuitemcheckbox"] {
     min-height: 44px;
@@ -3854,6 +3929,7 @@
   .memberFilterGroup,
   .memberFilterBtn,
   .memberFilterClearBtn,
+  .memberAddBtn,
   .memberPill,
   .filterEmptyAction,
   .liveProgressToggleBtn,

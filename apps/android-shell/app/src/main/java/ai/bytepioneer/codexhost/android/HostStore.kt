@@ -10,6 +10,8 @@ import java.util.UUID
 
 @Suppress("DEPRECATION") // EncryptedSharedPreferences is intentionally backed by a Keystore MasterKey.
 internal class HostStore private constructor(context: Context) {
+    private val app = context.applicationContext
+
     // Serialize all reads and read-modify-write mutations across UI and background IO threads so
     // an in-flight markOpened() can neither resurrect a deleted host nor overwrite a cleared/rotated token.
     private val lock = Any()
@@ -52,7 +54,13 @@ internal class HostStore private constructor(context: Context) {
     }
 
     fun save(profile: HostProfile, token: String?) {
-        synchronized(lock) { writeLocked(profile, token) }
+        val changed = synchronized(lock) {
+            val old = getLocked(profile.id)
+            writeLocked(profile, token)
+            old != null && (old.token != token || old.profile.origin != profile.origin ||
+                old.profile.relayV2 != profile.relayV2)
+        }
+        if (changed) DirectNotificationService.stop(app, profile.id)
     }
 
     fun rename(id: String, name: String) {
@@ -68,6 +76,7 @@ internal class HostStore private constructor(context: Context) {
     }
 
     fun delete(id: String) {
+        DirectNotificationService.stop(app, id)
         synchronized(lock) { check(entries.edit().remove(id).commit()) }
     }
 

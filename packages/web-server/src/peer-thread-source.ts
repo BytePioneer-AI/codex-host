@@ -131,6 +131,12 @@ export class PeerThreadSource {
     return [...this.pinnedIds];
   }
 
+  /** Archive state confirmed by the catalog or a realtime archive notification. */
+  archiveState(threadId: string): { readonly archived: boolean; readonly seq: number } | undefined {
+    const known = this.knownArchived.get(threadId);
+    return known ? { archived: known.archived, seq: known.seq } : undefined;
+  }
+
   setArchived(threadId: string, archived: boolean): void {
     this.knownArchived.set(threadId, { archived, seq: ++this.archiveSeq });
     const cached = this.confirmedAncestors.get(threadId);

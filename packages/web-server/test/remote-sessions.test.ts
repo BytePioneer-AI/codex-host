@@ -7667,6 +7667,208 @@ it("cleanly removes remote peer threads when thread/archive returns { deleted: t
   assert.ok(removedEvents.includes(rootDeletedId));
 });
 
+it("guards remote peer tree archives against a root restored during descendants", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-peer-archive-stale-root-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hostId = "remote-peer:stale-root";
+  const epoch = "22222222-2222-4222-8222-222222222222";
+  const rows = new Map<string, ChThread>(
+    ["root", "child"].map((id, index) => [
+      id,
+      {
+        id,
+        name: id,
+        preview: "",
+        cwd: "/remote/repo",
+        modelProvider: "codex",
+        createdAt: 1,
+        updatedAt: 10 + index,
+        status: { type: "idle" },
+        turns: [],
+      },
+    ]),
+  );
+  const treeParents = { child: "root" };
+  const archivedIds = new Set<string>();
+  const listeners = new Set<(update: HostClientUpdate) => void>();
+  let sequence = 1;
+  const emit = (update: HostClientUpdate) => {
+    for (const listener of [...listeners]) listener(update);
+  };
+  const transport: PeerChTransport = {
+    async post<T>(route: "rpc" | "snapshot" | "respond", body: object): Promise<T> {
+      const input = body as Record<string, unknown>;
+      if (route === "snapshot") {
+        const row = rows.get(String(input.threadId ?? ""));
+        if (!row) throw new RpcError("host/rejected", "Thread not found");
+        return {
+          cursor: { epoch, sequence: 1 },
+          thread: { ...row, archived: archivedIds.has(row.id), turns: [] },
+          turnsPage: { data: [], nextCursor: null },
+          configuration: {},
+          queue: { items: [], pausedReason: null },
+          interactions: [],
+        } as T;
+      }
+      if (route === "respond") return { resolved: true } as T;
+      const method = String(input.method);
+      const params = (input.params ?? {}) as Record<string, unknown>;
+      if (method === "codexhost/thread/catalog/read") {
+        const visible = [...rows.values()].filter(
+          (row) => params.includeArchived === true || !archivedIds.has(row.id),
+        );
+        return {
+          threads: visible.map((row) => ({ ...row, turns: [] })),
+          ownership: visible.map((row) => ({ threadId: row.id, owner: "codex" })),
+          officialCursor: { live: null },
+          archivedThreadIds: [...archivedIds],
+          pinnedThreadIds: [],
+        } as T;
+      }
+      if (method === "codexhost/thread/tree/read") {
+        return { parents: { ...treeParents } } as T;
+      }
+      if (method === "codexhost/thread/inspect") {
+        return { owner: "codex", locked: true } as T;
+      }
+      if (method === "codexhost/thread/pins/read") {
+        return { threadIds: [] } as T;
+      }
+      if (method === "thread/read") {
+        const thread = rows.get(String(params.threadId ?? ""));
+        if (!thread) throw new RpcError("host/rejected", "Thread not found");
+        return { thread: { ...thread, archived: archivedIds.has(thread.id) } } as T;
+      }
+      if (method === "thread/turns/list" || method === "thread/queue/list") {
+        return { data: [], nextCursor: null } as T;
+      }
+      throw new Error(`Unexpected peer transport request: ${method}`);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      listener({ type: "connection", online: true });
+      listener({ type: "hello", version: 1, cursor: { epoch, sequence }, reset: false });
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    isOnline: () => true,
+    manifest: () => ({
+      version: "1.0.0",
+      platform: "darwin",
+      hostname: "stale-root-peer",
+      epoch,
+      projects: [{ id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [...rows.keys()] }],
+    }),
+  };
+
+  const workspaces = new Workspaces(new DataDir(dir), dir, true);
+  const events = new EventHub("remote-peer-archive-stale-root");
+  const peerProvider: RemotePeerProvider = {
+    source: () => undefined,
+    client: (h) => (h === hostId ? ({ state: "connected" } as never) : undefined),
+  };
+  const source = new PeerThreadSource({
+    hostId,
+    host: new PeerChHostClient(transport),
+    onCatalogChanged: () => remote.hostsChanged(hostId),
+    onThreadChanged: () => undefined,
+    onConnection: () => undefined,
+  });
+  peerProvider.source = (h) => (h === hostId ? source : undefined);
+  const archiveWrites: Array<{ threadId: string; archived: boolean }> = [];
+  let restoreRootDuringChild = true;
+  const remote = new RemoteSessions(
+    events,
+    async (op) => {
+      if (op.kind === "hosts") {
+        return [
+          {
+            hostId,
+            online: true,
+            epoch,
+            displayName: "Stale Root Peer",
+            projects: [
+              { id: "proj-1", name: "Repo", path: "/remote/repo", threadIds: [...rows.keys()] },
+            ],
+          },
+        ];
+      }
+      if (op.kind === "archive") {
+        archiveWrites.push({ threadId: op.threadId, archived: op.archived });
+        if (op.threadId === "root") {
+          if (op.archived) archivedIds.add("root");
+          else archivedIds.delete("root");
+          return {};
+        }
+        if (op.threadId === "child") {
+          if (restoreRootDuringChild && op.archived) {
+            archivedIds.delete("root");
+            emit({
+              type: "changed",
+              cursor: { epoch, sequence: ++sequence },
+              threadId: "root",
+              method: "thread/unarchived",
+            });
+          }
+          throw new RpcError("remote/request-failed", "Archive rejected by Peer.");
+        }
+      }
+      throw new Error(`Unexpected remote op: ${op.kind}`);
+    },
+    workspaces,
+    peerProvider,
+  );
+  t.after(() => {
+    remote.close();
+    source.close();
+  });
+
+  const rpc = new RpcRegistry();
+  const streams = new StreamRegistry();
+  for (const method of ["session/list", "workspace/archiveSession", "workspace/unarchiveSession"]) {
+    rpc.register(method, () => (method === "session/list" ? { items: [] } : {}));
+  }
+  remote.install(rpc, streams);
+  await remote.refresh();
+
+  const rootId = remoteSessionId(hostId, "root");
+  const childId = remoteSessionId(hostId, "child");
+  const partial = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: rootId, scope: "tree" } },
+  });
+  assert.ok(!partial.ok);
+  assert.equal(partial.error.code, "session/archive-partial");
+  const details = partial.error.details as Record<string, unknown>;
+  assert.deepEqual(details, { failedSessionIds: ["child"] });
+  assert.equal("parentArchived" in details, false);
+  assert.deepEqual(archiveWrites, [
+    { threadId: "root", archived: true },
+    { threadId: "child", archived: true },
+  ]);
+  assert.equal(archivedIds.has("root"), false);
+  assert.equal(archivedIds.has("child"), false);
+  assert.equal(source.archiveState("root")?.archived, false);
+  assert.equal(workspaces.archivedSessionIds().includes(rootId), false);
+  assert.equal(workspaces.archivedSessionIds().includes(childId), false);
+
+  // Without a superseding realtime restore, the normal partial still confirms the archived root.
+  archiveWrites.length = 0;
+  restoreRootDuringChild = false;
+  const normal = await rpc.dispatch("workspace/archiveSession", {
+    args: { request: { sessionId: rootId, scope: "tree" } },
+  });
+  assert.ok(!normal.ok);
+  assert.equal(normal.error.code, "session/archive-partial");
+  assert.deepEqual(normal.error.details, {
+    failedSessionIds: ["child"],
+    parentArchived: true,
+  });
+  assert.equal(archivedIds.has("root"), true);
+  assert.equal(source.archiveState("root")?.archived, true);
+  assert.equal(workspaces.archivedSessionIds().includes(rootId), true);
+});
+
 it("retries an invalidated peer initial refresh instead of returning an unloaded empty view", async (t) => {
   const hostId = "remote-peer:unloaded-retry";
   const epoch = "00000000-0000-4000-8000-000000000001";

@@ -47,6 +47,7 @@ import type { ModelSelection } from "./ch-harness-catalog.ts";
 import { ChInteractions, type ChInteractionsQuestionAnsweredEvent } from "./ch-interactions.ts";
 import { ChThreadHistory } from "./ch-thread-history.ts";
 import { threadListTitle } from "./ch-thread-title.ts";
+import type { ThreadArchiveOutcome } from "./ch-thread-tree.ts";
 import { formatThreadAsMarkdown } from "./ch-thread-markdown.ts";
 import { threadRecencyMs } from "./ch-thread-time.ts";
 import { tryGenerateThreadTitle } from "./ch-thread-titles.ts";
@@ -3787,6 +3788,17 @@ export class RemoteSessions {
     const peerArchived = this.peerArchivedIds.get(hostId) ?? new Set<string>();
     const updated: string[] = [];
     const deleted: string[] = [];
+    let rootArchiveSeqBefore = 0;
+    const rootArchiveSuperseded = (): boolean => {
+      if (!archived) return false;
+      const known = source.archiveState(threadId);
+      return known !== undefined && known.seq > rootArchiveSeqBefore && !known.archived;
+    };
+    const confirmRootOutcome = (outcome: ThreadArchiveOutcome): boolean => {
+      if (outcome === "deleted") return true;
+      if (outcome !== "archived") return false;
+      return !rootArchiveSuperseded();
+    };
     const setMemberArchived = async (memberId: string) => {
       const memberEntry = this.entries.get(remoteSessionId(hostId, memberId));
       const memberActive =
@@ -3796,6 +3808,7 @@ export class RemoteSessions {
         throw new RpcError("workspace/session-active", "Session is still running.", {
           activity: [],
         });
+      if (memberId === threadId) rootArchiveSeqBefore = source.archiveState(threadId)?.seq ?? 0;
       const reply = await this.invoke({
         kind: "archive",
         hostId,
@@ -3811,7 +3824,14 @@ export class RemoteSessions {
       return "archived";
     };
     try {
-      await source.tree.archive(threadId, archived, peerArchived, setMemberArchived);
+      await source.tree.archive(
+        threadId,
+        archived,
+        peerArchived,
+        setMemberArchived,
+        undefined,
+        confirmRootOutcome,
+      );
     } catch (error) {
       if (updated.length === 0 && deleted.length === 0 && isMethodUnavailableError(error)) {
         await setMemberArchived(threadId);
@@ -3819,20 +3839,38 @@ export class RemoteSessions {
         throw error;
       }
     } finally {
+      // A realtime restore of the root supersedes this write while descendants run; keep
+      // the confirmed descendants, but do not write the stale root archive projection back.
+      const supersededRoot = archived && updated.includes(threadId) && rootArchiveSuperseded();
+      const target = this.peerArchivedIds.get(hostId) ?? peerArchived;
       for (const memberId of updated) {
-        if (archived) peerArchived.add(memberId);
-        else peerArchived.delete(memberId);
+        if (supersededRoot && memberId === threadId) continue;
+        if (archived) target.add(memberId);
+        else target.delete(memberId);
         source.setArchived(memberId, archived);
         const memberEntry = this.entries.get(remoteSessionId(hostId, memberId));
         if (memberEntry) memberEntry.archived = archived;
       }
-      this.peerArchivedIds.set(hostId, peerArchived);
+      if (supersededRoot) {
+        target.delete(threadId);
+        source.setArchived(threadId, false);
+        const rootEntry = this.entries.get(remoteSessionId(hostId, threadId));
+        if (rootEntry) rootEntry.archived = false;
+      }
+      this.peerArchivedIds.set(hostId, target);
       for (const memberId of deleted) {
         this.forgetDeletedPeerThread(hostId, memberId, source);
       }
       if (updated.length > 0 || deleted.length > 0) {
         this.syncArchives();
-        if (archived && updated.length > 0 && this.dropPeerPinnedThreads(hostId, updated)) {
+        if (
+          archived &&
+          updated.length > 0 &&
+          this.dropPeerPinnedThreads(
+            hostId,
+            supersededRoot ? updated.filter((memberId) => memberId !== threadId) : updated,
+          )
+        ) {
           this.syncPins();
         }
       }

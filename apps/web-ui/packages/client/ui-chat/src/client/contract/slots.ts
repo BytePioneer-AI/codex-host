@@ -373,6 +373,8 @@ export interface ReadOnlyChatOwnerProps {
   /** Load full diffs for one displayed Turn when its summary omits inline hunks. */
   readonly loadTurnDiffs?:
     ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
+  /** Append one completed assistant reply to the parent session's main draft without sending. */
+  readonly bringToMain?: ((text: string) => boolean) | undefined;
   readonly loadImage: MessageImageLoader;
   readonly topBanner?: ReactNode;
   readonly hasOlder?: boolean;
@@ -396,6 +398,7 @@ export interface ChatNodeOwnerProps {
   inspectCall: ((callId: ToolCallId) => void) | undefined;
   forkAt?: ((seq: number) => Promise<void>) | undefined;
   handoffAt?: ((seq: number) => void) | undefined;
+  bringToMain?: ((text: string) => boolean) | undefined;
   loadTurnDiffs?: ((turn: number, path?: string) => Promise<readonly DiffHunk[]>) | undefined;
   messageEditing?: SentMessageEditing | undefined;
   messageRewind?: MessageRewindController | undefined;

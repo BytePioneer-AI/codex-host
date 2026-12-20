@@ -120,6 +120,7 @@ function ReadOnlyChatViewInner({
   turnTimes,
   turnChanges,
   loadTurnDiffs,
+  bringToMain,
   loadImage,
   topBanner,
   hasOlder,
@@ -478,6 +479,7 @@ function ReadOnlyChatViewInner({
                     inspectCall={undefined}
                     forkAt={undefined}
                     handoffAt={undefined}
+                    bringToMain={bringToMain}
                     loadTurnDiffs={loadTurnDiffs}
                     messageEditing={undefined}
                     messageRewind={undefined}

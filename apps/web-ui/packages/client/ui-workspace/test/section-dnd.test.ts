@@ -23,6 +23,8 @@ import {
   localReorderGapTarget,
   isSectionMovableSession,
   isSectionRowMoving,
+  normalizeSectionDropTarget,
+  orderSectionThreadIds,
   PINNED_THREAD_SECTION_ID,
   resolveMoveSectionDialogState as resolveFormState,
   resolveSectionDropMove,
@@ -1054,5 +1056,127 @@ describe("isInsideSectionDropExclusion", () => {
       if (previousElement === undefined) delete (globalThis as { Element?: unknown }).Element;
       else Object.defineProperty(globalThis, "Element", previousElement);
     }
+  });
+});
+
+describe("updated order mode for custom sections", () => {
+  it("projects section rows by subtree recency without mutating section.threadIds", () => {
+    const parentOld = { ...summary("p-old"), updatedAt: 10 };
+    const parentMid = { ...summary("p-mid"), updatedAt: 50 };
+    const childHot: SessionSummary = {
+      ...summary("child-hot"),
+      updatedAt: 200,
+      projectionValues: { threadTreeParent: parentOld.id },
+    };
+    const list: SessionListState = {
+      phase: "ready",
+      ids: [parentOld.id, parentMid.id, childHot.id],
+      byId: {
+        [parentOld.id]: parentOld,
+        [parentMid.id]: parentMid,
+        [childHot.id]: childHot,
+      },
+      projectionsBySession: {},
+    };
+    const rowState: SessionRowState = {
+      pinnedSessionIds: [],
+      archivedSessionIds: [],
+      archivedFilter: "default",
+      sectionedSessionIds: new Set([parentOld.id, parentMid.id]),
+    };
+    const forest = deriveThreadForest(list, rowState, new Map());
+    const order = threadTreeOrderSource(list, rowState, forest);
+    const originalThreadIds = [parentMid.id, parentOld.id];
+    const snapshot = [...originalThreadIds];
+
+    assert.deepEqual(orderSectionThreadIds(originalThreadIds, "manual", order.summaries), [
+      parentMid.id,
+      parentOld.id,
+    ]);
+    assert.deepEqual(orderSectionThreadIds(originalThreadIds, "updated", order.summaries), [
+      parentOld.id,
+      parentMid.id,
+    ]);
+    assert.deepEqual(originalThreadIds, snapshot);
+  });
+
+  it("blocks same-section drops and collapses cross-section drops to section-end under updated order", () => {
+    const sections: readonly WorkspaceThreadSection[] = [
+      { id: "sec-a", name: "Alpha", threadIds: [sid("a1"), sid("a2"), sid("a3")] },
+      { id: "sec-b", name: "Beta", threadIds: [sid("b1")] },
+    ];
+    const fromA = { sessionId: sid("a1"), sourceSectionId: "sec-a" };
+    const fromUnsectioned = { sessionId: sid("u1"), sourceSectionId: null };
+
+    // Same-section hover & drop disabled (including row before/after and section-end).
+    for (const target of [
+      {
+        kind: "section-row" as const,
+        sectionId: "sec-a",
+        targetSessionId: sid("a2"),
+        half: "before" as const,
+      },
+      {
+        kind: "section-row" as const,
+        sectionId: "sec-a",
+        targetSessionId: sid("a3"),
+        half: "after" as const,
+      },
+      { kind: "section-end" as const, sectionId: "sec-a" },
+    ]) {
+      assert.equal(normalizeSectionDropTarget(fromA, target, "updated"), null);
+      assert.equal(resolveSectionDropMove(fromA, target, sections, undefined, "updated"), null);
+    }
+
+    // Cross-section drag collapses row hover to section-end and appends without a row anchor.
+    const rowInB = {
+      kind: "section-row" as const,
+      sectionId: "sec-b",
+      targetSessionId: sid("b1"),
+      half: "before" as const,
+    };
+    assert.deepEqual(normalizeSectionDropTarget(fromA, rowInB, "updated"), {
+      kind: "section-end",
+      sectionId: "sec-b",
+    });
+    assert.deepEqual(resolveSectionDropMove(fromA, rowInB, sections, undefined, "updated"), {
+      sessionId: sid("a1"),
+      sectionId: "sec-b",
+      beforeSessionId: null,
+    });
+    assert.deepEqual(
+      resolveSectionDropMove(fromUnsectioned, rowInB, sections, undefined, "updated"),
+      {
+        sessionId: sid("u1"),
+        sectionId: "sec-b",
+        beforeSessionId: null,
+      },
+    );
+
+    // Drag out to unsectioned stays available.
+    assert.deepEqual(
+      resolveSectionDropMove(fromA, { kind: "unsectioned" }, sections, undefined, "updated"),
+      {
+        sessionId: sid("a1"),
+        sectionId: null,
+        expectedSourceSectionId: "sec-a",
+      },
+    );
+  });
+
+  it("disables same-section step moves under updated order", () => {
+    const section: WorkspaceThreadSection = {
+      id: "sec-a",
+      name: "Alpha",
+      threadIds: [sid("a1"), sid("a2"), sid("a3")],
+    };
+    const visible = [sid("a1"), sid("a2"), sid("a3")];
+    assert.equal(resolveSectionStepMove(sid("a2"), "up", section, visible, "updated"), null);
+    assert.equal(resolveSectionStepMove(sid("a2"), "down", section, visible, "updated"), null);
+    assert.deepEqual(resolveSectionStepMove(sid("a2"), "up", section, visible, "manual"), {
+      sessionId: sid("a2"),
+      sectionId: "sec-a",
+      beforeSessionId: sid("a1"),
+    });
   });
 });

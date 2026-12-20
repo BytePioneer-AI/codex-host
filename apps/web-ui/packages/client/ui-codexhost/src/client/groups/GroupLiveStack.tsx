@@ -290,7 +290,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
           : t("member.previewTitle", { name: member.displayName });
         const PreviewIcon = expanded ? PanelBottomClose : PanelBottomOpen;
         const previewButton =
-          preview && (!memberIsRemote || memberHost.online) ? (
+          preview && (expanded || !memberIsRemote || memberHost.online) ? (
             <Tooltip portal label={previewLabel}>
               <button
                 type="button"

@@ -135,9 +135,10 @@ function SnapshotTranscript({ events, ...props }: ReadOnlyChatViewProps) {
       change: { kind: "replace", entries: initialEntries },
     });
   });
-  const prevEventsRef = useRef(events);
-  if (prevEventsRef.current !== events) {
-    prevEventsRef.current = events;
+  const committedEventsRef = useRef(events);
+  useLayoutEffect(() => {
+    if (committedEventsRef.current === events) return;
+    committedEventsRef.current = events;
     revisionRef.current += 1;
     const nextEntries = toWindowEntries(events);
     feed.set({
@@ -146,7 +147,7 @@ function SnapshotTranscript({ events, ...props }: ReadOnlyChatViewProps) {
       revision: revisionRef.current,
       change: { kind: "replace", entries: nextEntries },
     });
-  }
+  }, [events, feed]);
   return <ReadOnlyChatViewInner {...props} feed={feed} />;
 }
 
@@ -208,14 +209,26 @@ type TranscriptProps = Omit<ReadOnlyChatViewProps, "events"> & {
 
 function ReadOnlyChatViewInner({ feed, ...props }: TranscriptProps): ReactNode {
   const { uiConversation, readOnlyId } = props;
-  const [binding, setBinding] = useState<ConversationBinding>();
+  const [attached, setAttached] = useState<{
+    readonly binding: ConversationBinding;
+    readonly uiConversation: UiConversation;
+    readonly feed: SessionEventSource;
+    readonly readOnlyId: string;
+  }>();
   // A live preview subscribes to a shared source. Attach only after commit, so
   // a suspended or discarded render cannot leave a hidden listener behind.
   useLayoutEffect(() => {
-    const active = uiConversation.createDetachedBinding(feed, readOnlyId);
-    setBinding(active);
-    return () => active.dispose();
+    const binding = uiConversation.createDetachedBinding(feed, readOnlyId);
+    setAttached({ binding, uiConversation, feed, readOnlyId });
+    return () => binding.dispose();
   }, [uiConversation, feed, readOnlyId]);
+  const binding =
+    attached &&
+    attached.uiConversation === uiConversation &&
+    attached.feed === feed &&
+    attached.readOnlyId === readOnlyId
+      ? attached.binding
+      : undefined;
   return binding ? <BoundTranscript {...props} feed={feed} detached={binding} /> : null;
 }
 
@@ -285,21 +298,23 @@ function BoundTranscript({
   }, [localStore, turnIds]);
 
   // Sync incoming props into detached observable stores before paint.
-  const prevRunningRef = useRef(running);
-  if (prevRunningRef.current !== running) {
-    prevRunningRef.current = running;
-    sessionStore.set(makeSessionState(readOnlyId, running));
-  }
-  const prevTimesRef = useRef(turnTimes);
-  if (prevTimesRef.current !== turnTimes) {
-    prevTimesRef.current = turnTimes;
-    turnTimesStore.set(turnTimes);
-  }
-  const prevChangesRef = useRef(turnChanges);
-  if (prevChangesRef.current !== turnChanges) {
-    prevChangesRef.current = turnChanges;
-    turnChangesStore.set(turnChanges);
-  }
+  const committedRunningRef = useRef(running);
+  const committedTimesRef = useRef(turnTimes);
+  const committedChangesRef = useRef(turnChanges);
+  useLayoutEffect(() => {
+    if (committedRunningRef.current !== running) {
+      committedRunningRef.current = running;
+      sessionStore.set(makeSessionState(readOnlyId, running));
+    }
+    if (committedTimesRef.current !== turnTimes) {
+      committedTimesRef.current = turnTimes;
+      turnTimesStore.set(turnTimes);
+    }
+    if (committedChangesRef.current !== turnChanges) {
+      committedChangesRef.current = turnChanges;
+      turnChangesStore.set(turnChanges);
+    }
+  }, [readOnlyId, running, turnTimes, turnChanges, sessionStore, turnTimesStore, turnChangesStore]);
 
   const rawChatTarget = detached.target("chat");
   const chatSource = useMemo<ObservableSnapshot<ChatSnapshot>>(
@@ -498,6 +513,7 @@ function BoundTranscript({
     live ? feed : undefined,
     onLoadOlder,
     !!(autoLoadOlder && hasOlder && !loadingOlder),
+    loadingOlder === true,
   );
   const navigation = showTurnNavigation ? chatSnapshot.navigation.items() : undefined;
   const runningStartTime = useMemo(() => {

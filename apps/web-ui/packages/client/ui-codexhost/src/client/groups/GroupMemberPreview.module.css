@@ -1,4 +1,9 @@
 .panel {
+  --preview-shift: max(
+    0px,
+    calc(var(--dsh-summary-island-reserve, 0px) * 1.06 - var(--dsh-composer-side-clearance))
+  );
+
   display: flex;
   flex-direction: column;
   align-self: center;
@@ -6,10 +11,6 @@
   max-height: 440px;
   min-height: min(108px, 20%);
   min-width: 0;
-  --preview-shift: max(
-    0px,
-    calc(var(--dsh-summary-island-reserve, 0px) * 1.06 - var(--dsh-composer-side-clearance))
-  );
   width: min(
     var(--dsh-chat-content-width),
     calc(100% - 2 * var(--dsh-composer-side-clearance) - var(--preview-shift))

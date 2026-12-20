@@ -998,15 +998,16 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                 ? ` · ${memberHost.displayName}`
                 : "";
             const pendingRemote = isUnindexedRemoteThread(member);
-            const canPreview = preview && !pendingRemote && !memberOffline;
             const expanded = preview?.memberId === member.memberId;
-            const memberAction = pendingRemote
-              ? "member.jumpPendingTooltip"
-              : canPreview
-                ? expanded
-                  ? "member.previewCollapse"
-                  : "member.previewTitle"
-                : "member.jumpTooltip";
+            const canPreview = preview && !pendingRemote && !memberOffline;
+            const canTogglePreview = Boolean(preview && (expanded || canPreview));
+            const memberAction = expanded
+              ? "member.previewCollapse"
+              : pendingRemote
+                ? "member.jumpPendingTooltip"
+                : canPreview
+                  ? "member.previewTitle"
+                  : "member.jumpTooltip";
             const isLeader = effectiveLeaderMemberId === member.memberId;
             const memberSubActivity = delegatedThreads.activeSubsessionsByMember[member.memberId];
             const subsessionNeedsYouCount = memberSubActivity?.needsYouCount ?? 0;
@@ -1084,10 +1085,12 @@ export const GroupChatHeader = memo(function GroupChatHeader({
                   <button
                     type="button"
                     className={css.memberPillJump}
-                    aria-expanded={canPreview ? expanded : undefined}
+                    aria-expanded={canTogglePreview ? expanded : undefined}
                     aria-controls={expanded ? preview?.panelId : undefined}
                     onClick={() =>
-                      canPreview ? preview.toggle(member) : handleJumpMemberThread(member)
+                      canTogglePreview && preview
+                        ? preview.toggle(member)
+                        : handleJumpMemberThread(member)
                     }
                   >
                     <span className={css.memberAvatarWrap}>

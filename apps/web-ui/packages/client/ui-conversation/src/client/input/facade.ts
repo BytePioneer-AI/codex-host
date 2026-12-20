@@ -346,6 +346,7 @@ export class SessionInputShell implements SessionInput {
   /** Failure restoration must not mutate the draft captured by an async adjudication. */
   private adjudication: Promise<PickOutcome> | undefined;
   private disposed = false;
+  private static readonly memoryDrafts = new Set<SessionInputShell>();
   /** Conversation store writer for the current semantic document. */
   private persistDraft: ((draft: DraftSnapshot) => void) | undefined;
   private persistDraftTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1071,7 +1072,10 @@ export class SessionInputShell implements SessionInput {
           .then(
             (outcome) => {
               if (this.disposed || !this.attachmentFlights.delete(flight)) return;
-              if (outcome.kind === "success") return;
+              if (outcome.kind === "success") {
+                this.syncMemoryDraft();
+                return;
+              }
               for (const requestId of requestIds) this.deps.onSubmissionFailed?.(requestId);
               this.restoreAttachments(attachmentIds);
               if (outcome.text !== undefined) this.notify("error", outcome.text);
@@ -1920,7 +1924,35 @@ export class SessionInputShell implements SessionInput {
     };
   }
 
+  // A detached send can still fail and restore its files or annotations.
+  // Track all session shells, including drafts outside the focused pane.
+  private syncMemoryDraft(): void {
+    const report = (
+      globalThis as typeof globalThis & {
+        __codexhostSetDraftInMemory?: (source: string, active: boolean) => void;
+      }
+    ).__codexhostSetDraftInMemory;
+    if (report === undefined) return;
+    const drafts = SessionInputShell.memoryDrafts;
+    const hadDrafts = drafts.size > 0;
+    if (
+      !this.disposed &&
+      (this.attachmentIds.length > 0 ||
+        this.responseAnnotations.length > 0 ||
+        this.attachmentFlights.size > 0 ||
+        Array.from(this.detachedDrafts.values()).some(
+          (draft) => draft.attachmentIds.length > 0 || draft.responseAnnotations.length > 0,
+        ))
+    ) {
+      drafts.add(this);
+    } else {
+      drafts.delete(this);
+    }
+    if (hadDrafts !== drafts.size > 0) report("conversation", drafts.size > 0);
+  }
+
   private publish(): void {
+    this.syncMemoryDraft();
     const next = this.compose();
     this.state.set(next);
     const draft = this.draftSnapshot;

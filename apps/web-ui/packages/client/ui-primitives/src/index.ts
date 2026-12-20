@@ -16,10 +16,20 @@ export { SearchField } from "./SearchField.tsx";
 export { InlineEditor } from "./InlineEditor.tsx";
 export { Switch } from "./Switch.tsx";
 export { Checkbox } from "./Checkbox.tsx";
+export type { CheckboxProps } from "./Checkbox.tsx";
 export { SegmentedControl } from "./SegmentedControl.tsx";
 export type { SegmentedControlOption } from "./SegmentedControl.tsx";
 export { SegmentedTabs } from "./SegmentedTabs.tsx";
 export type { SegmentedTab } from "./SegmentedTabs.tsx";
+export { SlidingTabs } from "./SlidingTabs.tsx";
+export type {
+  SlidingTabOption,
+  SlidingTabsProps,
+  SlidingTabsSize,
+  SlidingTabsVariant,
+} from "./SlidingTabs.tsx";
+export { SlidingListHighlight } from "./SlidingListHighlight.tsx";
+export type { SlidingListHighlightProps } from "./SlidingListHighlight.tsx";
 
 /* ==================== Overlays, Menus & Feedback ==================== */
 
@@ -243,6 +253,7 @@ export {
   subscribeRoleAvatars,
 } from "./role-avatars.ts";
 export type { RoleAvatarIdentity } from "./role-avatars.ts";
+export { groupAvatarUrl, setGroupAvatarUrlResolver } from "./group-avatars.ts";
 export { IconFileDiffOutlineRegular } from "./icons/file-diff.tsx";
 export { IconBellOutlineRegular } from "./icons/bell.tsx";
 export * from "./icons/index.tsx";
@@ -271,6 +282,8 @@ export { ReferenceIconMedium, ReferenceIconRegular, RoleBadgeGlyph } from "./Ref
 export type { ReferenceIconKind, ReferenceIconProps } from "./ReferenceIcon.tsx";
 export { LinkIconMedium, LinkIconRegular, classifyLinkPath } from "./LinkIcon.tsx";
 export type { LinkIconKind, LinkIconProps } from "./LinkIcon.tsx";
+export { OsPlatformIcon, normalizeOsPlatform } from "./OsPlatformIcon.tsx";
+export type { OsPlatformIconProps, OsPlatformKind } from "./OsPlatformIcon.tsx";
 export { FileTypeIcon, classifyFileType, fileExtension } from "./FileTypeIcon.tsx";
 export type {
   CodeFileType,
@@ -295,6 +308,8 @@ export { useAnchoredMaxHeight } from "./useAnchoredMaxHeight.ts";
 export { useAnchoredPosition } from "./useAnchoredPosition.ts";
 export type { AnchoredPositionOptions } from "./useAnchoredPosition.ts";
 export { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer.ts";
+export { usePresenceExit } from "./usePresenceExit.ts";
+export type { PresenceExitState } from "./usePresenceExit.ts";
 export { observeComposition } from "./keyboard-composition.ts";
 export { focusWithoutRing, isMobileDevice, shouldAutoFocusTextInput } from "./focus.ts";
 export {

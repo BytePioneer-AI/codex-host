@@ -1,0 +1,475 @@
+/*
+ * Adapted from AffectUI Segmented Control (Clean)
+ * Copyright (c) 2026 Florian Höller (adfects)
+ * Licensed under the MIT License
+ * Source: https://github.com/flohoeller/affectui/blob/24b2e1cf8104923642e807107576aba7c5ae4ce9/components/segmented-control-clean.tsx
+ *
+ * Mapped to CodexHost `--dsw-*` semantic tokens for automatic Light & Dark parity.
+ */
+
+@property --dsh-st-min {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --dsh-st-fade-l {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --dsh-st-fade-r {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.root {
+  --dsh-st-ink: var(--dsw-alias-label-primary);
+  --dsh-st-text: var(--dsw-alias-label-secondary);
+  --dsh-st-hover-text: var(--dsw-alias-label-primary);
+  --dsh-st-line: var(--dsw-alias-border-l2);
+  --dsh-st-wash: var(--dsw-alias-interactive-bg-hover);
+  --dsh-st-fill: var(--dsw-alias-interactive-bg-active);
+  --dsh-st-track: var(--dsw-alias-interactive-bg-hover);
+  --dsh-st-card: var(--dsw-alias-bg-layer-1);
+  --dsh-st-card-shadow: var(--dsw-control-shadow);
+  --dsh-st-accent: var(--dsw-alias-state-business-primary);
+  --dsh-st-accent-soft: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 10%,
+    transparent
+  );
+  --dsh-st-focus: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  --dsh-st-ease: var(--dsw-ease-snappy);
+  --dsh-st-h: 28px;
+  --dsh-st-px: 10px;
+  --dsh-st-fs: var(--dsw-font-xs-13-font-size);
+  --dsh-st-lh: var(--dsw-font-xs-13-line-height);
+  --dsh-st-icon: 16px;
+  --dsh-st-gap: 8px;
+  --dsh-st-pad: 2px;
+  --dsh-st-ring: 4px;
+
+  box-sizing: border-box;
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+  border-radius: var(--dsw-radius-sm);
+  font-family: var(--dsw-font-family);
+  font-size: var(--dsh-st-fs);
+  font-weight: 500;
+  line-height: var(--dsh-st-lh);
+  color: var(--dsh-st-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+.root[data-size="sm"] {
+  --dsh-st-h: 24px;
+  --dsh-st-px: 8px;
+  --dsh-st-fs: var(--dsw-font-xxs-12-font-size);
+  --dsh-st-lh: 16px;
+  --dsh-st-icon: 14px;
+  --dsh-st-gap: 6px;
+}
+
+.root[data-size="lg"] {
+  --dsh-st-h: 32px;
+  --dsh-st-px: 12px;
+  --dsh-st-icon: 16px;
+  --dsh-st-gap: 8px;
+}
+
+.root[data-full] {
+  display: flex;
+  width: 100%;
+}
+
+.root[data-disabled] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.root *,
+.root *::before,
+.root *::after {
+  box-sizing: border-box;
+}
+
+/* Horizontal overflow scroller with smooth edge fade masks on scrollable sides. */
+.scroller {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--dsh-st-pad);
+  border-radius: inherit;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--dsh-st-fade-l),
+    #000 calc(100% - var(--dsh-st-fade-r)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--dsh-st-fade-l),
+    #000 calc(100% - var(--dsh-st-fade-r)),
+    transparent
+  );
+  transition:
+    --dsh-st-fade-l var(--dsw-duration-fast) var(--dsw-ease-out),
+    --dsh-st-fade-r var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.track {
+  position: relative;
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.root[data-overflow] .track {
+  touch-action: pan-x pan-y;
+}
+
+.root[data-full] .track {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(var(--dsh-st-min), 1fr);
+}
+
+.root[data-ready] .track {
+  transition: --dsh-st-min var(--dsw-duration-normal) var(--dsh-st-ease);
+}
+
+.option {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  max-width: var(--dsh-sliding-tabs-item-max-width, none);
+  height: var(--dsh-st-h);
+  margin: 0;
+  padding: 0 var(--dsh-st-px);
+  border: 0;
+  overflow: clip;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  background: none;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dsw-duration-instant) var(--dsw-ease-out),
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.root[data-ready]:not([data-full]) .option {
+  transition:
+    color var(--dsw-duration-instant) var(--dsw-ease-out),
+    background-color var(--dsw-duration-instant) var(--dsw-ease-out),
+    width var(--dsw-duration-normal) var(--dsh-st-ease);
+}
+
+.option[data-active] {
+  color: var(--dsh-st-ink);
+}
+
+.option:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.option:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsh-st-focus);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .option:not([data-active]):not(:disabled):hover {
+    background-color: var(--dsh-st-wash);
+  }
+}
+
+.content {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.root[data-size="sm"] .content {
+  gap: 5px;
+}
+
+.icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  transition: color var(--dsw-duration-instant) var(--dsw-ease-out);
+}
+
+.option[data-active] .icon {
+  color: var(--dsh-st-ink);
+}
+
+.icon svg,
+.icon img {
+  display: block;
+  flex: none;
+  width: var(--dsh-st-icon);
+  height: var(--dsh-st-icon);
+  object-fit: contain;
+}
+
+.label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.count {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsh-st-fill);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsh-st-text);
+  animation: st-count-in var(--dsw-duration-normal) var(--dsh-st-ease) both;
+}
+
+.option[data-active] .count {
+  background: var(--dsh-st-card);
+  box-shadow: inset 0 0 0 0.5px var(--dsh-st-line);
+  color: var(--dsh-st-ink);
+}
+
+.root[data-size="sm"] .count {
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  line-height: 14px;
+}
+
+.badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsh-st-accent-soft);
+  font-size: var(--dsw-font-xxxs-11-font-size);
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--dsh-st-accent);
+}
+
+.root[data-size="sm"] .badge {
+  height: 16px;
+  padding: 0 5px;
+}
+
+/* Sliding indicator: leading edge runs ahead of trailing edge for a subtle directional stretch. */
+.pill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 100%;
+  z-index: 0;
+  border-radius: calc(var(--dsw-radius-sm) - 2px);
+  background: var(--dsh-st-fill);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    left var(--dsw-duration-normal) var(--dsh-st-ease),
+    right var(--dsw-duration-normal) var(--dsh-st-ease),
+    scale var(--dsw-duration-fast) var(--dsh-st-ease),
+    opacity var(--dsw-duration-fast) var(--dsw-ease-out);
+}
+
+.pill[data-dir="right"] {
+  transition-duration:
+    var(--dsw-duration-normal), var(--dsw-duration-fast), var(--dsw-duration-fast),
+    var(--dsw-duration-fast);
+}
+
+.pill[data-dir="left"] {
+  transition-duration:
+    var(--dsw-duration-fast), var(--dsw-duration-normal), var(--dsw-duration-fast),
+    var(--dsw-duration-fast);
+}
+
+.root[data-pressed]:not([data-variant="underline"]) .pill {
+  scale: var(--dsw-press-scale);
+}
+
+/* Variant: buttons (default) — quiet hairline chips with a sliding active fill. */
+.root[data-variant="buttons"] {
+  --dsh-st-pad: var(--dsh-st-ring);
+  margin: calc(var(--dsh-st-ring) * -1);
+  max-width: calc(100% + var(--dsh-st-ring) * 2);
+}
+
+.root[data-variant="buttons"][data-full] {
+  width: calc(100% + var(--dsh-st-ring) * 2);
+}
+
+.root[data-variant="buttons"] .track {
+  gap: var(--dsh-st-gap);
+}
+
+.root[data-variant="buttons"] .option {
+  box-shadow: inset 0 0 0 0.5px var(--dsh-st-line);
+}
+
+.root[data-variant="buttons"] .option:focus-visible {
+  outline-offset: 2px;
+}
+
+/* Variant: tray — compact track with a raised sliding pill. */
+.root[data-variant="tray"] {
+  background: var(--dsh-st-track);
+}
+
+.root[data-variant="tray"] .option {
+  height: calc(var(--dsh-st-h) - var(--dsh-st-pad) * 2);
+}
+
+.root[data-variant="tray"] .pill {
+  background: var(--dsh-st-card);
+  box-shadow: var(--dsh-st-card-shadow);
+}
+
+/* Variant: underline — text tabs over a hairline baseline with a sliding underline. */
+.root[data-variant="underline"] {
+  --dsh-st-px: 2px;
+  --dsh-st-gap: 20px;
+  border-radius: 0;
+  box-shadow: inset 0 -0.5px 0 var(--dsh-st-line);
+}
+
+.root[data-variant="underline"] .scroller {
+  padding: 0;
+}
+
+.root[data-variant="underline"]:not([data-full]) .track {
+  gap: var(--dsh-st-gap);
+}
+
+.root[data-variant="underline"][data-full] {
+  --dsh-st-px: 10px;
+}
+
+.root[data-variant="underline"] .option {
+  height: calc(var(--dsh-st-h) + 6px);
+}
+
+.root[data-variant="underline"] .option:focus-visible {
+  outline-offset: -2px;
+}
+
+.root[data-variant="underline"] .pill {
+  top: auto;
+  height: 1.5px;
+  border-radius: var(--dsw-radius-xs) var(--dsw-radius-xs) 0 0;
+  background: var(--dsh-st-ink);
+}
+
+@media (hover: hover) {
+  .root[data-variant="underline"] .option:not([data-active]):not(:disabled):hover {
+    background-color: transparent;
+    color: var(--dsh-st-hover-text);
+  }
+}
+
+/* Variant: ghost — frameless quiet pills for sidebars and compact filter bars. */
+.root[data-variant="ghost"] {
+  --dsh-st-gap: 3px;
+  --dsh-st-text: var(--dsw-alias-label-tertiary);
+  --dsh-st-wash: var(--dsw-specific-sidebar-nav-item-hover);
+}
+
+.root[data-variant="ghost"] .scroller {
+  padding: 1px 0;
+}
+
+.root[data-variant="ghost"] .track {
+  gap: var(--dsh-st-gap);
+}
+
+@media (hover: hover) {
+  .root[data-variant="ghost"] .option:not([data-active]):not(:disabled):hover {
+    color: var(--dsh-st-hover-text);
+  }
+}
+
+@keyframes st-count-in {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+    filter: blur(2px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+/* Touch devices: enforce >= 44px touch targets per DESIGN.md §2/§5. */
+@media (pointer: coarse) {
+  .root[data-size] {
+    --dsh-st-h: 44px;
+  }
+
+  .root[data-variant="tray"][data-size] {
+    --dsh-st-h: 48px;
+  }
+
+  .root[data-variant="underline"] .option {
+    height: var(--dsh-st-h);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root *,
+  .root *::before,
+  .root *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

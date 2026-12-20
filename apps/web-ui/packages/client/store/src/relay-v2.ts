@@ -15,11 +15,21 @@ export interface CodexhostRelayV2State {
   readonly noSw?: boolean;
 }
 
+export interface CodexhostRelayV2SavedHost {
+  readonly hostId: string;
+  readonly relayUrl: string;
+  readonly name: string;
+  readonly platform?: string;
+  readonly active: boolean;
+}
+
 export interface CodexhostRelayV2Global {
   readonly hostId?: string;
   readonly noSw?: boolean;
   disconnect?: () => void;
   switchHost?: () => void;
+  listSavedHosts?: () => readonly CodexhostRelayV2SavedHost[];
+  connectSavedHost?: (hostId: string, relayUrl?: string) => boolean;
   signOut?: () => void | Promise<void>;
   updateCurrentHostKey?: (nextSecret: string) => boolean | Promise<boolean>;
   getCurrentHostName?: () => string;

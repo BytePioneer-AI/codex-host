@@ -609,6 +609,7 @@ export class ModernRemoteConnection {
     endpoint: string,
     args: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
+    onTerminated?: () => void,
   ): AsyncIterable<T> {
     if (signal?.aborted) {
       throw new ModernRemoteConnectionError(
@@ -617,7 +618,7 @@ export class ModernRemoteConnection {
       );
     }
     assertModernStreamEndpoint(endpoint);
-    return this.#stream<T>(endpoint, args, signal);
+    return this.#stream<T>(endpoint, args, signal, onTerminated);
   }
 
   close(): Promise<void> {
@@ -629,6 +630,7 @@ export class ModernRemoteConnection {
     endpoint: string,
     args: Readonly<Record<string, unknown>>,
     callerSignal?: AbortSignal,
+    onTerminated?: () => void,
   ): AsyncGenerator<T> {
     if (callerSignal?.aborted) {
       throw new ModernRemoteConnectionError(
@@ -814,6 +816,12 @@ export class ModernRemoteConnection {
         );
       }
     } finally {
+      // Notify before the bounded close handshake delays iterator completion.
+      try {
+        onTerminated?.();
+      } catch {
+        // An observer cannot prevent socket cleanup or replace the transport failure.
+      }
       streamSignal.removeEventListener("abort", abort);
       quiesce();
       if (openSent && !terminal && socket.readyState === OPEN) {

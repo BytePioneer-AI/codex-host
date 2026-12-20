@@ -20,7 +20,8 @@ export interface GroupMarkdownImageLabels extends ImageLightboxLabels {
   readonly loading: string;
   readonly failed: string;
 }
-import { isGroupAttachmentsEnabled } from "./api.ts";
+import { isGroupAttachmentsEnabled, hasCustomGroupRpcTransport } from "./api.ts";
+import { useGroupMarkdownRpcImages, type GroupAttachmentImageSource } from "./attachment-images.ts";
 
 export interface GroupOpenFileOptions {
   readonly line?: number | undefined;
@@ -40,6 +41,7 @@ export interface GroupLinkMenuState {
   readonly threadId: string | undefined;
   readonly cwd: string | undefined;
   readonly previewImageUrl?: string | undefined;
+  readonly previewImageSource?: GroupAttachmentImageSource | undefined;
   readonly downloadUrl?: string | undefined;
   readonly downloadName?: string | undefined;
 }
@@ -104,8 +106,13 @@ export function resolveGroupFileImageUrl(options: {
     }
     return remotePeerFileMediaUrl(baseUri, proxySessionId, rawPath);
   }
-  if (!(allowLocalFileMedia ?? isGroupAttachmentsEnabled())) {
+  if (allowLocalFileMedia === false) {
     return undefined;
+  }
+  if (allowLocalFileMedia === undefined) {
+    if (!isGroupAttachmentsEnabled() || hasCustomGroupRpcTransport()) {
+      return undefined;
+    }
   }
   const effectiveCwd = cwd || room.defaultCwd;
   const resolved = resolveWorkspacePath(effectiveCwd, rawPath);
@@ -116,6 +123,7 @@ export function resolveGroupFileImageUrl(options: {
 export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   content,
   streaming = false,
+  roomId,
   defaultCwd,
   isRemoteRoom,
   remoteFilePreview,
@@ -136,6 +144,7 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
 }: {
   readonly content: string;
   readonly streaming?: boolean | undefined;
+  readonly roomId?: string | undefined;
   readonly defaultCwd: string;
   readonly isRemoteRoom: boolean;
   readonly remoteFilePreview: boolean;
@@ -162,10 +171,18 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
   ) => void;
   readonly onOpenContextMenu: (state: GroupLinkMenuState) => void;
 }): ReactNode {
+  const useRpcLocalImages = hasCustomGroupRpcTransport() && !isRemoteRoom && roomId !== undefined;
+  const resolveRpcLocalImage = useGroupMarkdownRpcImages(roomId, useRpcLocalImages);
   const fileImages = useMemo(
     () => ({
-      resolve: (rawPath: string) =>
-        resolveGroupFileImageUrl({
+      resolve: (rawPath: string) => {
+        if (useRpcLocalImages) {
+          if (!isInlinePreviewableImagePath(rawPath)) return undefined;
+          const resolved = resolveWorkspacePath(cwd || defaultCwd, rawPath);
+          if (!isSafeGroupFilePath(resolved)) return undefined;
+          return resolveRpcLocalImage(resolved);
+        }
+        return resolveGroupFileImageUrl({
           baseUri: typeof document === "undefined" ? undefined : document.baseURI,
           room: {
             defaultCwd,
@@ -184,11 +201,14 @@ export const AgentMessageMarkdown = memo(function AgentMessageMarkdown({
           remoteProxySessionId,
           cwd,
           rawPath,
-        }),
+        });
+      },
       labels: imageLabels,
       onInsertAnnotatedImage: onInsertAnnotatedImage ?? null,
     }),
     [
+      useRpcLocalImages,
+      resolveRpcLocalImage,
       defaultCwd,
       isRemoteRoom,
       remoteFilePreview,

@@ -13,7 +13,8 @@ it("publishes complete, deduplicated Host payloads that survive replacement of W
   for (const directory of ["app", "native", "adapters/fixture/assets"])
     await mkdir(join(distribution, directory), { recursive: true });
   const files = {
-    "app/host-runtime.mjs": "export const version = 1;",
+    "app/host-runtime.mjs": 'import "./host-chunk-ABCDEFGH.mjs";',
+    "app/host-chunk-ABCDEFGH.mjs": "export const version = 1;",
     "app/desktop-mcp-client.mjs": "export const client = 1;",
     "native/codexhost": "launcher",
     "adapters/enabled.json": '{"version":1,"enabled":["fixture"]}',

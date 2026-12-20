@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
+import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace/types";
 import { workspaceDisplayTitle } from "@deepseek-ai/dsh-api-workspace-controller/default-workspace";
 import type { InputState } from "../contract/input.ts";
@@ -8,6 +9,16 @@ import type {
   ConversationViewsProps,
   InputZone,
 } from "../contract/slots.ts";
+import {
+  canDescendantConsumeWheel,
+  ConversationScrollHostContext,
+  forwardConversationWheel,
+  registerConversationScrollHostElement,
+  resolveConversationScrollport,
+  setConversationInnerScrollport,
+  type ConversationHostGeometry,
+  type ConversationScrollHostHandle,
+} from "./conversation-scrollport.ts";
 import {
   applyInitialConversationWidths,
   publishConversationWidths,
@@ -98,6 +109,40 @@ export function ConversationContent(props: ConversationContentProps) {
   const WidthControls = useFactorySlot("widthControls", NoConversationWidthControls);
   const hasWidthControls = WidthControls !== NoConversationWidthControls;
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollportRef = useRef<{
+    scrollport: HTMLElement | null;
+    onReaderIntent?: ((deltaY: number) => void) | undefined;
+  } | null>(null);
+  const [geometryStore] = useState(() =>
+    createSnapshotStore<ConversationHostGeometry>({
+      composerHeight: 0,
+      viewportHeight: 0,
+      headerInset: 0,
+    }),
+  );
+  const scrollHostHandle = useMemo<ConversationScrollHostHandle>(
+    () => ({
+      geometry: geometryStore,
+      registerScrollport: (scrollport, onReaderIntent) => {
+        pendingScrollportRef.current = { scrollport, onReaderIntent };
+        const host = hostRef.current;
+        if (host !== null) {
+          setConversationInnerScrollport(host, scrollport, onReaderIntent);
+        }
+      },
+    }),
+    [geometryStore],
+  );
+  const hostElementRef = useCallback((host: HTMLDivElement | null): void => {
+    hostRef.current = host;
+    if (host === null) return;
+    registerConversationScrollHostElement(host);
+    const pending = pendingScrollportRef.current;
+    if (pending !== null) {
+      setConversationInnerScrollport(host, pending.scrollport, pending.onReaderIntent);
+    }
+  }, []);
   const pendingInteraction = useSessionStatus((snapshot) =>
     sessionId === undefined ? undefined : snapshot.get(sessionId)?.pendingInteraction,
   );
@@ -116,42 +161,95 @@ export function ConversationContent(props: ConversationContentProps) {
   const [workspacePick, setWorkspacePick] = useState<{ id: WorkspaceId | null }>();
   const pickerAnchor = useRef<HTMLButtonElement>(null);
 
-  // Publishes the two live measurements floating View chrome reads off the
-  // scroll body: the seat's height as --dsh-composer-height, so controls clear
-  // the composer as it grows, and the scrollport's own height as
-  // --dsh-conversation-viewport-height, so a control can sit in the band the
-  // seat leaves visible. Callback ref, not an effect; stable identity prevents
-  // observer churn while the first blank session fills the resident body
-  // outlet.
-  const seatObserver = useRef<ResizeObserver | null>(null);
-  const seatResizeRef = useCallback((seat: HTMLDivElement | null): void => {
-    seatObserver.current?.disconnect();
-    seatObserver.current = null;
-    const scroller = seat?.parentElement ?? null;
-    if (seat === null || scroller === null) return;
-    const setVarIfChanged = (name: string, px: number): void => {
-      const next = `${Math.round(px)}px`;
-      if (scroller.style.getPropertyValue(name) !== next) {
-        scroller.style.setProperty(name, next);
-      }
-    };
-    seatObserver.current = new ResizeObserver(() => {
-      // Batch reads before writes inside the post-layout ResizeObserver tick
-      // so padding-box height matches clientHeight (including phone top inset).
-      const composerHeight = seat.offsetHeight;
-      const viewportHeight = scroller.clientHeight;
-      setVarIfChanged("--dsh-composer-height", composerHeight);
-      setVarIfChanged("--dsh-conversation-viewport-height", viewportHeight);
-    });
-    seatObserver.current.observe(seat);
-    seatObserver.current.observe(scroller);
-  }, []);
+  // Publishes live composer/viewport/header measurements for floating chrome
+  // (CSS variables on the host) and virtualized views (numeric geometry store),
+  // and forwards unconsumed wheel events over the composer seat to an active
+  // inner transcript scrollport.
+  const seatCleanup = useRef<(() => void) | null>(null);
+  const seatResizeRef = useCallback(
+    (seat: HTMLDivElement | null): void => {
+      seatCleanup.current?.();
+      seatCleanup.current = null;
+      const scroller = seat?.parentElement ?? null;
+      if (seat === null || scroller === null) return;
+      const setVarIfChanged = (name: string, px: number): void => {
+        const next = `${Math.round(px)}px`;
+        if (scroller.style.getPropertyValue(name) !== next) {
+          scroller.style.setProperty(name, next);
+        }
+      };
+      const resolveFloatingHeader = (): HTMLElement | null => {
+        const root = scroller.closest<HTMLElement>("[data-phase]");
+        if (root === null) return null;
+        return (
+          root.querySelector<HTMLElement>(':scope > [data-slot="conversation.header"] > header') ??
+          root.querySelector<HTMLElement>(":scope > header") ??
+          (root.firstElementChild instanceof HTMLElement ? root.firstElementChild : null)
+        );
+      };
+      let observedHeader: HTMLElement | null = null;
+      let observer: ResizeObserver | null = null;
+      const measure = (): void => {
+        const composerHeight = Math.round(seat.offsetHeight);
+        const viewportHeight = Math.round(scroller.clientHeight);
+        let headerInset = 0;
+        const header = resolveFloatingHeader();
+        if (header !== observedHeader) {
+          if (observedHeader !== null) observer?.unobserve(observedHeader);
+          observedHeader = header;
+          if (header !== null) observer?.observe(header);
+        }
+        if (header !== null && typeof getComputedStyle === "function") {
+          if (getComputedStyle(header).position === "absolute") {
+            headerInset = Math.max(
+              0,
+              Math.round(
+                header.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top,
+              ),
+            );
+          }
+        }
+        setVarIfChanged("--dsh-composer-height", composerHeight);
+        setVarIfChanged("--dsh-conversation-viewport-height", viewportHeight);
+        const prev = geometryStore.getSnapshot();
+        if (
+          prev.composerHeight !== composerHeight ||
+          prev.viewportHeight !== viewportHeight ||
+          prev.headerInset !== headerInset
+        ) {
+          geometryStore.set({ composerHeight, viewportHeight, headerInset });
+        }
+      };
+      observer = new ResizeObserver(measure);
+      observer.observe(seat);
+      observer.observe(scroller);
+      measure();
+
+      // When an active inner scrollport owns scrolling, `.composerSeat` is an
+      // absolute sibling rather than sticky inside the scrolling element.
+      // Forward unconsumed wheel events over the seat to the inner scrollport
+      // so wheeling over the footer continues to scroll the transcript.
+      const onSeatWheel = (event: WheelEvent): void => {
+        if (event.defaultPrevented || event.ctrlKey || event.deltaY === 0) return;
+        const activeScrollport = resolveConversationScrollport(seat);
+        if (activeScrollport === null || activeScrollport === scroller) return;
+        if (canDescendantConsumeWheel(event.target, seat, event.deltaY)) return;
+        if (forwardConversationWheel(seat, event)) {
+          event.preventDefault();
+        }
+      };
+      seat.addEventListener("wheel", onSeatWheel, { passive: false });
+      seatCleanup.current = () => {
+        observer.disconnect();
+        seat.removeEventListener("wheel", onSeatWheel);
+      };
+    },
+    [geometryStore],
+  );
 
   useEffect(() => {
-    const scroller = bodyRef.current?.querySelector<HTMLElement>(
-      ":scope > [data-conversation-scroll]",
-    );
-    return scroller == null ? undefined : trackTranscriptSelectionDrag(scroller);
+    const host = hostRef.current;
+    return host == null ? undefined : trackTranscriptSelectionDrag(host);
   }, []);
 
   const sessionWorkspace =
@@ -350,10 +448,17 @@ export function ConversationContent(props: ConversationContentProps) {
       data-content-phase={phase}
     >
       <ConversationWidthBootstrap enabled={hasWidthControls} />
-      <div className={css.scrollBody} data-conversation-scroll="">
-        {sessionId === undefined ? null : <Views />}
-        {composerSeat}
-      </div>
+      <ConversationScrollHostContext.Provider value={scrollHostHandle}>
+        <div
+          ref={hostElementRef}
+          className={css.scrollBody}
+          data-conversation-scroll-host=""
+          data-conversation-scroll=""
+        >
+          {sessionId === undefined ? null : <Views />}
+          {composerSeat}
+        </div>
+      </ConversationScrollHostContext.Provider>
       <WidthControls container={null} containerRef={bodyRef} phase={phase} />
       <ThreadReferenceDropTarget
         key={sessionId}

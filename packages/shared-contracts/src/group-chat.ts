@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { roleModelSchema, roleSlugSchema, threadRoleSnapshotSchema } from "./agent-role.js";
 import {
+  BUILTIN_GROUP_AVATAR_IDS,
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   GROUP_ATTACHMENT_ID_MAX_LENGTH,
   GROUP_ATTACHMENT_RPC_MAX_BASE64_LENGTH,
@@ -12,6 +13,7 @@ import {
   groupUtf8ByteLength,
   normalizeGroupFormerThreadIds,
   resolveGroupMaxAgentHops,
+  resolveGroupRoomAvatar,
 } from "./group-chat-pure.js";
 import {
   harnessConfigurationStateSchema,
@@ -34,6 +36,9 @@ import {
 import { threadUsageSnapshotSchema } from "./thread-usage.js";
 
 export {
+  BUILTIN_GROUP_AVATAR_IDS,
+  BUILTIN_GROUP_AVATAR_OTTER_IDS,
+  BUILTIN_GROUP_AVATAR_STUDIO_IDS,
   DEFAULT_GROUP_MAX_AGENT_HOPS,
   GROUP_ATTACHMENT_FILE_ID_HASH_LENGTH,
   GROUP_ATTACHMENT_FILE_ID_MAX_ENCODED_NAME_LENGTH,
@@ -98,16 +103,22 @@ export {
   formerThreadIdsAfterRebind,
   groupUtf8ByteLength,
   hasGroupNoReplyDirective,
+  isBuiltinGroupAvatarId,
   isGroupNoReply,
+  isGroupRoomAvatar,
   maskGroupMentionCode,
   normalizeGroupFormerThreadIds,
   parseGroupContextMessage,
   resolveGroupMaxAgentHops,
   resolveGroupMemoryMaxBytes,
+  resolveGroupRoomAvatar,
   sanitizeGroupAttachmentFilename,
   splitGroupMentionSegments,
   stripGroupMentionLinks,
+  type BuiltinGroupAvatar,
+  type BuiltinGroupAvatarId,
   type GroupMentionSegment,
+  type GroupRoomAvatar,
   type ParsedGroupContextEntry,
   type ParsedGroupContextMessage,
   type SanitizeGroupAttachmentFilenameOptions,
@@ -119,6 +130,15 @@ export const groupMemberIdSchema = z.uuidv4();
 export const groupMemberHandleSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,47}$/u);
 export const groupUnmentionedPolicySchema = z.enum(["none", "last_speaker", "all"]);
 export const groupMemberStatusSchema = z.enum(["active", "muted", "removed"]);
+export const builtinGroupAvatarSchema = z.templateLiteral([
+  "builtin:",
+  z.enum(BUILTIN_GROUP_AVATAR_IDS),
+]);
+export const groupRoomAvatarSchema = z.union([
+  z.literal("mosaic"),
+  z.literal("stack"),
+  builtinGroupAvatarSchema,
+]);
 
 const nonnegativeInteger = z.int().nonnegative();
 const positiveInteger = z.int().positive();
@@ -206,12 +226,17 @@ export const groupRoomRemoteHostSchema = z.object({
   sharedMemory: z.boolean().optional(),
   leaderMode: z.boolean().optional(),
   sharedMemoryMaxBytes: z.boolean().optional(),
+  roomAvatar: z.boolean().optional(),
 });
 
 const groupRoomObjectSchema = z
   .object({
     roomId: groupRoomIdSchema,
     title: nonblankString,
+    avatar: z
+      .string()
+      .transform((value) => resolveGroupRoomAvatar(value))
+      .optional(),
     defaultCwd: nonblankString,
     projectlessWorkspace: groupProjectlessWorkspaceSchema.optional(),
     unmentionedPolicy: groupUnmentionedPolicySchema.default("none"),
@@ -363,6 +388,7 @@ export const groupsGetResultSchema = z.object({
 export const groupsCreateParamsSchema = z
   .strictObject({
     ...roomEdits,
+    avatar: groupRoomAvatarSchema.optional(),
     defaultCwd: nonblankString.optional(),
     leaderMemberIndex: nonnegativeInteger.optional(),
     members: z.array(groupCreateMemberInputSchema),
@@ -381,6 +407,7 @@ export const groupsUpdateParamsSchema = z
   .strictObject({
     ...roomIdentity,
     ...roomEdits,
+    avatar: groupRoomAvatarSchema.nullable().optional(),
     unmentionedMemberId: groupMemberIdSchema.nullable().optional(),
     leaderMemberId: groupMemberIdSchema.nullable().optional(),
     pinned: z.boolean().optional(),

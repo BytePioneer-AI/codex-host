@@ -204,6 +204,11 @@ export function canConfigureGroupSharedMemoryMaxBytes(room: Pick<GroupRoom, "rem
   return room.remote === undefined || room.remote.sharedMemoryMaxBytes === true;
 }
 
+/** Whether per-room avatar customization (`mosaic`, `stack`, or built-in preset) is supported for this room. */
+export function canConfigureGroupRoomAvatar(room: Pick<GroupRoom, "remote">): boolean {
+  return room.remote === undefined || room.remote.roomAvatar === true;
+}
+
 /** Lightweight remote peer summary accepted by cross-host member derivations. */
 export interface RemotePeerSummaryLike {
   readonly hostId: string;

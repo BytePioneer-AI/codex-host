@@ -11,6 +11,7 @@ interface RunningStatusProps {
   readonly startTime: number | undefined;
   readonly compacting?: boolean;
   readonly stale?: boolean;
+  readonly showDivider?: boolean | undefined;
   readonly t: ChatViewSlotProps["t"];
 }
 
@@ -23,6 +24,7 @@ export const RunningStatus = memo(function RunningStatus({
   startTime,
   compacting,
   stale,
+  showDivider,
   t,
 }: RunningStatusProps) {
   const [now, setNow] = useState(Date.now);
@@ -48,7 +50,11 @@ export const RunningStatus = memo(function RunningStatus({
               .join(""),
           });
   return (
-    <div className={css.running} data-chat-running>
+    <div
+      className={css.running}
+      data-chat-running
+      data-running-divider={showDivider === true ? "" : undefined}
+    >
       <span className={a11yCss.visuallyHidden} role="status" aria-live="polite" aria-atomic="true">
         {stale
           ? t("chat.statusUnconfirmed")

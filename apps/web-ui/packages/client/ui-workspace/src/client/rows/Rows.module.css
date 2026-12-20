@@ -558,7 +558,6 @@
 }
 
 .sessionRow .title {
-  order: 1;
   margin: 0 6px 0 0;
 }
 
@@ -585,17 +584,14 @@
 }
 
 .sessionRow .titleGroup [data-group-prefix] {
-  order: 0;
+  margin-inline-start: 0;
   margin-inline-end: 4px;
 }
 
-/* When a role session has no collapsed subsession summary line, place its role tag at the
-   title's trailing edge as a quiet label so it never shifts the title's left edge. */
-.sessionRow .titleGroup > [data-role-badge],
+/* Keep the role badge pill inline between the avatar (or group prefix) and the title. */
 .sessionRow .titleGroup [data-role-badge] {
-  order: 2;
-  flex: none;
-  margin-inline-start: 6px;
+  flex: 0 1 auto;
+  margin-inline-end: 6px;
 }
 
 .searchResultHeading:has([data-harness-id]) .searchResultTitle {

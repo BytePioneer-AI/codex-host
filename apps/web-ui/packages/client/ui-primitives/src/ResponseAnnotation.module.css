@@ -453,7 +453,7 @@
   }
 }
 
-/* Embedded composer annotation tray (Kettu .ks-comments structure on --dsw-* tokens) */
+/* Embedded composer annotation tray styled with --dsw-* tokens */
 .tray {
   display: flex;
   flex-direction: column;

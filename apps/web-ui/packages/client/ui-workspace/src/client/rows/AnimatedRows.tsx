@@ -9,7 +9,11 @@ import {
   type UIEventHandler,
 } from "react";
 import css from "./AnimatedRows.module.css";
-import { navigateSidebar, scheduleSidebarTabStop, syncSidebarTabStop } from "./sidebar-keyboard.ts";
+import {
+  focusSidebarTabStop,
+  navigateSidebar,
+  scheduleSidebarTabStop,
+} from "./sidebar-keyboard.ts";
 
 const ROW_ENTER_MS = 190;
 const ROW_EXIT_MS = 135;
@@ -436,7 +440,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   };
 
   private handleFocusCapture = (event: FocusEvent<HTMLDivElement>): void => {
-    syncSidebarTabStop(this.list.current);
+    focusSidebarTabStop(this.list.current, event.target);
     const target = event.target instanceof HTMLElement ? event.target : null;
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
     if (row === null) return;

@@ -577,7 +577,7 @@ function syncAutoHeight(field: HTMLTextAreaElement, maxHeight: number): void {
 }
 
 /**
- * Embedded composer annotation tray inspired by Kettu's comment list:
+ * Embedded composer annotation tray:
  * shows quoted excerpt + editable comment per row, links hover state with
  * transcript highlights, and supports inline editing and one-click clear-all.
  */

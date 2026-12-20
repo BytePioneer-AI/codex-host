@@ -99,7 +99,7 @@ export interface OpenFileOptions {
 export interface TurnTailOwnerProps {
   turn: TurnLocation;
   seq: number;
-  openFile: (path: string) => void;
+  openFile: (path: string, options?: OpenFileOptions) => void;
 }
 
 /** Owner currency of finalized-assistant actions. */

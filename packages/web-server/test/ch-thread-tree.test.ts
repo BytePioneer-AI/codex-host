@@ -877,3 +877,71 @@ it("detaches a delegated child via codexhost/detachThreadParent, pushes live con
     assert.equal(unsupported.error.code, "session/detach-unsupported");
   }
 });
+
+it("publishes top-level summaries when detaching unopened non-first-page native and external children", async (t) => {
+  const { host, events, workspaces, sessions, call, list, add } = fixture(t);
+  nativeCodex(host);
+  const parent = add("native-parent");
+  const nativeChild = add("native-offpage-child");
+  const nativeGrandchild = add("native-offpage-grandchild");
+  const externalChild = add("external-offpage-child");
+  const externalGrandchild = add("external-offpage-grandchild");
+  host.parents = {
+    [nativeChild.id]: parent.id,
+    [nativeGrandchild.id]: nativeChild.id,
+    [externalChild.id]: parent.id,
+    [externalGrandchild.id]: externalChild.id,
+  };
+  // Only the parent is on the head catalog page; children enter solely through parent expansion.
+  host.pageIds = new Set([parent.id]);
+
+  const head = await list();
+  assert.deepEqual(
+    head.items.map((item) => item.sessionId),
+    [parent.id],
+  );
+  const childrenPage = await list({ parentSessionId: parent.id, limit: 20 });
+  const loadedChildren = new Map(
+    childrenPage.items.map((item) => [item.sessionId, item.projections.values]),
+  );
+  assert.equal(loadedChildren.get(nativeChild.id)?.threadTreeParent, parent.id);
+  assert.equal(loadedChildren.get(externalChild.id)?.threadTreeParent, parent.id);
+
+  // Detach both children without ever opening them via session/page.
+  const emitted = t.mock.method(events, "emit");
+  for (const child of [nativeChild, externalChild]) {
+    const start = emitted.mock.calls.length;
+    const result = await call<{ detached: boolean; previousParentThreadId: string | null }>(
+      "codexhost/detachThreadParent",
+      { sessionId: child.id },
+    );
+    assert.deepEqual(result, { detached: true, previousParentThreadId: parent.id });
+    const added = emitted.mock.calls
+      .slice(start)
+      .filter(
+        ({ arguments: [event, value] }) =>
+          event === "api-session/added" && (value as Summary).sessionId === child.id,
+      )
+      .map(({ arguments: [, value] }) => value as Summary);
+    assert.equal(added.length, 1);
+    assert.equal(added[0]?.projections.values.threadTreeParent, null);
+    assert.equal(added[0]?.projections.values.threadTreeDescendantCount, 1);
+    assert.ok(
+      workspaces.list().some((workspace) => workspace.sessionIds.includes(child.id)),
+      `Detached child ${child.id} should stay assigned to its workspace`,
+    );
+  }
+
+  // Subsequent catalog refresh must not emit spurious removals for detached off-page rows.
+  const beforeRefresh = emitted.mock.calls.length;
+  await sessions.refreshProjects();
+  assert.equal(
+    emitted.mock.calls
+      .slice(beforeRefresh)
+      .some(
+        ({ arguments: [event, id] }) =>
+          event === "api-session/removed" && (id === nativeChild.id || id === externalChild.id),
+      ),
+    false,
+  );
+});

@@ -3073,6 +3073,8 @@ export class ChSessions {
         throw new RpcError("session/detach-invalid", "Invalid detach Thread request.");
       const id = this.id(parsed.data.sessionId);
       if (this.drafts.has(id)) return { detached: false, previousParentThreadId: null };
+      let priorRow = this.rows.get(id);
+      let priorHarness = this.threads.harnessId(id);
       let raw: unknown;
       try {
         raw = await this.host.request(THREAD_TREE_DETACH_METHOD, { threadId: id });
@@ -3090,7 +3092,57 @@ export class ChSessions {
         throw error;
       }
       const result = clientThreadTreeDetachResultSchema.parse(raw);
-      await this.refreshProjects().catch(() => undefined);
+      priorRow = this.rows.get(id) ?? priorRow;
+      priorHarness = this.threads.harnessId(id) ?? priorHarness;
+      const hadCatalog = this.publishedCatalog !== undefined;
+      let refreshed = false;
+      await this.refreshProjects()
+        .then(() => {
+          refreshed = true;
+        })
+        .catch(() => undefined);
+      if (
+        result.detached &&
+        refreshed &&
+        !this.closed &&
+        (!hadCatalog || !this.publishedCatalog?.has(id))
+      ) {
+        const archived = new Set(this.workspaces.localArchivedSessionIds());
+        if (!archived.has(id)) {
+          let row = this.rows.get(id) ?? priorRow;
+          let harnessId = this.threads.harnessId(id) ?? priorHarness;
+          if (!row || !harnessId) {
+            const loaded = await this.readThread(id).catch(() => undefined);
+            if (loaded && loaded.thread.archived !== true) {
+              row = loaded.thread;
+              harnessId = loaded.harnessId;
+            }
+          }
+          if (row && harnessId && !this.closed) {
+            const restored = !this.rows.has(id);
+            if (restored) this.setRow(id, row);
+            if (!this.threads.hasHarness(id)) this.threads.setHarness(id, harnessId);
+            if (restored) await this.syncWorkspace().catch(() => undefined);
+            const currentArchived = new Set(this.workspaces.localArchivedSessionIds());
+            if (!this.closed && !currentArchived.has(id)) {
+              const descendantCounts = this.computeDescendantCounts(currentArchived);
+              const log = this.threads.view(id)?.log;
+              if (log) {
+                for (const [key, value] of Object.entries(
+                  this.catalogProjections(row, descendantCounts),
+                ))
+                  log.setProjection(key, value);
+              } else {
+                this.publishDroppedCatalog(row, descendantCounts);
+              }
+              this.events.emit(
+                "api-session/added",
+                await this.summary(row, harnessId, descendantCounts),
+              );
+            }
+          }
+        }
+      }
       return result;
     });
     rpc.register("codexhost/resumeInterruptedTurn", async (args) => {

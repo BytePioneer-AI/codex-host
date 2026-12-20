@@ -6,7 +6,10 @@ import type { ConnectionHandle } from "@deepseek-ai/dsh-client-connection/client
 import type { ImageAttachmentRef } from "@deepseek-ai/dsh-attachment";
 import type {} from "@deepseek-ai/dsh-api-remotes/client";
 import type { SessionBinding } from "@deepseek-ai/dsh-api-session-controller/client";
-import type { GroupKey } from "@deepseek-ai/dsh-client-ui-conversation/client";
+import type {
+  ConversationMessageRevealRequest,
+  GroupKey,
+} from "@deepseek-ai/dsh-client-ui-conversation/client";
 import { createSnapshotStore, type ObservableSnapshot } from "@deepseek-ai/dsh-client-store";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
 import type {} from "@deepseek-ai/dsh-client-ui-sidebar-right/client";
@@ -177,6 +180,11 @@ export function apply(ctx: Context): void {
     getSnapshot: () => ctx.get("sidebarRightTabs")?.get("browser") !== undefined,
     subscribe: (listener) => ctx.get("sidebarRightTabs")?.subscribe(listener) ?? (() => {}),
   };
+  const messageRevealRequest: ObservableSnapshot<ConversationMessageRevealRequest | null> = {
+    getSnapshot: () => ctx.get("conversation")?.messageRevealRequest?.getSnapshot() ?? null,
+    subscribe: (listener) =>
+      ctx.get("conversation")?.messageRevealRequest?.subscribe(listener) ?? (() => {}),
+  };
   const openLinkInSidebar = (url: string): boolean => {
     if (!browserAvailable.getSnapshot()) return false;
     ctx.sidebarRight.openTab("browser", { params: { url } });
@@ -275,7 +283,7 @@ export function apply(ctx: Context): void {
           };
           return {
             connection: ctx.get("connection") as ConnectionHandle,
-            hooks: { presentation, browserAvailable, handoffRequest },
+            hooks: { presentation, browserAvailable, handoffRequest, messageRevealRequest },
             keyedHooks: {
               chatNode: (key) => chat.getSnapshot().nodes.source(key),
               chatNodeProcess: (key) => chat.getSnapshot().nodes.processSource(key),
@@ -396,6 +404,9 @@ export function apply(ctx: Context): void {
             handoffHistory: isRemoteSession ? undefined : chatHandoff?.history,
             clearHandoffRequest: (seq) => {
               if (handoffRequest.getSnapshot()?.seq === seq) handoffRequest.set(null);
+            },
+            clearMessageRevealRequest: (seq) => {
+              ctx.get("conversation")?.clearMessageRevealRequest?.(seq);
             },
             loadModelCatalog: canHandoff
               ? async () => {

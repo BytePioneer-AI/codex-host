@@ -28,7 +28,7 @@
     "@deepseek-ai/dsh-session": "*",
     "@deepseek-ai/dsh-util-values": "*",
     "react-dom": "^19.0.0",
-    "@tanstack/react-virtual": "^3.14.9"
+    "@tanstack/react-virtual": "^3.15.4"
   },
   "dsh": {
     "client": {

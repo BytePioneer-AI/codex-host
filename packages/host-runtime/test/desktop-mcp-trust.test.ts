@@ -179,7 +179,11 @@ it("fails closed when candidates are missing, incomplete, unsafe, symlinked, or 
   await mkdir(path.join(externalDir, "scripts"), { recursive: true });
   await writeFile(path.join(externalDir, "scripts", f.scriptName), "");
   await writeFile(path.join(externalDir, "server.mjs"), "");
-  await symlink(externalDir, path.join(f.cacheRoot, "26.1215.99999"));
+  await symlink(
+    externalDir,
+    path.join(f.cacheRoot, "26.1215.99999"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
   expect(
     f.trust.refreshTrustedAppToolsServer(initial, ["CODEX_APP_TOOLS_PIPE_PATH"]),
   ).toBeUndefined();

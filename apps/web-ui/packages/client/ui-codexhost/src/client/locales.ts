@@ -1668,6 +1668,10 @@ export const en = {
   "session.copyAsMarkdownCopied": "Conversation copied as Markdown",
   "session.copyAsMarkdownEmpty": "This conversation has no messages to copy",
   "session.copyAsMarkdownFailed": "Could not copy conversation as Markdown",
+  "session.detachFromParent": "Move to top level",
+  "session.detachFromParentDone": "Moved to top level",
+  "session.detachFromParentFailed": "Could not move to top level",
+  "session.detachFromParentPeerForbidden": "Remote-delegated sessions cannot move to top level",
 } as const;
 
 export type ImportLocaleKey = keyof typeof en;
@@ -3225,4 +3229,8 @@ export const zh: Record<ImportLocaleKey, string> = {
   "session.copyAsMarkdownCopied": "已复制对话为 Markdown",
   "session.copyAsMarkdownEmpty": "该会话暂无可复制的对话内容",
   "session.copyAsMarkdownFailed": "复制对话为 Markdown 失败",
+  "session.detachFromParent": "独立为顶层会话",
+  "session.detachFromParentDone": "已独立为顶层会话",
+  "session.detachFromParentFailed": "无法独立为顶层会话",
+  "session.detachFromParentPeerForbidden": "远端委派来源会话无法独立为顶层会话",
 };

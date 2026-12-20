@@ -146,6 +146,8 @@ import {
   isArchivedOfficialThread,
   relatedThreadHostReadParamsSchema,
   relatedThreadHostReadResultSchema,
+  THREAD_TREE_DETACH_METHOD,
+  clientThreadTreeDetachParamsSchema,
   SESSIONS_RECYCLE_METHOD,
   groupMemberThreadKey,
   peerWatchNudgeParamsSchema,
@@ -163,6 +165,7 @@ import {
 } from "./delegation-mention-rewrite.js";
 import { RoleCatalogService } from "./role-catalog.js";
 import { RoleStore } from "./role-store.js";
+import { isPeerOrigin, isSyntheticOrigin } from "./external-client-origin.js";
 import { isRoleMethod } from "./roles-host.js";
 import { githubStarPrompt } from "./github-star-prompt.js";
 import { GroupRoomHost, extractGroupTurnCompletion } from "./group-room-host.js";
@@ -3301,9 +3304,11 @@ export class AppServerHost {
   async #forgetDeletedThread(threadId: string): Promise<void> {
     this.#announcedOfficialThreadIds.delete(threadId);
     this.#groups.forgetThread(threadId);
-    for (const delegation of await this.#repository.listDelegations()) {
-      if (delegation.childHostThreadId === threadId || delegation.parentHostThreadId === threadId)
-        await this.#repository.removeDelegation(delegation.delegationId);
+    const id = hostThreadIdSchema.parse(threadId);
+    const own = await this.#repository.getDelegationByChild(id, { includeDetached: true });
+    if (own) await this.#repository.removeDelegation(own.delegationId);
+    for (const child of await this.#repository.listDelegations(id)) {
+      await this.#repository.removeDelegation(child.delegationId);
     }
     try {
       await Promise.all([
@@ -4320,6 +4325,13 @@ export class AppServerHost {
       this.#dispatchDesktopReply(request, async () => {
         await this.#waitForPlugins();
         await this.#writer.json(await this.#handleThreadTreeRead(request));
+      });
+      return;
+    }
+    if (request.method === THREAD_TREE_DETACH_METHOD) {
+      this.#dispatchDesktopReply(request, async () => {
+        await this.#waitForPlugins();
+        await this.#writer.json(await this.#handleThreadTreeDetach(request));
       });
       return;
     }
@@ -5477,6 +5489,7 @@ export class AppServerHost {
       );
       const delegation = await this.#repository.getDelegationByChild(
         hostThreadIdSchema.parse(params.threadId),
+        { includeDetached: true },
       );
       const status =
         turn?.status === "failed"
@@ -5552,7 +5565,7 @@ export class AppServerHost {
     if (!parsed.success) return false;
     const [thread, childDelegation, delegation] = await Promise.all([
       this.#repository.find(parsed.data),
-      this.#repository.getDelegationByChild(parsed.data),
+      this.#repository.getDelegationByChild(parsed.data, { includeDetached: true }),
       this.#repository.getDelegation(parsed.data),
     ]);
     return thread !== null || childDelegation !== null || delegation !== null;
@@ -6542,6 +6555,7 @@ export class AppServerHost {
       }
       return {
         delegationId: existing.delegationId,
+        ...(existing.detached ? {} : { parentThreadId: existing.parentHostThreadId }),
         threadId: existing.childHostThreadId,
         turnId: turnId ?? "pending",
         harnessId: "codex",
@@ -6650,6 +6664,7 @@ export class AppServerHost {
       }
       return {
         delegationId,
+        parentThreadId: input.parentThreadId,
         threadId,
         turnId,
         harnessId: "codex",
@@ -6948,6 +6963,7 @@ export class AppServerHost {
     });
     const delegation = await this.#repository.getDelegationByChild(
       hostThreadIdSchema.parse(input.threadId),
+      { includeDetached: true },
     );
     if (delegation && delegation.status !== snapshot.status) {
       await this.#repository.setDelegationStatus(delegation.delegationId, snapshot.status);
@@ -9148,6 +9164,69 @@ export class AppServerHost {
       });
     } catch (error) {
       return rpcError(request, -32090, errorMessage(error));
+    }
+  }
+
+  async #delegationLineage(threadId: HostThreadId): Promise<"local" | "peer" | "unverified"> {
+    const visited = new Set<string>();
+    let current: HostThreadId | undefined = threadId;
+    for (let depth = 0; depth < 64 && current; depth += 1) {
+      if (visited.has(current)) return "unverified";
+      visited.add(current);
+      if (isPeerOrigin(current)) return "peer";
+      const delegation = await this.#repository.getDelegationByChild(current);
+      current = delegation?.parentHostThreadId;
+    }
+    return current === undefined ? "local" : "unverified";
+  }
+
+  async #handleThreadTreeDetach(request: JsonRpcRequest): Promise<JsonObject> {
+    const parsed = clientThreadTreeDetachParamsSchema.safeParse(request.params ?? {});
+    if (!parsed.success || isSyntheticOrigin(parsed.data.threadId)) {
+      return rpcError(request, -32602, "Invalid Thread detach parameters.");
+    }
+    const { threadId } = parsed.data;
+    try {
+      const record = await this.#repository.find(threadId);
+      if (record?.subagent) {
+        return rpcError(request, -32078, "Native subagent Threads cannot be detached.");
+      }
+      const delegation = await this.#repository.getDelegationByChild(threadId);
+      if (!delegation) {
+        return rpcEnvelope(request, {
+          result: { detached: false, previousParentThreadId: null },
+        });
+      }
+      const lineage = await this.#delegationLineage(delegation.parentHostThreadId);
+      if (lineage === "unverified") {
+        return rpcError(request, -32078, "Cannot verify delegation lineage.");
+      }
+      if (lineage === "peer") {
+        return rpcError(request, -32078, "Remote peer-originated Threads cannot be detached.");
+      }
+      if (isSyntheticOrigin(delegation.parentHostThreadId)) {
+        return rpcEnvelope(request, {
+          result: { detached: false, previousParentThreadId: null },
+        });
+      }
+      if (delegation.status === "creating") {
+        return rpcError(request, -32078, "Delegated Thread is still starting; retry once ready.");
+      }
+      if (!(await this.#repository.detachDelegation(delegation.delegationId))) {
+        return rpcEnvelope(request, {
+          result: { detached: false, previousParentThreadId: null },
+        });
+      }
+      this.clientEvents.changed(threadId, "codexhost/thread/tree/changed");
+      return rpcEnvelope(request, {
+        result: {
+          detached: true,
+          previousParentThreadId: delegation.parentHostThreadId,
+        },
+      });
+    } catch (error) {
+      this.#diagnose(error);
+      return rpcError(request, -32603, errorMessage(error));
     }
   }
 

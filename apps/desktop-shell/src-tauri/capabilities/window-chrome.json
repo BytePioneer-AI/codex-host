@@ -4,7 +4,7 @@
   "webviews": ["main"],
   "local": true,
   "remote": {
-    "urls": ["http://*/*", "http://*:*/*", "https://*/*", "https://*:*/*"]
+    "urls": ["http://*:*/*", "https://*:*/*"]
   },
   "permissions": [
     "allow-window-start-dragging",

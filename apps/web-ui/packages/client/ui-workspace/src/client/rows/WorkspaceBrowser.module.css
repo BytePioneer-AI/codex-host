@@ -170,7 +170,8 @@
   font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
   letter-spacing: var(--dsw-tracking-ui, 0em);
-  flex: none;
+  flex: 0 1 auto;
+  text-overflow: ellipsis;
   max-width: 45%;
   min-width: 0;
   overflow: hidden;
@@ -226,7 +227,7 @@
 .searchSlot {
   flex: 1;
   max-width: 26px;
-  min-width: 0;
+  min-width: 26px;
   display: flex;
   align-items: center;
   padding-left: 0;

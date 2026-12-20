@@ -77,6 +77,7 @@ import {
   tailscaleStatus,
 } from "./tailscale-serve.ts";
 import {
+  GROUP_RECORD_INTERACTION_ANSWER_METHOD,
   HARNESS_ACCOUNTS_CHANGED_METHOD,
   PEER_WATCH_NUDGE_METHOD,
   PRODUCT_TELEMETRY_SIGNAL_METHOD,
@@ -882,11 +883,35 @@ const remoteGroupAttachments: RemoteGroupAttachmentsProxy = {
   serveGroupDownload: (peer, attachmentId, name, request, response) =>
     peerAttachments.serveGroupDownload(peer, attachmentId, name, request, response),
 };
-const groups = new WebGroups(chHost, events, {
-  peers: () => peerManager.groupPeers(),
-  peer: (hostId) => peerManager.groupPeer(hostId),
-  memberHost: (hostId) => peerManager.memberHostMeta(hostId),
-  subscribe: (listener) => peerManager.onGroupChange(listener),
+const groups = new WebGroups(
+  chHost,
+  events,
+  {
+    peers: () => peerManager.groupPeers(),
+    peer: (hostId) => peerManager.groupPeer(hostId),
+    memberHost: (hostId) => peerManager.memberHostMeta(hostId),
+    subscribe: (listener) => peerManager.onGroupChange(listener),
+  },
+  {
+    reconcileMemberInteractions: ({ hostId, threadId }) => {
+      if (hostId !== undefined) {
+        remoteSessions.reconcilePeerThreadInteractions(hostId, threadId);
+      } else {
+        sessions.reconcileSideChatInteractions(threadId);
+      }
+    },
+  },
+);
+remoteSessions.setPeerQuestionAnsweredHandler(({ hostId, threadId, requestId, turnId, items }) => {
+  void chHost
+    .request(GROUP_RECORD_INTERACTION_ANSWER_METHOD, {
+      hostId,
+      threadId,
+      requestId,
+      ...(turnId !== undefined ? { turnId } : {}),
+      items,
+    })
+    .catch(() => undefined);
 });
 sessions.setHiddenGroupVisibilityProvider(
   () => groups.sidebarVisibility(),

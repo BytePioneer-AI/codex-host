@@ -1,4 +1,8 @@
-import type { ClientInteraction, ClientThreadSnapshot } from "@codexhost/shared-contracts";
+import type {
+  ClientInteraction,
+  ClientThreadSnapshot,
+  GroupInteractionQuestionAnswer,
+} from "@codexhost/shared-contracts";
 import type { ChHostClient } from "./ch-host-client.ts";
 import { type EventHub, RpcError } from "./transport.ts";
 
@@ -222,6 +226,64 @@ function presentation(
   };
 }
 
+export interface ChInteractionsQuestionAnsweredEvent {
+  readonly sessionId: string;
+  readonly threadId: string;
+  readonly requestId: string | number;
+  readonly turnId?: string | undefined;
+  readonly items: readonly GroupInteractionQuestionAnswer[];
+}
+
+export interface ChInteractionsOptions {
+  readonly onQuestionAnswered?:
+    ((event: ChInteractionsQuestionAnsweredEvent) => void | Promise<void>) | undefined;
+}
+
+const MAX_RECORDED_QUESTION_ITEMS = 32;
+const MAX_RECORDED_QUESTION_PROMPT_CHARS = 1_000;
+const MAX_RECORDED_QUESTION_ANSWERS = 32;
+const MAX_RECORDED_QUESTION_ANSWER_CHARS = 2_000;
+
+function boundText(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${Array.from(trimmed)
+    .slice(0, maxChars - 1)
+    .join("")}…`;
+}
+
+function extractAnsweredQuestionItems(
+  pending: ClientInteraction,
+  answer: unknown,
+): GroupInteractionQuestionAnswer[] {
+  if (pending.kind !== "question" || pending.interaction.type !== "question" || answer == null) {
+    return [];
+  }
+  const byId = new Map(
+    ((answer as Answer | undefined)?.answers ?? []).map((entry) => [entry.id, entry] as const),
+  );
+  const items: GroupInteractionQuestionAnswer[] = [];
+  for (const question of pending.interaction.questions.slice(0, MAX_RECORDED_QUESTION_ITEMS)) {
+    const prompt = boundText(question.prompt, MAX_RECORDED_QUESTION_PROMPT_CHARS);
+    if (!prompt) continue;
+    const entry = byId.get(question.id);
+    const selected = (entry?.selected ?? [])
+      .map((value) => boundText(value, MAX_RECORDED_QUESTION_ANSWER_CHARS))
+      .filter((value) => value.length > 0);
+    const custom = entry?.custom ? boundText(entry.custom, MAX_RECORDED_QUESTION_ANSWER_CHARS) : "";
+    const answers = (custom ? [...selected, custom] : selected).slice(
+      0,
+      MAX_RECORDED_QUESTION_ANSWERS,
+    );
+    items.push({
+      prompt,
+      answers,
+      ...(answers.length === 0 ? { skipped: true } : {}),
+    });
+  }
+  return items;
+}
+
 const MAX_SESSION_VERSIONS = 512;
 
 export class ChInteractions {
@@ -233,6 +295,7 @@ export class ChInteractions {
     private readonly host: NonNullable<ChHostClient["realtime"]>,
     private readonly events: EventHub,
     private readonly error: (sessionId: string, message: string | null) => void,
+    private readonly options?: ChInteractionsOptions,
   ) {}
   update(snapshot: ClientThreadSnapshot, sessionId = String(snapshot.thread.id)): void {
     const threadId = String(snapshot.thread.id);
@@ -282,6 +345,21 @@ export class ChInteractions {
             threadId,
             result: view.result(answer),
           });
+          if (this.options?.onQuestionAnswered) {
+            const items = extractAnsweredQuestionItems(request, answer);
+            if (items.some((item) => item.answers.length > 0)) {
+              const turnId = nonEmptyText(record(request.request.params).turnId);
+              void Promise.resolve(
+                this.options.onQuestionAnswered({
+                  sessionId,
+                  threadId,
+                  requestId: request.requestId,
+                  ...(turnId !== undefined ? { turnId } : {}),
+                  items,
+                }),
+              ).catch(() => undefined);
+            }
+          }
           if (isCurrent() && !this.sessionSnapshots.get(sessionId)?.showsWriterConflict)
             this.error(sessionId, null);
         } catch (error) {

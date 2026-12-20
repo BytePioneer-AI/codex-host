@@ -240,6 +240,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+.runningProgress {
+  margin-top: 2px;
+  color: color-mix(in srgb, currentColor 78%, transparent);
+  font-size: calc(var(--dsh-content-font-size, 13px) - 3px);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .runningIcon {
   display: inline-flex;
   flex: none;

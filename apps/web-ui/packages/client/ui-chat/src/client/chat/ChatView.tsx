@@ -51,8 +51,9 @@ import { ChatVirtualStateContext, ChatVirtualUiState } from "./virtual-state-con
 import {
   REMOTE_PEER_FILE_PROXY_PATH,
   WEB_HANDOFF_PROJECTION,
+  WEB_THREAD_PROGRESS_PROJECTION,
 } from "@codexhost/shared-contracts/constants";
-import type { ThreadHandoffMetadata } from "@codexhost/shared-contracts";
+import type { NativeThreadProgress, ThreadHandoffMetadata } from "@codexhost/shared-contracts";
 import { fileMediaUrl, resolveWorkspacePath } from "@deepseek-ai/dsh-util-workspace-path";
 import { useSentMessageEditing } from "./SentMessageEditor.tsx";
 import { MessageRewindErrorBanner, useMessageRewind } from "./MessageRewindControl.tsx";
@@ -74,6 +75,8 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
     nativeConnection: { state: "connected" | "reconnecting"; message?: string } | null;
     /** Cross-Harness context handoff provenance for derived Threads. */
     codexhostHandoff: ThreadHandoffMetadata | null;
+    /** Last confirmed progress of an active native Codex Turn. */
+    codexhostThreadProgress: NativeThreadProgress | null;
   }
 }
 
@@ -339,6 +342,7 @@ export function ChatView({
   const carrier = useSyncExternalStore(connection.state.subscribe, connection.state.getSnapshot);
   const recoveryLasting = useSustainedRecovery(carrier !== "connected");
   const compacting = useProjection("compacting");
+  const threadProgress = useProjection(WEB_THREAD_PROGRESS_PROJECTION);
   const handoffMeta = useProjection(WEB_HANDOFF_PROJECTION);
   const pendingHandoffRequest = useHandoffRequest((request) => request);
   const pendingMessageReveal = useMessageRevealRequest((request) => request);
@@ -852,6 +856,7 @@ export function ChatView({
             startTime={runningStartTime}
             compacting={compacting}
             stale={statusUnconfirmed}
+            progress={threadProgress}
             showDivider={row.showRunningDivider}
             t={t}
           />

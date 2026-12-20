@@ -26,6 +26,7 @@ import {
   jsonValueSchema,
   nativeCodexGoalInvocation,
   type ClientChannelResponse,
+  type ClientInteraction,
   type ClientSnapshotOptions,
   type ClientThreadSnapshot,
   type ThreadHandoffMetadata,
@@ -275,6 +276,10 @@ export class ClientChannelHost {
         ? [{ requestId: pending.requestId, turnId: params.turnId, request: params as JsonObject }]
         : [];
     });
+  }
+
+  nativeInteractions(threadId: string): ClientInteraction[] {
+    return this.#native?.interactions(threadId) ?? [];
   }
 
   hasNativeInteractions(threadId: string): boolean {

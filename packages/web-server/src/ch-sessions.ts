@@ -1462,7 +1462,7 @@ export class ChSessions {
       // The first head is delivered by session/list; section frames have no summaries.
       if (priorKey !== key && (before || sectionMember)) changed.push(row);
     }
-    const summaries = await Promise.all(
+    const publishedSummaries = await Promise.all(
       changed.map((row) => this.summary(row, undefined, descendantCounts, archiveCounts)),
     );
     if (this.closed) return;
@@ -1483,14 +1483,45 @@ export class ChSessions {
     // Previously opened Threads retain sequenced browser projections even after
     // unfollow. Cached catalog hints cannot replace them. Push the authoritative
     // metadata through the existing control stream without rereading any history.
-    const finalCounts =
-      archiveChanges.size > 0 || deletedIds.size > 0
-        ? this.computeDescendantCounts(archivedIds, sectionIds)
-        : descendantCounts;
-    const finalArchiveCounts =
-      archiveChanges.size > 0 || deletedIds.size > 0
-        ? this.computeArchiveDescendantCounts(archivedIds)
-        : archiveCounts;
+    const lateChanges = archiveChanges.size > 0 || deletedIds.size > 0;
+    const finalCounts = lateChanges
+      ? this.computeDescendantCounts(archivedIds, sectionIds)
+      : descendantCounts;
+    const finalArchiveCounts = lateChanges
+      ? this.computeArchiveDescendantCounts(archivedIds)
+      : archiveCounts;
+    if (lateChanges) {
+      // Late notifications change descendant and archive counts for rows that stay visible.
+      // Rebuild their stored keys and summaries from the final counts so the emitted
+      // catalog agrees with the reconciliation instead of the superseded snapshot.
+      const summaryIndex = new Map(
+        publishedSummaries.map((summary, index) => [summary.sessionId, index]),
+      );
+      const pending: Array<{ row: ChThread; index: number | undefined }> = [];
+      for (const [id, key] of next) {
+        const row = this.rows.get(id);
+        if (!row) continue;
+        const finalKey = this.catalogKey(row, finalCounts, finalArchiveCounts);
+        if (finalKey === key) continue;
+        next.set(id, finalKey);
+        pending.push({ row, index: summaryIndex.get(id) });
+      }
+      if (pending.length > 0) {
+        const rebuilt = await Promise.all(
+          pending.map(({ row }) => this.summary(row, undefined, finalCounts, finalArchiveCounts)),
+        );
+        if (this.closed) return;
+        for (const [position, { row, index }] of pending.entries()) {
+          const summary = rebuilt[position]!;
+          if (index === undefined) {
+            summaryIndex.set(row.id, publishedSummaries.length);
+            publishedSummaries.push(summary);
+          } else {
+            publishedSummaries[index] = summary;
+          }
+        }
+      }
+    }
     for (const [id, row] of this.rows) {
       const log = this.threads.view(id)?.log;
       if (!log) continue;
@@ -1502,14 +1533,14 @@ export class ChSessions {
     // A Thread whose view was dropped has no journal to publish through, yet browsers
     // keep its sequenced values. Advance the reserved sequence below its next view.
     if (this.controls.size > 0) {
-      for (const { sessionId } of summaries) {
+      for (const { sessionId } of publishedSummaries) {
         if (!next.has(sessionId)) continue;
         const row = this.rows.get(sessionId);
         if (row) this.publishDroppedCatalog(row, finalCounts, finalArchiveCounts);
       }
     }
     const emittedAddedIds = new Set<string>();
-    for (const row of summaries) {
+    for (const row of publishedSummaries) {
       if (!next.has(row.sessionId)) continue;
       emittedAddedIds.add(row.sessionId);
       const previousRow = previousRows.get(row.sessionId);
@@ -3008,6 +3039,7 @@ export class ChSessions {
   private async setArchived(
     sessionId: string,
     archived: boolean,
+    rejectActive = false,
   ): Promise<"archived" | "deleted" | "superseded"> {
     const id = this.id(sessionId);
     const operation = Symbol();
@@ -3023,6 +3055,11 @@ export class ChSessions {
         this.setRow(id, thread);
         this.threads.setHarness(id, harnessId);
       }
+      // Unloaded descendants are only known to be idle after the read above refreshes the row.
+      if (rejectActive && this.archiveDescendantActive(id))
+        throw new RpcError("workspace/session-active", "Session is still running.", {
+          activity: [],
+        });
       const owner = await this.readOwnership(id);
       if (this.archiveOperations.get(id) !== operation) {
         return archived && !this.threads.hasHarness(id) ? "deleted" : "superseded";
@@ -4705,11 +4742,7 @@ export class ChSessions {
               archived,
               new Set(this.workspaces.localArchivedSessionIds()),
               async (member) => {
-                if (archived && member !== id && this.archiveDescendantActive(member))
-                  throw new RpcError("workspace/session-active", "Session is still running.", {
-                    activity: [],
-                  });
-                await this.setArchived(member, archived);
+                await this.setArchived(member, archived, archived && member !== id);
               },
               this.archiveForkParents(),
             );

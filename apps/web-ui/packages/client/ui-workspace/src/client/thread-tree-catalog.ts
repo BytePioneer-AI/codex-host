@@ -4,6 +4,7 @@ import type {
   SessionSummary,
 } from "@deepseek-ai/dsh-api-session-controller/client";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
+import type { RowToast } from "./contract/slots.ts";
 import { threadTreeParentOf } from "./tree.ts";
 
 export function sessionDescendantIds(
@@ -90,6 +91,28 @@ export function archivePartialFailureCount(reason: unknown): number | undefined 
   if (rpcError?.code !== "session/archive-partial") return undefined;
   const details = rpcError.details as { failedSessionIds?: unknown } | undefined;
   return Array.isArray(details?.failedSessionIds) ? details.failedSessionIds.length : 0;
+}
+
+/**
+ * Notice after an archive write once the Workspace snapshot shows whether the
+ * parent is archived or already gone. A deleted parent keeps the descendant
+ * failure count but offers no archive undo.
+ */
+export function archiveCompletionNotice(
+  sessionId: SessionId,
+  archived: boolean,
+  options: { readonly stopActivity: boolean; readonly failedChildren: number },
+): RowToast {
+  if (!archived)
+    return {
+      kind: "deleted",
+      ...(options.failedChildren > 0 ? { failedChildren: options.failedChildren } : {}),
+    };
+  return {
+    kind: options.stopActivity ? "stoppedAndArchived" : "archived",
+    sessionId,
+    failedChildren: options.failedChildren,
+  };
 }
 
 /**

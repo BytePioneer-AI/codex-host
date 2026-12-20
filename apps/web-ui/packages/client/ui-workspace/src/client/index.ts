@@ -131,6 +131,7 @@ import { WorkspacePicker } from "./WorkspacePicker.tsx";
 import { en, zh, type WorkspaceKey } from "./locales.ts";
 import {
   archiveCandidates,
+  archiveCompletionNotice,
   archiveDescendantTotal,
   archivePartialFailureCount,
   archiveScopeFor,
@@ -541,21 +542,11 @@ export function apply(ctx: Context): void {
     } catch (reason: unknown) {
       const partial = archivePartialFailureCount(reason);
       if (partial === undefined) throw reason;
-      // The parent is archived; the Host only reports descendants it could not archive.
+      // The Host only reports failed descendants; the parent may still be archived or already gone.
       failedChildren = partial;
-      notify({
-        kind: stopActivity ? "stoppedAndArchived" : "archived",
-        sessionId,
-        failedChildren,
-      });
-      return;
     }
     const archived = workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId);
-    notify(
-      archived
-        ? { kind: stopActivity ? "stoppedAndArchived" : "archived", sessionId, failedChildren }
-        : { kind: "deleted", ...(failedChildren > 0 ? { failedChildren } : {}) },
-    );
+    notify(archiveCompletionNotice(sessionId, archived, { stopActivity, failedChildren }));
   };
   const requestArchive = (sessionId: SessionId, includeChildren: boolean): void => {
     const list = sessions.list.getSnapshot();

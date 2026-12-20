@@ -564,6 +564,98 @@ it("skips active descendants without stopping them and reports archive partial",
   assert.deepEqual([...host.archivedIds].sort(), ["grandchild", "root", "sibling"]);
 });
 
+it("skips unloaded active descendants after reading their state and reports archive partial", async (t) => {
+  const { host, add, list, dispatch, mutations } = fixture(t);
+  for (const id of ["root", "child", "grandchild", "sibling"]) add(id);
+  const child = host.threads.get("child");
+  assert.ok(child);
+  child.status = { type: "active" };
+  host.parents = { child: "root", grandchild: "child", sibling: "root" };
+  host.pageIds = new Set(["root"]);
+  await list();
+  const result = await dispatch("workspace/archiveSession", { sessionId: "root", scope: "tree" });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/archive-partial");
+  assert.deepEqual(result.error.details, { failedSessionIds: ["child"] });
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root", "sibling", "grandchild"],
+  );
+  assert.deepEqual([...host.archivedIds].sort(), ["grandchild", "root", "sibling"]);
+});
+
+it("archives unloaded idle descendants from a paginated tree scope", async (t) => {
+  const { host, add, list, call, mutations } = fixture(t);
+  for (const id of ["root", "child", "grandchild"]) add(id);
+  host.parents = { child: "root", grandchild: "child" };
+  host.pageIds = new Set(["root"]);
+  await list();
+  const archived = await call<{ archivedSessionIds: string[] }>("workspace/archiveSession", {
+    sessionId: "root",
+    scope: "tree",
+  });
+  assert.deepEqual(archived.archivedSessionIds, ["child", "grandchild", "root"]);
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root", "child", "grandchild"],
+  );
+  assert.deepEqual([...host.archivedIds].sort(), ["child", "grandchild", "root"]);
+});
+
+it("publishes reconciled archive counts when an archive notification arrives during summary reads", async (t) => {
+  const { host, add, list, events, sessions } = fixture(t);
+  for (const id of ["root", "child", "grandchild"]) add(id);
+  host.parents = { child: "root", grandchild: "child" };
+  host.pageIds = new Set(["root"]);
+  const first = await list();
+  assert.equal(
+    first.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    2,
+  );
+  const emitted = t.mock.method(events, "emit");
+  const root = host.threads.get("root");
+  assert.ok(root);
+  root.name = "Renamed root";
+  const waiting = Promise.withResolvers<undefined>();
+  const release = Promise.withResolvers<undefined>();
+  t.after(() => release.resolve(undefined));
+  let held = false;
+  const name = sessions.catalog.name.bind(sessions.catalog);
+  t.mock.method(sessions.catalog, "name", async (harnessId: string) => {
+    if (!held) {
+      held = true;
+      waiting.resolve(undefined);
+      await release.promise;
+    }
+    return name(harnessId);
+  });
+  const pending = list({ refresh: true });
+  await waiting.promise;
+  host.archivedIds.add("child");
+  host.changed("child", "thread/archived");
+  release.resolve(undefined);
+  await pending;
+  const addedRoot = emitted.mock.calls.filter(
+    ({ arguments: [event, value] }) =>
+      event === "api-session/added" && (value as Summary).sessionId === "root",
+  );
+  assert.equal(addedRoot.length, 1);
+  assert.equal(
+    (addedRoot[0]!.arguments[1] as Summary).projections.values.threadTreeArchiveDescendantCount,
+    1,
+  );
+  emitted.mock.resetCalls();
+  await list({ refresh: true });
+  assert.equal(
+    emitted.mock.calls.some(
+      ({ arguments: [event, value] }) =>
+        event === "api-session/added" && (value as Summary).sessionId === "root",
+    ),
+    false,
+  );
+});
+
 it("projects the archive descendant count across archived bridges, limited pages, and discovered Forks", async (t) => {
   const bridge = fixture(t);
   for (const id of ["root", "child", "grandchild"]) bridge.add(id);

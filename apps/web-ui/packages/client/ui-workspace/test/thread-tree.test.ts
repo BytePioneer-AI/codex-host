@@ -35,6 +35,7 @@ import {
 import { threadTreeOrderSource, workspaceTreeMembers } from "../src/client/thread-tree-order.ts";
 import {
   archiveCandidates,
+  archiveCompletionNotice,
   archiveDescendantTotal,
   archivePartialFailureCount,
   archiveScopeFor,
@@ -784,6 +785,25 @@ it("prefers the authoritative archive count and falls back to the sidebar count"
   }
   assert.equal(archiveScopeFor(true), "tree");
   assert.equal(archiveScopeFor(false), "single");
+});
+
+it("reports a deleted archive parent without undo after partial descendant failures", () => {
+  assert.deepEqual(
+    archiveCompletionNotice(id("root"), false, { stopActivity: false, failedChildren: 2 }),
+    { kind: "deleted", failedChildren: 2 },
+  );
+  assert.deepEqual(
+    archiveCompletionNotice(id("root"), false, { stopActivity: true, failedChildren: 0 }),
+    { kind: "deleted" },
+  );
+  assert.deepEqual(
+    archiveCompletionNotice(id("root"), true, { stopActivity: false, failedChildren: 1 }),
+    { kind: "archived", sessionId: id("root"), failedChildren: 1 },
+  );
+  assert.deepEqual(
+    archiveCompletionNotice(id("root"), true, { stopActivity: true, failedChildren: 0 }),
+    { kind: "stoppedAndArchived", sessionId: id("root"), failedChildren: 0 },
+  );
 });
 
 it("counts failed descendants only for an archive partial failure", () => {

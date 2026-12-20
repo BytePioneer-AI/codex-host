@@ -39,6 +39,7 @@ import {
   firstHistoryPending,
 } from "./native-first-history.js";
 import { NativeClientItems } from "./native-client-items.js";
+import { NativeThreadProgress } from "./native-thread-progress.js";
 import { NATIVE_ASYNC_QUESTION_WINDOW, NativeAsyncQuestions } from "./native-async-questions.js";
 import {
   nativeElicitationApproval,
@@ -514,6 +515,7 @@ export class NativeClientChannel {
   readonly #knownRuntimeStatus = new Map<string, string>();
   readonly #knownQueueEmpty = new Set<string>();
   readonly #items = new NativeClientItems();
+  readonly #progress = new NativeThreadProgress();
   readonly #deltaTracker = new ItemDeltaOffsetTracker();
   readonly #asyncQuestions: NativeAsyncQuestions;
   readonly #ownsAsyncQuestions: boolean;
@@ -542,6 +544,7 @@ export class NativeClientChannel {
   observeMessage(value: JsonValue): void {
     if (!isRecord(value) || typeof value.method !== "string") return;
     const params = isRecord(value.params) ? (value.params as JsonObject) : {};
+    this.#progress.observe(value);
     this.#items.observe(value.method, params);
     for (const listener of this.#settingsListeners) listener(value);
     const threadId = threadIdFromParams(params);
@@ -682,7 +685,14 @@ export class NativeClientChannel {
     if (!interaction) {
       if (this.#host.desktopConnected?.()) return;
       const message = `Web cannot answer official Codex request '${value.method}'. Open Codex Desktop to handle it.`;
-      void this.#host.respond(value.id, null, { code: -32601, message }).catch(() => undefined);
+      const requestId = value.id;
+      void this.#host
+        .respond(requestId, null, { code: -32601, message })
+        .then(() => {
+          this.#progress.observeRequestAnswered(requestId);
+          if (threadId) this.#host.events.changed(threadId, "serverRequest/resolved");
+        })
+        .catch(() => undefined);
       if (threadId) {
         this.#interactionErrors.set(threadId, message);
         this.#host.events.changed(threadId, "nativeInteractionError");
@@ -1659,6 +1669,7 @@ export class NativeClientChannel {
           : undefined;
       let readRetrying = false;
       let readFailed = false;
+      const progressRevision = this.#progress.revision(threadId);
       const readPromise = this.#request(
         "thread/read",
         { threadId, includeTurns: false },
@@ -1711,6 +1722,12 @@ export class NativeClientChannel {
         throw new Error("Native Codex did not return the requested Thread");
       if (typeof thread.modelProvider !== "string" || thread.modelProvider.length === 0)
         throw new Error("Native Codex Thread has no modelProvider");
+      const threadStatusType =
+        isRecord(thread.status) && typeof thread.status.type === "string"
+          ? thread.status.type
+          : undefined;
+      if (threadStatusType !== undefined)
+        this.#progress.observeSnapshotStatus(threadId, threadStatusType, progressRevision);
       if ("error" in turnsReply)
         throw new ClientChannelRequestError(turnsReply.error.code, turnsReply.error.message);
       if (queueReply && "error" in queueReply)
@@ -1733,6 +1750,16 @@ export class NativeClientChannel {
         nextCursor: typeof turnsResult.nextCursor === "string" ? turnsResult.nextCursor : null,
       };
       const activeTurnId = data.map(turnIdFromPage).find((id): id is string => id !== undefined);
+      // The snapshot names the Turn that is running now; its start was not replayed.
+      if (threadStatusType === "active" && activeTurnId)
+        this.#progress.observeSnapshotActiveTurn(threadId, activeTurnId, progressRevision);
+      const progressRevisionChanged = this.#progress.revision(threadId) !== progressRevision;
+      const threadProgress =
+        threadStatusType === "active"
+          ? (this.#progress.snapshot(threadId) ?? {})
+          : progressRevisionChanged
+            ? this.#progress.snapshot(threadId)
+            : undefined;
       let queueSnapshot: ClientThreadSnapshot["queue"];
       if (extras?.includeQueue && queueReply && "result" in queueReply) {
         const items =
@@ -1781,6 +1808,7 @@ export class NativeClientChannel {
         ...(queueSnapshot ? { queue: queueSnapshot } : {}),
         interactions: this.interactions(threadId),
         ...(handoff ? { handoff } : {}),
+        ...(threadProgress ? { threadProgress } : {}),
       });
       if (extras?.clientIdForTurn) {
         for (const turn of snapshot.turnsPage.data) {
@@ -1859,6 +1887,7 @@ export class NativeClientChannel {
     this.#unconfirmedResponses.add(pending.requestId);
     await this.#host.respond(pending.nativeRequestId, response);
     this.#unconfirmedResponses.delete(pending.requestId);
+    this.#progress.observeRequestAnswered(pending.nativeRequestId);
     this.#host.events.changed(pending.threadId, "serverRequest/resolved");
     if (pending.kind === "question" && pending.interaction.type === "question") {
       const items = extractClientQuestionAnswerItems(pending.interaction, response);
@@ -1881,6 +1910,7 @@ export class NativeClientChannel {
   }
 
   observeThreadUnsubscribed(threadId: string): void {
+    this.#progress.resetTransient(threadId);
     this.#collaborationModes.delete(threadId);
     this.#unconfirmedModes.delete(threadId);
     this.#resumedThreads.delete(threadId);
@@ -1909,6 +1939,7 @@ export class NativeClientChannel {
     this.#knownQueueEmpty.clear();
     for (const listener of this.#settingsListeners) listener(null);
     this.#items.clear();
+    this.#progress.resetTransient();
     this.#deltaTracker.clear();
     if (this.#ownsAsyncQuestions) this.#asyncQuestions.clear();
     for (const threadId of threads) this.#host.events.changed(threadId, "thread/status/changed");

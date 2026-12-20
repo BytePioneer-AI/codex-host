@@ -47,6 +47,7 @@ export {
   WEB_FOLLOW_PROJECTION_KEYS,
   WEB_HANDOFF_PROJECTION,
   WEB_OPEN_METHOD,
+  WEB_THREAD_PROGRESS_PROJECTION,
   webToolOutputPreviews,
   type WebConnectDevicesAllowedMethod,
   type WebToolOutputPreview,

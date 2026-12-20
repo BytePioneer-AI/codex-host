@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   REASONING_TRANSCRIPT_COMMAND,
   WEB_ACTIVE_TURN_PROJECTION,
+  WEB_THREAD_PROGRESS_PROJECTION,
   clientItemTruncationSchema,
   measureTruncatedDiffStats,
   webToolOutputPreviews,
@@ -14,6 +15,7 @@ import {
   type ClientThreadImportSource,
   type ThreadRoleSnapshot,
   type ClientThreadSnapshot,
+  type NativeThreadProgress,
   type WebFileDiff,
   type WebToolOutputPreview,
   type WebToolOutputReference,
@@ -99,6 +101,8 @@ export interface ChThread {
   canAcceptDirectInput?: boolean;
   [THREAD_STEER_STRICT_TARGET_FIELD]?: boolean;
   codexhostImportSource?: ClientThreadImportSource | undefined;
+  /** Volatile progress of the active native Turn; never persisted with history. */
+  codexhostProgress?: NativeThreadProgress | undefined;
   /** Role identity copied when the Thread started; the Role itself may later change or vanish. */
   roleSnapshot?: ThreadRoleSnapshot | undefined;
 }
@@ -1239,6 +1243,7 @@ export class ChThreadView {
         throw new RpcError("host/items-replaced", "CH replaced already projected Items.");
     }
     Object.assign(this.thread, thread);
+    this.log.setProjection(WEB_THREAD_PROGRESS_PROJECTION, this.thread.codexhostProgress ?? null);
     this.log.setProjection("title", threadListTitle(thread));
     this.log.setProjection("codexhostImportSource", thread.codexhostImportSource ?? null);
     this.log.setProjection("sessionListMetadata", {

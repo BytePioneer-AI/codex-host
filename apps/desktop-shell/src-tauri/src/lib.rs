@@ -1193,7 +1193,7 @@ pub(crate) fn show_main(app: &AppHandle, route: Option<&str>) {
                 &view.page,
                 has_window,
                 current_url.as_ref(),
-                view.last_login.as_ref(),
+                view.home_login.as_ref(),
                 route,
             ) {
                 in_page_route = Some((route, view.host_route_revision));

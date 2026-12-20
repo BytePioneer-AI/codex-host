@@ -877,6 +877,13 @@ export function ChatView({
 
   const firstItem = virtualItems[0];
   const lastItem = virtualItems.at(-1);
+  // During a WebKit gesture TanStack shifts the drawn rows before it can move scrollTop.
+  // Keep the history trigger in that same coordinate space when the next page arrives.
+  const rowShift =
+    firstItem === undefined
+      ? 0
+      : firstItem.start -
+        (scroll.virtualizer.measurementsCache[firstItem.index]?.start ?? firstItem.start);
   // Spacer geometry preserves negative `firstItem.start` offsets emitted by
   // `@tanstack/virtual-core >= 3.22.2` while iOS `_holdOffset` holds an active
   // touch/prepend correction. Without the negative lead margin, clamping
@@ -911,7 +918,7 @@ export function ChatView({
                 <div
                   ref={scroll.olderSentinelRef}
                   className={css.olderSentinel}
-                  style={scroll.headerInset > 0 ? { top: scroll.headerInset } : undefined}
+                  style={{ top: scroll.headerInset + rowShift }}
                   data-chat-older-sentinel=""
                 >
                   {loadingOlder && olderError == null && (

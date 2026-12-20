@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Undo2 } from "lucide-react";
 import { Button, Tooltip, usePortalContainer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type {
   ChatViewInjected,
@@ -16,26 +17,6 @@ import css from "./MessageRewindControl.module.css";
 
 const VIEWPORT_EDGE_PX = 10;
 const ANCHOR_GAP_PX = 6;
-
-function RewindIcon() {
-  return (
-    <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M5.75 3.75 2.75 6.5l3 2.75"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M3.25 6.5h6a3.5 3.5 0 1 1 0 7H6.5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
 
 export interface UseMessageRewindOptions {
   readonly sessionId: string;
@@ -424,7 +405,7 @@ export function MessageRewindControl({
           data-open={isOpen || undefined}
           onClick={disabled ? undefined : () => rewind.open(seq)}
         >
-          <RewindIcon />
+          <Undo2 strokeWidth={1.7} aria-hidden="true" />
         </button>
       </Tooltip>
       {popover}

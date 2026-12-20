@@ -1,23 +1,25 @@
 .action {
   border: 0;
   background: transparent;
-  color: inherit;
+  color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
-  padding: 6px;
-  width: 28px;
-  height: 28px;
+  padding: 0;
+  width: calc(26px + var(--dsh-content-font-delta, 0px));
+  height: calc(26px + var(--dsh-content-font-delta, 0px));
   border-radius: var(--dsw-radius-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   transition:
     background-color 140ms ease,
+    color 140ms ease,
     transform 100ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 120ms ease;
 }
 
 .action:hover:not([aria-disabled="true"]) {
   background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
 }
 
 .action:active:not([aria-disabled="true"]) {
@@ -35,8 +37,8 @@
 }
 
 .action svg {
-  width: 15px;
-  height: 15px;
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
 }
 
 @media (pointer: coarse) {

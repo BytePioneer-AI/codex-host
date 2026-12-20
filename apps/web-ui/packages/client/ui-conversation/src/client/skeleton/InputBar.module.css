@@ -54,6 +54,7 @@
   display: flex;
   flex-direction: column;
   width: 100%;
+  min-width: 0;
   max-width: var(--dsh-composer-card-max-width);
 }
 
@@ -68,10 +69,12 @@
   margin-inline: 14px;
   padding: 6px 12px 22px;
   margin-bottom: -16px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
+  border: 0.5px solid var(--dsw-specific-input-tray-border);
   border-bottom: 0;
-  border-radius: var(--radius-tray, 16px) var(--radius-tray, 16px) 0 0;
-  background: var(--composer-tray, var(--dsw-alias-bg-layer-1));
+  border-radius: var(--radius-tray, var(--dsw-radius-xl)) var(--radius-tray, var(--dsw-radius-xl)) 0
+    0;
+  corner-shape: round;
+  background: var(--composer-tray, var(--dsw-specific-input-tray));
   -webkit-user-select: none;
   user-select: none;
 }
@@ -80,17 +83,20 @@
   box-sizing: border-box;
   position: relative; /* overlay anchor positioning context */
   z-index: 1;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 10px;
   width: 100%;
+  min-width: 0;
   max-width: var(--dsh-composer-card-max-width);
   padding-top: 10px;
   border: 0;
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l2);
+  --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke);
   border-radius: var(--radius-composer, 24px);
+  corner-shape: round;
   background: var(--composer-surface, var(--dsw-specific-input-major));
-  box-shadow: var(--dsw-elevation-soft);
+  box-shadow: var(--dsw-elevation-composer);
   transition: box-shadow var(--dsw-duration-fast) var(--dsw-ease-out);
   font-size: var(--dsh-content-font-size, 14px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
@@ -98,9 +104,8 @@
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
 
-:global(body[data-ds-dark-theme])
-  .card:not(.cardWorkspaceTrigger):not(.cardWorkspaceFileDrop):focus-within {
-  --dsw-elevation-stroke-color: var(--dsw-alias-border-l3);
+.card:not(.cardWorkspaceTrigger):not(.cardWorkspaceFileDrop):focus-within {
+  --dsw-elevation-stroke-color: var(--dsw-specific-input-stroke-focus);
 }
 
 /* Keep the draft, its mirror, and its backdrop at the same mobile size. */
@@ -118,6 +123,7 @@
   :global([data-phone]) .card {
     background: transparent;
     box-shadow: none;
+    transition: none;
   }
 
   :global(body[data-codexhost-wallpaper]) .card::before,
@@ -127,12 +133,13 @@
     inset: 0;
     z-index: -1;
     border-radius: inherit;
+    corner-shape: round;
     background: color-mix(in srgb, var(--dsw-specific-input-major) 60%, transparent);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
     box-shadow:
       inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-bg-layer-3) 65%, transparent),
-      var(--dsw-elevation-soft),
+      var(--dsw-elevation-composer),
       0 8px 24px -12px var(--dsw-alias-bg-mask-2);
     pointer-events: none;
   }
@@ -152,7 +159,7 @@
   :global(body[data-codexhost-wallpaper]) .card,
   :global([data-phone]) .card {
     background: var(--dsw-specific-input-major);
-    box-shadow: var(--dsw-elevation-soft);
+    box-shadow: var(--dsw-elevation-composer);
   }
 
   :global(body[data-codexhost-wallpaper]) .card::before,
@@ -204,7 +211,7 @@
 
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent),
-    var(--dsw-elevation-soft);
+    var(--dsw-elevation-composer);
 }
 
 .cardWorkspaceFileDrop::after {

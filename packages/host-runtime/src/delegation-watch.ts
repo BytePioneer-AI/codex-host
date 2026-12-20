@@ -237,7 +237,7 @@ function noticeNote(watch: Watch, graceMs: { local: number; remote: number }): s
       const rearm = watch.interactionId
         ? `run \`${watchCommand([...new Set([...skipped, watch.interactionId])])}\`. Add \`--skip-question <id>\` for each other Question that \`thread read\` shows the user still needs to answer.`
         : `run \`${afterAnswer}\` after they answer.`;
-      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}'. The user can see and answer it in that Thread, so do not ask the user the same Question again in a message or with a tool. If the task or earlier user replies already determine the answer, use 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>' and run \`${afterAnswer}\` again. Otherwise, briefly tell the user the Question is waiting there and ${rearm}`;
+      return `Waiting for an answer${request}. Read the current Question with 'codexhost thread read ${ref}'. Answer it yourself with 'codexhost thread answer ${answerTarget} --interaction <id> --answers-file <file>' and run \`${afterAnswer}\` again whenever the task, context, or reasonable technical judgment is enough to proceed. Only when it genuinely requires the user's own decision or additional authorization, do not ask the user the same Question again in a message or with a tool (they can already see and answer it in that Thread); briefly tell the user it is waiting there and ${rearm}`;
     }
     case "timedOut":
       return `Not stopped after ${duration(watch.timeoutMs)}; run 'codexhost thread watch' again to keep waiting.`;

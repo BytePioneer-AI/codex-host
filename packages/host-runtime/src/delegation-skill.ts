@@ -112,15 +112,17 @@ You can also leave it running. A watch notification
 reports execution state only; read the Thread before judging or reporting its
 work. Only when debugging needs the full Thread, export it to a file.
 
-For a pending question, read the Thread. The user sees a child's pending
-Question in that Thread and can answer it there, so
-do not ask the user the same Question again with your own question tool.
-Answer it only when the task or the user's earlier replies already decide it;
-follow the answer command's help. Questions requiring the user's decision or
-additional authorization belong to the user. In that case tell the user briefly
-that it is waiting in that Thread, then watch it again past that Question as the
-notification or the watch help shows, so you learn when it continues.
+For a pending question, read the Thread. Handle routine or technical questions
+yourself with the answer command whenever the task, context, or reasonable
+judgment is enough to proceed; follow the answer command's help.
 After answering, read or watch again; submission does not prove completion.
+Only questions genuinely requiring the user's own decision or
+additional authorization belong to the user: since the user can already see
+and answer a child's pending Question in that Thread,
+do not ask the user the same Question again with your own question tool.
+Tell the user briefly that it is waiting in that Thread, then watch it again
+past that Question as the notification or the watch help shows, so you learn
+when it continues.
 
 Report the result returned by read or a completed wait, together with the target
 agent, status, and a labeled task link. Keep internal tracking IDs in tool calls.

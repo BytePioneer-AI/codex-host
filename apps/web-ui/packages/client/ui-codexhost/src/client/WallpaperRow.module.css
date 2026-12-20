@@ -245,6 +245,10 @@
     align-items: stretch;
   }
 
+  .opacityRow .text {
+    flex: auto;
+  }
+
   .sliderWrap {
     flex: auto;
     width: 100%;

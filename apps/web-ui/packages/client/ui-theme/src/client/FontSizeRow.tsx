@@ -46,7 +46,7 @@ export function FontSizeRow({ t, setFontSize, useStore }: FontSizeRowComponentPr
         decreaseLabel={t("fontSize.decrease")}
         increaseLabel={t("fontSize.increase")}
         onValueChange={(next) => {
-          if (next !== null) setFontSize(next);
+          if (next !== null) setFontSize(Math.round(next));
         }}
       />
     </div>

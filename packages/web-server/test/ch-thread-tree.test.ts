@@ -604,6 +604,37 @@ it("projects the archive descendant count across archived bridges, limited pages
   );
 });
 
+it("updates an existing Fork parent's archive count when a direct load discovers the Fork", async (t) => {
+  const { host, add, list, call } = fixture(t);
+  nativeCodex(host);
+  add("root");
+  const fork = add("native-fork");
+  fork.forkedFromId = "root";
+  host.pageIds = new Set(["root"]);
+  const first = await list();
+  assert.equal(
+    first.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    0,
+  );
+  const before = await call<{ values: Record<string, unknown> }>("session/projections", {
+    sessionId: "root",
+  });
+  assert.equal(before.values.threadTreeArchiveDescendantCount, 0);
+  await call("session/list", { sessionId: fork.id });
+  const after = await call<{ values: Record<string, unknown> }>("session/projections", {
+    sessionId: "root",
+  });
+  assert.equal(after.values.threadTreeArchiveDescendantCount, 1);
+  host.pageIds = undefined;
+  const refreshed = await list();
+  assert.equal(
+    refreshed.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    1,
+  );
+});
+
 it("includes discovered unpinned local Codex Fork descendants in tree-scoped archives", async (t) => {
   const { host, add, list, call, mutations } = fixture(t);
   nativeCodex(host);

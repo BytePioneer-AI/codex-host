@@ -971,6 +971,7 @@ export class ChSessions {
     this.workspaces.setReferenceArchives([...localArchives].sort());
     const descendantCounts = this.computeDescendantCounts(localArchives);
     const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
+    this.publishArchiveCountUpdates(members.keys(), localArchives);
     const workspaceItems = await timing.measure("summaries", () =>
       Promise.all(
         [...rows.values()]
@@ -1384,6 +1385,45 @@ export class ChSessions {
       for (const sink of this.controls)
         sink.push({ type: "projection", sessionId: row.id, key, value, seq });
     return seq;
+  }
+
+  /**
+   * Refresh catalog projections for rows whose archive reachability changed,
+   * walking delegation and discovered Fork parents so already-sent Fork-parent
+   * counts (including a cached 0) advance when a new row is discovered.
+   */
+  private publishArchiveCountUpdates(
+    seedIds: Iterable<string>,
+    archivedOverride?: ReadonlySet<string>,
+  ): void {
+    const counts = this.computeDescendantCounts(archivedOverride);
+    const archiveCounts = this.computeArchiveDescendantCounts(archivedOverride);
+    const forkParents = this.archiveForkParents();
+    const stack = [...seedIds];
+    const visited = new Set<string>();
+    while (stack.length > 0) {
+      const id = stack.pop()!;
+      if (visited.has(id)) continue;
+      visited.add(id);
+      const delegationParent = this.tree.parent(id);
+      const forkParent = forkParents[id];
+      const parent =
+        delegationParent && delegationParent !== id
+          ? delegationParent
+          : forkParent && forkParent !== id
+            ? forkParent
+            : null;
+      if (parent !== null && !visited.has(parent)) stack.push(parent);
+      const row = this.rows.get(id);
+      if (!row) continue;
+      const key = this.catalogKey(row, counts, archiveCounts);
+      if (this.publishedCatalog?.get(id) === key) continue;
+      this.threads
+        .view(id)
+        ?.log.setProjection("threadTreeArchiveDescendantCount", archiveCounts.get(id) ?? 0);
+      this.publishedCatalog?.set(id, key);
+      if (this.controls.size > 0) this.publishDroppedCatalog(row, counts, archiveCounts);
+    }
   }
   private async publishCatalogChanges(
     timing: SessionListTiming,
@@ -3464,6 +3504,7 @@ export class ChSessions {
         });
         const counts = this.computeDescendantCounts();
         const archiveCounts = this.computeArchiveDescendantCounts();
+        this.publishArchiveCountUpdates([thread.id, ...direct.keys()]);
         // Catalog/organization refreshes reconcile project grouping for these retained rows.
         return {
           items: await Promise.all(

@@ -127,7 +127,7 @@ export class RoomFeedbackService {
     )
       return { status: "unavailable" };
     const snippet = await verifyFeedbackDiff(root, selection);
-    if (!snippet) return { status: "stale" };
+    if (snippet === null) return { status: "stale" };
     preview.message = [
       "Feedback on: " + preview.deliverable,
       branch + " · " + file + ":" + lineStart + "–" + lineEnd + " (" + scope + ", " + side + ")",

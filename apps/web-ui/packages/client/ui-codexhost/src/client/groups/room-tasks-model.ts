@@ -8,6 +8,7 @@ import {
   type RoomTaskDraft,
   type RoomTasksResult,
 } from "@codexhost/shared-contracts";
+import { matchesSenderFilter } from "./sender-filter.ts";
 
 export const ROOM_TASK_STATUS_KEYS = [
   "waiting",
@@ -49,6 +50,8 @@ export interface RoomTaskView {
   readonly ownerName: string | null;
   readonly ownerThreadId: string;
   readonly ownerMissing: boolean;
+  /** The recorded owner Thread still belongs to a seat in the room, even when that seat is muted. */
+  readonly canOpenOwnerThread: boolean;
   readonly sourceSeq: number;
   readonly reason: string | undefined;
   readonly evidence: string | undefined;
@@ -101,16 +104,56 @@ export function classifyRoomTasksFailure(error: unknown): "unsupported" | "faile
     typeof error === "object" && error !== null && "code" in error
       ? (error as { code?: unknown }).code
       : undefined;
+  // A coded reply is decided by its code alone: "Task not found" (-32602) is a failed request,
+  // not a Host without room Tasks.
+  if (typeof code === "number") return code === -32601 || code === 404 ? "unsupported" : "failed";
   const message = error instanceof Error ? error.message : String(error);
-  if (code === -32601 || code === 404) return "unsupported";
-  if (/not found|method unavailable|unknown method|HTTP 404/iu.test(message)) return "unsupported";
+  if (/method not found|method unavailable|unknown method|HTTP 404/iu.test(message)) {
+    return "unsupported";
+  }
   return "failed";
+}
+
+/** Where a task's source message is, so "not shown" is not reported as "not loaded". */
+export function roomTaskSourceRevealTarget(
+  message: GroupMessage | undefined,
+  selectedSenderIds: ReadonlySet<string>,
+): "unloaded" | "filtered" | "loaded" {
+  if (message === undefined) return "unloaded";
+  return matchesSenderFilter(message, selectedSenderIds) ? "loaded" : "filtered";
+}
+
+export interface RoomTasksMutationGate {
+  /** Claim the single mutation slot; null while another mutation of this room session runs. */
+  begin(): number | null;
+  isCurrent(token: number): boolean;
+  /** Release the slot; false when the token belongs to an earlier room session. */
+  end(token: number): boolean;
+  /** Start a new room session; every earlier token becomes stale. */
+  reset(): void;
+}
+
+export function createRoomTasksMutationGate(): RoomTasksMutationGate {
+  let issued = 0;
+  let active: number | null = null;
+  return {
+    begin: () => (active === null ? (active = ++issued) : null),
+    isCurrent: (token) => active === token,
+    end: (token) => {
+      if (active !== token) return false;
+      active = null;
+      return true;
+    },
+    reset: () => {
+      active = null;
+    },
+  };
 }
 
 export function parseRoomTaskPaths(text: string): string[] {
   const seen = new Set<string>();
   const paths: string[] = [];
-  for (const raw of text.split(/[\n,]/u)) {
+  for (const raw of text.split(/\r?\n/u)) {
     const value = raw.trim();
     if (value.length === 0 || seen.has(value)) continue;
     seen.add(value);
@@ -210,7 +253,9 @@ export function roomTaskActions(
         (task.status === "stopped" && !uncertainStop && attempt?.status !== "completed")),
     canRefresh:
       !blocked && (uncertainStop || ["running", "needsInput", "unknown"].includes(task.status)),
-    canStop: !blocked && !["unknown", "done", "stopped"].includes(task.status),
+    // Stopping only ends tracking, so it is offered for an unknown dispatch too. The attempt stays
+    // unresolved, which keeps Start and Edit closed until a Refresh settles it.
+    canStop: !blocked && !["done", "stopped"].includes(task.status),
     canAccept: !blocked && task.status === "review",
     canEdit: !blocked && !uncertainStop && EDITABLE_STATUSES.has(task.status),
     ownerMissing: options.ownerMissing,
@@ -259,6 +304,10 @@ export function deriveRoomTasksView(
         ownerName: ownerMissing ? null : (owner?.displayName ?? null),
         ownerThreadId: task.ownerThreadId,
         ownerMissing,
+        canOpenOwnerThread:
+          owner !== undefined &&
+          owner.status !== "removed" &&
+          owner.threadId === task.ownerThreadId,
         sourceSeq: task.sourceSeq,
         reason: task.reason ?? attempt?.reason,
         evidence: task.evidence ?? attempt?.evidence,

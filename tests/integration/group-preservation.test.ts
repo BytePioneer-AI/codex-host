@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -56,7 +56,7 @@ function startHost(store: GroupRoomStore) {
     busy.delete(member.threadId);
     host.threadIdle(member.threadId);
   }
-  return { host, busy, starts, idle, notifications };
+  return { host, busy, starts, idle, notifications, errors };
 }
 
 async function diskStore() {
@@ -73,7 +73,7 @@ async function diskStore() {
     await store.initialize();
     return store;
   }
-  return { store, reopen };
+  return { store, reopen, directory };
 }
 
 async function queuedRoom() {
@@ -211,8 +211,10 @@ function pressureStore(): GroupRoomStore {
   };
   return {
     listGroupRooms: async () => structuredClone([...rooms.values()]),
+    listGroupRoomsStrict: async () => structuredClone([...rooms.values()]),
     listGroupRoomIds: async () => [...rooms.keys()],
     getGroupRoom: async (id) => structuredClone(rooms.get(id) ?? null),
+    getGroupRoomStrict: async (id) => structuredClone(rooms.get(id) ?? null),
     saveGroupRoom: async (room) => {
       rooms.set(room.roomId, structuredClone(room));
       return room;
@@ -327,10 +329,11 @@ it("evicts the oldest pending notification and releases retained ones without a 
 it.each([
   { startup: "warm", unrelated: 2048 },
   { startup: "cold", unrelated: 4097 },
+  { startup: "partial", unrelated: 2048 },
 ])(
   "keeps direct replies out of the group after $unrelated unrelated detachments on a $startup Host",
   async ({ startup, unrelated }) => {
-    const { store, reopen } = await diskStore();
+    const { store, reopen, directory } = await diskStore();
     const detached = groupMember("writer", { showInSidebar: false });
     const observer = groupMember("observer");
     const { roomId } = await store.saveGroupRoom(groupRoom([detached, observer]));
@@ -351,15 +354,25 @@ it.each([
 
     // Direct input can precede the first room listing on a restarted Host.
     let runtime = initial;
-    if (startup === "cold") {
+    const file = path.join(directory, "groups", roomId + ".json");
+    const saved = await readFile(file);
+    if (startup !== "warm") {
       initial.host.close();
+      if (startup === "partial") await writeFile(file, "{");
       runtime = startHost(await reopen());
+      if (startup === "partial") expect((await runtime.host.list()).rooms).toEqual([]);
     }
     const { host, notifications, starts } = runtime;
     host.clearStickyReply(detached.threadId);
     for (let i = 0; i < unrelated - 1; i++) host.clearStickyReply(`other-${i}`);
     expect(host.classifyTurnNotification(detached.threadId, "before")).toEqual({ kind: "none" });
     host.clearStickyReply("overflow");
+    if (startup === "partial") {
+      await vi.waitFor(() => expect(runtime.errors).toHaveLength(1));
+      runtime.errors.splice(0, 1);
+      await writeFile(file, saved);
+      await host.list();
+    }
     if (startup === "cold") await host.list();
     const classification = host.classifyTurnNotification(detached.threadId, "direct");
     host.turnCompleted(detached.threadId, "direct", () => "private 1:1 answer");

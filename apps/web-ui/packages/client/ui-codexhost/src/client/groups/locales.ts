@@ -807,6 +807,8 @@ export const en = {
   "tasks.evidencePlaceholder": "Evidence for the completion check",
   "tasks.reason": "Reason",
   "tasks.sourceMissing": "Load earlier messages to open #{seq}.",
+  "tasks.sourceFiltered":
+    "Message #{seq} is hidden by the sender filter. Clear the filter to open it.",
   "tasks.status.waiting": "Waiting",
   "tasks.status.ready": "Ready",
   "tasks.status.running": "Running",
@@ -823,6 +825,9 @@ export const en = {
   "tasks.error.selfDependency": "A task cannot depend on itself.",
   "tasks.error.invalid": "Check the task fields.",
   "tasks.error.submit": "Couldn’t save the task.",
+  "tasks.missingDependency": "Unavailable task {id}. Uncheck to remove.",
+  "tasks.error.stale":
+    "The task list changed. Copy your edits, then reopen the task to review the latest version.",
 } as const;
 
 export type GroupsLocaleKey = keyof typeof en;
@@ -1601,6 +1606,7 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "tasks.evidencePlaceholder": "用于完成验收的证据",
   "tasks.reason": "原因",
   "tasks.sourceMissing": "请加载更早的消息以打开 #{seq}。",
+  "tasks.sourceFiltered": "消息 #{seq} 已被发送者筛选隐藏，清除筛选后即可打开。",
   "tasks.status.waiting": "等待中",
   "tasks.status.ready": "就绪",
   "tasks.status.running": "进行中",
@@ -1617,6 +1623,8 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "tasks.error.selfDependency": "任务不能依赖自身。",
   "tasks.error.invalid": "请检查任务字段。",
   "tasks.error.submit": "无法保存任务。",
+  "tasks.missingDependency": "任务 {id} 已不可用。取消勾选可移除。",
+  "tasks.error.stale": "任务列表已发生变化。请先复制你的修改，再重新打开任务查看最新版本。",
 };
 
 export function groupMarkdownLabels(t: TranslateNS<"codexhostGroups">): MarkdownLabels {

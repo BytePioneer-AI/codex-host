@@ -27,10 +27,12 @@ export interface Observation {
 export const REASONS = {
   orphaned: "The Host stopped before the dispatch receipt was saved",
   noReceipt: "No dispatch receipt was recorded for this attempt",
+  ownerUnconfirmed: "Task not sent because the owner seat and Thread could not be confirmed",
   unconfirmed: "Send did not confirm the owner Turn",
   sendUnknown: "Dispatch outcome unknown; refresh before deciding to retry",
   wrongThread: "Read returned a different Thread",
   wrongHost: "Read returned a different Host",
+  folderMissing: "The owner Thread's folder could not be confirmed",
   folderChanged: "The owner Thread now uses a different folder than the dispatched step",
   turnMissing: "The recorded Turn was not found in the owner Thread",
   turnFailed: "Turn failed",
@@ -83,11 +85,17 @@ function errorCode(error: unknown): string {
   return error instanceof DelegationControlError ? error.code : "UNKNOWN";
 }
 
+export function notStarted(attempt: RoomTaskAttempt, reason: string): Observation {
+  return { attempt: { ...attempt, status: "failed", reason }, status: "failed", reason };
+}
+
 /** Classify a failed send: a known refusal is a verified failure, anything else is unknown. */
 export function sendFailure(attempt: RoomTaskAttempt, error: unknown): Observation {
-  if (error instanceof DelegationControlError && KNOWN_REFUSALS.has(error.code)) {
-    const reason = `The owner Thread refused the task (${error.code})`;
-    return { attempt: { ...attempt, status: "failed", reason }, status: "failed", reason };
+  if (
+    error instanceof DelegationControlError &&
+    (error.details?.notStarted === true || KNOWN_REFUSALS.has(error.code))
+  ) {
+    return notStarted(attempt, `The owner Thread refused the task (${error.code})`);
   }
   return unresolved(attempt, REASONS.sendUnknown);
 }
@@ -113,8 +121,8 @@ export function reconcile(
   if ((snapshot.hostId ?? LOCAL_HOST_ID) !== attempt.hostId) {
     return unresolved(attempt, REASONS.wrongHost);
   }
-  if (attempt.cwd !== undefined && snapshot.cwd !== undefined && snapshot.cwd !== attempt.cwd) {
-    return unresolved(attempt, REASONS.folderChanged);
+  if (attempt.cwd !== undefined && snapshot.cwd !== attempt.cwd) {
+    return unresolved(attempt, snapshot.cwd ? REASONS.folderChanged : REASONS.folderMissing);
   }
   const current = snapshot.turn?.turnId === attempt.turnId ? snapshot.turn : undefined;
   const turnStatus: DelegationThreadStatus | undefined =

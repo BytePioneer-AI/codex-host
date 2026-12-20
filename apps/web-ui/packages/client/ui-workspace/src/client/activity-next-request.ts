@@ -55,7 +55,12 @@ function visitPendingCandidates(
     const status = statuses.get(node.id);
     const pending = status?.pendingInteraction;
     const kind = asPendingKind(pending?.kind);
-    if (pending?.sessionId === node.id && kind !== undefined && isPendingSessionReachable(node)) {
+    if (
+      pending?.sessionId === node.id &&
+      !("review" in pending && pending.review !== undefined) &&
+      kind !== undefined &&
+      isPendingSessionReachable(node)
+    ) {
       into.push({
         sessionId: node.id,
         kind,

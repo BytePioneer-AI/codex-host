@@ -14,12 +14,12 @@
   color: var(--dsw-alias-label-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--dsw-font-xs-13-font-size);
 }
 .hint {
   overflow-wrap: anywhere;
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--dsw-font-xs-13-font-size);
   line-height: 1.5;
   color: var(--dsw-alias-label-secondary);
 }
@@ -35,10 +35,11 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 12px;
-  background: var(--dsw-alias-bg-layer-1);
+  padding-block: 8px;
+}
+
+.card + .card {
+  border-top: 1px solid var(--dsw-alias-border-l1);
 }
 
 .cardHeader {
@@ -54,7 +55,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--dsw-font-xs-13-font-size);
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
@@ -67,14 +68,14 @@
 }
 
 .label {
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
 }
 
 .fieldHint {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 1.4;
   color: var(--dsw-alias-label-secondary);
 }
@@ -85,11 +86,11 @@
   min-width: 0;
   box-sizing: border-box;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 10px;
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
   font: inherit;
-  font-size: 14px;
+  font-size: var(--dsw-font-s-14-font-size);
   line-height: 1.4;
 }
 
@@ -134,10 +135,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px;
-  border-radius: 12px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-layer-1));
+  padding-block: 8px;
 }
 
 .metaRow {
@@ -148,7 +146,7 @@
 }
 
 .metaLabel {
-  font-size: 11.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 600;
   color: var(--dsw-alias-label-secondary);
   text-transform: uppercase;
@@ -160,7 +158,7 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-  font-size: 12.5px;
+  font-size: var(--dsw-font-xs-13-font-size);
   font-variant-ligatures: none;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-primary);
@@ -168,7 +166,7 @@
 
 .warning {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--dsw-font-xs-13-font-size);
   line-height: 1.45;
   color: var(--dsw-alias-label-primary);
   border-inline-start: 3px solid var(--dsw-alias-status-warning, #b7791f);
@@ -177,7 +175,7 @@
 
 .error {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--dsw-font-xs-13-font-size);
   line-height: 1.45;
   color: color-mix(
     in srgb,
@@ -209,9 +207,9 @@
 }
 
 .issue {
-  font-size: 11.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: var(--dsw-radius-pill);
   background: color-mix(in srgb, var(--dsw-alias-status-danger, #c53030) 12%, transparent);
   color: color-mix(
     in srgb,
@@ -221,7 +219,7 @@
 }
 
 .status {
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   font-weight: 600;
 }
 
@@ -250,7 +248,7 @@
   background: none;
   color: var(--dsw-alias-brand-primary);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--dsw-font-xs-13-font-size);
   cursor: pointer;
   text-decoration: underline;
 }
@@ -258,7 +256,7 @@
 .linkButton:focus-visible {
   outline: none;
   box-shadow: var(--dsw-focus-ring-default);
-  border-radius: 6px;
+  border-radius: var(--dsw-radius-sm);
 }
 
 .footer {
@@ -275,13 +273,14 @@
 
   .input,
   .textarea {
-    font-size: 16px;
+    font-size: var(--dsw-font-base-16-font-size);
   }
 }
 
 @media (pointer: coarse) {
   .input,
   .linkButton,
+  .cardHeader :global(button),
   .footer :global(button),
   .toolbar :global(button) {
     min-height: 44px;

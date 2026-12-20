@@ -586,6 +586,26 @@ function retainedError(error: unknown, worktree: DelegationWorktree): Delegation
   );
 }
 
+/**
+ * The branch is created at `base`, but another actor can move it before the checkout. Verify the
+ * commit actually checked out; on any mismatch or doubt the child must not start. The error marks
+ * `childNotStarted` so callers can report a retained checkout whose Thread never ran.
+ */
+export async function assertWorktreeHead(worktreePath: string, base: string): Promise<void> {
+  const head = await git(worktreePath, [
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    "HEAD^{commit}",
+  ]).catch(() => undefined);
+  if (head !== base)
+    throw new DelegationControlError(
+      "INVALID_ARGUMENT",
+      `Worktree HEAD ${head ?? "could not be read"} does not match the expected base ${base}`,
+      { childNotStarted: true },
+    );
+}
+
 async function checkoutWorktreeInExistingRepo(
   root: string,
   input: {
@@ -666,6 +686,7 @@ async function checkoutWorktreeInExistingRepo(
       worktree.path,
       input.branch,
     ]);
+    await assertWorktreeHead(worktree.path, base);
     return worktree;
   } catch (error) {
     if (branchCreated) {

@@ -9,6 +9,7 @@ import type {
   WebGitCommitFilesResult,
   WebGitDiffResult,
 } from "@codexhost/shared-contracts";
+import type { RoomFeedbackReceipt } from "./room-feedback-model.ts";
 
 export type {
   GitCommitNode,
@@ -114,6 +115,7 @@ export interface GitDiffViewProps {
   readonly onModeChange: (mode: "unified" | "split") => void;
   readonly onForceLoad?: () => void;
   readonly onSendCommentToChat?: (comment: GitDiffCommentPayload) => void;
+  readonly onFeedbackReceipt: (receipt: RoomFeedbackReceipt) => void;
   readonly onBack?: () => void;
   readonly compactHeader?: boolean;
   readonly headSha?: string;

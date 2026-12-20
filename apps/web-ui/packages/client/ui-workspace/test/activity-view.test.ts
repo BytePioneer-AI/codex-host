@@ -107,6 +107,7 @@ function makeStatuses(
         running?: boolean;
         completionUnread?: boolean;
         pendingKind?: "approval" | "plan-review" | "question";
+        review?: readonly unknown[];
         key?: string;
         pendingSince?: number;
       }
@@ -125,6 +126,7 @@ function makeStatuses(
           ? undefined
           : ({
               kind: entry.pendingKind,
+              review: entry.review,
               key: entry.key ?? `key:${key}`,
               sessionId: id,
             } as SessionStatus["pendingInteraction"]),
@@ -1397,10 +1399,12 @@ describe("activity next request", () => {
   it("prefers an explicit pending timestamp over session updatedAt", () => {
     const list = makeList([
       makeSession("parent", { updatedAt: 1000 }),
+      makeSession("history", { parent: "parent", updatedAt: 10 }),
       makeSession("newer-session", { parent: "parent", updatedAt: 900 }),
       makeSession("older-session", { parent: "parent", updatedAt: 100 }),
     ]);
     const statuses = makeStatuses({
+      history: { pendingKind: "question", review: [], pendingSince: 10 },
       "newer-session": { pendingKind: "question", key: "q-new", pendingSince: 50 },
       "older-session": { pendingKind: "approval", key: "a-old", pendingSince: 80 },
     });

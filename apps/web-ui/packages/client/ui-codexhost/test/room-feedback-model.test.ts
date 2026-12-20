@@ -14,6 +14,7 @@ import {
   classifyRoomFeedbackFailure,
   createRoomFeedbackFlowState,
   deriveRoomFeedbackPreviewView,
+  finishRoomFeedbackSend,
   isRoomFeedbackEligibleDiff,
   normalizeHeadSha,
   resolveRoomFeedbackIdentity,
@@ -22,6 +23,7 @@ import {
   roomFeedbackSelectionKey,
   shouldAutoResubmitRoomFeedback,
   shouldClearRoomFeedback,
+  type RoomFeedbackReceipt,
 } from "../src/client/git/room-feedback-model.ts";
 
 const headSha = "a".repeat(40);
@@ -41,6 +43,8 @@ function diff(partial: Partial<WebGitDiffResult> = {}): WebGitDiffResult {
     additions: 1,
     deletions: 1,
     patch,
+    oldContent: "old\n",
+    newContent: "new\n",
     ...partial,
   };
 }
@@ -55,6 +59,16 @@ const source = {
 const identity = resolveRoomFeedbackIdentity(source)!;
 
 describe("room feedback eligibility", () => {
+  it("requires file line numbers even when a patch contains a valid hunk", () => {
+    const offsetPatch = "@@ -80 +80 @@\n-old\n+new\n";
+    const fallback = diff({ patch: offsetPatch, oldContent: undefined, newContent: undefined });
+    expect(resolveRoomFeedbackIdentity({ ...source, diff: fallback })).toBeUndefined();
+    const added = diff({ status: "added", oldContent: undefined });
+    const deleted = diff({ status: "deleted", newContent: undefined });
+    expect(isRoomFeedbackEligibleDiff({ ...source, diff: added })).toBe(true);
+    expect(isRoomFeedbackEligibleDiff({ ...source, diff: deleted })).toBe(true);
+  });
+
   it("offers draft only for staged, unstaged, or head tracked text diffs", () => {
     expect(isRoomFeedbackEligibleDiff(source)).toBe(true);
     expect(isRoomFeedbackEligibleDiff({ ...source, diff: diff({ scope: "staged" }) })).toBe(true);
@@ -152,6 +166,52 @@ describe("room feedback preview and send flow", () => {
     expect(view.rangeLabel).toBe("L4–L6");
     expect(view.path).toBe("src/app.ts");
   });
+
+  it.each([
+    ["sent", "replacement", "replacement"],
+    ["unknown", "replacement", "replacement"],
+    ["timeout", "replacement", "replacement"],
+    ["sent", "original", "closed"],
+    ["unknown", "original", "blocked"],
+  ] as const)(
+    "reports %s to the workbench with the %s draft active",
+    async (outcome, activeDraft, expected) => {
+      const previewing = beginRoomFeedbackPreview(createRoomFeedbackFlowState(), {
+        identityKey: roomFeedbackIdentityKey(identity),
+        selectionKey: "original",
+      });
+      const sending = beginRoomFeedbackSend(
+        applyRoomFeedbackPreviewResult(previewing, previewResult),
+      );
+      const receipts: RoomFeedbackReceipt[] = [];
+      const request = Promise.withResolvers<RoomFeedbackResult>();
+      let draft = "original";
+      const completion = finishRoomFeedbackSend(sending, request.promise, {
+        onReceipt: (receipt) => receipts.push(receipt),
+        isCurrent: () => draft === "original",
+        onSent: () => {
+          draft = "closed";
+        },
+        onBlocked: () => {
+          draft = "blocked";
+        },
+      });
+      draft = activeDraft;
+      if (outcome === "timeout") request.reject(new Error("timeout"));
+      else if (outcome === "unknown") request.resolve({ status: "unknown" });
+      else request.resolve({ status: "sent", threadId: previewResult.threadId, turnId: "turn-1" });
+      await completion;
+      expect(draft).toBe(expected);
+      expect(receipts).toEqual([
+        {
+          status: outcome === "sent" ? "sent" : "unknown",
+          owner: "Ada",
+          path: "src/app.ts",
+          rangeLabel: "L4–L6",
+        },
+      ]);
+    },
+  );
 
   it("sends once, ignores duplicates, and never auto-resubmits a lost acknowledgment", () => {
     const identityKey = roomFeedbackIdentityKey(identity);

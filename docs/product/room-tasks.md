@@ -9,6 +9,8 @@ In a local Web session, open a Group Chat as its authenticated local owner. The 
 3. Save. Open **Tasks** in the room header to check the owner, source message and prerequisites. A task does not change the room leader. A member may have one unfinished task in the room.
 4. Select **Start** when ready. Only the saved instructions and task references go to the owner's existing Thread. A prerequisite counts as complete after acceptance. A newly ready task waits for its own Start.
 
+At 64 tasks, creating a task moves one eligible finished task into the room’s on-disk archive. A task stays on the board if another task needs it or an attempt is unresolved. The archive retains history and evidence for up to 256 tasks. Archived tasks are excluded from the board and feedback matching. If the archive is full or no task can move safely, creation stops without deleting history.
+
 ## Check the outcome
 
 **Refresh** checks the recorded attempt. Expand its history to see the Host, Thread, Turn and reason. Open the owner's Thread to inspect the result. A completed Turn goes to **Review**. Choose **Accept** and enter evidence to mark it **Done**. Keep evidence suitable for the room. Private responses are not copied into task history.

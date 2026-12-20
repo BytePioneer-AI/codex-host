@@ -86,6 +86,7 @@ import {
   matchesSenderFilter,
   serializeSenderFilterKey,
 } from "./sender-filter.ts";
+import { roomTaskSourceRevealTarget } from "./room-tasks-model.ts";
 import type { GroupStore } from "./store.ts";
 import { useGroupTailHydration } from "./tail-hydration.ts";
 import {
@@ -698,6 +699,7 @@ export const GroupTimeline = memo(function GroupTimeline({
   const replyAnnotationsBySeq = useMemo(() => buildAgentReplyAnnotationsMap(messages), [messages]);
   const lastHandledRevealSeqRef = useRef(0);
   const lastHandledRevealMessageNonceRef = useRef(0);
+  const pendingRevealMessageSeqRef = useRef<number | null>(null);
   const pendingRevealRef = useRef<GroupDraftAnnotation | null>(null);
   const revealHoverTimerRef = useRef<number | null>(null);
   const handleAddSelection = useCallback(
@@ -2185,7 +2187,43 @@ export const GroupTimeline = memo(function GroupTimeline({
 
   useEffect(() => {
     lastHandledRevealMessageNonceRef.current = 0;
+    pendingRevealMessageSeqRef.current = null;
   }, [room.roomId]);
+
+  const scrollToMessageRow = useCallback(
+    (seq: number): boolean => {
+      const scrollEl = scrollRef.current;
+      const row =
+        innerRef.current?.querySelector<HTMLElement>(`[data-group-msg-seq="${String(seq)}"]`) ??
+        null;
+      if (scrollEl === null || row === null) return false;
+      const scrollTopEdge = scrollEl.getBoundingClientRect().top;
+      const targetTop = Math.max(
+        0,
+        scrollEl.scrollTop +
+          row.getBoundingClientRect().top -
+          scrollTopEdge -
+          scrollEl.clientHeight * 0.25,
+      );
+      pendingLiveScrollRef.current = false;
+      pendingUserScrollRef.current = false;
+      pendingRestoreAnchorRef.current = null;
+      resizeAnchorLockRef.current = null;
+      updateFollowingTail(false, { awayFromBottom: true });
+      groupStore.setFollowingTail(room.roomId, false);
+      if (typeof scrollEl.scrollTo === "function") {
+        scrollEl.scrollTo({ top: targetTop, behavior: "smooth" });
+      } else {
+        scrollEl.scrollTop = targetTop;
+      }
+      row.setAttribute("data-group-msg-revealed", "true");
+      window.setTimeout(() => {
+        row.removeAttribute("data-group-msg-revealed");
+      }, 1_400);
+      return true;
+    },
+    [groupStore, room.roomId, updateFollowingTail],
+  );
 
   useEffect(() => {
     if (
@@ -2195,43 +2233,45 @@ export const GroupTimeline = memo(function GroupTimeline({
     ) {
       return;
     }
-    lastHandledRevealMessageNonceRef.current = revealMessageRequest.nonce;
+    pendingRevealMessageSeqRef.current = null;
     const seq = revealMessageRequest.messageSeq;
-    const scrollEl = scrollRef.current;
-    const innerEl = innerRef.current;
-    const row =
-      innerEl?.querySelector<HTMLElement>(`[data-group-msg-seq="${String(seq)}"]`) ?? null;
-    if (scrollEl === null || row === null) {
-      onRevealMessageMissing?.(seq);
+    const target = roomTaskSourceRevealTarget(messageBySeq.get(seq), activeFilterIds);
+    if (target === "filtered" && onClearSenderFilter) {
+      // Keep the request live until the filtered row can mount.
+      onClearSenderFilter();
       return;
     }
-    const scrollTopEdge = scrollEl.getBoundingClientRect().top;
-    const targetTop = Math.max(
-      0,
-      scrollEl.scrollTop + row.getBoundingClientRect().top - scrollTopEdge - scrollEl.clientHeight * 0.25,
-    );
-    pendingLiveScrollRef.current = false;
-    pendingUserScrollRef.current = false;
-    pendingRestoreAnchorRef.current = null;
-    resizeAnchorLockRef.current = null;
-    updateFollowingTail(false, { awayFromBottom: true });
-    groupStore.setFollowingTail(room.roomId, false);
-    if (typeof scrollEl.scrollTo === "function") {
-      scrollEl.scrollTo({ top: targetTop, behavior: "smooth" });
-    } else {
-      scrollEl.scrollTop = targetTop;
+    lastHandledRevealMessageNonceRef.current = revealMessageRequest.nonce;
+    if (scrollToMessageRow(seq)) return;
+    if (target === "filtered") {
+      showToast(t("tasks.sourceFiltered", { seq: String(seq) }));
+      return;
     }
-    row.setAttribute("data-group-msg-revealed", "true");
-    window.setTimeout(() => {
-      row.removeAttribute("data-group-msg-revealed");
-    }, 1_400);
+    if (target === "loaded" && tailHydratingRef.current) {
+      pendingRevealMessageSeqRef.current = seq;
+      flushTailHydration();
+      return;
+    }
+    onRevealMessageMissing?.(seq);
   }, [
-    groupStore,
+    activeFilterIds,
+    flushTailHydration,
+    messageBySeq,
+    onClearSenderFilter,
     onRevealMessageMissing,
     revealMessageRequest,
     room.roomId,
-    updateFollowingTail,
+    scrollToMessageRow,
+    showToast,
+    t,
   ]);
+
+  useLayoutEffect(() => {
+    const seq = pendingRevealMessageSeqRef.current;
+    if (seq === null || tailHydrating) return;
+    pendingRevealMessageSeqRef.current = null;
+    if (!scrollToMessageRow(seq)) onRevealMessageMissing?.(seq);
+  }, [tailHydrating, visibleMessages, scrollToMessageRow, onRevealMessageMissing]);
 
   const effectiveHasLiveEntries =
     hasLiveEntries ??

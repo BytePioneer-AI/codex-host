@@ -3,11 +3,12 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RoomFeedbackSelection } from "@codexhost/shared-contracts";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { verifyFeedbackDiff } from "../src/room-feedback-git.js";
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -66,6 +67,29 @@ function fixture() {
   write("first\nreplacement\ninserted\n" + middle + "updated");
   return { root, git, path, write, select, middle };
 }
+
+it("counts empty context lines with diff.suppressBlankEmpty enabled", async () => {
+  const { root, git, path, write, select } = fixture();
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("XDG_CONFIG_HOME", root);
+  writeFileSync(join(root, ".gitconfig"), "[diff]\n\tsuppressBlankEmpty = true\n");
+  write("first\n\noriginal\n");
+  git("add", "--", path);
+  write("first\n\nreplacement\n");
+  const patch = git("-c", "diff.suppressBlankEmpty=true", "diff", "-U3", "--", path);
+  const selection = { ...select("unstaged"), patch, lineStart: 3, lineEnd: 3 };
+  expect(await verifyFeedbackDiff(root, selection)).toBe("replacement");
+});
+
+it("matches Web Git when the user enables automatic CRLF conversion", async () => {
+  const { root, git, path, write, select, middle } = fixture();
+  vi.stubEnv("HOME", root);
+  vi.stubEnv("XDG_CONFIG_HOME", root);
+  writeFileSync(join(root, ".gitconfig"), "[core]\n\tautocrlf = true\n");
+  write(("first\nreplacement\n" + middle + "last").replaceAll("\n", "\r\n"));
+  const patch = git("-c", "core.autocrlf=true", "diff", "-U3", "--", path);
+  expect(await verifyFeedbackDiff(root, { ...select("unstaged"), patch })).toBe("replacement");
+});
 
 it("rejects branch, HEAD and unstaged drift even when selected lines survive", async () => {
   const { root, git, write, select, middle } = fixture();

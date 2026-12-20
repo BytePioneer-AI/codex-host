@@ -1943,7 +1943,7 @@
   border-radius: var(--dsw-radius-sm, 6px);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 11.5px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   cursor: pointer;
 }
 

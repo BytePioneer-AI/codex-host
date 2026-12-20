@@ -4,12 +4,14 @@ import type { RoomTask, RoomTasksResult } from "@codexhost/shared-contracts";
 import {
   canCreateRoomTask,
   classifyRoomTasksFailure,
+  createRoomTasksMutationGate,
   dependencyWouldCycle,
   deriveRoomTasksView,
   isPublicRoomMessage,
   isRoomTasksSupportedRoomId,
   parseRoomTaskPaths,
   roomTaskActions,
+  roomTaskSourceRevealTarget,
   validateRoomTaskDraft,
 } from "../src/client/groups/room-tasks-model.ts";
 
@@ -79,6 +81,41 @@ describe("room tasks source and host gating", () => {
     expect(isRoomTasksSupportedRoomId("remote:peerhost01")).toBe(false);
     expect(classifyRoomTasksFailure({ code: -32601, message: "Not found" })).toBe("unsupported");
     expect(classifyRoomTasksFailure(new Error("HTTP 500"))).toBe("failed");
+    expect(classifyRoomTasksFailure(new Error("HTTP 404"))).toBe("unsupported");
+  });
+
+  it("keeps Tasks available when a request names a missing task or room", () => {
+    expect(classifyRoomTasksFailure({ code: -32602, message: "Task not found" })).toBe("failed");
+    expect(classifyRoomTasksFailure({ code: -32602, message: "Room not found" })).toBe("failed");
+    expect(
+      classifyRoomTasksFailure({ code: -32000, message: "Room changed. Refresh the task list." }),
+    ).toBe("failed");
+    expect(classifyRoomTasksFailure(new Error("Task not found"))).toBe("failed");
+  });
+
+  it("tells a filtered source message apart from one that is not loaded", () => {
+    const fromUser = { senderType: "user" } as Parameters<typeof roomTaskSourceRevealTarget>[0];
+    expect(roomTaskSourceRevealTarget(undefined, new Set())).toBe("unloaded");
+    expect(roomTaskSourceRevealTarget(undefined, new Set([ownerA]))).toBe("unloaded");
+    expect(roomTaskSourceRevealTarget(fromUser, new Set())).toBe("loaded");
+    expect(roomTaskSourceRevealTarget(fromUser, new Set([ownerA]))).toBe("filtered");
+  });
+});
+
+describe("room tasks stale request protection", () => {
+  it("does not let a reply from an earlier visit release the current mutation", () => {
+    const gate = createRoomTasksMutationGate();
+    const first = gate.begin()!;
+    expect(gate.begin()).toBeNull();
+    // Leave room A, come back, and start a second mutation before the first reply lands.
+    gate.reset();
+    const second = gate.begin()!;
+    expect(gate.isCurrent(first)).toBe(false);
+    expect(gate.end(first)).toBe(false);
+    expect(gate.isCurrent(second)).toBe(true);
+    expect(gate.begin()).toBeNull();
+    expect(gate.end(second)).toBe(true);
+    expect(gate.begin()).not.toBeNull();
   });
 });
 
@@ -145,10 +182,10 @@ describe("room tasks draft validation", () => {
     ).toBe("cycle");
   });
 
-  it("parses optional paths and ignores blanks", () => {
-    expect(parseRoomTaskPaths(" src/a.ts \n\n src/b.ts, src/a.ts ")).toEqual([
+  it("parses one path per line, ignores blanks, and keeps commas inside a path", () => {
+    expect(parseRoomTaskPaths(" src/a.ts \r\n\n docs/a, b.md \n src/a.ts ")).toEqual([
       "src/a.ts",
-      "src/b.ts",
+      "docs/a, b.md",
     ]);
   });
 });
@@ -206,6 +243,51 @@ describe("room tasks actions and labels", () => {
       canEdit: false,
       ownerMissing: false,
     });
+  });
+
+  it("offers stop tracking for an unknown dispatch without reopening start", () => {
+    const options = { readOnly: false, unavailable: false, busy: false, ownerMissing: false };
+    const attempt = {
+      requestId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      ownerId: ownerA,
+      threadId: hostThreadIdSchema.parse("thread-attempt"),
+      hostId: "local",
+      status: "unknown" as const,
+      startedAt: 10,
+    };
+    const unknown = task({ id: taskA, ownerId: ownerA, status: "unknown", attempts: [attempt] });
+    expect(roomTaskActions(unknown, options)).toMatchObject({
+      canStart: false,
+      canRefresh: true,
+      canStop: true,
+      canEdit: false,
+    });
+    expect(roomTaskActions({ ...unknown, status: "stopped" }, options)).toMatchObject({
+      canStart: false,
+      canRefresh: true,
+      canStop: false,
+      canEdit: false,
+    });
+  });
+
+  it("opens the recorded owner Thread for a muted seat but not a removed or replaced one", () => {
+    const result: RoomTasksResult = {
+      roomId,
+      revision: 1,
+      readOnly: false,
+      tasks: [task({ id: taskA, ownerId: ownerA, status: "ready" })],
+    };
+    const derive = (owner: Parameters<typeof deriveRoomTasksView>[1]["members"][number]) =>
+      deriveRoomTasksView(result, { members: [owner] }).tasks[0]!;
+    const muted = derive({ ...member(ownerA, "Ada"), status: "muted" });
+    expect(muted.canOpenOwnerThread).toBe(true);
+    expect(muted.ownerMissing).toBe(true);
+    expect(muted.actions.canStart).toBe(false);
+    expect(derive(member(ownerA, "Ada")).canOpenOwnerThread).toBe(true);
+    expect(derive(member(ownerA, "Ada", "removed")).canOpenOwnerThread).toBe(false);
+    expect(
+      derive({ ...member(ownerA, "Ada"), threadId: "thread-replacement" }).canOpenOwnerThread,
+    ).toBe(false);
   });
 
   it("keeps leader and owner separate and never infers a removed owner from a reused name", () => {

@@ -153,6 +153,7 @@ export function GitDiffView({
   onModeChange,
   onForceLoad,
   onSendCommentToChat,
+  onFeedbackReceipt,
   onBack,
   compactHeader = false,
   headSha,
@@ -446,6 +447,10 @@ export function GitDiffView({
     [onSendCommentToChat],
   );
 
+  const handleCancelComment = () => {
+    setCommentSelection((current) => (current === commentSelection ? null : current));
+  };
+
   // Left/right version headers matching Screenshot 2 (`c9f223e7 path` | `[✓] 当前版本`).
   const leftHeaderLabel = useMemo(() => {
     if (!diff) return "";
@@ -487,6 +492,7 @@ export function GitDiffView({
         identity: feedbackIdentity,
         unsupported: feedbackUnsupported,
         onUnsupported: () => setFeedbackUnsupported(true),
+        onReceipt: onFeedbackReceipt,
       }}
     >
     <div className={css.root}>
@@ -586,7 +592,7 @@ export function GitDiffView({
           onRevertHunk={handleRevertHunk}
           onSelectCommentLine={onSendCommentToChat ? handleSelectCommentLine : undefined}
           onSubmitComment={handleSubmitComment}
-          onCancelComment={() => setCommentSelection(null)}
+          onCancelComment={handleCancelComment}
         />
       ) : (
         <GitUnifiedDiffPane
@@ -610,7 +616,7 @@ export function GitDiffView({
           onRevertHunk={handleRevertHunk}
           onSelectCommentLine={onSendCommentToChat ? handleSelectCommentLine : undefined}
           onSubmitComment={handleSubmitComment}
-          onCancelComment={() => setCommentSelection(null)}
+          onCancelComment={handleCancelComment}
         />
       )}
     </div>

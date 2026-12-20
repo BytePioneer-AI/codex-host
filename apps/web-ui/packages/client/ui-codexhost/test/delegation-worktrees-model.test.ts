@@ -15,6 +15,7 @@ import {
   countLocalHarnessMentions,
   createWorktreeFlowState,
   extractLocalHarnessMentionsFromDraft,
+  formatWorktreeFileClaims,
   parseWorktreeFileClaims,
   pendingWorktreeTargets,
   previewHasBlockingIssues,
@@ -98,7 +99,9 @@ describe("separate worktrees draft extraction", () => {
     expect(targets[0]?.task).toBe("shared task body");
     expect(targets[0]?.branch.startsWith("codexhost/")).toBe(true);
     expect(suggestWorktreeBranch("claude-code", "Claude Code", 0)).toBe("codexhost/claude-code");
-    expect(parseWorktreeFileClaims("src/a\nsrc/b, src/a")).toEqual(["src/a", "src/b"]);
+    const files = ["src/a", "src/b, v2.ts"];
+    expect(parseWorktreeFileClaims(formatWorktreeFileClaims(files))).toEqual(files);
+    expect(parseWorktreeFileClaims("src/a\r\nsrc/b, v2.ts\r\nsrc/a")).toEqual(files);
   });
 });
 
@@ -121,6 +124,13 @@ describe("separate worktrees preview and launch model", () => {
     expect([...clientOverlapOwnerIds(state.targets)].sort()).toEqual(
       [baseTargets[0]!.id, baseTargets[1]!.id].sort(),
     );
+    expect(validateWorktreeDraft(state).reasons).toContain("overlap");
+
+    state = updateWorktreeTarget(state, baseTargets[1]!.id, {
+      files: parseWorktreeFileClaims("src/api,legacy/routes"),
+    });
+    expect(validateWorktreeDraft(state).overlapIds.size).toBe(0);
+    state = updateWorktreeTarget(state, baseTargets[0]!.id, { files: ["src/api,legacy"] });
     expect(validateWorktreeDraft(state).reasons).toContain("overlap");
   });
 
@@ -159,6 +169,17 @@ describe("separate worktrees preview and launch model", () => {
     expect(started?.params.revision).toBe("a".repeat(64));
     state = started!.state;
 
+    for (const message of [
+      "Separate worktrees are unavailable in safe mode.",
+      "Separate worktrees require the authenticated local owner.",
+    ]) {
+      const error = Object.assign(new Error(message), { code: -32000, status: 403 });
+      const refused = applyWorktreeBlock(state, classifyWorktreeRequestError(error));
+      expect(refused.block?.message).toBe(message);
+      expect(refused.launchRows).toHaveLength(0);
+      expect(canRequestPreview(refused)).toBe(true);
+      expect(canConfirmLaunch(refused)).toBe(false);
+    }
     const lost = applyWorktreeBlock(state, { kind: "offline", message: "timeout" });
     expect(lost.block?.kind).toBe("unknown");
     expect(lost.launchRows.map((row) => row.path)).toEqual([

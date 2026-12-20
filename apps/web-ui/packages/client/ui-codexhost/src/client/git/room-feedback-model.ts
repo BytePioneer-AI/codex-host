@@ -1,5 +1,5 @@
 /**
- * Pure eligibility, request, and view helpers for Draft for owner.
+ * Eligibility, request, and view helpers for Draft for owner.
  * Host matching remains authoritative; the UI never infers an owner from git blame.
  */
 import {
@@ -70,11 +70,26 @@ export interface RoomFeedbackFlowState {
   readonly inFlightPreviewId: string | undefined;
 }
 
+export interface RoomFeedbackReceipt {
+  readonly status: "sent" | "unknown";
+  readonly owner: string;
+  readonly path: string;
+  readonly rangeLabel: string;
+}
+
 export interface RoomFeedbackDiffSource {
   readonly diff:
     | Pick<
         WebGitDiffResult,
-        "path" | "scope" | "status" | "binary" | "tooLarge" | "patch" | "truncatedReason"
+        | "path"
+        | "scope"
+        | "status"
+        | "binary"
+        | "tooLarge"
+        | "patch"
+        | "truncatedReason"
+        | "oldContent"
+        | "newContent"
       >
     | undefined;
   readonly repoRoot?: string | undefined;
@@ -120,6 +135,8 @@ export function resolveRoomFeedbackIdentity(
   const diff = source.diff;
   if (!diff) return undefined;
   if (diff.binary || diff.tooLarge) return undefined;
+  // Patch-only rendering joins hunks without preserving absolute file line numbers.
+  if (diff.oldContent === undefined && diff.newContent === undefined) return undefined;
   if (diff.status === "untracked") return undefined;
   if (!isRoomFeedbackScope(diff.scope)) return undefined;
   if (diff.truncatedReason) return undefined;
@@ -434,6 +451,35 @@ export function applyRoomFeedbackRequestFailure(
 
 export function shouldAutoResubmitRoomFeedback(_state: RoomFeedbackFlowState): boolean {
   return false;
+}
+
+export async function finishRoomFeedbackSend(
+  sending: RoomFeedbackFlowState,
+  request: Promise<RoomFeedbackResult>,
+  handlers: {
+    readonly onReceipt: (receipt: RoomFeedbackReceipt) => void;
+    readonly isCurrent: () => boolean;
+    readonly onSent: () => void;
+    readonly onBlocked: (state: RoomFeedbackFlowState) => void;
+  },
+): Promise<void> {
+  const completed = await request.then(
+    (result) => applyRoomFeedbackSendResult(sending, result),
+    (error: unknown) => applyRoomFeedbackRequestFailure(sending, error, "send"),
+  );
+  // The workbench owns the receipt even when the originating composer has gone away.
+  if (sending.preview && (completed.phase === "sent" || completed.block === "unknown")) {
+    const { owner, path, rangeLabel } = sending.preview;
+    handlers.onReceipt({
+      status: completed.phase === "sent" ? "sent" : "unknown",
+      owner,
+      path,
+      rangeLabel,
+    });
+  }
+  if (!handlers.isCurrent()) return;
+  if (completed.phase === "sent") handlers.onSent();
+  else handlers.onBlocked(completed);
 }
 
 export function roomFeedbackRequiresReselection(state: RoomFeedbackFlowState): boolean {

@@ -9,11 +9,29 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_PATCH_BYTES = 128_000;
 const MAX_QUOTE_LENGTH = 4_000;
 
-async function git(root: string, ...args: string[]): Promise<string> {
+function gitEnvironment() {
   // Inherited Git variables can redirect repository, index, config and object reads.
-  const env = Object.fromEntries(
+  return Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)),
   );
+}
+
+// Read only the effective line policies. Keep hooks, filters and other user
+// configuration out of the commands that process repository content.
+async function linePolicy(root: string, key: "core.autocrlf" | "diff.suppressBlankEmpty"): Promise<string> {
+  const { stdout } = await run("git", ["config", "--default", "false", "--get", key], {
+    cwd: root,
+    env: gitEnvironment(),
+    windowsHide: true,
+    timeout: 3_000,
+    maxBuffer: 128,
+  });
+  const value = stdout.trim().toLowerCase();
+  if (!/^(?:true|false|input|yes|no|on|off|1|0)$/u.test(value)) throw new Error("Invalid Git line policy");
+  return key + "=" + value;
+}
+
+async function git(root: string, ...args: string[]): Promise<string> {
   const { stdout } = await run(
     "git",
     [
@@ -39,7 +57,7 @@ async function git(root: string, ...args: string[]): Promise<string> {
       maxBuffer: MAX_PATCH_BYTES,
       encoding: "buffer",
       env: {
-        ...env,
+        ...gitEnvironment(),
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_ATTR_NOSYSTEM: "1",
@@ -166,7 +184,8 @@ function selectedLines(patch: string, selection: RoomFeedbackSelection): string 
       if (lineStart >= start && lineEnd < start + count) cursor = start;
       continue;
     }
-    if (cursor === undefined || (line[0] !== " " && line[0] !== change)) continue;
+    // diff.suppressBlankEmpty removes the space prefix from blank context lines.
+    if (cursor === undefined || (line !== "" && line[0] !== " " && line[0] !== change)) continue;
     if (cursor >= lineStart) {
       if (/\p{Cc}/u.test(line.replaceAll("\t", ""))) return null;
       changed ||= line[0] === change;
@@ -212,8 +231,16 @@ export async function verifyFeedbackDiff(
     const attributes = await git(root, "check-attr", "-z", "--all", "--", path);
     if (attributes.split("\0").some((value, i) => i % 3 === 1 && value === "filter")) return null;
     const base = scope === "staged" ? ["--cached", "-M"] : scope === "head" ? ["-M", "HEAD"] : [];
+    const [autoCrlf, suppressBlank] = await Promise.all([
+      linePolicy(root, "core.autocrlf"),
+      linePolicy(root, "diff.suppressBlankEmpty"),
+    ]);
     const current = await git(
       root,
+      "-c",
+      autoCrlf,
+      "-c",
+      suppressBlank,
       "diff",
       ...base,
       "--no-ext-diff",

@@ -5,6 +5,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -24,7 +25,6 @@ import { useGitDiffFeedback } from "./room-feedback-context.ts";
 import {
   applyRoomFeedbackPreviewResult,
   applyRoomFeedbackRequestFailure,
-  applyRoomFeedbackSendResult,
   beginRoomFeedbackPreview,
   beginRoomFeedbackSend,
   buildRoomFeedbackPreviewParams,
@@ -33,6 +33,7 @@ import {
   canDraftRoomFeedback,
   clearRoomFeedbackFlow,
   createRoomFeedbackFlowState,
+  finishRoomFeedbackSend,
   isRoomFeedbackRangeEligible,
   roomFeedbackIdentityKey,
   roomFeedbackRequiresReselection,
@@ -231,6 +232,7 @@ export function InlineCommentComposer({
   const compositionRef = useRef<ReturnType<typeof observeComposition> | null>(null);
   const inFlightRef = useRef(false);
   const requestGenRef = useRef(0);
+  const selectionRef = useRef(selection);
   const inputId = useId();
   const feedback = useGitDiffFeedback();
 
@@ -260,18 +262,21 @@ export function InlineCommentComposer({
     };
   }, []);
 
-  useEffect(() => {
-    if (
-      shouldClearRoomFeedback(flow, {
-        identityKey,
-        selectionKey,
-      })
-    ) {
+  useLayoutEffect(() => {
+    return () => {
+      requestGenRef.current += 1;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const reselected = selectionRef.current !== selection;
+    selectionRef.current = selection;
+    if (reselected || shouldClearRoomFeedback(flow, { identityKey, selectionKey })) {
       requestGenRef.current += 1;
       inFlightRef.current = false;
       setFlow(clearRoomFeedbackFlow());
     }
-  }, [flow, identityKey, selectionKey]);
+  }, [flow, identityKey, selectionKey, selection]);
 
   const rangeLabel =
     selection.lineStart === selection.lineEnd
@@ -348,19 +353,14 @@ export function InlineCommentComposer({
     const gen = ++requestGenRef.current;
     inFlightRef.current = true;
     setFlow(next);
-    void callRoomFeedback(params)
-      .then((result) => {
-        if (requestGenRef.current !== gen) return;
-        setFlow((current) => applyRoomFeedbackSendResult(current, result));
-        if (result.status === "sent") onCancel();
-      })
-      .catch((error: unknown) => {
-        if (requestGenRef.current !== gen) return;
-        setFlow(applyRoomFeedbackRequestFailure(next, error, "send"));
-      })
-      .finally(() => {
-        if (requestGenRef.current === gen) inFlightRef.current = false;
-      });
+    void finishRoomFeedbackSend(next, callRoomFeedback(params), {
+      onReceipt: feedback.onReceipt,
+      isCurrent: () => requestGenRef.current === gen,
+      onSent: onCancel,
+      onBlocked: setFlow,
+    }).finally(() => {
+      if (requestGenRef.current === gen) inFlightRef.current = false;
+    });
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {

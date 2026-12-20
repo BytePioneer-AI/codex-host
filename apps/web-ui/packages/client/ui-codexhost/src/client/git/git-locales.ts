@@ -293,6 +293,8 @@ export const zh = {
   "notice.discarded": "已回滚更改",
   "notice.hunkReverted": "已还原该变更块",
   "notice.addedToChat": "已添加到当前会话输入框",
+  "notice.feedbackSent": "已向 {owner} 发送反馈（{path} {range}）",
+  "notice.feedbackUnknown": "给 {owner} 的反馈发送结果未知（{path} {range}），请勿重发。",
   "notice.chatUnavailable": "当前会话输入框暂时不可用，请先切回可编辑状态",
   "notice.dismiss": "关闭提示",
 
@@ -595,6 +597,8 @@ export const en = {
   "notice.discarded": "Changes rolled back",
   "notice.hunkReverted": "Change reverted",
   "notice.addedToChat": "Added to chat input",
+  "notice.feedbackSent": "Feedback sent to {owner} ({path} {range})",
+  "notice.feedbackUnknown": "Send status unknown for {owner} ({path} {range}). Do not resend.",
   "notice.chatUnavailable": "Chat input is currently unavailable",
   "notice.dismiss": "Dismiss",
 

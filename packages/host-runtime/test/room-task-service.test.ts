@@ -98,7 +98,7 @@ let sends: ThreadSendInput[];
 let send: (input: ThreadSendInput) => Promise<ThreadSendResult>;
 let read: (input: ThreadReadInput) => Promise<DelegationThreadSnapshot>;
 let service: RoomTaskService;
-let makeService: () => RoomTaskService;
+let makeService: (loadRoom?: () => Promise<GroupRoom>) => RoomTaskService;
 
 const storeFile = () => path.join(directory, `${ROOM}.json`);
 
@@ -114,10 +114,10 @@ beforeEach(async () => {
       status: "running",
     }) as ThreadSendResult;
   read = async (input) => snapshot(input.threadId);
-  makeService = () =>
+  makeService = (loadRoom = async () => room) =>
     new RoomTaskService({
       directory,
-      room: async (roomId) => (roomId === ROOM ? room : null),
+      room: async (roomId) => (roomId === ROOM ? loadRoom() : null),
       publicSource: async (_roomId, seq) => seq !== 7,
       api: {
         send: (input) => {
@@ -323,6 +323,39 @@ describe("RoomTaskService", () => {
     expect(await code(create(2, draft(BOB)))).toBe("CONFLICT");
   });
 
+  it("checks the current owner after persisting the attempt and before sending", async () => {
+    const task = (await create(0, draft(ALICE))).tasks[0]!;
+    service = makeService(async () => {
+      const current = makeRoom();
+      const stored = JSON.parse(await readFile(storeFile(), "utf8"));
+      if (stored.tasks[0].attempts.at(-1)?.status === "sending") {
+        current.members[1] = member(ALICE, "alice", "replacement");
+      }
+      return current;
+    });
+    await start(task.id, 1);
+    expect(sends).toEqual([]);
+    expect((await list()).tasks[0]).toMatchObject({
+      status: "failed",
+      attempts: [{ status: "failed", threadId: "thread-alice" }],
+    });
+  });
+
+  it("allows explicit retry only when a transport error proves the Turn never started", async () => {
+    const task = (await create(0, draft(ALICE))).tasks[0]!;
+    send = async () => {
+      throw new DelegationControlError("RUNTIME_UNREACHABLE", "private", {
+        notStarted: sends.length === 1,
+      });
+    };
+    const first = await start(task.id, 1);
+    expect(first.tasks[0]).toMatchObject({ status: "failed", attempts: [{ status: "failed" }] });
+    const second = await start(task.id, first.revision);
+    expect(second.tasks[0]!.status).toBe("unknown");
+    expect(await code(start(task.id, second.revision))).toBe("CONFLICT");
+    expect(await readFile(storeFile(), "utf8")).not.toContain("private");
+  });
+
   it("records an unknown dispatch without resending and stopping never makes it retryable", async () => {
     const a = (await create(0, draft(ALICE))).tasks[0]!;
     send = async () => {
@@ -363,6 +396,87 @@ describe("RoomTaskService", () => {
     expect(await readFile(storeFile(), "utf8")).toBe(before);
     await rm(marker);
     expect(await list()).toMatchObject({ readOnly: false, revision: 1 });
+  });
+
+  it("only lists a newer store when the room and complete board are readable", async () => {
+    const board = await create(0, draft(ALICE));
+    const newer = { ...board, formatVersion: 99 };
+    await writeFile(storeFile(), JSON.stringify(newer));
+    expect(await list()).toEqual({ ...board, readOnly: true });
+    expect(await code(create(1, draft(BOB)))).toBe("FORBIDDEN");
+    for (const patch of [
+      { tasks: [{ status: "future" }] },
+      { roomId: randomUUID() },
+      { revision: -1 },
+    ]) {
+      const before = JSON.stringify({ ...newer, ...patch });
+      await writeFile(storeFile(), before);
+      await expect(list()).rejects.toThrow();
+      await expect(create(1, draft(BOB))).rejects.toThrow();
+      expect(await readFile(storeFile(), "utf8")).toBe(before);
+    }
+  });
+
+  it("archives one settled leaf at capacity, retaining evidence and all live prerequisites", async () => {
+    const task = (await create(0, draft(ALICE))).tasks[0]!;
+    await start(task.id, 1);
+    threadState({ "turn-1": "completed" });
+    const done = (await accept(task.id, (await refresh(task.id)).revision)).tasks[0]!;
+    const prerequisite = { ...task, id: randomUUID(), status: "stopped" };
+    const incoming = { ...task, id: randomUUID(), status: "stopped" };
+    const frozen = { ...task, id: randomUUID(), status: "done", evidence: "Verified" };
+    const blocked = {
+      ...task,
+      id: randomUUID(),
+      ownerId: BOB,
+      ownerThreadId: "thread-bob",
+      status: "waiting",
+      dependsOn: [prerequisite.id],
+    };
+    const unresolved = Array.from({ length: 59 }, () => ({
+      ...task,
+      id: randomUUID(),
+      status: "stopped",
+      attempts: [
+        {
+          requestId: randomUUID(),
+          ownerId: ALICE,
+          threadId: task.ownerThreadId,
+          hostId: "local",
+          startedAt: 1,
+          status: "unknown",
+          step: draft(ALICE, [frozen.id]),
+        },
+      ],
+    }));
+    const retained = [prerequisite, incoming, frozen, blocked, ...unresolved];
+    const file = { formatVersion: 1, roomId: ROOM, revision: 100, tasks: [...retained, done] };
+    await writeFile(storeFile(), JSON.stringify(file));
+    const before = await readFile(storeFile(), "utf8");
+    await expect(create(100, draft(LEADER, [incoming.id, done.id]))).rejects.toThrow();
+    expect(await readFile(storeFile(), "utf8")).toBe(before);
+
+    const board = await create(100, draft(LEADER, [incoming.id]));
+    expect(board.tasks.slice(0, -1)).toEqual(retained);
+    expect(board.tasks.at(-1)).toMatchObject({ status: "waiting", dependsOn: [incoming.id] });
+    service = makeService();
+    expect(await list()).toEqual(board);
+    expect(await start(done.id, 1, done.attempts[0]!.requestId)).toEqual(board);
+    const stopped = await stop(board.tasks.at(-1)!.id, board.revision);
+    const stored = JSON.parse(await readFile(storeFile(), "utf8"));
+    expect(stored.archivedTasks).toEqual([done]);
+
+    // A full archive must not rotate out old evidence to make space.
+    const full = JSON.stringify({
+      ...stored,
+      archivedTasks: [
+        done,
+        ...Array.from({ length: 255 }, () => ({ ...incoming, id: randomUUID() })),
+      ],
+    });
+    await writeFile(storeFile(), full);
+    expect(await code(create(stopped.revision, draft(LEADER)))).toBe("CONFLICT");
+    expect(await readFile(storeFile(), "utf8")).toBe(full);
   });
 
   it("serializes concurrent writers and honours read-only rollback and corrupt stores", async () => {
@@ -608,6 +722,9 @@ describe("RoomTaskService interruption review", () => {
       ],
     });
     expect(await code(start(a.id, state.revision))).toBe("CONFLICT");
+
+    threadState({ "turn-1": "completed" });
+    expect((await refresh(a.id)).tasks[0]!.status).toBe("unknown");
 
     // Reachable again, but the Thread now reports another folder: still unconfirmed.
     threadState({ "turn-1": "completed" }, { cwd: "/repo/b" });

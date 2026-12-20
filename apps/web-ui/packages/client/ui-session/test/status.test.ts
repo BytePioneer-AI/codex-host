@@ -465,7 +465,8 @@ it("dates a pending interaction once and clears it when another client answers",
   const firstSeen = () => ui.sessionStatus.getSnapshot().get(sessionId)?.pendingSince;
   const clock = vi.spyOn(Date, "now").mockReturnValue(100);
   try {
-    const retire = publish({ key: "a", kind: "question", sessionId }, async () => {});
+    const question = { key: "a", kind: "question", sessionId };
+    const retire = publish(question, async () => {});
     expect(firstSeen()).toBe(100);
     clock.mockReturnValue(500);
     const other = publish(
@@ -475,6 +476,9 @@ it("dates a pending interaction once and clears it when another client answers",
     expect(firstSeen()).toBe(100);
     retire();
     expect(firstSeen()).toBeUndefined();
+    const hide = publish(question, async () => {});
+    expect(firstSeen()).toBe(100);
+    hide();
     const remove = publish({ key: "c", kind: "question", sessionId }, async () => {});
     expect(firstSeen()).toBe(500);
     remove();

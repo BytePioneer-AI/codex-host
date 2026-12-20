@@ -4,7 +4,7 @@ import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type { RoomTaskDraft, RoomTasksResult } from "@codexhost/shared-contracts";
 import { callRoomTasks, isRoomTasksUnsupportedError } from "./room-tasks-api.ts";
 import {
-  classifyRoomTasksFailure,
+  createRoomTasksMutationGate,
   emptyRoomTasksResult,
   isRoomTasksSupportedRoomId,
   type RoomTasksAvailability,
@@ -18,7 +18,8 @@ export interface RoomTasksController {
   readonly creating: boolean;
   reload: () => Promise<void>;
   create: (sourceSeq: number, draft: RoomTaskDraft) => Promise<boolean>;
-  edit: (taskId: string, draft: RoomTaskDraft) => Promise<boolean>;
+  /** `revision` is the list revision the edited task was last checked against. */
+  edit: (taskId: string, draft: RoomTaskDraft, revision: number) => Promise<boolean>;
   start: (taskId: string) => Promise<boolean>;
   refresh: (taskId: string) => Promise<boolean>;
   stop: (taskId: string) => Promise<boolean>;
@@ -39,31 +40,36 @@ export function useRoomTasks(roomId: string): RoomTasksController {
   const seqRef = useRef(0);
   const resultRef = useRef(result);
   resultRef.current = result;
-  const busyRef = useRef(false);
+  const [gate] = useState(createRoomTasksMutationGate);
 
-  const applyResult = useCallback((next: RoomTasksResult, targetRoomId: string): void => {
-    if (
-      roomIdRef.current !== targetRoomId ||
-      next.roomId !== targetRoomId ||
-      (resultRef.current.roomId === targetRoomId && resultRef.current.revision > next.revision)
-    )
-      return;
-    resultRef.current = next;
-    setResult(next);
-    setAvailability("ready");
-    setError(null);
-  }, []);
+  const applyResult = useCallback(
+    (next: RoomTasksResult, targetRoomId: string, keepError = false): void => {
+      if (
+        roomIdRef.current !== targetRoomId ||
+        next.roomId !== targetRoomId ||
+        (resultRef.current.roomId === targetRoomId && resultRef.current.revision > next.revision)
+      )
+        return;
+      resultRef.current = next;
+      setResult(next);
+      setAvailability("ready");
+      if (!keepError) setError(null);
+    },
+    [],
+  );
 
-  const fail = useCallback((err: unknown, targetRoomId: string): void => {
-    if (roomIdRef.current !== targetRoomId) return;
-    if (isRoomTasksUnsupportedError(err) || classifyRoomTasksFailure(err) === "unsupported") {
+  /** Returns whether the room keeps a usable task list after the failure. */
+  const fail = useCallback((err: unknown, targetRoomId: string): boolean => {
+    if (roomIdRef.current !== targetRoomId) return false;
+    if (isRoomTasksUnsupportedError(err)) {
       setAvailability("unavailable");
       setError(null);
-      return;
+      return false;
     }
     const message = err instanceof Error ? err.message : String(err);
     setAvailability((prev) => (prev === "ready" ? "ready" : "error"));
     setError(message);
+    return true;
   }, []);
 
   const reload = useCallback(async (): Promise<void> => {
@@ -90,11 +96,11 @@ export function useRoomTasks(roomId: string): RoomTasksController {
     setResult(emptyRoomTasksResult(roomId));
     setBusyTaskId(null);
     setCreating(false);
-    busyRef.current = false;
+    gate.reset();
     setError(null);
     setAvailability(isRoomTasksSupportedRoomId(roomId) ? "loading" : "unavailable");
     void reload();
-  }, [reload, roomId]);
+  }, [gate, reload, roomId]);
 
   const mutate = useCallback(
     async (
@@ -105,30 +111,40 @@ export function useRoomTasks(roomId: string): RoomTasksController {
       if (
         availability !== "ready" ||
         resultRef.current.roomId !== targetRoomId ||
-        resultRef.current.readOnly ||
-        busyRef.current
+        resultRef.current.readOnly
       )
         return false;
+      const token = gate.begin();
+      if (token === null) return false;
       ++seqRef.current;
-      busyRef.current = true;
       if (taskId !== null) setBusyTaskId(taskId);
       else setCreating(true);
       try {
         const next = await run(resultRef.current.revision);
+        // A reply for this room is still Host truth after leaving and returning (revision-guarded),
+        // but only the room session that sent the request may treat it as its own outcome.
         applyResult(next, targetRoomId);
-        return true;
+        return gate.isCurrent(token);
       } catch (err: unknown) {
-        fail(err, targetRoomId);
+        if (gate.isCurrent(token) && fail(err, targetRoomId)) {
+          // A refused mutation usually means the list moved on; catch up and keep the error shown.
+          const seq = ++seqRef.current;
+          void callRoomTasks({ roomId: targetRoomId, action: "list" }).then(
+            (next) => {
+              if (seqRef.current === seq) applyResult(next, targetRoomId, true);
+            },
+            () => undefined,
+          );
+        }
         return false;
       } finally {
-        if (roomIdRef.current === targetRoomId) {
-          busyRef.current = false;
+        if (gate.end(token)) {
           setBusyTaskId(null);
           setCreating(false);
         }
       }
     },
-    [applyResult, availability, fail],
+    [applyResult, availability, fail, gate],
   );
 
   const create = useCallback(
@@ -146,8 +162,8 @@ export function useRoomTasks(roomId: string): RoomTasksController {
   );
 
   const edit = useCallback(
-    (taskId: string, draft: RoomTaskDraft) =>
-      mutate(taskId, (revision) =>
+    (taskId: string, draft: RoomTaskDraft, revision: number) =>
+      mutate(taskId, () =>
         callRoomTasks({
           roomId: roomIdRef.current,
           revision,

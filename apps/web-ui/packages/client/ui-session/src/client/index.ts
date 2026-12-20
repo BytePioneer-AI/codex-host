@@ -291,6 +291,7 @@ export class UiSession extends Service {
     (sessionId: SessionId | undefined) => void
   >();
   private statusSnapshot: SessionStatusSnapshot = new Map();
+  private readonly firstSeen = new WeakMap<SessionPendingInteraction, number>();
   private readonly statusListeners = new Set<() => void>();
   private mainRetainId: SessionId | undefined;
   private visibleMainSessionId: SessionId | undefined;
@@ -748,13 +749,12 @@ export class UiSession extends Service {
         this.completionUnread.delete(id);
       }
       const pendingInteraction = this.pendingSnapshot.get(id);
-      const previous = this.statusSnapshot.get(id);
-      const pendingSince =
-        pendingInteraction === undefined
-          ? undefined
-          : previous?.pendingInteraction === pendingInteraction
-            ? previous.pendingSince
-            : Date.now();
+      // A hidden question can be published again with the same object.
+      let pendingSince = pendingInteraction && this.firstSeen.get(pendingInteraction);
+      if (pendingInteraction && pendingSince === undefined) {
+        pendingSince = Date.now();
+        this.firstSeen.set(pendingInteraction, pendingSince);
+      }
       next.set(id, {
         running: this.running.get(id),
         pendingInteraction,

@@ -41,6 +41,7 @@ export type WorktreeBlockKind =
 export interface WorktreeBlock {
   readonly kind: WorktreeBlockKind;
   readonly message: string;
+  readonly rejectedBeforeDispatch?: boolean;
 }
 
 export type WorktreeFlowPhase =
@@ -183,11 +184,11 @@ export function buildWorktreeDraftTargets(
   return rows;
 }
 
-/** Parse literal file/directory claims from a multiline or comma-separated field. */
+/** Parse one literal file or directory claim per line. */
 export function parseWorktreeFileClaims(raw: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const part of raw.split(/[\n,]/u)) {
+  for (const part of raw.split("\n")) {
     const name = part.trim().replaceAll("\\", "/").replace(/\/+$/u, "");
     if (!name || seen.has(name)) continue;
     seen.add(name);
@@ -389,7 +390,8 @@ export function applyWorktreeBlock(
   state: WorktreeFlowState,
   block: WorktreeBlock,
 ): WorktreeFlowState {
-  if (block.kind !== "stale" && state.phase === "launching" && state.preview !== undefined) {
+  const rejected = block.kind === "stale" || block.rejectedBeforeDispatch === true;
+  if (!rejected && state.phase === "launching" && state.preview !== undefined) {
     return applyWorktreeLaunchResult(state, {
       status: "result",
       targets: state.preview.targets.map(({ id, path, branch }) => ({
@@ -405,7 +407,7 @@ export function applyWorktreeBlock(
   return {
     ...state,
     phase: "blocked",
-    preview: block.kind === "stale" ? undefined : state.preview,
+    preview: rejected ? undefined : state.preview,
     block,
     inFlightRequestId: undefined,
   };
@@ -518,6 +520,13 @@ export function classifyWorktreeRequestError(error: unknown): WorktreeBlock {
   const message =
     error instanceof Error ? error.message : typeof error === "string" ? error : "Request failed.";
   const lowered = `${code} ${message}`.toLowerCase();
+  if (error instanceof Error && "status" in error && error.status === 403 && code === "-32000") {
+    return {
+      kind: lowered.includes("safe mode") ? "safe-mode" : "error",
+      message,
+      rejectedBeforeDispatch: true,
+    };
+  }
   if (
     code === "offline" ||
     code === "timeout" ||

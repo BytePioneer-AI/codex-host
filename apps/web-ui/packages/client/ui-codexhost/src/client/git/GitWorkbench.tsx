@@ -1490,6 +1490,17 @@ export function GitWorkbench({
       onModeChange={(mode) => store.setDiffMode(mode)}
       onForceLoad={() => void store.forceLoadCurrentDiff(sessionId)}
       onSendCommentToChat={handleSendCommentToChat}
+      onFeedbackReceipt={({ status, owner, path, rangeLabel }) => {
+        store.showNotice(
+          sessionId,
+          status === "sent" ? "success" : "error",
+          t(status === "sent" ? "notice.feedbackSent" : "notice.feedbackUnknown", {
+            owner,
+            path,
+            range: rangeLabel,
+          }),
+        );
+      }}
       onBack={options.showMobileBack ? () => setMobileShowingDiff(false) : undefined}
       compactHeader={options.compactHeader}
       headSha={currentDiffHeadSha}

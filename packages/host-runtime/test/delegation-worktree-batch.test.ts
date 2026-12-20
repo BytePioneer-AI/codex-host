@@ -1,5 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -24,6 +34,7 @@ import {
 } from "../src/delegation-worktree-batch.js";
 import { taskDigest } from "../src/harness-delegation-coordinator.js";
 import {
+  assertWorktreeHead,
   delegationWorktreeTarget,
   startWithDelegationWorktree,
 } from "../src/delegation-worktree.js";
@@ -31,6 +42,7 @@ import { DelegationControlError, type DelegationStartInput } from "../src/delega
 
 const cleanups: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of cleanups.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -63,7 +75,14 @@ function fixture(overrides: Partial<WorktreeBatchDependencies> = {}) {
   writeFileSync(path.join(repo, "a.txt"), "a");
   git(repo, "add", "a.txt");
   commit(repo, "init");
-  const environment = { ...process.env, CODEXHOST_DATA_DIR: path.join(base, "data") };
+  // Never inherit a worktrees root from the machine running the tests, whatever its casing.
+  const inherited = Object.entries(process.env).filter(
+    ([key]) => key.toUpperCase() !== "CODEXHOST_WORKTREES_DIR",
+  );
+  const environment: NodeJS.ProcessEnv = {
+    ...Object.fromEntries(inherited),
+    CODEXHOST_DATA_DIR: path.join(base, "data"),
+  };
   const starts: DelegationStartInput[] = [];
   const recorded = new Map<string, RecordedWorktreeChild>();
   let failTask: string | undefined;
@@ -450,5 +469,266 @@ it("rejects a request ID reused for a different payload without revealing its re
   expect(await new WorktreeBatch(f.deps).launch(params)).toMatchObject({
     status: "result",
     targets: [{ status: "started", threadId: "child-1" }],
+  });
+}, 60_000);
+
+function manifestFiles(f: ReturnType<typeof fixture>): string[] {
+  const dir = path.join(f.base, "data", "worktree-batches");
+  return existsSync(dir) ? readdirSync(dir).map((name) => path.join(dir, name)) : [];
+}
+
+it("keeps fixture worktrees inside the temporary folder despite an inherited worktrees root", async () => {
+  const outside = path.join(tmpdir(), "codexhost-wt-batch-inherited-root");
+  vi.stubEnv("CODEXHOST_WORKTREES_DIR", outside);
+  const f = fixture();
+  expect(
+    Object.keys(f.environment).filter((key) => key.toUpperCase() === "CODEXHOST_WORKTREES_DIR"),
+  ).toEqual([]);
+  const preview = await new WorktreeBatch(f.deps).preview(f.draft([{}]));
+  expect(preview.targets[0]!.path.startsWith(path.join(f.base, "data") + path.sep)).toBe(true);
+  expect(existsSync(outside)).toBe(false);
+}, 60_000);
+
+it("records a launch before starting and rejects any changed identity after restart", async () => {
+  const f = fixture();
+  const draft = f.draft([{ branch: "feature/api", files: ["src/api"] }, { files: ["src/ui"] }]);
+  const preview = await new WorktreeBatch(f.deps).preview(draft);
+  const params = { ...draft, revision: preview.revision, requestId: crypto.randomUUID() };
+  // The record exists before the first child is dispatched.
+  const start = f.deps.start;
+  const recordedAtStart: number[] = [];
+  f.deps.start = async (input) => {
+    recordedAtStart.push(manifestFiles(f).length);
+    return start(input);
+  };
+  const first = await new WorktreeBatch(f.deps).launch(params);
+  expect(first).toMatchObject({ status: "result", targets: [{ status: "started" }, {}] });
+  expect(recordedAtStart).toEqual([1, 1]);
+  const [a, b] = params.targets as [
+    (typeof params.targets)[number],
+    (typeof params.targets)[number],
+  ];
+  const changed: WorktreeLaunchParams[] = [
+    // Same checkout folder name, different Git branch.
+    { ...params, targets: [{ ...a, branch: "feature-api" }, b] },
+    { ...params, targets: [{ ...a, files: ["src/other"] }, b] },
+    { ...params, targets: [{ ...a, files: [] }, b] },
+    { ...params, targets: [a] },
+    { ...params, targets: [a, b, { ...b, id: "t2", branch: "feature-2" }] },
+    { ...params, targets: [b, a] },
+    { ...params, targets: [{ ...a, harnessId: "codex" as never }, b] },
+    { ...params, revision: "0".repeat(64) },
+  ];
+  for (const reused of changed) {
+    await expect(new WorktreeBatch(f.deps).launch(reused)).rejects.toThrow(/different launch/);
+  }
+  expect(f.starts).toHaveLength(2);
+  expect(manifestFiles(f)).toHaveLength(1);
+  // The unchanged request still replays.
+  expect(await new WorktreeBatch(f.deps).launch(params)).toMatchObject({
+    status: "result",
+    targets: [{ id: "t0", branch: "feature/api", status: "started", threadId: "child-1" }, {}],
+  });
+}, 60_000);
+
+it("replays recorded paths and outcomes after the worktrees root setting changed", async () => {
+  const f = fixture();
+  const draft = f.draft([{}, {}]);
+  const preview = await new WorktreeBatch(f.deps).preview(draft);
+  const params = { ...draft, revision: preview.revision, requestId: crypto.randomUUID() };
+  const start = f.deps.start;
+  // The second destination is taken before its start, so it fails without dispatching.
+  f.deps.start = async (input) => {
+    const result = await start(input);
+    execFileSync("git", ["init", "-q", preview.targets[1]!.path]);
+    return result;
+  };
+  const first = worktreeLaunchResultSchema.parse(await new WorktreeBatch(f.deps).launch(params));
+  expect(first).toMatchObject({
+    status: "result",
+    targets: [{ status: "started" }, { status: "failed", retained: true }],
+  });
+  const moved = path.join(f.base, "moved-root");
+  f.environment.CODEXHOST_WORKTREES_DIR = moved;
+  commit(f.repo, "moved on after launch");
+  const replay = worktreeLaunchResultSchema.parse(await new WorktreeBatch(f.deps).launch(params));
+  expect(replay).toEqual(first);
+  expect(replay).toMatchObject({
+    targets: [{ path: preview.targets[0]!.path, threadId: "child-1" }, {}],
+  });
+  expect(existsSync(moved)).toBe(false);
+  expect(f.starts).toHaveLength(1);
+  // A recorded "started" without its durable child record never names a Thread.
+  f.recorded.clear();
+  const orphaned = await new WorktreeBatch(f.deps).launch(params);
+  expect(orphaned).toMatchObject({
+    status: "result",
+    targets: [{ status: "unknown", retained: true }, { status: "failed" }],
+  });
+  if (orphaned.status === "result") expect(orphaned.targets[0]).not.toHaveProperty("threadId");
+  expect(f.starts).toHaveLength(1);
+}, 60_000);
+
+it("fails closed on a damaged, missing or unwritable launch record", async () => {
+  const f = fixture();
+  const draft = f.draft([{}]);
+  const preview = await new WorktreeBatch(f.deps).preview(draft);
+  const params = { ...draft, revision: preview.revision, requestId: crypto.randomUUID() };
+  await new WorktreeBatch(f.deps).launch(params);
+  const [file] = manifestFiles(f);
+  const intact = JSON.parse(readFileSync(file!, "utf8")) as Record<string, unknown>;
+  for (const damaged of [
+    "{",
+    "null",
+    JSON.stringify({ ...intact, formatVersion: 2 }),
+    JSON.stringify({ ...intact, requestId: crypto.randomUUID() }),
+    JSON.stringify({ ...intact, targets: [{ id: "t0", branch: "feature-0", path: "relative" }] }),
+  ]) {
+    writeFileSync(file!, damaged);
+    await expect(new WorktreeBatch(f.deps).launch(params)).rejects.toThrow(/unreadable/);
+  }
+  // A record whose plan no longer lines up with the request is refused, not reinterpreted.
+  writeFileSync(
+    file!,
+    JSON.stringify({
+      ...intact,
+      targets: [{ id: "t0", branch: "feature/0", path: preview.targets[0]!.path }],
+    }),
+  );
+  await expect(new WorktreeBatch(f.deps).launch(params)).rejects.toThrow(/different launch/);
+  // Child records without their launch record cannot be attributed to this draft.
+  rmSync(file!);
+  await expect(new WorktreeBatch(f.deps).launch(params)).rejects.toThrow(/different launch/);
+  expect(f.starts).toHaveLength(1);
+
+  // When the record cannot be written, nothing is started.
+  const g = fixture();
+  mkdirSync(path.join(g.base, "data"));
+  writeFileSync(path.join(g.base, "data", "worktree-batches"), "not a folder");
+  const other = g.draft([{}]);
+  const fresh = await new WorktreeBatch(g.deps).preview(other);
+  await expect(
+    new WorktreeBatch(g.deps).launch({
+      ...other,
+      revision: fresh.revision,
+      requestId: crypto.randomUUID(),
+    }),
+  ).rejects.toThrow(/nothing was started/);
+  expect(g.starts).toEqual([]);
+  expect(git(g.repo, "branch", "--list", "feature-*")).toBe("");
+}, 60_000);
+
+it("replays a launch interrupted before its outcomes were recorded", async () => {
+  const f = fixture();
+  const draft = f.draft([{}, {}]);
+  const preview = await new WorktreeBatch(f.deps).preview(draft);
+  const params = { ...draft, revision: preview.revision, requestId: crypto.randomUUID() };
+  await new WorktreeBatch(f.deps).launch(params);
+  // The state a restart finds when the Host stopped mid-launch: the plan, no outcomes.
+  const [file] = manifestFiles(f);
+  const stored = JSON.parse(readFileSync(file!, "utf8")) as {
+    targets: { id: string; branch: string; path: string; outcome?: unknown }[];
+  };
+  expect(stored.targets.every((target) => target.outcome !== undefined)).toBe(true);
+  writeFileSync(
+    file!,
+    JSON.stringify({
+      ...stored,
+      targets: stored.targets.map(({ id, branch, path: target }) => ({ id, branch, path: target })),
+    }),
+  );
+  f.recorded.delete(`${params.requestId}:t1`);
+  const replay = worktreeLaunchResultSchema.parse(await new WorktreeBatch(f.deps).launch(params));
+  expect(replay).toMatchObject({
+    status: "result",
+    targets: [
+      { id: "t0", status: "started", threadId: "child-1", path: preview.targets[0]!.path },
+      { id: "t1", status: "unknown", retained: true, path: preview.targets[1]!.path },
+    ],
+  });
+  f.recorded.clear();
+  const orphaned = await new WorktreeBatch(f.deps).launch(params);
+  expect(orphaned).toMatchObject({
+    status: "result",
+    targets: [{ status: "unknown" }, { status: "unknown" }],
+  });
+  if (orphaned.status === "result")
+    for (const target of orphaned.targets) expect(target).not.toHaveProperty("threadId");
+  expect(f.starts).toHaveLength(2);
+}, 60_000);
+
+it("previews a destination whose parent is an ordinary file as unavailable", async () => {
+  const f = fixture();
+  const batch = new WorktreeBatch(f.deps);
+  const draft = f.draft([{}]);
+  const clean = await batch.preview(draft);
+  expect(clean.targets[0]!.issues).toEqual([]);
+  const bucket = path.dirname(clean.targets[0]!.path);
+  mkdirSync(path.dirname(bucket), { recursive: true });
+  writeFileSync(bucket, "an ordinary file where the repository folder belongs");
+  const blocked = await batch.preview(draft);
+  expect(blocked.targets[0]!.issues).toEqual(["unavailable"]);
+  expect(blocked.revision).not.toBe(clean.revision);
+  expect(
+    await batch.launch({ ...draft, revision: clean.revision, requestId: crypto.randomUUID() }),
+  ).toEqual({ status: "stale" });
+  await expect(
+    batch.launch({ ...draft, revision: blocked.revision, requestId: crypto.randomUUID() }),
+  ).rejects.toThrow(/conflicts/);
+  expect(f.starts).toEqual([]);
+  expect(manifestFiles(f)).toEqual([]);
+  expect(statSync(bucket).isFile()).toBe(true);
+}, 60_000);
+
+it("does not start a child whose checkout is not at the confirmed base", async () => {
+  const f = fixture();
+  const base = git(f.repo, "rev-parse", "HEAD");
+  commit(f.repo, "later");
+  const later = git(f.repo, "rev-parse", "HEAD");
+  const checkout = path.join(f.base, "checked-out");
+  git(f.repo, "worktree", "add", "-q", "-b", "at-later", checkout, later);
+  await expect(assertWorktreeHead(checkout, later)).resolves.toBeUndefined();
+  const mismatch = await assertWorktreeHead(checkout, base).catch((error: unknown) => error);
+  expect(mismatch).toBeInstanceOf(DelegationControlError);
+  expect((mismatch as DelegationControlError).details).toEqual({ childNotStarted: true });
+  await expect(assertWorktreeHead(path.join(f.base, "missing"), base)).rejects.toThrow(
+    /could not be read/,
+  );
+  // A normal start still verifies and passes.
+  const ok = await startWithDelegationWorktree(
+    { cwd: f.repo, branch: "verified", base, environment: f.environment },
+    async (cwd) => ({ head: git(cwd!, "rev-parse", "HEAD") }),
+  );
+  expect(ok).toMatchObject({ head: base, worktree: { base } });
+
+  // Through the batch: the retained checkout is reported as failed, never as possibly started.
+  const draft = f.draft([{}]);
+  const batch = new WorktreeBatch({
+    ...f.deps,
+    start: async (input) => {
+      f.starts.push(input);
+      throw new DelegationControlError("INVALID_ARGUMENT", "Worktree HEAD does not match", {
+        childNotStarted: true,
+        worktreeRetained: true,
+        worktree: { path: input.expectedWorktree!.path },
+      });
+    },
+  });
+  const preview = await batch.preview(draft);
+  const result = worktreeLaunchResultSchema.parse(
+    await batch.launch({ ...draft, revision: preview.revision, requestId: crypto.randomUUID() }),
+  );
+  expect(result).toEqual({
+    status: "result",
+    targets: [
+      {
+        id: "t0",
+        branch: "feature-0",
+        path: preview.targets[0]!.path,
+        status: "failed",
+        retained: true,
+        message: "Worktree HEAD does not match",
+      },
+    ],
   });
 }, 60_000);

@@ -477,6 +477,7 @@ export class GroupRoomHost {
   #nextCompactionToken = 0;
   #compactionIndexLoaded = false;
   #compactionIndexPromise: Promise<void> | null = null;
+  #detachTrim: Promise<void> | null = null;
   #pendingCompactionSync: Promise<void> = Promise.resolve();
   #closed = false;
 
@@ -545,13 +546,22 @@ export class GroupRoomHost {
     set.delete(threadId);
     set.add(threadId);
     if (set.size <= MAX_DETACHED_STICKY_THREADS) return;
-    // Before the first room read, even the oldest ID could still belong to a seat.
-    // Collect the index once and trim on success. A failed read must preserve privacy.
-    if (!this.#compactionIndexLoaded) {
-      void this.#ensureCompactionIndex();
-      return;
-    }
-    this.#trimDetachedThreads(set);
+    // The tolerant room list can omit an unreadable room. Only a complete snapshot
+    // can justify eviction. Share one strict read across both sets and the burst.
+    if (this.#detachTrim) return;
+    const snapshotRevision = this.#nextRoomIndexRevision;
+    this.#detachTrim = this.options.store
+      .listGroupRoomsStrict()
+      .then((rooms) => {
+        if (this.#closed) return;
+        this.#syncRoomsFromListSnapshot(rooms, snapshotRevision);
+        this.#trimDetachedThreads(this.#detachedStickyThreads);
+        this.#trimDetachedThreads(this.#directInputDetachedThreads);
+      })
+      .catch((error) => this.options.diagnose(error))
+      .finally(() => {
+        this.#detachTrim = null;
+      });
   }
 
   #trimDetachedThreads(set: Set<string>): void {
@@ -832,8 +842,6 @@ export class GroupRoomHost {
       if ((this.#roomIndexRevisions.get(room.roomId) ?? 0) > snapshotRevision) continue;
       this.#syncRoomMembershipIndex(room);
     }
-    this.#trimDetachedThreads(this.#detachedStickyThreads);
-    this.#trimDetachedThreads(this.#directInputDetachedThreads);
   }
 
   #ensureCompactionIndex(): Promise<void> {

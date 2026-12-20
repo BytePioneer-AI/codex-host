@@ -25,6 +25,7 @@ import {
   isLive,
   isTurnlessRefusal,
   isUnresolved,
+  notStarted,
   reconcile,
   recoverOrphanedDispatches,
   sendFailure,
@@ -35,6 +36,7 @@ import { RoomTaskStore, type RoomTaskState } from "./room-task-store.js";
 /** Operator rollback: `1`/`true` serves the stored task list read-only and refuses every change. */
 export const ROOM_TASKS_READ_ONLY_ENV = "CODEXHOST_ROOM_TASKS_READ_ONLY";
 const MAX_TASKS_PER_ROOM = 64;
+const MAX_ARCHIVED_TASKS_PER_ROOM = 256;
 /** Each attempt is one explicit user start; the cap bounds the stored inspection history. */
 const MAX_ATTEMPTS_PER_TASK = 16;
 const MAX_CWD_LENGTH = 4096;
@@ -129,7 +131,6 @@ export class RoomTaskService {
     params: Extract<RoomTasksParams, { action: "create" }>,
   ): Promise<RoomTasksResult> {
     requireRevision(state, params.revision);
-    if (state.tasks.length >= MAX_TASKS_PER_ROOM) fail("INVALID_ARGUMENT", "Too many room tasks");
     if (
       params.sourceSeq > room.lastSeq ||
       !(await this.#publicSource(room.roomId, params.sourceSeq))
@@ -148,6 +149,18 @@ export class RoomTaskService {
       status: "waiting",
       attempts: [],
     };
+    if (state.tasks.length >= MAX_TASKS_PER_ROOM) {
+      if (
+        state.tasks.length > MAX_TASKS_PER_ROOM ||
+        state.archivedTasks.length >= MAX_ARCHIVED_TASKS_PER_ROOM
+      ) {
+        fail("CONFLICT", "Room task storage is full");
+      }
+      const candidate = archiveCandidate(state, task);
+      if (!candidate) fail("CONFLICT", "No finished room task can be archived safely");
+      state.archivedTasks.push(candidate);
+      state.tasks = state.tasks.filter((item) => item !== candidate);
+    }
     return this.#commit(state, [...state.tasks, task]);
   }
 
@@ -182,7 +195,11 @@ export class RoomTaskService {
     params: Extract<RoomTasksParams, { action: "start" }>,
   ): Promise<RoomTasksResult> {
     // A repeated request (lost response, duplicate click or notification) never dispatches again.
-    if (state.tasks.some((task) => task.attempts.some((a) => a.requestId === params.requestId))) {
+    if (
+      [...state.tasks, ...state.archivedTasks].some((task) =>
+        task.attempts.some((a) => a.requestId === params.requestId),
+      )
+    ) {
       return result(state, false);
     }
     // The revision pins the step the user confirmed; a request from before an edit or
@@ -194,10 +211,7 @@ export class RoomTaskService {
       fail("CONFLICT", "Too many attempts for this task");
     if (!dependenciesDone(state.tasks, task)) fail("CONFLICT", "Prerequisites are not done");
     assertOneUnfinished(state.tasks, task.ownerId, task.id);
-    const seat = ownerSeat(room, task.ownerId);
-    if (seat.threadId !== task.ownerThreadId) {
-      fail("CONFLICT", "The owner seat now uses a different Thread; edit the task to reassign it");
-    }
+    assertOwnerThread(room, task);
     const threadId = task.ownerThreadId;
 
     const previous = task.attempts.at(-1);
@@ -262,7 +276,7 @@ export class RoomTaskService {
     }
     // A retry links only to work in the same folder; after a folder handoff it starts fresh.
     const cwd = snapshot.cwd;
-    if (previous?.cwd !== undefined && cwd !== undefined && previous.cwd !== cwd) {
+    if (previous?.cwd !== undefined && previous.cwd !== cwd) {
       previousRequestId = undefined;
     }
 
@@ -293,10 +307,18 @@ export class RoomTaskService {
     );
 
     let outcome: Observation;
+    let ownerConfirmed = false;
     try {
+      // The task lock does not cover roster changes during preflight or the sending write.
+      const latest = await this.#room(state.roomId);
+      if (!latest || latest.roomId !== state.roomId || latest.remote) {
+        fail("CONFLICT", "The local room could not be confirmed");
+      }
+      assertOwnerThread(latest, task);
+      ownerConfirmed = true;
       const sent = await this.#api.send({
         threadId,
-        message: dispatchMessage(room, task.id, task.sourceSeq, step),
+        message: dispatchMessage(latest, task.id, task.sourceSeq, step),
       });
       outcome =
         sent.threadId === threadId &&
@@ -309,7 +331,9 @@ export class RoomTaskService {
               reason: REASONS.unconfirmed,
             };
     } catch (error) {
-      outcome = sendFailure(attempt, error);
+      outcome = ownerConfirmed
+        ? sendFailure(attempt, error)
+        : notStarted(attempt, REASONS.ownerUnconfirmed);
     }
     return this.#commit(
       state,
@@ -419,6 +443,21 @@ function replaceTask(tasks: RoomTask[], replacement: RoomTask): RoomTask[] {
   return tasks.map((task) => (task.id === replacement.id ? replacement : task));
 }
 
+/** Keep prerequisites of the incoming task, stored plans and frozen attempts on the board. */
+function archiveCandidate(state: RoomTaskState, incoming: RoomTask): RoomTask | undefined {
+  const referenced = new Set(incoming.dependsOn);
+  for (const task of [...state.tasks, ...state.archivedTasks]) {
+    for (const id of task.dependsOn) referenced.add(id);
+    for (const attempt of task.attempts) {
+      for (const id of attempt.step?.dependsOn ?? []) referenced.add(id);
+    }
+  }
+  return state.tasks.find(
+    (task) =>
+      FINISHED.has(task.status) && !referenced.has(task.id) && !task.attempts.some(isUnresolved),
+  );
+}
+
 function draftOf(task: RoomTask): RoomTaskDraft {
   return {
     ownerId: task.ownerId,
@@ -457,6 +496,12 @@ function assertSingleSeat(room: GroupRoom, member: GroupMember): void {
       other.threadId === member.threadId,
   );
   if (shared) fail("CONFLICT", "More than one room seat claims the owner Thread");
+}
+
+function assertOwnerThread(room: GroupRoom, task: RoomTask): void {
+  if (ownerSeat(room, task.ownerId).threadId !== task.ownerThreadId) {
+    fail("CONFLICT", "The owner seat now uses a different Thread; edit the task to reassign it");
+  }
 }
 
 /** Each seat owns at most one task that is not done or stopped in a room. */

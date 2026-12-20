@@ -1,5 +1,5 @@
 /** Local room Tasks RPC through the existing Host gateway. */
-import { callHostRpc, HostRpcError } from "../api.ts";
+import { callHostRpc } from "../api.ts";
 import {
   ROOM_TASKS_METHOD,
   roomTasksParamsSchema,
@@ -7,6 +7,7 @@ import {
   type RoomTasksParams,
   type RoomTasksResult,
 } from "@codexhost/shared-contracts";
+import { classifyRoomTasksFailure } from "./room-tasks-model.ts";
 
 const LIST_TIMEOUT_MS = 15_000;
 const ACTION_TIMEOUT_MS = 30_000;
@@ -26,9 +27,5 @@ export async function callRoomTasks(params: RoomTasksParams): Promise<RoomTasksR
 }
 
 export function isRoomTasksUnsupportedError(error: unknown): boolean {
-  if (error instanceof HostRpcError) {
-    if (error.code === -32601 || error.code === 404) return true;
-    if (/not found|method unavailable|unknown method|HTTP 404/iu.test(error.message)) return true;
-  }
-  return false;
+  return classifyRoomTasksFailure(error) === "unsupported";
 }

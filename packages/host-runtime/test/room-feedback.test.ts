@@ -75,6 +75,16 @@ function fixture() {
   };
   return { owner, room, board, task, send, selection, preview, prepare, service, opts, thread };
 }
+it("allows a verified change consisting of one empty line", async () => {
+  vi.mocked(verifyFeedbackDiff).mockResolvedValue("");
+  const f = fixture();
+  const result = await f.preview();
+  expect(result.status).toBe("preview");
+  if (result.status === "preview") {
+    expect((await f.service.execute({ action: "send", previewId: result.previewId })).status).toBe("sent");
+  }
+});
+
 it("routes by explicit claim, previews without sending and coalesces confirmations", async () => {
   const f = fixture();
   const request = await f.prepare();

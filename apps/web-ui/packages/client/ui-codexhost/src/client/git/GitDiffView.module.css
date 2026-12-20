@@ -958,7 +958,7 @@
 
 .commentStatus {
   color: var(--dsw-alias-label-secondary);
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
   line-height: 1.4;
 }
 
@@ -967,7 +967,7 @@
   grid-template-columns: auto minmax(0, 1fr);
   gap: 4px 8px;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--dsw-font-xxs-12-font-size);
 }
 
 .commentPreview dt {

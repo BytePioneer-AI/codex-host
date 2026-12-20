@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { DelegationStatus } from "@codexhost/mapping-store";
 import {
@@ -12,6 +12,13 @@ import {
 } from "@codexhost/shared-contracts";
 
 import { delegationWorktreeTarget, readGit } from "./delegation-worktree.js";
+import {
+  createWorktreeBatchManifest,
+  readWorktreeBatchManifest,
+  saveWorktreeBatchOutcomes,
+  worktreeBatchIdentity,
+  type WorktreeBatchManifest,
+} from "./delegation-worktree-batch-store.js";
 import {
   DelegationControlError,
   type DelegationStartInput,
@@ -54,11 +61,43 @@ function unsupported(message: string): DelegationControlError {
   return new DelegationControlError("INVALID_ARGUMENT", message);
 }
 
-async function exists(target: string): Promise<boolean> {
-  return stat(target).then(
-    () => true,
-    () => false,
-  );
+const DIFFERENT_LAUNCH = "This request ID was already used for a different launch";
+
+function errorCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | undefined)?.code;
+}
+
+/**
+ * Read-only state of a planned checkout folder. `occupied`: something is already there, including
+ * a dangling link. `unavailable`: it cannot be created, because the nearest existing ancestor is
+ * not a directory (e.g. an ordinary file where a folder is needed) or could not be inspected.
+ */
+async function destinationState(target: string): Promise<"free" | "occupied" | "unavailable"> {
+  try {
+    await lstat(target);
+    return "occupied";
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") return "unavailable";
+  }
+  let current = path.dirname(target);
+  for (;;) {
+    const found = await lstat(current).then(
+      () => true,
+      (error: unknown) => (errorCode(error) === "ENOENT" ? false : undefined),
+    );
+    if (found === undefined) return "unavailable";
+    if (found) {
+      // Follow a link here: a link to a directory can hold the checkout, anything else cannot.
+      const directory = await stat(current).then(
+        (info) => info.isDirectory(),
+        () => false,
+      );
+      return directory ? "free" : "unavailable";
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return "unavailable";
+    current = parent;
+  }
 }
 
 /** Git refuses `a` beside `a/b`; case-insensitive file systems also conflate `A` and `a`. */
@@ -72,11 +111,6 @@ function branchesCollide(left: string, right: string): boolean {
 /** Per-child request ID: one launch ID plus the draft's target ID. */
 export function worktreeChildRequestId(requestId: string, targetId: string): string {
   return `${requestId}:${targetId}`;
-}
-
-function launchFingerprint(params: WorktreeLaunchParams): string {
-  const { requestId: _requestId, ...payload } = params;
-  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
 /**
@@ -101,14 +135,14 @@ export class WorktreeBatch {
 
   /** Concurrent or repeated calls with one request ID share a single outcome; nothing is retried. */
   launch(params: WorktreeLaunchParams): Promise<WorktreeLaunchResult> {
-    const fingerprint = launchFingerprint(params);
+    const fingerprint = worktreeBatchIdentity(params);
     const existing = this.#launches.get(params.requestId);
     if (existing) {
       return existing.fingerprint === fingerprint
         ? existing.result
-        : Promise.reject(unsupported("This request ID was already used for a different launch"));
+        : Promise.reject(unsupported(DIFFERENT_LAUNCH));
     }
-    const result = this.#launch(params);
+    const result = this.#launch(params, fingerprint);
     this.#launches.set(params.requestId, { fingerprint, result });
     // A stale or rejected request dispatched nothing, so the same ID may be confirmed again.
     void result.then(
@@ -120,35 +154,90 @@ export class WorktreeBatch {
     return result;
   }
 
-  async #launch(params: WorktreeLaunchParams): Promise<WorktreeLaunchResult> {
-    const source = await this.#source(params.parentThreadId);
+  async #launch(params: WorktreeLaunchParams, identity: string): Promise<WorktreeLaunchResult> {
+    const environment = this.#deps.environment();
+    // The durable launch record decides first: a recorded launch is never planned or started again.
+    const stored = await readWorktreeBatchManifest(environment, params.requestId);
+    if (stored.kind === "invalid")
+      throw unsupported("This request ID has an unreadable launch record; nothing was started");
+    if (stored.kind === "found" && stored.manifest.identity !== identity)
+      throw unsupported(DIFFERENT_LAUNCH);
     const recorded = await Promise.all(
       params.targets.map((target) =>
         this.#deps.findRequest(worktreeChildRequestId(params.requestId, target.id)),
       ),
     );
-    if (recorded.some((child) => child !== null)) return this.#replay(params, source, recorded);
+    if (stored.kind === "found") {
+      return this.#replay(params, stored.manifest, recorded);
+    }
+    // Children without their launch record cannot be attributed to this draft.
+    if (recorded.some((child) => child !== null)) throw unsupported(DIFFERENT_LAUNCH);
+    const source = await this.#source(params.parentThreadId);
     const preview = await this.#plan(params, source);
     if (preview.revision !== params.revision) return { status: "stale" };
     if (preview.targets.some((target) => target.issues.length > 0))
       throw unsupported("Resolve the preview conflicts before launching");
-    const rows: LaunchRow[] = [];
-    for (const target of params.targets) {
-      const planned = preview.targets.find((row) => row.id === target.id)!;
-      rows.push(await this.#startOne(params, target, planned.path, source));
+    const manifest: WorktreeBatchManifest = {
+      formatVersion: 1,
+      requestId: params.requestId,
+      identity,
+      root: source.root,
+      base: source.base,
+      targets: params.targets.map((target) => ({
+        id: target.id,
+        branch: target.branch,
+        path: preview.targets.find((row) => row.id === target.id)!.path,
+      })),
+    };
+    // Persist the identity and original plan before the first side effect.
+    try {
+      await createWorktreeBatchManifest(environment, manifest);
+    } catch (error) {
+      throw new DelegationControlError(
+        "INTERNAL_ERROR",
+        `Cannot record this launch; nothing was started: ${error instanceof Error ? error.message : String(error)}`.slice(
+          0,
+          512,
+        ),
+      );
     }
+    const rows: LaunchRow[] = [];
+    for (const [index, target] of params.targets.entries()) {
+      const row = await this.#startOne(params, target, manifest.targets[index]!.path, source);
+      rows.push(row);
+      manifest.targets[index] = {
+        id: row.id,
+        branch: row.branch,
+        path: row.path,
+        outcome: {
+          status: row.status,
+          retained: row.status === "started" ? true : row.retained,
+          message: row.status === "started" ? "" : row.message,
+        },
+      };
+    }
+    // Best effort: without outcomes a replay still reports from the durable child records.
+    await saveWorktreeBatchOutcomes(environment, manifest).catch(() => undefined);
     return { status: "result", targets: rows };
   }
 
-  /** Report a launch whose children were already recorded, after a lost response or restart. */
+  /**
+   * Report a recorded launch after a lost response or restart. Paths come from the record, never
+   * from current settings, and a Thread is only named when its own durable record matches.
+   */
   async #replay(
     params: WorktreeLaunchParams,
-    source: Source,
+    manifest: WorktreeBatchManifest,
     recorded: readonly (RecordedWorktreeChild | null)[],
   ): Promise<WorktreeLaunchResult> {
-    const planned = await Promise.all(
-      params.targets.map((target) => this.#target(source.root, target.branch)),
-    );
+    if (
+      manifest.targets.length !== params.targets.length ||
+      manifest.targets.some(
+        (row, index) =>
+          row.id !== params.targets[index]!.id || row.branch !== params.targets[index]!.branch,
+      )
+    )
+      throw unsupported(DIFFERENT_LAUNCH);
     // Verify every record before reporting any, so a reused ID never reveals another launch.
     for (const [index, child] of recorded.entries()) {
       const target = params.targets[index]!;
@@ -158,25 +247,34 @@ export class WorktreeBatch {
           child.harnessId !== target.harnessId ||
           child.taskDigest !==
             taskDigest(
-              { task: target.task, cwd: planned[index]!, model: undefined },
+              { task: target.task, cwd: manifest.targets[index]!.path, model: undefined },
               target.harnessId === "codex" ? "native" : "external",
             ))
       )
-        throw unsupported("This request ID was already used for a different launch");
+        throw unsupported(DIFFERENT_LAUNCH);
     }
     const targets = await Promise.all(
-      params.targets.map(async (target, index): Promise<LaunchRow> => {
+      manifest.targets.map(async (planned, index): Promise<LaunchRow> => {
         const child = recorded[index];
-        const row = { id: target.id, branch: target.branch, path: planned[index]! };
+        const row = { id: planned.id, branch: planned.branch, path: planned.path };
         // A durable creating record precedes dispatch. It cannot prove that a turn started.
-        return child && (child.status === "running" || child.status === "completed")
-          ? { ...row, status: "started", threadId: hostThreadIdSchema.parse(child.threadId) }
-          : {
-              ...row,
-              status: "unknown",
-              retained: await exists(row.path),
-              message: "This launch was already submitted; its outcome for this target is unknown",
-            };
+        if (child && (child.status === "running" || child.status === "completed"))
+          return { ...row, status: "started", threadId: hostThreadIdSchema.parse(child.threadId) };
+        const present = (await destinationState(row.path)) !== "free";
+        // A recorded failure dispatched nothing, and no child record contradicts it.
+        if (!child && planned.outcome?.status === "failed")
+          return {
+            ...row,
+            status: "failed",
+            retained: planned.outcome.retained || present,
+            message: planned.outcome.message || "Start failed",
+          };
+        return {
+          ...row,
+          status: "unknown",
+          retained: present,
+          message: "This launch was already submitted; its outcome for this target is unknown",
+        };
       }),
     );
     return { status: "result", targets };
@@ -199,7 +297,13 @@ export class WorktreeBatch {
     try {
       const head = await readGit(source.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
       const current = await this.#target(source.root, target.branch);
-      const occupied = await exists(plannedPath);
+      const state = await destinationState(plannedPath);
+      if (state === "unavailable")
+        return failed(
+          "The destination became unavailable after preview. Nothing was started.",
+          false,
+        );
+      const occupied = state === "occupied";
       if (head !== source.base || current !== plannedPath || occupied)
         return failed(
           occupied
@@ -232,6 +336,13 @@ export class WorktreeBatch {
       const message = error instanceof Error ? error.message : String(error);
       const details = error instanceof DelegationControlError ? error.details : undefined;
       const retainedPath = (details?.worktree as { path?: unknown } | undefined)?.path;
+      if (details?.worktreeRetained === true && details.childNotStarted === true) {
+        // The checkout exists but was rejected before dispatch; no Thread can have started.
+        return {
+          ...failed(message, true),
+          path: typeof retainedPath === "string" ? retainedPath : plannedPath,
+        };
+      }
       if (details?.worktreeRetained === true) {
         // The checkout existed when the child was dispatched; its Thread may have started.
         return {
@@ -242,7 +353,7 @@ export class WorktreeBatch {
           message: message.slice(0, 512),
         };
       }
-      return failed(message, await exists(plannedPath));
+      return failed(message, (await destinationState(plannedPath)) === "occupied");
     }
   }
 
@@ -302,8 +413,9 @@ export class WorktreeBatch {
       if (!valid || branches.some((name) => branchesCollide(name, target.branch)))
         issues.add("branch");
       const targetPath = await this.#target(root, target.branch);
-      if (await exists(targetPath)) issues.add("path");
-      if (!(await exists(path.parse(targetPath).root))) issues.add("unavailable");
+      const state = await destinationState(targetPath);
+      if (state === "occupied") issues.add("path");
+      if (state === "unavailable") issues.add("unavailable");
       if (overlaps.has(target.id)) issues.add("overlap");
       targets.push({ id: target.id, branch: target.branch, path: targetPath, issues: [...issues] });
     }

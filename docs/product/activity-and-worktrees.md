@@ -17,6 +17,8 @@ Use an existing local parent Thread with a committed Git workspace. Web authenti
 3. Choose **Preview**. Check the base commit, tasks, ownership and complete destination paths. Changes outside the commit stay in the parent. Preview does not allocate a worktree. Resolve issues and preview again if a destination or branch is unavailable.
 4. Choose **Start worktrees** once. This is separate from sending the original draft. Check each result before reusing the draft.
 
+The Host saves each confirmed plan under `worktree-batches` in its data directory before starting any child. Replaying a request uses its original destinations even if the configured worktree folder has changed. A request ID cannot be reused for a different plan. If a launch predates these records, inspect the existing Threads before starting new work.
+
 **Started** opens the new Thread through its link. For **Failed**, inspect the message and any retained folder before editing the assignment. A changed preview requires a fresh confirmation. For an **Unknown outcome**, check local Threads and Git worktrees before creating another assignment. Closing the dialog does not cancel work or remove folders. Do not resend the full batch to recover one child.
 
 The preview is local. It does not fetch a remote branch, add a new Git repository, copy ignored files or run project checkout hooks. Keep using the ordinary composer when a project should stay in a shared folder.

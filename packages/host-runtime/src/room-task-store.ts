@@ -2,17 +2,19 @@ import { randomBytes } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { roomTasksResultSchema, type RoomTask } from "@codexhost/shared-contracts";
+import { roomTaskSchema, roomTasksResultSchema, type RoomTask } from "@codexhost/shared-contracts";
 
 import { DelegationControlError } from "./delegation-types.js";
 
-/** On-disk layout written by this release. A newer layout is served read-only, never rewritten. */
-export const ROOM_TASK_STORE_FORMAT = 1;
+/** Switch to v2 on first archival so a v1 writer cannot silently discard the archive. */
+export const ROOM_TASK_STORE_FORMAT = 2;
+const archiveSchema = roomTaskSchema.array();
 
 export interface RoomTaskState {
   roomId: string;
   revision: number;
   tasks: RoomTask[];
+  archivedTasks: RoomTask[];
   /** The file was written by a newer release; this release must not overwrite it. */
   newerFormat: boolean;
 }
@@ -58,7 +60,7 @@ export class RoomTaskStore {
       text = await readFile(this.#file(roomId), "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return { roomId, revision: 0, tasks: [], newerFormat: false };
+        return { roomId, revision: 0, tasks: [], archivedTasks: [], newerFormat: false };
       }
       throw error;
     }
@@ -68,32 +70,30 @@ export class RoomTaskStore {
     if (typeof format !== "number" || !Number.isInteger(format) || format < 1) {
       throw new DelegationControlError("INTERNAL_ERROR", "Room task store has no valid format");
     }
-    if (format > ROOM_TASK_STORE_FORMAT) {
-      const revision = typeof file.revision === "number" ? file.revision : 0;
-      // Only the fields this release understands are surfaced; the file stays untouched.
-      const parsed = roomTasksResultSchema.safeParse({
-        roomId,
-        revision,
-        readOnly: true,
-        tasks: file.tasks,
-      });
-      return {
-        roomId,
-        revision,
-        tasks: parsed.success ? parsed.data.tasks : [],
-        newerFormat: true,
-      };
-    }
-    const parsed = roomTasksResultSchema.parse({
+    const hasArchive = format === ROOM_TASK_STORE_FORMAT && file.archivedTasks !== undefined;
+    const newerFormat = format !== 1 && !hasArchive;
+    const parsed = roomTasksResultSchema.safeParse({
       roomId: file.roomId,
       revision: file.revision,
-      readOnly: false,
+      readOnly: newerFormat,
       tasks: file.tasks,
     });
-    if (parsed.roomId !== roomId) {
+    if (!parsed.success) {
+      if (newerFormat) {
+        throw new DelegationControlError("UNSUPPORTED", "Room tasks require a newer release");
+      }
+      throw parsed.error;
+    }
+    if (parsed.data.roomId !== roomId) {
       throw new DelegationControlError("INTERNAL_ERROR", "Room task store belongs to another room");
     }
-    return { roomId, revision: parsed.revision, tasks: parsed.tasks, newerFormat: false };
+    return {
+      roomId,
+      revision: parsed.data.revision,
+      tasks: parsed.data.tasks,
+      archivedTasks: hasArchive ? archiveSchema.parse(file.archivedTasks) : [],
+      newerFormat,
+    };
   }
 
   async save(state: RoomTaskState): Promise<void> {
@@ -111,7 +111,12 @@ export class RoomTaskStore {
     const target = this.#file(state.roomId);
     const temporary = `${target}.${randomBytes(6).toString("hex")}.tmp`;
     const body = {
-      formatVersion: ROOM_TASK_STORE_FORMAT,
+      ...(state.archivedTasks.length
+        ? {
+            formatVersion: ROOM_TASK_STORE_FORMAT,
+            archivedTasks: archiveSchema.parse(state.archivedTasks),
+          }
+        : { formatVersion: 1 }),
       roomId: state.roomId,
       revision: state.revision,
       tasks: state.tasks,

@@ -1,5 +1,5 @@
 /** Collapsible room Tasks view for the Group Chat header. Create starts from a public message. */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { GroupRoom, RoomTask, RoomTaskDraft } from "@codexhost/shared-contracts";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -74,7 +74,11 @@ export function RoomTasksPanel({
   t,
 }: RoomTasksPanelProps): ReactNode {
   const [open, setOpen] = useState(false);
-  const [editing, setEditing] = useState<RoomTask | null>(null);
+  // Only reopening the editor can pair a newer revision with its current task definition.
+  const [editing, setEditing] = useState<{
+    readonly task: RoomTask;
+    readonly revision: number;
+  } | null>(null);
   const [creatingSeq, setCreatingSeq] = useState<number | null>(null);
   const [accepting, setAccepting] = useState<RoomTaskView | null>(null);
   const members = useMemo(() => visibleRoomMembers(room), [room]);
@@ -88,7 +92,14 @@ export function RoomTasksPanel({
           unavailable: controller.availability !== "ready",
         },
       ),
-    [controller.busyTaskId, controller.result, leaderMemberId, members, room.leaderMemberId],
+    [
+      controller.availability,
+      controller.busyTaskId,
+      controller.result,
+      leaderMemberId,
+      members,
+      room.leaderMemberId,
+    ],
   );
   const unavailable = controller.availability === "unavailable";
   const readOnly = controller.result.readOnly;
@@ -201,7 +212,12 @@ export function RoomTasksPanel({
                   {item.task.paths.length > 0 && (
                     <p className={css.paths}>
                       <span className={css.factLabel}>{t("tasks.paths")}: </span>
-                      {item.task.paths.join(", ")}
+                      {item.task.paths.map((path) => (
+                        <Fragment key={path}>
+                          {item.task.paths.length > 1 && <br />}
+                          {path}
+                        </Fragment>
+                      ))}
                     </p>
                   )}
                   {item.task.dependsOn.length > 0 && (
@@ -223,38 +239,7 @@ export function RoomTasksPanel({
                     </p>
                   )}
                   {item.task.attempts.length > 0 && (
-                    <details className={css.history}>
-                      <summary>
-                        {t("tasks.attempts")} ({item.task.attempts.length})
-                      </summary>
-                      {[...item.task.attempts].reverse().map((attempt) => (
-                        <div key={attempt.requestId} className={css.receipt}>
-                          <strong>
-                            {attempt.status === "interrupted"
-                              ? t("tasks.interrupted")
-                              : attempt.status === "sending"
-                                ? t("tasks.sending")
-                                : attempt.status === "completed"
-                                  ? t("tasks.completed")
-                                  : t(`tasks.status.${attempt.status}`)}
-                          </strong>
-                          <time dateTime={new Date(attempt.startedAt).toISOString()}>
-                            {new Date(attempt.startedAt).toLocaleString()}
-                          </time>
-                          {attempt.step && <span>{attempt.step.deliverable}</span>}
-                          <code>
-                            {attempt.hostId} / {attempt.threadId}
-                          </code>
-                          {attempt.turnId ? (
-                            <code>Turn {attempt.turnId}</code>
-                          ) : (
-                            !attempt.reason && <span>{t("tasks.unconfirmed")}</span>
-                          )}
-                          {attempt.reason && <span>{attempt.reason}</span>}
-                          {attempt.evidence && <span>{attempt.evidence}</span>}
-                        </div>
-                      ))}
-                    </details>
+                    <RoomTaskAttemptHistory task={item.task} t={t} />
                   )}
                   {item.reason !== undefined && (
                     <p className={css.reason}>
@@ -273,7 +258,7 @@ export function RoomTasksPanel({
                     <button
                       type="button"
                       className={css.linkBtn}
-                      disabled={item.ownerMissing}
+                      disabled={!item.canOpenOwnerThread}
                       onClick={() => onOpenThread(item.ownerThreadId)}
                     >
                       {t("tasks.openThread")}
@@ -326,7 +311,7 @@ export function RoomTasksPanel({
                           className={css.actionBtn}
                           variant="ghost"
                           size="sm"
-                          onClick={() => setEditing(item.task)}
+                          onClick={() => setEditing({ task: item.task, revision: view.revision })}
                         >
                           {t("tasks.edit")}
                         </Button>
@@ -340,11 +325,11 @@ export function RoomTasksPanel({
         </div>
       )}
       <RoomTaskDraftModal
-        key={room.roomId + ":" + (editing?.id ?? creatingSeq ?? "closed")}
+        key={room.roomId + ":" + (editing?.task.id ?? creatingSeq ?? "closed")}
         open={creatingSeq !== null || editing !== null}
         mode={editing !== null ? "edit" : "create"}
         sourceSeq={creatingSeq}
-        task={editing}
+        task={editing?.task ?? null}
         tasks={controller.result.tasks}
         members={members}
         busy={controller.creating || controller.busyTaskId !== null}
@@ -353,12 +338,16 @@ export function RoomTasksPanel({
           setEditing(null);
         }}
         onSubmit={async (draft) => {
-          const ok =
-            editing !== null
-              ? await controller.edit(editing.id, draft)
-              : creatingSeq !== null
-                ? await controller.create(creatingSeq, draft)
-                : false;
+          let ok = false;
+          if (editing !== null) {
+            const { revision } = controller.result;
+            if (revision !== editing.revision) {
+              return "stale";
+            }
+            ok = await controller.edit(editing.task.id, draft, editing.revision);
+          } else if (creatingSeq !== null) {
+            ok = await controller.create(creatingSeq, draft);
+          }
           if (ok) {
             setCreatingSeq(null);
             setEditing(null);
@@ -383,6 +372,66 @@ export function RoomTasksPanel({
   );
 }
 
+function RoomTaskAttemptHistory({
+  task,
+  t,
+}: {
+  readonly task: RoomTask;
+  readonly t: TranslateNS<"codexhostGroups">;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const panelId = `room-task-attempts-${task.id}`;
+  return (
+    <div className={css.history}>
+      <button
+        type="button"
+        className={css.linkBtn}
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <IconChevronDownOutlineRegular
+          size={12}
+          aria-hidden="true"
+          className={open ? `${css.chevron} ${css.chevronOpen}` : css.chevron}
+        />{" "}
+        {t("tasks.attempts")} ({task.attempts.length})
+      </button>
+      {open && (
+        <div id={panelId}>
+          {[...task.attempts].reverse().map((attempt) => (
+            <div key={attempt.requestId} className={css.receipt}>
+              <strong>
+                {attempt.status === "interrupted"
+                  ? t("tasks.interrupted")
+                  : attempt.status === "sending"
+                    ? t("tasks.sending")
+                    : attempt.status === "completed"
+                      ? t("tasks.completed")
+                      : t(`tasks.status.${attempt.status}`)}
+              </strong>
+              <time dateTime={new Date(attempt.startedAt).toISOString()}>
+                {new Date(attempt.startedAt).toLocaleString()}
+              </time>
+              {attempt.step && <span>{attempt.step.deliverable}</span>}
+              <code>
+                {attempt.hostId} / {attempt.threadId}
+              </code>
+              {attempt.turnId ? (
+                <code>Turn {attempt.turnId}</code>
+              ) : (
+                !attempt.reason && <span>{t("tasks.unconfirmed")}</span>
+              )}
+              {attempt.reason && <span>{attempt.reason}</span>}
+              {attempt.evidence && <span>{attempt.evidence}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RoomTaskDraftModal({
   open,
   mode,
@@ -403,7 +452,7 @@ function RoomTaskDraftModal({
   readonly members: ReturnType<typeof visibleRoomMembers>;
   readonly busy: boolean;
   readonly onClose: () => void;
-  readonly onSubmit: (draft: RoomTaskDraft) => Promise<boolean>;
+  readonly onSubmit: (draft: RoomTaskDraft) => Promise<boolean | "stale">;
   readonly t: TranslateNS<"codexhostGroups">;
 }): ReactNode {
   const occupied = useMemo(() => occupyingOwnerIds(tasks, task?.id), [tasks, task?.id]);
@@ -431,6 +480,7 @@ function RoomTaskDraftModal({
   const ime = useImeGuard(open ? (task?.id ?? `create-${String(sourceSeq)}`) : null);
 
   const otherTasks = tasks.filter((entry) => entry.id !== task?.id);
+  const missingDependencies = dependsOn.filter((id) => !otherTasks.some((item) => item.id === id));
 
   const submit = async (): Promise<void> => {
     const draft: RoomTaskDraft = {
@@ -451,8 +501,9 @@ function RoomTaskDraftModal({
       return;
     }
     setError(null);
-    const ok = await onSubmit(draft);
-    if (!ok) setError(t("tasks.error.submit"));
+    const outcome = await onSubmit(draft);
+    if (outcome === "stale") setError(t("tasks.error.stale"));
+    else if (!outcome) setError(t("tasks.error.submit"));
   };
 
   return (
@@ -525,10 +576,18 @@ function RoomTaskDraftModal({
         </label>
         <div className={css.field}>
           <span className={css.label}>{t("tasks.dependencies")}</span>
-          {otherTasks.length === 0 ? (
+          {otherTasks.length === 0 && missingDependencies.length === 0 ? (
             <span className={css.notice}>{t("tasks.depsNone")}</span>
           ) : (
             <div className={css.depsList}>
+              {missingDependencies.map((id) => (
+                <Checkbox
+                  key={id}
+                  checked
+                  label={t("tasks.missingDependency", { id })}
+                  onChange={() => setDependsOn((prev) => prev.filter((entry) => entry !== id))}
+                />
+              ))}
               {otherTasks.map((entry) => (
                 <Checkbox
                   key={entry.id}

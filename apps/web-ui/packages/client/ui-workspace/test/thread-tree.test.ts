@@ -744,26 +744,43 @@ it("matches full derivation when reusing precomputed forest and order sources, a
   );
 });
 
-it("promises the full server descendant count even when no child row is loaded", () => {
-  const parent = {
+it("prefers the authoritative archive count and falls back to the sidebar count", () => {
+  const projections = (values: Record<string, unknown>) => ({
     ...row("root"),
-    projectionValues: { threadTreeParent: null, threadTreeDescendantCount: 12 },
-  };
-  assert.equal(archiveDescendantTotal(parent, 0), 12);
-  assert.equal(archiveDescendantTotal(parent, 3), 12);
-  assert.equal(archiveDescendantTotal(parent, 14), 14);
+    projectionValues: { threadTreeParent: null, ...values },
+  });
+  // The archive projection matches the cascade reachability, even if sidebar counts differ.
+  assert.equal(
+    archiveDescendantTotal(
+      projections({ threadTreeArchiveDescendantCount: 5, threadTreeDescendantCount: 9 }),
+      2,
+    ),
+    5,
+  );
+  assert.equal(
+    archiveDescendantTotal(
+      projections({ threadTreeArchiveDescendantCount: 0, threadTreeDescendantCount: 9 }),
+      2,
+    ),
+    0,
+  );
+  assert.equal(
+    archiveDescendantTotal(projections({ threadTreeArchiveDescendantCount: 3.7 }), 0),
+    3,
+  );
+  // Without the archive projection (old Host / remote Peer), keep the loaded/sidebar fallback.
+  assert.equal(archiveDescendantTotal(projections({ threadTreeDescendantCount: 12 }), 0), 12);
+  assert.equal(archiveDescendantTotal(projections({ threadTreeDescendantCount: 12 }), 14), 14);
   assert.equal(archiveDescendantTotal(undefined, 2), 2);
-  const fractional = {
-    ...parent,
-    projectionValues: { threadTreeParent: null, threadTreeDescendantCount: 3.7 },
-  };
-  assert.equal(archiveDescendantTotal(fractional, 0), 3);
-  for (const raw of [-3, Number.NaN, Number.POSITIVE_INFINITY, undefined]) {
-    const invalid = {
-      ...parent,
-      projectionValues: { threadTreeParent: null, threadTreeDescendantCount: raw },
-    };
-    assert.equal(archiveDescendantTotal(invalid, 0), 0);
+  for (const raw of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(
+      archiveDescendantTotal(
+        projections({ threadTreeArchiveDescendantCount: raw, threadTreeDescendantCount: 7 }),
+        0,
+      ),
+      7,
+    );
+    assert.equal(archiveDescendantTotal(projections({ threadTreeDescendantCount: raw }), 0), 0);
   }
   assert.equal(archiveScopeFor(true), "tree");
   assert.equal(archiveScopeFor(false), "single");

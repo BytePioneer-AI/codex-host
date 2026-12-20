@@ -3763,6 +3763,14 @@ export class RemoteSessions {
     const updated: string[] = [];
     const deleted: string[] = [];
     const setMemberArchived = async (memberId: string) => {
+      const memberEntry = this.entries.get(remoteSessionId(hostId, memberId));
+      const memberActive =
+        memberEntry?.row.status.type === "active" ||
+        memberEntry?.view?.thread.status.type === "active";
+      if (archived && memberId !== threadId && memberActive)
+        throw new RpcError("workspace/session-active", "Session is still running.", {
+          activity: [],
+        });
       const reply = await this.invoke({
         kind: "archive",
         hostId,

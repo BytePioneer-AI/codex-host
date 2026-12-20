@@ -59,14 +59,19 @@ export function archiveCandidates(
 }
 
 /**
- * Unarchived descendant count promised by the archive confirmation. The Host
- * projection covers the complete delegation tree; loaded rows cover local
- * Codex Fork descendants the projection does not count, so the larger wins.
+ * Unarchived descendant count promised by the archive confirmation. Prefer the
+ * authoritative archive projection, which shares the cascade's reachability
+ * (delegation tree plus discovered unpinned Fork rows, across archived bridges).
+ * Old Hosts and remote Peers fall back to the sidebar visible count, combined
+ * with loaded candidates.
  */
 export function archiveDescendantTotal(
   summary: SessionSummary | undefined,
   loadedCount: number,
 ): number {
+  const rawArchive = summary?.projectionValues?.threadTreeArchiveDescendantCount;
+  if (typeof rawArchive === "number" && Number.isFinite(rawArchive) && rawArchive >= 0)
+    return Math.floor(rawArchive);
   const raw = summary?.projectionValues?.threadTreeDescendantCount;
   const serverCount =
     typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;

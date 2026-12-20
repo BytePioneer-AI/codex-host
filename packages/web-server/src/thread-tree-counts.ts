@@ -160,6 +160,84 @@ export function computeThreadTreeDescendantCounts(
 }
 
 /**
+ * Compute recursive unarchived descendant counts under the archive cascade's reachability:
+ * all non-subagent nodes stay in the topology (archived bridges are traversed, sectioned and
+ * hidden nodes keep their parent edge); pinned nodes detach from their parent as roots; cycles break
+ * iteratively. Each node counts its unarchived descendants (an archived node contributes nothing
+ * for itself but its unarchived descendants still count for ancestors).
+ */
+export function computeThreadTreeArchiveDescendantCounts(
+  nodes: Iterable<ThreadTreeCountNode>,
+): Map<string, number> {
+  const activeById = new Map<string, ThreadTreeCountNode>();
+  for (const node of nodes) {
+    if (node.subagent === true) continue;
+    activeById.set(node.id, node);
+  }
+  const parents = new Map<string, string>();
+  for (const node of activeById.values()) {
+    if (node.pinned === true) continue;
+    if (node.parentId !== null && node.parentId !== node.id && activeById.has(node.parentId)) {
+      parents.set(node.id, node.parentId);
+    }
+  }
+  // Break all cycles iteratively so cycle members become roots instead of looping.
+  const visited = new Set<string>();
+  for (const id of activeById.keys()) {
+    const path: string[] = [];
+    const indexes = new Map<string, number>();
+    let next: string | undefined = id;
+    while (next !== undefined && !visited.has(next)) {
+      const cycleStart = indexes.get(next);
+      if (cycleStart !== undefined) {
+        for (const member of path.slice(cycleStart)) parents.delete(member);
+        break;
+      }
+      indexes.set(next, path.length);
+      path.push(next);
+      next = parents.get(next);
+    }
+    for (const member of path) visited.add(member);
+  }
+  const children = new Map<string, string[]>();
+  const roots: string[] = [];
+  for (const id of activeById.keys()) {
+    const parentId = parents.get(id);
+    if (parentId === undefined) {
+      roots.push(id);
+    } else {
+      const list = children.get(parentId);
+      if (list === undefined) children.set(parentId, [id]);
+      else list.push(id);
+    }
+  }
+  const order: string[] = [];
+  const stack = [...roots];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    order.push(id);
+    const kids = children.get(id);
+    if (kids !== undefined) {
+      for (const kid of kids) stack.push(kid);
+    }
+  }
+  const counts = new Map<string, number>();
+  for (let i = order.length - 1; i >= 0; i--) {
+    const id = order[i]!;
+    let total = 0;
+    const kids = children.get(id);
+    if (kids !== undefined) {
+      for (const childId of kids) {
+        const child = activeById.get(childId)!;
+        total += (child.archived === true ? 0 : 1) + (counts.get(childId) ?? 0);
+      }
+    }
+    counts.set(id, total);
+  }
+  return counts;
+}
+
+/**
  * Collect all visible recursive descendant IDs of `parentId` under the same tree visibility
  * rules used by `computeThreadTreeDescendantCounts`.
  */

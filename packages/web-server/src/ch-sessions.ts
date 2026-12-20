@@ -128,6 +128,7 @@ import {
 } from "./remote-session-list.ts";
 import {
   collectThreadTreeDescendants,
+  computeThreadTreeArchiveDescendantCounts,
   computeThreadTreeDescendantCounts,
   type ThreadTreeCountNode,
 } from "./thread-tree-counts.ts";
@@ -554,6 +555,71 @@ export class ChSessions {
     );
   }
 
+  /** Reachability graph of the whole-tree archive cascade: delegation edges plus discovered Fork edges. */
+  private buildArchiveCountNodes(archivedOverride?: ReadonlySet<string>): ThreadTreeCountNode[] {
+    const forkParents = this.archiveForkParents();
+    const ids = new Set<string>(this.rows.keys());
+    for (const [child, parent] of this.tree.parentEntries()) {
+      ids.add(child);
+      ids.add(parent);
+    }
+    for (const [child, parent] of Object.entries(forkParents)) {
+      ids.add(child);
+      ids.add(parent);
+    }
+    const archived = archivedOverride ?? new Set(this.workspaces.localArchivedSessionIds());
+    const pinned = new Set(this.workspaces.localPinnedSessionIds());
+    const nodes: ThreadTreeCountNode[] = [];
+    for (const id of ids) {
+      const row = this.rows.get(id);
+      const delegationParent = this.tree.parent(id);
+      const forkParent = forkParents[id];
+      const parentId =
+        delegationParent && delegationParent !== id
+          ? delegationParent
+          : forkParent && forkParent !== id
+            ? forkParent
+            : null;
+      nodes.push({
+        id,
+        parentId,
+        archived: archived.has(id) || row?.archived === true,
+        pinned: pinned.has(id),
+        sectioned: false,
+        subagent: Boolean(row?.parentThreadId),
+      });
+    }
+    return nodes;
+  }
+
+  private computeArchiveDescendantCounts(
+    archivedOverride?: ReadonlySet<string>,
+  ): Map<string, number> {
+    return computeThreadTreeArchiveDescendantCounts(this.buildArchiveCountNodes(archivedOverride));
+  }
+
+  /** Whether an archive cascade must skip this descendant because it or its native subagents run. */
+  private archiveDescendantActive(memberId: string): boolean {
+    if (this.rows.get(memberId)?.status.type === "active") return true;
+    const stack = [memberId];
+    const seen = new Set<string>();
+    while (stack.length > 0) {
+      const parentId = stack.pop()!;
+      if (seen.has(parentId)) continue;
+      seen.add(parentId);
+      const raw = this.threads.view(parentId)?.log.projections.subagentCatalog;
+      if (!Array.isArray(raw)) continue;
+      for (const entry of raw) {
+        if (typeof entry !== "object" || entry === null) continue;
+        const childId = (entry as { id?: unknown }).id;
+        if (typeof childId !== "string") continue;
+        if (this.rows.get(childId)?.status.type === "active") return true;
+        stack.push(childId);
+      }
+    }
+    return false;
+  }
+
   private id(id: string): string {
     return this.drafts.get(id)?.canonicalId ?? id;
   }
@@ -904,6 +970,7 @@ export class ChSessions {
     for (const id of deletedIds) localArchives.delete(id);
     this.workspaces.setReferenceArchives([...localArchives].sort());
     const descendantCounts = this.computeDescendantCounts(localArchives);
+    const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
     const workspaceItems = await timing.measure("summaries", () =>
       Promise.all(
         [...rows.values()]
@@ -913,7 +980,7 @@ export class ChSessions {
               included.has(row.id) &&
               (includeArchived || !localArchives.has(row.id)),
           )
-          .map((row) => this.summary(row, ownership.get(row.id), descendantCounts)),
+          .map((row) => this.summary(row, ownership.get(row.id), descendantCounts, archiveCounts)),
       ),
     );
     return { ...page, workspaceItems };
@@ -1247,7 +1314,7 @@ export class ChSessions {
       ? row.forkedFromId
       : null;
   }
-  /** Local Codex Fork edges merged into the complete tree cascade. */
+  /** Discovered local Codex Fork edges merged into the complete tree cascade. */
   private archiveForkParents(): Record<string, string> {
     const parents: Record<string, string> = {};
     for (const row of this.rows.values()) {
@@ -1260,7 +1327,11 @@ export class ChSessions {
    * streams. Re-emitting every row makes each browser rebuild its entire
    * catalog thousands of times and starves interactive history frames.
    */
-  private catalogKey(row: ChThread, descendantCounts?: ReadonlyMap<string, number>): string {
+  private catalogKey(
+    row: ChThread,
+    descendantCounts?: ReadonlyMap<string, number>,
+    archiveCounts?: ReadonlyMap<string, number>,
+  ): string {
     return JSON.stringify([
       threadListTitle(row),
       this.tree.continuation(row.id),
@@ -1270,6 +1341,7 @@ export class ChSessions {
       row.parentThreadId ?? null,
       this.tree.parent(row.id),
       descendantCounts?.get(row.id) ?? 0,
+      archiveCounts?.get(row.id) ?? 0,
       this.archiveForkParent(row),
       row.canAcceptDirectInput !== false,
       row.codexhostImportSource ?? null,
@@ -1281,13 +1353,19 @@ export class ChSessions {
     const parsed = threadRoleSnapshotSchema.safeParse(row.roleSnapshot);
     return parsed.success ? parsed.data : (this.roleSnapshots.get(row.id) ?? null);
   }
-  private catalogProjections(row: ChThread, descendantCounts?: ReadonlyMap<string, number>) {
+  private catalogProjections(
+    row: ChThread,
+    descendantCounts?: ReadonlyMap<string, number>,
+    archiveCounts?: ReadonlyMap<string, number>,
+  ) {
     return {
       title: threadListTitle(row),
       codexhostHandoffTarget: this.tree.continuation(row.id),
       threadTreeParent: this.tree.parent(row.id),
       threadTreeDescendantCount:
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
+      threadTreeArchiveDescendantCount:
+        (archiveCounts ?? this.computeArchiveDescendantCounts()).get(row.id) ?? 0,
       archiveForkParent: this.archiveForkParent(row),
       codexhostImportSource: row.codexhostImportSource ?? null,
       roleSnapshot: this.roleSnapshotOf(row),
@@ -1296,10 +1374,13 @@ export class ChSessions {
   private publishDroppedCatalog(
     row: ChThread,
     descendantCounts?: ReadonlyMap<string, number>,
+    archiveCounts?: ReadonlyMap<string, number>,
   ): number | undefined {
     const seq = this.threads.reserveDroppedProjectionSeq(row.id);
     if (seq === undefined) return;
-    for (const [key, value] of Object.entries(this.catalogProjections(row, descendantCounts)))
+    for (const [key, value] of Object.entries(
+      this.catalogProjections(row, descendantCounts, archiveCounts),
+    ))
       for (const sink of this.controls)
         sink.push({ type: "projection", sessionId: row.id, key, value, seq });
     return seq;
@@ -1317,6 +1398,7 @@ export class ChSessions {
     const next = new Map<string, string>();
     const changed: ChThread[] = [];
     const descendantCounts = this.computeDescendantCounts(archivedIds, sectionIds);
+    const archiveCounts = this.computeArchiveDescendantCounts(archivedIds);
     for (const row of this.rows.values()) {
       const priorKey = before?.get(row.id);
       const sectionMember = sectionIds.has(row.id);
@@ -1327,13 +1409,13 @@ export class ChSessions {
           continue;
         }
       }
-      const key = this.catalogKey(row, descendantCounts);
+      const key = this.catalogKey(row, descendantCounts, archiveCounts);
       next.set(row.id, key);
       // The first head is delivered by session/list; section frames have no summaries.
       if (priorKey !== key && (before || sectionMember)) changed.push(row);
     }
     const summaries = await Promise.all(
-      changed.map((row) => this.summary(row, undefined, descendantCounts)),
+      changed.map((row) => this.summary(row, undefined, descendantCounts, archiveCounts)),
     );
     if (this.closed) return;
     // Notifications received during catalog, ancestor, or summary reads supersede their archive state.
@@ -1357,10 +1439,16 @@ export class ChSessions {
       archiveChanges.size > 0 || deletedIds.size > 0
         ? this.computeDescendantCounts(archivedIds, sectionIds)
         : descendantCounts;
+    const finalArchiveCounts =
+      archiveChanges.size > 0 || deletedIds.size > 0
+        ? this.computeArchiveDescendantCounts(archivedIds)
+        : archiveCounts;
     for (const [id, row] of this.rows) {
       const log = this.threads.view(id)?.log;
       if (!log) continue;
-      for (const [key, value] of Object.entries(this.catalogProjections(row, finalCounts)))
+      for (const [key, value] of Object.entries(
+        this.catalogProjections(row, finalCounts, finalArchiveCounts),
+      ))
         log.setProjection(key, value);
     }
     // A Thread whose view was dropped has no journal to publish through, yet browsers
@@ -1369,7 +1457,7 @@ export class ChSessions {
       for (const { sessionId } of summaries) {
         if (!next.has(sessionId)) continue;
         const row = this.rows.get(sessionId);
-        if (row) this.publishDroppedCatalog(row, finalCounts);
+        if (row) this.publishDroppedCatalog(row, finalCounts, finalArchiveCounts);
       }
     }
     const emittedAddedIds = new Set<string>();
@@ -1636,6 +1724,10 @@ export class ChSessions {
       view.log.setProjection(
         "threadTreeDescendantCount",
         this.computeDescendantCounts().get(id) ?? 0,
+      );
+      view.log.setProjection(
+        "threadTreeArchiveDescendantCount",
+        this.computeArchiveDescendantCounts().get(id) ?? 0,
       );
       if (this.images) {
         view.log.setProjection("attachmentInput", this.files ? WEB_FILE_INPUT : WEB_IMAGE_INPUT);
@@ -1944,6 +2036,7 @@ export class ChSessions {
     row: ChThread,
     harnessId = this.threads.harnessId(row.id),
     descendantCounts?: ReadonlyMap<string, number>,
+    archiveCounts?: ReadonlyMap<string, number>,
   ) {
     if (!harnessId)
       throw new RpcError("session/ownership-unconfirmed", "CH did not confirm Thread ownership.");
@@ -1968,6 +2061,8 @@ export class ChSessions {
       threadTreeParent: this.tree.parent(row.id),
       threadTreeDescendantCount:
         (descendantCounts ?? this.computeDescendantCounts()).get(row.id) ?? 0,
+      threadTreeArchiveDescendantCount:
+        (archiveCounts ?? this.computeArchiveDescendantCounts()).get(row.id) ?? 0,
       archiveForkParent: this.archiveForkParent(row, harnessId),
       nativeDiscovery: !row.parentThreadId && row.canAcceptDirectInput !== false,
       threadReference: { hostId: "local" },
@@ -2762,9 +2857,12 @@ export class ChSessions {
           }
           if (this.publishedCatalog?.has(threadId) && thread.archived !== true) {
             const counts = this.computeDescendantCounts();
-            const key = this.catalogKey(thread, counts);
+            const archiveCounts = this.computeArchiveDescendantCounts();
+            const key = this.catalogKey(thread, counts, archiveCounts);
             if (this.publishedCatalog.get(threadId) !== key) {
-              const summary = await this.summary(thread, undefined, counts).catch(() => undefined);
+              const summary = await this.summary(thread, undefined, counts, archiveCounts).catch(
+                () => undefined,
+              );
               if (
                 summary &&
                 !state.cancelled &&
@@ -2772,7 +2870,8 @@ export class ChSessions {
                 this.rows.get(threadId) === thread
               ) {
                 this.publishedCatalog.set(threadId, key);
-                if (this.controls.size > 0) this.publishDroppedCatalog(thread, counts);
+                if (this.controls.size > 0)
+                  this.publishDroppedCatalog(thread, counts, archiveCounts);
                 this.events.emit("api-session/added", summary);
               }
             }
@@ -3364,10 +3463,11 @@ export class ChSessions {
           return ancestor.thread;
         });
         const counts = this.computeDescendantCounts();
+        const archiveCounts = this.computeArchiveDescendantCounts();
         // Catalog/organization refreshes reconcile project grouping for these retained rows.
         return {
           items: await Promise.all(
-            [...direct.values()].map((row) => this.summary(row, undefined, counts)),
+            [...direct.values()].map((row) => this.summary(row, undefined, counts, archiveCounts)),
           ),
           archivedSessionIds: this.workspaces.archivedSessionIds(),
         };
@@ -3520,10 +3620,17 @@ export class ChSessions {
         const archivedSessionIds = this.workspaces.archivedSessionIds();
         const archived = new Set(archivedSessionIds);
         const counts = this.computeDescendantCounts(localArchives);
+        const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
         if (discoveredArchived) {
           this.threads
             .view(canonicalParentId)
             ?.log.setProjection("threadTreeDescendantCount", counts.get(canonicalParentId) ?? 0);
+          this.threads
+            .view(canonicalParentId)
+            ?.log.setProjection(
+              "threadTreeArchiveDescendantCount",
+              archiveCounts.get(canonicalParentId) ?? 0,
+            );
         }
         const items = await timing.measure("summaries", () =>
           Promise.all(
@@ -3532,7 +3639,7 @@ export class ChSessions {
                 (row) =>
                   this.threads.hasHarness(row.id) && (includeArchived || !archived.has(row.id)),
               )
-              .map((row) => this.summary(row, undefined, counts)),
+              .map((row) => this.summary(row, undefined, counts, archiveCounts)),
           ),
         );
         timing.count("resultRows", items.length);
@@ -3572,14 +3679,14 @@ export class ChSessions {
         const pageIds = this.tree.withAncestors(headIds);
         const archivedSessionIds = this.workspaces.archivedSessionIds();
         const archived = new Set(archivedSessionIds);
-        const counts = this.computeDescendantCounts(
-          new Set(this.workspaces.localArchivedSessionIds()),
-        );
+        const localArchives = new Set(this.workspaces.localArchivedSessionIds());
+        const counts = this.computeDescendantCounts(localArchives);
+        const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
         const items = await timing.measure("summaries", async () => [
           ...(await Promise.all(
             [...this.rows.values()]
               .filter((row) => pageIds.has(row.id) && !archived.has(row.id))
-              .map((row) => this.summary(row, undefined, counts)),
+              .map((row) => this.summary(row, undefined, counts, archiveCounts)),
           )),
           ...(await Promise.all(
             [...this.drafts.values()]
@@ -3622,14 +3729,14 @@ export class ChSessions {
       const pageIds = this.tree.withAncestors(page?.threads.map((row) => row.id) ?? []);
       const archivedSessionIds = this.workspaces.archivedSessionIds();
       const archived = new Set(archivedSessionIds);
-      const counts = this.computeDescendantCounts(
-        new Set(this.workspaces.localArchivedSessionIds()),
-      );
+      const localArchives = new Set(this.workspaces.localArchivedSessionIds());
+      const counts = this.computeDescendantCounts(localArchives);
+      const archiveCounts = this.computeArchiveDescendantCounts(localArchives);
       const items = await timing.measure("summaries", async () => [
         ...(await Promise.all(
           [...this.rows.values()]
             .filter((row) => pageIds.has(row.id) && (includeArchived || !archived.has(row.id)))
-            .map((row) => this.summary(row, undefined, counts)),
+            .map((row) => this.summary(row, undefined, counts, archiveCounts)),
         )),
         ...(await Promise.all(
           [...this.drafts.values()]
@@ -4302,9 +4409,14 @@ export class ChSessions {
         const updated = { ...cachedRow, name: request.title };
         this.setRow(id, updated);
         this.messageSearch.updateSessionMetadata(id, { sessionTitle: request.title });
-        const seq = this.publishDroppedCatalog(updated) ?? 0;
-        this.publishedCatalog?.set(id, this.catalogKey(updated));
-        this.events.emit("api-session/added", await this.summary(updated));
+        const counts = this.computeDescendantCounts();
+        const archiveCounts = this.computeArchiveDescendantCounts();
+        const seq = this.publishDroppedCatalog(updated, counts, archiveCounts) ?? 0;
+        this.publishedCatalog?.set(id, this.catalogKey(updated, counts, archiveCounts));
+        this.events.emit(
+          "api-session/added",
+          await this.summary(updated, undefined, counts, archiveCounts),
+        );
         return { title: request.title, seq };
       }
       this.messageSearch.updateSessionMetadata(id, { sessionTitle: request.title });
@@ -4544,6 +4656,10 @@ export class ChSessions {
               archived,
               new Set(this.workspaces.localArchivedSessionIds()),
               async (member) => {
+                if (archived && member !== id && this.archiveDescendantActive(member))
+                  throw new RpcError("workspace/session-active", "Session is still running.", {
+                    activity: [],
+                  });
                 await this.setArchived(member, archived);
               },
               this.archiveForkParents(),
@@ -4591,13 +4707,15 @@ export class ChSessions {
       const droppedIds = this.threads.droppedViewIds();
       const droppedDescendantCounts =
         droppedIds.length > 0 ? this.computeDescendantCounts() : undefined;
+      const droppedArchiveCounts =
+        droppedIds.length > 0 ? this.computeArchiveDescendantCounts() : undefined;
       for (const id of droppedIds) {
         if (sink.closed) break;
         const row = this.rows.get(id);
         const seq = row ? this.threads.reserveDroppedProjectionSeq(id) : undefined;
         if (!row || seq === undefined) continue;
         for (const [key, value] of Object.entries(
-          this.catalogProjections(row, droppedDescendantCounts),
+          this.catalogProjections(row, droppedDescendantCounts, droppedArchiveCounts),
         ))
           sink.push({ type: "projection", sessionId: id, key, value, seq });
       }

@@ -57,6 +57,7 @@ interface TreeProjections {
   values: {
     threadTreeParent?: string | null;
     threadTreeDescendantCount?: number;
+    threadTreeArchiveDescendantCount?: number;
     archiveForkParent?: string | null;
     nativeDiscovery?: boolean;
     codexhostHandoffTarget?: string | null;
@@ -544,7 +545,66 @@ it("archives the complete delegation tree for explicit tree scope and rejects un
   );
 });
 
-it("includes unpinned local Codex Fork descendants in tree-scoped archives", async (t) => {
+it("skips active descendants without stopping them and reports archive partial", async (t) => {
+  const { host, add, list, dispatch, mutations } = fixture(t);
+  for (const id of ["root", "child", "grandchild", "sibling"]) add(id);
+  const child = host.threads.get("child");
+  assert.ok(child);
+  child.status = { type: "active" };
+  host.parents = { child: "root", grandchild: "child", sibling: "root" };
+  await list();
+  const result = await dispatch("workspace/archiveSession", { sessionId: "root", scope: "tree" });
+  assert.ok(!result.ok);
+  assert.equal(result.error.code, "session/archive-partial");
+  assert.deepEqual(result.error.details, { failedSessionIds: ["child"] });
+  assert.deepEqual(
+    mutations().map((request) => request.params.threadId),
+    ["root", "sibling", "grandchild"],
+  );
+  assert.deepEqual([...host.archivedIds].sort(), ["grandchild", "root", "sibling"]);
+});
+
+it("projects the archive descendant count across archived bridges, limited pages, and discovered Forks", async (t) => {
+  const bridge = fixture(t);
+  for (const id of ["root", "child", "grandchild"]) bridge.add(id);
+  bridge.host.parents = { child: "root", grandchild: "child" };
+  bridge.host.pageIds = new Set(["root"]);
+  const first = await bridge.list();
+  assert.equal(
+    first.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    2,
+  );
+  await bridge.call("workspace/archiveSession", { sessionId: "child", scope: "single" });
+  const bridged = await bridge.list();
+  assert.equal(
+    bridged.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    1,
+  );
+  bridge.host.requests.length = 0;
+  await bridge.call("workspace/archiveSession", { sessionId: "root", scope: "tree" });
+  assert.deepEqual(
+    bridge.mutations().map((request) => request.params.threadId),
+    ["root", "grandchild"],
+  );
+  const forks = fixture(t);
+  nativeCodex(forks.host);
+  forks.add("root");
+  const fork = forks.add("native-fork");
+  fork.forkedFromId = "root";
+  const pinned = forks.add("native-pinned-fork");
+  pinned.forkedFromId = "root";
+  forks.host.pinnedIds = [pinned.id];
+  const pages = await forks.list();
+  assert.equal(
+    pages.items.find((row) => row.sessionId === "root")?.projections.values
+      .threadTreeArchiveDescendantCount,
+    1,
+  );
+});
+
+it("includes discovered unpinned local Codex Fork descendants in tree-scoped archives", async (t) => {
   const { host, add, list, call, mutations } = fixture(t);
   nativeCodex(host);
   add("root");

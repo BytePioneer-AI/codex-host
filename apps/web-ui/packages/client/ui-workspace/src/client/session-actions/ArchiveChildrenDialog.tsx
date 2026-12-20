@@ -43,7 +43,9 @@ function ArchiveChoice({
         </>
       }
     >
-      {unloaded > 0 && <p>{t("archive.children.unloaded", { n: unloaded })}</p>}
+      {unloaded > 0 && (
+        <p className={css.archiveUnloaded}>{t("archive.children.unloaded", { n: unloaded })}</p>
+      )}
       <ul className={css.archiveActivity}>
         {request.children.slice(0, ARCHIVE_CHILDREN_LIST_LIMIT).map(({ id, title }) => (
           <li key={id}>{title}</li>

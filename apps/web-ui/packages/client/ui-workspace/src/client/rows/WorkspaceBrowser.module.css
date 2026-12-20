@@ -1039,6 +1039,14 @@
   overflow-wrap: anywhere;
 }
 
+/* Loaded previews omit descendants the archive tree count still includes. */
+.archiveUnloaded {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wide {
     animation: none;

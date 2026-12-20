@@ -256,7 +256,17 @@ export function roomTaskActions(
     // Stopping only ends tracking, so it is offered for an unknown dispatch too. The attempt stays
     // unresolved, which keeps Start and Edit closed until a Refresh settles it.
     canStop: !blocked && !["done", "stopped"].includes(task.status),
-    canAccept: !blocked && task.status === "review",
+    canAccept:
+      !blocked &&
+      (task.status === "review" ||
+        (!options.ownerMissing &&
+          (task.status === "unknown" || task.status === "stopped") &&
+          attempt?.status === "unknown" &&
+          !attempt.turnId &&
+          attempt.step !== undefined &&
+          attempt.hostId === "local" &&
+          attempt.ownerId === task.ownerId &&
+          attempt.threadId === task.ownerThreadId)),
     canEdit: !blocked && !uncertainStop && EDITABLE_STATUSES.has(task.status),
     ownerMissing: options.ownerMissing,
   };

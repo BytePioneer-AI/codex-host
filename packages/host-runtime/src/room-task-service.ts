@@ -432,7 +432,38 @@ export class RoomTaskService {
   ): Promise<RoomTasksResult> {
     requireRevision(state, params.revision);
     const task = findTask(state, params.taskId);
-    if (task.status !== "review" || task.attempts.at(-1)?.status !== "completed") {
+    const last = task.attempts.at(-1);
+    if (params.verifiedRequestId !== undefined) {
+      if (
+        (task.status !== "unknown" && task.status !== "stopped") ||
+        last?.status !== "unknown" ||
+        last.turnId ||
+        last.requestId !== params.verifiedRequestId ||
+        last.hostId !== LOCAL_HOST_ID ||
+        last.ownerId !== task.ownerId ||
+        last.threadId !== task.ownerThreadId ||
+        !isDeepStrictEqual(last.step, draftOf(task))
+      ) {
+        fail("CONFLICT", "Only the original task with a missing Turn receipt can be verified");
+      }
+      return this.#whileRostersFrozen(async () => {
+        const room = await this.#room(state.roomId);
+        if (!room || room.roomId !== state.roomId || room.remote)
+          fail("CONFLICT", "The local room could not be confirmed");
+        assertOwnerThread(room, task);
+        // Accept the deliverable only. The attempt and its missing Turn remain unknown.
+        return this.#commit(
+          state,
+          replaceTask(state.tasks, {
+            ...task,
+            status: "done",
+            reason: "Verified manually by the room owner. The Turn outcome is unknown.",
+            evidence: params.evidence,
+          }),
+        );
+      });
+    }
+    if (task.status !== "review" || last?.status !== "completed") {
       fail("CONFLICT", "Only a task in review with a completed Turn can be accepted");
     }
     const { reason: _reason, ...rest } = task;

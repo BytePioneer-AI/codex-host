@@ -78,7 +78,7 @@ function blockMessage(t: T, state: WorktreeFlowState): string | undefined {
     case "stale":
       return t("block.stale");
     case "unknown":
-      return t("block.unknown");
+      return block.canRetire ? t("block.missing") : t("block.unknown");
     case "error":
       return t("block.error", { message: block.message });
   }
@@ -163,25 +163,28 @@ export function SeparateWorktreesDialog({
     }
   }, [state]);
 
-  const onCheckStatus = useCallback(async () => {
-    const params = worktreeStatusRequest(state);
-    if (!params || launchLock.current) return;
-    launchLock.current = true;
-    const checking = { ...state, phase: "launching" as const };
-    setState(checking);
-    try {
-      const result = await worktreesApi.launch(params);
-      setState((current) => {
-        if (current !== checking) return current;
-        return result.status === "stale" ? state : applyWorktreeLaunchResult(current, result);
-      });
-    } catch {
-      // No receipt is not evidence that it is safe to start a new batch.
-      setState((current) => (current === checking ? state : current));
-    } finally {
-      launchLock.current = false;
-    }
-  }, [state]);
+  const onCheckStatus = useCallback(
+    async (retire = false) => {
+      const params = worktreeStatusRequest(state, retire);
+      if (!params || launchLock.current) return;
+      launchLock.current = true;
+      const checking = { ...state, phase: "launching" as const };
+      setState(checking);
+      try {
+        const result = await worktreesApi.launch(params);
+        setState((current) => {
+          if (current !== checking) return current;
+          return applyWorktreeLaunchResult(current, result);
+        });
+      } catch {
+        // No receipt is not evidence that it is safe to start a new batch.
+        setState((current) => (current === checking ? state : current));
+      } finally {
+        launchLock.current = false;
+      }
+    },
+    [state],
+  );
 
   const catalogOptions = useMemo(
     () =>
@@ -220,8 +223,23 @@ export function SeparateWorktreesDialog({
           {state.phase === "previewing" ? t("dialog.previewing") : t("dialog.preview")}
         </Button>
       ) : null}
+      {uncertain && state.block?.canRetire && (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => void onCheckStatus(true)}
+          disabled={busy}
+        >
+          {t("dialog.retire")}
+        </Button>
+      )}
       {uncertain && state.pendingLaunch ? (
-        <Button type="button" variant="outline" onClick={() => void onCheckStatus()} disabled={busy}>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={() => void onCheckStatus()}
+          disabled={busy}
+        >
           {busy ? t("dialog.checking") : t("dialog.checkStatus")}
         </Button>
       ) : state.phase === "preview" || state.phase === "launching" ? (

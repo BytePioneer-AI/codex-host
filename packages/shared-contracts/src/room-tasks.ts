@@ -42,7 +42,13 @@ export const roomTasksParamsSchema = z.discriminatedUnion("action", [
   z.strictObject({ ...target, action: z.literal("start"), requestId: uuid }),
   z.strictObject({ ...target, action: z.literal("refresh") }),
   z.strictObject({ ...target, action: z.literal("stop") }),
-  z.strictObject({ ...target, action: z.literal("accept"), evidence: note }),
+  z.strictObject({
+    ...target,
+    action: z.literal("accept"),
+    evidence: note,
+    /** Explicit owner verification of a deliverable when the dispatch has no Turn receipt. */
+    verifiedRequestId: uuid.optional(),
+  }),
 ]);
 export const roomTaskAttemptSchema = z.strictObject({
   requestId: uuid,

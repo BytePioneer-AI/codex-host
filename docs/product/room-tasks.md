@@ -15,7 +15,9 @@ At 64 tasks, creating a task moves one eligible finished task into the room’s 
 
 **Refresh** checks the recorded attempt. Expand its history to see the Host, Thread, Turn and reason. Open the owner's Thread to inspect the result. A completed Turn goes to **Review**. Choose **Accept** and enter evidence to mark it **Done**. Keep evidence suitable for the room. Private responses are not copied into task history.
 
-After an interruption, reload the board and refresh the recorded attempt. A verified failure can be retried explicitly. A retry gets its own receipt. A missing or uncertain receipt stays unknown, even if another Turn succeeds later. If the Host stopped before saving the Turn ID, Refresh may never resolve it. Check the original Thread before planning any replacement.
+After an interruption, reload the board and refresh the recorded attempt. A verified failure can be retried explicitly. A retry gets its own receipt. A missing or uncertain receipt stays unknown, even if another Turn succeeds later.
+
+If the Host stopped before saving the Turn ID, check the original owner's Thread and verify the deliverable against the completion check. Only when you can confirm the work, choose **Verify manually**, enter the evidence and select **Accept verified work**. This marks the task **Done** and unblocks its dependents. The attempt remains unknown. No work starts or repeats. If you cannot verify the work, leave it unresolved.
 
 **Stop tracking** leaves the agent's Turn alone. It does not cancel work. A stopped prerequisite still blocks dependants. Edit an eligible task to change its assignment. A new member with the same name does not inherit it. A stale edit requires reloading the board.
 

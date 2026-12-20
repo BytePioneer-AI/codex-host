@@ -138,14 +138,12 @@ export class WorktreeBatch {
   launch(params: WorktreeLaunchParams): Promise<WorktreeLaunchResult> {
     const fingerprint = worktreeBatchIdentity(params);
     const existing = this.#launches.get(params.requestId);
-    if (existing) {
-      return existing.fingerprint === fingerprint
-        ? existing.result
-        : Promise.reject(unsupported(DIFFERENT_LAUNCH));
-    }
+    if (existing && existing.fingerprint !== fingerprint)
+      return Promise.reject(unsupported(DIFFERENT_LAUNCH));
+    // Recovery reads durable progress even if a child is still starting.
+    if (params.lookupOnly || params.retireIfMissing) return this.#launch(params, fingerprint);
+    if (existing) return existing.result;
     const result = this.#launch(params, fingerprint);
-    // A lookup must not reserve an ID or hide a later receipt.
-    if (params.lookupOnly) return result;
     this.#launches.set(params.requestId, { fingerprint, result });
     // A stale or rejected request dispatched nothing, so the same ID may be confirmed again.
     void result.then(
@@ -163,6 +161,10 @@ export class WorktreeBatch {
     const stored = await readWorktreeBatchManifest(environment, params.requestId);
     if (stored.kind === "invalid")
       throw unsupported("This request ID has an unreadable launch record; nothing was started");
+    if (stored.kind === "retired") {
+      if (stored.identity !== identity) throw unsupported(DIFFERENT_LAUNCH);
+      return { status: "retired" };
+    }
     if (stored.kind === "found" && stored.manifest.identity !== identity)
       throw unsupported(DIFFERENT_LAUNCH);
     if (params.lookupOnly && stored.kind !== "found") return { status: "stale" };
@@ -176,6 +178,17 @@ export class WorktreeBatch {
     }
     // Children without their launch record cannot be attributed to this draft.
     if (recorded.some((child) => child !== null)) throw unsupported(DIFFERENT_LAUNCH);
+    if (params.retireIfMissing) {
+      // Compete with the original launch for the same exclusive file. If it won,
+      // fail closed and let the next status check read its progress.
+      await createWorktreeBatchManifest(environment, {
+        formatVersion: 1,
+        requestId: params.requestId,
+        identity,
+        retired: true,
+      });
+      return { status: "retired" };
+    }
     const source = await this.#source(params.parentThreadId);
     const preview = await this.#plan(params, source);
     if (preview.revision !== params.revision) return { status: "stale" };

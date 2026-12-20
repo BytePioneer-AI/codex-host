@@ -243,6 +243,100 @@ it("launches only a fresh, conflict-free revision and reports stale previews", a
   expect(f.starts).toEqual([]);
 }, 60_000);
 
+it("reports recorded children while a later start is pending without dispatching twice", async () => {
+  const f = fixture();
+  const waiting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const batch = new WorktreeBatch({
+    ...f.deps,
+    start: async (input) => {
+      if (input.task === "task 1") {
+        waiting.resolve();
+        await release.promise;
+      }
+      return f.deps.start(input);
+    },
+  });
+  const draft = f.draft([{}, {}]);
+  const { revision } = await batch.preview(draft);
+  const params = {
+    ...draft,
+    revision,
+    requestId: crypto.randomUUID(),
+    acknowledgedExecution: "unattended-full-access" as const,
+  };
+  const launch = batch.launch(params);
+  try {
+    await waiting.promise;
+    expect(batch.launch(params)).toBe(launch);
+    const lookup = batch.launch({ ...params, lookupOnly: true });
+    expect(lookup).not.toBe(launch);
+    await expect(lookup).resolves.toMatchObject({
+      status: "result",
+      targets: [{ status: "started", threadId: "child-1" }, { status: "unknown" }],
+    });
+    expect(f.starts).toHaveLength(1);
+    await expect(batch.launch({ ...params, retireIfMissing: true })).resolves.toMatchObject({
+      status: "result",
+      targets: [{ status: "started" }, { status: "unknown" }],
+    });
+    await expect(
+      batch.launch({ ...params, lookupOnly: true, revision: "0".repeat(64) }),
+    ).rejects.toThrow(/different launch/);
+  } finally {
+    release.resolve();
+    await launch;
+  }
+  expect(f.starts).toHaveLength(2);
+}, 60_000);
+
+it("retires an absent request before a delayed launch can start, even after restart", async () => {
+  const f = fixture();
+  const batch = new WorktreeBatch(f.deps);
+  const draft = f.draft([{}]);
+  const { revision } = await batch.preview(draft);
+  const params = { ...draft, revision, requestId: crypto.randomUUID() };
+  const planning = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const original = new WorktreeBatch({
+    ...f.deps,
+    parentCwd: async (id) => {
+      planning.resolve();
+      await resume.promise;
+      return f.deps.parentCwd(id);
+    },
+  });
+  const delayed = original.launch(params);
+  await planning.promise;
+  try {
+    await expect(batch.launch({ ...params, lookupOnly: true })).resolves.toEqual({
+      status: "stale",
+    });
+    await expect(batch.launch({ ...params, retireIfMissing: true })).resolves.toEqual({
+      status: "retired",
+    });
+  } finally {
+    resume.resolve();
+    await expect(delayed).rejects.toThrow(/Cannot record this launch/);
+  }
+  const restarted = new WorktreeBatch(f.deps);
+  await expect(restarted.launch(params)).resolves.toEqual({ status: "retired" });
+  await expect(restarted.launch({ ...params, lookupOnly: true })).resolves.toEqual({
+    status: "retired",
+  });
+  await expect(restarted.launch({ ...params, revision: "0".repeat(64) })).rejects.toThrow(
+    /different launch/,
+  );
+  expect(f.starts).toEqual([]);
+  await expect(
+    restarted.launch({ ...params, requestId: crypto.randomUUID() }),
+  ).resolves.toMatchObject({
+    status: "result",
+    targets: [{ status: "started" }],
+  });
+  expect(f.starts).toHaveLength(1);
+}, 60_000);
+
 it("starts each child through normal delegation, keeps independent outcomes and never replays", async () => {
   const f = fixture();
   f.fail("task 1");

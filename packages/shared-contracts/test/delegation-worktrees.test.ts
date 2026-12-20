@@ -41,6 +41,15 @@ describe("local delegation worktrees", () => {
     }
     expect(worktreeLaunchParamsSchema.safeParse(draft).success).toBe(false);
     const launch = { ...draft, revision, requestId };
+    const retirement = {
+      ...launch,
+      acknowledgedExecution: WORKTREE_CHILD_EXECUTION,
+      retireIfMissing: true,
+    };
+    expect(worktreeLaunchParamsSchema.safeParse(retirement).success).toBe(true);
+    expect(worktreeLaunchParamsSchema.safeParse({ ...retirement, lookupOnly: true }).success).toBe(
+      false,
+    );
     // Launch must acknowledge exactly the disclosed execution policy.
     for (const acknowledgedExecution of [undefined, "sandboxed", "full-access"]) {
       expect(

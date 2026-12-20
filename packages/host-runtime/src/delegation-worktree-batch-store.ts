@@ -35,7 +35,12 @@ export interface WorktreeBatchManifest {
   targets: WorktreeBatchManifestTarget[];
 }
 
+type Retirement = Pick<WorktreeBatchManifest, "formatVersion" | "requestId" | "identity"> & {
+  retired: true;
+};
+
 export type WorktreeBatchManifestLookup =
+  | { kind: "retired"; identity: string }
   | { kind: "absent" }
   /** Present but unreadable, malformed or for another request: never guessed at. */
   | { kind: "invalid" }
@@ -82,7 +87,10 @@ function parseOutcome(value: unknown): WorktreeBatchOutcome | undefined {
   return { status, retained, message: message.slice(0, MAX_MESSAGE_LENGTH) };
 }
 
-function parseManifest(text: string, requestId: string): WorktreeBatchManifest | undefined {
+function parseManifest(
+  text: string,
+  requestId: string,
+): WorktreeBatchManifest | Retirement | undefined {
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -93,6 +101,9 @@ function parseManifest(text: string, requestId: string): WorktreeBatchManifest |
   const { identity, root, base, targets } = value;
   if (value.requestId !== requestId) return undefined;
   if (typeof identity !== "string" || !/^[a-f0-9]{64}$/u.test(identity)) return undefined;
+  if (value.retired === true && Object.keys(value).length === 4) {
+    return { formatVersion: FORMAT_VERSION, requestId, identity, retired: true };
+  }
   if (typeof root !== "string" || !path.isAbsolute(root)) return undefined;
   if (typeof base !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(base)) return undefined;
   if (!Array.isArray(targets) || targets.length === 0) return undefined;
@@ -124,7 +135,9 @@ export async function readWorktreeBatchManifest(
     const info = await lstat(file);
     if (!info.isFile() || info.size > MAX_MANIFEST_BYTES) return { kind: "invalid" };
     const manifest = parseManifest(await readFile(file, "utf8"), requestId);
-    return manifest ? { kind: "found", manifest } : { kind: "invalid" };
+    if (!manifest) return { kind: "invalid" };
+    if ("retired" in manifest) return { kind: "retired", identity: manifest.identity };
+    return { kind: "found", manifest };
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT"
       ? { kind: "absent" }
@@ -138,7 +151,7 @@ export async function readWorktreeBatchManifest(
  */
 export async function createWorktreeBatchManifest(
   environment: NodeJS.ProcessEnv,
-  manifest: WorktreeBatchManifest,
+  manifest: WorktreeBatchManifest | Retirement,
 ): Promise<void> {
   const file = manifestFile(environment, manifest.requestId);
   await mkdir(path.dirname(file), { recursive: true });
@@ -151,8 +164,9 @@ export async function createWorktreeBatchManifest(
       await handle.close();
     }
   } catch (error) {
-    // Nothing started yet: do not leave a partial record that would block this request ID.
-    await rm(file, { force: true }).catch(() => undefined);
+    // A concurrent lookup may already have observed retirement. Never reopen that ID,
+    // even on a sync error. An incomplete marker remains unreadable and fails closed.
+    if (!("retired" in manifest)) await rm(file, { force: true }).catch(() => undefined);
     throw error;
   }
 }

@@ -803,6 +803,10 @@ export const en = {
   "tasks.createTitle": "Create task",
   "tasks.editTitle": "Edit task",
   "tasks.acceptTitle": "Accept task",
+  "tasks.verify": "Verify manually",
+  "tasks.verifyHelp":
+    "The Turn receipt is missing. Check the original Thread and the deliverable, then describe what you verified. Accepting unlocks dependent tasks. The Turn stays unknown and no work starts.",
+  "tasks.verifyAccept": "Accept verified work",
   "tasks.evidence": "Evidence",
   "tasks.evidencePlaceholder": "Evidence for the completion check",
   "tasks.reason": "Reason",
@@ -1602,6 +1606,10 @@ export const zh: Record<GroupsLocaleKey, string> = {
   "tasks.createTitle": "创建任务",
   "tasks.editTitle": "编辑任务",
   "tasks.acceptTitle": "验收任务",
+  "tasks.verify": "手动核验",
+  "tasks.verifyHelp":
+    "缺少回合回执。请检查原会话和交付成果，并填写核验依据。验收后将解除后续任务的依赖限制，回合结果仍为未知，不会自动启动任务。",
+  "tasks.verifyAccept": "验收已核验的成果",
   "tasks.evidence": "证据",
   "tasks.evidencePlaceholder": "用于完成验收的证据",
   "tasks.reason": "原因",

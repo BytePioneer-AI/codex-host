@@ -19,6 +19,8 @@ Use an existing local parent Thread with a committed Git workspace. Web authenti
 
 If a response is lost, keep the dialog open and select **Check launch status**. This looks up the original request without starting any agents. If a result stays unknown, inspect the Threads and worktree folders before planning more work.
 
+You can check progress while another agent is still starting. If the Host finds no launch record, choose **Close request and edit** to prevent a delayed start and keep your draft. Preview and confirm again to start a new request. If the original launch recorded its plan first, check its status again. Closing the request cannot cancel a recorded launch.
+
 The Host saves each confirmed plan under `worktree-batches` in its data directory before starting any child. Replaying a request uses its original destinations even if the configured worktree folder has changed. A request ID cannot be reused for a different plan. If a launch predates these records, inspect the existing Threads before starting new work.
 
 **Started** opens the new Thread through its link. For **Failed**, inspect the message and any retained folder before editing the assignment. A changed preview requires a fresh confirmation. For an **Unknown outcome**, check local Threads and Git worktrees before creating another assignment. Closing the dialog does not cancel work or remove folders. Do not resend the full batch to recover one child.

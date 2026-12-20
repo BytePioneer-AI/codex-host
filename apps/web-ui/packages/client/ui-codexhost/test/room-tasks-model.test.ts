@@ -256,7 +256,24 @@ describe("room tasks actions and labels", () => {
       startedAt: 10,
     };
     const unknown = task({ id: taskA, ownerId: ownerA, status: "unknown", attempts: [attempt] });
+    const step = {
+      ownerId: ownerA,
+      deliverable: unknown.deliverable,
+      check: unknown.check,
+      paths: [],
+      dependsOn: [],
+    };
+    const lost = { ...attempt, threadId: unknown.ownerThreadId, step };
+    const recoverable = { ...unknown, attempts: [lost] };
+    expect(roomTaskActions(recoverable, options).canAccept).toBe(true);
+    expect(roomTaskActions({ ...recoverable, status: "stopped" }, options).canAccept).toBe(true);
+    expect(roomTaskActions(recoverable, { ...options, readOnly: true }).canAccept).toBe(false);
+    expect(roomTaskActions(recoverable, { ...options, ownerMissing: true }).canAccept).toBe(false);
+    expect(
+      roomTaskActions({ ...unknown, attempts: [{ ...lost, turnId: "known" }] }, options).canAccept,
+    ).toBe(false);
     expect(roomTaskActions(unknown, options)).toMatchObject({
+      canAccept: false,
       canStart: false,
       canRefresh: true,
       canStop: true,

@@ -604,6 +604,60 @@ describe("RoomTaskService interruption review", () => {
     ]);
   });
 
+  it("accepts verified work after a lost receipt without claiming a Turn or resending", async () => {
+    const task = (await create(0, draft(ALICE))).tasks[0]!;
+    await create(1, draft(BOB, [task.id]));
+    let crashed = "";
+    send = async () => {
+      crashed = await readFile(storeFile(), "utf8");
+      throw new Error("Host stopped");
+    };
+    const requestId = randomUUID();
+    await start(task.id, 2, requestId);
+    await writeFile(storeFile(), crashed);
+    service = makeService();
+    const board = await list();
+    const verify = {
+      roomId: ROOM,
+      action: "accept" as const,
+      taskId: task.id,
+      revision: board.revision,
+      verifiedRequestId: requestId,
+      evidence: "Inspected the deliverable and ran the checks",
+    };
+    expect(board.tasks[1]!.status).toBe("waiting");
+    expect(await code(accept(task.id, board.revision))).toBe("CONFLICT");
+    expect(await code(service.execute({ ...verify, verifiedRequestId: randomUUID() }))).toBe(
+      "CONFLICT",
+    );
+    await expect(service.execute({ ...verify, evidence: " " })).rejects.toThrow();
+    service = makeService(async () =>
+      rosterFrozen
+        ? {
+            ...room,
+            members: room.members.map((m) =>
+              m.memberId === ALICE ? member(ALICE, "Alice", "rebound") : m,
+            ),
+          }
+        : room,
+    );
+    expect(await code(service.execute(verify))).toBe("CONFLICT");
+    service = makeService();
+    const stopped = await stop(task.id, board.revision);
+    expect(await code(service.execute(verify))).toBe("CONFLICT");
+    await service.execute({ ...verify, revision: stopped.revision });
+    service = makeService();
+    const saved = await list();
+    expect(saved.tasks[0]).toMatchObject({
+      status: "done",
+      evidence: verify.evidence,
+      attempts: [{ requestId, status: "unknown" }],
+    });
+    expect(saved.tasks[0]!.attempts[0]!.turnId).toBeUndefined();
+    expect(saved.tasks[1]!.status).toBe("ready");
+    expect(sends).toHaveLength(1);
+  });
+
   it("recovers a shutdown before the receipt as unknown and continues after it without resending", async () => {
     const a = (await create(0, draft(ALICE))).tasks[0]!;
     let crashed = "";
@@ -767,6 +821,20 @@ describe("RoomTaskService interruption review", () => {
       ],
     });
     expect(await code(start(a.id, state.revision))).toBe("CONFLICT");
+
+    // Unreachable is not a lost receipt. This exact Turn must still be refreshed.
+    expect(
+      await code(
+        service.execute({
+          action: "accept",
+          roomId: ROOM,
+          taskId: a.id,
+          revision: state.revision,
+          evidence: "Checked",
+          verifiedRequestId: state.tasks[0]!.attempts[0]!.requestId,
+        }),
+      ),
+    ).toBe("CONFLICT");
 
     threadState({ "turn-1": "completed" });
     expect((await refresh(a.id)).tasks[0]!.status).toBe("unknown");

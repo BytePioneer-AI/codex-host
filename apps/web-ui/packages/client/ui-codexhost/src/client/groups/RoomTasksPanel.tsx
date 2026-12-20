@@ -80,7 +80,7 @@ export function RoomTasksPanel({
     readonly revision: number;
   } | null>(null);
   const [creatingSeq, setCreatingSeq] = useState<number | null>(null);
-  const [accepting, setAccepting] = useState<RoomTaskView | null>(null);
+  const [accepting, setAccepting] = useState<{ item: RoomTaskView; revision: number } | null>(null);
   const members = useMemo(() => visibleRoomMembers(room), [room]);
   const view = useMemo(
     () =>
@@ -301,9 +301,11 @@ export function RoomTasksPanel({
                           className={css.actionBtn}
                           variant="primary"
                           size="sm"
-                          onClick={() => setAccepting(item)}
+                          onClick={() =>
+                            setAccepting({ item, revision: controller.result.revision })
+                          }
                         >
-                          {t("tasks.accept")}
+                          {item.status === "review" ? t("tasks.accept") : t("tasks.verify")}
                         </Button>
                       )}
                       {item.actions.canEdit && (
@@ -357,12 +359,18 @@ export function RoomTasksPanel({
         t={t}
       />
       <RoomTaskAcceptModal
-        task={accepting}
+        task={accepting?.item ?? null}
         busy={controller.busyTaskId !== null}
         onClose={() => setAccepting(null)}
         onAccept={async (evidence) => {
           if (accepting === null) return false;
-          const ok = await controller.accept(accepting.task.id, evidence);
+          const { item, revision } = accepting;
+          const ok = await controller.accept(
+            item.task.id,
+            evidence,
+            revision,
+            item.status === "review" ? undefined : item.latestAttemptId,
+          );
           if (ok) setAccepting(null);
           return ok;
         }}
@@ -629,11 +637,12 @@ function RoomTaskAcceptModal({
   const [evidence, setEvidence] = useState("");
   const [error, setError] = useState<string | null>(null);
   const ime = useImeGuard(task?.task.id ?? null);
+  const manual = task !== null && task.status !== "review";
 
   useEffect(() => {
-    setEvidence(task?.evidence ?? "");
+    setEvidence(manual ? "" : (task?.evidence ?? ""));
     setError(null);
-  }, [task]);
+  }, [task, manual]);
 
   return (
     <Modal
@@ -641,7 +650,7 @@ function RoomTaskAcceptModal({
       onClose={() => {
         if (!busy) onClose();
       }}
-      title={t("tasks.acceptTitle")}
+      title={manual ? t("tasks.verify") : t("tasks.acceptTitle")}
       description={task?.task.check}
       closeLabel={t("close")}
       footer={
@@ -659,11 +668,12 @@ function RoomTaskAcceptModal({
               });
             }}
           >
-            {t("tasks.accept")}
+            {manual ? t("tasks.verifyAccept") : t("tasks.accept")}
           </Button>
         </>
       }
     >
+      {manual && <p>{t("tasks.verifyHelp")}</p>}
       <label className={css.field}>
         <span className={css.label}>{t("tasks.evidence")}</span>
         <Textarea

@@ -193,6 +193,21 @@ describe("separate worktrees preview and launch model", () => {
       "D:/worktrees/codex",
     ]);
     expect(canRequestPreview(returnToWorktreeEdit(lost))).toBe(false);
+    expect(worktreeStatusRequest(lost, true)).toBeUndefined();
+    const missing = applyWorktreeLaunchResult({ ...lost, phase: "launching" }, { status: "stale" });
+    expect(canRequestPreview(missing)).toBe(false);
+    expect(worktreeStatusRequest(missing, true)).toEqual({
+      ...started!.params,
+      retireIfMissing: true,
+    });
+    const closed = applyWorktreeLaunchResult(
+      { ...missing, phase: "launching" },
+      { status: "retired" },
+    );
+    expect(closed.phase).toBe("edit");
+    expect(closed.pendingLaunch).toBeUndefined();
+    expect(canRequestPreview(closed)).toBe(true);
+    expect(canConfirmLaunch(closed)).toBe(false);
     state = applyWorktreeLaunchResult(state, { status: "stale" });
     expect(state.phase).toBe("blocked");
     expect(state.block?.kind).toBe("stale");

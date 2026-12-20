@@ -42,6 +42,7 @@ export interface WorktreeBlock {
   readonly kind: WorktreeBlockKind;
   readonly message: string;
   readonly rejectedBeforeDispatch?: boolean;
+  readonly canRetire?: boolean;
 }
 
 export type WorktreeFlowPhase =
@@ -438,9 +439,16 @@ export function beginWorktreeLaunch(
   };
 }
 
-export function worktreeStatusRequest(state: WorktreeFlowState): WorktreeLaunchParams | undefined {
+export function worktreeStatusRequest(
+  state: WorktreeFlowState,
+  retire = false,
+): WorktreeLaunchParams | undefined {
   if (state.phase !== "blocked" || state.block?.kind !== "unknown" || !state.pendingLaunch) {
     return undefined;
+  }
+  if (retire) {
+    if (!state.block.canRetire) return undefined;
+    return { ...state.pendingLaunch, retireIfMissing: true };
   }
   return { ...state.pendingLaunch, lookupOnly: true };
 }
@@ -450,7 +458,13 @@ export function applyWorktreeLaunchResult(
   result: WorktreeLaunchResult,
 ): WorktreeFlowState {
   if (state.phase !== "launching") return state;
+  if (result.status === "retired") return returnToWorktreeEdit({ ...state, block: undefined });
   if (result.status === "stale") {
+    if (state.block?.kind === "unknown" && state.pendingLaunch) {
+      // A missing record alone cannot rule out a delayed launch.
+      const canRetire = state.pendingLaunch.targets.every((row) => !state.completedIds.has(row.id));
+      return { ...state, phase: "blocked", block: { ...state.block, canRetire } };
+    }
     return applyWorktreeBlock(state, {
       kind: "stale",
       message: "stale",

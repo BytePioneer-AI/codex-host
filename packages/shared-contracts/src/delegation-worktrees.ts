@@ -71,18 +71,23 @@ export const worktreePreviewResultSchema = z.object({
 });
 export type WorktreePreviewResult = z.infer<typeof worktreePreviewResultSchema>;
 
-export const worktreeLaunchParamsSchema = draft.extend({
-  revision,
-  requestId: z.string().uuid(),
-  acknowledgedExecution: execution,
-  /** Only inspect an existing batch. Never dispatch when the original request was lost. */
-  lookupOnly: z.literal(true).optional(),
-});
+export const worktreeLaunchParamsSchema = draft
+  .extend({
+    revision,
+    requestId: z.string().uuid(),
+    acknowledgedExecution: execution,
+    /** Only inspect an existing batch. Never dispatch when the original request was lost. */
+    lookupOnly: z.literal(true).optional(),
+    /** Permanently close an unrecorded ID before editing a replacement draft. */
+    retireIfMissing: z.literal(true).optional(),
+  })
+  .refine((request) => !(request.lookupOnly && request.retireIfMissing));
 export type WorktreeLaunchParams = z.infer<typeof worktreeLaunchParamsSchema>;
 
 const row = z.object({ id: targetId, branch: z.string(), path: z.string() });
 export const worktreeLaunchResultSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("stale") }),
+  z.object({ status: z.literal("retired") }),
   z.object({
     status: z.literal("result"),
     targets: z

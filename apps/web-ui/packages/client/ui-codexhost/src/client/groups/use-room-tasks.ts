@@ -23,7 +23,12 @@ export interface RoomTasksController {
   start: (taskId: string) => Promise<boolean>;
   refresh: (taskId: string) => Promise<boolean>;
   stop: (taskId: string) => Promise<boolean>;
-  accept: (taskId: string, evidence: string) => Promise<boolean>;
+  accept: (
+    taskId: string,
+    evidence: string,
+    revision: number,
+    verifiedRequestId?: string,
+  ) => Promise<boolean>;
 }
 
 export function useRoomTasks(roomId: string): RoomTasksController {
@@ -216,14 +221,15 @@ export function useRoomTasks(roomId: string): RoomTasksController {
   );
 
   const accept = useCallback(
-    (taskId: string, evidence: string) =>
-      mutate(taskId, (revision) =>
+    (taskId: string, evidence: string, revision: number, verifiedRequestId?: string) =>
+      mutate(taskId, () =>
         callRoomTasks({
           roomId: roomIdRef.current,
           revision,
           action: "accept",
           taskId,
           evidence,
+          ...(verifiedRequestId ? { verifiedRequestId } : {}),
         }),
       ),
     [mutate],

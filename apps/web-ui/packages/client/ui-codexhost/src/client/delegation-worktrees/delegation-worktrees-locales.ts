@@ -14,6 +14,9 @@ export const en = {
   "dialog.previewing": "Previewing…",
   "dialog.confirm": "Start worktrees",
   "dialog.checkStatus": "Check launch status",
+  "dialog.retire": "Close request and edit",
+  "block.missing":
+    "No launch record yet. Closing this request prevents a delayed start and keeps your draft. If it already started, you’ll see its status instead.",
   "dialog.checking": "Checking…",
   "dialog.launching": "Starting…",
   "dialog.editAgain": "Edit assignments",
@@ -75,6 +78,8 @@ export const zh = {
   "dialog.previewing": "预览中…",
   "dialog.confirm": "启动工作树",
   "dialog.checkStatus": "查询启动状态",
+  "dialog.retire": "关闭请求并编辑",
+  "block.missing": "暂未找到启动记录。关闭请求可防止延迟启动并保留草稿。若已启动，将显示启动状态。",
   "dialog.checking": "查询中…",
   "dialog.launching": "启动中…",
   "dialog.editAgain": "返回修改",

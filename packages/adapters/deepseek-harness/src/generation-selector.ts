@@ -121,6 +121,19 @@ export const DEEPSEEK_VERIFIED_VERSIONS: readonly string[] = [
 export const DEEPSEEK_UPGRADE_COMMAND = "npm install -g @deepseek-ai/dsh@latest";
 
 export const DEFAULT_DEEPSEEK_ENDPOINT = "http://127.0.0.1:3080/";
+// Desktop DeepSeek Harness is an Electron app. On macOS, `--version` logs a
+// codesign guest lookup that fails with ENOENT when no host app is the
+// designated requirement. The line carries no harness signal; a real failure
+// still fails the probe through a bad exit or unusable stdout.
+const MACOS_ELECTRON_CODESIGN_ENOENT_PATTERN =
+  /^\[\d+\/\d+\.\d+:ERROR:electron\/shell\/common\/mac\/codesign_util\.cc:\d+\] SecCodeCopyGuestWithAttributes: Error Domain=NSOSStatusErrorDomain Code=100002 "ENOENT: No such file or directory" \(100002\)\r?$/u;
+
+function filterBenignDeepSeekVersionStderr(output: string): string {
+  return output
+    .split("\n")
+    .filter((line) => !MACOS_ELECTRON_CODESIGN_ENOENT_PATTERN.test(line))
+    .join("\n");
+}
 const MODERN_AUTHENTICATION_FINGERPRINT = Buffer.from(
   "dsh web authentication required; reopen the URL printed by dsh web.\n",
 );
@@ -589,9 +602,12 @@ export async function probeDeepSeekExecutableGeneration(
   // Node >= 22 emits `(node:PID) [UNDICI-EHPA] Warning: ...` (plus a
   // `--trace-warnings` hint line) on stderr whenever the runtime injects
   // NODE_USE_ENV_PROXY — e.g. the macOS broker enables it while a system
-  // proxy is active. Those lines carry no harness signal, so only stderr
+  // proxy is active. Desktop DSH on macOS also logs a harmless Electron
+  // codesign ENOENT line. Neither carries a harness signal, so only stderr
   // that survives filtering counts as unexpected.
-  const substantiveStderr = filterAmbientNodeWarnings(output.stderr);
+  const substantiveStderr = filterBenignDeepSeekVersionStderr(
+    filterAmbientNodeWarnings(output.stderr),
+  );
   if (substantiveStderr.length > 0) {
     throw probeError("protocolError", "DeepSeek Harness --version wrote unexpected stderr", {
       stderrTail: sanitizeDiagnosticTail(substantiveStderr),

@@ -523,7 +523,7 @@ follow 使用与 control 相同的 `projection { sessionId, key, value, seq }` �
 
 - **三态筛选与受限搜索**：右侧边栏 `Files` 标签页提供 `All / Changed / This Turn` 切换。`Changed` 调用 `codexhost/git/status` 并保留 `repoRoot` 与会话工作区 `cwd` 对齐（兼容 `cwd` 位于仓库子目录或包含子仓库的场景），`This Turn` 读取 `codexhostTurnChanges` 最近一轮改动；即使通过目录导航切入子目录（`state.root != cwd`），树节点状态徽章、搜索跳转与 `@` 路径计算仍以 `cwd` 为基准。搜索框默认按工作区路径模糊匹配（远端 peer 不支持 `/search` 时回退到已加载目录树），`?` 前缀通过 `codexhost/workspaceFiles/searchContent` 执行有边界的全文检索，结果为空或部分返回时均保留超时与截断提示。
 - **同工作区拖放 `@` 引用与行内悬停预览**：文件树、改动列表与搜索结果均支持拖放至当前同工作区会话的输入框插入 `@` 文件/目录引用（载荷携带来源工作区根路径与 `sessionId`，拒绝跨工作区拖放，并按 Lexical `detectText` 坐标补齐空白）。在对话正文中悬停文件引用芯片或链接（含结构化行号后缀 `#L12` / `#L12-L34`）时，通过 `workspaceFiles.read` 按需拉取目标行窗口代码片段并在悬浮卡片中预览，读取失败与越界行号显示本地化提示。
-- **文档预览选中批注**：右侧栏文本与完整源码预览（`TextBody` / `CodeBody`）支持划词「添加到对话 / 添加批注」，完整源码视图附带 1-based 精确行号范围（渲染态 Markdown 或多处重复的歧义选区省略行号），全屏预览优先通过 `codexhost:preview-quote-ask` 交给浮动对话，常规视图写入主输入框 `responseAnnotations`。
+- **文档预览选中批注**：右侧栏文本与完整源码预览（`TextBody` / `CodeBody`）支持划词「添加到对话 / 添加批注」，完整源码视图附带 1-based 精确行号范围（渲染态 Markdown 或多处重复的歧义选区省略行号），群聊打开的文件在普通和全屏预览中均将引用和批注加入当前群聊草稿，保留原有正文、附件、提及和回复目标，等待手动发送。成员会话负责读取文件，群草稿无法接收时不会转投该成员。切换群聊或进入单聊时，旧选区操作随原目标关闭。普通单聊的全屏预览优先通过 `codexhost:preview-quote-ask` 交给浮动对话，常规视图写入主输入框 `responseAnnotations`。
 
 ### 共享会话归档
 

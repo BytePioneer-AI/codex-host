@@ -78,6 +78,18 @@ function intersects(row: DOMRect, viewport: DOMRect): boolean {
   );
 }
 
+function isHoverPointer(pointerType: string): boolean {
+  if (pointerType === "mouse") return true;
+  if (pointerType === "pen") {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(hover: hover)").matches
+    );
+  }
+  return false;
+}
+
 /**
  * Animates keyed sidebar rows only when their rendered membership or order changes.
  * Motion starts after the first pointer or keyboard input inside the mounted list.
@@ -447,7 +459,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
   }
 
   private handlePointerMove = (event: PointerEvent<HTMLDivElement>): void => {
-    if (event.pointerType !== "mouse" || event.buttons !== 0) return;
+    if (!isHoverPointer(event.pointerType) || event.buttons !== 0) return;
     const target = event.target instanceof Element ? event.target : null;
     const row = target?.closest<HTMLElement>("[data-row-key]") ?? null;
     const list = this.list.current;
@@ -476,7 +488,7 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
 
   private handlePointerDownCapture = (event: PointerEvent<HTMLDivElement>): void => {
     this.armed = true;
-    if (event.pointerType !== "mouse") {
+    if (!isHoverPointer(event.pointerType)) {
       if (this.hoveredRow !== null || this.glideVisible) this.hideGlide();
       return;
     }

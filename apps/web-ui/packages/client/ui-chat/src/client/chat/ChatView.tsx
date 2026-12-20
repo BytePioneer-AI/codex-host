@@ -90,6 +90,8 @@ declare module "@deepseek-ai/dsh-session-projection/types" {
   }
 }
 
+const NOOP_FLUSH_TAIL_HYDRATION = (): void => {};
+
 /** Resolve a remote-peer image path to the Hub file proxy without touching local workspace roots. */
 function remotePeerFileMediaUrl(
   base: string,
@@ -1027,7 +1029,7 @@ export function ChatView({
     scopeRef: frameRef,
     columnRef: scroll.columnRef,
     loadThrough,
-    flushTailHydration: () => {},
+    flushTailHydration: NOOP_FLUSH_TAIL_HYDRATION,
     revealTarget: revealFindTarget,
   });
 
@@ -1041,12 +1043,7 @@ export function ChatView({
       onInsertAnnotatedImage={canAnnotate ? undefined : null}
     >
       <ChatVirtualStateContext.Provider value={virtualUiState}>
-        <div
-          ref={frameRef}
-          className={css.frame}
-          data-chat-virtualized=""
-          data-chat-find-scope=""
-        >
+        <div ref={frameRef} className={css.frame} data-chat-virtualized="" data-chat-find-scope="">
           <ChatFindBar find={find} t={t} />
           {scroll.initialized && (
             <TurnNavigator

@@ -605,7 +605,8 @@ export function findMessageRevealTarget(input: {
 }): SemanticRevealResolution | null {
   const { entries, groupedView, nodeStore, messageId, seq, query, snippet } = input;
 
-  if (typeof messageId === "string" && messageId !== "") {
+  const hasExplicitMessageId = typeof messageId === "string" && messageId !== "";
+  if (hasExplicitMessageId) {
     let reasoningFallback: SemanticRevealResolution | null = null;
     for (const entry of entries) {
       if (entry.kind === "node") {
@@ -643,7 +644,11 @@ export function findMessageRevealTarget(input: {
     for (const entry of entries) {
       if (entry.kind === "node") {
         const node = nodeStore.get(entry.key) as ChatNode | undefined;
-        if (node?.anchorSeq === seq) {
+        const nodeMessageId = messageIdOfNode(node);
+        if (
+          node?.anchorSeq === seq &&
+          (!hasExplicitMessageId || nodeMessageId === undefined || nodeMessageId === messageId)
+        ) {
           const match: SemanticRevealResolution = {
             rowKey: chatRenderKey(entry),
             turnToExpand: turnExpansionForNode(entry.key, nodeStore),
@@ -656,7 +661,11 @@ export function findMessageRevealTarget(input: {
         if (group === undefined) continue;
         for (const member of group.members) {
           const node = nodeStore.get(member.key) as ChatNode | undefined;
-          if (node?.anchorSeq === seq) {
+          const nodeMessageId = messageIdOfNode(node);
+          if (
+            node?.anchorSeq === seq &&
+            (!hasExplicitMessageId || nodeMessageId === undefined || nodeMessageId === messageId)
+          ) {
             const match: SemanticRevealResolution = {
               rowKey: chatRenderKey(entry),
               turnToExpand: turnExpansionForNode(member.key, nodeStore),

@@ -496,15 +496,15 @@ export class ChSessions {
     return true;
   }
 
-  private syncMessageSearch(view: ChThreadHistory): void {
-    if (this.closed || !view.isLoaded) return;
+  private syncMessageSearch(view: ChThreadHistory): boolean {
+    if (this.closed || !view.isLoaded) return false;
     const id = view.thread.id;
-    if (this.threads.view(id) !== view) return;
+    if (this.threads.view(id) !== view) return false;
     const row = this.rows.get(id) ?? view.thread;
     if (!this.isIndexableMainThread(row) || !this.isIndexableMainThread(view.thread)) {
       this.fullyIndexedSessions.delete(id);
       this.messageSearch.deleteSession(id);
-      return;
+      return false;
     }
     const messages = extractIndexableMessages(view.log.events);
     const archived =
@@ -517,17 +517,15 @@ export class ChSessions {
     };
     if (view.hasMoreHistory) {
       this.messageSearch.mergeSession(id, messages, threadRecencyMs(row), metadata);
-    } else {
-      const synced = this.messageSearch.replaceSession(
-        id,
-        messages,
-        threadRecencyMs(row),
-        metadata,
-      );
-      if (synced) {
-        this.fullyIndexedSessions.add(id);
-      }
+      return false;
     }
+    const synced = this.messageSearch.replaceSession(id, messages, threadRecencyMs(row), metadata);
+    if (synced) {
+      this.fullyIndexedSessions.add(id);
+    } else {
+      this.fullyIndexedSessions.delete(id);
+    }
+    return synced;
   }
 
   /**
@@ -537,11 +535,19 @@ export class ChSessions {
   private async ensureSessionFullyIndexed(id: string): Promise<void> {
     if (this.closed) return;
     if (this.fullyIndexedSessions.has(id)) {
-      const loaded = this.threads.view(id);
-      if (loaded?.isLoaded && !loaded.hasMoreHistory) {
-        this.syncMessageSearch(loaded);
+      if (this.messageSearch.isSessionFullyIndexed(id)) {
+        const loaded = this.threads.view(id);
+        if (loaded?.isLoaded && !loaded.hasMoreHistory) {
+          if (!this.syncMessageSearch(loaded)) {
+            throw new RpcError(
+              "session/find-incomplete",
+              "Session message search index could not be updated.",
+            );
+          }
+        }
+        return;
       }
-      return;
+      this.fullyIndexedSessions.delete(id);
     }
     const inFlight = this.indexingSessions.get(id);
     if (inFlight !== undefined) {
@@ -571,11 +577,18 @@ export class ChSessions {
         pages += 1;
       }
       if (!isLive()) return;
-      this.syncMessageSearch(view);
       if (view.hasMoreHistory) {
+        this.syncMessageSearch(view);
         throw new RpcError(
           "session/find-incomplete",
           "Session history exceeded the on-demand search pagination limit.",
+        );
+      }
+      const synced = this.syncMessageSearch(view);
+      if (!synced || !this.messageSearch.isSessionFullyIndexed(id)) {
+        throw new RpcError(
+          "session/find-incomplete",
+          "Session message search index could not be persisted.",
         );
       }
     })().finally(() => {

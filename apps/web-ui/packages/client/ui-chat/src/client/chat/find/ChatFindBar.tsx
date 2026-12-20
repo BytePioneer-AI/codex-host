@@ -499,10 +499,7 @@ export function useChatFind({
           const firstLoaded =
             firstTarget !== null &&
             !needsHistoryLoadForSeq(hasMoreRef.current, firstSeqRef.current, firstTarget.seq);
-          setActiveIndex(firstLoaded ? 0 : -1);
-          setSearching(false);
-          setError(false);
-          highlightVisibleDom(
+          const highlighted = highlightVisibleDom(
             folded,
             firstLoaded && firstTarget !== null
               ? {
@@ -513,6 +510,17 @@ export function useChatFind({
               : undefined,
             firstLoaded,
           );
+          const firstMounted =
+            firstLoaded &&
+            firstTarget !== null &&
+            highlighted.some(
+              (m) =>
+                (firstTarget.messageId !== undefined && m.messageId === firstTarget.messageId) ||
+                m.seq === firstTarget.seq,
+            );
+          setActiveIndex(firstMounted ? 0 : -1);
+          setSearching(false);
+          setError(false);
         })
         .catch((err: unknown) => {
           if (requestSeqRef.current !== myReqSeq || abort.signal.aborted) return;
@@ -694,7 +702,7 @@ export function useChatFind({
             targetMessageId !== undefined
               ? found.items.find((item) => item.messageId === targetMessageId)
               : undefined;
-          const matched = byId ?? found.items[0];
+          const matched = targetMessageId !== undefined ? byId : found.items[0];
           if (matched !== undefined) {
             targetSeq = matched.seq;
             targetMessageId = matched.messageId ?? targetMessageId;

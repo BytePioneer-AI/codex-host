@@ -253,15 +253,24 @@ export function findMessageElement(
   container: Element,
   target: { readonly seq?: number; readonly messageId?: string },
 ): HTMLElement | null {
-  if (typeof target.messageId === "string" && target.messageId.length > 0) {
+  const explicitMessageId =
+    typeof target.messageId === "string" && target.messageId.length > 0
+      ? target.messageId
+      : undefined;
+  if (explicitMessageId !== undefined) {
     const byId = container.querySelector<HTMLElement>(
-      `[data-message-id="${escapeAttrValue(target.messageId)}"]`,
+      `[data-message-id="${escapeAttrValue(explicitMessageId)}"]`,
     );
     if (byId !== null) return byId;
   }
   if (typeof target.seq === "number" && Number.isFinite(target.seq)) {
     const bySeq = container.querySelector<HTMLElement>(`[data-chat-seq="${String(target.seq)}"]`);
-    if (bySeq !== null) return bySeq;
+    if (bySeq !== null) {
+      const domMessageId = bySeq.getAttribute("data-message-id");
+      if (explicitMessageId === undefined || !domMessageId || domMessageId === explicitMessageId) {
+        return bySeq;
+      }
+    }
   }
   return null;
 }

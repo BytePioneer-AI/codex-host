@@ -120,14 +120,14 @@
    viewport-anchored and does not create a new stacking context on the card. */
 @supports (backdrop-filter: blur(14px)) or (-webkit-backdrop-filter: blur(14px)) {
   :global(body[data-codexhost-wallpaper]) .card,
-  :global([data-phone]) .card {
+  :global([data-phone]) .root:not(.hero) .card {
     background: transparent;
     box-shadow: none;
     transition: none;
   }
 
   :global(body[data-codexhost-wallpaper]) .card::before,
-  :global([data-phone]) .card::before {
+  :global([data-phone]) .root:not(.hero) .card::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -144,7 +144,7 @@
     pointer-events: none;
   }
 
-  :global(body:not([data-codexhost-wallpaper]) [data-phone]) .card::before {
+  :global(body:not([data-codexhost-wallpaper]) [data-phone]) .root:not(.hero) .card::before {
     background: color-mix(
       in srgb,
       var(--composer-surface, var(--dsw-specific-input-major)) 82%,
@@ -157,13 +157,13 @@
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
   :global(body[data-codexhost-wallpaper]) .card,
-  :global([data-phone]) .card {
+  :global([data-phone]) .root:not(.hero) .card {
     background: var(--dsw-specific-input-major);
     box-shadow: var(--dsw-elevation-composer);
   }
 
   :global(body[data-codexhost-wallpaper]) .card::before,
-  :global([data-phone]) .card::before {
+  :global([data-phone]) .root:not(.hero) .card::before {
     display: none;
   }
 }

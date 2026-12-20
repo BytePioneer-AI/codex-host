@@ -325,7 +325,6 @@ export interface EngineCallbacks {
 const WALL_PAD = 8;
 const SUBSTEPS = 4;
 const POSITION_ITERS = 4;
-const MAX_DT = 1 / 30;
 const GRAVITY_BASE = 1180;
 const RESTITUTION = 0.27;
 const FRICTION = 0.25;

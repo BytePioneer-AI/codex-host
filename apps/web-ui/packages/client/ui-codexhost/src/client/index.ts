@@ -1632,6 +1632,7 @@ export function apply(ctx: ClientContext): void {
           name: "main",
           key: GROUP_CHAT_PANEL_ID,
           locale: GROUPS_NS,
+          children: { "conversation.chat.preview": { kind: "single", scope: "session" } },
           inject: (): GroupChatPageFace => ({
             groupStore,
             sessions: scope.sessions,

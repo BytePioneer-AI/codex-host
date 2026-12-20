@@ -1401,6 +1401,10 @@
   min-height: 0;
 }
 
+.pageBody[data-preview-open] .timelineFrame {
+  flex-basis: 0;
+}
+
 .timelineScroll {
   position: relative;
   flex: 1 1 auto;
@@ -2131,6 +2135,37 @@
   align-items: center;
   gap: 2px;
   flex: none;
+}
+
+.livePreviewBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.livePreviewBtn:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.livePreviewBtn[aria-expanded="true"],
+.memberPillJump[aria-expanded="true"] {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+@media (pointer: coarse) {
+  .livePreviewBtn {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 .liveStopBtn {
@@ -3795,6 +3830,21 @@
 
   .liveCardHeader {
     gap: 6px;
+  }
+
+  .liveCardHeader:has(.livePreviewBtn),
+  .liveRowNeedsYou:has(.livePreviewBtn) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .liveCardHeader:has(.livePreviewBtn) .liveRowMain,
+  .liveRowNeedsYou:has(.livePreviewBtn) .liveRowMain {
+    flex-basis: 180px;
+  }
+
+  .liveActions:has(.livePreviewBtn) {
+    margin-left: auto;
   }
 
   .liveProgressCard .liveRowMain {

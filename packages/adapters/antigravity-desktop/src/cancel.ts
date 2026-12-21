@@ -77,7 +77,7 @@ function termination(data: Uint8Array) {
   const fields = metadataFields(data, [1, 3]);
   const reason = fields?.get(1);
   const lastStep = fields?.get(3);
-  if (reason !== undefined && lastStep !== undefined) return { reason, lastStep };
+  if (lastStep !== undefined) return { reason, lastStep };
 }
 
 // Desktop counts post-invocation SDK steps in both the executor and the summary.
@@ -206,6 +206,13 @@ export async function executorConfirms(
       if (!(row.data instanceof Uint8Array) || typeof row.lastStep !== "number") return false;
       const end = termination(row.data);
       if (!end || end.lastStep > row.lastStep || end.lastStep < inputStep) return false;
+      // A still-running executor is safe to skip only when both stores put it
+      // after the same new input. Missing ranges always block confirmation.
+      if (end.reason === undefined) {
+        if (nextInput !== undefined && row.nextUser === nextInput && end.lastStep >= nextInput)
+          continue;
+        return false;
+      }
       // The latest executor inside the matched input's slice is authoritative.
       if (nextInput !== undefined && end.lastStep >= nextInput) continue;
       if (typeof row.nextUser === "number" && end.lastStep >= row.nextUser) continue;

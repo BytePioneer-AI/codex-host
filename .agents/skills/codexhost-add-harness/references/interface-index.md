@@ -38,6 +38,7 @@
 |---|---|---|---|
 | `harnessId` | ✓ | 与 Manifest 的 `id` 一致 | [会话核心](spec-session-core.md) |
 | `inspect(input?)` | ✓ | 检查安装、认证、Catalog 和能力；`purpose:"availability"` 是轻量模式 | [会话核心](spec-session-core.md#检查inspect) |
+| `canRestoreUnlistedModel(ref)` | | 完整目录和迁移均未命中时，同步判断已存 Thread 能否沿用该原生选择。由 `open()` 验证，不新增菜单项 | [历史](spec-history.md) |
 | `open(input)` | ✓ | create / resume / fork / rollbackLastTurn | [会话核心](spec-session-core.md#打开open)、[历史](spec-history.md) |
 | `close()` | ✓ | 幂等地释放共享资源 | [会话核心](spec-session-core.md#命令并发与错误) |
 | `installation(action)` | | 检查或更新原生 CLI 的版本 | [连接页](spec-connections.md#版本检查与更新) |

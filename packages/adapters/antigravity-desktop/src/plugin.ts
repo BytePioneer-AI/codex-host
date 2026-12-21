@@ -13,12 +13,16 @@ import type {
   OpenSessionInput,
 } from "@codexhost/harness-adapter";
 import type { HarnessPluginContext } from "@codexhost/harness-adapter/plugin";
-import { nativeSessionRefSchema, type HarnessInstallationState } from "@codexhost/shared-contracts";
+import {
+  nativeSessionRefSchema,
+  type HarnessInstallationState,
+  type HarnessModelRef,
+} from "@codexhost/shared-contracts";
 
 import { DesktopImport, findSource, transcriptLocator } from "./native-import.js";
 import { connect, sameDirectory, type Bridge, type DesktopTurn } from "./bridge.js";
 import { isId } from "./paths.js";
-import { DesktopModels } from "./model-catalog.js";
+import { agentApiModelKey, DesktopModels } from "./model-catalog.js";
 import {
   projectTurn,
   bridgeError,
@@ -144,6 +148,11 @@ export class DesktopAdapter implements HarnessAdapter {
     }
   }
 
+  canRestoreUnlistedModel(ref: HarnessModelRef) {
+    // agentapi tiers remain valid when the live picker only lists concrete models.
+    return !ref.serviceTier && agentApiModelKey(ref.id) !== undefined;
+  }
+
   async inspect(input: InspectHarnessInput = {}): Promise<HarnessInspection> {
     const probe = await this.#connect(input.cwd);
     if (!probe.ok) {
@@ -256,7 +265,6 @@ export class DesktopAdapter implements HarnessAdapter {
       input.cwd,
       ref,
       () => this.#sessions.delete(session),
-      models,
       selection,
       turns,
     );

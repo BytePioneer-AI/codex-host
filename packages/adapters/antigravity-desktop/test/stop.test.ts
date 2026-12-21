@@ -550,6 +550,16 @@ it.each([
       await recheck();
       expect(await readdir(completed)).toEqual([]);
       await steps(model, input, model, next);
+      if (when === "new input already visible at Stop") {
+        // An unknown range or an unfinished executor in this input must block the receipt.
+        for (const data of [null, Buffer.from([8, 4]), Buffer.from([24, 2])]) {
+          put.run(2, data);
+          await recheck();
+          expect(await readdir(completed)).toEqual([]);
+        }
+        // The later executor has published its range, but no termination reason yet.
+        put.run(2, Buffer.from([24, 4]));
+      }
       await recheck();
       expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
       return;

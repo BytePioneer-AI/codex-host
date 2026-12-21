@@ -142,6 +142,79 @@ describe("Antigravity Desktop public session", () => {
     ]);
     await adapter.close();
   });
+  it("selects restored models and planner levels in a session opened with a partial picker", async () => {
+    const { adapter, bridge, submissions, pending } = desktop();
+    const menu = await bridge.ping();
+    const partial = {
+      partial: true,
+      rows: menu.rows.filter((r) => r.base !== "orchestrator"),
+    } as const;
+    bridge.ping = async () => partial;
+    const session = accepted(await adapter.open({ kind: "create", cwd }));
+    const select = { type: "model.select", model: { id: "orchestrator" } } as const;
+    const unavailable = { error: { code: "unavailable", retryable: true } };
+    bridge.ping = async () => menu;
+    expect(await adapter.inspect({ cwd })).toMatchObject({
+      catalog: { models: expect.arrayContaining([expect.objectContaining({ ref: select.model })]) },
+    });
+    accepted(await session.execute(select));
+    bridge.ping = async () => ({
+      ...menu,
+      rows: [
+        ...menu.rows,
+        {
+          id: "orchestrator",
+          base: "orchestrator",
+          label: "Orchestrator",
+          level: "neon-low",
+          effort: "Neon Low",
+        },
+      ],
+    });
+    accepted(await session.execute({ type: "thinking.select", thinkingOptionId: "neon-low" }));
+    bridge.ping = async () => partial;
+    expect(await session.execute(select)).toMatchObject(unavailable);
+    expect(
+      await session.execute({ type: "thinking.select", thinkingOptionId: "claude-high" }),
+    ).toMatchObject(unavailable);
+    bridge.ping = async () => {
+      throw new Error("temporarily offline");
+    };
+    expect(await session.execute({ type: "model.select", model: { id: "neon" } })).toMatchObject(
+      unavailable,
+    );
+    pending.resolve({ status: "succeeded", reply: "OK" });
+    accepted(await session.execute(prompt));
+    expect(submissions).toMatchObject([{ model: "orchestrator", planner: "neon-low" }]);
+    const output = await events(session.outputs[Symbol.asyncIterator]());
+    expect(output.filter((e) => e.type === "session.state.changed")).toMatchObject([
+      { state: { effectiveModel: select.model, effectiveThinkingOptionId: "claude-high" } },
+      { state: { effectiveModel: select.model, effectiveThinkingOptionId: "neon-low" } },
+      { state: { effectiveThinkingOptionId: "neon-low", nativeRef: expect.anything() } },
+    ]);
+    await adapter.close();
+  });
+
+  it("guards a pending picker refresh from other selections, submission and close", async () => {
+    const { adapter, bridge, submissions } = desktop();
+    const session = accepted(await adapter.open({ kind: "create", cwd }));
+    const menu = await bridge.ping();
+    const refresh = Promise.withResolvers<typeof menu>();
+    bridge.ping = () => refresh.promise;
+    const selecting = session.execute({ type: "model.select", model: { id: "neon" } });
+    const busy = { error: { code: "sessionBusy", retryable: true } };
+    expect(await session.execute(prompt)).toMatchObject(busy);
+    expect(
+      await session.execute({ type: "thinking.select", thinkingOptionId: "high" }),
+    ).toMatchObject(busy);
+    await session.close();
+    refresh.resolve(menu);
+    expect(await selecting).toMatchObject({ error: { code: "invalidState" } });
+    expect(await session.outputs[Symbol.asyncIterator]().next()).toMatchObject({ done: true });
+    expect(submissions).toEqual([]);
+    await adapter.close();
+  });
+
   it("binds lazily and projects a single final reply identically across resume", async () => {
     const { adapter, ref, submissions, pending } = desktop();
     expect(harnessInspectionSchema.parse(await adapter.inspect({ cwd }))).toMatchObject({

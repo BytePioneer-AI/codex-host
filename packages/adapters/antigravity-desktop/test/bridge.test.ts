@@ -20,7 +20,11 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { DesktopAdapter } from "../src/plugin.js";
-import { harnessThinkingOptionIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
+import {
+  harnessModelRefSchema,
+  harnessThinkingOptionIdSchema,
+  hostTurnIdSchema,
+} from "@codexhost/shared-contracts";
 import { connect, pipeName } from "../src/bridge.js";
 import { dataRoot, sidecarId, transcriptPath } from "../src/paths.js";
 import { nativeApi, serve } from "../src/sidecar.js";
@@ -395,6 +399,33 @@ it("keeps agentapi available without a Hub menu and refreshes when it returns", 
       catalog: { models: [{ ref: { id: "helium" } }] },
     });
     expect(restored).not.toHaveProperty("catalog.partial");
+    const saved = opened.value.initialState.effectiveModel!;
+    expect(adapter.canRestoreUnlistedModel(saved)).toBe(true);
+    expect(adapter.canRestoreUnlistedModel({ ...saved, serviceTier: "priority" })).toBe(false);
+    expect(adapter.canRestoreUnlistedModel(harnessModelRefSchema.parse({ id: "unknown" }))).toBe(
+      false,
+    );
+    const resumed = await adapter.open({
+      kind: "resume",
+      cwd: home,
+      nativeRef: { nativeSessionId: app, harnessId: adapter.harnessId, formatVersion: 1 },
+      model: saved,
+    });
+    if (!resumed.ok) throw Error(resumed.error.message);
+    expect(resumed.value.initialState.effectiveModel).toEqual(saved);
+    const sent = await resumed.value.execute({
+      type: "turn.start",
+      turnId: hostTurnIdSchema.parse(randomUUID()),
+      input: [{ type: "text", text: "inherit" }],
+    });
+    expect(sent.ok).toBe(true);
+    await finish();
+    expect(nativeCommands.at(-1)).toEqual([
+      "send-message",
+      "--as-user",
+      app,
+      expect.stringContaining("inherit"),
+    ]);
   } finally {
     await adapter.close();
   }

@@ -33,7 +33,7 @@ import {
 import { isDeepStrictEqual } from "node:util";
 
 import type { Bridge, DesktopTurn } from "./bridge.js";
-import type { Selection, DesktopModels } from "./model-catalog.js";
+import { DesktopModels, type Selection } from "./model-catalog.js";
 import { isId } from "./paths.js";
 
 export const harnessId = harnessIdSchema.parse("antigravity-desktop");
@@ -134,6 +134,7 @@ export class DesktopSession implements HarnessSession {
   readonly outputs = this.#channel.outputs;
   readonly #lifetime = new AbortController();
   #starting: Promise<void> | undefined;
+  #selecting = false;
   #closing: Promise<void> | undefined;
   readonly #meteredRequests = new Map<string, HostUsageRequest>();
   readonly #observedTurns = new Set<string>();
@@ -146,7 +147,6 @@ export class DesktopSession implements HarnessSession {
     private readonly cwd: string,
     ref: NativeSessionRef | undefined,
     private readonly onClose: () => void,
-    private readonly catalog: DesktopModels,
     private selection: Selection,
     previous: DesktopTurn[] = [],
   ) {
@@ -220,13 +220,29 @@ export class DesktopSession implements HarnessSession {
       }
     }
     if (command.type === "turn.steer") return unsupportedSteer("Antigravity Desktop");
+    if (this.#selecting)
+      return failure("sessionBusy", "Wait for Desktop model selection to finish.", true);
     if (command.type === "model.select" || command.type === "thinking.select") {
       if (this.#starting || this.#active)
         return failure("sessionBusy", "Wait for the current Desktop Turn.", true);
+      // The Desktop picker can recover or change while this session stays open.
+      this.#selecting = true;
+      let models: DesktopModels;
+      try {
+        models = new DesktopModels(await this.bridge.ping());
+      } catch {
+        if (signal.aborted) return failure("invalidState", "Desktop session is closed.");
+        return failure("unavailable", "Desktop model catalog is unavailable. Retry shortly.", true);
+      } finally {
+        this.#selecting = false;
+      }
+      if (signal.aborted) return failure("invalidState", "Desktop session is closed.");
       const choice =
         command.type === "model.select"
-          ? this.catalog.resolve(command.model)
-          : this.catalog.resolve(this.selection.model, command.thinkingOptionId);
+          ? models.resolve(command.model)
+          : models.resolve(this.selection.model, command.thinkingOptionId);
+      if (!choice && models.catalog.partial)
+        return failure("unavailable", "Desktop model catalog is incomplete. Retry shortly.", true);
       if (!choice) return failure("unsupported", "Unknown Desktop model or effort.");
       this.selection = choice;
       this.#emit({ type: "session.state.changed", state: this.#state() });

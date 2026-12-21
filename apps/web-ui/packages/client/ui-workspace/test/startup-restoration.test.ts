@@ -304,6 +304,68 @@ it("keeps an open parent view when a tree archive partial failure reports it was
   }
 });
 
+it("keeps the open root view while a tree archive optimistic overlay is pending", async () => {
+  const root = SessionId("root");
+  const child = SessionId("child");
+  const partialRestored = Object.assign(new Error("partial"), {
+    name: "WorkspaceArchiveError",
+    rpcError: { code: "session/archive-partial", details: { failedSessionIds: [child] } },
+  });
+  let rejectArchive!: (reason: unknown) => void;
+  let archiveScope: string | undefined;
+  let h!: ReturnType<typeof createHarness>;
+  h = createHarness({
+    initialSessions: {
+      [root]: {
+        id: root,
+        displayTitle: root,
+        running: false,
+        blank: false,
+        updatedAt: 1,
+        retainedBy: {},
+      },
+    },
+    loadSummary: async () => {},
+    archiveSession: (_sessionId, options) => {
+      archiveScope = options?.scope;
+      h.workspacesStore.update((draft) => {
+        draft.archivedSessionIds = [root];
+      });
+      return new Promise((_resolve, reject) => {
+        rejectArchive = reject;
+      });
+    },
+  });
+  try {
+    await flushMicrotasks();
+    h.service.openSession(root);
+    assert.deepEqual(h.retainedMain, [root]);
+
+    const tree = h.service.archiveSession(root, { scope: "tree" });
+    await flushMicrotasks();
+    assert.equal(archiveScope, "tree");
+    assert.deepEqual(h.releasedMain, []);
+
+    // The tree request fails after restoring the root; the view stays open.
+    h.workspacesStore.update((draft) => {
+      draft.archivedSessionIds = [];
+    });
+    rejectArchive(partialRestored);
+    await assert.rejects(tree, (error) => error === partialRestored);
+    assert.deepEqual(h.releasedMain, []);
+
+    // A single-session archive still clears the open view during its optimistic overlay.
+    const single = h.service.archiveSession(root);
+    await flushMicrotasks();
+    assert.equal(archiveScope, undefined);
+    assert.deepEqual(h.releasedMain, [root]);
+    rejectArchive(new Error("single archive failed"));
+    await assert.rejects(single);
+  } finally {
+    await flushMicrotasks();
+  }
+});
+
 it("keeps a newer main session when a cached related child verifies late, and opens an uninterrupted child only in its parent sidebar", async (t) => {
   const home = SessionId("home"),
     child = SessionId("child"),

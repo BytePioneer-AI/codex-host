@@ -307,6 +307,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
   );
   private mainReference: SessionReference | undefined;
   private mainIsRemote = false;
+  /** Tree archives whose optimistic root overlay must not close the open root view. */
+  private readonly pendingTreeArchives = new Set<SessionId>();
   private disposeMainSessionWatch: (() => void) | undefined;
   readonly opening = createSnapshotStore<SessionOpeningState>({ state: "idle" });
   private retryOpen: (() => void) | undefined;
@@ -1253,6 +1255,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
       readonly scope?: "single" | "tree";
     } = {},
   ): Promise<void> {
+    const tree = options.scope === "tree";
+    if (tree) this.pendingTreeArchives.add(sessionId);
     try {
       await this.workspaces.archiveSession(sessionId, options);
     } catch (reason: unknown) {
@@ -1277,6 +1281,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         });
       }
       throw reason;
+    } finally {
+      if (tree) this.pendingTreeArchives.delete(sessionId);
     }
     if (this.mainReference?.sessionId === sessionId) this.clearMain();
   }
@@ -1544,6 +1550,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     const current = this.mainReference?.sessionId;
     if (
       current === undefined ||
+      this.pendingTreeArchives.has(current) ||
       !this.workspaces.list.getSnapshot().archivedSessionIds.includes(current)
     )
       return false;

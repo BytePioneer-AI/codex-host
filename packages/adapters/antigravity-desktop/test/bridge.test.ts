@@ -58,6 +58,11 @@ beforeEach(async () => {
 });
 
 const requests: object[] = [];
+const exampleSkill = {
+  name: "explain",
+  definitionPath: "/demo/explain/SKILL.md",
+  type: "SLASH_COMMAND_TYPE_SKILL",
+};
 function startSidecar(
   onCreate?: () => Promise<void>,
   onFollow?: () => Promise<void>,
@@ -119,6 +124,7 @@ function startSidecar(
       if ((method === "SendUserCascadeMessage" || method === "CancelCascadeInvocation") && send)
         return send(method, body);
       requests.push({ method, body });
+      if (method === "GetSlashCommands") return { commands: [{ info: exampleSkill }] };
       if (method === "StartCascade") await onCreate?.();
       return method === "StartCascade" ? body : {};
     },
@@ -152,6 +158,72 @@ async function finish() {
     terminationReason: "NO_TOOL_CALL",
   });
 }
+
+it("sends an authorized Skill as a native command on creation and follow-up", async () => {
+  const client = await connect(home, home, undefined, randomUUID());
+  const signal = AbortSignal.timeout(5000);
+  const text = '[$explain](/demo/explain/SKILL.md "Read this skill") hello';
+  const first = await client.start({ cwd: home, model: "helium-high", text }, signal);
+  const { conversationId: cascadeId, requestId } = first;
+  const items = [
+    { item: { slashCommand: { info: exampleSkill, argumentValues: {} } } },
+    { text: " hello\n\n[codexhost:" + requestId + "]" },
+  ];
+  expect(requests).toMatchObject([
+    { method: "GetSlashCommands", body: { projectId } },
+    { method: "StartCascade", body: { cascadeId, requestedModel: "execute" } },
+    {
+      method: "SendUserCascadeMessage",
+      body: { cascadeId, items, cascadeConfig: { plannerConfig: { planModel: "execute" } } },
+    },
+  ]);
+  const file = transcriptPath(home, cascadeId);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(
+    file,
+    [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        content: "/explain hello\n\n[codexhost:" + requestId + "]",
+      },
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        content: "First",
+      },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
+  await handleStop(home, {
+    conversationId: cascadeId,
+    rootConversationId: cascadeId,
+    transcriptPath: file,
+    hookEventName: "Stop",
+    fullyIdle: true,
+    terminationReason: "NO_TOOL_CALL",
+  });
+  expect(await client.history(cascadeId, home)).toMatchObject([{ text, reply: "First" }]);
+  await client.start(
+    { cwd: home, conversationId: cascadeId, model: "orchestrator", planner: "opus-low", text },
+    signal,
+  );
+  expect(requests.slice(3)).toMatchObject([
+    { method: "GetSlashCommands", body: { cascadeId } },
+    {
+      method: "SendUserCascadeMessage",
+      body: {
+        cascadeId,
+        items: [items[0], { text: expect.stringContaining(" hello") }],
+        cascadeConfig: { plannerConfig: { planModel: "planner" } },
+      },
+    },
+  ]);
+});
 
 it("filters the planner menu and sends Desktop's plan and execution models in one turn", async () => {
   const client = await connect(home, home, undefined, randomUUID());
@@ -740,6 +812,10 @@ it("reattaches the same Host thread after restart without reusing a failed turn 
   await close();
   close = await startSidecar();
   await finish();
+  // An identical prompt from a new Host turn must not claim that late result.
+  await expect(client.start(input, AbortSignal.timeout(2000), randomUUID())).rejects.toMatchObject({
+    code: "invalidState",
+  });
   const opened = await adapter.open(options);
   if (!opened.ok) throw Error(opened.error.message);
   expect(opened.value.initialState.nativeRef?.nativeSessionId).toBe(app);
@@ -819,6 +895,29 @@ it("allows a retry in the same thread when agentapi cannot start", async () => {
   close = await startSidecar();
   await expect(other.start(uncertain, signal)).rejects.toThrow(/unconfirmed/iu);
   expect(prompts).toHaveLength(2);
+
+  // An error envelope from a running agentapi does not prove the App refused delivery.
+  await close();
+  const script = join(home, "agentapi-error.mjs");
+  await writeFile(
+    script,
+    `import { writeFileSync } from "node:fs";
+writeFileSync(1, JSON.stringify({ error: "lost acknowledgement" }));
+process.exit(0);`,
+  );
+  vi.stubEnv("NODE_OPTIONS", "--import=" + pathToFileURL(script).href);
+  try {
+    close = await serve(home, home, api);
+    const envelope = await connect(home, home, undefined, randomUUID());
+    const turnId = randomUUID();
+    await expect(envelope.start(uncertain, signal, turnId)).rejects.toThrow(/unconfirmed/iu);
+    await close();
+    close = await startSidecar();
+    await expect(envelope.start(uncertain, signal, turnId)).rejects.toThrow(/unconfirmed/iu);
+    expect(prompts).toHaveLength(2);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("recovers only a dead Sidecar's pre-dispatch reservation on restart", async () => {

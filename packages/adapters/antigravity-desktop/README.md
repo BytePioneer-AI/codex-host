@@ -15,7 +15,7 @@
 4. 在插件根目录 `enabled.json` 的 `enabled` 数组中追加 `antigravity-desktop`，保留其他已启用 ID。Host 在下一次启动时加载插件。请等当前任务结束再安排重启。实测 App 可以热加载 Sidecar 和 Hook。
 5. 在允许的目录验证 `codexhost harness inspect antigravity-desktop --cwd "$PWD" --refresh true`。预期 `ready`。这一步检查连接、项目和 Hook 配置，模型登录及额度由首次发送验证。缺少 Sidecar、项目未就绪、目录不符或 Hook 被禁用时，检查会报告不可用。
 
-升级时请一起更新插件、Sidecar 和 Stop Hook。提交、取消与恢复使用本机管道协议 v5，旧 Sidecar 需要重新加载。
+升级时请一起更新插件、Sidecar 和 Stop Hook。提交、取消与恢复使用本机管道协议 v6，旧 Sidecar 需要重新加载。要在菜单里发现 Antigravity 技能，还需更新包含新 Skill 目录的共享 Host。
 
 **目录与权限**　配置里的工作目录用于核对 Host 请求。App 的专用项目有自己的资源和权限。配置 Host 目录不会把仓库挂载给 Gemini，也不会授权文件操作。请先用纯文本任务验收。在 App 内管理工具、审批和提问。当前版本仅支持本机 Windows，使用 `%LOCALAPPDATA%\Programs\antigravity\resources\bin\language_server.exe agentapi`，直接传递参数。
 
@@ -41,10 +41,18 @@ codexhost thread read <thread-id> --view messages --format json
 受管线程发起 `--watch true` 时，CodexHost 负责把完成通知投递给调用线程。以外部客户端提交时，通知进入其事件日志，使用 `codexhost events` 或对应客户端的 `events_poll` 查看。正文通过 `thread read` 读取。立即返回 `alreadyTerminal` 时直接取结果。目标正忙时可用本机 `--mailbox true` 等空闲。使用 CodexHost 自带的委派和信箱规则。
 
 - `delegate start` 对外部 Harness 固定请求无人值守全权限。App 无法确认这项权限，插件会明确拒绝。先建普通线程，再使用 `thread send`。
-- 仅传递文本。每轮提交时使用当前选择的模型。每条提示末尾会附上一行可见的随机请求标记。每轮最多 24,000 个 UTF-16 码元，保留 `[codexhost:` 前缀。回执包含最终文本。活动轮次与导入历史按步骤和调用 ID 去重显示工具名。缺少 ID 时按同一步骤内的位置和名称匹配。同一步骤只上报本次读取到的最终用量，忽略运行中的临时计数。重读历史时合并 App 中直接追加的消息，按请求去重并同步用量。等待失败或关闭活动轮次后，用量统计会标记为不完整。重读历史补齐缺失的计数后可恢复完整状态。Host 只记录每个请求的首次计数。后续计数有变化时，插件保留原值并标记统计不完整，避免重复累计。
+- 支持文本和显式 Skill 引用。每轮提交时使用当前选择的模型。每条提示末尾会附上一行可见的随机请求标记。每轮最多 24,000 个 UTF-16 码元，保留 `[codexhost:` 前缀。回执包含最终文本。活动轮次与导入历史按步骤和调用 ID 去重显示工具名。缺少 ID 时按同一步骤内的位置和名称匹配。同一步骤只上报本次读取到的最终用量，忽略运行中的临时计数。重读历史时合并 App 中直接追加的消息，按请求去重并同步用量。等待失败或关闭活动轮次后，用量统计会标记为不完整。重读历史补齐缺失的计数后可恢复完整状态。Host 只记录每个请求的首次计数。后续计数有变化时，插件保留原值并标记统计不完整，避免重复累计。
 - 可用 CodexHost 的停止按钮或 `codexhost thread cancel <thread-id>` 请求中断当前轮次。插件核对活动轮次、工作目录、最新请求、待处理记录和原生日志后，调用 Desktop Hub 的 `CancelCascadeInvocation`。重复点击会复用同一次请求。Hub 受理后继续等待 Stop 确认结果，若原生回复先完成则保留该回复。
 - 请让 App 和 Sidecar 保持运行。Hub 按原生对话 ID 定位，请避免同时在原版对话中插话。无法核对本轮输入或取消请求失败时，请在 App 内核对并停止。普通停止保留原会话，后台任务和子代理可能继续运行。关闭插件或等待超时只结束本地等待。
 - 在设置的聊天记录导入页选择 Antigravity Desktop，可按标题查找本机原生主对话。恢复导入的会话前会核对原生工作目录和活动状态。带有效请求标记的用户输入在回执到达前后沿用同一轮次 ID。导入恢复用户输入和最终回答，工具调用前的进度文本不计入回答。已有回执的轮次沿用 Stop 记录的正文与终态，续聊写回选中的原生对话。没有工作目录的聊天归入 Sidecar 的第一个配置目录。已保存的本机历史支持离线读取。它可以把新线程或已有插件线程加入 CodexHost 群聊，按成员 @ 参与接力。主动向其他 Harness 派活、工具流、跨目录、模型切换及历史分支等能力见 [能力清单](CAPABILITIES.md)。
+
+## 选择 Skill
+
+在 Codex Desktop 输入框用 `#` 打开 Skills，在 Web 中可用 `/`、`@` 或 `#`。点击条目后补充任务要求。也可使用 Host 的完整引用，例如 `[$explain](C:/demo/.agents/skills/explain/SKILL.md "Read this skill")`。手输 `/explain` 不会生成原生技能指令。
+
+带引用的消息由 Sidecar 向 Desktop Hub 查询当前项目或对话的 `GetSlashCommands`。名称与定义路径同时匹配时，采用原版返回的技能信息原位构造 `slashCommand`，通过 `SendUserCascadeMessage` 发送。多条引用保留顺序，历史显示原始提示。其他来源或未匹配的引用沿用 Host 文本链接，能否读取取决于 App 的文件权限。原生目录不可用或路径冲突时，提交会在派发前失败。
+
+Host 的 Skill 库按本地文件发现候选，原版菜单按当前项目和模型筛选。新会话归属 Sidecar 专属项目，Host 工作目录中的技能不一定在该项目中启用。要让自定义技能在多个项目中可用，可按[原版技能说明](https://antigravity.google/docs/skills/)配置到 `~/.gemini/config/skills`。
 
 ## 加入群聊
 
@@ -59,17 +67,33 @@ codexhost thread read <thread-id> --view messages --format json
 
 Host 插件通过带有单次启动密钥的本机命名管道调用 Sidecar。首轮按工作目录和 Host 线程 ID 登记，缺少线程 ID 时使用回合 ID。续聊按原生对话和 Host 回合登记。每轮在发送前保存提示、请求标记和日志位置，App 接受后先保存原生身份，再更新会话索引。重连时按登记顺序补齐遗漏的轮次。同一回合更改文本或模型会被拒绝。上一轮尚无终态时暂停续聊。
 
-Sidecar 启动时会清理已经退出的进程留下、仍在准备阶段的请求。派发前会先写入状态，再调用原生接口。若 agentapi 进程创建失败或 Hub 明确拒绝消息，且没有原生接收证据，可修正问题后在原线程重试。进程启动后丢失响应、请求超时或 Hub 返回未知错误时保留登记，避免重复执行。旧版缺少准备阶段标识的记录也按可能已发送处理。
+Sidecar 启动时会清理已经退出的进程留下、仍在准备阶段的请求。派发前会先写入状态，再调用原生接口。若 agentapi 进程创建失败或 Hub 明确拒绝消息，且没有原生接收证据，可修正问题后在原线程重试。进程启动后收到 agentapi 错误、丢失响应、请求超时或 Hub 返回未知错误时保留登记，避免重复执行。旧版缺少准备阶段标识的记录也按可能已发送处理。
 
 Orchestrator 首轮在调用 `StartCascade` 前，先在 Sidecar 数据目录的 `unpaired/<候选对话 ID>.json` 保存请求 ID、项目 ID 和提交键的哈希。确认原生接收后清理该记录。创建中断或首条消息被拒绝时，可用候选 ID 在 App 核对是否留下空会话。插件不会据此认领、删除会话或重发消息。
 
-管道中断时，插件先核对提交记录。原生 ID 尚未写入时，普通首轮按项目和自动生成的标题从本机 SQLite 索引查找唯一的主对话，Orchestrator 首轮使用预先分配的 ID。还需在提交位置之后的原生输入中找到完整的请求标记才能认领。证据不足时保留未确认状态。若 Host 进程在保存关联前退出且原线程无法恢复，可在 App 核对后手动导入原生对话。
+管道中断时，插件先核对提交记录。原生 ID 尚未写入时，普通首轮按项目和自动生成的标题从本机 SQLite 索引查找唯一的主对话，Orchestrator 和带 Skill 引用的首轮使用预先分配的 ID。只有原 Host 回合可认领迟到的首轮回执。重新打开线程可恢复已经确认的历史。还需在提交位置之后的原生输入中找到完整的请求标记才能认领。证据不足时保留未确认状态。若 Host 进程在保存关联前退出且原线程无法恢复，可在 App 核对后手动导入原生对话。
 
 全局 Stop Hook 会收到其他会话的结束事件。首轮等待确认时，Hook 暂存候选顶层会话的 ID 和结束原因。读取可见日志 `transcript.jsonl` 前，先核对事件 ID 与已绑定的会话或上述唯一候选。App 2.41 上报的 `transcript_full.jsonl` 仅用于验证路径。首轮或带本轮标记的 Stop 早于日志写入时，插件保留结束通知，等待、重读历史和下一次续聊时会再次核对。匹配到本轮输入后，正常 Stop 遇到无正文的终态会写入失败回执，工具仍在运行时继续等待。缺少标记的续聊 Stop 需要本轮最终回复、取消或错误的证据。取消可以由本轮日志的 `CANCELED` 或该对话 SQLite 的请求标记、执行记录和步骤范围确认。Host 通过 `turn.completed` 处理监听和通知。
 
 `~/.gemini/antigravity/sidecar_data/codexhost-desktop/data/` 中的 `starts`、`sessions`、`pending`、`completed` 分别记录各轮提交、对话索引、处理中请求与结果。内容包括目录、明文提示和回复。`endpoint` 含本次启动密钥。仅让本地账户访问这些文件，勿提交或分享它们。原版 App 另有自己的对话历史与 Sidecar 日志。
 
 无法核对回复时不会猜测结果或自动重发。等待 30 分钟后本地报告失败，仍缺终态的会话会保持忙碌。请先在 App 查看是否需要审批或停止任务，待终态写入后可恢复原会话。若事件已丢失，请保留原生记录并新建线程，不要重复执行有副作用的任务。
+
+### 手动解除未送达的续聊登记
+
+仅用于 Sidecar 写完派发登记后异常退出、且你已在 App 确认该次续聊从未送达的情形。先核对 `data/pending/<请求 ID>.json` 中的 `conversationId` 和 `requestId`。在源码包 `packages/adapters/antigravity-desktop` 下使用 Node 22.19+ 或 24.x 预览。
+
+```powershell
+node recover-unsent.mjs <原生对话ID> <请求ID>
+```
+
+预览会输出这次检查的 `confirmation` 值。请等其他任务完成，退出原版 App、Sidecar 和使用这个账户的 CodexHost 服务，核对实际 Host 数据目录（自定义目录使用 `CODEXHOST_DATA_DIR`）。如仍确认未送达，保持离线并执行以下命令。
+
+```powershell
+node recover-unsent.mjs <原生对话ID> <请求ID> --confirm-unsent <confirmation值>
+```
+
+脚本只处理已过期且有前一轮回执的续聊。它会再次核对原生空闲状态、日志、步骤、执行边界和本地记录。已有 Stop、回执、传输失败登记或状态变化都会阻止恢复。成功后，原登记和待处理文件保留在 `data/unsent-<请求ID>/`。重新打开原线程，核对历史后自行决定是否发送下一条消息。脚本不会发消息、修改原生数据库或关闭进程。误认未送达可能造成重复执行，无法确认时请保留原记录。
 
 ## 停用
 

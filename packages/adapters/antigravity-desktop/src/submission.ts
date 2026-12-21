@@ -3,6 +3,7 @@ import { link, readFile, readdir, rename, unlink, writeFile } from "node:fs/prom
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Conversation, Start } from "./bridge.js";
+import { hasSkillReference } from "./skills.js";
 import { nativeAcceptance } from "./native-acceptance.js";
 import { dataRoot, isId } from "./paths.js";
 
@@ -85,7 +86,13 @@ export async function recoverStop(home: string, key: string, requestId: string, 
   if (id === eventId) return (await confirm(file, row, id)).conversationId;
 }
 
-async function recover(home: string, file: string, signal: AbortSignal, fingerprint?: string) {
+async function recover(
+  home: string,
+  file: string,
+  signal: AbortSignal,
+  fingerprint?: string,
+  expectedTurnKey?: string,
+) {
   const end = Date.now() + submissionTimeout;
   for (;;) {
     signal.throwIfAborted();
@@ -94,7 +101,14 @@ async function recover(home: string, file: string, signal: AbortSignal, fingerpr
     if (fingerprint && row.fingerprint !== fingerprint)
       throw Object.assign(new Error("Desktop turn identity mismatch."), { code: "invalidRequest" });
     const receipt = await accepted(home, file, row);
-    if (receipt) return receipt;
+    if (receipt) {
+      // Only the original Turn can claim the receipt. Reopening recovers the thread separately.
+      if (expectedTurnKey && row.turnKey !== expectedTurnKey)
+        throw Object.assign(new Error("Reopen the thread to restore its first Desktop turn."), {
+          code: "invalidState",
+        });
+      return receipt;
+    }
     if (!row.deadline || Date.now() >= Math.min(row.deadline, end))
       throw new Error("Desktop submission unconfirmed. Check the App before resending.");
     await delay(150, undefined, { signal });
@@ -122,10 +136,11 @@ export function submission(home: string, input: Start, turnId: string, threadId?
         if (row?.turnKey === turnKey && row.conversationId === id)
           return recover(home, first, signal, fingerprint);
       }
-      return recover(home, file, signal, fingerprint);
+      return recover(home, file, signal, fingerprint, !id && threadId ? turnKey : undefined);
     },
     async reserve(requestId: string, projectId: string, afterLines: number, position: number) {
-      const expectedId = id ?? (input.planner ? randomUUID() : undefined);
+      const expectedId =
+        id ?? (input.planner || hasSkillReference(input.text) ? randomUUID() : undefined);
       const row: Entry = {
         requestId,
         fingerprint,
@@ -264,23 +279,39 @@ export async function storedSession(home: string, id: string): Promise<Conversat
   return session;
 }
 
-export async function savedPrompt(root: string, conversationId: string, requestId: string) {
-  if (!isId(conversationId) || !isId(requestId)) return;
+// One snapshot per history read. The start journal fills gaps in a stale index.
+export async function savedPrompts(root: string, conversationId: string) {
+  const prompts = new Map<string, string>();
+  if (!isId(conversationId)) throw new Error("Invalid Desktop conversation ID.");
   const indexed = await read<Conversation>(join(root, "sessions", conversationId + ".json")).catch(
     () => undefined,
   );
-  const text = indexed?.turns?.find((t) => t.requestId === requestId)?.text;
-  if (typeof text === "string" && text.trim()) return text;
-  const dir = join(root, "starts");
-  for (const file of await readdir(dir).catch(() => [])) {
-    const name = file.startsWith(conversationId + ".") ? file.slice(37) : file;
-    if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
-    const row = await read<Entry>(join(dir, file)).catch(() => undefined);
-    if (
-      row?.conversationId === conversationId &&
-      row.requestId === requestId &&
-      row.turns[0]?.requestId === requestId
-    )
-      return row.turns[0].text;
+  if (Array.isArray(indexed?.turns)) {
+    for (const t of indexed.turns)
+      if (isId(t?.requestId) && typeof t.text === "string" && t.text.trim())
+        prompts.set(t.requestId, t.text);
   }
+  let recovered = false;
+  return async (requestId: string) => {
+    if (!recovered && !prompts.has(requestId)) {
+      recovered = true;
+      const dir = join(root, "starts");
+      for (const file of await readdir(dir).catch(() => [])) {
+        const name = file.startsWith(conversationId + ".") ? file.slice(37) : file;
+        if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
+        const row = await read<Entry>(join(dir, file)).catch(() => undefined);
+        const turn = row?.turns?.[0];
+        if (
+          row?.conversationId === conversationId &&
+          isId(row.requestId) &&
+          turn?.requestId === row.requestId &&
+          typeof turn.text === "string" &&
+          turn.text.trim() &&
+          !prompts.has(row.requestId)
+        )
+          prompts.set(row.requestId, turn.text);
+      }
+    }
+    return prompts.get(requestId);
+  };
 }

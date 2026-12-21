@@ -15,7 +15,7 @@ import { nativeSessionRefSchema } from "@codexhost/shared-contracts";
 import { dataRoot, isId, sidecarId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { recheckStop } from "./stop.js";
-import { savedPrompt } from "./submission.js";
+import { savedPrompts } from "./submission.js";
 import { toolNames } from "./tool-calls.js";
 import type { DesktopTurn } from "./bridge.js";
 
@@ -154,6 +154,7 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
     const occurrences = new Map<string, number>();
+    let prompts: Awaited<ReturnType<typeof savedPrompts>> | undefined;
     let freshTools = toolNames();
     // Replacing a streamed step preserves its insertion order. Missing usage
     // still reserves an ordinal, keeping request IDs stable across rereads.
@@ -204,8 +205,10 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
           let text = marker && key ? content.slice(0, marker.index) : content;
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
-          if (system && hasReceipt && !text.trim()) {
-            text = (await savedPrompt(dataRoot(home), id, base)) ?? text;
+          // Native skill items can expand to a different string in the App log.
+          if (hasReceipt) {
+            prompts ??= await savedPrompts(dataRoot(home), id);
+            text = (await prompts(base)) ?? text;
           }
           freshTools = toolNames();
           turn = {

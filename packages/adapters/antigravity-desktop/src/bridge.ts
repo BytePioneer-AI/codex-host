@@ -217,7 +217,7 @@ export async function connect(
     async ping() {
       const response = await call(root, "/ping", { cwd, importedId });
       const ping = response as { version?: number; menu?: Menu };
-      if (ping?.version !== 5 || !ping.menu?.rows?.length) throw failure("protocolError");
+      if (ping?.version !== 6 || !ping.menu?.rows?.length) throw failure("protocolError");
       return ping.menu;
     },
     async start(input, signal, turnId: string = randomUUID()) {

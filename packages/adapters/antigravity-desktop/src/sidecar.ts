@@ -15,8 +15,9 @@ import {
   type Receipt,
   type Start,
 } from "./bridge.js";
-import { localHub, orchestrate, readMenu, type HubCall } from "./desktop-hub.js";
+import { localHub, sendHubTurn, readMenu, type HubCall } from "./desktop-hub.js";
 import { discardAbandonedPreparations, publish, submission } from "./submission.js";
+import { hasSkillReference } from "./skills.js";
 import { executorBoundary } from "./cancel.js";
 import { canCancel, finishBinding, recheckStop } from "./stop.js";
 import { result } from "./receipt.js";
@@ -72,8 +73,7 @@ export async function nativeApi(): Promise<NativeApi> {
       throw failure(command.child.pid === undefined ? "nativeRejected" : "nativeFailure");
     });
     const response = JSON.parse(stdout);
-    if (response.error) throw failure("nativeRejected");
-    if (!response.response) throw failure("nativeFailure");
+    if (response.error || !response.response) throw failure("nativeFailure");
     return response.response;
   };
 }
@@ -241,13 +241,14 @@ export async function serve(
         await reserved.dispatch();
         dispatched = true;
       };
-      if (!input.planner) await dispatch();
-      const response = input.planner
-        ? await orchestrate(
+      const structured = input.planner || hasSkillReference(text);
+      if (!structured) await dispatch();
+      const response = structured
+        ? await sendHubTurn(
             hub ?? (await localHub(home)),
             home,
-            input.planner,
-            projectId,
+            input,
+            imported?.projectId ?? projectId,
             prompt,
             conversationId,
             record.prepareCascade,
@@ -348,7 +349,7 @@ export async function serve(
         throw failure("configurationRequired");
       const output =
         req.url === "/ping"
-          ? { version: 5, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
+          ? { version: 6, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
           : req.url === "/cancel"
             ? await cancel(data, () => res.destroyed)
             : await submit(data, projectId);

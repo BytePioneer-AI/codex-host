@@ -128,13 +128,14 @@ it("restores wrapped system prompts only with a matching Stop receipt", async ()
         turns: [
           { requestId: foreign, text: "unrelated" },
           { requestId: first, text: "original prompt" },
+          { requestId: second, text: '[$ask](/demo/ask/SKILL.md "Read this skill")' },
         ],
       }),
     );
     expect((await imported.history(id, home)).map((turn) => turn.text)).toEqual([
       "before",
       "original prompt",
-      "ask",
+      '[$ask](/demo/ask/SKILL.md "Read this skill")',
     ]);
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -182,6 +183,27 @@ it("resumes an imported conversation only in its native workspace even when ping
       environment: { USERPROFILE: home },
     };
     expect((await adapter.open({ ...resume, cwd })).ok).toBe(true);
+    const snapshot = await adapter.readSnapshot({ ...resume, cwd });
+    expect(snapshot).toMatchObject({
+      ok: true,
+      value: { turns: [{ input: [{ type: "text", text: "hi" }] }] },
+    });
+    const noProfile = new DesktopAdapter({
+      platform: "win32",
+      environment: {},
+      managedRemoteHost: false,
+    });
+    try {
+      expect(
+        await noProfile.readSnapshot({
+          nativeRef: source.nativeRef,
+          cwd,
+          environment: { HOME: home },
+        }),
+      ).toEqual(snapshot);
+    } finally {
+      await noProfile.close();
+    }
     expect(await adapter.open({ ...resume, cwd: home })).toMatchObject({
       ok: false,
       error: { code: "sessionNotFound" },

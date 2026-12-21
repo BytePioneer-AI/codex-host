@@ -2,6 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { request } from "node:http";
 import { isModelId } from "./paths.js";
+import { skillItems } from "./skills.js";
 
 export type Row = { base: string; label: string; id: string; level?: string; effort?: string };
 export type Menu = { rows: Row[]; selected?: string; defaultPlanner?: string };
@@ -26,6 +27,7 @@ type Config = {
 type Method =
   | "GetCascadeModelConfigData"
   | "GetMendelFlags"
+  | "GetSlashCommands"
   | "StartCascade"
   | "SendUserCascadeMessage"
   | "CancelCascadeInvocation";
@@ -225,24 +227,45 @@ export async function readMenu(home: string, call: HubCall) {
       ? { selected: isCoordinator(selected) && defaultPlanner ? "orchestrator" : selected }
       : {}),
   };
-  return { menu, executor, planners, requestedModel: coordinator?.modelOrAlias?.model };
+  return { menu, models, executor, planners, requestedModel: coordinator?.modelOrAlias?.model };
 }
 
-// Desktop passes separate planner and executor enums. agentapi's single --model cannot represent both.
-export async function orchestrate(
+// Native skills and separate planner/executor choices need structured Hub input.
+export async function sendHubTurn(
   call: HubCall,
   home: string,
-  planner: string,
+  selection: { model?: string; planner?: string },
   projectId: string,
   prompt: string,
   conversationId: string | undefined,
   prepareCascade: () => Promise<string>,
   onSend: () => Promise<void>,
 ) {
-  const { executor, planners, requestedModel } = await readMenu(home, call);
-  const planModel = planners.get(planner);
-  if (!executor || !planModel || !requestedModel)
-    throw new Error("Unavailable Orchestrator selection.");
+  const { executor, planners, requestedModel: coordinator, models } = await readMenu(home, call);
+  const { model, planner } = selection;
+  const planModel = planner ? planners.get(planner) : models.get(model ?? "");
+  const requestedModel = planner ? coordinator : planModel;
+  if (!planModel || !requestedModel || (planner && !executor))
+    throw new Error("Unavailable Desktop model selection.");
+  const separate = !!planner && planModel !== executor;
+  const cascadeConfig = {
+    plannerConfig: {
+      planModel,
+      ...(separate ? { planExecuteConfig: { executionModel: executor } } : {}),
+    },
+  };
+  const customAgentSpec = {
+    builtinAgent: {
+      defaultAgent: { isInteractive: true, surface: "AGENT_SURFACE_HUB", planExecute: separate },
+    },
+  };
+  const items = await skillItems(call, prompt, {
+    projectId,
+    ...(conversationId ? { conversationId } : {}),
+    cascadeConfig,
+    customAgentSpec,
+  });
+
   const cascadeId = conversationId ?? (await prepareCascade());
   if (!conversationId) {
     const response = (await call("StartCascade", {
@@ -253,22 +276,14 @@ export async function orchestrate(
     })) as { cascadeId?: string };
     if (response.cascadeId !== cascadeId) throw new Error("Desktop conversation mismatch.");
   }
-  const separate = planModel !== executor;
   await onSend();
-  await call("SendUserCascadeMessage", {
+  const response = await call("SendUserCascadeMessage", {
     cascadeId,
-    items: [{ text: prompt }],
-    cascadeConfig: {
-      plannerConfig: {
-        planModel,
-        ...(separate ? { planExecuteConfig: { executionModel: executor } } : {}),
-      },
-    },
-    customAgentSpec: {
-      builtinAgent: {
-        defaultAgent: { isInteractive: true, surface: "AGENT_SURFACE_HUB", planExecute: separate },
-      },
-    },
+    items,
+    cascadeConfig,
+    customAgentSpec,
   });
+  if (!response || typeof response !== "object" || Array.isArray(response) || "error" in response)
+    throw new Error("Desktop submission was not acknowledged.");
   return { newConversation: { conversationId: cascadeId } };
 }

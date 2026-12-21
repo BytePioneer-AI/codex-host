@@ -14,6 +14,23 @@ export const SKILL_DIRECTORIES = [
   { source: "Agents", global: [".agents/skills"], project: [".agents/skills"] },
   { source: "Codex", global: [], project: [".codex/skills"], codexHome: true },
   { source: "Claude Code", global: [".claude/skills"], project: [".claude/skills"] },
+  {
+    source: "Antigravity",
+    honorSlashOptOut: true,
+    global: [
+      ".gemini/config/skills",
+      ".gemini/antigravity/skills",
+      ".gemini/antigravity/builtin/skills",
+    ],
+    project: [],
+  },
+  {
+    source: "Antigravity",
+    global: [".gemini/config/plugins"],
+    project: [],
+    pluginSkills: true,
+    honorSlashOptOut: true,
+  },
   { source: "Pi", global: [".pi/agent/skills"], project: [".pi/skills"] },
   {
     source: "OpenCode",
@@ -29,6 +46,8 @@ export interface SkillRoot {
   path: string;
   source: string;
   scope: "project" | "global";
+  pluginSkills?: boolean;
+  honorSlashOptOut?: boolean;
 }
 
 export function globalRoots(home: string, codexHome: string): SkillRoot[] {
@@ -36,7 +55,13 @@ export function globalRoots(home: string, codexHome: string): SkillRoot[] {
     ("codexHome" in entry
       ? [join(codexHome, "skills")]
       : entry.global.map((p) => join(home, p))
-    ).map((path) => ({ path, source: entry.source, scope: "global" as const })),
+    ).map((path) => ({
+      path,
+      source: entry.source,
+      scope: "global" as const,
+      ...("pluginSkills" in entry ? { pluginSkills: true } : {}),
+      ...("honorSlashOptOut" in entry ? { honorSlashOptOut: true } : {}),
+    })),
   );
 }
 

@@ -44,9 +44,20 @@ async function refresh(value: SkillLibrary, cwd?: string) {
 describe("Skill Library", () => {
   it("includes all global sources without a workspace or installed plugins", async () => {
     await skill(join(home, ".pi/agent/skills/review"));
+    await skill(join(home, ".gemini/config/skills/custom"), "custom");
+    await skill(join(home, ".gemini/config/plugins/sample/skills/demo"), "demo");
+    const hidden = await skill(join(home, ".gemini/antigravity/builtin/skills/automatic"));
+    await fs.writeFile(hidden, "---\nname: automatic\ndisable-slash-command: true\n---\n");
+    await skill(join(home, ".gemini/config/plugins/sample/examples/hidden"), "hidden");
+    await skill(join(home, ".gemini/antigravity/builtin/skills/builtin"), "builtin");
     const result = await library().list();
     expect(result.complete).toBe(true);
-    expect(result.skills).toMatchObject([{ name: "review", source: "Pi", scope: "global" }]);
+    expect(result.skills).toMatchObject([
+      { name: "builtin", source: "Antigravity", scope: "global" },
+      { name: "custom", source: "Antigravity", scope: "global" },
+      { name: "demo", source: "Antigravity", scope: "global" },
+      { name: "review", source: "Pi", scope: "global" },
+    ]);
   });
 
   it("walks only cwd to the nearest Git file boundary, or cwd alone without Git", async () => {

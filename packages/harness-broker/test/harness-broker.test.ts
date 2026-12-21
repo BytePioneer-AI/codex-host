@@ -1455,6 +1455,10 @@ describe("macOS Aqua Harness broker", () => {
         value: snapshot,
       });
       expect(open).not.toHaveBeenCalled();
+      await expect(adapter.open({ kind: "create", cwd: root })).resolves.toMatchObject({
+        ok: true,
+        value: { supportsIndependentSnapshotRead: true },
+      });
     } finally {
       await adapter.close();
       await server.close();

@@ -94,6 +94,7 @@ interface SessionMetadata {
   readCapabilities: boolean;
   readBackgroundWork: boolean;
   readAccountCredits: boolean;
+  supportsIndependentSnapshotRead: boolean;
   initialState: HarnessSessionState;
   initialUsage: HostUsage | null;
   commands: boolean;
@@ -175,6 +176,7 @@ function parseSessionMetadata(value: unknown): SessionMetadata {
     readCapabilities: candidate.readCapabilities === true,
     readBackgroundWork: candidate.readBackgroundWork === true,
     readAccountCredits: candidate.readAccountCredits === true,
+    supportsIndependentSnapshotRead: candidate.supportsIndependentSnapshotRead === true,
     initialState: state,
     initialUsage: candidate.initialUsage === null ? null : parseHostUsage(candidate.initialUsage),
     commands: candidate.commands === true,
@@ -659,6 +661,9 @@ class BrokeredHarnessSession implements HarnessSession {
   }
   get capabilities(): HarnessSessionCapabilities {
     return this.#metadata.capabilities;
+  }
+  get supportsIndependentSnapshotRead(): boolean {
+    return this.#metadata.supportsIndependentSnapshotRead;
   }
   get initialState(): HarnessSessionState {
     return this.#metadata.initialState;

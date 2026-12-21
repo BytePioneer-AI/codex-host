@@ -4,7 +4,7 @@
 
 GUI、Web 和其他 App 的共享外部 Threads 由一个独立后台中的 `AppServerHost` 执行。Adapter、原生引用、Mapping Store 和 Thread/Turn 执行只属于该所有者；Desktop 的协议前端与 Web 网关不另开会话或第二份可写存储，也不保存共享 transcript。官方 Codex 路径仍使用原生协议与原生历史，不变成 Web 的外部 Harness。
 
-发送到已卸载的外部 Thread 时，若已有历史映射且 Adapter 不支持独立读取，Host 会在启动新 Turn 前恢复历史；读取失败时本次发送返回错误。支持独立读取的 Adapter 仍可在后台补读历史。
+向已卸载的外部 Thread 发送消息时，Host 会在启动新 Turn 前恢复无法独立读取的历史。刚导入且尚无 Turn 映射的原生会话也会恢复历史。读取失败时，本次发送返回错误。新建原生会话可以直接发送，支持独立读取的 Adapter 可以在后台加载历史。
 
 客户端通道也支持本机原生 Codex Thread。共享服务通过已有 `OfficialRuntimeClient` 连接与 Desktop 相同的 `OfficialRuntimeScope`，按 Mapping Store 归属区分 external 与 native，保留官方 Thread ID。`thread/list` 沿用原生／外部合并分页。Web 使用 `codexhost/thread/catalog/read { includeArchived?: boolean, officialCursor?: {live: string|null, archived?: string|null} }`：本地外部元数据完整读取，官方每个请求分支仅查询一页 `limit:20 / sortKey:recency_at / sortDirection:desc`，不经过混合分页聚合器。统一去重排序后返回 `{ threads, ownership, archivedThreadIds, officialCursor }`；续页 cursor 直接来自原生页，不从合并结果或置顶推算。请求不带 cursor 表示首批；分支值为 `null` 表示已结束，不再查询；仅显式续页才读取下一页。默认不查询官方归档；`includeArchived:true` 分别对 live／archived 读取独立一页。本地 Mapping Store 已知的归档 ID 可随元数据一起返回，官方归档 ID 仅描述已返回页，不表示全部成员。Web 并行读取原生 `pins/list` 及完整项目定义，置顶缺失摘要按 ID 有界补读，首批完成后才响应，不为置顶或项目枚举全局历史。Web `session/list` 返回绑定归档 scope 的 `nextCursor`，浏览器独立持有加载状态；续页合并去重，普通刷新只更新首批，局部遗漏不作删除或归档证据，也不触发逐行补读。直接链接可用 `session/list {sessionId}` 按 ID 查询。搜索仅查询已加载会话。原生不可用不影响外部目录，协议错误仍报错。官方 Codex 不经 Adapter，也不提供专用会话导入。Web 使用聚合响应中的归属，不再为整份目录分批查询所有权；委派树祖先补读、直链摘要读取、置顶、冷态重命名、归档与命令／Skill 读取同样走只读的 `codexhost/thread/ownership/list` 与 `thread/read`，不触发 `codexhost/thread/inspect` 或 `thread/resume`；已打开会话的 Diff 与 Tool Output 复用当前视图缓存。
 

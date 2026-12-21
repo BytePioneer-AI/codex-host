@@ -807,7 +807,7 @@ it("passes truncateToolOutput: true on realtime snapshots and reloads full tool 
   host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
     if (method === "thread/turns/list") {
       const snap = await host.snapshot(row.id, { truncateToolOutput: true });
-      return { data: snap.thread.turns, nextCursor: null } as T;
+      return { data: snap.turnsPage.data, nextCursor: null } as T;
     }
     return originalRequest<T>(method, params);
   };

@@ -38,6 +38,7 @@ export interface PiCredentialInstallation {
   providerModules: Record<"openai-codex" | "xai", string>;
   reservedNames: string[];
   configuredProviderNames?(): Promise<string[]>;
+  assertCurrent?(): void;
 }
 interface RecordFile {
   version: 1;
@@ -127,12 +128,12 @@ function resolvePiProviders(directory: string) {
   return { all: provider("all"), "openai-codex": provider("openai-codex"), xai: provider("xai") };
 }
 
-/** Resolve the installed Pi, never a vendored SDK or an unrelated global install. */
-async function installation(
+/** Removing an owned import needs Pi's native lock, even when a Provider is unavailable. */
+async function openPiStorage(
   command: string | undefined,
   environment: NodeJS.ProcessEnv,
   authPath: string,
-): Promise<PiCredentialInstallation> {
+) {
   const executable = resolvePiExecutable({ ...(command ? { command } : {}), environment });
   const directory = findPiPackageDirectory(executable);
   const cliEntry = directory ? findPiCliEntry(directory) : undefined;
@@ -140,11 +141,24 @@ async function installation(
     throw new Error(
       "Pi credential import requires the official Pi installer or an npm installation",
     );
-  const { all: catalog, ...providerModules } = resolvePiProviders(directory);
-  // Native lock implementation coordinates with Pi's own auth.json writers.
   const storage = await import(
     pathToFileURL(path.join(directory, "dist/core/auth-storage.js")).href
   );
+  const backend: LockBackend = new storage.FileAuthStorageBackend(authPath);
+  return { backend, directory, cliEntry, executable };
+}
+
+async function installation(
+  command: string | undefined,
+  environment: NodeJS.ProcessEnv,
+  authPath: string,
+): Promise<PiCredentialInstallation> {
+  const { backend, directory, cliEntry, executable } = await openPiStorage(
+    command,
+    environment,
+    authPath,
+  );
+  const { all: catalog, ...providerModules } = resolvePiProviders(directory);
   const all = await import(catalog);
   const providers = all.getBuiltinProviders();
   for (const [id, url] of Object.entries(providerModules)) {
@@ -154,8 +168,12 @@ async function installation(
       throw new Error("Pi version does not support subscription imports");
   }
   return {
-    backend: new storage.FileAuthStorageBackend(authPath),
+    backend,
     providerModules,
+    assertCurrent() {
+      if (findPiPackageDirectory(executable) !== directory)
+        throw new Error("Pi installation changed during import. Refresh and try again.");
+    },
     reservedNames: providers.map((p: { id: string } | string) =>
       typeof p === "string" ? p : p.id,
     ),
@@ -205,6 +223,8 @@ export function createPiCredentialImports(
     (options.writeAuth ?? writeAuth)(authPath, JSON.stringify(auth, null, 2) + "\n");
   const resolve = () =>
     options.resolveInstallation?.(authPath) ?? installation(options.command, env, authPath);
+  const storage = () =>
+    options.resolveInstallation?.(authPath) ?? openPiStorage(options.command, env, authPath);
   const location = (name: string) =>
     path.join(extensionsDir, `${PREFIX}${credentialImportNameSchema.parse(name)}`);
   const readRecord = (name: string): RecordFile => {
@@ -267,11 +287,12 @@ export function createPiCredentialImports(
   return {
     providers: ["openai-codex", "xai"],
     async list() {
-      // Unsupported/missing Pi must not advertise an actionable target. A Pi that was never run has
-      // no agent directory to import into, so it is not a target either and nothing is shown.
       if (!existsSync(agentDir)) throw new Error("Pi has no configuration directory");
-      await resolve();
-      return ownedRecords(readAuth());
+      const records = ownedRecords(readAuth());
+      // Keep removal available after an upgrade, but hide an unusable empty target.
+      if (records.length) await storage();
+      else await resolve();
+      return records;
     },
     async listOthers() {
       // Provider, type, and a locally derived account label and vendor. No values, no expiries.
@@ -351,6 +372,8 @@ export function createPiCredentialImports(
           );
           writeFileSync(path.join(dir, "index.ts"), extension, { flag: "wx", mode: 0o600 });
           auth[name] = { type: "oauth", ...transfer.oauth, codexhostImportId: owner };
+          // The offline catalog check can outlive the release that supplied its modules.
+          sdk.assertCurrent?.();
           saveAuth(auth);
           committed = true;
           return { result: undefined };
@@ -372,28 +395,46 @@ export function createPiCredentialImports(
         )
           throw new Error("Import ownership or source account changed; refusing replacement");
         const metadataPath = path.join(location(name), "import.json");
+        const extensionPath = path.join(location(name), "index.ts");
         const previous = readFileSync(metadataPath, "utf8");
+        const extension = extensionSource(
+          sdk.providerModules[transfer.source.provider],
+          transfer.source.provider,
+          name,
+          meta.owner,
+        );
         const updated = {
           ...meta,
+          extension,
           record: { ...meta.record, importedAt: new Date().toISOString() },
         };
+        let replaced = false;
+        sdk.assertCurrent?.();
         writeAuth(metadataPath, JSON.stringify(updated));
         try {
+          if (extension !== meta.extension) {
+            writeAuth(extensionPath, extension);
+            replaced = true;
+          }
           saveAuth({
             ...auth,
             [name]: { type: "oauth", ...transfer.oauth, codexhostImportId: meta.owner },
           });
         } catch (error) {
-          writeAuth(metadataPath, previous);
+          try {
+            if (replaced) writeAuth(extensionPath, meta.extension);
+          } finally {
+            writeAuth(metadataPath, previous);
+          }
           throw error;
         }
         return { result: undefined };
       });
     },
     async remove(name: string) {
-      const sdk = await resolve();
-      const meta = readRecord(name);
-      sdk.backend.withLock((current) => {
+      const { backend } = await storage();
+      backend.withLock((current) => {
+        const meta = readRecord(name);
         const auth = parseAuth(current);
         if (!owned(meta, auth))
           throw new Error("Imported configuration was changed; manage it in Pi");

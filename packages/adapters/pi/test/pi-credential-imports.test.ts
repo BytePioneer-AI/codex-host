@@ -1,4 +1,13 @@
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+  mkdirSync,
+  existsSync,
+  rmSync,
+  renameSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -74,14 +83,18 @@ describe("Pi credential imports", () => {
     );
     writeFileSync(
       path.join(pkg, "dist/core/auth-storage.js"),
-      "export class FileAuthStorageBackend {}",
+      `import { readFileSync } from "node:fs";
+       export class FileAuthStorageBackend {
+         constructor(file) { this.file = file; }
+         withLock(fn) { return fn(readFileSync(this.file, "utf8")).result; }
+       }`,
       "utf8",
     );
     const imports = createPiCredentialImports({
       command,
       environment: { PI_CODING_AGENT_DIR: home },
     });
-    return { imports, pkg, prefix, home };
+    return { imports, pkg, prefix, home, command };
   }
 
   function writeAi(base: string, oauth = true) {
@@ -127,6 +140,89 @@ describe("Pi credential imports", () => {
     await expect(imports.list()).rejects.toThrow();
     writeAi(prefix, false);
     await expect(imports.list()).rejects.toThrow("does not support subscription imports");
+  });
+
+  it("aborts if the installer switches releases during the offline catalog check", async () => {
+    const { home, prefix, command } = installedPi();
+    writeAi(prefix);
+    const bin = path.join(realpathSync(home), "bin");
+    const launcher = path.join(bin, "pi.cmd");
+    const install = path.join(home, "install");
+    const current = path.join(install, "current-version");
+    mkdirSync(bin);
+    mkdirSync(path.join(install, "releases"), { recursive: true });
+    writeFileSync(launcher, "node pi-launcher.js", { mode: 0o755, encoding: "utf8" });
+    writeFileSync(path.join(bin, "pi-launcher.js"), "", "utf8");
+    writeFileSync(
+      path.join(install, "managed-install.json"),
+      JSON.stringify({
+        kind: "pi-managed-install",
+        schemaVersion: 1,
+        layout: "releases-v1",
+        entrypoint: { type: "script", path: launcher },
+      }),
+      "utf8",
+    );
+    writeFileSync(current, "1.0.0\n", "utf8");
+    writeFileSync(
+      command,
+      `import { writeFileSync } from "node:fs";
+       writeFileSync("install/current-version", "2.0.0\\n", "utf8");`,
+      "utf8",
+    );
+    renameSync(prefix, path.join(install, "releases/1.0.0"));
+    const imports = createPiCredentialImports({
+      command: launcher,
+      environment: { PI_CODING_AGENT_DIR: home },
+    });
+    const authPath = path.join(home, "auth.json");
+    const before = readFileSync(authPath, "utf8");
+    await expect(imports.add("codex", credential)).rejects.toThrow(/installation changed/i);
+    expect(readFileSync(current, "utf8").trim()).toBe("2.0.0");
+    expect(readFileSync(authPath, "utf8")).toBe(before);
+    expect(existsSync(path.join(home, "extensions/codexhost-account-codex"))).toBe(false);
+  });
+
+  it("keeps owned imports removable when the active Pi lacks provider exports", async () => {
+    const { home, prefix, imports } = installedPi();
+    writeAi(prefix);
+    await imports.add("codex", credential);
+    rmSync(path.join(prefix, "node_modules/@earendil-works/pi-ai"), { recursive: true });
+    expect(await imports.list()).toMatchObject([{ name: "codex" }]);
+    await expect(imports.add("other", credential)).rejects.toThrow();
+    await imports.remove("codex");
+    expect(existsSync(path.join(home, "extensions/codexhost-account-codex"))).toBe(false);
+    expect(JSON.parse(readFileSync(path.join(home, "auth.json"), "utf8"))).toEqual({
+      "openai-codex": { type: "api_key", key: "existing" },
+    });
+    await expect(imports.list()).rejects.toThrow();
+  });
+
+  it("rebinds the owned extension on reimport and rolls back a failed credential write", async () => {
+    const { home, imports } = setup();
+    await imports.add("codex", credential);
+    const { prefix, command } = installedPi();
+    writeAi(prefix);
+    const config = { command, environment: { PI_CODING_AGENT_DIR: home } };
+    const entry = path.join(home, "extensions/codexhost-account-codex/index.ts");
+    const before = readFileSync(entry, "utf8");
+    const metadata = path.join(path.dirname(entry), "import.json");
+    const previous = readFileSync(metadata, "utf8");
+    const failing = createPiCredentialImports({
+      ...config,
+      writeAuth: () => {
+        throw new Error("Disk full");
+      },
+    });
+    await expect(failing.reimport("codex", credential)).rejects.toThrow("Disk full");
+    expect(readFileSync(entry, "utf8")).toBe(before);
+    expect(readFileSync(metadata, "utf8")).toBe(previous);
+    const upgraded = createPiCredentialImports(config);
+    await upgraded.reimport("codex", credential);
+    expect(readFileSync(entry, "utf8")).toContain("/pi-ai/openai-codex.js");
+    expect(await upgraded.list()).toMatchObject([{ name: "codex" }]);
+    await upgraded.remove("codex");
+    expect(existsSync(entry)).toBe(false);
   });
 
   it("adds an independent provider and never takes ownership of existing auth", async () => {

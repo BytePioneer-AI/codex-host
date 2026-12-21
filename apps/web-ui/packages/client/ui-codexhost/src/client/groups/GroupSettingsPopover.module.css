@@ -17,6 +17,10 @@
   --gsp-surface-subtle: var(--dsw-alias-bg-module-platform);
 }
 
+.popoverEmbedded {
+  width: 100%;
+}
+
 :global(body[data-ds-dark-theme]) .popover {
   --gsp-surface-subtle: color-mix(
     in srgb,
@@ -37,6 +41,12 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--dsw-alias-scrollbar-bg-l1) transparent;
+}
+
+.generalBodyEmbedded {
+  padding: 4px 0 12px;
+  max-height: none;
+  overflow: visible;
 }
 
 .divider {
@@ -384,6 +394,10 @@
   gap: 8px;
   padding: 9px 14px 11px;
   border-top: 0.5px solid var(--gsp-divider);
+}
+
+.footerEmbedded {
+  padding: 10px 0 0;
 }
 
 .pinBtn {

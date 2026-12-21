@@ -184,6 +184,290 @@ function placePopover(
   el.dataset.align = align;
 }
 
+export interface GroupAvatarPickerContentProps {
+  readonly room: GroupRoom;
+  readonly members: readonly GroupMember[];
+  readonly groupStore: GroupStore;
+  readonly onSaved?: (() => void) | undefined;
+  readonly onNotify: (message: string) => void;
+  readonly t: TranslateNS<"codexhostGroups">;
+}
+
+/** Standalone 3-tab group avatar picker body (reused inside mobile BottomSheet subview). */
+export function GroupAvatarPickerContent({
+  room,
+  members,
+  groupStore,
+  onSaved,
+  onNotify,
+  t,
+}: GroupAvatarPickerContentProps): ReactNode {
+  const savedAvatar = resolveGroupRoomAvatar(room.avatar);
+  const [activeTab, setActiveTab] = useState<AvatarTab>(() => tabForGroupAvatar(savedAvatar));
+  const [hoveredPresetId, setHoveredPresetId] = useState<BuiltinGroupAvatarId | null>(null);
+  const [pendingAvatar, setPendingAvatar] = useState<GroupRoomAvatar | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  const tabsId = useId();
+  const prevRoomIdRef = useRef(room.roomId);
+  const activeRoomIdRef = useRef(room.roomId);
+  activeRoomIdRef.current = room.roomId;
+  const requestSeqRef = useRef(0);
+  const inFlightSaveRoomsRef = useRef<Set<string>>(new Set());
+  const queuedAvatarByRoomRef = useRef<
+    Map<string, { readonly avatar: GroupRoomAvatar; readonly reqSeq: number }>
+  >(new Map());
+  const translateRef = useRef(t);
+  translateRef.current = t;
+  const onSavedRef = useRef(onSaved);
+  onSavedRef.current = onSaved;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+
+  const selectedAvatar = pendingAvatar ?? savedAvatar;
+
+  useEffect(() => {
+    if (prevRoomIdRef.current === room.roomId) return;
+    prevRoomIdRef.current = room.roomId;
+    requestSeqRef.current += 1;
+    setActiveTab(tabForGroupAvatar(resolveGroupRoomAvatar(room.avatar)));
+    setHoveredPresetId(null);
+    setPendingAvatar(null);
+    setErrorText(null);
+  }, [room.roomId, room.avatar]);
+
+  const drainAvatarSave = useCallback(
+    (targetRoomId: string): void => {
+      if (inFlightSaveRoomsRef.current.has(targetRoomId)) return;
+      const queued = queuedAvatarByRoomRef.current.get(targetRoomId);
+      if (queued === undefined) return;
+      queuedAvatarByRoomRef.current.delete(targetRoomId);
+      inFlightSaveRoomsRef.current.add(targetRoomId);
+
+      void groupStore
+        .updateRoom({ roomId: targetRoomId, avatar: queued.avatar })
+        .then(() => {
+          if (activeRoomIdRef.current !== targetRoomId || requestSeqRef.current !== queued.reqSeq) {
+            return;
+          }
+          setPendingAvatar(null);
+          onSavedRef.current?.();
+        })
+        .catch((err: unknown) => {
+          if (activeRoomIdRef.current !== targetRoomId || requestSeqRef.current !== queued.reqSeq) {
+            return;
+          }
+          setPendingAvatar(null);
+          const msg = translateRef.current("settings.avatar.saveFailed", {
+            message: err instanceof Error ? err.message : String(err),
+          });
+          setErrorText(msg);
+          onNotifyRef.current(msg);
+        })
+        .finally(() => {
+          inFlightSaveRoomsRef.current.delete(targetRoomId);
+          if (queuedAvatarByRoomRef.current.has(targetRoomId)) {
+            drainAvatarSave(targetRoomId);
+          }
+        });
+    },
+    [groupStore],
+  );
+
+  const selectAvatar = useCallback(
+    (nextAvatar: GroupRoomAvatar): void => {
+      if (nextAvatar === selectedAvatar) return;
+      const targetRoomId = activeRoomIdRef.current;
+      const reqSeq = ++requestSeqRef.current;
+      setPendingAvatar(nextAvatar);
+      setErrorText(null);
+      queuedAvatarByRoomRef.current.set(targetRoomId, { avatar: nextAvatar, reqSeq });
+      drainAvatarSave(targetRoomId);
+    },
+    [drainAvatarSave, selectedAvatar],
+  );
+
+  const renderPresetGrid = (
+    ids: readonly BuiltinGroupAvatarId[],
+    seriesLabel: string,
+    seriesKey: "otter" | "studio",
+  ): ReactNode => {
+    const activeIdInSeries = ids.find((id) => selectedAvatar === `builtin:${id}`) ?? null;
+    const captionId =
+      hoveredPresetId !== null && ids.includes(hoveredPresetId)
+        ? hoveredPresetId
+        : activeIdInSeries;
+    return (
+      <div
+        key={seriesKey}
+        className={css.presetSection}
+        onMouseLeave={() => setHoveredPresetId(null)}
+      >
+        <div
+          className={css.presetGrid}
+          role="group"
+          aria-label={seriesLabel}
+          data-group-avatar-series={seriesKey}
+        >
+          {ids.map((id) => {
+            const ref: GroupRoomAvatar = `builtin:${id}`;
+            const active = selectedAvatar === ref;
+            const label = t(PRESET_LABEL_KEYS[id]);
+            const src = groupAvatarUrl(ref);
+            return (
+              <button
+                key={id}
+                type="button"
+                className={clsx(css.presetBtn, active && css.presetBtnActive)}
+                aria-label={`${seriesLabel} · ${label}`}
+                aria-pressed={active}
+                data-group-avatar-option={ref}
+                onMouseEnter={() => setHoveredPresetId(id)}
+                onFocus={() => setHoveredPresetId(id)}
+                onClick={() => selectAvatar(ref)}
+              >
+                <img
+                  src={src}
+                  alt=""
+                  className={css.presetImg}
+                  draggable={false}
+                  loading="lazy"
+                  decoding="async"
+                />
+                {active && (
+                  <span className={css.presetCheck} aria-hidden="true">
+                    <IconCheckOutlineRegular size={9} />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div className={css.presetCaption} aria-live="polite">
+          <span>
+            {captionId !== null
+              ? `${seriesLabel} · ${t(PRESET_LABEL_KEYS[captionId])}`
+              : t("settings.avatar.pickHint")}
+          </span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div data-group-avatar-picker="embedded">
+      <div className={css.tabsWrap}>
+        <SegmentedTabs<AvatarTab>
+          label={t("settings.avatar")}
+          value={activeTab}
+          onChange={(next) => {
+            setHoveredPresetId(null);
+            setActiveTab(next);
+          }}
+          className={css.tabs}
+          items={[
+            {
+              value: "auto",
+              id: `${tabsId}-auto`,
+              panelId: `${tabsId}-panel-auto`,
+              label: t("settings.avatar.tab.auto"),
+            },
+            {
+              value: "otter",
+              id: `${tabsId}-otter`,
+              panelId: `${tabsId}-panel-otter`,
+              label: t("settings.avatar.tab.otter"),
+            },
+            {
+              value: "studio",
+              id: `${tabsId}-studio`,
+              panelId: `${tabsId}-panel-studio`,
+              label: t("settings.avatar.tab.studio"),
+            },
+          ]}
+        />
+      </div>
+
+      <div
+        id={`${tabsId}-panel-${activeTab}`}
+        role="tabpanel"
+        aria-labelledby={`${tabsId}-${activeTab}`}
+        className={css.panelBody}
+      >
+        {activeTab === "auto" ? (
+          <div
+            key="auto"
+            className={css.modeList}
+            role="group"
+            aria-label={t("settings.avatar.group.auto")}
+            data-group-avatar-series="auto"
+          >
+            <button
+              type="button"
+              className={clsx(css.modeCard, selectedAvatar === "mosaic" && css.modeCardActive)}
+              aria-pressed={selectedAvatar === "mosaic"}
+              data-group-avatar-option="mosaic"
+              onClick={() => selectAvatar("mosaic")}
+            >
+              <span className={css.modePreview}>
+                <GroupAvatarStack members={members} avatar="mosaic" size="lg" />
+              </span>
+              <span className={css.modeCopy}>
+                <span className={css.modeTitle}>{t("settings.avatar.mode.mosaic")}</span>
+                <span className={css.modeDesc}>{t("settings.avatar.mode.mosaicDesc")}</span>
+              </span>
+              {selectedAvatar === "mosaic" && (
+                <span className={css.modeCheck} aria-hidden="true">
+                  <IconCheckOutlineRegular size={12} />
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={clsx(css.modeCard, selectedAvatar === "stack" && css.modeCardActive)}
+              aria-pressed={selectedAvatar === "stack"}
+              data-group-avatar-option="stack"
+              onClick={() => selectAvatar("stack")}
+            >
+              <span className={css.modePreview}>
+                <GroupAvatarStack members={members} avatar="stack" size="sm" />
+              </span>
+              <span className={css.modeCopy}>
+                <span className={css.modeTitle}>{t("settings.avatar.mode.stack")}</span>
+                <span className={css.modeDesc}>{t("settings.avatar.mode.stackDesc")}</span>
+              </span>
+              {selectedAvatar === "stack" && (
+                <span className={css.modeCheck} aria-hidden="true">
+                  <IconCheckOutlineRegular size={12} />
+                </span>
+              )}
+            </button>
+          </div>
+        ) : activeTab === "otter" ? (
+          renderPresetGrid(
+            BUILTIN_GROUP_AVATAR_OTTER_IDS,
+            t("settings.avatar.group.otter"),
+            "otter",
+          )
+        ) : (
+          renderPresetGrid(
+            BUILTIN_GROUP_AVATAR_STUDIO_IDS,
+            t("settings.avatar.group.studio"),
+            "studio",
+          )
+        )}
+
+        {errorText !== null && (
+          <div className={css.errorText} role="alert" data-group-avatar-error="">
+            {errorText}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export interface GroupAvatarPopoverProps {
   readonly room: GroupRoom;
   readonly members: readonly GroupMember[];

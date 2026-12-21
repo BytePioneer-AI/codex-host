@@ -1903,6 +1903,12 @@ export function GroupChatPage({
             showSummaryIslandToggle={showSummaryIslandToggle}
             summaryIslandOpen={summaryIslandState.open}
             onToggleSummaryIsland={handleToggleSummaryIsland}
+            pendingDeliveries={pendingDeliveries}
+            queueItems={queueSnapshot.items}
+            queuePaused={queueSnapshot.paused}
+            onResumeQueue={handleResumeQueue}
+            onRemoveQueueItem={handleRemoveQueueItem}
+            onCancelPendingMember={handleCancelPendingMember}
             senderFilterOptions={senderFilterOptions}
             selectedSenderIds={selectedSenderIds}
             selectedSenderSummary={selectedSenderSummary}

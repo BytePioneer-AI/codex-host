@@ -123,6 +123,8 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       observed: boolean;
       scope: "single" | "tree";
       stopActivity: boolean;
+      /** An unarchive cancelled this request's root overlay; confirmed descendants still merge. */
+      detachedByRestore?: boolean;
       promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
     }
   >();
@@ -288,7 +290,15 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
             scope,
             ...(stopActivity ? { stopActivity: true } : {}),
           });
-          if (result.ok && this.pendingArchives.get(sessionId) === request) {
+          const active = this.pendingArchives.get(sessionId) === request;
+          // Restoring the root cancels only its optimistic overlay; a detached tree request
+          // still reconciles the descendants it confirmed.
+          const detachedTree =
+            !active &&
+            scope === "tree" &&
+            request.detachedByRestore === true &&
+            this.pendingArchives.get(sessionId) === undefined;
+          if (result.ok && (active || detachedTree)) {
             // Apply this write only: complete unary sets can predate other writes or frames.
             if (scope === "tree") {
               // A tree archive confirms descendants the sidebar never loaded; merge every
@@ -297,6 +307,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
               // write was in flight, and keep a root re-archived by a newer push.
               const confirmed = result.value.archivedSessionIds;
               const restored = this.restoredSince(requestSeq);
+              if (detachedTree) restored.add(sessionId);
               // A reconnect baseline installed after this request started supersedes the
               // request's view, including descendants the local set never received.
               const current =
@@ -348,6 +359,8 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     sessionId: WorkspaceUnarchiveSessionRequest["sessionId"],
   ): Promise<RemoteResult<WorkspaceArchiveValue>> {
     const requestSeq = ++this.archiveRequestSeq;
+    const pending = this.pendingArchives.get(sessionId);
+    if (pending !== undefined) pending.detachedByRestore = true;
     this.pendingArchives.delete(sessionId);
     this.invalidate();
     const result = await this.remote.unarchiveSession({ sessionId, scope: "single" });

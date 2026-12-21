@@ -543,6 +543,45 @@ describe("ClientWorkspaceModel archiveSession scope", () => {
     expect(model.getSnapshot().pinnedSessionIds).toEqual([child]);
   });
 
+  it("merges tree descendants confirmed after the root was restored while the archive was in flight", async () => {
+    let resolveArchive!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const archiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveArchive = resolve;
+        }),
+    );
+    let resolveUnarchive!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
+    const unarchiveSessionMock = vi.fn(
+      () =>
+        new Promise<{ ok: true; value: { archivedSessionIds: string[] } }>((resolve) => {
+          resolveUnarchive = resolve;
+        }),
+    );
+    const model = new ClientWorkspaceModel(
+      createRemoteStub({
+        archiveSession: archiveSessionMock as unknown as WorkspaceRemote["archiveSession"],
+        unarchiveSession: unarchiveSessionMock as unknown as WorkspaceRemote["unarchiveSession"],
+      }),
+    );
+    model.replaceBaseline({ items: [], archivedSessionIds: [], pinnedSessionIds: [child] });
+
+    const pending = model.archiveSession(root, { scope: "tree" });
+    await Promise.resolve();
+    const restoring = model.unarchiveSession(root);
+    await Promise.resolve();
+
+    // The restore reply installs an empty archive set before the tree request confirms the child.
+    resolveUnarchive({ ok: true, value: { archivedSessionIds: [] } });
+    await restoring;
+    expect(model.getSnapshot().archivedSessionIds).toEqual([]);
+
+    resolveArchive({ ok: true, value: { archivedSessionIds: ["child"] } });
+    await pending;
+    expect(model.getSnapshot().archivedSessionIds).toEqual(["child"]);
+    expect(model.getSnapshot().pinnedSessionIds).toEqual([]);
+  });
+
   it("shares one request for repeated equivalent options", async () => {
     let resolveRpc!: (value: { ok: true; value: { archivedSessionIds: string[] } }) => void;
     const archiveSessionMock = vi.fn(

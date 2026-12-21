@@ -231,7 +231,7 @@ fn exec_disclaimed_with_envp(
         .as_deref()
         .map(<[*mut libc::c_char]>::as_ptr)
         .or_else(current_environ_ptr)
-        .unwrap_or_else(|| empty_env.as_ptr());
+        .unwrap_or(empty_env.as_ptr());
 
     let Some(setdisclaim) = setdisclaim else {
         return exec_plain(&program_cstr, &argv_ptrs, envp_ptr);
@@ -790,6 +790,7 @@ mod tests {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
                 configure_detached_service_command(&mut command).expect("detach supervisor");
+                #[allow(clippy::zombie_processes)]
                 let _supervisor = command.spawn().expect("spawn detached supervisor");
                 // Wait until grandchild has spawned, then exit while supervisor + grandchild stay alive.
                 let _ = wait_for_file(&dir.join("grandchild-started"), Duration::from_secs(5));

@@ -60,11 +60,10 @@ internal class NotificationBridge(
         val destination = destination(intent) ?: return false
         val listener = port ?: return false
         if (!pageVisible() || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
-        val room = destination.takeIf { relay && it.startsWith("room:") }
-        val id = if (supportsReceipt) delivery.begin(room) else null
+        val id = if (supportsReceipt) delivery.begin(destination.takeIf { relay }) else null
         val message = if (id != null) "click:$id:$destination" else destination
         return runCatching { listener.postMessage(message) }
-            .onFailure { if (id != null) delivery.complete(id, cancelled = true) }
+            .onFailure { if (id != null) delivery.reset() }
             .isSuccess
     }
 
@@ -91,9 +90,10 @@ internal class NotificationBridge(
                 "unlisten" -> port = null
                 "settings" -> if (view.hasWindowFocus() && pageVisible()) activity.showNotificationSettings()
                 else -> {
-                    if (data.startsWith("received:") || data.startsWith("cancelled:")) {
-                        val cancelled = data.startsWith("cancelled:")
-                        if (delivery.complete(data.substringAfter(':'), target, cancelled)) received()
+                    if (data.startsWith("received:") || data.startsWith("cancelled:") ||
+                        data.startsWith("opened:") || data.startsWith("retry:")
+                    ) {
+                        if (delivery.onReceipt(data, target)) received()
                         return@addWebMessageListener
                     }
                     target = data.takeIf { it.length <= 4096 && (it.startsWith("session:") || it.startsWith("room:")) }

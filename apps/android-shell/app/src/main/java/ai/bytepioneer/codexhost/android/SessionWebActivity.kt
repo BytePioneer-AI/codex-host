@@ -269,7 +269,9 @@ internal class SessionWebActivity : NativeActivity() {
             observingNetwork = runCatching { it.registerDefaultNetworkCallback(networkListener) }.isSuccess
         }
         lifecycleScope.launch {
-            DirectNotificationService.readyRelayHost.collect { deliverPendingRelayNotification() }
+            DirectNotificationService.readyRelayHost.collect { ready ->
+                if (ready != null) deliverPendingRelayNotification(recovering = true)
+            }
         }
         updatePillStatusDot()
         refreshHostUi()
@@ -318,7 +320,7 @@ internal class SessionWebActivity : NativeActivity() {
         } else {
             maybeAutoReconnectOnNetwork()
         }
-        deliverPendingRelayNotification()
+        deliverPendingRelayNotification(recovering = true)
         ApkUpdater.resumePendingInstall(this)
     }
 
@@ -381,9 +383,9 @@ internal class SessionWebActivity : NativeActivity() {
     }
 
     // A page can announce a listener before the native encrypted subscription is ready.
-    private fun deliverPendingRelayNotification() {
+    private fun deliverPendingRelayNotification(recovering: Boolean = false) {
         val relay = activeRelayV2 ?: return
-        if (!notifications.resumed || notifications.delivery.pending) return
+        if (!notifications.resumed || !notifications.delivery.canSend(recovering)) return
         if (intent.data?.scheme != "codexhost" || intent.getStringExtra(EXTRA_ID) != id) return
         val entry = origin ?: return
         if (TaskNotifications.current != id) return
@@ -567,7 +569,7 @@ internal class SessionWebActivity : NativeActivity() {
             selected,
             { web === view },
             ::clearNotificationTarget,
-            onListen = ::deliverPendingRelayNotification,
+            onListen = { deliverPendingRelayNotification() },
         )
         view.addJavascriptInterface(AndroidHostSwitcherBridge(view, themeGeneration), BRIDGE_NAME)
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)

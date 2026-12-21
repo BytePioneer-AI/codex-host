@@ -18,39 +18,54 @@ internal class HttpNetworkPins<N : Any> {
 }
 
 internal class NotificationDelivery {
+    private enum class State { SENT, WAITING_FOR_VISIBILITY, RETRY }
     private var id: String? = null
+    private var expectedTarget: String? = null
+    private var state = State.SENT
     val pending get() = id != null
 
-    private var expectedRoom: String? = null
-    private var acknowledged = false
+    // Waiting for a parent sidebar is still in flight. Only retry after the page
+    // acknowledges an unseen target or hands a failed navigation back to us.
+    fun canSend(recovering: Boolean): Boolean = !pending || (recovering && state != State.SENT)
 
-    fun begin(waitForRoom: String? = null): String {
-        expectedRoom = waitForRoom
-        acknowledged = false
-        return java.util.UUID.randomUUID().toString().also { id = it }
+    fun begin(relayTarget: String? = null): String {
+        expectedTarget = relayTarget
+        state = State.SENT
+        // The ID stays opaque to older pages. New pages send extended receipts
+        // only for Relay clicks, leaving direct and older shells on v2.
+        val prefix = if (relayTarget != null) "relay-" else ""
+        return (prefix + java.util.UUID.randomUUID()).also { id = it }
     }
 
     fun reset(navigationId: String? = null) {
-        // Only a direct navigation carrying our existing ID may retain a receipt across page start.
         if (navigationId != null && id == navigationId) return
         id = null
-        expectedRoom = null
-        acknowledged = false
+        expectedTarget = null
+        state = State.SENT
     }
 
-    fun complete(receipt: String, visible: String? = null, cancelled: Boolean = false): Boolean {
-        if (receipt != id) return false
-        // A room receipt may only mean that the page queued the click before its store mounted.
-        if (!cancelled && expectedRoom != null) {
-            acknowledged = true
-            return onVisible(visible)
+    fun onReceipt(message: String, visible: String? = null): Boolean {
+        if (message.substringAfter(':') != id) return false
+        when (message.substringBefore(':')) {
+            "received" -> if (expectedTarget != null) {
+                state = State.WAITING_FOR_VISIBILITY
+                return onVisible(visible)
+            }
+            // A child opens in the sidebar while its parent remains in the main view.
+            "opened" -> if (expectedTarget?.startsWith("session:") != true) return false
+            "retry" -> {
+                if (expectedTarget != null) state = State.RETRY
+                return false
+            }
+            "cancelled" -> Unit
+            else -> return false
         }
         reset()
         return true
     }
 
     fun onVisible(target: String?): Boolean {
-        if (!acknowledged || target != expectedRoom) return false
+        if (state != State.WAITING_FOR_VISIBILITY || target != expectedTarget) return false
         reset()
         return true
     }

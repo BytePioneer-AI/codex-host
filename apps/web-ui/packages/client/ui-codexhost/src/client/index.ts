@@ -614,13 +614,24 @@ export function apply(ctx: ClientContext): void {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, "ui-codexhost: voice shortcuts");
-  let pendingOpenRoomId: string | undefined;
-  const openGroupRoom = (roomId: string): void => {
+  let pendingOpenRoom: (() => void) | undefined;
+  const openGroupRoom = (roomId: string, onSuperseded?: () => void): void => {
     if (activeGroupStore === undefined) {
-      pendingOpenRoomId = roomId;
+      const open = () => {
+        navigation?.removeEventListener("abort", cancel);
+        openGroupRoom(roomId, onSuperseded);
+      };
+      const cancel = () => {
+        if (pendingOpenRoom !== open) return;
+        pendingOpenRoom = undefined;
+        onSuperseded?.();
+      };
+      const navigation = onSuperseded && ctx.layout.beginNavigation();
+      navigation?.addEventListener("abort", cancel, { once: true });
+      pendingOpenRoom = open;
       return;
     }
-    pendingOpenRoomId = undefined;
+    pendingOpenRoom = undefined;
     const snap = activeGroupStore.store.getSnapshot();
     if (snap.listStatus === "idle") {
       void activeGroupStore.loadRooms().catch(() => undefined);
@@ -628,6 +639,11 @@ export function apply(ctx: ClientContext): void {
       void activeGroupStore.refreshRooms().catch(() => undefined);
     }
     activeGroupStore.openRoom(roomId);
+    // openRoom selects the group panel, which ends the previous navigation.
+    // A later selection should cancel retries while the room list is loading.
+    if (onSuperseded) {
+      ctx.layout.beginNavigation().addEventListener("abort", onSuperseded, { once: true });
+    }
   };
   ctx.provide("chatHandoff", {
     handoff: handoffApi.handoff,
@@ -744,8 +760,9 @@ export function apply(ctx: ClientContext): void {
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, "ui-codexhost: refresh watch-sets on visibility change");
+  type AndroidReceipt = "received" | "opened" | "cancelled" | "retry";
   let relatedController: RelatedThreadsController | undefined;
-  let pendingRelatedAside: { target: RelatedThreadTarget; navigation: AbortSignal } | undefined;
+  let pendingRelatedAside: ((controller: RelatedThreadsController) => void) | undefined;
   const showRelatedUnavailable = (offline = false): void => {
     if (relatedController !== undefined) {
       relatedController.showUnavailableNotice(offline);
@@ -756,20 +773,37 @@ export function apply(ctx: ClientContext): void {
       offline ? relatedT("deeplink.offline") : relatedT("deeplink.unavailable"),
     );
   };
-  const openRelated = (target: RelatedThreadTarget, navigation: AbortSignal): void => {
+  const openRelated = async (
+    target: RelatedThreadTarget,
+    navigation: AbortSignal,
+  ): Promise<boolean> => {
     ctx.uiWorkspace.openSession(target.parentId as SessionId, navigation);
-    if (relatedController === undefined) pendingRelatedAside = { target, navigation };
-    else relatedController.openWhenParentReady(target, navigation);
+    if (navigation.aborted) return false;
+    let controller = relatedController;
+    if (!controller) {
+      const waiting = Promise.withResolvers<RelatedThreadsController | undefined>();
+      const cancel = () => waiting.resolve(undefined);
+      const timer = window.setTimeout(cancel, 10_000);
+      pendingRelatedAside = waiting.resolve;
+      navigation.addEventListener("abort", cancel, { once: true });
+      controller = await waiting.promise;
+      if (pendingRelatedAside === waiting.resolve) pendingRelatedAside = undefined;
+      window.clearTimeout(timer);
+      navigation.removeEventListener("abort", cancel);
+    }
+    if (!controller || navigation.aborted) return false;
+    return controller.openWhenParentReady(target, navigation);
   };
   const navigateRelated = (
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
     onUnavailable?: (offline?: { message: string }) => void,
-    receipt?: (cancelled?: boolean) => void,
+    receipt?: (result: AndroidReceipt) => void,
     retryOffline = true,
   ): void => {
     const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
     let retrying = false;
+    let openedOffline = false;
     void navigateRelatedLink(input, signal, {
       openSession: (id) => ctx.uiWorkspace.openSession(id as SessionId, signal),
       openRelated,
@@ -788,6 +822,7 @@ export function apply(ctx: ClientContext): void {
             catalog.byId[id]?.origin !== "subagent"
           ) {
             ctx.uiWorkspace.openSession(id, signal);
+            openedOffline = true;
             return;
           }
         }
@@ -799,7 +834,8 @@ export function apply(ctx: ClientContext): void {
             unsubscribe();
             window.clearTimeout(timer);
             signal.removeEventListener("abort", finish);
-            if (signal.aborted) receipt(true);
+            if (relatedLifetime.signal.aborted) return;
+            if (signal.aborted) receipt("cancelled");
             else navigateRelated(input, navigation, undefined, receipt, false);
           };
           const retry = () => {
@@ -817,9 +853,21 @@ export function apply(ctx: ClientContext): void {
         );
         showRelatedUnavailable(offline);
       },
-    }).then(() => {
-      if (!retrying) receipt?.(signal.aborted);
-    });
+    }).then(
+      (result) => {
+        if (retrying || !receipt || relatedLifetime.signal.aborted) return;
+        if (signal.aborted || result === "cancelled" || result === "unavailable")
+          receipt("cancelled");
+        else if (result === "related") receipt("opened");
+        else if (result === "retry" && !openedOffline) receipt("retry");
+        else receipt("received");
+      },
+      (error: unknown) => {
+        if (!receipt) throw error;
+        // The sidebar or workspace can disappear between the probe and opening it.
+        receipt(signal.aborted ? "cancelled" : "retry");
+      },
+    );
   };
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
@@ -830,11 +878,7 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
     relatedController = registerRelatedThreads(scope, relatedStore);
-    if (pendingRelatedAside !== undefined) {
-      const { target, navigation } = pendingRelatedAside;
-      pendingRelatedAside = undefined;
-      relatedController.openWhenParentReady(target, navigation);
-    }
+    pendingRelatedAside?.(relatedController);
     if (typeof scope.uiWorkspace.setRelatedThreadRedirect === "function") {
       scope.effect(
         () =>
@@ -1701,11 +1745,7 @@ export function apply(ctx: ClientContext): void {
         LazyGroupOverlays,
       ),
     );
-    if (pendingOpenRoomId !== undefined) {
-      const targetRoomId = pendingOpenRoomId;
-      pendingOpenRoomId = undefined;
-      openGroupRoom(targetRoomId);
-    }
+    pendingOpenRoom?.();
   });
   const hostIdOfSession = (sessionId: SessionId): string => {
     const row = ctx.sessions.list.getSnapshot().byId[sessionId];
@@ -2309,7 +2349,7 @@ export function apply(ctx: ClientContext): void {
           relatedStore,
           openRelatedAside: (target) => {
             if (relatedController !== undefined) relatedController.openAside(target);
-            else openRelated(target, ctx.layout.beginNavigation());
+            else void openRelated(target, ctx.layout.beginNavigation());
           },
           navigateRelated: (threadId) => {
             navigateRelated(threadId);
@@ -2497,13 +2537,24 @@ export function apply(ctx: ClientContext): void {
   const androidPort = getAndroidNotificationPort();
   androidPort?.postMessage("receipts:v2");
   const openAndroidTarget = (target: string, deliveryId: string): void => {
-    const receipt = (cancelled = false) =>
-      androidPort?.postMessage((cancelled ? "cancelled:" : "received:") + deliveryId);
+    const relay = deliveryId.startsWith("relay-");
+    const receipt = (result: AndroidReceipt) => {
+      if (relatedLifetime.signal.aborted) return;
+      const legacy = !relay && (result === "opened" || result === "retry");
+      androidPort?.postMessage((legacy ? "received" : result) + ":" + deliveryId);
+    };
+    const cancel = () => receipt("cancelled");
     if (target.startsWith("room:") && target.length > 5) {
-      openNotification({ roomId: target.slice(5) });
-      receipt();
+      openGroupRoom(target.slice(5), relay ? cancel : undefined);
+      receipt("received");
     } else if (target.startsWith("session:") && target.length > 8) {
-      navigateRelated(target.slice(8), ctx.layout.beginNavigation(), undefined, receipt);
+      const navigation = ctx.layout.beginNavigation();
+      navigateRelated(target.slice(8), navigation, undefined, (result) => {
+        receipt(result);
+        if (relay && (result === "received" || result === "retry")) {
+          navigation.addEventListener("abort", cancel, { once: true });
+        }
+      });
     }
   };
   const openFromUrl = (): void => {

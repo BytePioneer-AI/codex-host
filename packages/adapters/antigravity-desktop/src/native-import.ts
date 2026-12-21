@@ -258,14 +258,9 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
           const content = wrapper.exec(raw)?.[1] ?? raw;
           // Desktop can trim the blank line before the marker or leave it alone.
           const marker = /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
-          const candidate = marker && isId(marker[1]) ? marker[1] : undefined;
-          const receipt =
-            candidate && matchesInput(s, "[codexhost:" + candidate + "]")
-              ? await importedReceipt(home, id, candidate)
-              : undefined;
-          // Preserve unpaired App text unless it uses the normal Host delimiter.
-          const key =
-            system || receipt || /^(?:\r?\n){2}/u.test(marker?.[0] ?? "") ? candidate : undefined;
+          const key = marker && isId(marker[1]) ? marker[1] : undefined;
+          const marked = key && matchesInput(s, "[codexhost:" + key + "]");
+          const receipt = marked ? await importedReceipt(home, id, key) : undefined;
           if (system && !receipt) {
             // A task can wake the planner again after an apparent final answer.
             if (turn && !hasReceipt && taskNotification(s, id)) {
@@ -276,7 +271,11 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
             // An unpaired request's output must not be attributed to the previous turn.
             if (key) {
               finishUsage();
+              if (snapshot && pending && turn) turns.pop();
               turn = undefined;
+              // No visible item exists for this input until its Stop arrives.
+              // Keep alignment blocked without hiding the preceding settled turn.
+              if (marked) pending = "active";
             }
             continue;
           }
@@ -365,7 +364,7 @@ async function readHistory(home: string, id: string, mode: "live" | "settled" | 
       // Even an input alone can already have a Host ID from an earlier idle
       // snapshot. Aligning a shorter prefix would discard that mapping.
       if (mode === "align") throw busy();
-      turns.pop();
+      if (turn) turns.pop();
     }
     return { turns, firstStep, afterStep, afterLines };
   });

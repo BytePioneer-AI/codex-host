@@ -77,10 +77,21 @@ function initialKey(cwd: string, threadId: string) {
   return digest([cwd, "thread", threadId]);
 }
 
+function failureMarker(file: string, requestId: string) {
+  if (!isId(requestId)) throw new Error("Invalid Desktop request ID.");
+  return join(dirname(file), requestId + ".unconfirmed");
+}
+
+export async function submissionEnded(file: string, requestId: string, deadline: unknown) {
+  if (typeof deadline !== "number" || deadline <= Date.now()) return true;
+  return !!(await lstat(failureMarker(file, requestId)).catch(() => undefined));
+}
+
 async function confirm(file: string, row: Entry, conversationId: string) {
   if (!isId(conversationId) || (row.expectedId && row.expectedId !== conversationId))
     throw new Error("Desktop conversation mismatch.");
   await publish(file, JSON.stringify({ ...row, deadline: undefined, conversationId }));
+  await unlink(failureMarker(file, row.requestId)).catch(() => {});
   if (row.expectedId && !basename(file).startsWith(conversationId + ".")) {
     const root = dirname(dirname(file));
     await unlink(join(root, "unpaired", conversationId + ".json")).catch(() => {});
@@ -135,7 +146,7 @@ async function recover(
         });
       return receipt;
     }
-    if (!row.deadline || Date.now() >= Math.min(row.deadline, end))
+    if (Date.now() >= end || (await submissionEnded(file, row.requestId, row.deadline)))
       throw new Error("Desktop submission unconfirmed. Check the App before resending.");
     await delay(150, undefined, { signal });
   }
@@ -210,8 +221,17 @@ export function submission(home: string, input: Start, turnId: string, threadId?
         },
         async unconfirmed() {
           const current = await read<Entry>(file);
-          if (!current || (await accepted(home, file, current))) return;
-          await publish(file, JSON.stringify({ ...row, deadline: 0 }));
+          if (current?.requestId !== requestId || (await accepted(home, file, current))) return;
+          // A reader may have confirmed the ID since our lookup. Never replace its journal.
+          const marker = failureMarker(file, requestId);
+          await writeFile(marker, "", { mode: 0o600, flag: "wx" }).catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code !== "EEXIST") throw error;
+            },
+          );
+          const latest = await read<Entry>(file);
+          if (latest?.requestId !== requestId || latest.conversationId)
+            await unlink(marker).catch(() => {});
         },
       };
     },

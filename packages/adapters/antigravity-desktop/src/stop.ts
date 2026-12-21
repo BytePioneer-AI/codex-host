@@ -9,8 +9,14 @@ import type { Receipt } from "./bridge.js";
 import { executorConfirms, latestInput } from "./cancel.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
-import { recoverStop, submissionTimeout } from "./submission.js";
-import { hasMarker, matchesInput, sdkReminder, taskNotification } from "./transcript-step.js";
+import { recoverStop, submissionEnded, submissionTimeout } from "./submission.js";
+import {
+  hasMarker,
+  matchesInput,
+  peerHeader,
+  sdkReminder,
+  taskNotification,
+} from "./transcript-step.js";
 
 type Pending = {
   submittedAt: number;
@@ -70,7 +76,7 @@ async function binding(
       // The deadline limits acknowledgement, not how late the App can write
       // its input. Retain a correlated notice without claiming this App ID.
       deferMarked = event.marked && isId(start.projectId);
-      if (typeof start.deadline !== "number" || start.deadline <= Date.now()) {
+      if (await submissionEnded(file, id, start.deadline)) {
         conversationId = await recoverStop(event.home, value.startKey, id, event.conversationId);
         if (!conversationId && !deferMarked) return;
       }
@@ -204,7 +210,8 @@ async function readTurn(path: string, pending: Pending) {
           if (!taskNotification(step, pending.conversationId)) {
             // A later App input closes the previous transcript slice. It must
             // never make the new request a target for the old interrupt.
-            if (step.type === "USER_INPUT" && step.source === "USER_EXPLICIT")
+            const peer = peerHeader(step);
+            if (peer || (step.type === "USER_INPUT" && step.source === "USER_EXPLICIT"))
               return {
                 reply,
                 terminal,
@@ -212,6 +219,7 @@ async function readTurn(path: string, pending: Pending) {
                 plannerStep,
                 reminders,
                 nextInput: step.step_index,
+                peer,
               };
             return;
           }
@@ -357,6 +365,9 @@ async function outcome(
   needsEvidence: boolean,
   allowEmpty: boolean,
 ) {
+  // Agent messages can be delivered mid-turn. Even a marked Stop must
+  // prove the original executor finished normally before the peer input.
+  if (turn.peer && reason !== "normal") return;
   if (reason === "cancelled") {
     if (
       (!needsEvidence && turn.nextInput === undefined) ||
@@ -377,7 +388,8 @@ async function outcome(
   }
   // A delayed or duplicate unmarked Stop can see an intermediate answer.
   // Use the same native evidence in the hook and on subsequent reads.
-  if (needsEvidence && !(await executorConfirms(home, pending, turn, "normal"))) return;
+  if ((needsEvidence || turn.peer) && !(await executorConfirms(home, pending, turn, "normal")))
+    return;
   if (turn.reply?.trim()) return { status: "succeeded", reply: turn.reply };
   if (
     allowEmpty &&
@@ -452,8 +464,8 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     if (turn.nextInput !== undefined && !marked) {
       // A follow-up can already be historical on our very first read.
       // Its own terminal (or its bounded executor) must confirm the Stop.
-      // An unmarked first turn has no such boundary and needs prior observation.
-      if (!sawInput && !needsEvidence) return;
+      // A peer boundary always requires an independent native executor check.
+      if (!sawInput && !needsEvidence && !turn.peer) return;
       if (!deferredTerminal(pending, turn, reason)) return;
     }
     sawInput = true;

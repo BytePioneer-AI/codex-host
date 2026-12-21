@@ -241,6 +241,7 @@ async function legacyModel(call: HubCall, id: string) {
     response?: {
       tieredModelIds?: { flashLite?: string[]; flash?: string[]; pro?: string[] };
       models?: Record<string, { model?: string; disabled?: boolean }>;
+      deprecatedModelIds?: Record<string, { newModelId?: string }>;
     };
   };
   const ids =
@@ -250,7 +251,12 @@ async function legacyModel(call: HubCall, id: string) {
   if (!Array.isArray(ids)) return;
   for (const candidate of ids) {
     if (!isModelId(candidate)) continue;
-    const detail = data.response?.models?.[candidate];
+    let detail = data.response?.models?.[candidate];
+    // agentapi resolves a retired explicit ID once, without changing tier order.
+    if ((!detail || detail.disabled) && candidate === key && isCoordinator(key)) {
+      const target = data.response?.deprecatedModelIds?.[candidate]?.newModelId;
+      if (isModelId(target)) detail = data.response?.models?.[target];
+    }
     if (!detail || detail.disabled) continue;
     return typeof detail.model === "string" ? detail.model : undefined;
   }

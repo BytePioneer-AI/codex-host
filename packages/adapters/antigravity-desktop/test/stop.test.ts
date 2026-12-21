@@ -417,6 +417,7 @@ it.each([
   "before a later App input",
   "cancel after a later App input",
   "delayed normal reply",
+  "answered before an agent message",
   "answered before a new input",
   "new input already visible at Stop",
   "duplicate normal Stop",
@@ -444,6 +445,41 @@ it.each([
     expect(boundary).toBe(0);
     await bind({ afterLines: 1, afterStep: 55, executorBoundary: boundary });
     await steps({ ...model, step_index: 55 }, input);
+    if (when === "answered before an agent message") {
+      await stop({ lastUserInput: input.content });
+      const header = "[Message] sender=peer priority=MESSAGE_PRIORITY_HIGH content=";
+      const next = { type: "SYSTEM_MESSAGE", source: "SYSTEM", content: header + "new task" };
+      await steps(model, input, model, next, { ...model, content: "new answer" });
+      db.exec("ALTER TABLE steps ADD COLUMN metadata BLOB");
+      db.exec("INSERT INTO steps VALUES(2,'answer',15,3,NULL),(4,'new answer',15,3,NULL)");
+      const message = (kind: string, prefix = header) => {
+        const text = Buffer.from(prefix + "new task");
+        const body = Buffer.concat([
+          Buffer.from([10, text.length]),
+          text,
+          Buffer.from([26, kind.length]),
+          Buffer.from(kind),
+        ]);
+        // CortexStep.system_message (114), with message (1) and event_type (3).
+        const payload = Buffer.concat([Buffer.from([146, 7, body.length]), body]);
+        db.prepare("INSERT OR REPLACE INTO steps VALUES(3,?,101,3,X'1805')").run(payload);
+      };
+      put.run(2, Buffer.from([24, 4]));
+      message("agent_message");
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+      put.run(1, Buffer.from([8, 4, 24, 2]));
+      message("task_notification");
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+      message("agent_message", header.replace("peer", "other"));
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+      message("agent_message");
+      await recheck();
+      expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
+      return;
+    }
     if (when === "SDK reminders" || when === "SDK reminders before a later App input") {
       const later = when !== "SDK reminders";
       const reminder = { type: "SYSTEM_MESSAGE", source: "SYSTEM_SDK", content: "Lint" };

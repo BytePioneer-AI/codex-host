@@ -90,6 +90,7 @@ function startSidecar(
   onFollow?: () => Promise<void>,
   send?: Awaited<ReturnType<typeof localHub>>,
   executor = "helium",
+  retired = false,
 ) {
   requests.length = 0;
   return serve(
@@ -134,7 +135,11 @@ function startSidecar(
               "lite-id": { model: "lite" },
               "flash-id": { model: "flash-model" },
               "opus-low": { model: "planner" },
-              "gemini-pro-orchestrator": { model: "classic-orch" },
+              "gemini-pro-orchestrator": { model: "classic-orch", disabled: retired },
+              "replacement-orch": { model: "new-orch" },
+            },
+            deprecatedModelIds: {
+              "gemini-pro-orchestrator": { newModelId: "replacement-orch" },
             },
           },
         };
@@ -299,29 +304,38 @@ it.each([
   ["flash_lite", "lite"],
   ["pro", "planner"],
   ["gemini-pro-orchestrator", "classic-orch"],
-])("keeps agentapi model %s when creating a conversation with a Skill", async (model, expected) => {
-  const client = await connect(home, home);
-  const text = '[$explain](/demo/explain/SKILL.md "Read this skill")';
-  const { conversationId: cascadeId } = await client.start(
-    { cwd: home, text, ...(model ? { model } : {}) },
-    AbortSignal.timeout(3000),
-  );
-  expect(requests).toMatchObject([
-    {
-      method: "GetSlashCommands",
-      body: { cascadeConfig: { plannerConfig: { planModel: expected } } },
-    },
-    { method: "StartCascade", body: { cascadeId, requestedModel: expected } },
-    {
-      method: "SendUserCascadeMessage",
-      body: {
-        cascadeId,
-        items: [{ item: { slashCommand: { info: exampleSkill } } }, { text: expect.any(String) }],
-        cascadeConfig: { plannerConfig: { planModel: expected } },
+  ["gemini-pro-orchestrator", "new-orch"],
+  ["gemini-pro-orchestrator-neon", "orch"],
+])(
+  "keeps agentapi model %s (%s) when creating a conversation with a Skill",
+  async (model, expected) => {
+    if (expected === "new-orch") {
+      await close();
+      close = await startSidecar(undefined, undefined, undefined, "helium", true);
+    }
+    const client = await connect(home, home);
+    const text = '[$explain](/demo/explain/SKILL.md "Read this skill")';
+    const { conversationId: cascadeId } = await client.start(
+      { cwd: home, text, ...(model ? { model } : {}) },
+      AbortSignal.timeout(3000),
+    );
+    expect(requests).toMatchObject([
+      {
+        method: "GetSlashCommands",
+        body: { cascadeConfig: { plannerConfig: { planModel: expected } } },
       },
-    },
-  ]);
-});
+      { method: "StartCascade", body: { cascadeId, requestedModel: expected } },
+      {
+        method: "SendUserCascadeMessage",
+        body: {
+          cascadeId,
+          items: [{ item: { slashCommand: { info: exampleSkill } } }, { text: expect.any(String) }],
+          cascadeConfig: { plannerConfig: { planModel: expected } },
+        },
+      },
+    ]);
+  },
+);
 
 it("keeps the conversation model for a default Skill follow-up", async () => {
   const client = await connect(home, home);

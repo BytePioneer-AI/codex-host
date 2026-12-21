@@ -441,6 +441,10 @@ it("refuses changed or concurrently active state after preview, without releasin
   writeFileSync(notice, "");
   expect(confirm().status).toBe(1);
   rmSync(notice);
+  const uncertain = join(root, "starts", request + ".unconfirmed");
+  writeFileSync(uncertain, "");
+  expect(confirm().status).toBe(1);
+  rmSync(uncertain);
   const original = readFileSync(start, "utf8");
   writeFileSync(start, original.replace("sensitive", "changed"));
   expect(confirm().status).toBe(1);

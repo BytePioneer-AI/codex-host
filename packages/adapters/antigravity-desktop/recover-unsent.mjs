@@ -448,11 +448,12 @@ function main() {
     );
     check(start !== savedStart || !exists(startPath), "A new submission has arrived");
     check(
-      !readdirSync(join(root, "completed")).some((n) => n.startsWith(request + ".")) &&
+      !exists(join(root, "starts", request + ".unconfirmed")) &&
+        !readdirSync(join(root, "completed")).some((n) => n.startsWith(request + ".")) &&
         !readdirSync(join(root, "pending")).some(
           (n) => n.startsWith(request + ".") && !(n === request + ".json" && bind === pendingPath),
         ),
-      "A result, Stop or new binding exists",
+      "A transport failure, result, Stop or new binding exists",
     );
     if (first) {
       checkFirst(row, pending);

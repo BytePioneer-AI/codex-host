@@ -39,6 +39,22 @@ export function sdkReminder(step: Step) {
   );
 }
 
+// A peer can wake this conversation or join a running invocation. Only a
+// matching native agent_message and executor boundary can distinguish them.
+export function peerHeader(step: Step) {
+  if (
+    step.type !== "SYSTEM_MESSAGE" ||
+    step.source !== "SYSTEM" ||
+    step.status !== "DONE" ||
+    step.error ||
+    typeof step.content !== "string" ||
+    step.content.includes("[codexhost:")
+  )
+    return;
+  const header = messageHeader(step.content);
+  if (header && !/\/task-\d+$/u.test(header[1]!)) return header[0];
+}
+
 // Background tasks send system notifications between the prompt and Stop.
 // Only a task belonging to this same conversation can continue its request.
 export function taskNotification(step: Step, id: string) {

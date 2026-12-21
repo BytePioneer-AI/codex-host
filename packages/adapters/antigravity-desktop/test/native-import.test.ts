@@ -256,6 +256,35 @@ it("restores wrapped system prompts only with a matching Stop receipt", async ()
       "original prompt",
       '[$ask](/demo/ask/SKILL.md "Read this skill")',
     ]);
+    const delayed = randomUUID();
+    const prior = await imported.history(id, home, "align");
+    const tail = [
+      { ...system, content: "[codexhost:" + delayed + "]" },
+      { ...response, status: "RUNNING", content: "partial" },
+    ];
+    await appendFile(
+      file,
+      tail
+        .map((s, index) => "\n" + JSON.stringify({ ...s, step_index: rows.length + index }))
+        .join(""),
+    );
+    expect(await imported.history(id, home)).toEqual(prior);
+    await expect(imported.history(id, home, "align")).rejects.toMatchObject({
+      code: "sessionBusy",
+    });
+    await writeFile(
+      join(completed, delayed + ".json"),
+      JSON.stringify({
+        requestId: delayed,
+        conversationId: id,
+        status: "succeeded",
+        reply: "done",
+      }),
+    );
+    expect(await imported.history(id, home, "align")).toMatchObject([
+      ...prior,
+      { requestId: delayed, reply: "done" },
+    ]);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
@@ -554,6 +583,14 @@ it("restores visible messages and preserves the live turn key on a fresh read", 
       reply: "visible",
       requests: [{ requestId: key + "/1" }],
     });
+    for (const prompt of ["hello\n", ""]) {
+      const message = { ...rows[0], content: prompt + "[codexhost:" + key + "]" };
+      await writeFile(file, [message, ...rows.slice(1)].map((s) => JSON.stringify(s)).join("\n"));
+      const [unpaired] = await imported.history(id, home, "align");
+      expect.soft(unpaired?.requestId).toBe(key);
+      expect.soft(unpaired?.requests).toEqual(before?.requests);
+    }
+    await writeFile(file, rows.map((s) => JSON.stringify(s)).join("\n"));
     const receipt = { requestId: key, conversationId: id, status: "succeeded", reply: "answer" };
     const path = join(completed, key + ".json");
     await writeFile(path, JSON.stringify({ ...receipt, conversationId: randomUUID() }));

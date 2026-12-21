@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { link, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Conversation, Start } from "./bridge.js";
 import { nativeAcceptance } from "./native-acceptance.js";
@@ -54,6 +54,10 @@ async function confirm(file: string, row: Entry, conversationId: string) {
   if (!isId(conversationId) || (row.expectedId && row.expectedId !== conversationId))
     throw new Error("Desktop conversation mismatch.");
   await publish(file, JSON.stringify({ ...row, deadline: undefined, conversationId }));
+  if (row.expectedId && !basename(file).startsWith(conversationId + ".")) {
+    const root = dirname(dirname(file));
+    await unlink(join(root, "unpaired", conversationId + ".json")).catch(() => {});
+  }
   return { requestId: row.requestId, conversationId };
 }
 
@@ -138,7 +142,18 @@ export function submission(home: string, input: Start, turnId: string, threadId?
       // a preparing PID may already have reached the App.
       await publish(file, JSON.stringify({ ...row, preparing: process.pid }), true);
       return {
-        expectedId,
+        // StartCascade can allocate an App conversation before the prompt is sent.
+        // Keep a candidate for manual reconciliation even if we release the unsent
+        // request. Only a confirmed submission can promote it to a session.
+        async prepareCascade() {
+          if (id || !expectedId) throw new Error("Unexpected Desktop conversation creation.");
+          await publish(
+            join(dataRoot(home), "unpaired", expectedId + ".json"),
+            JSON.stringify({ requestId, projectId, startKey: key }),
+            true,
+          );
+          return expectedId;
+        },
         dispatch: () => publish(file, JSON.stringify(row)),
         commit: (conversationId: string) => confirm(file, row, conversationId),
         async release() {

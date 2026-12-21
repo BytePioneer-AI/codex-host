@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { connect } from "../src/bridge.js";
-import { visibleHistory } from "../src/native-import.js";
+import { findSource, visibleHistory } from "../src/native-import.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
+import { DesktopAdapter } from "../src/plugin.js";
 
 it("keeps the latest terminal usage and projects each streamed tool call once", async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
@@ -138,6 +141,57 @@ it("restores wrapped system prompts only with a matching Stop receipt", async ()
   }
 });
 
+it("resumes an imported conversation only in its native workspace even when ping accepts both", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
+  const cwd = join(home, "project");
+  const adapter = new DesktopAdapter(
+    { platform: "win32", environment: { USERPROFILE: cwd }, managedRemoteHost: false },
+    async (...args) => ({
+      ...(await connect(...args)),
+      ping: async () => ({ rows: [{ id: "flash_lite", base: "flash_lite", label: "Lite" }] }),
+    }),
+  );
+  try {
+    const id = randomUUID();
+    const file = transcriptPath(home, id);
+    const root = join(home, ".gemini", "antigravity");
+    await mkdir(cwd);
+    await mkdir(dirname(file), { recursive: true });
+    await mkdir(join(root, "conversations"));
+    await writeFile(join(root, "conversations", id + ".db"), "");
+    await writeFile(
+      file,
+      JSON.stringify({ step_index: 0, type: "USER_INPUT", source: "USER_EXPLICIT", content: "hi" }),
+    );
+    const db = new DatabaseSync(join(root, "conversation_summaries.db"));
+    try {
+      db.exec(
+        "CREATE TABLE conversation_summaries(conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id,parent_conversation_id,killed,step_count)",
+      );
+      db.prepare(
+        "INSERT INTO conversation_summaries VALUES (?, 'test', ?, ?, 'CASCADE_RUN_STATUS_IDLE', 0, ?, NULL, 0, 1)",
+      ).run(id, Date.now(), JSON.stringify([pathToFileURL(cwd).href]), randomUUID());
+    } finally {
+      db.close();
+    }
+    const source = await findSource(home, id);
+    if (!source) throw new Error("Missing import candidate");
+    const resume = {
+      kind: "resume" as const,
+      nativeRef: source.nativeRef,
+      environment: { USERPROFILE: home },
+    };
+    expect((await adapter.open({ ...resume, cwd })).ok).toBe(true);
+    expect(await adapter.open({ ...resume, cwd: home })).toMatchObject({
+      ok: false,
+      error: { code: "sessionNotFound" },
+    });
+  } finally {
+    await adapter.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it("restores visible messages and preserves the live turn key on a fresh read", async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
   try {
@@ -147,10 +201,6 @@ it("restores visible messages and preserves the live turn key on a fresh read", 
       completed = join(dataRoot(home), "completed");
     await mkdir(dirname(file), { recursive: true });
     await mkdir(completed, { recursive: true });
-    await writeFile(
-      join(completed, key + ".json"),
-      JSON.stringify({ requestId: key, conversationId: id, status: "succeeded", reply: "answer" }),
-    );
     const content =
       "<USER_REQUEST>\nhello\n\n[codexhost:" +
       key +
@@ -180,7 +230,7 @@ it("restores visible messages and preserves the live turn key on a fresh read", 
         type: "PLANNER_RESPONSE",
         source: "MODEL",
         status: "DONE",
-        content: "answer",
+        content: "visible",
         thinking: "private",
         model: "native-model",
         input_tokens: 10,
@@ -227,6 +277,17 @@ it("restores visible messages and preserves the live turn key on a fresh read", 
     ];
     await writeFile(file, rows.map((s) => JSON.stringify(s)).join("\n"));
     const imported = await connect(home, home, id);
+    const [before] = await imported.history(id, home);
+    expect(before).toMatchObject({
+      requestId: key,
+      reply: "visible",
+      requests: [{ requestId: key + "/1" }],
+    });
+    const receipt = { requestId: key, conversationId: id, status: "succeeded", reply: "answer" };
+    const path = join(completed, key + ".json");
+    await writeFile(path, JSON.stringify({ ...receipt, conversationId: randomUUID() }));
+    expect((await imported.history(id, home))[0]).toEqual(before);
+    await writeFile(path, JSON.stringify(receipt));
     expect(await imported.history(id, home)).toEqual([
       {
         requestId: key,

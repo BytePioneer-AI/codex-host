@@ -28,6 +28,14 @@ import {
   harnessId,
 } from "./session.js";
 
+async function importFailure(home: string, id: string, cwd?: string) {
+  const source = await findSource(home, id);
+  if (!source || !cwd || !sameDirectory(source.candidate.cwd, cwd))
+    return failure("sessionNotFound", "Desktop workspace changed.");
+  if (source.candidate.running)
+    return failure("sessionBusy", "The native conversation is active.", true);
+}
+
 export class DesktopAdapter implements HarnessAdapter {
   readonly harnessId = harnessId;
   readonly #sessions = new Set<DesktopSession>();
@@ -109,6 +117,10 @@ export class DesktopAdapter implements HarnessAdapter {
       return failure("configurationRequired", "Set USERPROFILE for Antigravity Desktop.");
     }
     try {
+      if (importedId) {
+        const error = await importFailure(home, importedId, cwd);
+        if (error) return error;
+      }
       const bridge = await this.connectBridge(
         home,
         cwd,
@@ -154,11 +166,8 @@ export class DesktopAdapter implements HarnessAdapter {
     try {
       const imported = ref.locator === transcriptLocator;
       if (imported) {
-        const source = await findSource(home, ref.nativeSessionId);
-        if (!source || !sameDirectory(source.candidate.cwd, cwd))
-          return failure("sessionNotFound", "Desktop workspace changed.");
-        if (source.candidate.running)
-          return failure("sessionBusy", "The native conversation is active.", true);
+        const error = await importFailure(home, ref.nativeSessionId, cwd);
+        if (error) return error;
       }
       const bridge = await this.connectBridge(
         home,

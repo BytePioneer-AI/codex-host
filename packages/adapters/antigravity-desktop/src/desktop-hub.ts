@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { request } from "node:http";
@@ -231,14 +230,15 @@ export async function orchestrate(
   planner: string,
   projectId: string,
   prompt: string,
-  conversationId?: string,
-  cascadeId: string = conversationId ?? randomUUID(),
-  onSend?: () => Promise<void>,
+  conversationId: string | undefined,
+  prepareCascade: () => Promise<string>,
+  onSend: () => Promise<void>,
 ) {
   const { executor, planners, requestedModel } = await readMenu(home, call);
   const planModel = planners.get(planner);
   if (!executor || !planModel || !requestedModel)
     throw new Error("Unavailable Orchestrator selection.");
+  const cascadeId = conversationId ?? (await prepareCascade());
   if (!conversationId) {
     const response = (await call("StartCascade", {
       cascadeId,
@@ -249,7 +249,7 @@ export async function orchestrate(
     if (response.cascadeId !== cascadeId) throw new Error("Desktop conversation mismatch.");
   }
   const separate = planModel !== executor;
-  await onSend?.();
+  await onSend();
   await call("SendUserCascadeMessage", {
     cascadeId,
     items: [{ text: prompt }],

@@ -15,6 +15,7 @@ import {
   type HostEvent,
   type HostThreadSnapshot,
   type HostTurnSnapshot,
+  type HostUsageRequest,
   type ThinkingSelectCommand,
   type ThinkingSelectCompleted,
   type TurnStartAccepted,
@@ -27,6 +28,7 @@ import {
   type HostTurnId,
   type NativeSessionRef,
 } from "@codexhost/shared-contracts";
+import { isDeepStrictEqual } from "node:util";
 
 import type { Bridge, DesktopTurn } from "./bridge.js";
 import type { Selection, DesktopModels } from "./model-catalog.js";
@@ -124,7 +126,7 @@ export class DesktopSession implements HarnessSession {
   readonly #lifetime = new AbortController();
   #starting: Promise<void> | undefined;
   #closing: Promise<void> | undefined;
-  readonly #meteredRequests = new Set<string>();
+  readonly #meteredRequests = new Map<string, HostUsageRequest>();
   readonly #observedTurns = new Set<string>();
   #usageComplete = true;
   #active: { turnId: HostTurnId; requestId: string } | undefined;
@@ -265,7 +267,10 @@ export class DesktopSession implements HarnessSession {
     }
   }
 
-  #meter(turns: DesktopTurn[], historical: boolean) {
+  #meter(
+    turns: Pick<DesktopTurn, "requestId" | "requests" | "incompleteUsage">[],
+    historical: boolean,
+  ) {
     let complete = historical || this.#usageComplete;
     let changed = !historical;
     let requests = 0;
@@ -274,8 +279,13 @@ export class DesktopSession implements HarnessSession {
       complete &&= !!turn.requests?.length && !turn.incompleteUsage;
       for (const request of turn.requests ?? []) {
         requests++;
-        if (this.#meteredRequests.has(request.requestId)) continue;
-        this.#meteredRequests.add(request.requestId);
+        const recorded = this.#meteredRequests.get(request.requestId);
+        if (recorded) {
+          // The Host keeps the first record for this ID and cannot apply revisions.
+          complete &&= isDeepStrictEqual(recorded, request);
+          continue;
+        }
+        this.#meteredRequests.set(request.requestId, { ...request });
         this.#emit({
           type: "usage.request",
           request: { ...request, ...(historical ? { historical: true } : {}) },
@@ -327,6 +337,7 @@ export class DesktopSession implements HarnessSession {
       this.#emit({ type: "turn.completed", turnId, nativeTurnRef, outcome });
     } catch (cause) {
       if (!this.#lifetime.signal.aborted) {
+        this.#meter([{ requestId }], false);
         this.#emit({
           type: "turn.completed",
           turnId,
@@ -352,6 +363,7 @@ export class DesktopSession implements HarnessSession {
     if (this.#starting) await this.#starting;
     this.#lifetime.abort();
     if (this.#active && this.#ref) {
+      this.#meter([{ requestId: this.#active.requestId }], false);
       this.#emit({
         type: "turn.completed",
         turnId: this.#active.turnId,

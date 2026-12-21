@@ -154,11 +154,68 @@ it("excludes old steps, marker echoes, and unrelated later user messages", async
   expect(await readdir(completed)).toEqual([]);
 });
 
-it("fails closed when a terminal Stop leaves only progress and tool output", async () => {
-  await steps(input, model, { type: "TOOL_RESULT", content: "internal" });
-  await stop();
-  expect(await result()).toMatchObject({ status: "failed", reply: "" });
-});
+it.each(["immediate", "delayed"])(
+  "fails closed for a %s terminal Stop with only progress and tool output",
+  async (when) => {
+    if (when === "delayed") {
+      await steps(input, { ...model, status: "RUNNING" });
+      await stop();
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+    }
+    await steps(input, model, { type: "TOOL_RESULT", content: "internal" });
+    if (when === "delayed") await recheck();
+    else await stop();
+    expect(await result()).toMatchObject({ status: "failed", reply: "" });
+    expect(await readdir(dirname(pending))).toEqual([]);
+  },
+);
+
+it.each([
+  ["USER_CANCELED", "cancelled", "CANCELED"],
+  ["ERROR", "failed", "ERROR"],
+] as const)(
+  "requires this turn's delayed %s evidence for an unmarked follow-up",
+  async (terminationReason, status, terminal) => {
+    await bind({ afterLines: 1 });
+    await steps(model, input);
+    await stop({ terminationReason });
+    await steps(model, input, { ...model, status: "RUNNING" });
+    await recheck();
+    expect(await readdir(completed)).toEqual([]);
+    await steps(model, input, { ...model, status: terminal });
+    await recheck();
+    expect(await result()).toMatchObject({ requestId, conversationId, status, reply: "" });
+    expect(await readdir(dirname(pending))).toEqual([]);
+  },
+);
+
+it.each([
+  ["USER_CANCELED", "cancelled", "early"],
+  ["ERROR", "failed", "early"],
+  ["USER_CANCELED", "cancelled", "follow-up"],
+  ["ERROR", "failed", "follow-up"],
+] as const)(
+  "retains %s for a %s receipt until the matching input is visible (%s)",
+  async (terminationReason, status, when) => {
+    const early = when === "early";
+    const prior = early ? [] : [model];
+    if (early) await bind({ conversationId: undefined });
+    else await bind({ afterLines: prior.length });
+    await stop({ terminationReason, lastUserInput: input.content });
+    if (early) {
+      await bind();
+      await finishBinding(home, requestId, conversationId);
+    }
+    await steps(...prior, { ...input, content: `[codexhost:${randomUUID()}]` });
+    await recheck();
+    expect(await readdir(completed)).toEqual([]);
+    await steps(...prior, input);
+    await Promise.all([recheck(), recheck()]);
+    expect(await result()).toMatchObject({ requestId, conversationId, status, reply: "" });
+    expect(await readdir(dirname(pending))).toEqual([]);
+  },
+);
 
 it.each([
   ["USER_CANCELED", "cancelled"],

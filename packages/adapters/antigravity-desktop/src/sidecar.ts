@@ -152,7 +152,7 @@ export async function serve(
   }
   if (!isAbsolute(cwd) || !(await stat(cwd)).isDirectory()) throw failure("configurationRequired");
   const root = dataRoot(home);
-  for (const child of ["sessions", "pending", "completed", "starts"])
+  for (const child of ["sessions", "pending", "completed", "starts", "unpaired"])
     await mkdir(join(root, child), { recursive: true, mode: 0o700 });
   for (const requestId of await discardAbandonedPreparations(root))
     await finishBinding(home, requestId);
@@ -250,7 +250,7 @@ export async function serve(
             projectId,
             prompt,
             conversationId,
-            record.expectedId,
+            record.prepareCascade,
             dispatch,
           )
         : await api(

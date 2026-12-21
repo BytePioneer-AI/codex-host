@@ -47,7 +47,7 @@ function desktop(home = cwd) {
   const conversationId = randomUUID();
   const history: DesktopTurn[] = [];
   const submissions: Parameters<Bridge["start"]>[0][] = [];
-  const pending = Promise.withResolvers<Pick<DesktopTurn, "reply" | "status">>();
+  const pending = Promise.withResolvers<Pick<DesktopTurn, "reply" | "status" | "requests">>();
   const bridge: Bridge = {
     async ping() {
       return {
@@ -250,12 +250,12 @@ describe("Antigravity Desktop public session", () => {
 
   it("meters only new requests on snapshot refresh and reconciles missing native usage", async () => {
     const { adapter, bridge, ref } = desktop();
-    const metered = (requestId: string): DesktopTurn => ({
+    const metered = (requestId: string, outputTokens = 3): DesktopTurn => ({
       requestId,
       text: "hello",
       status: "succeeded",
       reply: "ok",
-      requests: [{ requestId: requestId + "/0", inputTokens: 10, outputTokens: 3 }],
+      requests: [{ requestId: requestId + "/0", inputTokens: 10, outputTokens }],
     });
     const previous = metered("previous");
     const history = [previous];
@@ -277,6 +277,11 @@ describe("Antigravity Desktop public session", () => {
     accepted(await session.readSnapshot());
     history[3] = metered("late");
     accepted(await session.readSnapshot());
+    // The Host cannot replace a previously published request's token counts.
+    history[3] = metered("late", 7);
+    accepted(await session.readSnapshot());
+    history[3] = metered("late");
+    accepted(await session.readSnapshot());
     history.shift();
     accepted(await session.readSnapshot());
     await session.close();
@@ -291,6 +296,8 @@ describe("Antigravity Desktop public session", () => {
       { type: "usage.history", complete: true },
       { type: "usage.history", complete: false },
       { type: "usage.request", request: { requestId: "late/0", historical: true } },
+      { type: "usage.history", complete: true },
+      { type: "usage.history", complete: false },
       { type: "usage.history", complete: true },
       { type: "usage.history", complete: false },
     ]);
@@ -338,20 +345,47 @@ describe("Antigravity Desktop public session", () => {
   });
 
   it("preserves native cancellation and ends a failed wait with a redacted diagnostic", async () => {
-    const { adapter, bridge, pending } = desktop();
+    const { adapter, bridge, pending, ref } = desktop();
     const session = accepted(await adapter.open({ kind: "create", cwd }));
     const iterator = session.outputs[Symbol.asyncIterator]();
     accepted(await session.execute(prompt));
-    pending.resolve({ status: "cancelled", reply: "" });
-    expect((await events(iterator)).at(-1)).toMatchObject({ outcome: { status: "cancelled" } });
-    bridge.wait = async () => {
+    pending.resolve({
+      status: "cancelled",
+      reply: "",
+      requests: [{ requestId: "first/0", inputTokens: 10, outputTokens: 2 }],
+    });
+    const cancelled = await events(iterator);
+    expect(cancelled.at(-2)).toEqual({ type: "usage.history", complete: true });
+    expect(cancelled.at(-1)).toMatchObject({ outcome: { status: "cancelled" } });
+    let acceptedId: string | undefined;
+    bridge.wait = async (id) => {
+      acceptedId = id;
       throw new Error("Bearer PRIVATE");
     };
     accepted(await session.execute({ ...prompt, turnId: hostTurnIdSchema.parse("retry") }));
-    expect((await events(iterator)).at(-1)).toMatchObject({
+    const failed = await events(iterator);
+    expect(failed.at(-2)).toEqual({ type: "usage.history", complete: false });
+    expect(failed.at(-1)).toMatchObject({
       outcome: { status: "failed", error: { message: "Bearer [redacted]" } },
     });
+    accepted(await session.readSnapshot());
+    const history = await bridge.history(ref.nativeSessionId, cwd);
+    history.push({
+      requestId: acceptedId!,
+      status: "succeeded",
+      text: "Hello",
+      reply: "late",
+      requests: [{ requestId: acceptedId + "/0", inputTokens: 12, outputTokens: 4 }],
+    });
+    accepted(await session.readSnapshot());
     await adapter.close();
+    expect((await iterator.next()).value).toMatchObject({
+      event: { type: "usage.request", request: { requestId: acceptedId + "/0", historical: true } },
+    });
+    expect((await iterator.next()).value).toMatchObject({
+      event: { type: "usage.history", complete: true },
+    });
+    expect(await iterator.next()).toMatchObject({ done: true });
   });
 
   it("ends the stream once on close without claiming cancellation or publishing a late reply", async () => {
@@ -364,6 +398,7 @@ describe("Antigravity Desktop public session", () => {
     expect(await events(iterator)).toMatchObject([
       { type: "turn.started" },
       { type: "session.state.changed" },
+      { type: "usage.history", complete: false },
       { type: "turn.completed", outcome: { status: "failed", error: { code: "invalidState" } } },
     ]);
     expect(await iterator.next()).toMatchObject({ done: true });

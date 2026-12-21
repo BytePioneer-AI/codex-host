@@ -186,22 +186,22 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
           const marker = system
             ? /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content)
             : /(?:\r?\n){2}\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
-          const key = marker?.[1];
-          const receipt = isId(key) ? await importedReceipt(home, id, key) : undefined;
+          const key = marker && isId(marker[1]) ? marker[1] : undefined;
+          const receipt = key ? await importedReceipt(home, id, key) : undefined;
           if (system && !receipt) {
             // An unpaired request's output must not be attributed to the previous turn.
-            if (isId(key)) {
+            if (key) {
               finishUsage();
               turn = undefined;
             }
             continue;
           }
           finishUsage();
-          // A new trajectory may reuse step indices. Keep previous single-step keys stable.
-          const base = receipt?.requestId ?? "step-" + s.step_index;
+          // The request marker identifies the turn even before Stop publishes its receipt.
+          const base = key ?? "step-" + s.step_index;
           const count = (occurrences.get(base) ?? 0) + 1;
           occurrences.set(base, count);
-          let text = marker && isId(key) ? content.slice(0, marker.index) : content;
+          let text = marker && key ? content.slice(0, marker.index) : content;
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
           if (system && hasReceipt && !text.trim()) {

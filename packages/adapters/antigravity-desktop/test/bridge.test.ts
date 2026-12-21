@@ -118,6 +118,7 @@ function startSidecar(
         };
       if (method === "SendUserCascadeMessage" && send) return send(method, body);
       requests.push({ method, body });
+      if (method === "StartCascade") await onCreate?.();
       return method === "StartCascade" ? body : {};
     },
   );
@@ -183,6 +184,7 @@ it("filters the planner menu and sends Desktop's plan and execution models in on
       },
     },
   ]);
+  expect(await readdir(join(dataRoot(home), "unpaired"))).toEqual([]);
 });
 
 it("passes concrete IDs through both agentapi commands and rejects malformed IDs", async () => {
@@ -526,6 +528,7 @@ it("keeps the original Host identity when the session closes during native accep
   expect(events).toMatchObject([
     { type: "turn.started", turnId },
     { type: "session.state.changed", state: { nativeRef } },
+    { type: "usage.history", complete: false },
     {
       type: "turn.completed",
       turnId,
@@ -791,6 +794,33 @@ it.each(["wait", "import"])(
   },
 );
 
+it("retains a candidate ID when Orchestrator creation is interrupted before dispatch", async () => {
+  await close();
+  const dir = join(dataRoot(home), "unpaired");
+  let beforeSend: string[] = [];
+  close = await startSidecar(async () => {
+    beforeSend = await readdir(dir);
+    throw new Error("Lost StartCascade acknowledgement");
+  });
+  const thread = randomUUID();
+  const client = await connect(home, home, undefined, thread);
+  const signal = AbortSignal.timeout(3000);
+  const input = { cwd: home, text: "private", model: "orchestrator", planner: "opus-low" };
+  await expect(client.start(input, signal)).rejects.toMatchObject({ code: "nativeFailure" });
+  expect(requests).toMatchObject([{ method: "StartCascade" }]);
+  const start = requests[0] as { body: { cascadeId: string } };
+  const name = start.body.cascadeId + ".json";
+  expect(beforeSend).toEqual([name]);
+  const link = JSON.parse(await readFile(join(dir, name), "utf8"));
+  expect(link).toEqual({
+    requestId: expect.any(String),
+    projectId,
+    startKey: submission(home, input, randomUUID(), thread).key,
+  });
+  expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+  expect(await client.recoverThread?.()).toBeUndefined();
+});
+
 it("releases only definite refusals when the Hub declines a message", async () => {
   const daemon = join(home, ".gemini", "antigravity", "daemon");
   await mkdir(daemon, { recursive: true });
@@ -829,6 +859,10 @@ it("releases only definite refusals when the Hub declines a message", async () =
       [status, code] = pair;
       await expect(client.start(input, signal)).rejects.toMatchObject({ code: "nativeFailure" });
       expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+      const start = requests.at(-1) as { body: { cascadeId: string } };
+      expect(await readdir(join(dataRoot(home), "unpaired"))).toContain(
+        start.body.cascadeId + ".json",
+      );
     }
     for (const pair of [
       [500, "internal"],

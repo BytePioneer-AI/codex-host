@@ -88,7 +88,8 @@ async function binding(
   };
 }
 
-type Reason = "cancelled" | "normal" | "failed";
+const reasons = ["cancelled", "failed", "normal"] as const;
+type Reason = (typeof reasons)[number];
 
 // Preserve only the event identity and disposition across binding and late log writes.
 function notice(dir: string, id: string, conversationId: string, reason: Reason) {
@@ -109,8 +110,8 @@ export async function finishBinding(home: string, requestId: string, conversatio
       const pending = await binding(join(dir, requestId + ".json"), requestId);
       if (pending?.conversationId === id) {
         await complete(home, pending, reason, false);
-        // A normal notice can outlive binding until the transcript writer catches up.
-        if (reason === "normal") continue;
+        // Publication removes the notice. The matching input may still be in flight.
+        continue;
       }
     }
     await unlink(join(dir, name)).catch(() => {});
@@ -146,7 +147,7 @@ async function findPending(
         pending = await binding(path, id);
       }
       if (pending?.conversationId === "") continue;
-      await unlink(file).catch(() => {});
+      if (pending?.conversationId !== conversationId) await unlink(file).catch(() => {});
     }
     if (pending?.conversationId !== conversationId) continue;
     // Publication commits the turn even if the publisher never removed its binding.
@@ -227,7 +228,7 @@ async function publish(root: string, pending: Pending, value: object) {
     await unlink(join(root, "pending", name)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
-    for (const reason of ["normal", "cancelled"] as const)
+    for (const reason of reasons)
       await unlink(notice(join(root, "pending"), requestId, conversationId, reason)).catch(
         () => {},
       );
@@ -262,80 +263,106 @@ export async function handleStop(
   if (match) await complete(home, match.pending, reason, match.marked);
 }
 
+type VisibleTurn = NonNullable<Awaited<ReturnType<typeof readTurn>>>;
+
+function followUp(pending: Pending) {
+  return pending.afterStep >= 0 || (pending.afterLines ?? 0) > 0;
+}
+
+// The hook and subsequent polls use the same evidence. An unmarked follow-up
+// might belong to an earlier turn, so its own terminal must confirm the event.
+async function outcome(
+  home: string,
+  pending: Pending,
+  turn: VisibleTurn,
+  reason: Reason,
+  needsEvidence: boolean,
+  allowEmpty: boolean,
+) {
+  if (reason === "cancelled") {
+    if (
+      !needsEvidence ||
+      turn.terminal === "CANCELED" ||
+      (await executorCancelled(home, pending, turn.inputStep))
+    )
+      return { status: "cancelled", reply: "" };
+    return;
+  }
+  if (reason === "failed") {
+    if (!needsEvidence || turn.terminal === "ERROR")
+      return {
+        status: "failed",
+        reply: "",
+        error: "Antigravity stopped before completing the request.",
+      };
+    return;
+  }
+  if (turn.reply.trim()) return { status: "succeeded", reply: turn.reply };
+  if (
+    allowEmpty &&
+    !needsEvidence &&
+    (turn.terminal === "DONE" || turn.terminal === "ERROR" || turn.terminal === "CANCELED")
+  )
+    return {
+      status: "failed",
+      reply: "",
+      error: "Antigravity stopped without a final text reply.",
+    };
+}
+
 // Read the transcript once per poll and only after a Stop for this request.
 export async function recheckStop(home: string, receipt: Receipt): Promise<void> {
   const { conversationId, requestId } = receipt;
   if (!isId(conversationId) || !isId(requestId)) return;
-  const dir = join(dataRoot(home), "pending");
-  const present = (reason: Reason) =>
-    stat(notice(dir, requestId, conversationId, reason)).then(
-      (s) => s.isFile(),
-      () => false,
-    );
-  const [normal, cancelled] = await Promise.all([present("normal"), present("cancelled")]);
-  if (!normal && !cancelled) return;
+  const root = dataRoot(home);
+  const dir = join(root, "pending");
+  const notices = await Promise.all(
+    reasons.map(async (reason) => {
+      const tag = await readFile(notice(dir, requestId, conversationId, reason), "utf8").catch(
+        () => undefined,
+      );
+      if (tag === "" || tag === "marked") return { reason, marked: tag === "marked" };
+    }),
+  );
+  if (!notices.some(Boolean)) return;
   const pending = await binding(join(dir, requestId + ".json"), requestId);
   if (pending?.conversationId !== conversationId) return;
   const turn = await readTurn(transcriptPath(home, conversationId), pending).catch(() => undefined);
   if (!turn) return;
-  if (cancelled && (await executorCancelled(home, pending, turn.inputStep)))
-    await publish(dataRoot(home), pending, { status: "cancelled", reply: "" });
-  else if (normal && turn.reply.trim())
-    await publish(dataRoot(home), pending, { status: "succeeded", reply: turn.reply });
+  for (const event of notices) {
+    if (!event) continue;
+    // Older normal notices are empty. Only correlated normal Stops can be deferred.
+    const needsEvidence = event.reason !== "normal" && followUp(pending) && !event.marked;
+    const value = await outcome(home, pending, turn, event.reason, needsEvidence, true);
+    if (value) return publish(root, pending, value);
+  }
 }
 
 async function complete(home: string, pending: Pending, reason: Reason, marked: boolean) {
   const root = dataRoot(home);
   const path = transcriptPath(home, pending.conversationId);
-  // An old, unmarked Stop may reach a resumed conversation after its next
-  // submission. Only a terminal response from that turn can confirm it.
-  const followUp = pending.afterStep >= 0 || (pending.afterLines ?? 0) > 0;
-  const needsEvidence = followUp && !marked;
-  // The native transcript writer can flush just after the Stop event.
-  let finished = false;
-  for (const pause of [0, 50, 150, 300]) {
+  const needsEvidence = followUp(pending) && !marked;
+  // Allow a final planner message to follow a tool result before failing an empty Stop.
+  const pauses = [0, 50, 150, 300];
+  for (const [index, pause] of pauses.entries()) {
     if (pause) await delay(pause);
     const turn = await readTurn(path, pending).catch(() => undefined);
-    finished =
-      turn?.terminal === "DONE" || turn?.terminal === "ERROR" || turn?.terminal === "CANCELED";
     if (!turn) continue;
-    if (
-      needsEvidence &&
-      !(reason === "normal" && turn.reply.trim()) &&
-      !(
-        reason === "cancelled" &&
-        (turn.terminal === "CANCELED" || (await executorCancelled(home, pending, turn.inputStep)))
-      ) &&
-      !(reason === "failed" && turn.terminal === "ERROR")
-    )
-      continue;
-    if (reason === "cancelled") return publish(root, pending, { status: "cancelled", reply: "" });
-    if (reason === "failed") {
-      return publish(root, pending, {
-        status: "failed",
-        reply: "",
-        error: "Antigravity stopped before completing the request.",
-      });
-    }
-    if (turn.reply.trim())
-      return publish(root, pending, { status: "succeeded", reply: turn.reply });
+    const value = await outcome(
+      home,
+      pending,
+      turn,
+      reason,
+      needsEvidence,
+      index === pauses.length - 1,
+    );
+    if (value) return publish(root, pending, value);
   }
-  // An unmarked follow-up could be a stale callback. Never defer it as a normal
-  // Stop that a future reply could satisfy without a new event.
-  if (
-    (reason === "normal" && !needsEvidence && !finished) ||
-    (needsEvidence && reason === "cancelled" && pending.executorBoundary !== undefined)
-  ) {
-    const dir = join(root, "pending");
-    const file = notice(dir, pending.requestId, pending.conversationId, reason);
-    await writeFile(file, "", { flag: "a", mode: 0o600 });
-    if (await result(root, pending, "")) await unlink(file).catch(() => {});
-  }
-  if (finished && !needsEvidence) {
-    await publish(root, pending, {
-      status: "failed",
-      reply: "",
-      error: "Antigravity stopped without a final text reply.",
-    });
-  }
+  // A later answer alone cannot identify an unmarked normal Stop.
+  if (reason === "normal" && needsEvidence) return;
+  const file = notice(join(root, "pending"), pending.requestId, pending.conversationId, reason);
+  // Do not downgrade an already matched notice when a stale callback also arrives.
+  const saveMarker = marked && followUp(pending) && reason !== "normal";
+  await writeFile(file, saveMarker ? "marked" : "", { flag: saveMarker ? "w" : "a", mode: 0o600 });
+  if (await result(root, pending, "")) await unlink(file).catch(() => {});
 }

@@ -20,6 +20,7 @@ type Config struct {
 	Open              bool
 	PublicURL         string
 	CDNBaseURL        string
+	NodesFile         string
 	WebDir            string
 	EmbeddedWebFS     fs.FS
 	TLSCert           string
@@ -31,6 +32,12 @@ type Config struct {
 	MaxConns          int
 	MaxClientsPerHost int
 	MaxStandbyPerHost int
+
+	// Soft capacity thresholds for load-aware multi-node routing (0 = disabled).
+	// Reaching a soft threshold marks GET /healthz JSON as accepting=false so new
+	// admissions overflow to other nodes without disconnecting active sessions.
+	SoftMaxConns     int
+	SoftBandwidthBps int64
 
 	// Traffic protection defaults (0 = unlimited).
 	MonthlyQuotaBytes int64

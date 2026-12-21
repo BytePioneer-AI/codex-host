@@ -79,6 +79,7 @@ export function ConnectionCard({
   onEnable,
   onRelay,
   onRefresh,
+  onProbeRelayNodes,
   onOpenV2Migration,
   v2MigrationPeerHint,
   t,
@@ -91,6 +92,7 @@ export function ConnectionCard({
   onEnable: (method: "direct" | "https") => void;
   onRelay: (enabled: boolean, settings?: WebRelaySetSettings) => void;
   onRefresh: () => void;
+  onProbeRelayNodes?: (() => Promise<void>) | undefined;
   onOpenV2Migration?: (() => void) | undefined;
   v2MigrationPeerHint?: string | undefined;
   t: Translate;
@@ -337,7 +339,12 @@ export function ConnectionCard({
               rel="noreferrer"
               title={t("connectDevices.relay.openLink")}
             >
-              <span className={css.relayAccessLinkText}>{formatRelayV2LinkDisplay(link)}</span>
+              <span className={css.relayAccessLinkText}>
+                {formatRelayV2LinkDisplay(link, {
+                  officialNodeUrls:
+                    relay?.kind === "official" ? relay.v2Nodes?.map((node) => node.url) : undefined,
+                })}
+              </span>
               <ExternalLink size={14} strokeWidth={1.7} />
             </a>
           ) : choices.length > 1 && selected !== undefined ? (
@@ -498,6 +505,7 @@ export function ConnectionCard({
               busy={busy}
               onChange={onRelay}
               onRefresh={onRefresh}
+              onProbeNodes={onProbeRelayNodes}
               onOpenV2Migration={onOpenV2Migration}
               v2MigrationPeerHint={v2MigrationPeerHint}
               t={t}

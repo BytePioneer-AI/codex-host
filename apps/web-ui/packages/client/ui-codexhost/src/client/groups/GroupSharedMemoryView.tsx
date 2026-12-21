@@ -18,6 +18,10 @@ import {
 } from "@codexhost/shared-contracts/group-chat";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
+  THREAD_LINK_PATTERN,
+  resolveThreadLinkSessionId,
+} from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
+import {
   Button,
   IconCloseOutlineRegular,
   IconCopyOutlineRegular,
@@ -49,7 +53,6 @@ import css from "./GroupSharedMemoryView.module.css";
 type MemoryViewMode = "preview" | "edit";
 
 const NEAR_LIMIT_RATIO = 0.85;
-const THREAD_REF_AUTO_PATTERN = /\b(?:codex:\/\/threads\/|thread:\/\/)[^\s<>()[\]`"',;!?]+/gu;
 
 export function parseThreadIdFromMemoryLink(href: string): string | undefined {
   const trimmed = href.trim();
@@ -74,6 +77,26 @@ export function parseThreadIdFromMemoryLink(href: string): string | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Resolve a Group Shared Memory Thread link into the target Web SessionId.
+ * Explicit `?hostId=` links honor their declared host (`local` or valid `remote-*`),
+ * rejecting malformed `hostId` values; host-relative `codex://threads/<id>` and bare
+ * `thread://<id>` links inherit `defaultHostId` (the room's remote Peer host, if any).
+ */
+export function resolveMemoryThreadLink(href: string, defaultHostId = "local"): string | undefined {
+  const trimmed = href.trim();
+  const explicit = resolveThreadLinkSessionId(trimmed, defaultHostId);
+  if (explicit !== undefined) return explicit;
+  if (/[?&]hostId=/u.test(trimmed)) return undefined;
+  const fallbackId = parseThreadIdFromMemoryLink(trimmed);
+  if (fallbackId === undefined) return undefined;
+  if (defaultHostId === "local") return fallbackId;
+  return resolveThreadLinkSessionId(
+    `codex://threads/${encodeURIComponent(fallbackId)}`,
+    defaultHostId,
+  );
 }
 
 function formatKbValue(kb: number): string {
@@ -477,7 +500,10 @@ export function GroupSharedMemoryView({
 
   const resolveMemoryLink = useMemo<MarkdownLinkResolver>(() => {
     const resolver = (href: string) => {
-      const threadId = parseThreadIdFromMemoryLink(href);
+      const roomHostId =
+        groupStore.store.getSnapshot().rooms.find((room) => room.roomId === roomId)?.remote
+          ?.hostId ?? "local";
+      const threadId = resolveMemoryThreadLink(href, roomHostId);
       if (threadId === undefined) return undefined;
       const safeUrl =
         typeof window !== "undefined"
@@ -498,7 +524,7 @@ export function GroupSharedMemoryView({
         },
       };
     };
-    return Object.assign(resolver, { autoLinkPattern: THREAD_REF_AUTO_PATTERN });
+    return Object.assign(resolver, { autoLinkPattern: THREAD_LINK_PATTERN });
   }, [groupStore, onJumpThread, roomId]);
 
   const memoryBytes = groupUtf8ByteLength(draft);

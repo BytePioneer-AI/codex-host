@@ -751,6 +751,7 @@ export const GroupTimelineRow = memo(function GroupTimelineRow({
             onOpenExternalLink={onOpenExternalLink}
             onOpenFileLink={onOpenFileLink}
             onOpenContextMenu={onOpenContextMenu}
+            onJumpThread={onJumpThread}
           />
           {draftStore !== undefined && (
             <GroupResponseAnnotationMarks

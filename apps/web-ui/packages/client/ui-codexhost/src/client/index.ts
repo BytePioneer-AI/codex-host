@@ -167,6 +167,7 @@ import type {} from "@deepseek-ai/dsh-client-ui-input-trigger/client";
 import {
   THREAD_LINK_PATTERN,
   localThreadId,
+  resolveThreadLinkSessionId,
   threadReferenceOf,
   threadReferenceUri,
 } from "@deepseek-ai/dsh-client-ui-conversation/thread-reference";
@@ -1742,6 +1743,25 @@ export function apply(ctx: ClientContext): void {
     if (reference === undefined) return;
     return { sessionId, title: reference.title };
   };
+  const makeChatLinkResolver = (defaultHostId: () => string) =>
+    Object.assign(
+      (href: string) => {
+        const threadId = resolveThreadLinkSessionId(href, defaultHostId());
+        if (threadId === undefined) return;
+        const sessionId = threadId as SessionId;
+        const destination = new URL(window.location.href);
+        destination.searchParams.set("session", sessionId);
+        return {
+          href: destination.href,
+          open: () => ctx.uiWorkspace.openSession(sessionId),
+        };
+      },
+      {
+        autoLinkPattern: THREAD_LINK_PATTERN,
+        subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
+      },
+    );
+  const defaultChatLinkResolver = makeChatLinkResolver(() => "local");
   ctx.provide("chatLinks", {
     saveAs: async (sessionId, filePath) => {
       const manager = downloads.peek() ?? (await downloads.load());
@@ -1774,23 +1794,8 @@ export function apply(ctx: ClientContext): void {
         },
       };
     },
-    resolve: Object.assign(
-      (href: string) => {
-        const threadId = localThreadId(href);
-        if (threadId === undefined) return;
-        const sessionId = threadId as SessionId;
-        const destination = new URL(window.location.href);
-        destination.searchParams.set("session", sessionId);
-        return {
-          href: destination.href,
-          open: () => ctx.uiWorkspace.openSession(sessionId),
-        };
-      },
-      {
-        autoLinkPattern: THREAD_LINK_PATTERN,
-        subscribe: (listener: () => void) => ctx.sessions.list.subscribe(listener),
-      },
-    ),
+    resolve: defaultChatLinkResolver,
+    resolveForSession: (sessionId) => makeChatLinkResolver(() => hostIdOfSession(sessionId)),
   });
   registerThreadReferenceDiscovery(ctx);
   registerDroppedFolders(ctx);

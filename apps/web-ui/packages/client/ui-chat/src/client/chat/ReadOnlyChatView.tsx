@@ -32,6 +32,7 @@ import type {
   ScopedStandardSourceBinding,
   StandardSourceBinding,
 } from "@deepseek-ai/dsh-client-ui-slots";
+import type { MarkdownLinkResolver } from "@deepseek-ai/dsh-client-ui-primitives";
 import { SessionId } from "@deepseek-ai/dsh-session/types";
 import { EMPTY_CHAT_SNAPSHOT, type ChatSnapshot } from "../contract/snapshot.ts";
 import type {
@@ -102,6 +103,7 @@ export interface ReadOnlyChatInjected {
     opts?: RenderOpts,
   ) => ReactNode;
   readonly presentation: ObservableSnapshot<ChatPresentationPolicy>;
+  readonly resolveLink?: MarkdownLinkResolver | undefined;
   readonly openExternalLink: (url: string) => void;
   readonly openFile?: ChatNodeOwnerProps["openFile"];
   readonly openLinkInSidebar?: (url: string) => boolean;
@@ -259,6 +261,7 @@ function BoundTranscript({
   ScopeBindingProvider,
   renderDeclaredSlot,
   presentation,
+  resolveLink,
   openExternalLink,
   openLinkInSidebar,
   openFile = NOOP_FILE,
@@ -552,6 +555,7 @@ function BoundTranscript({
                   openExternalLink={openExternalLink}
                   openLinkInSidebar={openLinkInSidebar}
                   hideLocalFileActions={true}
+                  resolveLink={resolveLink}
                   openFile={openFile}
                   t={t}
                 >

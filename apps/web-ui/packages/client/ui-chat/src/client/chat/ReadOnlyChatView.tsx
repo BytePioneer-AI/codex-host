@@ -45,6 +45,7 @@ import type { ChatStoreState, TurnProcessViewEntry } from "../contract/store.ts"
 import type { NS } from "../locale.ts";
 import { usePreviewScroll } from "./use-preview-scroll.ts";
 import { useReadOnlyScroll } from "./use-read-only-scroll.ts";
+import { useAssistantReplyHoverReveal } from "./assistant-reply-hover.ts";
 import { ChatMarkdown } from "./ChatMarkdown.tsx";
 import { ChatNodeList } from "./ChatRows.tsx";
 import { SideChatTurnNavigator } from "./SideChatTurnNavigator.tsx";
@@ -510,6 +511,7 @@ function BoundTranscript({
 
   const listRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
+  useAssistantReplyHoverReveal(columnRef, readOnlyId);
   usePreviewScroll(
     listRef,
     columnRef,

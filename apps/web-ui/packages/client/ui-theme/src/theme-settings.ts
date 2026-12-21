@@ -23,6 +23,24 @@ export const CODE_FONT_FIELD = "codeFont";
 /** Field carrying the accent color preset or custom 6-digit hex. */
 export const ACCENT_COLOR_FIELD = "accentColor";
 
+/** Field carrying the in-app reduced-motion preference. */
+export const REDUCED_MOTION_FIELD = "reducedMotion";
+
+/** Built-in reduced-motion modes (`system` follows OS, `reduce` forces static indicators). */
+export const REDUCED_MOTION_PREFERENCES = ["system", "reduce"] as const;
+
+/** Persisted reduced-motion preference. */
+export type ReducedMotionPreference = (typeof REDUCED_MOTION_PREFERENCES)[number];
+
+/** Default reduced-motion preference when the user-settings document has no override. */
+export const DEFAULT_REDUCED_MOTION: ReducedMotionPreference = "system";
+
+/** Root `<html>` attribute enabled while reduced motion is active. */
+export const REDUCED_MOTION_ATTRIBUTE = "data-ds-reduced-motion";
+
+/** Root `<html>` dataset key storing the persisted reduced-motion source (`system` | `reduce`). */
+export const REDUCED_MOTION_SOURCE_ATTRIBUTE = "data-ds-reduced-motion-source";
+
 /** Built-in accent color presets matching Codex Desktop's Appearance picker. */
 export const ACCENT_COLOR_PRESETS = [
   "default",
@@ -381,6 +399,8 @@ export interface ThemeSettings {
   codeFont: string;
   /** Accent color preset id or normalized `#rrggbb` custom hex. */
   accentColor: AccentColorPreference;
+  /** In-app reduced-motion preference (`system` or `reduce`). */
+  reducedMotion: ReducedMotionPreference;
 }
 
 const fontFieldSchema = z
@@ -406,7 +426,18 @@ export const ThemeSettingsSchema: z<ThemeSettings> = z.object({
   [UI_FONT_FIELD]: fontFieldSchema,
   [CODE_FONT_FIELD]: fontFieldSchema,
   [ACCENT_COLOR_FIELD]: accentColorFieldSchema,
+  [REDUCED_MOTION_FIELD]: z.union([...REDUCED_MOTION_PREFERENCES]).default(DEFAULT_REDUCED_MOTION),
 });
+
+/** Return whether a candidate value is a supported reduced-motion preference. */
+export function isReducedMotionPreference(value: unknown): value is ReducedMotionPreference {
+  return REDUCED_MOTION_PREFERENCES.some((preference) => preference === value);
+}
+
+/** Normalize one reduced-motion preference from storage, settings, or DOM dataset. */
+export function normalizeReducedMotion(value: unknown): ReducedMotionPreference {
+  return isReducedMotionPreference(value) ? value : DEFAULT_REDUCED_MOTION;
+}
 
 /** Return whether a candidate value is a built-in accent preset id. */
 export function isAccentColorPreset(value: unknown): value is AccentColorPreset {

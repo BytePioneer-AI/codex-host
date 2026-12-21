@@ -2,7 +2,11 @@
 import type {} from "@deepseek-ai/dsh-settings";
 
 import type { Volatile } from "@deepseek-ai/cordis";
-import type { AccentColorPreference, ThemePreference } from "./theme-settings.ts";
+import type {
+  AccentColorPreference,
+  ReducedMotionPreference,
+  ThemePreference,
+} from "./theme-settings.ts";
 import z from "@deepseek-ai/schemastery";
 
 import type { Context } from "@deepseek-ai/cordis";
@@ -14,11 +18,13 @@ import {
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
+  DEFAULT_REDUCED_MOTION,
   DEFAULT_UI_FONT,
   FONT_NAME_MAX_LENGTH,
   FONT_NAME_PATTERN,
   FONT_SIZE_MIN,
   FONT_SIZE_MAX,
+  REDUCED_MOTION_PREFERENCES,
   THEME_PREFERENCES,
 } from "./theme-settings.ts";
 
@@ -36,6 +42,7 @@ export {
   DEFAULT_CODE_FONT_STACK,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
+  DEFAULT_REDUCED_MOTION,
   DEFAULT_UI_FONT,
   DEFAULT_UI_FONT_STACK,
   FONT_NAME_MAX_LENGTH,
@@ -45,10 +52,16 @@ export {
   FONT_SIZE_MIN,
   getAccentSwatchColor,
   isAccentColorPreset,
+  isReducedMotionPreference,
   normalizeAccentColor,
   normalizeFontName,
+  normalizeReducedMotion,
   parseAccentColorInput,
   parseFontNameInput,
+  REDUCED_MOTION_ATTRIBUTE,
+  REDUCED_MOTION_FIELD,
+  REDUCED_MOTION_PREFERENCES,
+  REDUCED_MOTION_SOURCE_ATTRIBUTE,
   resolveAccentColorTokens,
   serializeCssFontName,
   THEME_PREFERENCE_FIELD,
@@ -59,6 +72,7 @@ export {
   UI_FONT_VARIABLE,
   type AccentColorPreference,
   type AccentColorPreset,
+  type ReducedMotionPreference,
   type ThemePreference,
   type ThemeSettings,
 } from "./theme-settings.ts";
@@ -75,6 +89,8 @@ export interface Config {
   codeFont: Volatile<string>;
   /** Accent color preset id or custom `#rrggbb` hex. */
   accentColor: Volatile<AccentColorPreference>;
+  /** In-app reduced-motion preference. */
+  reducedMotion: Volatile<ReducedMotionPreference>;
 }
 
 /** Live theme and typography preferences. */
@@ -107,6 +123,10 @@ export const Config = z.object({
     .pattern(ACCENT_COLOR_PATTERN)
     .default(DEFAULT_ACCENT_COLOR)
     .volatile() as unknown as z<Volatile<AccentColorPreference>>,
+  reducedMotion: z
+    .union([...REDUCED_MOTION_PREFERENCES])
+    .default(DEFAULT_REDUCED_MOTION)
+    .volatile(),
 });
 
 /** Supply the current palette before browser plugins start.
@@ -127,6 +147,7 @@ export function apply(ctx: Context, config: Config): void {
           config.uiFont.get(),
           config.codeFont.get(),
           config.accentColor.get(),
+          config.reducedMotion.get(),
         ),
       );
     },

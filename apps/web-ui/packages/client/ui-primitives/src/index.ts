@@ -97,6 +97,12 @@ export type { TagTone } from "./Tag.tsx";
 export { Pill } from "./Pill.tsx";
 export { StateDot } from "./StateDot.tsx";
 export type { StateDotState } from "./StateDot.tsx";
+export {
+  OFFSCREEN_ANIMATION_ATTRIBUTE,
+  REDUCED_MOTION_ATTRIBUTE,
+  isReducedMotionActive,
+  observeOffscreenAnimation,
+} from "./offscreen-animation.ts";
 export { ConnectionIndicator } from "./ConnectionIndicator.tsx";
 export type { ConnectionIndicatorState } from "./ConnectionIndicator.tsx";
 export { PathLabel } from "./PathLabel.tsx";

@@ -14,13 +14,18 @@ import {
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
+  DEFAULT_REDUCED_MOTION,
   DEFAULT_UI_FONT,
   normalizeAccentColor,
   normalizeFontName,
+  normalizeReducedMotion,
+  REDUCED_MOTION_ATTRIBUTE,
+  REDUCED_MOTION_SOURCE_ATTRIBUTE,
   resolveAccentColorTokens,
   UI_FONT_OVERRIDE_VARIABLE,
   UI_FONT_VARIABLE,
   type AccentColorPreference,
+  type ReducedMotionPreference,
   type ThemePreference,
 } from "./theme-settings.ts";
 
@@ -47,13 +52,27 @@ function bootThemeBodyScript(
   uiFont: string,
   codeFont: string,
   accentColor: AccentColorPreference,
+  reducedMotion: ReducedMotionPreference,
 ): string {
   const normalizedUiFont = normalizeFontName(uiFont);
   const normalizedCodeFont = normalizeFontName(codeFont);
   const normalizedAccent = normalizeAccentColor(accentColor);
+  const normalizedReducedMotion = normalizeReducedMotion(reducedMotion);
   const uiStack = buildUiFontFamilyStack(normalizedUiFont);
   const codeStack = buildCodeFontFamilyStack(normalizedCodeFont);
   const extraLines: string[] = [];
+  if (normalizedReducedMotion !== DEFAULT_REDUCED_MOTION) {
+    extraLines.push(
+      `  document.documentElement.setAttribute(${safeScriptJson(REDUCED_MOTION_SOURCE_ATTRIBUTE)}, ${safeScriptJson(normalizedReducedMotion)})`,
+      `  document.documentElement.setAttribute(${safeScriptJson(REDUCED_MOTION_ATTRIBUTE)}, '')`,
+    );
+  } else {
+    extraLines.push(
+      `  document.documentElement.setAttribute(${safeScriptJson(REDUCED_MOTION_SOURCE_ATTRIBUTE)}, 'system')`,
+      `  const systemReducedMotion = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches`,
+      `  document.documentElement.toggleAttribute(${safeScriptJson(REDUCED_MOTION_ATTRIBUTE)}, systemReducedMotion)`,
+    );
+  }
   if (uiStack !== undefined) {
     extraLines.push(
       `  document.documentElement.dataset.dshUiFont = ${safeScriptJson(normalizedUiFont)}`,
@@ -106,13 +125,14 @@ export function bootThemeInjections(
   uiFont: string = DEFAULT_UI_FONT,
   codeFont: string = DEFAULT_CODE_FONT,
   accentColor: AccentColorPreference = DEFAULT_ACCENT_COLOR,
+  reducedMotion: ReducedMotionPreference = DEFAULT_REDUCED_MOTION,
 ): IndexInjection[] {
   return [
     { kind: "style", text: bootThemeStyle(preference) },
     {
       kind: "script",
       placement: "body",
-      text: bootThemeBodyScript(preference, fontSize, uiFont, codeFont, accentColor),
+      text: bootThemeBodyScript(preference, fontSize, uiFont, codeFont, accentColor, reducedMotion),
     },
   ];
 }

@@ -98,6 +98,11 @@
   }
 }
 
+.loading[data-dsh-offscreen="true"] .spinner,
+:global(html[data-ds-reduced-motion]) .spinner {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation: none;

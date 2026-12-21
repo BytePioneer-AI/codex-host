@@ -190,6 +190,16 @@
   }
 }
 
+.summary [data-thread-tree-activity="running"][data-dsh-offscreen="true"],
+:global(html[data-ds-reduced-motion]) .summary [data-thread-tree-activity="running"] {
+  animation: none;
+}
+
+:global(html[data-ds-reduced-motion]) .moreChildren,
+:global(html[data-ds-reduced-motion]) .summary {
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .moreChildren,
   .summary {

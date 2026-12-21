@@ -53,6 +53,12 @@ const RAIL_INSET_PX = 6;
 const FADE_PX = 40;
 
 function preferredScrollBehavior(): "auto" | "smooth" {
+  if (
+    typeof document !== "undefined" &&
+    document.documentElement?.hasAttribute("data-ds-reduced-motion")
+  ) {
+    return "auto";
+  }
   return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
     ? "auto"
     : "smooth";

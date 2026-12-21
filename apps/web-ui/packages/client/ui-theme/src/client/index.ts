@@ -24,11 +24,14 @@ import type { FontFamilyRowInjected } from "./FontFamilyRow.tsx";
 import { FontFamilyRow } from "./FontFamilyRow.tsx";
 import type { FontSizeRowInjected } from "./FontSizeRow.tsx";
 import { FontSizeRow } from "./FontSizeRow.tsx";
+import type { ReducedMotionRowInjected } from "./ReducedMotionRow.tsx";
+import { ReducedMotionRow } from "./ReducedMotionRow.tsx";
 import {
   createAccentColorRowStore,
   createAppearanceRowStore,
   createFontFamilyRowStore,
   createFontSizeRowStore,
+  createReducedMotionRowStore,
 } from "./settings-store.ts";
 import { installThemeStyles } from "./styles.ts";
 import { en, zh, type ThemeKey } from "./locales.ts";
@@ -41,20 +44,26 @@ import {
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
+  DEFAULT_REDUCED_MOTION,
   DEFAULT_UI_FONT,
   FONT_SIZE_FIELD,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  isReducedMotionPreference,
   isThemePreference,
   normalizeAccentColor,
   normalizeFontName,
+  normalizeReducedMotion,
   parseAccentColorInput,
   parseFontNameInput,
+  REDUCED_MOTION_FIELD,
+  REDUCED_MOTION_SOURCE_ATTRIBUTE,
   resolveAccentColorTokens,
   THEME_PREFERENCE_FIELD,
   THEME_SETTINGS_NAMESPACE,
   UI_FONT_FIELD,
   type AccentColorPreference,
+  type ReducedMotionPreference,
   type ThemePreference,
   type ThemeSettings,
 } from "../theme-settings.ts";
@@ -64,15 +73,21 @@ export type { AppearanceRowComponentProps, AppearanceRowInjected } from "./Appea
 export type { FontFamilyRowComponentProps, FontFamilyRowInjected } from "./FontFamilyRow.tsx";
 export type { FontSizeRowComponentProps, FontSizeRowInjected } from "./FontSizeRow.tsx";
 export type {
+  ReducedMotionRowComponentProps,
+  ReducedMotionRowInjected,
+} from "./ReducedMotionRow.tsx";
+export type {
   AccentColorRowState,
   AppearanceRowState,
   FontFamilyRowState,
   FontSizeRowState,
+  ReducedMotionRowState,
 } from "./settings-store.ts";
 export type { ThemeKey } from "./locales.ts";
 export type {
   AccentColorPreference,
   AccentColorPreset,
+  ReducedMotionPreference,
   ThemePreference,
   ThemeSettings,
 } from "../theme-settings.ts";
@@ -130,6 +145,10 @@ export interface ThemeSnapshot {
   codeFont: string;
   /** Persisted accent color preset id or custom `#rrggbb` hex. */
   accentColor: AccentColorPreference;
+  /** Persisted in-app reduced-motion preference (`system` or `reduce`). */
+  reducedMotion: ReducedMotionPreference;
+  /** Resolved reduced-motion flag (`true` when forced or OS prefers-reduced-motion matches). */
+  resolvedReducedMotion: boolean;
   /** Resolved CSS value for `--dsw-font-family`, or `undefined` for base default. */
   uiFontFamily: string | undefined;
   /** Resolved CSS value for `--ds-font-family-code`, or `undefined` for base default. */
@@ -301,9 +320,11 @@ export class ThemeRuntime {
   private uiFont: string = bootstrapFont("dshUiFont", DEFAULT_UI_FONT);
   private codeFont: string = bootstrapFont("dshCodeFont", DEFAULT_CODE_FONT);
   private accentColor: AccentColorPreference = bootstrapAccentColor();
+  private reducedMotion: ReducedMotionPreference = bootstrapReducedMotion();
   private revision = 0;
   private snapshot: ThemeSnapshot;
   private readonly media: MediaQueryList | undefined;
+  private readonly reducedMotionMedia: MediaQueryList | undefined;
   /** Override layers by source; seq (monotonic) is the stacking order. */
   private readonly overrides = new Map<string, { seq: number; tokens: ThemeTokenOverrides }>();
   private overrideSeq = 0;
@@ -320,6 +341,10 @@ export class ThemeRuntime {
     // Non-browser runs (node e2e booting the client tree) have no matchMedia.
     this.media =
       typeof matchMedia === "undefined" ? undefined : matchMedia("(prefers-color-scheme: dark)");
+    this.reducedMotionMedia =
+      typeof matchMedia === "undefined"
+        ? undefined
+        : matchMedia("(prefers-reduced-motion: reduce)");
     this.snapshot = this.buildSnapshot();
     if (this.media !== undefined) {
       const media = this.media;
@@ -333,6 +358,19 @@ export class ThemeRuntime {
           media.removeEventListener("change", onChange);
         };
       }, "ui-theme: prefers-color-scheme listener");
+    }
+    if (this.reducedMotionMedia !== undefined) {
+      const motionMedia = this.reducedMotionMedia;
+      const onMotionChange = (): void => {
+        if (this.reducedMotion !== "system") return;
+        this.publish();
+      };
+      ctx.effect(() => {
+        motionMedia.addEventListener("change", onMotionChange);
+        return () => {
+          motionMedia.removeEventListener("change", onMotionChange);
+        };
+      }, "ui-theme: prefers-reduced-motion listener");
     }
     ctx.effect(
       () =>
@@ -444,6 +482,20 @@ export class ThemeRuntime {
     this.publish();
   }
 
+  /**
+   * Change the in-app reduced-motion preference (`system` or `reduce`).
+   * @param value - supported reduced-motion preference.
+   */
+  setReducedMotion(value: ReducedMotionPreference): void {
+    if (!isReducedMotionPreference(value)) {
+      throw new Error(`invalid reduced motion preference: ${JSON.stringify(value)}`);
+    }
+    if (this.reducedMotion === value) return;
+    this.reducedMotion = value;
+    void this.host.set(REDUCED_MOTION_FIELD, value);
+    this.publish();
+  }
+
   /** Adopt the scope's accepted durable preference without writing it back. */
   private adopt(): void {
     const section = this.host.getSnapshot().value;
@@ -451,12 +503,14 @@ export class ThemeRuntime {
     const nextUiFont = normalizeFontName(section.uiFont);
     const nextCodeFont = normalizeFontName(section.codeFont);
     const nextAccentColor = normalizeAccentColor(section.accentColor);
+    const nextReducedMotion = normalizeReducedMotion(section.reducedMotion);
     if (
       this.preference === section.preference &&
       this.fontSize === section.fontSize &&
       this.uiFont === nextUiFont &&
       this.codeFont === nextCodeFont &&
-      this.accentColor === nextAccentColor
+      this.accentColor === nextAccentColor &&
+      this.reducedMotion === nextReducedMotion
     ) {
       return;
     }
@@ -465,6 +519,7 @@ export class ThemeRuntime {
     this.uiFont = nextUiFont;
     this.codeFont = nextCodeFont;
     this.accentColor = nextAccentColor;
+    this.reducedMotion = nextReducedMotion;
     this.publish();
   }
 
@@ -533,12 +588,17 @@ export class ThemeRuntime {
     const active = this.themes.find((t) => t.id === resolvedId);
     /* v8 ignore next 2 -- needs a registry without light/dark, which register()/dispose() cannot produce */
     if (active === undefined) throw new Error(`theme registry lost "${resolvedId}"`);
+    const resolvedReducedMotion =
+      this.reducedMotion === "reduce" ||
+      (this.reducedMotion === "system" && this.reducedMotionMedia?.matches === true);
     return Object.freeze({
       preference: this.preference,
       fontSize: this.fontSize,
       uiFont: this.uiFont,
       codeFont: this.codeFont,
       accentColor: this.accentColor,
+      reducedMotion: this.reducedMotion,
+      resolvedReducedMotion,
       uiFontFamily: buildUiFontFamilyStack(this.uiFont),
       codeFontFamily: buildCodeFontFamilyStack(this.codeFont),
       active: this.composeActive(active),
@@ -605,6 +665,18 @@ function bootstrapAccentColor(): AccentColorPreference {
   /* v8 ignore next -- needs a documentless run */
   if (typeof document === "undefined") return DEFAULT_ACCENT_COLOR;
   return normalizeAccentColor(document.documentElement.dataset.dshAccentColor);
+}
+
+/**
+ * Read the reduced-motion preference stamped onto `documentElement` by the boot
+ * script before any plugin ran so initial snapshots match first paint.
+ */
+function bootstrapReducedMotion(): ReducedMotionPreference {
+  /* v8 ignore next -- needs a documentless run */
+  if (typeof document === "undefined") return DEFAULT_REDUCED_MOTION;
+  return normalizeReducedMotion(
+    document.documentElement.getAttribute(REDUCED_MOTION_SOURCE_ATTRIBUTE),
+  );
 }
 
 /**
@@ -679,11 +751,14 @@ export function apply(ctx: ClientContext): void {
   let fontSizeBound: BoundActions<typeof fontSizeStore> | undefined;
   const fontsStore = createFontFamilyRowStore();
   let fontsBound: BoundActions<typeof fontsStore> | undefined;
+  const reducedMotionStore = createReducedMotionRowStore();
+  let reducedMotionBound: BoundActions<typeof reducedMotionStore> | undefined;
   const sync = (snapshot: ThemeSnapshot): void => {
     bound?.sync(snapshot.preference, snapshot.revision);
     accentBound?.sync(snapshot.accentColor, snapshot.revision);
     fontSizeBound?.sync(snapshot.fontSize, snapshot.revision);
     fontsBound?.sync(snapshot.uiFont, snapshot.codeFont, snapshot.revision);
+    reducedMotionBound?.sync(snapshot.reducedMotion, snapshot.revision);
   };
   ctx.on("theme/change", sync);
   const injected = (actions: BoundActions<typeof store>): AppearanceRowInjected => {
@@ -780,6 +855,31 @@ export function apply(ctx: ClientContext): void {
         inject: fontsInjected,
       },
       FontFamilyRow,
+    ),
+  );
+
+  const reducedMotionInjected = (
+    actions: BoundActions<typeof reducedMotionStore>,
+  ): ReducedMotionRowInjected => {
+    reducedMotionBound = actions;
+    sync(theme.getTheme());
+    return {
+      setReducedMotion: (value) => {
+        theme.setReducedMotion(value);
+      },
+    };
+  };
+  ctx.slots.inject("settings.general.item", () =>
+    ctx.slots.register(
+      {
+        name: "settings.general.item",
+        id: "reduced-motion",
+        order: 12.5,
+        store: reducedMotionStore,
+        locale: SETTINGS_NS,
+        inject: reducedMotionInjected,
+      },
+      ReducedMotionRow,
     ),
   );
 }

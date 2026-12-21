@@ -6,6 +6,7 @@ import type {
 import {
   IconLoadingOutlineRegular,
   IconRefreshOutlineRegular,
+  observeOffscreenAnimation,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { ImageLightbox, routeAnnotatedFileToComposer } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ImageLightboxLabels } from "@deepseek-ai/dsh-client-ui-primitives";
@@ -398,7 +399,11 @@ export function MessageImage({
         }}
       >
         {src === null ? (
-          <span className={css.loading} aria-hidden={loadingThumbnail || undefined}>
+          <span
+            ref={loadingThumbnail ? observeOffscreenAnimation : undefined}
+            className={css.loading}
+            aria-hidden={loadingThumbnail || undefined}
+          >
             {loadingThumbnail ? (
               <IconLoadingOutlineRegular className={css.spinner} />
             ) : (

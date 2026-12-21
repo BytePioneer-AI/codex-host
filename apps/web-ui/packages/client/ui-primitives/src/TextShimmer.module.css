@@ -96,6 +96,19 @@
   }
 }
 
+.root[data-dsh-offscreen="true"] .decoration,
+:global(html[data-ds-reduced-motion]) .decoration {
+  display: none;
+}
+
+.root[data-dsh-offscreen="true"] .sweep,
+.root[data-dsh-offscreen="true"] .highlight,
+:global(html[data-ds-reduced-motion]) .sweep,
+:global(html[data-ds-reduced-motion]) .highlight {
+  animation: none;
+  will-change: auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .decoration {
     display: none;
@@ -104,5 +117,6 @@
   .sweep,
   .highlight {
     animation: none;
+    will-change: auto;
   }
 }

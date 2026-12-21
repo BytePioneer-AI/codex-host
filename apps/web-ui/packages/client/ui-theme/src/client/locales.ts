@@ -47,6 +47,12 @@ export const zh = {
   "fonts.denied": "未获得字体读取权限，可直接输入字体名",
   "fonts.scanFailed": "扫描本机字体失败，可直接输入字体名",
   "fonts.invalid": "请输入单个有效的本机字体名称",
+  "reducedMotion.title": "减少动态效果",
+  "reducedMotion.description":
+    "用静态状态指示替代旋转、呼吸与扫光动画，降低常驻前台时的 CPU / GPU 占用",
+  "reducedMotion.ariaLabel": "减少动态效果",
+  "reducedMotion.system": "跟随系统",
+  "reducedMotion.reduce": "静态模式",
 } satisfies Record<string, string>;
 
 /** The settings.theme namespace key union. */
@@ -99,4 +105,10 @@ export const en = {
   "fonts.denied": "Font permission denied — type a font name",
   "fonts.scanFailed": "Failed to scan local fonts — type a font name",
   "fonts.invalid": "Enter a single valid local font name",
+  "reducedMotion.title": "Reduce motion",
+  "reducedMotion.description":
+    "Replace spinning and breathing animations with static indicators to cut idle CPU and GPU usage",
+  "reducedMotion.ariaLabel": "Reduce motion",
+  "reducedMotion.system": "System",
+  "reducedMotion.reduce": "Static",
 } satisfies Record<ThemeKey, string>;

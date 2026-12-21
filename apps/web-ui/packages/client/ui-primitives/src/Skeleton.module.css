@@ -33,6 +33,12 @@
   }
 }
 
+.root[data-dsh-offscreen="true"]::after,
+:global(html[data-ds-reduced-motion]) .root::after {
+  animation: none;
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .root::after {
     animation: none;

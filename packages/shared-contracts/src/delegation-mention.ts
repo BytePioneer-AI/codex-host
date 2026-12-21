@@ -508,8 +508,9 @@ export function stripDelegationMentions(text: string): DelegationMentionRewrite 
 /**
  * Harness command carrier. Selecting a command in the `#` menu inserts it as a
  * native agent mention chip instead of literal `/command` text, which would
- * open Desktop's own `/` menu. The Host restores it to a leading
- * invocation before native input routing or External Harness command matching.
+ * open Desktop's own `/` menu. The Host restores `$skill` carriers in place and
+ * moves `/command` carriers to a leading invocation before native input routing
+ * or External Harness command matching.
  */
 export const HARNESS_COMMAND_MENTION_PATH_PREFIX = "subagent://codexhost-command.";
 
@@ -607,35 +608,54 @@ export function harnessCommandReferences(text: string): HarnessCommandReference[
   return references;
 }
 
+function restoreHarnessSkillMentions(text: string): string {
+  const references = harnessCommandReferences(text).filter((reference) =>
+    reference.invocation.startsWith("$"),
+  );
+  if (!references.length) return text;
+  let restored = "";
+  let cursor = 0;
+  for (const reference of references) {
+    restored += text.slice(cursor, reference.start) + reference.invocation;
+    cursor = reference.end;
+  }
+  return restored + text.slice(cursor);
+}
+
 /**
- * Move the first command carrier to the front as `/command` or `$skill`, keeping
- * the rest of the text as its arguments. Other command carriers are dropped. Text
- * without a carrier is returned unchanged.
+ * Restore every native Skill carrier (`$skill`) in place. Move the first
+ * remaining command carrier to the front as `/command`, keeping the rest of the
+ * text as its arguments. Other command carriers are dropped. Text without a
+ * carrier is returned unchanged.
  */
 export function restoreHarnessCommandMentions(text: string): string {
-  const references = harnessCommandReferences(text);
+  const restoredSkills = restoreHarnessSkillMentions(text);
+  const references = harnessCommandReferences(restoredSkills);
   const first = references[0];
-  if (!first) return text;
+  if (!first) return restoredSkills;
   let rest = "";
   let cursor = 0;
   for (const reference of references) {
     let beforeStart = reference.start;
     while (
       beforeStart > cursor &&
-      (text[beforeStart - 1] === " " || text[beforeStart - 1] === "\t")
+      (restoredSkills[beforeStart - 1] === " " || restoredSkills[beforeStart - 1] === "\t")
     ) {
       beforeStart--;
     }
     let afterEnd = reference.end;
-    while (afterEnd < text.length && (text[afterEnd] === " " || text[afterEnd] === "\t")) {
+    while (
+      afterEnd < restoredSkills.length &&
+      (restoredSkills[afterEnd] === " " || restoredSkills[afterEnd] === "\t")
+    ) {
       afterEnd++;
     }
-    rest += text.slice(cursor, beforeStart);
+    rest += restoredSkills.slice(cursor, beforeStart);
     // Normalize only the separator left by this chip, not argument whitespace.
     if (beforeStart < reference.start || afterEnd > reference.end) rest += " ";
     cursor = afterEnd;
   }
-  rest += text.slice(cursor);
+  rest += restoredSkills.slice(cursor);
   const argumentsText = rest.trim();
   return argumentsText ? `${first.invocation} ${argumentsText}` : first.invocation;
 }

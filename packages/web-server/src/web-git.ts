@@ -8,7 +8,7 @@
 import { execFile } from "node:child_process";
 import { lstat, open, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import {
   WEB_GIT_ERROR_CODES,
   WEB_GIT_METHODS,
@@ -25,6 +25,7 @@ import {
   webGitPullParamsSchema,
   webGitPushParamsSchema,
   webGitRemoveRepoParamsSchema,
+  webGitRemoveWorktreeParamsSchema,
   webGitReposParamsSchema,
   webGitStageParamsSchema,
   webGitStashListParamsSchema,
@@ -68,6 +69,7 @@ export interface WebGitWorkspaceResolver {
 
 export interface WebGitOptions {
   readonly dataDir?: DataDir | undefined;
+  readonly environment?: NodeJS.ProcessEnv | undefined;
   readonly readTimeoutMs?: number | undefined;
   readonly networkTimeoutMs?: number | undefined;
   readonly maxDiffLines?: number | undefined;
@@ -190,6 +192,42 @@ function sanitizeGitOutput(raw: string, maxLength = 1_200): string {
 function isInsideRoot(root: string, candidate: string): boolean {
   const rel = relative(root, candidate);
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
+}
+
+function normalizePathKey(p: string): string {
+  const resolved = resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isWithinManagedPool(candidateKey: string, rootKey: string): boolean {
+  const rel = relative(rootKey, candidateKey);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+  return rel.split(sep).filter(Boolean).length >= 2;
+}
+
+/** True when `repoRoot` is a checkout inside one of CodexHost's managed worktree pools. */
+export function isManagedWorktreeRepoRoot(
+  repoRoot: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (!isAbsolute(repoRoot)) return false;
+  const key = normalizePathKey(repoRoot);
+  const explicit = environment.CODEXHOST_WORKTREES_DIR;
+  if (explicit && isWithinManagedPool(key, normalizePathKey(explicit))) return true;
+  const dataDir = environment.CODEXHOST_DATA_DIR || join(homedir(), ".codexhost");
+  if (isWithinManagedPool(key, normalizePathKey(join(dataDir, "worktrees")))) return true;
+  const parsed = parse(repoRoot);
+  const remainder = repoRoot.slice(parsed.root.length);
+  const segments = remainder
+    .split(process.platform === "win32" ? /[\\/]+/u : /\/+/u)
+    .filter(Boolean)
+    .map((segment) => segment.toLowerCase());
+  for (let i = 0; i < segments.length; i += 1) {
+    if (segments[i] === ".codexhost-worktrees" && segments.length - i >= 3) return true;
+    if (segments[i] === ".codexhost" && segments[i + 1] === "worktrees" && segments.length - i >= 4)
+      return true;
+  }
+  return false;
 }
 
 function countLines(text: string): number {
@@ -622,6 +660,7 @@ export function disabledReadHooksPath(platform: NodeJS.Platform = process.platfo
 
 export class WebGit {
   private readonly dataDir: DataDir | undefined;
+  private readonly environment: NodeJS.ProcessEnv;
   private readonly readTimeoutMs: number;
   private readonly networkTimeoutMs: number;
   private readonly maxDiffLines: number;
@@ -642,6 +681,7 @@ export class WebGit {
     options: WebGitOptions = {},
   ) {
     this.dataDir = options.dataDir;
+    this.environment = options.environment ?? process.env;
     this.readTimeoutMs = options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
     this.networkTimeoutMs = options.networkTimeoutMs ?? DEFAULT_NETWORK_TIMEOUT_MS;
     this.maxDiffLines = options.maxDiffLines ?? DEFAULT_MAX_DIFF_LINES;
@@ -674,6 +714,9 @@ export class WebGit {
     );
     bind(WEB_GIT_METHODS.removeRepo, webGitRemoveRepoParamsSchema, (p, ctx) =>
       this.removeRepo(p.sessionId, p.repoPath, ctx.signal),
+    );
+    bind(WEB_GIT_METHODS.removeWorktree, webGitRemoveWorktreeParamsSchema, (p, ctx) =>
+      this.removeWorktree(p, ctx.signal),
     );
     bind(WEB_GIT_METHODS.status, webGitStatusParamsSchema, (p, ctx) =>
       this.status(p.sessionId, ctx.signal, p.repoPath),
@@ -1202,6 +1245,10 @@ export class WebGit {
         const parentName = basename(dirname(item.repoRoot));
         if (parentName) finalName = `${parentName}/${name}`;
       }
+      const managedWorktree =
+        item.isMainWorktree !== true &&
+        (item.kind === "worktree" || item.kind === "current") &&
+        isManagedWorktreeRepoRoot(item.repoRoot, this.environment);
       return {
         repoRoot: item.repoRoot,
         name: finalName,
@@ -1211,6 +1258,7 @@ export class WebGit {
         ...(item.detached === undefined ? {} : { detached: item.detached }),
         ...(item.headSha ? { headSha: item.headSha } : {}),
         ...(item.isMainWorktree === undefined ? {} : { isMainWorktree: item.isMainWorktree }),
+        ...(managedWorktree ? { managedWorktree: true } : {}),
         canWrite: true,
         removable: item.removable,
       };
@@ -1328,6 +1376,115 @@ export class WebGit {
     this.allowedReposCache.delete(`${sessionId}\0${ws.workspaceRoot}`);
     this.discoverInFlight.delete(sessionId);
     return this.discoverRepos(sessionId, signal);
+  }
+
+  async removeWorktree(
+    params: {
+      readonly sessionId: string;
+      readonly repoPath: string;
+      readonly force?: boolean | undefined;
+    },
+    signal?: AbortSignal,
+  ): Promise<WebGitReposResult> {
+    const ws = await this.resolveCanonicalWorkspace(params.sessionId, signal);
+    if (ws.kind === "remote") {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.remoteUnsupported,
+        "Git operations are not supported for remote peer sessions.",
+      );
+    }
+    if (ws.kind === "no-workspace") {
+      throw new RpcError(WEB_GIT_ERROR_CODES.notRepo, "Current session has no local workspace.");
+    }
+
+    const trimmed = params.repoPath.trim();
+    if (!trimmed || CONTROL_CHAR_PATTERN.test(trimmed)) {
+      throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Invalid worktree path.");
+    }
+
+    const discovered = await this.computeDiscoverRepos(params.sessionId, signal);
+    let targetCanonical: string;
+    try {
+      targetCanonical = await realpath(trimmed);
+    } catch {
+      targetCanonical = resolve(trimmed);
+    }
+    const targetKey = normalizePathKey(targetCanonical);
+    const repo = discovered.repos.find((entry) => normalizePathKey(entry.repoRoot) === targetKey);
+    if (!repo) {
+      throw new RpcError(WEB_GIT_ERROR_CODES.invalidPath, "Worktree is not in this workspace.");
+    }
+    if (repo.kind !== "worktree" || repo.isMainWorktree === true) {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.invalidRequest,
+        "Only linked worktrees outside the active checkout can be removed.",
+      );
+    }
+    if (repo.managedWorktree !== true) {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.invalidRequest,
+        "Only CodexHost-managed worktrees can be cleaned up from the Git panel.",
+      );
+    }
+    if (
+      normalizePathKey(ws.workspaceRoot) === targetKey ||
+      isInsideRoot(targetCanonical, ws.workspaceRoot)
+    ) {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.invalidRequest,
+        "Cannot remove the active session's current worktree.",
+      );
+    }
+
+    const listed = await this.execGit(targetCanonical, ["worktree", "list", "--porcelain"], {
+      mode: "read",
+      signal,
+      allowNonZero: true,
+    });
+    const entries =
+      listed.exitCode === 0 ? parseWorktreeListPorcelain(listed.stdout.toString("utf8")) : [];
+    const mainEntry = entries.find((entry) => entry.isMainWorktree) ?? entries[0];
+    if (!mainEntry?.path) {
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.commandFailed,
+        "Cannot determine main Git repository for worktree removal.",
+      );
+    }
+    const mainRoot = await realpath(mainEntry.path).catch(() => resolve(mainEntry.path));
+    const args = params.force
+      ? ["worktree", "remove", "--force", "--", targetCanonical]
+      : ["worktree", "remove", "--", targetCanonical];
+    const removed = await this.execGit(mainRoot, args, {
+      mode: "write",
+      signal,
+      allowNonZero: true,
+    });
+    if (removed.exitCode !== 0) {
+      const stderr = sanitizeGitOutput(removed.stderr, 800);
+      if (
+        !params.force &&
+        /contains modified or untracked files|--force|use -f|submodules/iu.test(stderr)
+      ) {
+        throw new RpcError(
+          WEB_GIT_ERROR_CODES.worktreeDirty,
+          "Worktree has uncommitted or untracked changes. Confirm force removal to discard them.",
+        );
+      }
+      throw new RpcError(
+        WEB_GIT_ERROR_CODES.commandFailed,
+        stderr || "Failed to remove Git worktree.",
+      );
+    }
+
+    await this.execGit(mainRoot, ["worktree", "prune"], {
+      mode: "write",
+      signal,
+      allowNonZero: true,
+    }).catch(() => undefined);
+
+    this.allowedReposCache.delete(`${params.sessionId}\0${ws.workspaceRoot}`);
+    this.discoverInFlight.delete(params.sessionId);
+    return this.discoverRepos(params.sessionId, signal);
   }
 
   private async resolveRepoRoot(

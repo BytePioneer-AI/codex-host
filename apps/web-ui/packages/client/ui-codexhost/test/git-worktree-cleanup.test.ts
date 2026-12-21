@@ -1,0 +1,169 @@
+import { describe, expect, it, vi } from "vitest";
+import { ApiError, type GitApi } from "../src/client/git/git-api.ts";
+import { GitWorkbenchStore } from "../src/client/git/git-store.ts";
+import { en, zh } from "../src/client/git/git-locales.ts";
+import {
+  WEB_GIT_ERROR_CODES,
+  type GitRepoDescriptor,
+  type WebGitReposResult,
+  type WebGitStatusResult,
+} from "../src/client/git/git-workbench-types.ts";
+
+function makeRepo(overrides: Partial<GitRepoDescriptor> = {}): GitRepoDescriptor {
+  return {
+    repoRoot: "/repo",
+    name: "repo",
+    displayPath: "/repo",
+    kind: "current",
+    branch: "main",
+    detached: false,
+    headSha: "1234567890abcdef",
+    isMainWorktree: true,
+    canWrite: true,
+    removable: false,
+    ...overrides,
+  };
+}
+
+function makeStatus(repoRoot = "/repo"): WebGitStatusResult {
+  return {
+    isGitRepo: true,
+    repoRoot,
+    branch: "main",
+    detached: false,
+    headSha: "1234567890abcdef",
+    staged: [],
+    unstaged: [],
+    conflicted: [],
+    stagedTotals: { additions: 0, deletions: 0 },
+    unstagedTotals: { additions: 0, deletions: 0 },
+    canWrite: true,
+  };
+}
+
+function createStoreApi(overrides: Partial<GitApi> = {}): GitApi {
+  const mainRepo = makeRepo();
+  const managedWt = makeRepo({
+    repoRoot: "/home/user/.codexhost/worktrees/repo-abc/feat-demo",
+    name: "feat-demo",
+    displayPath: "~/.codexhost/worktrees/repo-abc/feat-demo",
+    kind: "worktree",
+    branch: "feat/demo",
+    isMainWorktree: false,
+    managedWorktree: true,
+  });
+  return {
+    repos: vi.fn(async (): Promise<WebGitReposResult> => ({
+      workspaceRoot: "/repo",
+      repos: [mainRepo, managedWt],
+      defaultRepoRoot: "/repo",
+    })),
+    addRepo: vi.fn(async () => ({ workspaceRoot: "/repo", repos: [mainRepo] })),
+    removeRepo: vi.fn(async () => ({ workspaceRoot: "/repo", repos: [mainRepo] })),
+    removeWorktree: vi.fn(async () => ({
+      workspaceRoot: "/repo",
+      repos: [mainRepo],
+      defaultRepoRoot: "/repo",
+    })),
+    status: vi.fn(async (params) => makeStatus(params.repoPath ?? "/repo")),
+    diff: vi.fn(async () => ({
+      path: "a.ts",
+      status: "modified",
+      scope: "unstaged",
+      binary: false,
+      tooLarge: false,
+      totalLines: 1,
+      additions: 1,
+      deletions: 0,
+      patch: "",
+    })),
+    log: vi.fn(async () => ({ commits: [], hasMore: false })),
+    commitFiles: vi.fn(async () => ({
+      sha: "1234567",
+      shortSha: "1234567",
+      subject: "init",
+      authorName: "Test",
+      authoredAt: "2026-01-01T00:00:00Z",
+      files: [],
+    })),
+    branches: vi.fn(async () => ({
+      current: "main",
+      detached: false,
+      local: [{ name: "main", current: true }],
+      remote: [],
+    })),
+    stage: vi.fn(async () => ({ ok: true as const })),
+    unstage: vi.fn(async () => ({ ok: true as const })),
+    discard: vi.fn(async () => ({ ok: true as const })),
+    applyPatch: vi.fn(async () => ({ ok: true as const })),
+    commit: vi.fn(async () => ({ sha: "1234567", summary: "init" })),
+    push: vi.fn(async () => ({ output: "" })),
+    pull: vi.fn(async () => ({ output: "" })),
+    checkout: vi.fn(async () => ({ branch: "main" })),
+    stashList: vi.fn(async () => ({ entries: [] })),
+    stashPush: vi.fn(async () => ({ ok: true as const })),
+    stashApply: vi.fn(async () => ({ ok: true as const })),
+    stashPop: vi.fn(async () => ({ ok: true as const })),
+    stashDrop: vi.fn(async () => ({ ok: true as const })),
+    abortOperation: vi.fn(async () => ({ ok: true as const })),
+    ...overrides,
+  };
+}
+
+describe("GitWorkbenchStore managed worktree cleanup", () => {
+  it("removes a managed worktree, prunes stale repo state, and falls back activeRepoRoot", async () => {
+    const wtRoot = "/home/user/.codexhost/worktrees/repo-abc/feat-demo";
+    const api = createStoreApi();
+    const store = new GitWorkbenchStore({ api, storage: null });
+
+    await store.refreshStatus("s1");
+    store.setActiveRepo("s1", wtRoot);
+    expect(store.getSnapshot("s1").activeRepoRoot).toBe(wtRoot);
+
+    const outcome = await store.removeWorktree("s1", wtRoot);
+    expect(outcome).toEqual({ ok: true });
+    expect(api.removeWorktree).toHaveBeenCalledWith({ sessionId: "s1", repoPath: wtRoot });
+    expect(store.getSnapshot("s1").repos).toHaveLength(1);
+    expect(store.getSnapshot("s1").activeRepoRoot).toBe("/repo");
+  });
+
+  it("returns dirty outcome without error banner on git/worktree-dirty, then succeeds with force", async () => {
+    const wtRoot = "/home/user/.codexhost/worktrees/repo-abc/feat-demo";
+    const removeWorktree = vi
+      .fn<GitApi["removeWorktree"]>()
+      .mockRejectedValueOnce(
+        new ApiError("Worktree has changes", WEB_GIT_ERROR_CODES.worktreeDirty),
+      )
+      .mockResolvedValueOnce({
+        workspaceRoot: "/repo",
+        repos: [makeRepo()],
+        defaultRepoRoot: "/repo",
+      });
+    const api = createStoreApi({ removeWorktree });
+    const store = new GitWorkbenchStore({ api, storage: null });
+
+    await store.refreshStatus("s1");
+    const first = await store.removeWorktree("s1", wtRoot, false);
+    expect(first).toEqual({ ok: false, dirty: true, message: "Worktree has changes" });
+    expect(store.getSnapshot("s1").notice).toBeUndefined();
+
+    const second = await store.removeWorktree("s1", wtRoot, true);
+    expect(second).toEqual({ ok: true });
+    expect(removeWorktree).toHaveBeenNthCalledWith(2, {
+      sessionId: "s1",
+      repoPath: wtRoot,
+      force: true,
+    });
+  });
+
+  it("keeps zh and en worktrees locale keys synchronized", () => {
+    const zhKeys = Object.keys(zh)
+      .filter((k) => k.startsWith("worktrees."))
+      .sort();
+    const enKeys = Object.keys(en)
+      .filter((k) => k.startsWith("worktrees."))
+      .sort();
+    expect(zhKeys.length).toBeGreaterThanOrEqual(10);
+    expect(enKeys).toEqual(zhKeys);
+  });
+});

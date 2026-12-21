@@ -885,6 +885,21 @@ export function GitWorkbench({
     [store, sessionId, t],
   );
 
+  const handleRemoveWorktree = useCallback(
+    async (repo: GitRepoDescriptor, force = false) => {
+      const outcome = await store.removeWorktree(sessionId, repo.repoRoot, force);
+      if (outcome.ok) {
+        store.showNotice(
+          sessionId,
+          "info",
+          t("worktrees.removedNotice", { name: repo.branch ?? repo.name }),
+        );
+      }
+      return outcome;
+    },
+    [store, sessionId, t],
+  );
+
   const handleDraftCommitMessageWithAi = useCallback(
     (repo?: GitRepoDescriptor) => {
       const prompt =
@@ -1335,6 +1350,7 @@ export function GitWorkbench({
           onActivateRepo={(repoRoot) => store.setActiveRepo(sessionId, repoRoot)}
           onOpenAddRepo={() => setAddRepoOpen(true)}
           onRemoveRepo={handleRemoveRepo}
+          onRemoveWorktree={handleRemoveWorktree}
           onRefresh={handleRefresh}
           onSelectFile={handleSelectWorkingFile}
           onStageFiles={(paths, repoRoot) => void store.stage(sessionId, paths, repoRoot)}

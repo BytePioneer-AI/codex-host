@@ -17,9 +17,11 @@ import {
   type GitRepoStashesState,
   type GitSessionState,
   type GitWorkbenchPreferences,
+  type RemoveWorktreeOutcome,
 } from "./git-initial-state.ts";
-import type {
-  GitApplyPatchMode,
+import {
+  WEB_GIT_ERROR_CODES,
+  type GitApplyPatchMode,
   GitCommitNode,
   GitDiffMode,
   GitDiffTarget,
@@ -46,6 +48,7 @@ export {
   type GitRepoStashesState,
   type GitSessionState,
   type GitWorkbenchPreferences,
+  type RemoveWorktreeOutcome,
 };
 
 export interface GitStoreOptions {
@@ -796,59 +799,67 @@ export class GitWorkbenchStore {
     }
   }
 
+  private applyRepoListUpdate(
+    sessionId: string,
+    result: WebGitReposResult,
+    removedRepoPath: string,
+  ): void {
+    const latest = this.ensureRecord(sessionId).state;
+    const validRoots = new Set(result.repos.map((r) => r.repoRoot));
+
+    const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {};
+    const nextBranchesByRepo: Record<string, WebGitBranchesResult | undefined> = {};
+    const nextCommitsByRepo: Record<string, GitRepoCommitsState | undefined> = {};
+    const nextStashesByRepo: Record<string, GitRepoStashesState | undefined> = {};
+    for (const repo of result.repos) {
+      if (latest.statusByRepo[repo.repoRoot]) {
+        nextStatusByRepo[repo.repoRoot] = latest.statusByRepo[repo.repoRoot];
+      }
+      if (latest.branchesByRepo[repo.repoRoot]) {
+        nextBranchesByRepo[repo.repoRoot] = latest.branchesByRepo[repo.repoRoot];
+      }
+      if (latest.commitsByRepo[repo.repoRoot]) {
+        nextCommitsByRepo[repo.repoRoot] = latest.commitsByRepo[repo.repoRoot];
+      }
+      if (latest.stashesByRepo[repo.repoRoot]) {
+        nextStashesByRepo[repo.repoRoot] = latest.stashesByRepo[repo.repoRoot];
+      }
+    }
+
+    const nextExpanded = latest.expandedRepos.filter((root) => validRoots.has(root));
+    const nextActive =
+      latest.activeRepoRoot && validRoots.has(latest.activeRepoRoot)
+        ? latest.activeRepoRoot
+        : (result.defaultRepoRoot ?? result.repos[0]?.repoRoot);
+    const nextStatus =
+      nextActive !== undefined ? nextStatusByRepo[nextActive] : emptyNonRepoStatus(result.reason);
+    const nextCommits = nextActive ? nextCommitsByRepo[nextActive] : undefined;
+    const nextStashes = nextActive ? nextStashesByRepo[nextActive] : undefined;
+
+    if (latest.selectedTarget?.repoRoot === removedRepoPath) {
+      this.clearSelectedTarget(sessionId);
+    }
+
+    this.patch(sessionId, {
+      repos: result.repos,
+      workspaceRoot: result.workspaceRoot,
+      activeRepoRoot: nextActive,
+      statusByRepo: nextStatusByRepo,
+      branchesByRepo: nextBranchesByRepo,
+      commitsByRepo: nextCommitsByRepo,
+      stashesByRepo: nextStashesByRepo,
+      expandedRepos: nextExpanded,
+      status: nextStatus,
+      branches: nextActive ? nextBranchesByRepo[nextActive] : undefined,
+      ...commitsProjectionFields(nextCommits),
+      ...stashesProjectionFields(nextStashes),
+    });
+  }
+
   async removeRepo(sessionId: string, repoPath: string): Promise<boolean> {
     try {
       const result = await this.api.removeRepo({ sessionId, repoPath });
-      const latest = this.ensureRecord(sessionId).state;
-      const validRoots = new Set(result.repos.map((r) => r.repoRoot));
-
-      const nextStatusByRepo: Record<string, WebGitStatusResult | undefined> = {};
-      const nextBranchesByRepo: Record<string, WebGitBranchesResult | undefined> = {};
-      const nextCommitsByRepo: Record<string, GitRepoCommitsState | undefined> = {};
-      const nextStashesByRepo: Record<string, GitRepoStashesState | undefined> = {};
-      for (const repo of result.repos) {
-        if (latest.statusByRepo[repo.repoRoot]) {
-          nextStatusByRepo[repo.repoRoot] = latest.statusByRepo[repo.repoRoot];
-        }
-        if (latest.branchesByRepo[repo.repoRoot]) {
-          nextBranchesByRepo[repo.repoRoot] = latest.branchesByRepo[repo.repoRoot];
-        }
-        if (latest.commitsByRepo[repo.repoRoot]) {
-          nextCommitsByRepo[repo.repoRoot] = latest.commitsByRepo[repo.repoRoot];
-        }
-        if (latest.stashesByRepo[repo.repoRoot]) {
-          nextStashesByRepo[repo.repoRoot] = latest.stashesByRepo[repo.repoRoot];
-        }
-      }
-
-      const nextExpanded = latest.expandedRepos.filter((root) => validRoots.has(root));
-      const nextActive =
-        latest.activeRepoRoot && validRoots.has(latest.activeRepoRoot)
-          ? latest.activeRepoRoot
-          : (result.defaultRepoRoot ?? result.repos[0]?.repoRoot);
-      const nextStatus =
-        nextActive !== undefined ? nextStatusByRepo[nextActive] : emptyNonRepoStatus(result.reason);
-      const nextCommits = nextActive ? nextCommitsByRepo[nextActive] : undefined;
-      const nextStashes = nextActive ? nextStashesByRepo[nextActive] : undefined;
-
-      if (latest.selectedTarget?.repoRoot === repoPath) {
-        this.clearSelectedTarget(sessionId);
-      }
-
-      this.patch(sessionId, {
-        repos: result.repos,
-        workspaceRoot: result.workspaceRoot,
-        activeRepoRoot: nextActive,
-        statusByRepo: nextStatusByRepo,
-        branchesByRepo: nextBranchesByRepo,
-        commitsByRepo: nextCommitsByRepo,
-        stashesByRepo: nextStashesByRepo,
-        expandedRepos: nextExpanded,
-        status: nextStatus,
-        branches: nextActive ? nextBranchesByRepo[nextActive] : undefined,
-        ...commitsProjectionFields(nextCommits),
-        ...stashesProjectionFields(nextStashes),
-      });
+      this.applyRepoListUpdate(sessionId, result, repoPath);
       return true;
     } catch (error) {
       if (!isAbortError(error)) {
@@ -857,6 +868,40 @@ export class GitWorkbenchStore {
       }
       return false;
     }
+  }
+
+  async removeWorktree(
+    sessionId: string,
+    repoPath: string,
+    force = false,
+  ): Promise<RemoveWorktreeOutcome> {
+    const outcome = await this.runBusyAction(
+      sessionId,
+      "removeWorktree",
+      repoPath,
+      async (): Promise<RemoveWorktreeOutcome> => {
+        try {
+          const result = await this.api.removeWorktree({
+            sessionId,
+            repoPath,
+            ...(force ? { force: true } : {}),
+          });
+          this.applyRepoListUpdate(sessionId, result, repoPath);
+          return { ok: true };
+        } catch (error) {
+          if (isAbortError(error)) {
+            return { ok: false, message: "Cancelled" };
+          }
+          const { message, code } = formatErrorMessage(error);
+          if (code === WEB_GIT_ERROR_CODES.worktreeDirty) {
+            return { ok: false, dirty: true, message };
+          }
+          this.showNotice(sessionId, "error", message);
+          return { ok: false, message };
+        }
+      },
+    );
+    return outcome ?? { ok: false, message: "Another Git operation is in progress." };
   }
 
   async selectTarget(

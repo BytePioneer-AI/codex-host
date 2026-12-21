@@ -218,6 +218,11 @@
   );
 }
 
+:global(body[data-ds-dark-theme]) .row.selected,
+:global(body[data-ds-dark-theme]) .row.selected:hover {
+  --dsh-group-avatar-ring: var(--dsw-specific-sidebar-nav-item-active);
+}
+
 :global(body[data-codexhost-wallpaper]) .row {
   --dsh-row-surface: transparent;
   --dsh-group-avatar-ring: var(--dsw-alias-border-l2);
@@ -248,9 +253,88 @@
 }
 
 .avatarSlot {
+  position: relative;
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+}
+
+.remoteHostGlobe {
+  --ch-peer-dot-color: #3b76cc;
+  position: absolute;
+  right: -4px;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--dsh-group-avatar-ring, var(--dsh-row-surface));
+  color: var(--ch-peer-dot-color);
+  pointer-events: none;
+}
+
+.remoteHostGlobe svg {
+  width: 9px;
+  height: 9px;
+}
+
+.remoteHostGlobe:is(
+  [data-state="disconnected"],
+  [data-state="offline"],
+  [data-state="auth-error"]
+) {
+  opacity: 0.6;
+}
+
+.remoteHostGlobe[data-color="blue"] {
+  --ch-peer-dot-color: #3b76cc;
+}
+.remoteHostGlobe[data-color="purple"] {
+  --ch-peer-dot-color: #7460cc;
+}
+.remoteHostGlobe[data-color="cyan"] {
+  --ch-peer-dot-color: #0e8fa8;
+}
+.remoteHostGlobe[data-color="green"] {
+  --ch-peer-dot-color: #2f8c70;
+}
+.remoteHostGlobe[data-color="amber"] {
+  --ch-peer-dot-color: #c27803;
+}
+.remoteHostGlobe[data-color="rose"] {
+  --ch-peer-dot-color: #c94a6a;
+}
+.remoteHostGlobe[data-color="slate"] {
+  --ch-peer-dot-color: #64748b;
+}
+
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="blue"] {
+  --ch-peer-dot-color: #7bb0f8;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="purple"] {
+  --ch-peer-dot-color: #a899f2;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="cyan"] {
+  --ch-peer-dot-color: #63c5da;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="green"] {
+  --ch-peer-dot-color: #6ec4a7;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="amber"] {
+  --ch-peer-dot-color: #e0ae58;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="rose"] {
+  --ch-peer-dot-color: #e08298;
+}
+:global(body[data-ds-dark-theme]) .remoteHostGlobe[data-color="slate"] {
+  --ch-peer-dot-color: #94a3b8;
+}
+
+:global(body[data-codexhost-wallpaper]) .remoteHostGlobe {
+  background: var(--dsw-specific-sidebar-fill);
 }
 
 .title {
@@ -259,170 +343,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.remoteHostBadge {
-  --ch-peer-dot-color: #3b76cc;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: none;
-  max-width: 72px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ch-peer-dot-color) 11%, transparent);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1;
-}
-
-/* Leave room for both the group title and the timestamp in a narrow Recent row. */
-.row[data-row-key^="recent-group:"] {
-  container: recent-group / inline-size;
-}
-
-@container recent-group (width < 280px) {
-  .remoteHostBadge {
-    padding: 0 3px;
-    background: transparent;
-  }
-
-  .remoteHostName {
-    display: none;
-  }
-}
-
-.remoteHostBadge[data-color="blue"] {
-  --ch-peer-dot-color: #3b76cc;
-}
-.remoteHostBadge[data-color="purple"] {
-  --ch-peer-dot-color: #7460cc;
-}
-.remoteHostBadge[data-color="cyan"] {
-  --ch-peer-dot-color: #0e8fa8;
-}
-.remoteHostBadge[data-color="green"] {
-  --ch-peer-dot-color: #2f8c70;
-}
-.remoteHostBadge[data-color="amber"] {
-  --ch-peer-dot-color: #c27803;
-}
-.remoteHostBadge[data-color="rose"] {
-  --ch-peer-dot-color: #c94a6a;
-}
-.remoteHostBadge[data-color="slate"] {
-  --ch-peer-dot-color: #64748b;
-}
-
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="blue"] {
-  --ch-peer-dot-color: #7bb0f8;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="purple"] {
-  --ch-peer-dot-color: #a899f2;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="cyan"] {
-  --ch-peer-dot-color: #4dd0e1;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="green"] {
-  --ch-peer-dot-color: #5fd0a8;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="slate"] {
-  --ch-peer-dot-color: #94a3b8;
-}
-
-.mixedHostBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex: none;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--dsw-alias-bg-layer-2);
-  color: var(--dsw-alias-label-secondary);
-  font-size: 10px;
-  font-weight: 500;
-  line-height: 1;
-}
-
-.mixedHostDot {
-  --ch-peer-dot-color: #3b76cc;
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--ch-peer-dot-color);
-}
-
-.mixedHostDot[data-color="blue"] {
-  --ch-peer-dot-color: #3b76cc;
-}
-.mixedHostDot[data-color="purple"] {
-  --ch-peer-dot-color: #7460cc;
-}
-.mixedHostDot[data-color="cyan"] {
-  --ch-peer-dot-color: #0e8fa8;
-}
-.mixedHostDot[data-color="green"] {
-  --ch-peer-dot-color: #2f8c70;
-}
-.mixedHostDot[data-color="amber"] {
-  --ch-peer-dot-color: #c27803;
-}
-.mixedHostDot[data-color="rose"] {
-  --ch-peer-dot-color: #c94a6a;
-}
-.mixedHostDot[data-color="slate"] {
-  --ch-peer-dot-color: #64748b;
-}
-
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="blue"] {
-  --ch-peer-dot-color: #7bb0f8;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="purple"] {
-  --ch-peer-dot-color: #a899f2;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="cyan"] {
-  --ch-peer-dot-color: #4dd0e1;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="green"] {
-  --ch-peer-dot-color: #5fd0a8;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="amber"] {
-  --ch-peer-dot-color: #e8b55d;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="rose"] {
-  --ch-peer-dot-color: #ee829d;
-}
-:global(body[data-ds-dark-theme]) .mixedHostDot[data-color="slate"] {
-  --ch-peer-dot-color: #94a3b8;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="amber"] {
-  --ch-peer-dot-color: #e8b55d;
-}
-:global(body[data-ds-dark-theme]) .remoteHostBadge[data-color="rose"] {
-  --ch-peer-dot-color: #ee829d;
-}
-
-.remoteHostDot {
-  width: 5.5px;
-  height: 5.5px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--ch-peer-dot-color);
-}
-
-.remoteHostName {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .remoteHostBadge {
-  display: none;
 }
 
 .trailing {
@@ -560,15 +480,6 @@
     min-height: 44px;
   }
 
-  .remoteHostBadge {
-    padding: 0 3px;
-    background: transparent;
-  }
-
-  .remoteHostName {
-    display: none;
-  }
-
   .trailing {
     height: auto;
     min-height: 44px;
@@ -595,8 +506,7 @@
     pointer-events: auto;
   }
 
-  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster,
-  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .remoteHostBadge {
+  .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen) .metaCluster {
     display: inline-flex;
     opacity: 1;
     visibility: visible;
@@ -651,7 +561,7 @@
 
 :global([data-phone-drawer])
   .row:is(:hover, :focus-visible, :has(:focus-visible), .menuOpen)
-  :is(.metaCluster, .remoteHostBadge) {
+  .metaCluster {
   display: inline-flex;
   opacity: 1;
   visibility: visible;

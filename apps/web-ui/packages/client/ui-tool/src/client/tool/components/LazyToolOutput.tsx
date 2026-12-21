@@ -40,8 +40,17 @@ export function LazyToolOutput({
       const replacements = new Map(
         previews.map((preview, i) => [preview.reference.part, texts[i] as string]),
       );
+      const resolvedMeta =
+        typeof block.meta === "object" && block.meta !== null && !Array.isArray(block.meta)
+          ? Object.fromEntries(
+              Object.entries(block.meta as Record<string, unknown>).filter(
+                ([key]) => key !== "codexhostOutput",
+              ),
+            )
+          : block.meta;
       const value = {
         ...block,
+        ...(resolvedMeta === undefined ? {} : { meta: resolvedMeta }),
         content: block.content.map((part, i) =>
           part.type === "text" && replacements.has(i)
             ? { ...part, text: replacements.get(i) as string }

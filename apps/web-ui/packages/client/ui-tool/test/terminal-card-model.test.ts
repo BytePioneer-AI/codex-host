@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ToolResultNode } from "@deepseek-ai/dsh-client-ui-chat/client";
 import {
   isSettledPersistentShellCall,
+  isSpilledShellCall,
   terminalCardModel,
   terminalFailed,
 } from "../src/client/tool/models/terminal-card-model.ts";
@@ -90,5 +91,45 @@ describe("terminalCardModel for description-less one-shot commandExecution calls
       isError: true,
     });
     expect(terminalCardModel(errored)).toBeNull();
+  });
+
+  it("parses signed negative exit codes such as -1 as failed terminal runs", () => {
+    const block = makeSettledBashBlock({ command: "acp-exec" }, "failed\n[exit code: -1]", {
+      meta: { cwd: "/workspace" },
+    });
+    const model = terminalCardModel(block);
+    expect(model?.card).toEqual({
+      cwd: "/workspace",
+      output: "failed",
+      exitCode: -1,
+      signal: undefined,
+      running: false,
+    });
+    expect(terminalFailed(model!)).toBe(true);
+  });
+
+  it("keeps clipped lazy output previews on the expandable generic path instead of inferring exitCode 0", () => {
+    const clipped = makeSettledBashBlock({ command: "npm test" }, "truncated preview output...", {
+      meta: {
+        cwd: "/workspace",
+        codexhostOutput: [
+          {
+            reference: {
+              sessionId: "sess-1",
+              epoch: "epoch-1",
+              turn: 1,
+              seq: 2,
+              callId: "call-1",
+              part: 0,
+              version: "v1",
+            },
+            length: 40_000,
+            bytes: 40_000,
+          },
+        ],
+      },
+    });
+    expect(isSpilledShellCall(clipped)).toBe(true);
+    expect(terminalCardModel(clipped)).toBeNull();
   });
 });

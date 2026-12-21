@@ -8,6 +8,7 @@ import {
   isAbsoluteWorkspacePath,
   resolveWorkspacePath,
 } from "@deepseek-ai/dsh-util-workspace-path";
+import { webToolOutputPreviews } from "@codexhost/shared-contracts/constants";
 import { hasSpillNotice } from "@deepseek-ai/dsh-spill-policy/notice";
 import type { ToolCallBlock } from "./tool-call-model.ts";
 import { parsedToolCall, singleResultText } from "./raw-tool-call.ts";
@@ -263,7 +264,8 @@ export function isSettledPersistentShellCall(block: ToolCallBlock): boolean {
 }
 
 /**
- * Identify a settled foreground shell preview whose spill footer can hide the exit marker.
+ * Identify a settled foreground shell preview whose spill footer or lazy output preview
+ * truncation can hide the trailing exit marker.
  * @param block - running or settled Tool block.
  * @returns whether the shell output must remain generic without an inferred exit status.
  */
@@ -273,6 +275,7 @@ export function isSpilledShellCall(block: ToolCallBlock): boolean {
   if (parsed === null) return false;
   const call = shellCall(parsed.name, parsed.args);
   if (call === null || call.background) return false;
+  if (webToolOutputPreviews(block.meta).length > 0) return true;
   const output = singleResultText(block);
   return output !== undefined && hasSpillNotice(output);
 }
@@ -307,7 +310,7 @@ function terminalSendCall(name: string, args: Record<string, unknown>): Terminal
 function parseExitStatus(text: string): { output: string; exitCode?: number; signal?: string } {
   const signal = /\n\[killed by signal: ([^\]\n]+)\]$/.exec(text);
   if (signal?.[1] !== undefined) return { output: text.slice(0, signal.index), signal: signal[1] };
-  const exit = /\n\[exit code: (\d+)\]$/.exec(text);
+  const exit = /\n\[exit code: (-?\d+)\]$/.exec(text);
   if (exit?.[1] !== undefined)
     return { output: text.slice(0, exit.index), exitCode: Number(exit[1]) };
   return { output: text, exitCode: 0 };

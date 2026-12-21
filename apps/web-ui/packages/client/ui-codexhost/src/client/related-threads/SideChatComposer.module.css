@@ -68,10 +68,10 @@
 .quoteChip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 2px;
   max-width: 100%;
   height: 24px;
-  padding: 0 4px 0 8px;
+  padding: 0 4px 0 0;
   border-radius: 8px;
   border: 0;
   background: var(--dsw-specific-sidebar-fill);
@@ -80,6 +80,35 @@
   font-size: 11.5px;
   line-height: 16px;
   min-width: 0;
+}
+
+.quoteChipWithNote {
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 45%, var(--dsw-alias-border-l2));
+}
+
+.quoteChipTrigger {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+}
+
+.quoteChipTrigger > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0 2px 0 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .quoteChipIcon {
@@ -93,6 +122,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.quoteChipNoteDot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-state-business-primary);
 }
 
 .quoteChipRemove {
@@ -575,7 +613,18 @@
   .quoteChip {
     min-height: 44px;
     height: auto;
-    padding-inline: 10px 4px;
+    padding: 0 2px 0 0;
+  }
+
+  .quoteChipTrigger {
+    align-self: stretch;
+    height: auto;
+  }
+
+  .quoteChipTrigger > button {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 6px 4px 6px 10px;
   }
 
   .sendButton,

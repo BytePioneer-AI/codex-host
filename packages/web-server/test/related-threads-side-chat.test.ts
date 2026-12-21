@@ -341,8 +341,13 @@ function createInteractiveMockHost(options?: {
 it("composeSideChatPrompt formats structured quotes cleanly before the question", () => {
   const composed = composeSideChatPrompt("Why does this branch loop?", [
     { text: "line 1\nline 2", source: "main.ts:10" },
+    { text: "retry()", annotation: "Check backoff cap" },
+    { text: "noop()", annotation: "   " },
   ]);
-  assert.equal(composed, "> **main.ts:10**\n> line 1\n> line 2\n\nWhy does this branch loop?");
+  assert.equal(
+    composed,
+    "> **main.ts:10**\n> line 1\n> line 2\n\n> retry()\n\nComment: Check backoff cap\n\n> noop()\n\nWhy does this branch loop?",
+  );
 });
 
 it("creates an attached Codex Side Chat with custom model, streams replies on send, and interrupts active turn", async () => {

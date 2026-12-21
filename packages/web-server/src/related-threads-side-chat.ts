@@ -178,6 +178,7 @@ export function composeSideChatPrompt(
     .map((quote) => ({
       text: quote.text.trim(),
       source: quote.source?.trim() || undefined,
+      annotation: quote.annotation?.trim() || undefined,
     }))
     .filter((quote) => quote.text.length > 0);
   const body = rawText.trim();
@@ -188,7 +189,8 @@ export function composeSideChatPrompt(
       .split(/\r?\n/u)
       .map((line) => (line.length > 0 ? `> ${line}` : ">"))
       .join("\n");
-    return quote.source ? `> **${quote.source}**\n${quotedLines}` : quotedLines;
+    const block = quote.source ? `> **${quote.source}**\n${quotedLines}` : quotedLines;
+    return quote.annotation ? `${block}\n\nComment: ${quote.annotation}` : block;
   });
   return body.length > 0
     ? `${formattedQuotes.join("\n\n")}\n\n${body}`

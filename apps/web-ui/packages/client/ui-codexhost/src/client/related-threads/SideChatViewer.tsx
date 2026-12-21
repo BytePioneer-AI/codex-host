@@ -15,6 +15,7 @@ import {
   Menu,
   type ApprovalCardLabels,
   type MenuEntry,
+  type SelectionAnnotationDraft,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { randomUUID } from "@deepseek-ai/dsh-util-crypto";
 import type {} from "@deepseek-ai/dsh-client-ui-session/client";
@@ -32,7 +33,14 @@ import {
   isTerminalRelatedUnavailable,
   RelatedThreadTranscriptBody,
 } from "./RelatedThreadTranscriptBody.tsx";
-import { SideChatComposer, type SideChatComposerSubmitPayload } from "./SideChatComposer.tsx";
+import {
+  SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS,
+  SIDE_CHAT_MAX_QUOTE_CHARS,
+  SIDE_CHAT_MAX_QUOTES,
+  SideChatComposer,
+  type SideChatComposerSubmitPayload,
+  type SideChatPendingQuote,
+} from "./SideChatComposer.tsx";
 import { sideChatSendErrorMessage } from "./side-chat-composer-images.ts";
 import { SideChatBranchIcon } from "./SideChatIcon.tsx";
 import {
@@ -618,12 +626,16 @@ function SideChatDetailView({
 }): ReactNode {
   const [submitting, setSubmitting] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
+  const [pendingQuote, setPendingQuote] = useState<SideChatPendingQuote | null>(null);
+  const quoteCountRef = useRef(0);
   const [fallbackNotice, setFallbackNotice] = useState<string | undefined>(() =>
     store.getSideChatFallbackNotice(target.childId),
   );
 
   useEffect(() => {
     setComposerError(null);
+    setPendingQuote(null);
+    quoteCountRef.current = 0;
     setFallbackNotice(store.getSideChatFallbackNotice(target.childId));
   }, [store, target.childId]);
 
@@ -698,6 +710,46 @@ function SideChatDetailView({
     (text: string): boolean =>
       onBringToMain({ text, title: summary?.title, childId: target.childId }),
     [onBringToMain, summary?.title, target.childId],
+  );
+
+  const canQuoteSelection = summary?.archived !== true && !isComposerDisabled;
+  const handleQuoteSelection = useCallback(
+    (draft: SelectionAnnotationDraft): boolean => {
+      if (!canQuoteSelection || submitting) return false;
+      const trimmedText = draft.text.trim();
+      const trimmedAnnotation = draft.annotation?.trim();
+      if (trimmedText.length === 0) return false;
+      if (trimmedText.length > SIDE_CHAT_MAX_QUOTE_CHARS) {
+        setComposerError(
+          t("sidechat.composer.quoteTooLong", { max: SIDE_CHAT_MAX_QUOTE_CHARS.toLocaleString() }),
+        );
+        return false;
+      }
+      if (trimmedAnnotation && trimmedAnnotation.length > SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS) {
+        setComposerError(
+          t("sidechat.composer.quoteNoteTooLong", {
+            max: SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS.toLocaleString(),
+          }),
+        );
+        return false;
+      }
+      if (quoteCountRef.current >= SIDE_CHAT_MAX_QUOTES) {
+        setComposerError(
+          t("sidechat.composer.quoteTooMany", { max: SIDE_CHAT_MAX_QUOTES.toLocaleString() }),
+        );
+        return false;
+      }
+      setComposerError(null);
+      setPendingQuote({
+        id: randomUUID(),
+        quote: {
+          text: trimmedText,
+          ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
+        },
+      });
+      return true;
+    },
+    [canQuoteSelection, submitting, t],
   );
 
   return (
@@ -776,6 +828,7 @@ function SideChatDetailView({
         snapshot={snapshot}
         store={store}
         onBringToMain={handleDetailBringToMain}
+        onQuoteSelection={canQuoteSelection ? handleQuoteSelection : undefined}
         renderSlot={(_slotName, props) => renderSlot("conversation.chat.readonly.sidechat", props)}
         t={t}
       />
@@ -796,6 +849,13 @@ function SideChatDetailView({
             currentModelLabel={summary?.model ?? null}
             errorMessage={composerError}
             onDismissError={() => setComposerError(null)}
+            incomingQuote={pendingQuote}
+            onIncomingQuoteHandled={(id) => {
+              setPendingQuote((current) => (current?.id === id ? null : current));
+            }}
+            onQuoteCountChange={(count) => {
+              quoteCountRef.current = count;
+            }}
             onSubmit={handleSideChatSend}
             onInterrupt={handleSideChatInterrupt}
             t={t}

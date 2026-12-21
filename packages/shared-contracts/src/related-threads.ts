@@ -381,6 +381,7 @@ export type RelatedSideChatCreateResponse = z.infer<typeof relatedSideChatCreate
 export const relatedSideChatQuoteSchema = z.object({
   text: z.string().min(1).max(16_000),
   source: z.string().max(200).optional(),
+  annotation: z.string().max(4_000).optional(),
 });
 export type RelatedSideChatQuote = z.infer<typeof relatedSideChatQuoteSchema>;
 

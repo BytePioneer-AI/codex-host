@@ -17,7 +17,9 @@ import {
   IconCloseFillRegular,
   Menu,
   observeComposition,
+  ResponseAnnotationPopover,
   type MenuEntry,
+  type ResponseAnnotationLabels,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import type { TranslateNS } from "@deepseek-ai/dsh-client-ui-slots";
 import {
@@ -39,6 +41,13 @@ import css from "./SideChatComposer.module.css";
 export const INHERIT_MODEL_ID = "__inherit__";
 export const SIDE_CHAT_MAX_TEXT_CHARS = 64_000;
 export const SIDE_CHAT_MAX_QUOTE_CHARS = 16_000;
+export const SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS = 4_000;
+export const SIDE_CHAT_MAX_QUOTES = 12;
+
+export interface SideChatPendingQuote {
+  readonly id: string;
+  readonly quote: RelatedSideChatQuote;
+}
 const MODEL_ID_SEPARATOR = "\0";
 const PASTE_QUOTE_MIN_CHARS = 160;
 const PASTE_QUOTE_MIN_LINES = 2;
@@ -69,6 +78,9 @@ export interface SideChatComposerProps {
   readonly onDismissError?: () => void;
   readonly onSubmit: (payload: SideChatComposerSubmitPayload) => Promise<boolean> | boolean;
   readonly onInterrupt?: () => Promise<void> | void;
+  readonly incomingQuote?: SideChatPendingQuote | null;
+  readonly onIncomingQuoteHandled?: (id: string) => void;
+  readonly onQuoteCountChange?: (count: number) => void;
   readonly loadCatalog?: (signal?: AbortSignal) => Promise<SideChatModelCatalog>;
   readonly t: TranslateNS<typeof RELATED_THREADS_LOCALE_NS>;
 }
@@ -274,11 +286,17 @@ export function SideChatComposer({
   onDismissError,
   onSubmit,
   onInterrupt,
+  incomingQuote,
+  onIncomingQuoteHandled,
+  onQuoteCountChange,
   loadCatalog = loadSideChatModelCatalog,
   t,
 }: SideChatComposerProps): ReactNode {
   const [text, setText] = useState("");
   const [quotes, setQuotes] = useState<RelatedSideChatQuote[]>([]);
+  const quotesRef = useRef(quotes);
+  quotesRef.current = quotes;
+  const handledIncomingQuoteRef = useRef<string | null>(null);
   const [images, setImages] = useState<SideChatImageDraft[]>([]);
   const [dragActive, setDragActive] = useState(false);
   const [quoteEditorOpen, setQuoteEditorOpen] = useState(false);
@@ -328,6 +346,83 @@ export function SideChatComposer({
   useEffect(() => {
     setSelectedModel(null);
   }, [lockedHarnessId, mode, parentHarnessId]);
+
+  useEffect(() => {
+    onQuoteCountChange?.(quotes.length);
+  }, [onQuoteCountChange, quotes.length]);
+
+  const locked = disabled || submitting || localSubmitting;
+
+  useEffect(() => {
+    if (!incomingQuote || incomingQuote.id === handledIncomingQuoteRef.current) return;
+    handledIncomingQuoteRef.current = incomingQuote.id;
+    const trimmedText = incomingQuote.quote.text.trim();
+    const trimmedSource = incomingQuote.quote.source?.trim();
+    const trimmedAnnotation = incomingQuote.quote.annotation?.trim();
+    if (!trimmedText || locked) {
+      onIncomingQuoteHandled?.(incomingQuote.id);
+      return;
+    }
+    if (trimmedText.length > SIDE_CHAT_MAX_QUOTE_CHARS) {
+      setValidationError(
+        t("sidechat.composer.quoteTooLong", { max: SIDE_CHAT_MAX_QUOTE_CHARS.toLocaleString() }),
+      );
+      onIncomingQuoteHandled?.(incomingQuote.id);
+      return;
+    }
+    if (trimmedAnnotation && trimmedAnnotation.length > SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS) {
+      setValidationError(
+        t("sidechat.composer.quoteNoteTooLong", {
+          max: SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS.toLocaleString(),
+        }),
+      );
+      onIncomingQuoteHandled?.(incomingQuote.id);
+      return;
+    }
+    const nextQuote: RelatedSideChatQuote = {
+      text: trimmedText,
+      ...(trimmedSource ? { source: trimmedSource } : {}),
+      ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
+    };
+    const current = quotesRef.current;
+    const duplicate = current.some(
+      (entry) =>
+        entry.text === nextQuote.text &&
+        (entry.source ?? "") === (nextQuote.source ?? "") &&
+        (entry.annotation ?? "") === (nextQuote.annotation ?? ""),
+    );
+    if (!duplicate) {
+      if (current.length >= SIDE_CHAT_MAX_QUOTES) {
+        setValidationError(
+          t("sidechat.composer.quoteTooMany", { max: SIDE_CHAT_MAX_QUOTES.toLocaleString() }),
+        );
+        onIncomingQuoteHandled?.(incomingQuote.id);
+        return;
+      }
+      const next = [...current, nextQuote];
+      quotesRef.current = next;
+      setQuotes(next);
+    }
+    setValidationError(null);
+    textareaRef.current?.focus({ preventScroll: true });
+    onIncomingQuoteHandled?.(incomingQuote.id);
+  }, [incomingQuote, locked, onIncomingQuoteHandled, t]);
+
+  const quoteCardLabels = useMemo<ResponseAnnotationLabels>(
+    () => ({
+      label: (index) => `#${String(index)}`,
+      railLabel: (index) => `${String(index)}.`,
+      selectedText: t("sidechat.composer.quoteQuotedText"),
+      userComment: t("sidechat.composer.quoteComment"),
+      railTitle: (_index, excerpt) => excerpt,
+      remove: () => t("sidechat.composer.quoteRemove"),
+      editPlaceholder: t("sidechat.composer.quoteEditPlaceholder"),
+      save: t("sidechat.composer.quoteSave"),
+      cancel: t("sidechat.composer.quoteCancel"),
+      removeAction: t("sidechat.composer.quoteActionRemove"),
+    }),
+    [t],
+  );
 
   // Auto-grow the textarea smoothly within bounded height.
   useLayoutEffect(() => {
@@ -408,8 +503,6 @@ export function SideChatComposer({
       ? currentModelLabel.trim()
       : t("sidechat.composer.modelInherit"));
 
-  const locked = disabled || submitting || localSubmitting;
-
   const canSend =
     !locked && !running && (text.trim().length > 0 || quotes.length > 0 || images.length > 0);
 
@@ -442,6 +535,18 @@ export function SideChatComposer({
     if (quotes.some((quote) => quote.text.trim().length > SIDE_CHAT_MAX_QUOTE_CHARS)) {
       setValidationError(
         t("sidechat.composer.quoteTooLong", { max: SIDE_CHAT_MAX_QUOTE_CHARS.toLocaleString() }),
+      );
+      return;
+    }
+    if (
+      quotes.some(
+        (quote) => (quote.annotation?.trim().length ?? 0) > SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS,
+      )
+    ) {
+      setValidationError(
+        t("sidechat.composer.quoteNoteTooLong", {
+          max: SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS.toLocaleString(),
+        }),
       );
       return;
     }
@@ -630,33 +735,81 @@ export function SideChatComposer({
 
       {quotes.length > 0 ? (
         <div className={css.quoteList} data-side-chat-quotes="">
-          {quotes.map((quote, index) => (
-            <span
-              key={`${String(index)}:${quote.text.slice(0, 24)}`}
-              className={css.quoteChip}
-              title={quote.text}
-            >
-              <span className={css.quoteChipIcon}>
-                <QuoteIcon />
-              </span>
-              <span className={css.quoteChipText}>
-                {quote.source ? `${quote.source}: ` : ""}
-                {quote.text.replace(/\s+/gu, " ")}
-              </span>
-              <button
-                type="button"
-                className={css.quoteChipRemove}
-                aria-label={t("sidechat.composer.quoteRemove")}
-                disabled={locked}
-                onClick={() => {
-                  if (locked) return;
-                  setQuotes((prev) => prev.filter((_, idx) => idx !== index));
-                }}
+          {quotes.map((quote, index) => {
+            const hasNote = Boolean(quote.annotation?.trim());
+            const preview = quote.text.replace(/\s+/gu, " ").trim();
+            const labelText = quote.source ? `${quote.source}: ${preview}` : preview;
+            const titleText = hasNote ? `${labelText}\n${quote.annotation}` : labelText;
+            return (
+              <div
+                key={`${String(index)}:${quote.text.slice(0, 24)}`}
+                className={clsx(css.quoteChip, hasNote && css.quoteChipWithNote)}
+                data-side-chat-quote-chip=""
               >
-                <CloseIcon />
-              </button>
-            </span>
-          ))}
+                <ResponseAnnotationPopover
+                  annotation={{
+                    text: quote.text,
+                    ...(quote.annotation ? { annotation: quote.annotation } : {}),
+                    ...(quote.source ? { from: quote.source } : {}),
+                  }}
+                  index={index + 1}
+                  labels={quoteCardLabels}
+                  title={titleText}
+                  className={css.quoteChipTrigger}
+                  editDisabled={locked}
+                  onUpdate={(next) => {
+                    if (locked) return;
+                    const trimmed = next?.trim();
+                    if (trimmed && trimmed.length > SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS) {
+                      setValidationError(
+                        t("sidechat.composer.quoteNoteTooLong", {
+                          max: SIDE_CHAT_MAX_QUOTE_ANNOTATION_CHARS.toLocaleString(),
+                        }),
+                      );
+                      return;
+                    }
+                    setValidationError(null);
+                    setQuotes((prev) =>
+                      prev.map((entry, idx) =>
+                        idx === index
+                          ? {
+                              text: entry.text,
+                              ...(entry.source ? { source: entry.source } : {}),
+                              ...(trimmed ? { annotation: trimmed } : {}),
+                            }
+                          : entry,
+                      ),
+                    );
+                  }}
+                  onRemove={() => {
+                    if (locked) return;
+                    setQuotes((prev) => prev.filter((_, idx) => idx !== index));
+                  }}
+                  anchor={
+                    <>
+                      <span className={css.quoteChipIcon}>
+                        <QuoteIcon />
+                      </span>
+                      <span className={css.quoteChipText}>{labelText}</span>
+                      {hasNote && <span className={css.quoteChipNoteDot} aria-hidden="true" />}
+                    </>
+                  }
+                />
+                <button
+                  type="button"
+                  className={css.quoteChipRemove}
+                  aria-label={t("sidechat.composer.quoteRemove")}
+                  disabled={locked}
+                  onClick={() => {
+                    if (locked) return;
+                    setQuotes((prev) => prev.filter((_, idx) => idx !== index));
+                  }}
+                >
+                  <CloseIcon />
+                </button>
+              </div>
+            );
+          })}
         </div>
       ) : null}
 

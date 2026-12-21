@@ -8,11 +8,13 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 
 const app = join(homedir(), ".gemini", "antigravity");
 const root = join(app, "sidecar_data", "codexhost-desktop", "data");
@@ -83,6 +85,104 @@ function query(path, sql, ...params) {
   } finally {
     db.close();
   }
+}
+
+// Match the Bridge's absolute-path comparison, including native casing and trailing separators.
+function sameDirectory(a, b) {
+  return (
+    typeof a === "string" &&
+    typeof b === "string" &&
+    isAbsolute(a) &&
+    isAbsolute(b) &&
+    relative(a, b) === ""
+  );
+}
+
+function importedWorkspace() {
+  const { workspace_uris: raw } = query(
+    join(app, "conversation_summaries.db"),
+    "SELECT workspace_uris FROM conversation_summaries WHERE conversation_id=?",
+    conversation,
+  );
+  if (!raw || raw === "[]") {
+    const file = join(app, "..", "config", "sidecars", "codexhost-desktop", "sidecar.json");
+    const folder = JSON.parse(read(file)).args?.[1];
+    if (typeof folder === "string" && isAbsolute(folder) && statSync(folder).isDirectory())
+      return folder;
+    return;
+  }
+  for (const item of JSON.parse(raw)) {
+    if (typeof item !== "string" || !item.startsWith("file:")) continue;
+    const url = new URL(item);
+    if (url.hostname && url.hostname !== "localhost") continue;
+    const dir = fileURLToPath(url);
+    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return dir;
+  }
+}
+
+// Verify the prefix without rewriting a stale cache or promoting unconfirmed journal entries.
+function history(row, key) {
+  const file = join(root, "sessions", conversation + ".json");
+  const cached = exists(file) ? read(file) : undefined;
+  const turns = [];
+  if (cached !== undefined) {
+    const session = JSON.parse(cached);
+    check(
+      sameDirectory(session.cwd, row.cwd) &&
+        Array.isArray(session.turns) &&
+        session.turns.length > 0,
+    );
+    for (const turn of session.turns) turns.push(turn);
+  }
+  const commits = new Map();
+  for (const name of readdirSync(join(root, "starts"))) {
+    if (name === key + ".json") continue;
+    const follow = name.startsWith(conversation + ".");
+    if (!follow && (cached !== undefined || !/^[a-f0-9]{64}\.json$/u.test(name))) continue;
+    const prior = JSON.parse(read(join(root, "starts", name)));
+    if (!follow && prior.conversationId !== conversation) continue;
+    const i = prior.position;
+    check(
+      prior.conversationId === conversation &&
+        prior.projectId === row.projectId &&
+        sameDirectory(prior.cwd, row.cwd) &&
+        Number.isSafeInteger(i) &&
+        i >= 0 &&
+        i < row.position &&
+        (follow ? prior.expectedId === conversation : i === 0) &&
+        !commits.has(i) &&
+        prior.turns?.length === 1 &&
+        prior.turns[0].requestId === prior.requestId,
+      "Another submission is unresolved or inconsistent",
+    );
+    commits.set(i, prior.turns[0]);
+  }
+  for (const [i, turn] of [...commits].sort(([a], [b]) => a - b)) {
+    if (i === turns.length) turns.push(turn);
+    else check(turns[i]?.requestId === turn.requestId && turns[i].text === turn.text);
+  }
+  check(
+    turns.length === row.position && new Set(turns.map((t) => t.requestId)).size === turns.length,
+  );
+  if (!turns.length) {
+    check(
+      row.imported === true && sameDirectory(importedWorkspace(), row.cwd),
+      "Missing import evidence or original workspace",
+    );
+    return;
+  }
+  const receipts = turns.map((turn) => {
+    check(uuid.test(turn.requestId) && turn.requestId !== request && typeof turn.text === "string");
+    const receipt = JSON.parse(read(join(root, "completed", turn.requestId + ".json")));
+    check(
+      receipt.requestId === turn.requestId &&
+        receipt.conversationId === conversation &&
+        ["succeeded", "failed", "cancelled"].includes(receipt.status),
+      "Previous Host turn still pending",
+    );
+    return hash(JSON.stringify(receipt));
+  });
+  return [cached, turns, receipts];
 }
 
 function checkNative(row, pending) {
@@ -283,37 +383,9 @@ function main() {
       if (token) check(confirmation === token, "The preview has changed");
       return confirmation;
     }
-    const sessionRaw = read(join(root, "sessions", conversation + ".json"));
-    const session = JSON.parse(sessionRaw);
-    check(
-      session.cwd === row.cwd &&
-        Array.isArray(session.turns) &&
-        row.position === session.turns.length &&
-        row.position > 0 &&
-        !session.turns.some((turn) => turn.requestId === request),
-    );
-    const last = session.turns.at(-1).requestId;
-    check(uuid.test(last));
-    const receipt = JSON.parse(read(join(root, "completed", last + ".json")));
-    check(
-      receipt.requestId === last &&
-        receipt.conversationId === conversation &&
-        ["succeeded", "failed", "cancelled"].includes(receipt.status),
-      "Previous Host turn still pending",
-    );
-    for (const name of readdirSync(join(root, "starts"))) {
-      if (!name.startsWith(conversation + ".") || (name === key + ".json" && start === startPath))
-        continue;
-      const prior = JSON.parse(read(join(root, "starts", name)));
-      check(
-        prior.conversationId === conversation &&
-          prior.position < row.position &&
-          session.turns[prior.position]?.requestId === prior.requestId,
-        "Another follow-up is unresolved",
-      );
-    }
+    const prior = history(row, key);
     const native = checkNative(row, pending);
-    const confirmation = hash(JSON.stringify([startRaw, bindRaw, sessionRaw, receipt, native]));
+    const confirmation = hash(JSON.stringify([startRaw, bindRaw, prior, native]));
     if (token) check(token === confirmation, "The preview has changed");
     return confirmation;
   }

@@ -35,17 +35,10 @@ type Method =
   | "CancelCascadeInvocation";
 export type HubCall = (method: Method, body?: object) => Promise<unknown>;
 
-// An HTTP error alone cannot tell us whether the Hub already started work.
-// Only release refusals at the request boundary or explicit Connect validation errors.
-function refused(status: number | undefined, raw: string) {
-  if (status === 401 || status === 403 || status === 405 || status === 415) return true;
-  if (status !== 400) return false;
-  try {
-    const code = JSON.parse(raw)?.code;
-    return code === "invalid_argument" || code === "failed_precondition";
-  } catch {
-    return false;
-  }
+// Connect's HTTP 400 application codes do not establish when the Hub
+// enqueued the input. Release only a refusal at the request boundary.
+function refused(status: number | undefined) {
+  return status === 401 || status === 403 || status === 405 || status === 415;
 }
 
 // The Sidecar is a child of the Desktop hub. Ignore stale discovery files and CLI hubs.
@@ -89,11 +82,7 @@ export async function localHub(home: string): Promise<HubCall> {
             res.on("error", fail);
             res.on("end", () => {
               if (res.statusCode !== 200) {
-                if (
-                  method === "SendUserCascadeMessage" &&
-                  res.complete &&
-                  refused(res.statusCode, raw)
-                )
+                if (method === "SendUserCascadeMessage" && res.complete && refused(res.statusCode))
                   return reject(
                     Object.assign(new Error("Desktop refused the message."), {
                       code: "nativeRejected",
@@ -102,7 +91,17 @@ export async function localHub(home: string): Promise<HubCall> {
                 return fail();
               }
               try {
-                resolve(JSON.parse(raw));
+                const reply: unknown = JSON.parse(raw);
+                // ProtoJSON omits an empty repeated field. This RPC has only commands.
+                if (
+                  method === "GetSlashCommands" &&
+                  reply !== null &&
+                  typeof reply === "object" &&
+                  !Array.isArray(reply) &&
+                  Object.keys(reply).length === 0
+                )
+                  return resolve({ commands: [] });
+                resolve(reply);
               } catch {
                 fail();
               }

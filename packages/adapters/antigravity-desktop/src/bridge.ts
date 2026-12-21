@@ -11,7 +11,7 @@ import type { Menu } from "./desktop-hub.js";
 import { result } from "./receipt.js";
 import { toolNames } from "./tool-calls.js";
 import { matchesInput, sdkReminder, taskNotification } from "./transcript-step.js";
-import { visibleHistory } from "./native-import.js";
+import { snapshotHistory, visibleHistory } from "./native-import.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 
 export type DesktopTurn = {
@@ -307,7 +307,7 @@ export async function connect(
       }
     },
     async history(conversationId, workspace) {
-      if (importedId === conversationId) return visibleHistory(home, conversationId);
+      if (importedId === conversationId) return snapshotHistory(home, conversationId);
       const data = await conversation(home, conversationId, workspace);
       const history: DesktopTurn[] = [];
       for (const turn of data.turns) {
@@ -317,7 +317,7 @@ export async function connect(
         history.push(done);
       }
       // A Sidecar-only profile can read receipts without access to the App log.
-      const visible = await visibleHistory(home, conversationId).catch(
+      const visible = await snapshotHistory(home, conversationId).catch(
         (err: NodeJS.ErrnoException) => {
           if (err.code === "ENOENT") return [];
           throw err;

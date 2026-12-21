@@ -1144,8 +1144,6 @@ it("releases only definite refusals when the Hub declines a message", async () =
     const client = await connect(home, home, undefined, randomUUID());
     for (const pair of [
       [403, "permission_denied"],
-      [400, "invalid_argument"],
-      [400, "failed_precondition"],
       [401, "unauthenticated"],
       [405, "unimplemented"],
       [415, "unknown"],
@@ -1160,13 +1158,37 @@ it("releases only definite refusals when the Hub declines a message", async () =
     }
     for (const pair of [
       [500, "internal"],
+      [400, "invalid_argument"],
+      [400, "failed_precondition"],
       [400, "unknown"],
       [503, "unavailable"],
     ] as const) {
       [status, code] = pair;
       const other = await connect(home, home, undefined, randomUUID());
+      const prior = await readdir(join(dataRoot(home), "pending"));
       await expect(other.start(input, signal)).rejects.toThrow(/unconfirmed/iu);
+      const pending = await readdir(join(dataRoot(home), "pending"));
+      expect(pending).toHaveLength(prior.length + 1);
       await expect(other.start(input, signal)).rejects.toThrow(/unconfirmed/iu);
+      expect(await readdir(join(dataRoot(home), "pending"))).toEqual(pending);
+      if (status === 400) {
+        // The Hub can publish the input after the client sees a response.
+        const start = requests.at(-1) as { body: { cascadeId: string } };
+        const id = start.body.cascadeId;
+        const file = transcriptPath(home, id);
+        await mkdir(dirname(file), { recursive: true });
+        const requestId = pending.find((n) => !prior.includes(n))!.slice(0, -5);
+        await writeFile(
+          file,
+          JSON.stringify({
+            step_index: 0,
+            type: "USER_INPUT",
+            source: "USER_EXPLICIT",
+            content: "[codexhost:" + requestId + "]",
+          }),
+        );
+        expect(await other.recoverThread?.()).toEqual({ requestId, conversationId: id });
+      }
     }
     await close();
     close = await startSidecar();

@@ -177,7 +177,8 @@ async function readTurn(path: string, pending: Pending) {
   let position = 0;
   let matched = false;
   let inputStep = -1;
-  let reply = "";
+  // Only a completed planner without tools can produce a reply, including empty text.
+  let reply: string | undefined;
   let terminal: unknown;
   let awaitingToolReply = false;
   try {
@@ -206,12 +207,12 @@ async function readTurn(path: string, pending: Pending) {
               return { reply, terminal, inputStep, superseded: true };
             return;
           }
-          reply = "";
+          reply = undefined;
           terminal = undefined;
           continue;
         }
         matched = matchesInput(step, pending.marker);
-        reply = "";
+        reply = undefined;
         terminal = undefined;
         awaitingToolReply = false;
         inputStep = step.step_index;
@@ -221,8 +222,9 @@ async function readTurn(path: string, pending: Pending) {
         if (planner)
           awaitingToolReply = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
         terminal = awaitingToolReply && step.status === "DONE" ? undefined : step.status;
-        reply =
-          planner && terminal === "DONE" && typeof step.content === "string" ? step.content : "";
+        reply = undefined;
+        if (planner && terminal === "DONE")
+          reply = typeof step.content === "string" ? step.content : "";
       }
     }
   } finally {
@@ -354,11 +356,12 @@ async function outcome(
       };
     return;
   }
-  if (turn.reply.trim()) return { status: "succeeded", reply: turn.reply };
+  if (turn.reply?.trim()) return { status: "succeeded", reply: turn.reply };
   if (
     allowEmpty &&
-    !needsEvidence &&
-    (turn.terminal === "DONE" || turn.terminal === "ERROR" || turn.terminal === "CANCELED")
+    (turn.reply !== undefined ||
+      (!needsEvidence &&
+        (turn.terminal === "DONE" || turn.terminal === "ERROR" || turn.terminal === "CANCELED")))
   )
     return {
       status: "failed",

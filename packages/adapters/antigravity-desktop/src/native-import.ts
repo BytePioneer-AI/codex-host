@@ -28,7 +28,7 @@ async function summaries(home: string, id?: string) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const sql =
-      "SELECT conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id FROM conversation_summaries WHERE coalesce(parent_conversation_id,'')='' AND coalesce(killed,0)=0 AND step_count>0";
+      "SELECT conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id,step_count FROM conversation_summaries WHERE coalesce(parent_conversation_id,'')='' AND coalesce(killed,0)=0 AND step_count>0";
     return id ? db.prepare(sql + " AND conversation_id=?").all(id) : db.prepare(sql).all();
   } finally {
     db.close();
@@ -142,9 +142,16 @@ async function importedReceipt(home: string, conversationId: string, requestId: 
   }
 }
 
-// The visible log contains separate fields for model reasoning and tool data.
-// Read only the user input and the planner's visible response content.
-export async function visibleHistory(home: string, id: string): Promise<DesktopTurn[]> {
+// Live metering may need partial steps. Host snapshots can only represent settled turns.
+export function visibleHistory(home: string, id: string) {
+  return readHistory(home, id, false);
+}
+
+export function snapshotHistory(home: string, id: string) {
+  return readHistory(home, id, true);
+}
+
+async function readHistory(home: string, id: string, snapshot: boolean): Promise<DesktopTurn[]> {
   const path = transcriptPath(home, id);
   if (relative(path, await realpath(path))) throw new Error("Unexpected transcript path");
   return readStableFiles([path], async () => {
@@ -153,6 +160,8 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
     const turns: DesktopTurn[] = [];
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
+    let pending: "input" | "active" | undefined;
+    let steps = 0;
     const occurrences = new Map<string, number>();
     let prompts: Awaited<ReturnType<typeof savedPrompts>> | undefined;
     let freshTools = toolNames();
@@ -177,6 +186,7 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
         const s = JSON.parse(line);
         const raw = typeof s.content === "string" ? s.content : "";
         if (!Number.isSafeInteger(s.step_index)) throw new Error("Invalid transcript index");
+        steps++;
         const system = s.type === "SYSTEM_MESSAGE" && s.source === "SYSTEM";
         if (system || (s.type === "USER_INPUT" && s.source === "USER_EXPLICIT")) {
           const wrapper = system
@@ -205,6 +215,7 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
           let text = marker && key ? content.slice(0, marker.index) : content;
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
+          pending = hasReceipt ? undefined : "input";
           // Native skill items can expand to a different string in the App log.
           if (hasReceipt) {
             prompts ??= await savedPrompts(dataRoot(home), id);
@@ -241,6 +252,12 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
           }
           if (hasReceipt) continue;
           // A planner message before a tool result is progress, not a final answer.
+          pending =
+            s.status === "CANCELED" ||
+            s.status === "ERROR" ||
+            (s.status === "DONE" && !s.tool_calls?.length)
+              ? undefined
+              : "active";
           turn.reply = s.status === "DONE" && !s.tool_calls?.length ? raw : "";
           turn.status = s.status === "CANCELED" ? "cancelled" : turn.reply ? "succeeded" : "failed";
         } else if (
@@ -248,6 +265,7 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
           !hasReceipt &&
           (s.type === "ERROR_MESSAGE" || s.type === "TOOL_RESULT")
         ) {
+          pending = s.type === "TOOL_RESULT" ? "active" : undefined;
           turn.status = "failed";
           turn.reply = "";
         }
@@ -257,6 +275,20 @@ export async function visibleHistory(home: string, id: string): Promise<DesktopT
       stream.destroy();
     }
     finishUsage();
+    if (snapshot && pending) {
+      // An idle, up-to-date summary can confirm a historical input with no model output.
+      // A stable file alone is also possible while Desktop waits on tools or approval.
+      if (pending === "input") {
+        const [row] = await summaries(home, id);
+        if (
+          row?.status === "CASCADE_RUN_STATUS_IDLE" &&
+          row.not_fully_idle === 0 &&
+          row.step_count === steps
+        )
+          return turns;
+      }
+      turns.pop();
+    }
     return turns;
   });
 }

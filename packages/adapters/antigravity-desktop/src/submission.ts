@@ -27,6 +27,7 @@ type Entry = Conversation & {
   position: number;
   projectId: string;
   afterLines: number;
+  imported?: true;
   expectedId?: string;
   conversationId?: string;
   deadline?: number;
@@ -145,6 +146,7 @@ export function submission(home: string, input: Start, turnId: string, threadId?
         requestId,
         fingerprint,
         ...(!id && threadId ? { turnKey } : {}),
+        ...(id && input.imported && position === 0 ? { imported: true } : {}),
         cwd: input.cwd,
         turns: [{ requestId, text: input.text }],
         position,

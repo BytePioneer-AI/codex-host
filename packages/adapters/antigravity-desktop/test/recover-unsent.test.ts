@@ -11,8 +11,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { connect } from "../src/bridge.js";
 import { dataRoot, transcriptPath } from "../src/paths.js";
@@ -89,12 +90,16 @@ beforeEach(async () => {
       reply: "answer",
     }),
   );
+  await interruptFollowUp(1);
+});
+
+async function interruptFollowUp(position: number) {
   const entry = submission(
     home,
-    { cwd: home, text: "sensitive", conversationId: conversation },
+    { cwd: home, text: "sensitive", conversationId: conversation, imported: position === 0 },
     randomUUID(),
   );
-  const writer = await entry.reserve(request, project, 2, 1);
+  const writer = await entry.reserve(request, project, 2, position);
   // Crash between dispatch intent and invoking the App. No recovery callback ran.
   await writer.dispatch();
   start = join(root, "starts", entry.key + ".json");
@@ -115,9 +120,89 @@ beforeEach(async () => {
       submittedAt: row.deadline - 40_000,
     }),
   );
-});
+}
 
 afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+it("releases the first imported follow-up only with its original workspace and import evidence", async () => {
+  rmSync(start);
+  rmSync(join(root, "sessions", conversation + ".json"));
+  rmSync(join(root, "completed", first + ".json"));
+  await interruptFollowUp(0);
+  const index = new DatabaseSync(join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+  index.exec("ALTER TABLE conversation_summaries ADD COLUMN workspace_uris");
+  const change = index.prepare("UPDATE conversation_summaries SET workspace_uris=?");
+  change.run(JSON.stringify([pathToFileURL(home).href]));
+  const original = readFileSync(start, "utf8");
+  const row = JSON.parse(original);
+  expect.soft(row.imported).toBe(true);
+  writeFileSync(start, JSON.stringify({ ...row, imported: undefined }));
+  expect(run().status).toBe(1);
+  writeFileSync(start, original);
+  const token = preview();
+  change.run(JSON.stringify([pathToFileURL(dirname(home)).href]));
+  expect(run("--confirm-unsent", token).status).toBe(1);
+  change.run(JSON.stringify([pathToFileURL(home).href]));
+  index.close();
+  const old = readFileSync(log);
+  expect(run("--confirm-unsent", token).status).toBe(0);
+  expect(readFileSync(log)).toEqual(old);
+  expect(existsSync(start) || existsSync(pending)).toBe(false);
+});
+
+it.each(["equivalent path", "missing cache", "stale cache"])(
+  "validates prior receipts with %s",
+  async (mode) => {
+    const cache = join(root, "sessions", conversation + ".json");
+    const cached = JSON.parse(readFileSync(cache, "utf8"));
+    const previous = await submission(home, { cwd: home, text: "first" }, randomUUID()).reserve(
+      first,
+      project,
+      0,
+      0,
+    );
+    await previous.commit(conversation);
+    if (mode === "missing cache") rmSync(cache);
+    if (mode === "equivalent path")
+      writeFileSync(cache, JSON.stringify({ ...cached, cwd: home + sep }));
+    if (mode === "stale cache") {
+      rmSync(start);
+      const second = randomUUID();
+      const entry = submission(
+        home,
+        { cwd: home, text: "next", conversationId: conversation },
+        randomUUID(),
+      );
+      const sent = await entry.reserve(second, project, 2, 1);
+      await sent.commit(conversation);
+      await interruptFollowUp(2);
+      expect(run().status).toBe(1);
+      writeFileSync(
+        join(root, "completed", second + ".json"),
+        JSON.stringify({
+          requestId: second,
+          conversationId: conversation,
+          status: "succeeded",
+          reply: "next reply",
+        }),
+      );
+    }
+    const token = preview();
+    writeFileSync(cache, JSON.stringify({ ...cached, cwd: dirname(home) }));
+    expect(run().status).toBe(1);
+    if (mode === "missing cache") rmSync(cache);
+    else
+      writeFileSync(
+        cache,
+        JSON.stringify({ ...cached, cwd: mode === "equivalent path" ? home + sep : home }),
+      );
+    expect(run("--confirm-unsent", token).status).toBe(0);
+    const bridge = await connect(home, home);
+    expect((await bridge.history(conversation, home)).map((t) => t.text)).toEqual(
+      mode === "stale cache" ? ["first", "next"] : ["first"],
+    );
+  },
+);
 
 it.each(["new", "empty", "pending"])(
   "resumes archive state %s after confirmation, keeping both records",

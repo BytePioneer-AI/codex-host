@@ -60,6 +60,65 @@ it("keeps the latest terminal usage and projects each streamed tool call once", 
   }
 });
 
+it("withholds an unfinished App turn from both imported and Sidecar snapshots", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
+  try {
+    const id = randomUUID();
+    const requestId = randomUUID();
+    const file = transcriptPath(home, id);
+    const root = dataRoot(home);
+    await mkdir(dirname(file), { recursive: true });
+    await mkdir(join(root, "sessions"), { recursive: true });
+    await mkdir(join(root, "completed"), { recursive: true });
+    await writeFile(
+      join(root, "sessions", id + ".json"),
+      JSON.stringify({ cwd: home, turns: [{ requestId, text: "first" }] }),
+    );
+    await writeFile(
+      join(root, "completed", requestId + ".json"),
+      JSON.stringify({ conversationId: id, requestId, status: "succeeded", reply: "answer" }),
+    );
+    const clients = [await connect(home, home, id), await connect(home, home)];
+    const input = { type: "USER_INPUT", source: "USER_EXPLICIT" };
+    const model = { type: "PLANNER_RESPONSE", source: "MODEL" };
+    const rows: object[] = [
+      { ...input, content: `first\n\n[codexhost:${requestId}]` },
+      { ...model, status: "RUNNING" },
+    ];
+    const save = () =>
+      writeFile(file, rows.map((s, step_index) => JSON.stringify({ ...s, step_index })).join("\n"));
+    const first = { requestId, status: "succeeded", reply: "answer" };
+    for (const step of [
+      { ...input, content: "second" },
+      { ...model, status: "RUNNING", content: "partial" },
+      { ...model, status: "DONE", tool_calls: [{ name: "read" }] },
+      { type: "TOOL_RESULT", status: "DONE", content: "private" },
+    ]) {
+      rows.push(step);
+      await save();
+      for (const client of clients) expect(await client.history(id, home)).toMatchObject([first]);
+    }
+    rows.push(
+      { ...model, status: "DONE", content: "finished" },
+      { ...input, content: "stopped" },
+      { ...model, status: "CANCELED" },
+      { ...input, content: "errored" },
+      { ...model, status: "ERROR" },
+    );
+    await save();
+    for (const client of clients) {
+      expect(await client.history(id, home)).toMatchObject([
+        first,
+        { status: "succeeded", text: "second", reply: "finished", tools: ["read"] },
+        { status: "cancelled", text: "stopped" },
+        { status: "failed", text: "errored" },
+      ]);
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it("restores wrapped system prompts only with a matching Stop receipt", async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
   try {
@@ -207,6 +266,20 @@ it("resumes an imported conversation only in its native workspace even when ping
     expect(await adapter.open({ ...resume, cwd: home })).toMatchObject({
       ok: false,
       error: { code: "sessionNotFound" },
+    });
+    // The App can start a turn after the Host opened this idle session.
+    const opened = await adapter.open({ ...resume, cwd });
+    if (!opened.ok) throw new Error("Could not resume Desktop session");
+    const summary = new DatabaseSync(join(root, "conversation_summaries.db"));
+    try {
+      summary.exec("UPDATE conversation_summaries SET not_fully_idle=1");
+    } finally {
+      summary.close();
+    }
+    expect(await opened.value.readSnapshot()).toMatchObject({ ok: true, value: { turns: [] } });
+    expect(await adapter.readSnapshot({ ...resume, cwd })).toMatchObject({
+      ok: false,
+      error: { code: "sessionBusy" },
     });
   } finally {
     await adapter.close();

@@ -319,6 +319,20 @@ it("skips a stale binding left behind after a successful publication", async () 
   expect(JSON.parse(await readFile(join(completed, stale + ".json"), "utf8"))).toEqual(receipt);
 });
 
+it("accepts an empty completed planner as evidence for an unmarked follow-up", async () => {
+  await bind({ afterLines: 1 });
+  const prior = [model, input];
+  await steps(...prior, { ...model, tool_calls: [{ name: "search" }] }, { type: "TOOL_RESULT" });
+  await stop();
+  expect(await readdir(completed)).toEqual([]);
+  await steps(...prior, { type: "TOOL_RESULT" });
+  await stop();
+  expect(await readdir(completed)).toEqual([]);
+  await steps(...prior, { ...model, content: "", tool_calls: [] });
+  await stop();
+  expect(await result()).toMatchObject({ requestId, status: "failed", reply: "" });
+});
+
 it("keeps the next turn active when a delayed, unmarked Stop sees only its input", async () => {
   await bind({ afterLines: 1 });
   await steps(model, input);

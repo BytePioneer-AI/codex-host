@@ -1,6 +1,11 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { formatSkillReference } from "@codexhost/shared-contracts";
 import { expect, it } from "vitest";
 
+import { localHub } from "../src/desktop-hub.js";
 import { hasSkillReference, skillItems } from "../src/skills.js";
 
 const context = {
@@ -81,6 +86,37 @@ it("uses the resumed conversation's catalog and keeps unmatched references verba
     { ...context, conversationId: "conversation" },
   );
   expect(items).toEqual([{ text }, { item: { slashCommand: { info, argumentValues: {} } } }]);
+});
+
+it("keeps external links as text when Desktop omits an empty repeated commands field", async () => {
+  const home = await mkdtemp(join(tmpdir(), "agd-skill-"));
+  const server = createServer((req, res) => {
+    res.writeHead(req.url?.endsWith("/GetSlashCommands") ? 200 : 404).end("{}");
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test Hub address");
+    const daemon = join(home, ".gemini", "antigravity", "daemon");
+    await mkdir(daemon, { recursive: true });
+    await writeFile(
+      join(daemon, "hub_" + address.port + ".json"),
+      JSON.stringify({
+        pid: process.ppid,
+        httpPort: address.port,
+        csrfToken: "test",
+        subclientType: "hub",
+      }),
+    );
+    const text = "Before " + link + marker;
+    expect(await skillItems(await localHub(home), text, context)).toEqual([{ text }]);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 it.each([

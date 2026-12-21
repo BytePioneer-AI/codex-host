@@ -745,12 +745,17 @@ function SideChatDetailView({
         text: trimmedText,
         ...(trimmedAnnotation ? { annotation: trimmedAnnotation } : {}),
       };
-      const existingOrQueued = [
+      const uniqueQuotes: RelatedSideChatQuote[] = [];
+      for (const entry of [
         ...quotesRef.current,
-        ...pendingQuotesRef.current.map((entry) => entry.quote),
-      ];
-      const isDuplicate = existingOrQueued.some((entry) => isSameSideChatQuote(entry, nextQuote));
-      if (!isDuplicate && existingOrQueued.length >= SIDE_CHAT_MAX_QUOTES) {
+        ...pendingQuotesRef.current.map((item) => item.quote),
+      ]) {
+        if (!uniqueQuotes.some((existing) => isSameSideChatQuote(existing, entry))) {
+          uniqueQuotes.push(entry);
+        }
+      }
+      const isDuplicate = uniqueQuotes.some((entry) => isSameSideChatQuote(entry, nextQuote));
+      if (!isDuplicate && uniqueQuotes.length >= SIDE_CHAT_MAX_QUOTES) {
         setComposerError(
           t("sidechat.composer.quoteTooMany", { max: SIDE_CHAT_MAX_QUOTES.toLocaleString() }),
         );

@@ -350,12 +350,14 @@ dependencies = [
  "getrandom 0.3.4",
  "hmac",
  "nix",
+ "objc2-core-graphics",
  "rustix 1.1.4",
  "serde",
  "serde_json",
  "sha2",
  "url",
  "winresource",
+ "xcap",
 ]
 
 [[package]]
@@ -364,7 +366,6 @@ version = "0.52.0"
 dependencies = [
  "libproc",
  "nix",
- "objc2-core-graphics",
  "plist",
  "rustix 1.1.4",
  "serde",
@@ -372,7 +373,6 @@ dependencies = [
  "sha2",
  "system-configuration",
  "windows",
- "xcap",
 ]
 
 [[package]]

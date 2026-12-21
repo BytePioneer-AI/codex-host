@@ -4,6 +4,7 @@ import {
   THREAD_LINK_PATTERN,
   localThreadId,
   parseThreadReferenceDrag,
+  resolveThreadLinkSessionId,
   threadReferenceInsert,
   threadReferenceOf,
   threadReferenceUri,
@@ -170,5 +171,62 @@ it("round trips native remote references without using the encoded Web ID as a n
       undefined,
       invalidHostId,
     );
+  }
+});
+
+it("resolves host-relative codex://threads and bare thread:// links on remote Sessions without breaking explicit hosts", () => {
+  const peerC = "remote-peer:peer-c";
+  const peerD = "remote-peer:peer-d";
+  const sshBox = "remote-ssh:box";
+  const childId = "b98a2569-fb7c-4632-8220-7c8af909294f";
+
+  // Remote session: codex://threads/<id> and bare thread://<id> inherit the viewing remote host.
+  assert.equal(
+    resolveThreadLinkSessionId(`codex://threads/${childId}`, peerC),
+    remoteSessionId(peerC, childId),
+  );
+  assert.equal(
+    resolveThreadLinkSessionId(`thread://${childId}`, peerC),
+    remoteSessionId(peerC, childId),
+  );
+  assert.equal(
+    resolveThreadLinkSessionId(`codex://threads/${childId}`, sshBox),
+    remoteSessionId(sshBox, childId),
+  );
+
+  // Explicit hostId always wins over the viewing session's host.
+  assert.equal(resolveThreadLinkSessionId("thread://local-1?hostId=local", peerC), "local-1");
+  assert.equal(
+    resolveThreadLinkSessionId(`thread://d-1?hostId=${encodeURIComponent(peerD)}`, peerC),
+    remoteSessionId(peerD, "d-1"),
+  );
+
+  // Local session keeps existing semantics: codex://threads resolves locally, bare thread:// stays rejected.
+  assert.equal(resolveThreadLinkSessionId(`codex://threads/${childId}`, "local"), childId);
+  assert.equal(resolveThreadLinkSessionId(`thread://${childId}`, "local"), undefined);
+
+  // Invalid or unsafe defaultHostId fails closed for relative links while preserving valid explicit hosts.
+  for (const invalidHostId of ["invalid", "durable", "remote-peer:", "remote-peer:a\nb", ""]) {
+    assert.equal(
+      resolveThreadLinkSessionId(`codex://threads/${childId}`, invalidHostId),
+      undefined,
+    );
+    assert.equal(resolveThreadLinkSessionId(`thread://${childId}`, invalidHostId), undefined);
+    assert.equal(
+      resolveThreadLinkSessionId(`thread://d-1?hostId=${encodeURIComponent(peerD)}`, invalidHostId),
+      remoteSessionId(peerD, "d-1"),
+    );
+  }
+
+  // Malformed or path-traversal targets stay rejected even on a valid remote host.
+  for (const badHref of [
+    "codex://threads/nested/path",
+    "codex://threads/t-1?extra=1",
+    "codex://threads/t-1#frag",
+    "codex://threads/%ZZ",
+    "thread://nested/path",
+    "thread://t-1?hostId=evil",
+  ]) {
+    assert.equal(resolveThreadLinkSessionId(badHref, peerC), undefined, badHref);
   }
 });

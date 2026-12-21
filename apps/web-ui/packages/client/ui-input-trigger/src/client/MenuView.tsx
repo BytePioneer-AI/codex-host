@@ -350,7 +350,7 @@ export function MenuView({
                     // shared highlight; keyboard scrolling rows under a resting
                     // pointer must not steal it back.
                     onMouseMove={
-                      active
+                      active && state.highlightPinned === true
                         ? undefined
                         : () => {
                             onHover(group.source, index);

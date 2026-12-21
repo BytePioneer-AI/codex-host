@@ -53,6 +53,8 @@ export interface MenuState {
     readonly items: readonly InputTriggerCandidate[];
   }[];
   readonly highlight: { readonly source: string; readonly index: number } | null;
+  /** True once the user explicitly moved or hovered the highlight in the current hit. */
+  readonly highlightPinned?: boolean;
 }
 
 /** Menu reduction events. Source failure = silent group removal (log only; no error UI tier). */

@@ -4480,7 +4480,7 @@ export class AppServerHost {
   /**
    * Native Codex Turns: turn `#` delegation chips into an explicit Skill-backed request,
    * and attach the managed delegation Skill (without altering user text or mention items)
-   * when a `thread://` reference points to a known external Harness Thread.
+   * when a `thread://` reference points to a known external Harness Thread or delegated child Thread.
    */
   async #rewriteOfficialDelegationMentions(
     request: JsonRpcRequest,
@@ -4564,19 +4564,55 @@ export class AppServerHost {
       (method === "turn/steer" && typeof params.threadId === "string"
         ? this.#officialRuntimeScope.owner.executionHostId(params.threadId)
         : undefined);
+    const isLocalSourceHost = sourceHostId === undefined || sourceHostId === "local";
     const candidateIds: string[] = [];
     const seen = new Set<string>();
+    const localCandidateIds: string[] = [];
+    const seenLocal = new Set<string>();
     for (const ref of references) {
-      const matchesHost =
-        ref.hostId === undefined ||
-        ref.hostId === "local" ||
-        (sourceHostId !== undefined && ref.hostId === sourceHostId);
-      if (!matchesHost || seen.has(ref.threadId)) continue;
-      seen.add(ref.threadId);
-      candidateIds.push(ref.threadId);
+      const isLocalRef = ref.hostId === undefined || ref.hostId === "local";
+      const matchesHost = isLocalRef || (sourceHostId !== undefined && ref.hostId === sourceHostId);
+      if (!matchesHost) continue;
+      if (!seen.has(ref.threadId)) {
+        seen.add(ref.threadId);
+        candidateIds.push(ref.threadId);
+      }
+      if (isLocalSourceHost && isLocalRef && !seenLocal.has(ref.threadId)) {
+        seenLocal.add(ref.threadId);
+        localCandidateIds.push(ref.threadId);
+      }
     }
     if (candidateIds.length === 0) return false;
-    return this.#hasKnownExternalThread(candidateIds);
+    if (await this.#hasKnownExternalThread(candidateIds)) return true;
+    if (localCandidateIds.length === 0) return false;
+    const sourceThreadId = hostThreadIdSchema.safeParse(params.threadId);
+    if (!sourceThreadId.success) return false;
+    return this.#hasActiveDelegatedDescendant(sourceThreadId.data, localCandidateIds);
+  }
+
+  async #hasActiveDelegatedDescendant(
+    sourceThreadId: HostThreadId,
+    threadIds: readonly string[],
+  ): Promise<boolean> {
+    for (const threadId of threadIds) {
+      const parsed = hostThreadIdSchema.safeParse(threadId);
+      if (!parsed.success || parsed.data === sourceThreadId) continue;
+      try {
+        let current: HostThreadId | undefined = parsed.data;
+        const visited = new Set<string>();
+        for (let depth = 0; depth < 64 && current !== undefined; depth += 1) {
+          if (visited.has(current)) break;
+          visited.add(current);
+          const delegation = await this.#repository.getDelegationByChild(current);
+          if (delegation === null) break;
+          if (delegation.parentHostThreadId === sourceThreadId) return true;
+          current = delegation.parentHostThreadId;
+        }
+      } catch {
+        // Best-effort lookup: never block or fail a native Codex Turn.
+      }
+    }
+    return false;
   }
 
   async #hasKnownExternalThread(threadIds: readonly string[]): Promise<boolean> {

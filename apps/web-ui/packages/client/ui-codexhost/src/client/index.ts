@@ -34,7 +34,7 @@ import type {
 } from "@codexhost/shared-contracts";
 import { registerHarnessDiscovery } from "./harness-discovery.tsx";
 import { registerSkillLibrary } from "./skill-library.tsx";
-import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.ts";
+import { registerThreadReferenceDiscovery } from "./thread-reference-discovery.tsx";
 import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";

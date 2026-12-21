@@ -580,6 +580,100 @@ describe("official Codex external thread reference skill attachment", () => {
     },
   );
 
+  it.each(["turn/start", "turn/steer"] as const)(
+    "attaches the delegation Skill only for active local delegated Codex descendants of the calling thread on %s",
+    async (method) => {
+      const f = createFixture();
+      try {
+        await f.ready;
+        await installDelegationSkills({ homeDirectory: f.mappingStoreDirectory });
+        const delegatedCodexChildId = "delegated-codex-child-1";
+        const delegatedCodexGrandChildId = "delegated-codex-grandchild-1";
+        await f.mappingStore.createDelegation({
+          delegationId: "del-codex-child-1",
+          parentHostThreadId: "native-codex-thread",
+          childHostThreadId: delegatedCodexChildId,
+          sourceHarnessId: "codex",
+          targetHarnessId: "codex",
+          status: "running",
+          taskDigest: "a".repeat(64),
+        });
+        await f.mappingStore.createDelegation({
+          delegationId: "del-codex-grandchild-1",
+          parentHostThreadId: delegatedCodexChildId,
+          childHostThreadId: delegatedCodexGrandChildId,
+          sourceHarnessId: "codex",
+          targetHarnessId: "codex",
+          status: "running",
+          taskDigest: "b".repeat(64),
+        });
+        const childTextItem: JsonObject = {
+          type: "text",
+          text: `Follow up with [@Review Child](thread://${delegatedCodexChildId}?hostId=local).`,
+        };
+        const forwarded = await sendOfficialTurn(f, 225, method, {
+          threadId: "native-codex-thread",
+          ...(method === "turn/steer" ? { expectedTurnId: "native-turn-1" } : {}),
+          input: [childTextItem],
+        });
+        expect(messageParams(forwarded).input).toEqual([
+          childTextItem,
+          expectedSkillItem(f.mappingStoreDirectory),
+        ]);
+
+        // Grandchild in the same parent's delegation subtree also attaches the Skill.
+        const grandChildTextItem: JsonObject = {
+          type: "text",
+          text: `Check [@Grand Child](thread://${delegatedCodexGrandChildId}?hostId=local).`,
+        };
+        const forwardedGrand = await sendOfficialTurn(f, 226, method, {
+          threadId: "native-codex-thread",
+          ...(method === "turn/steer" ? { expectedTurnId: "native-turn-1" } : {}),
+          input: [grandChildTextItem],
+        });
+        expect(messageParams(forwardedGrand).input).toEqual([
+          grandChildTextItem,
+          expectedSkillItem(f.mappingStoreDirectory),
+        ]);
+
+        // An unrelated native Codex thread referencing another thread's delegated child must NOT attach the Skill.
+        const unrelatedForwarded = await sendOfficialTurn(f, 227, method, {
+          threadId: "unrelated-codex-thread",
+          ...(method === "turn/steer" ? { expectedTurnId: "native-turn-2" } : {}),
+          input: [childTextItem],
+        });
+        expect(messageParams(unrelatedForwarded).input).toEqual([childTextItem]);
+
+        // An SSH-qualified reference matching a local delegated ID must NOT consult local delegation records.
+        const sshHostId = "remote-ssh-discovered:ubuntu";
+        const sshTextItem: JsonObject = {
+          type: "text",
+          text: `Inspect thread://${delegatedCodexChildId}?hostId=${encodeURIComponent(sshHostId)}`,
+        };
+        const sshForwarded = await sendOfficialTurn(f, 228, method, {
+          threadId: "native-codex-thread",
+          ...(method === "turn/steer" ? { expectedTurnId: "native-turn-1" } : {}),
+          input: [sshTextItem],
+          additionalContext: {
+            codexhostSourceHostId: { kind: "application", value: sshHostId },
+          },
+        });
+        expect(messageParams(sshForwarded).input).toEqual([sshTextItem]);
+
+        // Once detached to top level, the pure native Codex thread no longer auto-attaches the Skill.
+        await f.mappingStore.detachDelegation("del-codex-child-1");
+        const afterDetach = await sendOfficialTurn(f, 229, method, {
+          threadId: "native-codex-thread",
+          ...(method === "turn/steer" ? { expectedTurnId: "native-turn-1" } : {}),
+          input: [childTextItem],
+        });
+        expect(messageParams(afterDetach).input).toEqual([childTextItem]);
+      } finally {
+        await stopFixture(f);
+      }
+    },
+  );
+
   it("does not duplicate the delegation Skill when @agent mention or Skill item is already present", async () => {
     const f = createFixture();
     try {

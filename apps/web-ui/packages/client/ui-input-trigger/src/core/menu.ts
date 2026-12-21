@@ -46,14 +46,50 @@ export function seedGroups(
       items: [],
     })),
     highlight: null,
+    highlightPinned: false,
   };
 }
 
 /** Close, preserving the generation so in-flight settlements stay droppable. */
 const closed = (state: MenuState): MenuState =>
   state.open || state.hit !== null || state.groups.length > 0 || state.highlight !== null
-    ? { open: false, hit: null, generation: state.generation, groups: [], highlight: null }
+    ? {
+        open: false,
+        hit: null,
+        generation: state.generation,
+        groups: [],
+        highlight: null,
+        highlightPinned: false,
+      }
     : state;
+
+/** Stable candidate key used to keep a user-pinned highlight on the same item across updates. */
+function candidateKey(item: InputTriggerCandidate): string {
+  return item.value ?? item.name;
+}
+
+/** Reconcile a user-pinned highlight when one group settles, tracking item identity on reorder. */
+function resolvePinnedHighlight(
+  previousState: MenuState,
+  settledSource: string,
+  groups: MenuState["groups"],
+): MenuState["highlight"] {
+  const prev = previousState.highlight;
+  if (prev === null) return null;
+  if (prev.source !== settledSource) {
+    return validHighlight(prev, groups);
+  }
+  const prevItem = previousState.groups.find((g) => g.source === prev.source)?.items[prev.index];
+  const nextGroup = groups.find((g) => g.source === settledSource);
+  if (prevItem === undefined || nextGroup === undefined || nextGroup.status !== "ready") {
+    return validHighlight(prev, groups);
+  }
+  const key = candidateKey(prevItem);
+  const matchedIndex = nextGroup.items.findIndex(
+    (item) => item.disabledReason === undefined && candidateKey(item) === key,
+  );
+  return matchedIndex >= 0 ? { source: settledSource, index: matchedIndex } : null;
+}
 
 /** First item of the first non-empty ready group, or null. */
 function firstHighlight(groups: MenuState["groups"]): MenuState["highlight"] {
@@ -124,6 +160,7 @@ export const menuReduce: MenuReduce = (state, ev, keepEmptyOpen = false) => {
         // wholesale. Pending status still fences picks off the stale rows.
         groups: state.groups.map((g) => ({ ...g, status: "pending" })),
         highlight: state.highlight,
+        highlightPinned: false,
       };
     }
     case "source-settled": {
@@ -135,16 +172,20 @@ export const menuReduce: MenuReduce = (state, ev, keepEmptyOpen = false) => {
         i === idx ? { ...g, status: "ready" as const, items } : g,
       );
       if (allReadyEmpty(groups) && !keepEmptyOpen) return closed(state);
-      const highlight = validHighlight(state.highlight, groups) ?? firstHighlight(groups);
-      return { ...state, groups, highlight };
+      const pinned =
+        state.highlightPinned === true ? resolvePinnedHighlight(state, ev.source, groups) : null;
+      const highlight = pinned ?? firstHighlight(groups);
+      return { ...state, groups, highlight, highlightPinned: pinned !== null };
     }
     case "source-failed": {
       if (!state.open || ev.generation !== state.generation) return state;
       if (!state.groups.some((g) => g.source === ev.source)) return state;
       const groups = state.groups.filter((g) => g.source !== ev.source);
       if ((groups.length === 0 || allReadyEmpty(groups)) && !keepEmptyOpen) return closed(state);
-      const highlight = validHighlight(state.highlight, groups) ?? firstHighlight(groups);
-      return { ...state, groups, highlight };
+      const pinned =
+        state.highlightPinned === true ? validHighlight(state.highlight, groups) : null;
+      const highlight = pinned ?? firstHighlight(groups);
+      return { ...state, groups, highlight, highlightPinned: pinned !== null };
     }
     case "move": {
       if (!state.open) return state;
@@ -155,16 +196,18 @@ export const menuReduce: MenuReduce = (state, ev, keepEmptyOpen = false) => {
       const next =
         pos[at < 0 ? (ev.dir === 1 ? 0 : pos.length - 1) : (at + ev.dir + pos.length) % pos.length];
       if (next === undefined) return state;
-      if (hl && next.source === hl.source && next.index === hl.index) return state;
-      return { ...state, highlight: next };
+      if (hl && next.source === hl.source && next.index === hl.index && state.highlightPinned)
+        return state;
+      return { ...state, highlight: next, highlightPinned: true };
     }
     case "hover": {
       if (!state.open) return state;
       const target = validHighlight({ source: ev.source, index: ev.index }, state.groups);
       if (target === null) return state;
       const hl = state.highlight;
-      if (hl && hl.source === target.source && hl.index === target.index) return state;
-      return { ...state, highlight: target };
+      if (hl && hl.source === target.source && hl.index === target.index && state.highlightPinned)
+        return state;
+      return { ...state, highlight: target, highlightPinned: true };
     }
     case "close":
       return closed(state);

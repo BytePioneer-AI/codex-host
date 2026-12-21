@@ -24,6 +24,7 @@ export class SessionRowSizeCache {
     sessionId: string,
     width: number,
     itemSizeCache: ReadonlyMap<string | number | bigint, number>,
+    excludeKeys?: ReadonlySet<string | number | bigint>,
   ): void {
     if (!Number.isFinite(width) || width <= 0) return;
     const roundedWidth = Math.round(width);
@@ -34,6 +35,7 @@ export class SessionRowSizeCache {
         : new Map<string, number>();
     const prefix = `${sessionId}:`;
     for (const [key, size] of itemSizeCache) {
+      if (excludeKeys?.has(key)) continue;
       if (typeof key !== "string" || !Number.isFinite(size) || size <= 0) continue;
       if (key.startsWith(prefix)) {
         sizes.set(key.slice(prefix.length), size);
@@ -82,6 +84,7 @@ export class SessionRowSizeCache {
     sessionId: string,
     width: number,
     targetCache: Map<string | number | bigint, number>,
+    keyPrefix = "",
   ): boolean {
     const entry = this.entries.get(sessionId);
     if (entry === undefined) return false;
@@ -97,7 +100,7 @@ export class SessionRowSizeCache {
     this.entries.set(sessionId, entry);
     targetCache.clear();
     for (const [key, size] of entry.sizes) {
-      targetCache.set(key, size);
+      targetCache.set(keyPrefix ? `${keyPrefix}${key}` : key, size);
     }
     return entry.sizes.size > 0;
   }

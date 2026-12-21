@@ -83,6 +83,8 @@ export interface RelayV2RegisteredInfo {
 
 export interface ConnectRelayV2Options {
   relayUrl: string;
+  /** Optional transport-only override (e.g. `http://127.0.0.1:3085`) for co-located self-hosted relays. */
+  dialUrl?: string | undefined;
   identity: ReturnType<typeof relayIdentity>;
   accessKey?: string | undefined;
   pin?: string | undefined;
@@ -187,8 +189,9 @@ function formatSanitizedRelayOrigin(rawUrl: string): string {
  * resumptions (`0x04 ResumeHello`), and bridges each authenticated session locally.
  */
 export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHandle {
-  const hostWsUrl = buildRelayV2WsUrl(options.relayUrl, "/v2/host");
-  const relayOrigin = formatSanitizedRelayOrigin(options.relayUrl);
+  const transportUrl = options.dialUrl ?? options.relayUrl;
+  const hostWsUrl = buildRelayV2WsUrl(transportUrl, "/v2/host");
+  const relayOrigin = formatSanitizedRelayOrigin(transportUrl);
   const challengeTimeoutMs = options.handshakeTimeoutMs ?? CHALLENGE_TIMEOUT_MS;
   const registerTimeoutMs = options.handshakeTimeoutMs ?? REGISTER_TIMEOUT_MS;
   const resolvedHostName = resolveRelayHostName(options.hostName);
@@ -468,7 +471,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     if (attachedBridgeCount() + pendingAccepts.size + standbySockets.size >= maxActivePairs) return;
 
     const standbyUrl = buildRelayV2WsUrl(
-      options.relayUrl,
+      transportUrl,
       `/v2/standby/${encodeURIComponent(options.identity.id)}`,
     );
     const ws = new WebSocket(
@@ -598,7 +601,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     if (attachedBridgeCount() + pendingAccepts.size >= maxActivePairs) return;
 
     const acceptUrl = buildRelayV2WsUrl(
-      options.relayUrl,
+      transportUrl,
       `/v2/accept/${encodeURIComponent(options.identity.id)}/${encodeURIComponent(pairToken)}`,
     );
     const acceptWs = new WebSocket(
@@ -834,7 +837,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         options.registered({ hostId: registeredHostId, heartbeatIntervalMs });
 
         // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link").
-        void fetchRelayV2Info(options.relayUrl, { pin: options.pin }).then((info) => {
+        void fetchRelayV2Info(transportUrl, { pin: options.pin }).then((info) => {
           if (closed || finished || attemptGeneration !== controlGeneration) return;
           if (info?.features) {
             options.featuresUpdated?.(info.features);

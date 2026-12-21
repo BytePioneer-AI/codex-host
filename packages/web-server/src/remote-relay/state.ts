@@ -21,6 +21,7 @@ import {
   relayHost,
   relayKind,
   relayProtocol,
+  relayV2DialUrl,
   relayV2Url,
   relayV2WebEntryUrl,
 } from "./settings.ts";
@@ -310,6 +311,7 @@ export class RemoteRelay {
     const url = relayV2Url(saved);
     if (!url) return;
     const selfHosted = relayKind(saved) === "self-hosted";
+    const dialUrl = selfHosted ? relayV2DialUrl(saved) : undefined;
     const pin = selfHosted ? saved.relayV2Pin : undefined;
     const accessKey = selfHosted ? saved.relayV2AccessKey : undefined;
     const webEntryUrl = relayV2WebEntryUrl(saved);
@@ -317,6 +319,7 @@ export class RemoteRelay {
     this.v2SupportsCompactLink = false;
     const handle = connectV2({
       relayUrl: url,
+      ...(dialUrl && dialUrl !== url ? { dialUrl } : {}),
       identity: relayIdentity(this.data),
       accessKey,
       pin,
@@ -487,8 +490,13 @@ export class RemoteRelay {
       ready.reject(error);
     };
 
+    const targetDialUrl =
+      kind === "self-hosted" && saved.relayV2Url === targetRelayUrl
+        ? saved.relayV2DialUrl
+        : undefined;
     const handle = connectV2({
       relayUrl: targetRelayUrl,
+      ...(targetDialUrl && targetDialUrl !== targetRelayUrl ? { dialUrl: targetDialUrl } : {}),
       identity: relayIdentity(this.data),
       accessKey: targetAccessKey,
       pin: targetPin,
@@ -646,6 +654,9 @@ export class RemoteRelay {
       ...(pending.webEntryUrlProvided ? { relayV2WebEntryUrl: pending.webEntryUrl } : {}),
     };
     if (pending.kind === "self-hosted") {
+      if (saved.relayV2Url !== pending.relayUrl) {
+        delete next.relayV2DialUrl;
+      }
       if (pending.accessKeyProvided) {
         if (pending.accessKey === undefined) delete next.relayV2AccessKey;
         else next.relayV2AccessKey = pending.accessKey;
@@ -902,6 +913,9 @@ export class RemoteRelay {
     if (configuration.pin !== undefined) {
       if (configuration.pin === "") delete next.relayV2Pin;
       else next.relayV2Pin = configuration.pin;
+    }
+    if (nextKind === "self-hosted" && saved.relayV2Url !== next.relayV2Url) {
+      delete next.relayV2DialUrl;
     }
 
     const configChanged =

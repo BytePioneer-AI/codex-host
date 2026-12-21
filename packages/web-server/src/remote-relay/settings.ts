@@ -12,6 +12,7 @@ export interface RelaySettings {
   relayKind?: "official" | "self-hosted" | undefined;
   relayProtocol?: WebRelayProtocol | undefined;
   relayV2Url?: string | undefined;
+  relayV2DialUrl?: string | undefined;
   relayV2AccessKey?: string | undefined;
   relayV2Pin?: string | undefined;
   relayV2WebEntryUrl?: string | undefined;
@@ -35,6 +36,12 @@ export function relayProtocol(settings: Pick<RelaySettings, "relayProtocol">): W
 
 export function relayV2Url(settings: RelaySettings): string | undefined {
   return relayKind(settings) === "official" ? OFFICIAL_RELAY_V2_URL : settings.relayV2Url;
+}
+
+/** Optional Host-only transport URL for co-located self-hosted Relay v2 deployments. */
+export function relayV2DialUrl(settings: RelaySettings): string | undefined {
+  if (relayKind(settings) !== "self-hosted") return undefined;
+  return settings.relayV2DialUrl ?? settings.relayV2Url;
 }
 
 export function relayV2WebEntryUrl(settings: RelaySettings): string {

@@ -31,6 +31,7 @@ const serviceSchema = z.object({
   relayKind: z.enum(["official", "self-hosted"]).optional(),
   relayProtocol: webRelayProtocolSchema.optional(),
   relayV2Url: webRelayUrlSchema.optional(),
+  relayV2DialUrl: webRelayUrlSchema.optional(),
   relayV2AccessKey: z.string().max(1024).optional(),
   relayV2Pin: webRelayPinSchema.optional(),
   relayV2WebEntryUrl: webRelayUrlSchema.optional(),

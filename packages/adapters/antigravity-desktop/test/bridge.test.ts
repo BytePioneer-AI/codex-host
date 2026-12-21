@@ -325,6 +325,71 @@ it("keeps the conversation model for a default Skill follow-up", async () => {
     expect(request).not.toHaveProperty("body.cascadeConfig.plannerConfig.planModel");
 });
 
+it("keeps agentapi available without a Hub menu and refreshes when it returns", async () => {
+  await close();
+  let available = false;
+  close = await serve(
+    home,
+    home,
+    async (args) => {
+      if (args[0] === "get-conversation-metadata")
+        return { conversationMetadata: { metadata: { projectId } } };
+      nativeCommands.push(args);
+      prompts.push(args.at(-1)!);
+      return args[0] === "new-conversation"
+        ? { newConversation: { conversationId: app } }
+        : { sendMessage: { recipientId: app } };
+    },
+    [],
+    async () => {
+      if (!available) throw Error("Menu offline");
+      return { clientModelConfigs: [{ modelId: "helium", label: "Helium" }] };
+    },
+  );
+  const adapter = new DesktopAdapter({
+    environment: { USERPROFILE: home },
+    platform: "win32",
+    managedRemoteHost: false,
+  });
+  try {
+    const inspection = await adapter.inspect({ cwd: home });
+    expect(inspection).toMatchObject({
+      status: "ready",
+      catalog: { models: [{ ref: { id: "default" } }] },
+    });
+    const create = { kind: "create", cwd: home } as const;
+    expect(await adapter.open({ ...create, model: { id: "orchestrator" } })).toMatchObject({
+      ok: false,
+    });
+    const opened = await adapter.open(create);
+    if (!opened.ok) throw new Error(opened.error.message);
+    expect(opened.value.initialState.effectiveModel).toEqual({ id: "default" });
+    const client = await connect(home, home);
+    const signal = AbortSignal.timeout(4000);
+    await expect(
+      client.start(
+        { cwd: home, text: '[$explain](/demo/explain/SKILL.md "Read this skill")' },
+        signal,
+      ),
+    ).rejects.toThrow();
+    expect(prompts).toEqual([]);
+    for (const target of [{}, { conversationId: app }]) {
+      const receipt = await client.start({ cwd: home, text: "chat", ...target }, signal);
+      await finish();
+      expect(await client.wait(receipt.requestId, signal)).toMatchObject({ status: "succeeded" });
+    }
+    expect(nativeCommands.map((args) => args[0])).toEqual(["new-conversation", "send-message"]);
+    expect(nativeCommands.flat().some((arg) => arg.startsWith("--model="))).toBe(false);
+    available = true;
+    expect(await adapter.inspect({ cwd: home })).toMatchObject({
+      status: "ready",
+      catalog: { models: [{ ref: { id: "helium" } }] },
+    });
+  } finally {
+    await adapter.close();
+  }
+});
+
 it("filters the planner menu and sends Desktop's plan and execution models in one turn", async () => {
   const client = await connect(home, home, undefined, randomUUID());
   const { rows } = await client.ping();
@@ -510,10 +575,26 @@ it("publishes live tool names only for the pending request before Stop", async (
   const pending = bridge.wait(receipt.requestId, signal, (name) => names.push(name));
   try {
     await expect.poll(() => names, { timeout: 1500 }).toEqual(["search", "search"]);
+    const large = { type: "TOOL_RESULT", content: "工具".repeat(180_000) };
+    const planner = { type: "PLANNER_RESPONSE", source: "MODEL" };
+    const update = [
+      { ...large, step_index: 3 },
+      { ...planner, step_index: 4, tool_calls: [{ name: "读取" }] },
+      { type: "USER_INPUT", source: "USER_EXPLICIT", step_index: 5, content: "next request" },
+      { ...large, step_index: 6 },
+      { ...planner, step_index: 7, tool_calls: [{ name: "unrelated" }] },
+      { type: "USER_INPUT", source: "USER_EXPLICIT", step_index: 8, content: prompts[0] },
+      { ...planner, step_index: 9, tool_calls: [{ name: "quoted" }] },
+    ];
+    await writeFile(file, "\r\n" + update.map((row) => JSON.stringify(row)).join("\r\n"), {
+      flag: "a",
+    });
+    await expect.poll(() => names, { timeout: 1500 }).toContain("读取");
   } finally {
     await finish();
     await pending;
   }
+  expect(names).toEqual(["search", "search", "读取"]);
 });
 
 it("cancels a bound request through the Hub and resumes after its Stop without replaying it", async () => {
@@ -664,6 +745,7 @@ it("rejects a different workspace, unknown session and disabled hooks before sen
       [sidecarId]: { enabled: false, Stop: [{ type: "command", command: "node stop.mjs" }] },
     }),
   );
+  await expect(client.ping()).rejects.toMatchObject({ code: "configurationRequired" });
   await expect(client.start({ cwd: home, text: "blocked" }, signal)).rejects.toMatchObject({
     code: "configurationRequired",
   });
@@ -995,51 +1077,50 @@ it("allows another message after a planner is rejected before any native follow-
   expect(prompts).toHaveLength(2);
 });
 
-it.runIf(process.platform === "win32")(
-  "checks the escaped Windows agentapi command before spawning",
-  async () => {
-    const dir = join(home, "test programs");
-    const exe = join(dir, "Programs", "antigravity", "resources", "bin", "language_server.exe");
-    await mkdir(dirname(exe), { recursive: true });
-    await copyFile(process.execPath, exe);
-    const script = join(home, "agentapi-ok.mjs");
-    await writeFile(
-      script,
-      `import { writeFileSync } from "node:fs";
+// The fixture uses the current Node binary on every CI platform. On
+// Windows this also exercises the actual CreateProcess command line limit.
+it("checks the escaped Windows agentapi command before spawning", async () => {
+  const dir = join(home, "test programs");
+  const exe = join(dir, "Programs", "antigravity", "resources", "bin", "language_server.exe");
+  await mkdir(dirname(exe), { recursive: true });
+  await copyFile(process.execPath, exe);
+  const script = join(home, "agentapi-ok.mjs");
+  await writeFile(
+    script,
+    `import { writeFileSync } from "node:fs";
 writeFileSync(1, JSON.stringify({ response: { newConversation: { conversationId: "${app}" } } }));
 process.exit(0);`,
-    );
-    vi.stubEnv("LOCALAPPDATA", dir);
-    vi.stubEnv("ANTIGRAVITY_LS_ADDRESS", "test-only");
-    vi.stubEnv("NODE_OPTIONS", "--import=" + pathToFileURL(script).href);
-    try {
-      await close();
-      close = await serve(home, home, await nativeApi());
-      const client = await connect(home, home, undefined, randomUUID());
-      const signal = AbortSignal.timeout(4500);
-      const turnId = randomUUID();
-      const prefix = `"${exe}" agentapi new-conversation --model=lite "--title=CodexHost 12345678" -- "`;
-      const suffix = `\n\n[codexhost:${app}]"\0`;
-      // Each backslash-quote pair expands to four UTF-16 units.
-      const padding = 32767 - prefix.length - suffix.length - 7800 * 4;
-      const text = '\\"'.repeat(7800) + "🙂".padEnd(padding, "x");
-      const input = { cwd: home, model: "lite", text };
-      await expect(
-        client.start({ ...input, text: text + "x" }, signal, turnId).catch(bridgeError),
-      ).resolves.toMatchObject({
-        code: "invalidRequest",
-        message: expect.stringMatching(/Windows.*32,767/u),
-      });
-      for (const name of ["starts", "pending"])
-        expect(await readdir(join(dataRoot(home), name))).toEqual([]);
-      await expect(client.start(input, signal, turnId)).resolves.toMatchObject({
-        conversationId: app,
-      });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  },
-);
+  );
+  vi.stubEnv("LOCALAPPDATA", dir);
+  vi.stubEnv("ANTIGRAVITY_LS_ADDRESS", "test-only");
+  vi.stubEnv("NODE_OPTIONS", "--import=" + pathToFileURL(script).href);
+  try {
+    await close();
+    close = await serve(home, home, await nativeApi());
+    const client = await connect(home, home, undefined, randomUUID());
+    const signal = AbortSignal.timeout(4500);
+    const turnId = randomUUID();
+    const prefix = `"${exe}" agentapi new-conversation --model=lite "--title=CodexHost 12345678" -- "`;
+    const suffix = `\n\n[codexhost:${app}]"\0`;
+    // Each backslash-quote pair expands to four UTF-16 units.
+    const padding = 32767 - prefix.length - suffix.length - 7800 * 4;
+    const text = '\\"'.repeat(7800) + "🙂".padEnd(padding, "x");
+    const input = { cwd: home, model: "lite", text };
+    await expect(
+      client.start({ ...input, text: text + "x" }, signal, turnId).catch(bridgeError),
+    ).resolves.toMatchObject({
+      code: "invalidRequest",
+      message: expect.stringMatching(/Windows.*32,767/u),
+    });
+    for (const name of ["starts", "pending"])
+      expect(await readdir(join(dataRoot(home), name))).toEqual([]);
+    await expect(client.start(input, signal, turnId)).resolves.toMatchObject({
+      conversationId: app,
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it("allows a retry in the same thread when agentapi cannot start", async () => {
   const exe = join(home, "Programs", "antigravity", "resources", "bin", "language_server.exe");

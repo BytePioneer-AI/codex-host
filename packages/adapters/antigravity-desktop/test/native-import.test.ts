@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile, realpath } from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, rm, writeFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -322,16 +322,40 @@ it("resumes an imported conversation only in its native workspace even when ping
     // The App can start a turn after the Host opened this idle session.
     const opened = await adapter.open({ ...resume, cwd });
     if (!opened.ok) throw new Error("Could not resume Desktop session");
+    const client = await connect(home, cwd, id);
+    const busy = { ok: false, error: { code: "sessionBusy", retryable: true } };
     const summary = new DatabaseSync(join(root, "conversation_summaries.db"));
     try {
       summary.exec("UPDATE conversation_summaries SET not_fully_idle=1");
+      expect(await client.history(id, cwd)).toEqual([]);
+      expect.soft(await opened.value.readSnapshot()).toMatchObject(busy);
+      expect(await adapter.readSnapshot({ ...resume, cwd })).toMatchObject(busy);
+      summary.exec("UPDATE conversation_summaries SET not_fully_idle=0");
+      expect(await adapter.readSnapshot({ ...resume, cwd })).toEqual(snapshot);
     } finally {
       summary.close();
     }
-    expect(await opened.value.readSnapshot()).toMatchObject({ ok: true, value: { turns: [] } });
-    expect(await adapter.readSnapshot({ ...resume, cwd })).toMatchObject({
-      ok: false,
-      error: { code: "sessionBusy" },
+    // A planner can start before the next summary update.
+    const planner = { step_index: 1, type: "PLANNER_RESPONSE", source: "MODEL" };
+    await appendFile(file, "\n" + JSON.stringify({ ...planner, status: "RUNNING" }));
+    expect(await client.history(id, cwd)).toEqual([]);
+    expect.soft(await opened.value.readSnapshot()).toMatchObject(busy);
+    expect.soft(await adapter.readSnapshot({ ...resume, cwd })).toMatchObject(busy);
+    await appendFile(
+      file,
+      "\n" + JSON.stringify({ ...planner, status: "DONE", content: "answer" }),
+    );
+    if (!snapshot.ok) throw new Error("Missing initial snapshot");
+    expect(await opened.value.readSnapshot()).toMatchObject({
+      ok: true,
+      value: {
+        turns: [
+          {
+            nativeTurnRef: snapshot.value.turns[0]!.nativeTurnRef,
+            outcome: { status: "succeeded" },
+          },
+        ],
+      },
     });
   } finally {
     await adapter.close();

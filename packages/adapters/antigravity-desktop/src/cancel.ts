@@ -39,9 +39,8 @@ export function executorBoundary(home: string, conversationId: string) {
   });
 }
 
-// Desktop ExecutorMetadata is a protobuf. Read only termination_reason (1) and
-// last_step_idx (3), skipping nested messages even if they contain the same tags.
-function termination(data: Uint8Array) {
+// Only top-level protobuf fields count. Nested messages can contain the same tags.
+function metadataFields(data: Uint8Array, fields: number[]) {
   let offset = 0;
   function integer() {
     let value = 0;
@@ -51,24 +50,17 @@ function termination(data: Uint8Array) {
       value += (byte & 127) * 2 ** shift;
       if (byte < 128 && Number.isSafeInteger(value)) return value;
     }
-    throw new Error("Invalid executor metadata");
+    throw new Error("Invalid Desktop metadata");
   }
-  let reason: number | undefined;
-  let lastStep: number | undefined;
+  const values = new Map<number, number>();
   while (offset < data.length) {
     const tag = integer();
     if (tag < 8 || tag > 0xffffffff) return;
     const field = tag >>> 3;
     const wire = tag & 7;
-    if (field === 1 || field === 3) {
-      if (wire !== 0) return;
-      if (field === 1) {
-        if (reason !== undefined) return;
-        reason = integer();
-      } else {
-        if (lastStep !== undefined) return;
-        lastStep = integer();
-      }
+    if (fields.includes(field)) {
+      if (wire !== 0 || values.has(field)) return;
+      values.set(field, integer());
     } else if (wire === 0) integer();
     else if (wire === 1) offset += 8;
     else if (wire === 2) {
@@ -78,7 +70,39 @@ function termination(data: Uint8Array) {
     else return;
     if (offset > data.length) return;
   }
+  return values;
+}
+
+function termination(data: Uint8Array) {
+  const fields = metadataFields(data, [1, 3]);
+  const reason = fields?.get(1);
+  const lastStep = fields?.get(3);
   if (reason !== undefined && lastStep !== undefined) return { reason, lastStep };
+}
+
+// Desktop counts post-invocation SDK steps in both the executor and the summary.
+// Require the same contiguous tail in both stores, including each step's native source.
+function confirmedReminders(db: DatabaseSync, planner: number, reminders: number[]) {
+  if (!reminders.length) return true;
+  const rows = db
+    .prepare(
+      "SELECT idx, CASE WHEN length(metadata) <= 1048576 THEN metadata END AS metadata " +
+        "FROM steps WHERE idx > ? AND idx <= ? AND step_type = 101 AND status = 3 " +
+        "AND instr(step_payload, ?) = 0 ORDER BY idx",
+    )
+    .iterate(planner, planner + reminders.length, Buffer.from("[codexhost:"));
+  let count = 0;
+  for (const row of rows) {
+    if (
+      row.idx !== planner + count + 1 ||
+      row.idx !== reminders[count] ||
+      !(row.metadata instanceof Uint8Array) ||
+      metadataFields(row.metadata, [3])?.get(3) !== 6 // CortexStepMetadata.source = SYSTEM_SDK
+    )
+      return false;
+    count++;
+  }
+  return count === reminders.length;
 }
 
 // Legacy transcript-only profiles have no native databases. Only the live
@@ -127,12 +151,14 @@ export async function executorConfirms(
     inputStep: number;
     nextInput?: number;
     plannerStep: number | undefined;
+    reminders: number[];
     terminal: unknown;
   },
   reason: "cancelled" | "normal",
 ): Promise<boolean> {
   const { executorBoundary: before, conversationId, marker } = pending;
-  const { inputStep, nextInput, plannerStep } = turn;
+  const { inputStep, nextInput, plannerStep, reminders } = turn;
+  const tail = plannerStep === undefined ? undefined : plannerStep + reminders.length;
   if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
   if (nextInput !== undefined && (!Number.isSafeInteger(nextInput) || nextInput <= inputStep))
     return false;
@@ -167,15 +193,17 @@ export async function executorConfirms(
       return (
         row.plannerStatus === (turn.terminal === "ERROR" ? 7 : 3) &&
         (end.reason === 4 || end.reason === 8) &&
-        end.lastStep === plannerStep &&
+        end.lastStep === tail &&
         (nextInput === undefined
           ? row.nextUser === null && end.lastStep === row.lastStep
-          : row.nextUser === nextInput && end.lastStep === nextInput - 1)
+          : row.nextUser === nextInput && end.lastStep === nextInput - 1) &&
+        plannerStep !== undefined &&
+        confirmedReminders(db, plannerStep, reminders)
       );
     }
     return false;
   });
   if (!confirmed) return false;
   if (reason === "cancelled" || nextInput !== undefined) return true;
-  return plannerStep !== undefined && idleAt(home, conversationId, plannerStep).catch(() => false);
+  return tail !== undefined && idleAt(home, conversationId, tail).catch(() => false);
 }

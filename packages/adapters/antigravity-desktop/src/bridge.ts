@@ -143,7 +143,7 @@ async function call(
 }
 
 // Stop owns completion. Observe only tool names after this request's unique marker.
-// A partial last line is retried on the next append. Skip very large old histories.
+// Process every line in order. Even a large append can contain the next request.
 function toolProgress(
   home: string,
   conversationId: string,
@@ -154,50 +154,55 @@ function toolProgress(
   const freshTools = toolNames();
   let offset = 0;
   let matched = false;
+  let closed = false;
   const marker = "[codexhost:" + id + "]";
+  function observe(line: Buffer, next: number, terminated: boolean) {
+    let step;
+    try {
+      step = JSON.parse(line.toString("utf8"));
+    } catch {
+      // Retry an incomplete last line when the writer appends the rest.
+      if (terminated) offset = next;
+      return;
+    }
+    offset = next;
+    if (step?.type === "USER_INPUT" || step?.type === "SYSTEM_MESSAGE") {
+      if (!matched) matched = matchesInput(step, marker);
+      else if (!sdkReminder(step) && !taskNotification(step, conversationId)) closed = true;
+    } else if (
+      matched &&
+      step?.type === "PLANNER_RESPONSE" &&
+      step.source === "MODEL" &&
+      Array.isArray(step.tool_calls)
+    ) {
+      for (const name of freshTools(step.step_index, step.tool_calls)) notify(name);
+    }
+  }
   return async () => {
+    if (closed) return;
     const { size } = await stat(path);
     if (size <= offset || relative(path, await realpath(path))) return;
-    const start = Math.max(offset, size - 1024 * 1024);
     const file = await open(path, "r");
     try {
-      const { buffer, bytesRead } = await file.read(
-        Buffer.alloc(size - start),
-        0,
-        size - start,
-        start,
-      );
-      const raw = buffer.subarray(0, bytesRead);
-      let from = 0;
-      if (start > offset) {
-        matched = false;
-        from = raw.indexOf(10) + 1;
-        if (!from) return;
-      }
-      while (from < raw.length) {
-        const end = raw.indexOf(10, from);
-        const line = raw.subarray(from, end === -1 ? raw.length : end).toString("utf8");
-        from = end === -1 ? raw.length : end + 1;
-        let step;
-        try {
-          step = JSON.parse(line);
-        } catch {
-          if (end === -1) return;
-          offset = start + from;
-          continue;
+      // Keep only the current line's byte fragments, including split UTF-8 sequences.
+      const parts: Buffer[] = [];
+      let start = offset;
+      while (start < size) {
+        const length = Math.min(64 * 1024, size - start);
+        const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, start);
+        if (!bytesRead) break;
+        const raw = buffer.subarray(0, bytesRead);
+        let from = 0;
+        while (from < bytesRead) {
+          const end = raw.indexOf(10, from);
+          parts.push(raw.subarray(from, end < 0 ? bytesRead : end));
+          from = end < 0 ? bytesRead : end + 1;
+          if (end < 0 && start + from < size) break;
+          observe(parts.length === 1 ? parts[0]! : Buffer.concat(parts), start + from, end >= 0);
+          if (closed) return;
+          parts.length = 0;
         }
-        offset = start + from;
-        if (step?.type === "USER_INPUT" || step?.type === "SYSTEM_MESSAGE") {
-          if (matched && (sdkReminder(step) || taskNotification(step, conversationId))) continue;
-          matched = matchesInput(step, marker);
-        } else if (
-          matched &&
-          step?.type === "PLANNER_RESPONSE" &&
-          step.source === "MODEL" &&
-          Array.isArray(step.tool_calls)
-        ) {
-          for (const name of freshTools(step.step_index, step.tool_calls)) notify(name);
-        }
+        start += bytesRead;
       }
     } finally {
       await file.close();

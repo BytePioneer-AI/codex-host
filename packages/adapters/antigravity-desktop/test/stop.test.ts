@@ -421,6 +421,8 @@ it.each([
   "new input already visible at Stop",
   "duplicate normal Stop",
   "terminal planner error",
+  "SDK reminders",
+  "SDK reminders before a later App input",
 ])("correlates an unmarked Stop with its own executor (%s)", async (when) => {
   const dir = join(home, ".gemini", "antigravity", "conversations");
   await mkdir(dir);
@@ -442,6 +444,72 @@ it.each([
     expect(boundary).toBe(0);
     await bind({ afterLines: 1, afterStep: 55, executorBoundary: boundary });
     await steps({ ...model, step_index: 55 }, input);
+    if (when === "SDK reminders" || when === "SDK reminders before a later App input") {
+      const later = when !== "SDK reminders";
+      const reminder = { type: "SYSTEM_MESSAGE", source: "SYSTEM_SDK", content: "Lint" };
+      const next = later ? [{ ...input, content: "manual" }] : [];
+      db.exec(`
+        ALTER TABLE steps ADD COLUMN metadata BLOB;
+        INSERT INTO steps VALUES(2,'answer',15,3,NULL),(3,'Lint',101,3,X'0A0218051806'),
+          (4,'Lint',101,3,X'1806');
+      `);
+      put.run(1, Buffer.from([8, 4, 24, 4]));
+      const index = new DatabaseSync(join(dirname(dir), "conversation_summaries.db"));
+      try {
+        index.exec(
+          "CREATE TABLE conversation_summaries(conversation_id TEXT, status TEXT, not_fully_idle INTEGER, step_count INTEGER)",
+        );
+        index
+          .prepare("INSERT INTO conversation_summaries VALUES (?, 'CASCADE_RUN_STATUS_IDLE', 0, 3)")
+          .run(conversationId);
+        if (later) {
+          db.exec("INSERT INTO steps VALUES(5,'manual',14,3,NULL),(6,'later',15,3,NULL)");
+          put.run(2, Buffer.from([8, 4, 24, 6]));
+        }
+        await stop();
+        await steps(model, input, model, reminder, reminder, ...next);
+        if (!later) {
+          await recheck();
+          expect(await readdir(completed)).toEqual([]);
+          index.exec("UPDATE conversation_summaries SET step_count=5");
+        }
+        for (const metadata of [
+          [24, 5],
+          [10, 2, 24, 6],
+          [24, 6, 24, 5],
+        ]) {
+          db.prepare("UPDATE steps SET metadata=? WHERE idx=3").run(Buffer.from(metadata));
+          await recheck();
+          expect(await readdir(completed)).toEqual([]);
+        }
+        db.exec("UPDATE steps SET metadata=X'0A0218051806', status=2 WHERE idx=3");
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+        db.exec("UPDATE steps SET status=3, step_payload='[codexhost:other]' WHERE idx=3");
+        await recheck();
+        expect(await readdir(completed)).toEqual([]);
+        db.exec("UPDATE steps SET step_payload='Lint' WHERE idx=3");
+        for (const unexpected of [
+          { ...reminder, step_index: 4 },
+          { ...reminder, source: "SYSTEM" },
+          {
+            ...reminder,
+            source: "SYSTEM",
+            content: `[Message] timestamp=1 sender=${conversationId}/task-2 priority=MESSAGE_PRIORITY_HIGH content=done`,
+          },
+        ]) {
+          await steps(model, input, model, unexpected, reminder, ...next);
+          await recheck();
+          expect(await readdir(completed)).toEqual([]);
+        }
+        await steps(model, input, model, reminder, reminder, ...next);
+        await recheck();
+        expect(await result()).toMatchObject({ requestId, status: "succeeded", reply: "answer" });
+      } finally {
+        index.close();
+      }
+      return;
+    }
     if (when === "terminal planner error") {
       const index = new DatabaseSync(join(dirname(dir), "conversation_summaries.db"));
       try {

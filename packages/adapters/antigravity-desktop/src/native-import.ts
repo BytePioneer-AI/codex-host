@@ -175,7 +175,6 @@ async function readHistory(
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
     let pending: "input" | "active" | undefined;
-    let wasTerminal = false;
     let earlierSteps = 0;
     const turnSteps = new Set<number>();
     const occurrences = new Map<string, number>();
@@ -246,7 +245,6 @@ async function readHistory(
           // Keep the Stop outcome authoritative, while still collecting tool names and usage.
           hasReceipt = !!receipt && count === 1;
           pending = hasReceipt ? undefined : "input";
-          wasTerminal = false;
           // Native skill items can expand to a different string in the App log.
           if (hasReceipt) {
             prompts ??= await savedPrompts(dataRoot(home), id);
@@ -300,7 +298,6 @@ async function readHistory(
           turn.status = "failed";
           turn.reply = "";
         }
-        if (turn && !pending) wasTerminal = true;
       }
     } finally {
       lines.close();
@@ -314,10 +311,6 @@ async function readHistory(
       if (row && running(row)) pending = "active";
     }
     if (snapshot && pending) {
-      // A previous snapshot may already have mapped this turn. Aligning a
-      // shorter prefix would discard its Host ID until the planner settles.
-      if (mode === "align" && wasTerminal)
-        throw Object.assign(new Error("A Desktop Turn is still active."), { code: "sessionBusy" });
       // An idle, up-to-date summary can confirm a historical input with no model output.
       // A stable file alone is also possible while Desktop waits on tools or approval.
       if (pending === "input") {
@@ -329,6 +322,10 @@ async function readHistory(
         )
           return turns;
       }
+      // Even an input alone can already have a Host ID from an earlier idle
+      // snapshot. Aligning a shorter prefix would discard that mapping.
+      if (mode === "align")
+        throw Object.assign(new Error("A Desktop Turn is still active."), { code: "sessionBusy" });
       turns.pop();
     }
     return turns;

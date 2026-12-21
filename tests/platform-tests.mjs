@@ -34,6 +34,7 @@ const linuxOnly = Object.freeze(["packages/mapping-store/test/linux-lock.test.ts
 const windowsOnly = Object.freeze([
   "packages/harness-discovery/test/resolve.test.ts",
   "packages/adapters/acp/test/process-termination.test.ts",
+  "packages/adapters/antigravity-desktop/test/bridge.test.ts",
   "packages/adapters/claude-code/test/windows-close.test.ts",
   "packages/adapters/codebuddy/test/windows-close.test.ts",
   "packages/mapping-store/test/windows-lock.test.ts",

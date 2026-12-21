@@ -178,6 +178,7 @@ async function readTurn(path: string, pending: Pending) {
   let matched = false;
   let inputStep = -1;
   let plannerStep: number | undefined;
+  const reminders: number[] = [];
   // Only a completed planner without tools can produce a reply, including empty text.
   let reply: string | undefined;
   let terminal: unknown;
@@ -196,17 +197,28 @@ async function readTurn(path: string, pending: Pending) {
         continue;
       if (step.type === "USER_INPUT" || step.type === "SYSTEM_MESSAGE") {
         if (matched) {
-          if (sdkReminder(step)) continue;
+          if (sdkReminder(step)) {
+            if (plannerStep !== undefined) reminders.push(step.step_index);
+            continue;
+          }
           if (!taskNotification(step, pending.conversationId)) {
             // A later App input closes the previous transcript slice. It must
             // never make the new request a target for the old interrupt.
             if (step.type === "USER_INPUT" && step.source === "USER_EXPLICIT")
-              return { reply, terminal, inputStep, plannerStep, nextInput: step.step_index };
+              return {
+                reply,
+                terminal,
+                inputStep,
+                plannerStep,
+                reminders,
+                nextInput: step.step_index,
+              };
             return;
           }
           reply = undefined;
           terminal = undefined;
           plannerStep = undefined;
+          reminders.length = 0;
           continue;
         }
         matched = matchesInput(step, pending.marker);
@@ -215,6 +227,7 @@ async function readTurn(path: string, pending: Pending) {
         awaitingToolReply = false;
         inputStep = step.step_index;
       } else if (matched) {
+        reminders.length = 0;
         const planner = step.type === "PLANNER_RESPONSE" && step.source === "MODEL";
         // DONE can close a tool request before the planner has written its final text.
         if (planner)
@@ -243,7 +256,7 @@ async function readTurn(path: string, pending: Pending) {
     lines.close();
     input.destroy();
   }
-  if (matched) return { reply, terminal, inputStep, plannerStep };
+  if (matched) return { reply, terminal, inputStep, plannerStep, reminders };
 }
 
 // The Hub targets an entire conversation. Require the request's own native

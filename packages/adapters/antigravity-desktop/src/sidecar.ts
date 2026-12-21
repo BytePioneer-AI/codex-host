@@ -75,8 +75,8 @@ export async function nativeApi(): Promise<NativeApi> {
   await access(executable);
   return async (args) => {
     const argv = ["agentapi", ...args];
-    if (process.platform === "win32" && windowsCommandLength([executable, ...argv]) > 32767)
-      throw failure("commandLineTooLong");
+    // This entry point always targets Desktop's Windows executable.
+    if (windowsCommandLength([executable, ...argv]) > 32767) throw failure("commandLineTooLong");
     let command;
     try {
       command = execute(executable, argv, {
@@ -154,6 +154,29 @@ async function knownWorkspace(home: string, requested: string) {
     }
   }
   return false;
+}
+
+// The Sidecar and agentapi can be healthy while the optional Hub catalog
+// is offline. Bound the probe below the pipe's three-second ping timeout.
+async function probeMenu(home: string, hub?: HubCall) {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const menu = async () => (await readMenu(home, hub ?? (await localHub(home)))).menu;
+    return await Promise.race([
+      menu(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Desktop catalog timed out")), 2500);
+      }),
+    ]);
+  } catch {
+    return {
+      rows: [
+        { base: "default", id: "default", label: "agentapi default (Desktop catalog unavailable)" },
+      ],
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function serve(
@@ -374,7 +397,7 @@ export async function serve(
         throw failure("configurationRequired");
       const output =
         req.url === "/ping"
-          ? { version: 6, menu: (await readMenu(home, hub ?? (await localHub(home)))).menu }
+          ? { version: 6, menu: await probeMenu(home, hub) }
           : req.url === "/cancel"
             ? await cancel(data, () => res.destroyed)
             : await submit(data, projectId);

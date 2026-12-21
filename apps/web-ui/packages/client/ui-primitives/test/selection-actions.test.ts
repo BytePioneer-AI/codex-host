@@ -130,6 +130,53 @@ describe("resolveAnswerSelectionRange", () => {
     expect(resolveAnswerSelectionRange(root, inTextarea)).toEqual({ kind: "none" });
   });
 
+  it("clamps downward drag overshoots past the end of an answer into turn-tail timestamps, user-select:none chrome, or the composer", () => {
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML =
+      `<div class="transcript">` +
+      `<div data-selection-answer='["a1",null]'><p>Final line of reply?</p></div>` +
+      `<div data-turn-tail="1"><div class="actions"><button>Copy</button><span>19:05</span></div></div>` +
+      `<div class="status" style="user-select: none"><span>Working · 12s</span></div>` +
+      `</div>` +
+      `<div class="composer"><div contenteditable="true">Draft</div></div>`;
+    root.appendChild(wrapper);
+    const transcript = wrapper.querySelector(".transcript")!;
+    const answerText = transcript.querySelector("p")!.firstChild as Text;
+    const timestampText = transcript.querySelector("[data-turn-tail] span")!.firstChild as Text;
+    const statusText = transcript.querySelector(".status span")!.firstChild as Text;
+    const composerText = wrapper.querySelector("[contenteditable='true']")!.firstChild as Text;
+
+    // Overshoot into turn-tail timestamp ("19:05")
+    const intoTail = document.createRange();
+    intoTail.setStart(answerText, 0);
+    intoTail.setEnd(timestampText, timestampText.length);
+    const resolvedTail = resolveAnswerSelectionRange(transcript, intoTail);
+    expect(resolvedTail.kind).toBe("ready");
+    if (resolvedTail.kind === "ready") {
+      expect(selectedText(resolvedTail.range)).toBe("Final line of reply?");
+    }
+
+    // Overshoot into user-select:none status banner below the answer
+    const intoStatus = document.createRange();
+    intoStatus.setStart(answerText, 6);
+    intoStatus.setEnd(statusText, statusText.length);
+    const resolvedStatus = resolveAnswerSelectionRange(transcript, intoStatus);
+    expect(resolvedStatus.kind).toBe("ready");
+    if (resolvedStatus.kind === "ready") {
+      expect(selectedText(resolvedStatus.range)).toBe("line of reply?");
+    }
+
+    // Overshoot all the way down into the composer below the transcript
+    const intoComposer = document.createRange();
+    intoComposer.setStart(answerText, 0);
+    intoComposer.setEnd(composerText, 2);
+    const resolvedComposer = resolveAnswerSelectionRange(transcript, intoComposer);
+    expect(resolvedComposer.kind).toBe("ready");
+    if (resolvedComposer.kind === "ready") {
+      expect(selectedText(resolvedComposer.range)).toBe("Final line of reply?");
+    }
+  });
+
   it("allows selecting inside streaming answers while flagging streaming=true", () => {
     root.innerHTML = `
       <div data-selection-answer='["a1",null]' data-selection-answer-streaming="true">

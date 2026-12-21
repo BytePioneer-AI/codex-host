@@ -61,7 +61,7 @@
   --dsh-thread-guide-stem-end: 0px;
   top: 0;
   bottom: calc(-1 * var(--dsh-thread-row-gap));
-  width: calc(24px - var(--dsh-thread-parent-icon-size) / 2 - 6.5px);
+  width: 10px;
   background: var(--dsw-alias-border-l2);
   mask:
     linear-gradient(transparent var(--dsh-thread-guide-stem-start), black 0) 0 0 / 1px

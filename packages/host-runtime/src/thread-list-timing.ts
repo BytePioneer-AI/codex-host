@@ -11,7 +11,10 @@ type Stage =
   | "aggregate"
   | "external"
   | "official_page"
-  | "official_cursor_repair";
+  | "official_cursor_repair"
+  | "official_backwards_prefix";
+
+export type OfficialThreadListCallKind = "page" | "cursor_repair" | "backwards_prefix";
 
 interface Metric {
   ms: number;
@@ -26,9 +29,10 @@ export class ThreadListTiming {
   private readonly started: number;
   private readonly stages: Partial<Record<Stage, Metric>> = {};
   private readonly officialCalls: Array<{
-    kind: "page" | "cursor_repair";
+    kind: OfficialThreadListCallKind;
     limit: number;
     hasCursor: boolean;
+    stateDbOnly?: boolean;
     ms: number;
     rows: number;
     ok: boolean;
@@ -40,6 +44,8 @@ export class ThreadListTiming {
     externalRows: 0,
     returnedRows: 0,
     officialUnavailable: 0,
+    officialCacheHits: 0,
+    stateDbFallbacks: 0,
   };
 
   constructor(private readonly now: () => number = () => performance.now()) {
@@ -74,8 +80,16 @@ export class ThreadListTiming {
     }
   }
 
+  recordOfficialCacheHit(): void {
+    this.counts.officialCacheHits += 1;
+  }
+
+  recordStateDbFallback(): void {
+    this.counts.stateDbFallbacks += 1;
+  }
+
   async official(
-    kind: "page" | "cursor_repair",
+    kind: OfficialThreadListCallKind,
     params: JsonObject,
     work: () => Promise<OfficialThreadListPage>,
   ): Promise<OfficialThreadListPage> {
@@ -88,11 +102,19 @@ export class ThreadListTiming {
       ok = true;
       return page;
     } finally {
-      this.end(kind === "page" ? "official_page" : "official_cursor_repair", started);
+      this.end(
+        kind === "page"
+          ? "official_page"
+          : kind === "backwards_prefix"
+            ? "official_backwards_prefix"
+            : "official_cursor_repair",
+        started,
+      );
       this.officialCalls.push({
         kind,
         limit: typeof params.limit === "number" ? params.limit : 0,
         hasCursor: params.cursor != null,
+        ...(params.useStateDbOnly === true ? { stateDbOnly: true } : {}),
         ms: rounded(this.now() - started),
         rows,
         ok,

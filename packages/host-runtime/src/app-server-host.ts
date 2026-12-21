@@ -636,7 +636,9 @@ import {
   aggregateThreadList,
   officialThreadListPageFromResponse,
   OfficialThreadListError,
+  OfficialThreadListRemainderCache,
 } from "./thread-list-aggregator.js";
+import { OfficialStateDbProbe } from "./thread-list-state-db.js";
 import {
   listSectionThreads,
   mergeSectionOrder,
@@ -1403,6 +1405,18 @@ function officialServerRequestThreadId(params: unknown): string | undefined {
   return undefined;
 }
 
+const OFFICIAL_THREAD_LIST_INVALIDATING_METHODS = new Set([
+  "thread/started",
+  "thread/archived",
+  "thread/unarchived",
+  "thread/deleted",
+  "thread/closed",
+  "thread/name/updated",
+  "thread/metadata/updated",
+  "turn/started",
+  "turn/completed",
+]);
+
 export class AppServerHost {
   #extensionActivity: ExtensionActivity | undefined;
   readonly #options: Required<
@@ -1502,6 +1516,8 @@ export class AppServerHost {
   readonly #threadPins: ThreadPins;
   readonly #threadTree: ThreadTree;
   readonly #treeWatch: ThreadTreeWatch;
+  readonly #officialThreadListRemainderCache = new OfficialThreadListRemainderCache();
+  readonly #officialStateDbProbe: OfficialStateDbProbe;
   #sectionOperations: Promise<unknown> = Promise.resolve();
   #sectionReconcileTimer: NodeJS.Timeout | undefined;
   #sectionReconcileDelay = SECTION_RECONCILE_RETRY_MS;
@@ -1623,6 +1639,10 @@ export class AppServerHost {
         },
       });
     this.#asyncQuestions = this.#officialRuntimeScope.asyncQuestions;
+    this.#officialStateDbProbe = new OfficialStateDbProbe(
+      this.#officialRuntimeScope.permanentHome,
+      () => this.#options.environment ?? process.env,
+    );
     this.#codexEngine =
       options.codexEngine ??
       new CodexEngineController({
@@ -1813,6 +1833,7 @@ export class AppServerHost {
       if (ready && !wasReady) {
         this.#threadPins?.invalidate();
         this.#treeWatch?.officialReady();
+        this.#officialThreadListRemainderCache.invalidate();
       }
       wasReady = ready;
       if (this.#options.externalOnly) {
@@ -4813,6 +4834,13 @@ export class AppServerHost {
   }): Promise<void> {
     for (const listener of this.#nativeSettingsNotifications) listener(input.value);
     this.#treeWatch.observe(input.value, true);
+    if (
+      isRecord(input.value) &&
+      typeof input.value.method === "string" &&
+      OFFICIAL_THREAD_LIST_INVALIDATING_METHODS.has(input.value.method)
+    ) {
+      this.#officialThreadListRemainderCache.invalidate();
+    }
     if (this.#options.externalOnly) {
       this.#observeOfficialUsage(input.value, Date.now());
       await this.#observeDeletedProject(input.value);
@@ -7399,11 +7427,17 @@ export class AppServerHost {
     const sharedIds = new Set<string>(
       (sharedThreads ?? []).flatMap((row) => (typeof row.id === "string" ? [row.id] : [])),
     );
+    const officialGeneration = this.#officialRuntimeScope.owner.generation;
+    const autoStateDbOnly = await this.#officialStateDbProbe.canUseStateDbOnly(officialGeneration);
     const result = await aggregateThreadList({
       query: decoded,
       records,
       officialImportTimes,
       ...(sharedThreads ? { sharedThreads } : {}),
+      officialRemainderCache: this.#officialThreadListRemainderCache,
+      autoStateDbOnly,
+      hasLegacyOfficialRollouts: () => this.#officialStateDbProbe.hasLegacyRollouts(),
+      onStateDbFallback: () => this.#officialStateDbProbe.markFallback(officialGeneration),
       runtimeFor: (threadId) => {
         const thread = this.#externalRuntime.get(threadId);
         if (!thread) return null;
@@ -7784,6 +7818,11 @@ export class AppServerHost {
       if (!sharedStoreOwner) {
         await this.#refreshSubagentListStatuses(records, listRequest, placementById);
       }
+      const skipOfficial = requireComplete || (this.#options.externalOnly && origin !== "client");
+      const officialGeneration = this.#officialRuntimeScope.owner.generation;
+      const autoStateDbOnly = skipOfficial
+        ? false
+        : await this.#officialStateDbProbe.canUseStateDbOnly(officialGeneration);
       const result = await timing.measure("aggregate", () =>
         aggregateThreadList({
           query: listRequest,
@@ -7791,12 +7830,20 @@ export class AppServerHost {
           officialImportTimes,
           ...(sharedThreads ? { sharedThreads } : {}),
           ...(origin === "client" ? { timing } : {}),
+          ...(skipOfficial
+            ? {}
+            : {
+                officialRemainderCache: this.#officialThreadListRemainderCache,
+                autoStateDbOnly,
+                hasLegacyOfficialRollouts: () => this.#officialStateDbProbe.hasLegacyRollouts(),
+                onStateDbFallback: () =>
+                  this.#officialStateDbProbe.markFallback(officialGeneration),
+              }),
           runtimeFor: (threadId) =>
             sharedStoreOwner?.listRuntimeState(threadId) ?? this.#listRuntimeState(threadId),
           placementOf: (threadId) => placementById.get(threadId),
           requestOfficialPage: async (params) => {
-            if (requireComplete || (this.#options.externalOnly && origin !== "client"))
-              return { data: [], nextCursor: null, backwardsCursor: null };
+            if (skipOfficial) return { data: [], nextCursor: null, backwardsCursor: null };
             let official;
             try {
               official = officialThreadListPageFromResponse(

@@ -67,6 +67,23 @@ export function publicAccessUrl(value: string): string {
   return url.href;
 }
 
+export function hasExplicitServicePort(data: DataDir): boolean {
+  const file = data.path("service.json");
+  if (!existsSync(file)) return false;
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return (
+      typeof raw === "object" &&
+      raw !== null &&
+      !Array.isArray(raw) &&
+      Object.hasOwn(raw, "port") &&
+      (raw as Record<string, unknown>).port !== undefined
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function readServiceOptions(data: DataDir) {
   const file = data.path("service.json");
   const { relayName, relayInvite, relayHostname, ...saved } = serviceSchema

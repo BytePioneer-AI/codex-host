@@ -39,6 +39,7 @@ import { SessionKeepalive } from "./session-keepalive.ts";
 import { RecentVisits } from "./recent-visits.ts";
 import { NavigationHistoryController, type PanelSubView } from "./navigation-history-controller.ts";
 import type { NavigationHistoryState } from "./navigation-history.ts";
+import { archiveParentOutcome } from "./thread-tree-catalog.ts";
 
 type HiddenRelatedThread =
   | {
@@ -1261,7 +1262,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
         this.mainReference?.sessionId === sessionId &&
         reason instanceof Error &&
         reason.name === "WorkspaceArchiveError" &&
-        (reason as WorkspaceArchiveError).rpcError.code === "session/archive-partial"
+        (reason as WorkspaceArchiveError).rpcError.code === "session/archive-partial" &&
+        archiveParentOutcome(
+          reason,
+          sessionId,
+          this.sessions.syncList?.() ?? this.sessions.list.getSnapshot(),
+          this.workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId),
+        ) !== "restored"
       ) {
         // The partial response confirms the parent before the archive push lands, so
         // leaving the unavailable view replaces the entry instead of adding one.

@@ -109,6 +109,7 @@ function createHarness(options: {
   initializeDefault?: (
     workspacesStore: ReturnType<typeof createSnapshotStore<WorkspaceSnapshot>>,
   ) => Promise<WorkspaceView>;
+  archiveSession?: IWorkspaces["archiveSession"];
 }) {
   const storage = installLocalStorage(
     options.savedSessionId === undefined
@@ -141,6 +142,7 @@ function createHarness(options: {
   });
 
   const retainedMain: SessionId[] = [];
+  const releasedMain: SessionId[] = [];
   const createdIds = [...(options.createdIds ?? [])];
   const createdCalls: Array<unknown> = [];
   const loadSummaryCalls: SessionId[] = [];
@@ -192,7 +194,9 @@ function createHarness(options: {
       return {
         sessionId: id,
         binding: ensureBinding(id),
-        release: () => {},
+        release: () => {
+          if (opts?.source === "mainView") releasedMain.push(id);
+        },
       } as unknown as SessionReference;
     },
     binding: (id) => ensureBinding(id),
@@ -213,6 +217,7 @@ function createHarness(options: {
   let initializeDefaultCalls = 0;
   const workspaces: Partial<IWorkspaces> = {
     list: workspacesStore,
+    ...(options.archiveSession === undefined ? {} : { archiveSession: options.archiveSession }),
     initializeDefault: async () => {
       initializeDefaultCalls += 1;
       if (options.initializeDefault !== undefined) {
@@ -238,6 +243,7 @@ function createHarness(options: {
     workspacesStore,
     statusStore,
     retainedMain,
+    releasedMain,
     createdCalls,
     loadSummaryCalls,
     get initializeDefaultCalls() {
@@ -245,6 +251,58 @@ function createHarness(options: {
     },
   };
 }
+
+it("keeps an open parent view when a tree archive partial failure reports it was restored", async () => {
+  const root = SessionId("root");
+  const child = SessionId("child");
+  const partialRestored = Object.assign(new Error("partial"), {
+    name: "WorkspaceArchiveError",
+    rpcError: { code: "session/archive-partial", details: { failedSessionIds: [child] } },
+  });
+  const partialArchived = Object.assign(new Error("partial"), {
+    name: "WorkspaceArchiveError",
+    rpcError: {
+      code: "session/archive-partial",
+      details: { failedSessionIds: [child], parentArchived: true },
+    },
+  });
+  let failure: unknown;
+  const h = createHarness({
+    initialSessions: {
+      [root]: {
+        id: root,
+        displayTitle: root,
+        running: false,
+        blank: false,
+        updatedAt: 1,
+        retainedBy: {},
+      },
+    },
+    loadSummary: async () => {},
+    archiveSession: async () => {
+      throw failure;
+    },
+  });
+  try {
+    await flushMicrotasks();
+    h.service.openSession(root);
+    assert.deepEqual(h.retainedMain, [root]);
+
+    failure = partialRestored;
+    await assert.rejects(h.service.archiveSession(root, { scope: "tree" }), (error) => {
+      return error === partialRestored;
+    });
+    assert.deepEqual(h.releasedMain, []);
+
+    failure = partialArchived;
+    await assert.rejects(h.service.archiveSession(root, { scope: "tree" }), (error) => {
+      return error === partialArchived;
+    });
+    assert.deepEqual(h.releasedMain, [root]);
+  } finally {
+    await flushMicrotasks();
+  }
+});
 
 it("keeps a newer main session when a cached related child verifies late, and opens an uninterrupted child only in its parent sidebar", async (t) => {
   const home = SessionId("home"),

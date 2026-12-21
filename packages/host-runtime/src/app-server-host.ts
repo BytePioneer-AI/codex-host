@@ -5759,9 +5759,11 @@ export class AppServerHost {
     // A ~fast/~ultrafast string only splits into model + tier while the
     // catalog advertises that tier. After logout the catalog is withheld
     // and the same string parses as a literal model ID, so a replay must
-    // also match the digest stored under the other reading.
+    // also match the digest stored under the other reading. While the
+    // catalog is ready the current reading is authoritative: a literal
+    // "gpt~fast" entry must not let a priority replay return its child.
     const replayDigests = new Set([digest]);
-    if (typeof requestedModel === "string") {
+    if (typeof requestedModel === "string" && inspected?.inspection.status !== "ready") {
       const suffix = /~(fast|ultrafast)$/u.exec(requestedModel);
       if (suffix) {
         for (const candidate of [

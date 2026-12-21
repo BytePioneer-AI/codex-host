@@ -197,12 +197,13 @@ it("ChSessions supports draft Local/Worktree toggle, first-send worktree creatio
   assert.ok(threadStart);
   assert.equal(threadStart.params.cwd, wtDir);
 
-  // Subsequent session list summary exposes worktreeInfo for the created thread
+  // Subsequent session list summary and authoritative session projections expose worktreeInfo
   const listed = await rpc.dispatch("session/list", { args: { request: {} } });
   assert.ok(listed.ok);
   const items = (
     listed.value as {
       items: Array<{
+        sessionId: string;
         cwd?: string;
         projections?: { values?: { worktreeInfo?: SessionWorktreeInfo | null } };
       }>;
@@ -211,4 +212,14 @@ it("ChSessions supports draft Local/Worktree toggle, first-send worktree creatio
   const wtSession = items.find((item) => item.cwd === wtDir);
   assert.ok(wtSession);
   assert.equal(wtSession.projections?.values?.worktreeInfo?.branch, "feat/single-chat");
+
+  const openedProj = await rpc.dispatch("session/projections", {
+    args: { request: { sessionId: wtSession.sessionId } },
+  });
+  assert.ok(openedProj.ok);
+  assert.equal(
+    (openedProj.value as { values: { worktreeInfo?: SessionWorktreeInfo | null } }).values
+      .worktreeInfo?.branch,
+    "feat/single-chat",
+  );
 });

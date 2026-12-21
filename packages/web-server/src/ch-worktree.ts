@@ -1,5 +1,5 @@
 /** Fast, spawn-free linked Git worktree metadata reader for local session summaries. */
-import { lstat, readFile, realpath, stat } from "node:fs/promises";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import type { SessionWorktreeInfo } from "@codexhost/shared-contracts";
@@ -55,24 +55,41 @@ function isManagedWorktreePath(
   return false;
 }
 
-async function readSmallFile(filePath: string, maxBytes: number): Promise<string | undefined> {
-  const info = await lstat(filePath).catch(() => undefined);
-  if (!info?.isFile() || info.size === 0 || info.size > maxBytes) return undefined;
-  return readFile(filePath, "utf8").catch(() => undefined);
+function readSmallFileSync(filePath: string, maxBytes: number): string | undefined {
+  try {
+    const info = lstatSync(filePath);
+    if (!info.isFile() || info.size === 0 || info.size > maxBytes) return undefined;
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return undefined;
+  }
 }
 
-async function inspectLinkedWorktreeFs(
+function safeRealpathSync(filePath: string, fallback: string): string {
+  try {
+    return realpathSync(filePath);
+  } catch {
+    return fallback;
+  }
+}
+
+function inspectLinkedWorktreeFsSync(
   cwd: string,
   environment: NodeJS.ProcessEnv = process.env,
-): Promise<SessionWorktreeInfo | null> {
+): SessionWorktreeInfo | null {
   if (!cwd || !isAbsolute(cwd)) return null;
-  let current = await realpath(cwd).catch(() => resolve(cwd));
+  let current = safeRealpathSync(cwd, resolve(cwd));
   let dotGitFile: string | undefined;
   let worktreeRoot: string | undefined;
 
   for (let depth = 0; depth <= MAX_ANCESTOR_DEPTH; depth += 1) {
     const candidate = join(current, ".git");
-    const info = await lstat(candidate).catch(() => undefined);
+    let info;
+    try {
+      info = lstatSync(candidate);
+    } catch {
+      info = undefined;
+    }
     if (info) {
       if (info.isDirectory()) return null;
       if (info.isFile()) {
@@ -87,7 +104,7 @@ async function inspectLinkedWorktreeFs(
   }
 
   if (!dotGitFile || !worktreeRoot) return null;
-  const gitfileRaw = await readSmallFile(dotGitFile, MAX_GITFILE_BYTES);
+  const gitfileRaw = readSmallFileSync(dotGitFile, MAX_GITFILE_BYTES);
   if (!gitfileRaw) return null;
   const gitdirMatch = gitfileRaw.match(/^gitdir:[ \t]*([^\r\n]+)/u);
   const rawGitDir = gitdirMatch?.[1]?.trim();
@@ -98,18 +115,21 @@ async function inspectLinkedWorktreeFs(
     process.platform === "win32" ? /[\\/]\.git[\\/]modules[\\/]/iu : /\/\.git\/modules\//iu;
   if (modulesPattern.test(resolvedGitDir)) return null;
 
-  const commondirRaw = await readSmallFile(join(resolvedGitDir, "commondir"), MAX_GITFILE_BYTES);
+  const commondirRaw = readSmallFileSync(join(resolvedGitDir, "commondir"), MAX_GITFILE_BYTES);
   const commondirLine = commondirRaw?.split(/\r?\n/u, 1)[0]?.trim();
   if (!commondirLine) return null;
   const commonGitDir = resolve(resolvedGitDir, commondirLine);
-  const commonStat = await stat(commonGitDir).catch(() => undefined);
-  if (!commonStat?.isDirectory()) return null;
+  try {
+    if (!statSync(commonGitDir).isDirectory()) return null;
+  } catch {
+    return null;
+  }
 
-  const canonicalCommon = await realpath(commonGitDir).catch(() => commonGitDir);
+  const canonicalCommon = safeRealpathSync(commonGitDir, commonGitDir);
   const mainRepoRoot =
     basename(canonicalCommon).toLowerCase() === ".git" ? dirname(canonicalCommon) : undefined;
 
-  const headRaw = await readSmallFile(join(resolvedGitDir, "HEAD"), MAX_HEAD_BYTES);
+  const headRaw = readSmallFileSync(join(resolvedGitDir, "HEAD"), MAX_HEAD_BYTES);
   const headLine = headRaw?.split(/\r?\n/u, 1)[0]?.trim() ?? "";
   let branch: string | undefined;
   let detached: boolean | undefined;
@@ -136,13 +156,13 @@ async function inspectLinkedWorktreeFs(
 }
 
 /**
- * Inspect whether `cwd` resides inside a linked Git worktree using fast cached filesystem reads.
- * Returns `null` for ordinary repositories and non-Git directories without spawning `git`.
+ * Synchronously inspect whether `cwd` resides inside a linked Git worktree using cached
+ * filesystem reads without spawning `git` or yielding to the event loop.
  */
-export async function readSessionWorktreeInfo(
+export function readSessionWorktreeInfoSync(
   cwd: string | undefined,
   environment: NodeJS.ProcessEnv = process.env,
-): Promise<SessionWorktreeInfo | null> {
+): SessionWorktreeInfo | null {
   if (!cwd || !isAbsolute(cwd)) return null;
   const key = normalizeKey(cwd);
   const now = Date.now();
@@ -150,7 +170,7 @@ export async function readSessionWorktreeInfo(
   if (hit && hit.expiresAt > now) {
     return hit.value;
   }
-  const value = await inspectLinkedWorktreeFs(cwd, environment);
+  const value = inspectLinkedWorktreeFsSync(cwd, environment);
   cache.delete(key);
   if (cache.size >= MAX_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
@@ -158,6 +178,17 @@ export async function readSessionWorktreeInfo(
   }
   cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
   return value;
+}
+
+/**
+ * Inspect whether `cwd` resides inside a linked Git worktree using fast cached filesystem reads.
+ * Returns `null` for ordinary repositories and non-Git directories without spawning `git`.
+ */
+export async function readSessionWorktreeInfo(
+  cwd: string | undefined,
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<SessionWorktreeInfo | null> {
+  return readSessionWorktreeInfoSync(cwd, environment);
 }
 
 export function invalidateSessionWorktreeCache(cwd?: string): void {

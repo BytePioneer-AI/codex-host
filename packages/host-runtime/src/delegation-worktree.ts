@@ -903,7 +903,10 @@ async function createWorktree(
 }
 
 /** Generate a clean, valid Git branch name for an automatically named single-chat worktree. */
-export function generateWorktreeBranchName(promptHint?: string): string {
+export function generateWorktreeBranchName(
+  promptHint?: string,
+  options?: { readonly flat?: boolean },
+): string {
   const cleaned = (promptHint ?? "")
     .normalize("NFKD")
     .toLowerCase()
@@ -912,6 +915,9 @@ export function generateWorktreeBranchName(promptHint?: string): string {
     .slice(0, 28)
     .replace(/-+$/gu, "");
   const suffix = randomBytes(3).toString("hex");
+  if (options?.flat) {
+    return cleaned ? `codex-wt-${cleaned}-${suffix}` : `codex-wt-${suffix}`;
+  }
   return cleaned ? `codex/${cleaned}-${suffix}` : `codex/wt-${suffix}`;
 }
 
@@ -1044,10 +1050,12 @@ export async function createManagedWorktree(input: {
     throw invalid("base must be a non-empty ref");
   }
   const autoInitGit = base === undefined ? (input.autoInitGit ?? true) : false;
-  const maxAttempts = explicitBranch ? 1 : 3;
+  const maxAttempts = explicitBranch ? 1 : 4;
   let created: DelegationWorktree | undefined;
+  let useFlatAutoBranch = false;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const branch = explicitBranch ?? generateWorktreeBranchName(input.promptHint);
+    const branch =
+      explicitBranch ?? generateWorktreeBranchName(input.promptHint, { flat: useFlatAutoBranch });
     try {
       created = await createWorktree({
         cwd: path.resolve(input.cwd),
@@ -1063,11 +1071,22 @@ export async function createManagedWorktree(input: {
         !explicitBranch &&
         attempt + 1 < maxAttempts &&
         error instanceof DelegationControlError &&
-        error.code === "INVALID_ARGUMENT" &&
-        (error.message.startsWith("Git branch already exists:") ||
-          error.message.startsWith("Worktree directory already exists:"))
+        error.code === "INVALID_ARGUMENT"
       ) {
-        continue;
+        if (
+          !useFlatAutoBranch &&
+          error.message.startsWith("Cannot create worktree branch 'codex/")
+        ) {
+          // Local `codex` branch occupies the `refs/heads/codex` namespace; fall back to a flat name.
+          useFlatAutoBranch = true;
+          continue;
+        }
+        if (
+          error.message.startsWith("Git branch already exists:") ||
+          error.message.startsWith("Worktree directory already exists:")
+        ) {
+          continue;
+        }
       }
       throw error;
     }

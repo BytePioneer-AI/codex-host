@@ -50,12 +50,14 @@ type DraftWorktreeDockProps = PropsLocale<"codexhostGit"> &
     readonly sessionId: SessionId;
     readonly useSessions: UseSessions;
     readonly useProjection: UseProjection;
+    readonly setSubmitHold?: (token: string, held: boolean) => void;
   };
 
 export function DraftWorktreeDock({
   sessionId,
   useSessions,
   useProjection,
+  setSubmitHold,
   t,
   worktreeApi = draftWorktreeApi,
 }: DraftWorktreeDockProps): ReactNode {
@@ -193,6 +195,14 @@ export function DraftWorktreeDock({
     };
   }, [baseOpen, branchOpen]);
 
+  // Hold composer submission while Worktree inspection or selection persistence is in flight.
+  useEffect(() => {
+    setSubmitHold?.("draft-worktree", busy);
+    return () => {
+      setSubmitHold?.("draft-worktree", false);
+    };
+  }, [setSubmitHold, busy]);
+
   const applySelection = useCallback(
     async (next: DraftWorktreeSelection): Promise<void> => {
       setErrorText(undefined);
@@ -225,17 +235,24 @@ export function DraftWorktreeDock({
         await applySelection({ mode: "local" });
         return;
       }
-      const result = inspection ?? (await loadInspection());
-      const availability = resolveWorktreeAvailability(result);
-      if (availability.kind === "unavailable-protected") {
-        setErrorText(t("worktree.unavailableProtected"));
-        return;
+      setErrorText(undefined);
+      setBusy(true);
+      try {
+        const result = inspection ?? (await loadInspection());
+        if (!result) return;
+        const availability = resolveWorktreeAvailability(result);
+        if (availability.kind === "unavailable-protected") {
+          setErrorText(t("worktree.unavailableProtected"));
+          return;
+        }
+        await applySelection({
+          mode: "worktree",
+          ...(selection.base ? { base: selection.base } : {}),
+          ...(selection.branch ? { branch: selection.branch } : {}),
+        });
+      } finally {
+        setBusy(false);
       }
-      await applySelection({
-        mode: "worktree",
-        ...(selection.base ? { base: selection.base } : {}),
-        ...(selection.branch ? { branch: selection.branch } : {}),
-      });
     },
     [busy, mode, inspection, loadInspection, t, applySelection, selection.base, selection.branch],
   );
@@ -520,6 +537,14 @@ export function DraftWorktreeDock({
                   disabled={branchPresence.leaving}
                   value={branchInput}
                   onChange={(event) => setBranchInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Enter" &&
+                      (event.nativeEvent.isComposing || event.keyCode === 229)
+                    ) {
+                      event.preventDefault();
+                    }
+                  }}
                   placeholder={t("worktree.branchPlaceholder")}
                   aria-label={t("worktree.branchPlaceholder")}
                 />

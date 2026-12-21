@@ -329,7 +329,11 @@ declare module "@deepseek-ai/dsh-client-ui-slots" {
     /** Ambient entries below the composer card. */
     "conversation.composer.dock": { kind: "list"; scope: "session" };
     /** Compact controls below the blank-session Hero composer card. */
-    "conversation.hero.dock": { kind: "list"; scope: "session" };
+    "conversation.hero.dock": {
+      kind: "list";
+      scope: "session";
+      ownerProps: { readonly setSubmitHold?: (token: string, held: boolean) => void };
+    };
     /** Compact controls at the left of the composer tool row. */
     "conversation.input.left": { kind: "list"; scope: "session" };
     /**

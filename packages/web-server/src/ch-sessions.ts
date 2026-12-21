@@ -98,7 +98,7 @@ import {
   nativeUserInput,
 } from "./native-user-input.ts";
 import { forkChThread, forkUnavailable } from "./ch-thread-fork.ts";
-import { invalidateSessionWorktreeCache, readSessionWorktreeInfo } from "./ch-worktree.ts";
+import { invalidateSessionWorktreeCache, readSessionWorktreeInfoSync } from "./ch-worktree.ts";
 import { handoffChThread, handoffUnavailable, readHandoffHistory } from "./ch-thread-handoff.ts";
 import { ChPinnedThreads, pinnedMove } from "./ch-pinned-threads.ts";
 import {
@@ -203,6 +203,8 @@ interface Draft {
   worktree?: DraftWorktreeSelection;
   /** Created managed worktree retained across retries if thread/start or project assignment fails. */
   createdWorktree?: WorktreeCreateResult;
+  /** Selection parameters used when `createdWorktree` was allocated. */
+  createdWorktreeSelection?: { readonly base?: string; readonly branch?: string };
 }
 
 interface OwnerConfigurationSnapshot {
@@ -1775,6 +1777,7 @@ export class ChSessions {
     if (this.threads.view(id) !== view)
       throw new RpcError("host/resync", "Host snapshot was superseded by a new generation");
     view.log.setProjection("harnessIdentity", { id: harnessId, name });
+    view.log.setProjection("worktreeInfo", readSessionWorktreeInfoSync(view.thread.cwd));
     const trigger = options?.trigger;
     const fromRealtime = trigger !== undefined;
     const statusChanged = !wasLoaded || previousStatus !== view.thread.status.type;
@@ -1994,7 +1997,7 @@ export class ChSessions {
       roleSnapshot: this.roleSnapshotOf(row),
       activeFlags: activeFlagsOf(row.status),
       harnessIdentity: { id: harnessId, name: await this.catalog.name(harnessId) },
-      worktreeInfo: await readSessionWorktreeInfo(row.cwd),
+      worktreeInfo: readSessionWorktreeInfoSync(row.cwd),
       sessionListMetadata: { blank: false, lastPromptAt: threadRecencyMs(row) },
     };
     return {
@@ -2102,7 +2105,7 @@ export class ChSessions {
                 ...(draft.roleSlug !== undefined || includeClearedRole
                   ? { draftRoleSlug: draft.roleSlug ?? null }
                   : {}),
-                draftWorktree: draft.worktree ?? { mode: "local" as const },
+                ...(draft.worktree !== undefined ? { draftWorktree: draft.worktree } : {}),
               }),
           harnessIdentity: {
             id: draft.selection.provider,
@@ -2434,6 +2437,10 @@ export class ChSessions {
             }),
           );
           draft.createdWorktree = created;
+          draft.createdWorktreeSelection = {
+            ...(draft.worktree.base ? { base: draft.worktree.base } : {}),
+            ...(draft.worktree.branch ? { branch: draft.worktree.branch } : {}),
+          };
           invalidateSessionWorktreeCache(created.path);
         }
         targetCwd = draft.createdWorktree.path;
@@ -3452,22 +3459,54 @@ export class ChSessions {
           "Choose a local workspace folder before enabling Worktree mode.",
         );
       }
-      if (mode === "local") {
+      const nextSelection: DraftWorktreeSelection =
+        mode === "local"
+          ? { mode: "local" }
+          : {
+              mode: "worktree",
+              ...((
+                parsed.data.base === undefined
+                  ? draft.worktree?.base
+                  : parsed.data.base?.trim() || undefined
+              )
+                ? {
+                    base:
+                      parsed.data.base === undefined
+                        ? draft.worktree?.base
+                        : parsed.data.base?.trim() || undefined,
+                  }
+                : {}),
+              ...((
+                parsed.data.branch === undefined
+                  ? draft.worktree?.branch
+                  : parsed.data.branch?.trim() || undefined
+              )
+                ? {
+                    branch:
+                      parsed.data.branch === undefined
+                        ? draft.worktree?.branch
+                        : parsed.data.branch?.trim() || undefined,
+                  }
+                : {}),
+            };
+      if (draft.createdWorktree) {
+        const prev = draft.createdWorktreeSelection;
+        const baseMatches = (nextSelection.base ?? undefined) === (prev?.base ?? undefined);
+        const branchMatches =
+          (nextSelection.branch ?? undefined) === (prev?.branch ?? undefined) ||
+          (nextSelection.branch !== undefined &&
+            nextSelection.branch === draft.createdWorktree.branch);
+        if (nextSelection.mode !== "worktree" || !baseMatches || !branchMatches) {
+          throw new RpcError(
+            "session/busy",
+            "A worktree has already been created for this draft. Retry sending to use it, or start a new conversation for a different branch.",
+          );
+        }
+      }
+      if (nextSelection.mode === "local") {
         delete draft.worktree;
       } else {
-        const nextBase =
-          parsed.data.base === undefined
-            ? draft.worktree?.base
-            : parsed.data.base?.trim() || undefined;
-        const nextBranch =
-          parsed.data.branch === undefined
-            ? draft.worktree?.branch
-            : parsed.data.branch?.trim() || undefined;
-        draft.worktree = {
-          mode: "worktree",
-          ...(nextBase ? { base: nextBase } : {}),
-          ...(nextBranch ? { branch: nextBranch } : {}),
-        };
+        draft.worktree = nextSelection;
       }
       const draftWorktree: DraftWorktreeSelection = draft.worktree ?? { mode: "local" };
       this.events.emit("api-session/added", await this.draftSummary(draft, false));

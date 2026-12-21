@@ -134,6 +134,23 @@ describe("single-chat managed worktree helpers", () => {
     });
     expect(autoCreated.branch).toMatch(/^codex\/add-dark-mode-polish-[0-9a-f]{6}$/u);
     expect(await isManagedWorktreeCheckout(autoCreated.path, worktreeEnv)).toBe(true);
+
+    // When a local `codex` branch occupies the `codex/*` namespace, auto-naming falls back cleanly
+    const occupiedRepo = path.join(temporary, "codex-branch-repo");
+    await mkdir(occupiedRepo, { recursive: true });
+    await git(occupiedRepo, "init", "-b", "codex");
+    await git(occupiedRepo, "config", "user.name", "Test User");
+    await git(occupiedRepo, "config", "user.email", "test@example.com");
+    await writeFile(path.join(occupiedRepo, "README.md"), "hello\n", "utf8");
+    await git(occupiedRepo, "add", "README.md");
+    await git(occupiedRepo, "commit", "-m", "init");
+    const flatAuto = await createManagedWorktree({
+      cwd: occupiedRepo,
+      promptHint: "Fix branch conflict",
+      environment: worktreeEnv,
+    });
+    expect(flatAuto.branch).toMatch(/^codex-wt-fix-branch-conflict-[0-9a-f]{6}$/u);
+    expect(await isManagedWorktreeCheckout(flatAuto.path, worktreeEnv)).toBe(true);
   });
 
   it("auto-initializes a non-Git folder when creating a worktree without an explicit base", async () => {

@@ -74,3 +74,9 @@
     color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent)
   );
 }
+
+@media (pointer: coarse) {
+  .headerBadge {
+    min-height: 44px;
+  }
+}

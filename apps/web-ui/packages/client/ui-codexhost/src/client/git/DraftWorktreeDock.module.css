@@ -338,3 +338,29 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+@media (pointer: coarse) {
+  .modeBtn,
+  .pillButton,
+  .branchItem,
+  .secondaryBtn,
+  .primaryBtn {
+    min-height: 44px;
+  }
+
+  .searchClear {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .searchInput,
+  .branchInput {
+    min-height: 44px;
+    font-size: var(--dsw-font-base-16-font-size);
+    line-height: var(--dsw-font-base-16-line-height);
+  }
+
+  .searchInput {
+    padding-right: 44px;
+  }
+}

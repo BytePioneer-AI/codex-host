@@ -829,11 +829,6 @@ export function useGroupTimelineScroll(
       for (const entry of entries) {
         if (entry.target === el) {
           sawViewport = true;
-          const contentBox = readResizeObserverBoxSize(entry, "content-box");
-          if (contentBox !== null) {
-            nextViewportHeight = Math.round(contentBox.blockSize);
-            nextViewportWidth = Math.round(contentBox.inlineSize);
-          }
         }
         if (entry.target === colTarget) {
           sawCol = true;
@@ -844,7 +839,9 @@ export function useGroupTimelineScroll(
         }
       }
 
-      if (sawViewport && (nextViewportHeight === null || nextViewportWidth === null)) {
+      // Read viewport padding-box geometry (preserving the 768px compact-padding breakpoint)
+      // and any missing column width BEFORE updating React state.
+      if (sawViewport) {
         nextViewportHeight = Math.round(el.clientHeight);
         nextViewportWidth = Math.round(el.clientWidth);
       }

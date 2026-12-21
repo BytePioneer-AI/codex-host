@@ -1022,11 +1022,6 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
       for (const entry of entries) {
         if (entry.target === el) {
           sawViewport = true;
-          const contentBox = readResizeObserverBoxSize(entry, "content-box");
-          if (contentBox !== null) {
-            nextViewportHeight = Math.round(contentBox.blockSize);
-            nextViewportWidth = Math.round(contentBox.inlineSize);
-          }
         }
         if (entry.target === colTarget) {
           sawCol = true;
@@ -1037,8 +1032,9 @@ export function useChatScroll(input: ChatScrollInput): ChatScrollController {
         }
       }
 
-      // Read any missing geometry BEFORE mutating CSS custom properties via wideTables.
-      if (sawViewport && (nextViewportHeight === null || nextViewportWidth === null)) {
+      // Read viewport padding-box geometry (matching `wideTables` CSS padding deduction)
+      // and any missing column width BEFORE mutating CSS custom properties or React state.
+      if (sawViewport) {
         nextViewportHeight = Math.round(el.clientHeight);
         nextViewportWidth = Math.round(el.clientWidth);
       }

@@ -391,6 +391,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     onOpenExternalLink={onOpenExternalLink}
                     onOpenFileLink={onOpenFileLink}
                     onOpenContextMenu={onOpenContextMenu}
+                    onJumpThread={onJumpThread}
                   />
                 </div>
               </div>
@@ -495,6 +496,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                     onOpenExternalLink={onOpenExternalLink}
                     onOpenFileLink={onOpenFileLink}
                     onOpenContextMenu={onOpenContextMenu}
+                    onJumpThread={onJumpThread}
                   />
                   <span className={css.streamingCursor} aria-hidden="true" />
                 </div>
@@ -678,6 +680,7 @@ export const GroupLiveStack = memo(function GroupLiveStack({
                         onOpenExternalLink={onOpenExternalLink}
                         onOpenFileLink={onOpenFileLink}
                         onOpenContextMenu={onOpenContextMenu}
+                        onJumpThread={onJumpThread}
                       />
                       <span className={css.streamingCursor} aria-hidden="true" />
                     </div>

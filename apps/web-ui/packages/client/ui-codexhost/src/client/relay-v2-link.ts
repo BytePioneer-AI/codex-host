@@ -3,6 +3,7 @@ import type { WebRelayKind, WebRelayProtocol } from "@codexhost/shared-contracts
 const RELAY_V2_PIN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const OFFICIAL_RELAY_V2_URL = "https://ws.chost.dev";
 const OFFICIAL_RELAY_V2_HOSTS = new Set(["ws.chost.dev"]);
+const OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX = ".n.chost.dev";
 const OFFICIAL_WEB_ENTRY_HOST = "app.chost.dev";
 const HOST_ID_PATTERN = /^[a-z2-7]{26}$/;
 const CANONICAL_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -456,8 +457,17 @@ export function buildRelayV2AccessLink(options: {
   const resolvedPin = existingParsed?.pin ?? existingParams.get("pin")?.trim() ?? pin?.trim();
   const resolvedName = existingParsed?.name ?? existingParams.get("name")?.trim() ?? name?.trim();
 
+  const entryIsOfficial = (() => {
+    try {
+      return new URL(normalizedBase).hostname.toLowerCase() === OFFICIAL_WEB_ENTRY_HOST;
+    } catch {
+      return false;
+    }
+  })();
   const useCompact =
-    compact ?? (resolvedRelayUrl !== undefined && isOfficialRelayV2Host(resolvedRelayUrl));
+    compact ??
+    (resolvedRelayUrl !== undefined &&
+      (isOfficialRelayV2Host(resolvedRelayUrl) || entryIsOfficial));
   if (useCompact && resolvedHostId && resolvedKey) {
     const compactFragment = encodeCompactRelayV2Fragment({
       webEntryUrl: baseRaw,
@@ -483,17 +493,57 @@ export function buildRelayV2AccessLink(options: {
   return `${normalizedBase}#${params.toString()}`;
 }
 
+function normalizeHostForDisplayCheck(
+  hostOrUrl: string,
+): { host: string; hostname: string } | null {
+  const trimmed = hostOrUrl.trim().toLowerCase();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(
+      /^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`,
+    );
+    return { host: parsed.host.toLowerCase(), hostname: parsed.hostname.toLowerCase() };
+  } catch {
+    return { host: trimmed, hostname: trimmed };
+  }
+}
+
+function isOfficialDirectoryDisplayHost(
+  relayHost: string,
+  officialNodeUrls?: readonly string[] | undefined,
+): boolean {
+  if (isOfficialRelayV2Host(relayHost)) return true;
+  const target = normalizeHostForDisplayCheck(relayHost);
+  if (!target) return false;
+  if (officialNodeUrls && officialNodeUrls.length > 0) {
+    for (const rawUrl of officialNodeUrls) {
+      const candidate = normalizeHostForDisplayCheck(rawUrl);
+      if (candidate && candidate.host === target.host) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return target.hostname.endsWith(OFFICIAL_RELAY_V2_DIRECTORY_SUFFIX);
+}
+
 /**
  * Compact display form for a Relay v2 link that stays readable without exposing the raw secret
  * token or internal official relay hostname on screen. Supports both `#2.<64c>` and `#v=2&...`.
  */
-export function formatRelayV2LinkDisplay(link: string): string {
+export function formatRelayV2LinkDisplay(
+  link: string,
+  options?: { readonly officialNodeUrls?: readonly string[] | undefined },
+): string {
   const parsedV2 = parseRelayV2AccessLink(link);
   if (parsedV2) {
     const shortHost =
       parsedV2.hostId.length > 10 ? `${parsedV2.hostId.slice(0, 10)}…` : parsedV2.hostId;
     const parts = ["v=2"];
-    if (parsedV2.relayHost && !isOfficialRelayV2Host(parsedV2.relayHost)) {
+    if (
+      parsedV2.relayHost &&
+      !isOfficialDirectoryDisplayHost(parsedV2.relayHost, options?.officialNodeUrls)
+    ) {
       parts.push(`relay=${parsedV2.relayHost}`);
     }
     if (shortHost) parts.push(`host=${shortHost}`);
@@ -515,7 +565,9 @@ export function formatRelayV2LinkDisplay(link: string): string {
       : "";
     const shortHost = host.length > 10 ? `${host.slice(0, 10)}…` : host;
     const parts = ["v=2"];
-    if (relayHost && !isOfficialRelayV2Host(relayHost)) parts.push(`relay=${relayHost}`);
+    if (relayHost && !isOfficialDirectoryDisplayHost(relayHost, options?.officialNodeUrls)) {
+      parts.push(`relay=${relayHost}`);
+    }
     if (shortHost) parts.push(`host=${shortHost}`);
     return `${parsed.origin}/#${parts.join("&")}`;
   } catch {

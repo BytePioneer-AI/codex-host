@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -22,7 +23,7 @@ const (
 )
 
 // AdminHandler returns the HTTP handler for --admin-listen.
-// It serves /api/stats, /api/policy, /api/hosts/{hostId}/disable|enable, and /status.
+// It serves /api/stats, /api/policy, /api/nodes, /api/hosts/{hostId}/disable|enable, and /status.
 func (s *Server) AdminHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -40,6 +41,9 @@ func (s *Server) AdminHandler() http.Handler {
 				return
 			case p == "/api/policy":
 				s.handleAdminPolicy(w, r)
+				return
+			case p == "/api/nodes":
+				s.handleAdminNodes(w, r)
 				return
 			case strings.HasPrefix(p, "/api/hosts/"):
 				s.handleAdminHostAction(w, r)
@@ -172,6 +176,144 @@ func (s *Server) handleAdminPolicy(w http.ResponseWriter, r *http.Request) {
 	s.EnforceActiveQuotas()
 	s.adminPolicyMu.Unlock()
 	writeAdminJSON(w, http.StatusOK, updated)
+}
+
+// AdminNodesResponse is the JSON payload returned by GET and PUT /api/nodes.
+type AdminNodesResponse struct {
+	Configured bool        `json:"configured"`
+	Version    int         `json:"version"`
+	Updated    string      `json:"updated,omitempty"`
+	Nodes      []NodeEntry `json:"nodes"`
+}
+
+type adminNodesUpdateRequest struct {
+	Version *int           `json:"version,omitempty"`
+	Nodes   []rawNodeEntry `json:"nodes"`
+}
+
+func (s *Server) handleAdminNodes(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		configured := s.nodes.Configured()
+		var resp AdminNodesResponse
+		if !configured {
+			resp = AdminNodesResponse{
+				Configured: false,
+				Version:    NodesCatalogVersion,
+				Nodes:      []NodeEntry{},
+			}
+		} else {
+			doc := s.nodes.Document()
+			resp = AdminNodesResponse{
+				Configured: true,
+				Version:    doc.Version,
+				Updated:    doc.Updated,
+				Nodes:      doc.Nodes,
+			}
+		}
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		writeAdminJSON(w, http.StatusOK, resp)
+		return
+	case http.MethodPut:
+		s.handleAdminNodesPut(w, r)
+		return
+	default:
+		writeAdminJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+}
+
+func (s *Server) handleAdminNodesPut(w http.ResponseWriter, r *http.Request) {
+	if !s.nodes.Configured() {
+		writeAdminJSONError(w, http.StatusConflict, ErrNodesFileNotConfigured.Error())
+		return
+	}
+	if r.Body == nil {
+		writeAdminJSONError(w, http.StatusBadRequest, "missing JSON nodes payload")
+		return
+	}
+	defer func() { _ = r.Body.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxAdminBodyBytes+1))
+	if err != nil {
+		writeAdminJSONError(w, http.StatusBadRequest, "failed to read request body")
+		return
+	}
+	if len(raw) > maxAdminBodyBytes {
+		writeAdminJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body exceeds %d bytes", maxAdminBodyBytes))
+		return
+	}
+
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var req adminNodesUpdateRequest
+	if err := dec.Decode(&req); err != nil {
+		writeAdminJSONError(w, http.StatusBadRequest, "invalid JSON nodes payload: "+err.Error())
+		return
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeAdminJSONError(w, http.StatusBadRequest, "invalid JSON nodes payload: trailing content")
+		return
+	}
+	if req.Version != nil && *req.Version != NodesCatalogVersion {
+		writeAdminJSONError(w, http.StatusBadRequest, fmt.Sprintf("unsupported catalog version %d", *req.Version))
+		return
+	}
+	if req.Nodes == nil {
+		writeAdminJSONError(w, http.StatusBadRequest, "nodes array is required")
+		return
+	}
+
+	nodes, err := normalizeNodeEntries(req.Nodes)
+	if err != nil {
+		writeAdminJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	allowEmptyParam := strings.TrimSpace(r.URL.Query().Get("allowEmpty"))
+	allowEmpty := allowEmptyParam == "1" || strings.EqualFold(allowEmptyParam, "true")
+	if len(nodes) == 0 {
+		if !allowEmpty {
+			writeAdminJSONError(w, http.StatusBadRequest, "nodes list cannot be empty (pass ?allowEmpty=1 to clear catalog)")
+			return
+		}
+	} else {
+		hasHealthy := false
+		for _, n := range nodes {
+			if n.Healthy {
+				hasHealthy = true
+				break
+			}
+		}
+		if !hasHealthy {
+			writeAdminJSONError(w, http.StatusBadRequest, "at least one node must have healthy=true")
+			return
+		}
+	}
+
+	saved, err := s.nodes.Replace(nodes)
+	if err != nil {
+		if errors.Is(err, ErrNodesFileNotConfigured) {
+			writeAdminJSONError(w, http.StatusConflict, ErrNodesFileNotConfigured.Error())
+			return
+		}
+		s.logOperationalError("admin nodes catalog write failed", err)
+		writeAdminJSONError(w, http.StatusInternalServerError, "failed to persist nodes catalog")
+		return
+	}
+
+	writeAdminJSON(w, http.StatusOK, AdminNodesResponse{
+		Configured: true,
+		Version:    saved.Version,
+		Updated:    saved.Updated,
+		Nodes:      saved.Nodes,
+	})
 }
 
 type disableHostRequest struct {

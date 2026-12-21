@@ -588,4 +588,185 @@ describe("PR #2297 sidebar group delegation tree regressions", () => {
     });
     expect(document.activeElement).toBe(groupParentRow);
   });
+
+  it("renders a corner remote globe overlay instead of a trailing badge for remote and mixed group rows", () => {
+    const localRoom = makeRoom("room-local", "Local Squad", [
+      { memberId: "m-local", threadId: "t-local", displayName: "Local Bot" },
+    ]);
+    const remoteOnlineRoom = makeRoom(
+      "room-remote-online",
+      "Release Triage",
+      [{ memberId: "m-r1", threadId: "web-remote:r1:s1", displayName: "Remote Bot" }],
+      {
+        remote: {
+          hostId: "remote-peer:studio",
+          displayName: "Mac Studio",
+          state: "connected",
+          color: "blue",
+        },
+      },
+    );
+    const remoteOfflineRoom = makeRoom(
+      "room-remote-offline",
+      "Offline Build Room",
+      [{ memberId: "m-r2", threadId: "web-remote:r2:s2", displayName: "Remote Bot 2" }],
+      {
+        remote: {
+          hostId: "remote-peer:builder",
+          displayName: "Linux Builder",
+          state: "disconnected",
+          color: "rose",
+        },
+      },
+    );
+    const mixedSingleOfflineRoom = makeRoom("room-mixed-1", "Mixed Single", [
+      { memberId: "m-l", threadId: "t-l", displayName: "Local" },
+      {
+        memberId: "m-rem",
+        threadId: "web-remote:p1:s1",
+        displayName: "Peer One",
+        remote: {
+          hostId: "remote-peer:p1",
+          displayName: "GPU Box",
+          online: false,
+          color: "purple",
+        },
+      },
+    ]);
+    const mixedMultiRoom = makeRoom("room-mixed-2", "Mixed Multi", [
+      {
+        memberId: "m-a",
+        threadId: "web-remote:pa:s1",
+        displayName: "Bot A",
+        remote: {
+          hostId: "remote-peer:pa",
+          displayName: "Mac Mini",
+          online: true,
+          state: "connected",
+          color: "cyan",
+        },
+      },
+      {
+        memberId: "m-b",
+        threadId: "web-remote:pb:s2",
+        displayName: "Bot B",
+        remote: {
+          hostId: "remote-peer:pb",
+          displayName: "Linux GPU",
+          online: false,
+          state: "offline",
+          color: "amber",
+        },
+      },
+    ]);
+    const mixedMultiAllOfflineRoom = makeRoom("room-mixed-3", "Mixed Multi Offline", [
+      {
+        memberId: "m-a2",
+        threadId: "web-remote:pa:s3",
+        displayName: "Bot A2",
+        remote: {
+          hostId: "remote-peer:pa",
+          displayName: "Mac Mini",
+          online: false,
+          state: "offline",
+          color: "cyan",
+        },
+      },
+      {
+        memberId: "m-b2",
+        threadId: "web-remote:pb:s4",
+        displayName: "Bot B2",
+        remote: {
+          hostId: "remote-peer:pb",
+          displayName: "Linux GPU",
+          online: false,
+          state: "offline",
+          color: "amber",
+        },
+      },
+    ]);
+
+    const rooms = [
+      localRoom,
+      remoteOnlineRoom,
+      remoteOfflineRoom,
+      mixedSingleOfflineRoom,
+      mixedMultiRoom,
+      mixedMultiAllOfflineRoom,
+    ];
+    const harness = createHarness({ rooms, sessions: [] });
+    const statusStore = createSnapshotStore<SessionStatusSnapshot>(
+      new Map<SessionId, SessionStatus>(),
+    );
+    const t = (key: string): string => key;
+
+    const renderRow = (room: GroupRoom, showHost?: boolean) =>
+      createElement(GroupSidebarRowView, {
+        key: `${room.roomId}:${String(showHost)}`,
+        room,
+        rowKey: `recent-group:${room.roomId}`,
+        placement: "recent",
+        showHost,
+        selected: false,
+        groupStore: harness.groupStore,
+        sessionsList: harness.listStore,
+        sessionStatus: statusStore,
+        groupPanelId: "codexhost-group-chat",
+        t: t as never,
+      });
+
+    const el = mount(
+      createElement(
+        "div",
+        null,
+        ...rooms.map((room) => renderRow(room, true)),
+        renderRow(remoteOnlineRoom, false),
+      ),
+    );
+
+    const rowEls = Array.from(el.querySelectorAll<HTMLElement>("[data-group-room-id]"));
+    expect(rowEls).toHaveLength(7);
+
+    // Local room: no globe
+    expect(rowEls[0]!.querySelector("[data-group-remote-globe]")).toBeNull();
+
+    // Remote online room: blue connected globe inside avatar slot, no trailing host name badge
+    const onlineGlobe = rowEls[1]!.querySelector<HTMLElement>("[data-group-remote-globe]");
+    expect(onlineGlobe).not.toBeNull();
+    expect(onlineGlobe?.getAttribute("data-color")).toBe("blue");
+    expect(onlineGlobe?.getAttribute("data-state")).toBe("connected");
+    expect(onlineGlobe?.parentElement?.getAttribute("title")).toBe("Mac Studio");
+    expect(rowEls[1]!.textContent).not.toContain("Mac Studio");
+    expect(rowEls[1]!.querySelector("[data-group-sidebar-mixed-hosts]")).toBeNull();
+
+    // Remote disconnected room: rose disconnected globe
+    const offlineGlobe = rowEls[2]!.querySelector<HTMLElement>("[data-group-remote-globe]");
+    expect(offlineGlobe?.getAttribute("data-color")).toBe("rose");
+    expect(offlineGlobe?.getAttribute("data-state")).toBe("disconnected");
+    expect(offlineGlobe?.parentElement?.getAttribute("title")).toBe("Linux Builder");
+    expect(rowEls[2]!.textContent).not.toContain("Linux Builder");
+
+    // Mixed single-host offline room: purple offline globe
+    const mixed1Globe = rowEls[3]!.querySelector<HTMLElement>("[data-group-remote-globe]");
+    expect(mixed1Globe?.getAttribute("data-color")).toBe("purple");
+    expect(mixed1Globe?.getAttribute("data-state")).toBe("offline");
+    expect(mixed1Globe?.parentElement?.getAttribute("title")).toBe("GPU Box");
+    expect(rowEls[3]!.textContent).not.toContain("GPU Box");
+
+    // Mixed multi-host room (one online, one offline): neutral slate connected globe, full host list tooltip
+    const mixed2Globe = rowEls[4]!.querySelector<HTMLElement>("[data-group-remote-globe]");
+    expect(mixed2Globe?.getAttribute("data-color")).toBe("slate");
+    expect(mixed2Globe?.getAttribute("data-state")).toBe("connected");
+    expect(mixed2Globe?.getAttribute("data-group-remote-hosts")).toBe("2");
+    expect(mixed2Globe?.parentElement?.getAttribute("title")).toBe("Mac Mini, Linux GPU");
+    expect(rowEls[4]!.textContent).not.toContain("+2");
+
+    // Mixed multi-host room (all offline): neutral slate offline globe
+    const mixed3Globe = rowEls[5]!.querySelector<HTMLElement>("[data-group-remote-globe]");
+    expect(mixed3Globe?.getAttribute("data-color")).toBe("slate");
+    expect(mixed3Globe?.getAttribute("data-state")).toBe("offline");
+
+    // showHost={false} hides the corner globe
+    expect(rowEls[6]!.querySelector("[data-group-remote-globe]")).toBeNull();
+  });
 });

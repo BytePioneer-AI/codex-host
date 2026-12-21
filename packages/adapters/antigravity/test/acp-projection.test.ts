@@ -376,6 +376,68 @@ describe("tool lifecycle and file changes", () => {
       outcome: { status: "failed" },
     });
   });
+  it("unwraps ACP { output, exit_code? } wrappers while preserving other structured rawOutput", () => {
+    const { tools, events } = tracker();
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "cmd-wrapped",
+      name: "run_command",
+      kind: "execute",
+      rawInput: { CommandLine: "echo hi" },
+      status: "in_progress",
+    });
+    tools.handleToolEvent({
+      type: "tool.update",
+      toolCallId: "cmd-wrapped",
+      status: "completed",
+      rawOutput: {
+        output: "Command exited with code 2.\n\nCommand output:\nhi\n",
+        exit_code: 2,
+      },
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "cmd-single-key",
+      name: "run_command",
+      kind: "execute",
+      rawInput: { CommandLine: "echo ok" },
+      status: "completed",
+      rawOutput: { output: "ok\n" },
+    });
+    tools.handleToolEvent({
+      type: "tool.call",
+      toolCallId: "structured",
+      name: "custom_tool",
+      status: "completed",
+      rawOutput: { output: "summary", meta: "extra" },
+    });
+    expect(events).toContainEqual({
+      type: "item.updated",
+      turnId,
+      itemId: expect.any(String),
+      update: {
+        type: "output.append",
+        text: "Command exited with code 2.\n\nCommand output:\nhi\n",
+      },
+    });
+    expect(tools.completedSnapshots()[0]?.item).toMatchObject({
+      type: "commandExecution",
+      command: "echo hi",
+      output: "Command exited with code 2.\n\nCommand output:\nhi\n",
+      exitCode: 2,
+    });
+    expect(tools.completedSnapshots()[1]?.item).toMatchObject({
+      type: "commandExecution",
+      command: "echo ok",
+      output: "ok\n",
+      exitCode: 0,
+    });
+    expect(tools.completedSnapshots()[2]?.item).toMatchObject({
+      type: "toolExecution",
+      toolName: "custom_tool",
+      output: { content: [{ type: "text", text: '{"output":"summary","meta":"extra"}' }] },
+    });
+  });
   it("projects ask_question as an active toolExecution item and exposes itemId + raw input for elicitation", () => {
     const { tools, events } = tracker();
     tools.handleToolEvent({

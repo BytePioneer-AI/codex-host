@@ -49,6 +49,8 @@ export type {
 export { MenuSurface } from "./MenuSurface.tsx";
 export type { MenuSurfaceProps } from "./MenuSurface.tsx";
 export { MenuGroup, observeStickyMenuGroups, useStickyMenuGroups } from "./MenuGroup.tsx";
+export { BottomSheet } from "./BottomSheet.tsx";
+export type { BottomSheetProps } from "./BottomSheet.tsx";
 export { Modal } from "./Modal.tsx";
 export { RiskConfirmation } from "./RiskConfirmation.tsx";
 export type { RiskConfirmationProps } from "./RiskConfirmation.tsx";

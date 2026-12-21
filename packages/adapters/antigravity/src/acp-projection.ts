@@ -506,12 +506,24 @@ function mergeToolEvent(existing: ToolEvent | undefined, incoming: ToolEvent): T
   } as ToolEvent;
 }
 
+function rawOutputExitCode(rawOutput: unknown): number | undefined {
+  const raw = record(rawOutput);
+  const candidate = raw.exit_code ?? raw.exitCode;
+  return typeof candidate === "number" && Number.isInteger(candidate) ? candidate : undefined;
+}
+
 function toolFullOutput(tool: ToolEvent): string {
-  return tool.rawOutput === undefined
-    ? bodyText(tool.content)
-    : typeof tool.rawOutput === "string"
-      ? tool.rawOutput
-      : JSON.stringify(tool.rawOutput);
+  if (tool.rawOutput === undefined) return bodyText(tool.content);
+  if (typeof tool.rawOutput === "string") return tool.rawOutput;
+  const raw = record(tool.rawOutput);
+  const keys = Object.keys(raw);
+  if (
+    typeof raw.output === "string" &&
+    keys.every((key) => key === "output" || key === "exit_code" || key === "exitCode")
+  ) {
+    return raw.output || bodyText(tool.content);
+  }
+  return JSON.stringify(tool.rawOutput);
 }
 
 function extractNativeSubagentId(
@@ -628,7 +640,7 @@ export class AntigravityToolTracker {
         ...(fullOutput
           ? { output, ...(fullOutput.length > limit ? { outputTruncated: true } : {}) }
           : {}),
-        ...(terminal ? { exitCode: failed ? 1 : 0 } : {}),
+        ...(terminal ? { exitCode: rawOutputExitCode(tool.rawOutput) ?? (failed ? 1 : 0) } : {}),
       };
     } else if (isSubagentToolCall(name, subagentInput)) {
       const nativeConfiguration = subagentConfiguration(subagentInput);

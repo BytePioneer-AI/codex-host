@@ -2,7 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RelayControl } from "../src/client/RelayControl.tsx";
+import { ConnectionCard } from "../src/client/ConnectionCard.tsx";
+import { RelayControl, parseRelayHealthHistory } from "../src/client/RelayControl.tsx";
 import { en, zh } from "../src/client/locales.ts";
 import {
   buildRelayV2AccessLink,
@@ -28,6 +29,17 @@ describe("relay-v2-link encoding, decoding, and display formatting", () => {
     expect(
       formatRelayV2LinkDisplay(
         `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=${hostId}&key=secret`,
+      ),
+    ).toBe("https://app.chost.dev/#v=2&host=aaaaaaaaaa…");
+    expect(
+      formatRelayV2LinkDisplay(
+        `https://app.chost.dev/#v=2&relay=https%3A%2F%2Fhk-1.n.chost.dev&host=${hostId}&key=secret`,
+      ),
+    ).toBe("https://app.chost.dev/#v=2&host=aaaaaaaaaa…");
+    expect(
+      formatRelayV2LinkDisplay(
+        `https://app.chost.dev/#v=2&relay=https%3A%2F%2F203.0.113.20%3A8443&host=${hostId}&key=secret`,
+        { officialNodeUrls: ["https://ws.chost.dev", "https://203.0.113.20:8443"] },
       ),
     ).toBe("https://app.chost.dev/#v=2&host=aaaaaaaaaa…");
     expect(
@@ -152,7 +164,6 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
         createElement(RelayControl, {
           kind: "self-hosted",
           protocol: "v2",
-          onProtocolChange: () => {},
           busy: false,
           onChange,
           onRefresh: () => {},
@@ -290,6 +301,11 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
         expectedKey: "connectDevices.relay.draining",
         expectedText: "connectDevices.relay.draining",
       },
+      {
+        state: { status: "connecting", protocol: "v2", reason: "quota-draining" },
+        expectedKey: "connectDevices.relay.quotaDraining",
+        expectedText: "connectDevices.relay.quotaDraining",
+      },
     ];
 
     for (const { state, expectedKey, expectedText } of cases) {
@@ -301,7 +317,6 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
           createElement(RelayControl, {
             kind: "self-hosted",
             protocol: "v2",
-            onProtocolChange: () => {},
             busy: false,
             onChange: () => {},
             onRefresh: () => {},
@@ -326,5 +341,308 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
       const statusEl = container.querySelector('[role="status"]');
       expect(statusEl?.textContent).toBe(expectedText);
     }
+  });
+
+  it("hides multi-node UI for single-node catalogs and renders two-layer read-only status with on-demand 24h health history", async () => {
+    const onProbeNodes = vi.fn().mockResolvedValue(undefined);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        nodes: {
+          "hk-1": { buckets: Array(24).fill("ok") },
+          "us-1": { buckets: [...Array(22).fill("ok"), "degraded", "ok"] },
+        },
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string, vars?: Record<string, unknown>) => {
+      const template = zh[key as keyof typeof zh] ?? key;
+      if (!vars) return template;
+      return Object.entries(vars).reduce(
+        (acc, [k, v]) => acc.replaceAll(`{${k}}`, String(v)),
+        template,
+      );
+    }) as Parameters<typeof RelayControl>[0]["t"];
+
+    // Single-node catalog -> renders nothing extra.
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes,
+          relay: {
+            state: { status: "off" },
+            enabled: false,
+            kind: "official",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+            v2Nodes: [
+              {
+                id: "us-1",
+                url: "https://ws.chost.dev",
+                label: "美西",
+                tier: "official",
+                healthy: true,
+                status: "healthy",
+                rttMs: 148,
+              },
+            ],
+          },
+          t,
+        }),
+      );
+    });
+    expect(container.querySelector("[data-relay-v2-nodes]")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Multi-node official catalog -> Layer 1 summary shown, no select/checkbox, no health fetch before expand.
+    act(() => {
+      root!.render(
+        createElement(RelayControl, {
+          kind: "official",
+          protocol: "v2",
+          busy: false,
+          onChange: () => {},
+          onRefresh: () => {},
+          onProbeNodes,
+          relay: {
+            state: {
+              status: "connected",
+              protocol: "v2",
+              url: "https://app.chost.dev/#v=2&host=aaaaaaaaaaaaaaaaaaaaaaaaaa",
+              hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+              relayUrl: "https://hk-1.n.chost.dev",
+              nodeId: "hk-1",
+              nodeLabel: "香港",
+            },
+            enabled: true,
+            kind: "official",
+            protocol: "v2",
+            officialHost: "relay.chost.dev",
+            v2OfficialUrl: "https://ws.chost.dev",
+            v2OfficialWebEntryUrl: "https://app.chost.dev",
+            v2Nodes: [
+              {
+                id: "hk-1",
+                url: "https://hk-1.n.chost.dev",
+                region: "hk",
+                label: "香港",
+                tier: "official",
+                healthy: true,
+                accepting: true,
+                status: "healthy",
+                rttMs: 42,
+              },
+              {
+                id: "us-1",
+                url: "https://ws.chost.dev",
+                region: "us-west",
+                label: "美西",
+                tier: "official",
+                healthy: true,
+                accepting: false,
+                status: "busy",
+                rttMs: 158,
+              },
+            ],
+          },
+          t,
+        }),
+      );
+    });
+
+    const summaryBtn = container.querySelector(
+      "[data-relay-v2-nodes-summary]",
+    ) as HTMLButtonElement;
+    expect(summaryBtn).not.toBeNull();
+    expect(summaryBtn.textContent).toContain("自动优选 · 香港 42 ms · 共 2 个节点");
+    expect(container.querySelector("[data-relay-v2-nodes-panel]")).toBeNull();
+    expect(container.querySelector("select")).toBeNull();
+    expect(container.querySelector("input[type='checkbox']")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Expand Layer 2 -> triggers on-demand 24h health fetch and renders read-only rows + Re-test button.
+    await act(async () => {
+      summaryBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      "https://ext-stats.chost.dev/v1/relay/health.json",
+    );
+    const panel = container.querySelector("[data-relay-v2-nodes-panel]");
+    expect(panel).not.toBeNull();
+    expect(
+      panel!.querySelector('[data-relay-v2-node-row="hk-1"]')?.getAttribute("data-current"),
+    ).toBe("true");
+    expect(panel!.querySelector('[data-relay-v2-health-bar="hk-1"]')?.children.length).toBe(24);
+    expect(panel!.textContent).toContain("香港");
+    expect(panel!.textContent).toContain("42 ms");
+    expect(panel!.textContent).toContain("美西");
+    expect(panel!.textContent).toContain("繁忙");
+    expect(panel!.textContent).toContain("系统自动选择最优节点，故障时自动切换。");
+
+    const retestBtn = panel!.querySelector("[data-relay-v2-retest]") as HTMLButtonElement;
+    expect(retestBtn).not.toBeNull();
+    await act(async () => {
+      retestBtn.click();
+      await Promise.resolve();
+    });
+    expect(onProbeNodes).toHaveBeenCalledTimes(1);
+
+    // Health parser tolerates array/object shapes and pads short histories cleanly.
+    const parsed = parseRelayHealthHistory({
+      nodes: [{ id: "sg-1", buckets: ["ok", "down", "bad-val"] }],
+    });
+    expect(parsed.get("sg-1")?.length).toBe(24);
+    expect(parsed.get("sg-1")?.slice(-3)).toEqual(["ok", "down", "unknown"]);
+  });
+
+  it("defaults both Official and Self-Hosted cards to Relay v2 when relay is disabled even with saved legacy v1 fields", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string) => key) as Parameters<typeof ConnectionCard>[0]["t"];
+
+    act(() => {
+      root!.render(
+        createElement(ConnectionCard, {
+          data: {
+            secret: "test-secret",
+            lastUsedAt: null,
+            networkUrls: [],
+            tailscale: { status: "not-installed" },
+            relay: {
+              state: { status: "off" },
+              enabled: false,
+              kind: "self-hosted",
+              protocol: "v1",
+              officialHost: "relay.chost.dev",
+              officialHostname: "abc.r.chost.dev",
+              customHost: "relay.example.com",
+              customHostname: "mac.example.com",
+              v2OfficialUrl: "https://ws.chost.dev",
+              v2OfficialWebEntryUrl: "https://app.chost.dev",
+            },
+          },
+          busy: false,
+          restarting: false,
+          onEnable: () => {},
+          onRelay: () => {},
+          onRefresh: () => {},
+          t,
+        }),
+      );
+    });
+
+    // Official card starts selected and defaults to v2 despite saved officialHostname + protocol "v1".
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v2");
+
+    // Clicking Self-Hosted card renders v2 setup flow instead of the legacy v1 domain/name form.
+    const selfHostedRadio = container.querySelector(
+      '[data-connect-route="self-hosted-relay"] input[type="radio"]',
+    ) as HTMLInputElement;
+    expect(selfHostedRadio).not.toBeNull();
+    act(() => {
+      selfHostedRadio.click();
+    });
+
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v2");
+    expect(container.querySelector("[data-self-relay-v2-setup]")).not.toBeNull();
+    expect(container.querySelector('input[placeholder="example.com"]')).toBeNull();
+    expect(container.querySelector('input[placeholder="mycomputer"]')).toBeNull();
+    expect(container.querySelector("[data-self-relay-help]")).toBeNull();
+  });
+
+  it("keeps active Official v1 on v1 with upgrade path while showing v2 when switching to Self-Hosted", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string) => key) as Parameters<typeof ConnectionCard>[0]["t"];
+
+    act(() => {
+      root!.render(
+        createElement(ConnectionCard, {
+          data: {
+            secret: "test-secret",
+            lastUsedAt: null,
+            networkUrls: [{ kind: "relay", url: "https://abc.r.chost.dev/" }],
+            tailscale: { status: "not-installed" },
+            relay: {
+              state: { status: "connected", url: "https://abc.r.chost.dev/" },
+              enabled: true,
+              kind: "official",
+              protocol: "v1",
+              officialHost: "relay.chost.dev",
+              officialHostname: "abc.r.chost.dev",
+              customHost: "relay.example.com",
+              v2OfficialUrl: "https://ws.chost.dev",
+              v2OfficialWebEntryUrl: "https://app.chost.dev",
+            },
+          },
+          busy: false,
+          restarting: false,
+          onEnable: () => {},
+          onRelay: () => {},
+          onRefresh: () => {},
+          onOpenV2Migration: () => {},
+          t,
+        }),
+      );
+    });
+
+    // Active Official v1 remains on v1 with the v2 migration card visible.
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v1");
+    expect(container.querySelector("[data-relay-v2-upgrade-card]")).not.toBeNull();
+
+    // Switching to the inactive Self-Hosted card renders v2 setup instead of leaking v1.
+    const selfHostedRadio = container.querySelector(
+      '[data-connect-route="self-hosted-relay"] input[type="radio"]',
+    ) as HTMLInputElement;
+    expect(selfHostedRadio).not.toBeNull();
+    act(() => {
+      selfHostedRadio.click();
+    });
+
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v2");
+    expect(container.querySelector("[data-self-relay-v2-setup]")).not.toBeNull();
+    expect(container.querySelector('input[placeholder="example.com"]')).toBeNull();
+
+    // Switching back to Official returns to active v1.
+    const officialRadio = container.querySelector(
+      '[data-connect-route="relay"] input[type="radio"]',
+    ) as HTMLInputElement;
+    expect(officialRadio).not.toBeNull();
+    act(() => {
+      officialRadio.click();
+    });
+
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v1");
+    expect(container.querySelector("[data-relay-v2-upgrade-card]")).not.toBeNull();
   });
 });

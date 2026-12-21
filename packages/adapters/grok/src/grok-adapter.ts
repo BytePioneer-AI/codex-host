@@ -1782,6 +1782,16 @@ export class GrokAdapter implements HarnessAdapter {
     void this.refreshCredits();
   }
 
+  async #refreshTurnCredits(): Promise<boolean> {
+    const cache = this.#unifiedQuota;
+    // credits() evicts expired entries. Compare against what the Composer last saw.
+    const before = cache.entry?.snapshot ?? null;
+    await this.refreshCredits();
+    // A newer account inspection can supersede this refresh and commit after it.
+    while (cache === this.#unifiedQuota && cache.refresh) await cache.refresh;
+    return cache === this.#unifiedQuota && this.credits() !== before;
+  }
+
   async #loadCredits(): Promise<GrokCreditsSnapshot | null> {
     const generation = this.#creditsGeneration;
     try {
@@ -2151,10 +2161,7 @@ export class GrokAdapter implements HarnessAdapter {
             ? { knownTurnRefs: input.knownTurnRefs }
             : {}),
           randomUUID: this.#dependencies.randomUUID,
-          refreshCredits: async () => {
-            const before = this.credits();
-            return (await this.refreshCredits()) !== before;
-          },
+          refreshCredits: () => this.#refreshTurnCredits(),
           sessionDirectory,
           toolOutputLimit: this.#toolOutputLimit,
         },

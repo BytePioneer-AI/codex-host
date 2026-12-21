@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { unifiedFixture as createQuotaFixture } from "./unified-quota-fixture.js";
 import { GrokAdapter } from "../src/grok-adapter.js";
 
 import {
@@ -10,6 +11,7 @@ import {
   GROK_CREDITS_ENDPOINT,
   GROK_SETTINGS_ENDPOINT,
   parseGrokCreditsResponse,
+  type UnifiedQuotaCache,
 } from "../src/grok-credits.js";
 
 // Shape returned by native x.ai/billing for a zero-usage SuperGrok account.
@@ -50,24 +52,7 @@ describe("Grok account discovery", () => {
   });
 
   async function unifiedFixture(home: string, source: string) {
-    const unified = {
-      oidc_issuer: "https://cursor.com",
-      api_origin: "https://api2.cursor.sh",
-      auth_mode: "oidc",
-      key: "fixture-only",
-    };
-    await writeFile(path.join(home, "auth.json"), JSON.stringify({ unified }));
-    const command = path.join(home, process.platform === "win32" ? "grok.cmd" : "grok");
-    const script = path.join(home, "fixture.cjs");
-    await writeFile(
-      command,
-      process.platform === "win32"
-        ? `@"${process.execPath}" "${script}" %*\r\n`
-        : `#!/bin/sh\n"${process.execPath}" "${script}" "$@"\n`,
-      { mode: 0o755 },
-    );
-    await writeFile(script, source);
-    return { command, environment: { GROK_HOME: home }, now };
+    return { ...(await createQuotaFixture(home, source)), now };
   }
 
   it.each(["abort", "deadline", "overflow"])(
@@ -327,6 +312,21 @@ describe("Grok account discovery", () => {
     } finally {
       await rm(home, { recursive: true, force: true });
     }
+  });
+
+  it("keeps legacy credits through transient auth read and parse failures", async () => {
+    const input = { ...fixture(), unifiedCache: {} as UnifiedQuotaCache };
+    await fetchGrokCredits(input);
+    const previous = input.unifiedCache.entry?.snapshot;
+    expect(previous?.usedPercent).toBe(0);
+    input.readAuthFile.mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce("{");
+    for (let i = 0; i < 2; i++) {
+      expect(await fetchGrokCredits(input)).toBeNull();
+      expect(input.unifiedCache.entry?.snapshot).toBe(previous);
+    }
+    input.readAuthFile.mockResolvedValueOnce("{}");
+    await fetchGrokCredits(input);
+    expect(input.unifiedCache.entry).toBeUndefined();
   });
 
   it("returns only public identity and real quota, including zero usage", async () => {

@@ -4,7 +4,7 @@ import type {
   RequestPermissionResponse,
 } from "@agentclientprotocol/sdk";
 import type { HarnessOutput, HostEvent } from "@codexhost/harness-adapter";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path, { resolve } from "node:path";
 import {
@@ -33,6 +33,8 @@ import {
 } from "../src/index.js";
 
 import { parseGrokQuestionRequest } from "../src/grok-questions.js";
+import * as quota from "../src/grok-credits.js";
+import { unifiedFixture } from "./unified-quota-fixture.js";
 import { writeUnifiedGrokSession } from "./unified-storage-fixture.js";
 
 const initialize: InitializeResponse = {
@@ -524,7 +526,7 @@ describe("Grok Adapter ACP projection", () => {
         update: { type: "text.append", text: first.slice(0, -1) },
       });
       await writeFile(path.join(cwd, "later.png"), "synthetic image");
-      transport.event({ type: "agent.text", messageId: "first", text: "later.png`。done" });
+      transport.event({ type: "agent.text", messageId: "first", text: "later.png`ã€‚done" });
       // A new message gets a fresh file-check cache; the earlier message keeps its decision.
       transport.event({
         type: "agent.text",
@@ -545,7 +547,7 @@ describe("Grok Adapter ACP projection", () => {
           : [],
       );
       expect(completed.map(({ text }) => text)).toEqual([
-        first + "later.png`。done",
+        first + "later.png`ã€‚done",
         `![ready](${path.join(cwd, "later.png").replaceAll("\\", "/")}) \`unfinished`,
       ]);
       for (const item of completed) {
@@ -1014,9 +1016,9 @@ describe("Grok Adapter ACP projection", () => {
     await session.execute({
       type: "turn.start",
       turnId: hostTurnIdSchema.parse("turn-identity"),
-      input: [{ type: "text", text: "你係咩模型" }],
+      input: [{ type: "text", text: "ä½ ä¿‚å’©æ¨¡åž‹" }],
     });
-    expect(transport.lastPromptText).toBe("你係咩模型");
+    expect(transport.lastPromptText).toBe("ä½ ä¿‚å’©æ¨¡åž‹");
     transport.finish();
     await adapter.close();
   });
@@ -2552,6 +2554,89 @@ describe("Grok Adapter ACP projection", () => {
       await adapter.close();
     }
   });
+
+  it.each(["expiry", "overlap", "overlap failure"])(
+    "notifies after post-Turn quota %s",
+    async (mode) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "grok-notify-"));
+      const fixture = await unifiedFixture(root, "console.log(process.env.USAGE);");
+      const usage = (usedPercent: number) =>
+        JSON.stringify({
+          status: "ok",
+          period: "weekly",
+          usedPercent,
+          resetsAt: "2099-09-08T00:00:00Z",
+        });
+      const environment = { ...fixture.environment, USAGE: usage(21) };
+      const transport = new FakeGrokTransport();
+      const adapter = new GrokAdapter(
+        { command: fixture.command, environment },
+        {
+          createTransport: () => transport,
+          randomUUID: () => "quota-test",
+        },
+      );
+      const started = Promise.withResolvers<void>();
+      const releaseTurn = Promise.withResolvers<void>();
+      const releaseAccount = Promise.withResolvers<void>();
+      const fetch = quota.fetchGrokAccount;
+      const spy = vi.spyOn(quota, "fetchGrokAccount");
+      try {
+        const opened = await adapter.open({ kind: "create", cwd: root });
+        if (!opened.ok) throw new Error(opened.error.message);
+        expect((await adapter.refreshCredits())?.usedPercent).toBe(21);
+        const session = opened.value;
+        const iterator = session.outputs[Symbol.asyncIterator]();
+        const turnId = hostTurnIdSchema.parse("turn-notify");
+        await session.execute({
+          type: "turn.start",
+          turnId,
+          input: [{ type: "text", text: "hello" }],
+        });
+        if (mode === "expiry") vi.setSystemTime(Date.now() + 13 * 60_000);
+        spy.mockImplementation((input) =>
+          fetch({
+            ...input,
+            environment: { ...environment, USAGE: mode === "overlap" ? usage(42) : "invalid" },
+            readAuthFile: async (file) => {
+              if (input?.includePlan === false) await releaseTurn.promise;
+              else {
+                started.resolve();
+                await releaseAccount.promise;
+              }
+              return readFile(file, "utf8");
+            },
+          }),
+        );
+        transport.finish({ stopReason: "end_turn" });
+        while ((await nextEvent(iterator)).type !== "turn.completed") {
+          // Drain the Turn before allowing the background quota request to finish.
+        }
+        const refresh = adapter.refreshCredits();
+        const changed = nextEvent(iterator).then((event) => ({
+          type: event.type,
+          used: adapter.credits()?.usedPercent,
+        }));
+        const account = mode === "expiry" ? null : adapter.inspectAccount();
+        if (account) await started.promise;
+        releaseTurn.resolve();
+        await refresh;
+        releaseAccount.resolve();
+        await account;
+        expect(await changed).toEqual({
+          type: "session.accountCredits.changed",
+          used: mode === "overlap" ? 42 : undefined,
+        });
+      } finally {
+        releaseTurn.resolve();
+        releaseAccount.resolve();
+        spy.mockRestore();
+        vi.useRealTimers();
+        await adapter.close();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("forks an exact Native prefix at the requested Prompt Index", async () => {
     const transport = new FakeGrokTransport();

@@ -45,7 +45,7 @@ export interface FetchGrokCreditsInput {
 }
 
 export interface UnifiedQuotaCache {
-  refresh?: symbol;
+  refresh?: Promise<void>;
   entry?: {
     snapshot: GrokCreditsSnapshot;
     unified?: {
@@ -393,8 +393,9 @@ export async function fetchGrokAccount(
   input: FetchGrokAccountInput = {},
 ): Promise<HarnessAccountSnapshot | null> {
   const cache = input.unifiedCache;
-  const refresh = cache && input.allowCredentialRefresh !== false ? Symbol() : undefined;
-  if (cache && refresh) cache.refresh = refresh;
+  const refresh =
+    cache && input.allowCredentialRefresh !== false ? Promise.withResolvers<void>() : undefined;
+  if (cache && refresh) cache.refresh = refresh.promise;
   let next: UnifiedQuotaCache["entry"];
   try {
     const environment = input.environment ?? process.env;
@@ -407,11 +408,14 @@ export async function fetchGrokAccount(
       return null;
     const now = input.now ?? new Date();
     const authPath = path.join(grokHome(environment), "auth.json");
+    // A transient auth read, parse or billing failure may retain legacy credits only.
+    if (!cache?.entry?.unified) next = cache?.entry;
     const readAuth = () => input.readAuthFile?.(authPath) ?? readFile(authPath, "utf8");
     const raw = await readAuth();
     const auth: unknown = JSON.parse(raw);
     const token = selectAccessToken(auth, now);
     if (!token) {
+      next = undefined;
       const login = cache
         ? createHash("sha256").update(authPath).update("\0").update(raw).digest("hex")
         : "";
@@ -425,7 +429,11 @@ export async function fetchGrokAccount(
       if (!account) return null;
       // An external CLI login change bypasses the Adapter's auth generation.
       const version = cache ? authVersion(authPath) : null;
-      if ((await readAuth()) !== raw || input.signal?.aborted || cache?.refresh !== refresh)
+      if (
+        (await readAuth()) !== raw ||
+        input.signal?.aborted ||
+        cache?.refresh !== refresh?.promise
+      )
         return null;
       if (cache && account.credits?.resetsAt) {
         const snapshot = creditsSnapshot(account.credits, now);
@@ -442,8 +450,6 @@ export async function fetchGrokAccount(
       }
       return input.includePlan === false ? { credits: account.credits } : account;
     }
-    // A transient legacy billing error may retain legacy credits, never a CLI reading.
-    if (!cache?.entry?.unified) next = cache?.entry;
     const fetchImpl = input.fetch ?? fetch;
     const request = (url: string, timeoutMs: number): Promise<Response> =>
       fetchImpl(url, {
@@ -488,11 +494,12 @@ export async function fetchGrokAccount(
     return null;
   } finally {
     // Account inspection and Composer refreshes share a single ordered commit point.
-    if (cache && refresh && cache.refresh === refresh) {
+    if (cache && refresh && cache.refresh === refresh.promise) {
       delete cache.refresh;
       if (next) cache.entry = next;
       else delete cache.entry;
     }
+    refresh?.resolve();
   }
 }
 

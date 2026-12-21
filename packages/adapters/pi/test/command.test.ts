@@ -17,7 +17,7 @@ afterEach(() => {
 function temporaryRoot(parent = os.tmpdir()): string {
   const root = mkdtempSync(path.join(parent, "pi-discovery-test-"));
   roots.push(root);
-  return root;
+  return realpathSync(root);
 }
 
 function writePiPackage(directory: string): void {
@@ -30,7 +30,7 @@ function writePiPackage(directory: string): void {
 
 describe("Pi package discovery", () => {
   function managedShell() {
-    const root = realpathSync(temporaryRoot());
+    const root = temporaryRoot();
     const launcher = path.join(root, "agent/bin/pi");
     const install = path.join(root, "agent/install");
     mkdirSync(path.dirname(launcher), { recursive: true });
@@ -105,7 +105,7 @@ exec "$pi_release_bin" "$@"
     const resolved = resolvePiExecutable({ command, environment: {} });
     expect(realpathSync.native(resolved)).toBe(realpathSync.native(command));
     expect(findPiPackageDirectory(resolved)).toBe(
-      path.join(realpathSync(actual), "node_modules/@earendil-works/pi-coding-agent"),
+      path.join(actual, "node_modules/@earendil-works/pi-coding-agent"),
     );
   });
 

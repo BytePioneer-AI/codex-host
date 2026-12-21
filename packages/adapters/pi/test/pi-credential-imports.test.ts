@@ -7,6 +7,7 @@ import {
   existsSync,
   rmSync,
   renameSync,
+  symlinkSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -124,12 +125,23 @@ describe("Pi credential imports", () => {
         "utf8",
       );
     }
+    return ai;
   }
 
-  it.each(["nested", "hoisted"])("uses %s Pi provider import exports", async (layout) => {
-    const { imports, pkg, prefix } = installedPi();
+  it.each([
+    ["nested", false],
+    ["hoisted", false],
+    ["nested", true],
+    ["hoisted", true],
+  ])("uses %s Pi provider import exports (linked: %s)", async (layout, linked) => {
+    const { imports, pkg, prefix, home } = installedPi();
     if (layout === "nested") writeAi(prefix, false);
-    writeAi(layout === "nested" ? pkg : prefix);
+    const ai = writeAi(layout === "nested" ? pkg : prefix);
+    if (linked) {
+      const target = path.join(home, "linked-pi-ai");
+      renameSync(ai, target);
+      symlinkSync(target, ai, process.platform === "win32" ? "junction" : "dir");
+    }
     expect(await imports.list()).toEqual([]);
     await expect(imports.add("builtin", credential)).rejects.toThrow("already exists");
   });

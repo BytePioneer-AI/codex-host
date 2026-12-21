@@ -116,7 +116,7 @@ function resolvePiProviders(directory: string) {
   const parent = pathToFileURL(path.join(directory, "package.json")).href;
   const nested = path.join(directory, "node_modules/@earendil-works/pi-ai");
   const sibling = path.join(path.dirname(directory), "pi-ai");
-  const root = existsSync(nested) ? nested : sibling;
+  const root = realpathSync(existsSync(nested) ? nested : sibling);
   // Honor import-only exports, but never follow Node's upward search beyond this installation.
   function provider(id: string) {
     const url = resolveModule(`@earendil-works/pi-ai/providers/${id}`, parent);

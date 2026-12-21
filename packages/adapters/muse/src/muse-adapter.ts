@@ -255,6 +255,7 @@ interface ActiveTurnState {
   >;
   itemSnapshots: HostItemSnapshot[];
   cancellationRequested: boolean;
+  startedEmitted: boolean;
   settled: boolean;
   done: Promise<void>;
   resolveDone: () => void;
@@ -622,6 +623,35 @@ class MuseHarnessSession implements HarnessSession {
           ...(approvalMode ? { approvalMode } : {}),
         });
         this.#applySessionPayload(result.session);
+        if (
+          input.executionPolicy === "unattended-full-access" &&
+          this.#state.effectivePermissionModeId !== "allowAll"
+        ) {
+          const modeResult = await this.#client.request<{
+            mode?: string;
+            approvalMode?: { mode?: string };
+          }>("session/setApprovalMode", {
+            commandId: generateUuidV7(),
+            sessionId: this.#sessionId,
+            mode: "allowAll",
+          });
+          const confirmedMode = modeResult?.mode ?? modeResult?.approvalMode?.mode;
+          if (confirmedMode !== "allowAll") {
+            return {
+              ok: false,
+              error: {
+                code: "configurationRequired",
+                message: "Muse Code did not confirm unattended allowAll approval mode",
+                retryable: false,
+                stage: "open",
+              },
+            };
+          }
+          this.#state = {
+            ...this.#state,
+            effectivePermissionModeId: harnessPermissionModeIdSchema.parse("allowAll"),
+          };
+        }
         if (input.thinkingOptionId) {
           await this.#client.request("session/setReasoningEffort", {
             commandId: generateUuidV7(),
@@ -903,12 +933,14 @@ class MuseHarnessSession implements HarnessSession {
         if (nativeTurnId && !turn.nativeTurnId) {
           turn.nativeTurnId = nativeTurnId;
         }
+        this.#ensureTurnStarted(turn);
         break;
       }
       case "item/started": {
         const turn = this.#activeTurn;
         const payload = params.item as MspItemPayload | undefined;
         if (!turn || !payload) return;
+        this.#ensureTurnStarted(turn);
         const item = this.#mapMspItem(payload);
         if (!item) return;
         const text =
@@ -1101,12 +1133,19 @@ class MuseHarnessSession implements HarnessSession {
     return {};
   }
 
+  #ensureTurnStarted(turn: ActiveTurnState): void {
+    if (turn.startedEmitted || turn.settled) return;
+    turn.startedEmitted = true;
+    this.#emitEvent({ type: "turn.started", turnId: turn.hostTurnId });
+  }
+
   #settleTurn(
     turn: ActiveTurnState,
     outcome: TurnOutcome,
     nativeTurnRef?: ReturnType<typeof nativeTurnRefSchema.parse>,
   ): void {
     if (turn.settled) return;
+    this.#ensureTurnStarted(turn);
     turn.settled = true;
     const unfinishedOutcome: HostItemOutcome =
       outcome.status === "failed"
@@ -1254,12 +1293,12 @@ class MuseHarnessSession implements HarnessSession {
           items: new Map(),
           itemSnapshots: [],
           cancellationRequested: false,
+          startedEmitted: false,
           settled: false,
           done,
           resolveDone,
         };
         this.#activeTurn = turn;
-        this.#emitEvent({ type: "turn.started", turnId: command.turnId });
 
         try {
           const commandId = generateUuidV7();
@@ -1272,9 +1311,16 @@ class MuseHarnessSession implements HarnessSession {
           if (typeof result?.turnId === "string") {
             turn.nativeTurnId = result.turnId;
           }
+          this.#ensureTurnStarted(turn);
           return { ok: true, value: { turnId: command.turnId } };
         } catch (error) {
           const harnessError = toHarnessError(error, this.#client.stderrTail, "turn.start");
+          if (error instanceof MspRpcError && !turn.startedEmitted && !turn.settled) {
+            turn.settled = true;
+            if (this.#activeTurn === turn) this.#activeTurn = null;
+            turn.resolveDone();
+            return { ok: false, error: harnessError };
+          }
           this.#settleTurn(turn, { status: "failed", error: harnessError });
           return { ok: false, error: harnessError };
         }

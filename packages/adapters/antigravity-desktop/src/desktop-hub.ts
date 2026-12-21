@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { request } from "node:http";
 import { agentApiModelKey } from "./model-catalog.js";
 import { isModelId } from "./paths.js";
-import { skillItems } from "./skills.js";
+import { skillItems, type ConversationMetadata } from "./skills.js";
 
 export type Row = { base: string; label: string; id: string; level?: string; effort?: string };
 export type Menu = { rows: Row[]; selected?: string; defaultPlanner?: string };
@@ -262,12 +262,13 @@ export async function sendHubTurn(
   selection: { model?: string; planner?: string },
   projectId: string,
   prompt: string,
-  conversationId: string | undefined,
+  conversation: { id: string; metadata: ConversationMetadata } | undefined,
   prepareCascade: () => Promise<string>,
   onSend: () => Promise<void>,
 ) {
   const { executor, planners, requestedModel: coordinator, models } = await readMenu(home, call);
   const { model = "default", planner } = selection;
+  const conversationId = conversation?.id;
   // send-message --as-user without --model inherits the original conversation's model.
   const inherit = !!conversationId && !planner && model === "default";
   const planModel = inherit
@@ -295,7 +296,7 @@ export async function sendHubTurn(
   };
   const items = await skillItems(call, prompt, {
     projectId,
-    ...(conversationId ? { conversationId } : {}),
+    ...(conversation ? { conversationId: conversation.id, metadata: conversation.metadata } : {}),
     cascadeConfig,
     customAgentSpec,
   });

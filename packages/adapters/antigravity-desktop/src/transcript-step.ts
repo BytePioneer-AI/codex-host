@@ -12,7 +12,10 @@ export function matchesInput(step: Step, marker: string) {
     ((step.type === "USER_INPUT" && step.source === "USER_EXPLICIT") ||
       (step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM")) &&
     typeof step.content === "string" &&
-    (step.type !== "SYSTEM_MESSAGE" || !/(?:^|\n)\[Message\] /u.test(step.content)) &&
+    // A native message envelope can quote another request. An ordinary
+    // "[Message]" line inside a system prompt is still user text.
+    (step.type !== "SYSTEM_MESSAGE" ||
+      !/(?:^|\n)\[Message\] timestamp=\S+ sender=\S+ /u.test(step.content)) &&
     hasMarker(step.content, marker)
   );
 }

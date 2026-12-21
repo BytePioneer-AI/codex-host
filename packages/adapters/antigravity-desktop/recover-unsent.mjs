@@ -381,7 +381,6 @@ function main() {
         row.deadline < Date.now(),
       "Only expired dispatch attempts are eligible",
     );
-    if (start === savedStart && !token) return;
     check(start !== savedStart || !exists(startPath), "A new submission has arrived");
     check(
       !readdirSync(join(root, "completed")).some((n) => n.startsWith(request + ".")) &&
@@ -408,6 +407,7 @@ function main() {
       bind === savedPending && !token,
       "Already archived or conflicting registration. Run preview.",
     );
+    // Older tools moved both files before their last check. Revalidate on every preview.
     inspect(savedStart, savedPending);
     return { dryRun: true, ...scope, archived: true, backup };
   }
@@ -415,26 +415,22 @@ function main() {
   if (!token) return { dryRun: true, ...scope, confirmation };
   // Keep the journal blocking new sends until the final move.
   if (!exists(archive)) mkdirSync(archive, { mode: 0o700 });
-  const moved = [];
   function move(active, saved) {
     if (exists(saved)) {
       regular(active, saved);
       unlinkSync(active);
     } else renameSync(active, saved);
-    moved.push([saved, active]);
   }
+  if (bind === pendingPath) move(pendingPath, savedPending);
   try {
-    if (bind === pendingPath) move(pendingPath, savedPending);
     inspect(startPath, savedPending);
+    // The final rename (or removal of a duplicate hard link) is the commit.
     move(startPath, savedStart);
-    inspect(savedStart, savedPending);
   } catch (error) {
-    // Restore without ever replacing another writer's records.
-    for (const [saved, active] of moved.reverse()) {
-      if (exists(saved) && !(saved === savedPending && exists(savedStart))) {
-        linkSync(regular(saved), active);
-        unlinkSync(saved);
-      }
+    // Restore only our pending move and never replace another writer's records.
+    if (bind === pendingPath && exists(startPath) && !exists(savedStart)) {
+      linkSync(regular(savedPending), pendingPath);
+      unlinkSync(savedPending);
     }
     throw error;
   }

@@ -17,12 +17,12 @@ import {
 } from "./bridge.js";
 import { localHub, sendHubTurn, readMenu, type HubCall } from "./desktop-hub.js";
 import { discardAbandonedPreparations, publish, submission } from "./submission.js";
-import { hasSkillReference } from "./skills.js";
+import { hasSkillReference, type ConversationMetadata } from "./skills.js";
 import { executorBoundary } from "./cancel.js";
 import { canCancel, finishBinding, recheckStop } from "./stop.js";
 import { result } from "./receipt.js";
 import { findSource } from "./native-import.js";
-import { dataRoot, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
+import { dataRoot, isEntry, isId, isModelId, sidecarId, transcriptPath } from "./paths.js";
 
 const execute = promisify(execFile);
 const maxPrompt = 24000;
@@ -224,6 +224,7 @@ export async function serve(
     try {
       let session: Conversation = { cwd: targetCwd, turns: [] };
       let boundary = { afterStep: -1, afterLines: 0 };
+      let resumed: { id: string; metadata: ConversationMetadata } | undefined;
       if (conversationId) {
         session = await conversation(home, conversationId, targetCwd, !!imported);
         const last = session.turns.at(-1);
@@ -233,10 +234,12 @@ export async function serve(
           if (!(await result(root, receipt, last.text))) throw failure("sessionBusy");
         }
         const meta = (await api(["get-conversation-metadata", conversationId])) as {
-          conversationMetadata?: { metadata?: { projectId?: string } };
+          conversationMetadata?: { metadata?: ConversationMetadata };
         };
-        if (meta?.conversationMetadata?.metadata?.projectId !== (imported?.projectId ?? projectId))
+        const metadata = meta?.conversationMetadata?.metadata;
+        if (!metadata || metadata.projectId !== (imported?.projectId ?? projectId))
           throw failure("sessionNotFound");
+        resumed = { id: conversationId, metadata };
         boundary = await lastStep(transcriptPath(home, conversationId));
       }
       const before = conversationId ? await executorBoundary(home, conversationId) : undefined;
@@ -270,7 +273,7 @@ export async function serve(
             input,
             imported?.projectId ?? projectId,
             prompt,
-            conversationId,
+            resumed,
             record.prepareCascade,
             dispatch,
           )
@@ -416,7 +419,7 @@ export async function serve(
   };
 }
 
-if (import.meta.main) {
+if (import.meta.main ?? isEntry(import.meta.filename)) {
   const home = homedir();
   if (
     process.platform !== "win32" ||

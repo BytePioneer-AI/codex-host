@@ -253,18 +253,31 @@ it.each(["immediate", "delayed"])(
 );
 
 it.each([
-  ["USER_CANCELED", "cancelled", "CANCELED"],
-  ["ERROR", "failed", "ERROR"],
+  ["USER_CANCELED", "cancelled", "CANCELED", false],
+  ["ERROR", "failed", "ERROR", false],
+  ["USER_CANCELED", "cancelled", "CANCELED", true],
+  ["ERROR", "failed", "ERROR", true],
 ] as const)(
-  "requires this turn's delayed %s evidence for an unmarked follow-up",
-  async (terminationReason, status, terminal) => {
+  "requires matching delayed %s evidence (%s, %s) for an unmarked follow-up, later input: %s",
+  async (terminationReason, status, terminal, later) => {
     await bind({ afterLines: 1 });
     await steps(model, input);
     await stop({ terminationReason });
     await steps(model, input, { ...model, status: "RUNNING" });
     await recheck();
     expect(await readdir(completed)).toEqual([]);
-    await steps(model, input, { ...model, status: terminal });
+    const next = later
+      ? [
+          { ...input, content: "manual" },
+          { ...model, status: terminal },
+        ]
+      : [];
+    if (later) {
+      await steps(model, input, model, ...next);
+      await recheck();
+      expect(await readdir(completed)).toEqual([]);
+    }
+    await steps(model, input, { ...model, status: terminal }, ...next);
     await recheck();
     expect(await result()).toMatchObject({ requestId, conversationId, status, reply: "" });
     expect(await readdir(dirname(pending))).toEqual([]);

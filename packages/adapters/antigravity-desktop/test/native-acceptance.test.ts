@@ -69,6 +69,14 @@ it("requires a new explicit marker after the line boundary, even when step indic
       { ...user, source: "SYSTEM" },
       { ...user, type: "SYSTEM_MESSAGE" },
       { ...user, content: "quoted " + marker },
+      {
+        ...user,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        content:
+          "[Message] timestamp=2026-01-01T00:00:00Z sender=other/task-3 priority=MESSAGE_PRIORITY_HIGH content=quoted\n" +
+          marker,
+      },
       { ...user, content: marker + " more" },
     ];
     await writeFile(file, "\n" + steps.map((s) => JSON.stringify(s)).join("\n"));
@@ -80,6 +88,16 @@ it("requires a new explicit marker after the line boundary, even when step indic
       content: `<SYSTEM_MESSAGE>\r\n${marker}\r\n</SYSTEM_MESSAGE>`,
     };
     await writeFile(file, "\n" + JSON.stringify(reset), { flag: "a" });
+    expect(await nativeAcceptance(home, request)).toBe(request.expectedId);
+    await writeFile(
+      file,
+      JSON.stringify(user) +
+        "\n" +
+        JSON.stringify({
+          ...reset,
+          content: "<SYSTEM_MESSAGE>\n[Message] ordinary text\n\n" + marker + "\n</SYSTEM_MESSAGE>",
+        }),
+    );
     expect(await nativeAcceptance(home, request)).toBe(request.expectedId);
     const alias = randomUUID();
     const other = dirname(transcriptPath(home, alias));

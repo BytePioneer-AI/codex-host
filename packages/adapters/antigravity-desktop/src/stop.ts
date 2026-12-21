@@ -333,7 +333,7 @@ async function outcome(
   // An uncorrelated callback may belong to the newly appended input.
   if (
     turn.superseded &&
-    (needsEvidence ||
+    ((reason === "normal" && needsEvidence) ||
       (reason === "cancelled" && turn.terminal !== "CANCELED") ||
       (reason === "failed" && turn.terminal !== "ERROR"))
   )
@@ -370,10 +370,12 @@ async function outcome(
     };
 }
 
-// A normal Stop saved before the next input may finish the first request
-// only from its own completed planner. A tool result alone is ambiguous.
-function deferredAnswer(pending: Pending, turn: VisibleTurn, reason: Reason) {
-  return !followUp(pending) && reason === "normal" && turn.reply !== undefined;
+// Only use evidence from the transcript slice before the next App input.
+// A tool result or cancellation in the newer slice cannot settle this request.
+function deferredTerminal(pending: Pending, turn: VisibleTurn, reason: Reason) {
+  if (reason === "failed") return turn.terminal === "ERROR";
+  if (reason === "cancelled") return turn.terminal === "CANCELED";
+  return !followUp(pending) && turn.reply !== undefined;
 }
 
 // Read the transcript once per poll and only after a Stop for this request.
@@ -397,7 +399,8 @@ export async function recheckStop(home: string, receipt: Receipt): Promise<void>
   if (!turn) return;
   for (const event of notices) {
     if (!event) continue;
-    if (turn.superseded && !event.marked && !deferredAnswer(pending, turn, event.reason)) continue;
+    if (turn.superseded && !event.marked && !deferredTerminal(pending, turn, event.reason))
+      continue;
     // Older normal notices have no tag. Unmarked follow-up errors and
     // cancellations still require independent evidence from the same turn.
     const needsEvidence = event.reason !== "normal" && followUp(pending) && !event.marked;
@@ -417,7 +420,8 @@ async function complete(home: string, pending: Pending, reason: Reason, marked: 
     if (pause) await delay(pause);
     const turn = await readTurn(path, pending).catch(() => undefined);
     if (!turn) continue;
-    if (turn.superseded && !marked && !(sawInput && deferredAnswer(pending, turn, reason))) return;
+    if (turn.superseded && !marked && !(sawInput && deferredTerminal(pending, turn, reason)))
+      return;
     sawInput = true;
     const value = await outcome(
       home,

@@ -357,6 +357,21 @@ it.each([false, true])("releases only a verified unsent first turn (Hub %s)", as
   if (allocated) expect(existsSync(join(root, "unpaired", allocated + ".json"))).toBe(true);
 });
 
+it("rechecks both archived files left by a legacy exit before final verification", () => {
+  const archive = join(root, "unsent-" + request);
+  mkdirSync(archive);
+  renameSync(pending, join(archive, "pending.json"));
+  renameSync(start, join(archive, "start.json"));
+  const notice = join(root, "pending", request + "." + conversation + ".normal.stop");
+  writeFileSync(notice, "marked");
+  expect(run().status).toBe(1);
+  rmSync(notice);
+  expect(JSON.parse(run().stdout)).toMatchObject({ dryRun: true, archived: true });
+  withDatabase(native, (db) => db.exec("INSERT INTO steps VALUES (2,'received')"));
+  expect(run().status).toBe(1);
+  expect(existsSync(start) || existsSync(pending)).toBe(false);
+});
+
 it("refuses changed or concurrently active state after preview, without releasing the claim", () => {
   const token = preview();
   const confirm = () => run("--confirm-unsent", token);

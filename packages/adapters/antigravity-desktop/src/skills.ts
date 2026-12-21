@@ -12,6 +12,28 @@ function pathKey(path: string) {
 
 type CommandInfo = { name: string; type: string; definitionPath?: string };
 
+export type ConversationMetadata = {
+  projectId?: string;
+  workspaceUris?: string[];
+  workspaces?: { workspaceFolderAbsoluteUri?: string }[];
+};
+
+// Desktop routes by cascade ID but discovers project skills from explicit workspace URIs.
+function workspaceUris(metadata?: ConversationMetadata) {
+  const uris = metadata?.workspaceUris;
+  const folders = metadata?.workspaces;
+  const roots =
+    Array.isArray(uris) && uris.length
+      ? uris
+      : Array.isArray(folders)
+        ? folders.map((folder) => folder?.workspaceFolderAbsoluteUri)
+        : [];
+  return roots.flatMap((uri) => {
+    const url = typeof uri === "string" && URL.parse(uri);
+    return url && url.protocol === "file:" && !url.hostname ? [url.href] : [];
+  });
+}
+
 export async function skillItems(
   call: HubCall,
   prompt: string,
@@ -20,6 +42,7 @@ export async function skillItems(
     customAgentSpec: object;
     projectId: string;
     conversationId?: string;
+    metadata?: ConversationMetadata;
   },
 ): Promise<object[]> {
   const references = skillReferences(prompt);
@@ -28,7 +51,7 @@ export async function skillItems(
   const catalog = (await call("GetSlashCommands", {
     cascadeConfig,
     customAgentSpec,
-    workspaceUris: [],
+    workspaceUris: workspaceUris(context.metadata),
     ...(conversationId ? { cascadeId: conversationId } : { projectId }),
   })) as { commands?: { info?: CommandInfo }[] };
   if (!Array.isArray(catalog?.commands) || "error" in catalog)

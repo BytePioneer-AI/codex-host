@@ -335,6 +335,39 @@ it("matches idle summaries to logical steps across streamed updates and numberin
           "last",
         ]);
       }
+      const requestId = randomUUID();
+      await writeFile(
+        file,
+        [
+          { ...input, step_index: 0, content: `first\n\n[codexhost:${requestId}]` },
+          { ...model, status: "DONE", content: "answer" },
+        ]
+          .map((row) => JSON.stringify(row))
+          .join("\n"),
+      );
+      db.exec("UPDATE conversation_summaries SET step_count=2");
+      expect(await client.history(id, home)).toMatchObject([{ reply: "answer" }]);
+      for (const status of ["IDLE", "RUNNING", "BUSY", "CANCELING"]) {
+        db.prepare("UPDATE conversation_summaries SET status=?,not_fully_idle=?").run(
+          "CASCADE_RUN_STATUS_" + status,
+          status === "IDLE" ? 1 : 0,
+        );
+        expect(await client.history(id, home)).toEqual([]);
+      }
+      const completed = join(dataRoot(home), "completed");
+      await mkdir(completed, { recursive: true });
+      await writeFile(
+        join(completed, requestId + ".json"),
+        JSON.stringify({
+          conversationId: id,
+          requestId,
+          status: "succeeded",
+          reply: "confirmed",
+        }),
+      );
+      expect(await client.history(id, home)).toMatchObject([
+        { status: "succeeded", reply: "confirmed" },
+      ]);
     } finally {
       db.close();
     }

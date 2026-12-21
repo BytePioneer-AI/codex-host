@@ -58,7 +58,20 @@ async function directory(home: string, raw: unknown) {
     return path;
 }
 
-async function source(home: string, row: Awaited<ReturnType<typeof summaries>>[number]) {
+type Summary = Awaited<ReturnType<typeof summaries>>[number];
+
+function running(row: Summary) {
+  if (
+    row.not_fully_idle === 1 ||
+    row.status === "CASCADE_RUN_STATUS_RUNNING" ||
+    row.status === "CASCADE_RUN_STATUS_BUSY" ||
+    row.status === "CASCADE_RUN_STATUS_CANCELING"
+  )
+    return true;
+  return row.status === "CASCADE_RUN_STATUS_IDLE" ? false : null;
+}
+
+async function source(home: string, row: Summary) {
   const id = row.conversation_id;
   if (!isId(id) || typeof row.project_id !== "string" || !row.project_id) return null;
   const file = transcriptPath(home, id);
@@ -71,12 +84,7 @@ async function source(home: string, row: Awaited<ReturnType<typeof summaries>>[n
     cwd,
     title: sessionImportTitle(row.title),
     updatedAt: row.last_modified_time,
-    running:
-      row.not_fully_idle === 1 || row.status === "CASCADE_RUN_STATUS_RUNNING"
-        ? true
-        : row.status === "CASCADE_RUN_STATUS_IDLE"
-          ? false
-          : null,
+    running: running(row),
   });
   return (
     candidate && {
@@ -291,6 +299,12 @@ async function readHistory(home: string, id: string, snapshot: boolean): Promise
       stream.destroy();
     }
     finishUsage();
+    if (snapshot && turn?.status === "succeeded" && !hasReceipt) {
+      // A planner can finish while background work continues. A transcript-only
+      // profile has no summary, so the visible answer remains the best evidence.
+      const [row] = await summaries(home, id).catch(() => []);
+      if (row && running(row)) pending = "active";
+    }
     if (snapshot && pending) {
       // An idle, up-to-date summary can confirm a historical input with no model output.
       // A stable file alone is also possible while Desktop waits on tools or approval.

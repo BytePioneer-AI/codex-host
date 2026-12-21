@@ -1,4 +1,16 @@
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
+import { join, relative } from "node:path";
+
+// Node 24.0 and 24.1 predate import.meta.main.
+export function isEntry(filename: string) {
+  const entry = process.argv[1];
+  if (!entry || !filename) return false;
+  try {
+    return relative(filename, realpathSync(entry)) === "";
+  } catch {
+    return false;
+  }
+}
 
 export const sidecarId = "codexhost-desktop";
 

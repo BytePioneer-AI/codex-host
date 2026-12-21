@@ -64,6 +64,8 @@ const exampleSkill = {
   definitionPath: "/demo/explain/SKILL.md",
   type: "SLASH_COMMAND_TYPE_SKILL",
 };
+const workspaceUris = ["file:///C:/demo%20project", "file:///D:/second"];
+const legacyUri = "file:///C:/legacy";
 function startSidecar(
   onCreate?: () => Promise<void>,
   onFollow?: () => Promise<void>,
@@ -76,8 +78,15 @@ function startSidecar(
     home,
     async (args) => {
       nativeCommands.push(args);
-      if (args[0] === "get-conversation-metadata")
-        return { conversationMetadata: { metadata: { projectId } } };
+      if (args[0] === "get-conversation-metadata") {
+        const metadata = {
+          projectId,
+          workspaceUris:
+            args[1] === app ? [] : [...workspaceUris, "file://server/share", "remote://other"],
+          workspaces: [{ workspaceFolderAbsoluteUri: legacyUri }],
+        };
+        return { conversationMetadata: { metadata } };
+      }
       if (args[0] === "new-conversation") {
         prompts.push(args.at(-1)!);
         await onCreate?.();
@@ -190,7 +199,7 @@ it("sends an authorized Skill as a native command on creation and follow-up", as
     { text: " hello\n\n[codexhost:" + requestId + "]" },
   ];
   expect(requests).toMatchObject([
-    { method: "GetSlashCommands", body: { projectId } },
+    { method: "GetSlashCommands", body: { projectId, workspaceUris: [] } },
     { method: "StartCascade", body: { cascadeId, requestedModel: "execute" } },
     {
       method: "SendUserCascadeMessage",
@@ -233,7 +242,7 @@ it("sends an authorized Skill as a native command on creation and follow-up", as
     signal,
   );
   expect(requests.slice(3)).toMatchObject([
-    { method: "GetSlashCommands", body: { cascadeId } },
+    { method: "GetSlashCommands", body: { cascadeId, workspaceUris } },
     {
       method: "SendUserCascadeMessage",
       body: {
@@ -289,7 +298,7 @@ it("keeps the conversation model for a default Skill follow-up", async () => {
     signal,
   );
   expect(requests).toMatchObject([
-    { method: "GetSlashCommands", body: { cascadeId: app } },
+    { method: "GetSlashCommands", body: { cascadeId: app, workspaceUris: [legacyUri] } },
     { method: "SendUserCascadeMessage", body: { cascadeId: app } },
   ]);
   for (const request of requests)

@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
+import { isEntry } from "./paths.js";
 import { handleStop } from "./stop.js";
 
-if (import.meta.main) {
+if (import.meta.main ?? isEntry(import.meta.filename)) {
   try {
     const received = Date.now();
     let raw = "";

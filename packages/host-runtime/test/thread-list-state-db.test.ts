@@ -123,18 +123,22 @@ describe("thread/list state DB fast path and remainder cache integration", () =>
       expect(officialRequests[1]).toMatchObject({ useStateDbOnly: true, cursor: "2" });
 
       // Ascending sort does NOT enable auto useStateDbOnly.
-      await fixture.host.handleClientRequest("thread/list", {
+      const ascPage = await fixture.host.handleClientRequest("thread/list", {
         archived: false,
         sortDirection: "asc",
         limit: 2,
       });
+      expect(ascPage).toHaveProperty("result");
+      expect(officialRequests).toHaveLength(3);
       expect(officialRequests[2]?.useStateDbOnly).not.toBe(true);
 
       // Archived list does NOT enable auto useStateDbOnly.
-      await fixture.host.handleClientRequest("thread/list", {
+      const archivedPage = await fixture.host.handleClientRequest("thread/list", {
         archived: true,
         limit: 2,
       });
+      expect(archivedPage).toHaveProperty("result");
+      expect(officialRequests).toHaveLength(4);
       expect(officialRequests[3]?.useStateDbOnly).not.toBe(true);
     } finally {
       await stopFixture(fixture);

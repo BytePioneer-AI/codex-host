@@ -219,7 +219,7 @@ describe("Codex Thread list and management protocol boundary", () => {
       officialDone: false,
       officialSkip: 7,
       officialBatchToken: "b1_abcDEF-09",
-      officialBackwardsPrefix: { cursor: "official-prev", count: 3 },
+      officialBackwardsPrefix: { cursor: "official-prev", count: 3, useStateDbOnly: true },
       officialStateDbOnly: true,
       externalAnchor: { timestamp: 100, threadId: "external-1" },
       externalDone: false,
@@ -236,11 +236,18 @@ describe("Codex Thread list and management protocol boundary", () => {
       officialDone: false,
       officialSkip: 7,
       officialBatchToken: "b1_abcDEF-09",
-      officialBackwardsPrefix: { cursor: "official-prev", count: 3 },
+      officialBackwardsPrefix: { cursor: "official-prev", count: 3, useStateDbOnly: true },
       officialStateDbOnly: true,
       externalAnchor: { timestamp: 100, threadId: "external-1" },
       externalDone: false,
     });
+    expect(() =>
+      decodeThreadListRequest({
+        id: 2,
+        method: "thread/list",
+        params: { archived: false, sortDirection: "desc", useStateDbOnly: false, cursor: encoded },
+      }),
+    ).toThrow("does not match");
     expect(() =>
       encodeHostThreadListCursor({
         queryFingerprint: decoded.queryFingerprint,

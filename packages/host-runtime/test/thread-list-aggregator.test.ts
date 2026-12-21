@@ -437,7 +437,7 @@ describe("aggregated Thread list", () => {
     });
     expect(source.calls[0]).toMatchObject({ useStateDbOnly: true });
     // Page 2 without cache keeps useStateDbOnly: true from cursor.
-    await aggregateThreadList({
+    const page2 = await aggregateThreadList({
       query: query({ cursor: page1.nextCursor, limit: 2, sortDirection: "desc" }),
       records,
       autoStateDbOnly: false,
@@ -445,6 +445,15 @@ describe("aggregated Thread list", () => {
       requestOfficialPage: source.request,
     });
     expect(source.calls[1]).toMatchObject({ useStateDbOnly: true });
+    // Cold backwards traversal preserves the prefix's original useStateDbOnly mode.
+    await aggregateThreadList({
+      query: query({ cursor: page2.backwardsCursor, limit: 2, sortDirection: "asc" }),
+      records,
+      autoStateDbOnly: false,
+      runtimeFor: () => null,
+      requestOfficialPage: source.request,
+    });
+    expect(source.calls[2]).toMatchObject({ sortDirection: "desc", useStateDbOnly: true });
 
     // Ineligible queries must never auto-inject useStateDbOnly.
     for (const ineligible of [

@@ -1411,6 +1411,7 @@ const OFFICIAL_THREAD_LIST_INVALIDATING_METHODS = new Set([
   "thread/unarchived",
   "thread/deleted",
   "thread/closed",
+  "thread/status/changed",
   "thread/name/updated",
   "thread/metadata/updated",
   "turn/started",

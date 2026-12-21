@@ -54,6 +54,8 @@ export interface ThreadListExternalAnchor {
 export interface HostThreadListBackwardsPrefix {
   cursor: string | null;
   count: number;
+  /** Official scan mode used to produce the prefix batch, preserved for cold backwards replay. */
+  useStateDbOnly?: boolean;
 }
 
 export interface HostThreadListCursor {
@@ -224,6 +226,9 @@ function cursorPayload(value: HostThreadListCursor): JsonObject {
           officialBackwardsPrefix: {
             cursor: value.officialBackwardsPrefix.cursor,
             count: value.officialBackwardsPrefix.count,
+            ...(value.officialBackwardsPrefix.useStateDbOnly !== undefined
+              ? { useStateDbOnly: value.officialBackwardsPrefix.useStateDbOnly }
+              : {}),
           },
         }
       : {}),
@@ -288,13 +293,18 @@ function parseCursorPayload(value: unknown): HostThreadListCursor {
         typeof officialBackwardsPrefix.cursor !== "string") ||
       !Number.isSafeInteger(officialBackwardsPrefix.count) ||
       (officialBackwardsPrefix.count as number) < 1 ||
-      (officialBackwardsPrefix.count as number) > MAX_OFFICIAL_SKIP
+      (officialBackwardsPrefix.count as number) > MAX_OFFICIAL_SKIP ||
+      (officialBackwardsPrefix.useStateDbOnly !== undefined &&
+        typeof officialBackwardsPrefix.useStateDbOnly !== "boolean")
     ) {
       throw new Error("Host cursor is invalid");
     }
     parsedBackwardsPrefix = {
       cursor: officialBackwardsPrefix.cursor as string | null,
       count: officialBackwardsPrefix.count as number,
+      ...(officialBackwardsPrefix.useStateDbOnly !== undefined
+        ? { useStateDbOnly: officialBackwardsPrefix.useStateDbOnly }
+        : {}),
     };
   }
   let parsedStateDbOnly: boolean | undefined;
@@ -471,6 +481,13 @@ export function decodeThreadListRequest(request: JsonRpcRequest): DecodedThreadL
           sortDirection,
         })
       : null;
+  if (
+    cursor &&
+    params.useStateDbOnly === false &&
+    (cursor.officialStateDbOnly === true || cursor.officialBackwardsPrefix?.useStateDbOnly === true)
+  ) {
+    throw new Error("thread/list cursor does not match the current query");
+  }
   const sectionOffset =
     isSectionCursor && cursorText ? decodeSectionCursor(cursorText, fingerprint) : null;
   return {

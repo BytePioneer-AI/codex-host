@@ -107,7 +107,6 @@ export class OfficialThreadListRemainderCache {
       sortDirection: ThreadListSortDirection;
       batchStart: string | null;
       useStateDbOnly?: boolean | undefined;
-      matchStateDbOnly?: boolean;
     },
   ): OfficialThreadListBatchCacheEntry | null {
     const entry = this.#entries.get(token);
@@ -119,11 +118,9 @@ export class OfficialThreadListRemainderCache {
     if (
       entry.queryFingerprint !== expected.queryFingerprint ||
       entry.sortDirection !== expected.sortDirection ||
-      entry.batchStart !== expected.batchStart
+      entry.batchStart !== expected.batchStart ||
+      entry.useStateDbOnly !== expected.useStateDbOnly
     ) {
-      return null;
-    }
-    if (expected.matchStateDbOnly !== false && entry.useStateDbOnly !== expected.useStateDbOnly) {
       return null;
     }
     // Refresh recency for LRU ordering while preserving original creation timestamp for TTL.
@@ -318,6 +315,7 @@ export async function aggregateThreadList(input: {
 
   const backwardsPrefixCursor = start.officialBackwardsPrefix?.cursor ?? null;
   const backwardsPrefixCount = start.officialBackwardsPrefix?.count ?? 0;
+  let backwardsPrefixStateDbOnly = start.officialBackwardsPrefix?.useStateDbOnly;
   let backwardsPrefixEntries: ThreadListEntry[] | null = null;
   let backwardsPrefixIndex = 0;
   let backwardsPrefixLoaded = backwardsPrefixCount === 0;
@@ -328,7 +326,7 @@ export async function aggregateThreadList(input: {
       queryFingerprint: query.queryFingerprint,
       sortDirection: opposite(query.sortDirection),
       batchStart: backwardsPrefixCursor,
-      matchStateDbOnly: false,
+      useStateDbOnly: backwardsPrefixStateDbOnly,
     });
     if (cached && cached.entries.length >= backwardsPrefixCount) {
       backwardsPrefixEntries = cached.entries.slice(0, backwardsPrefixCount).reverse();
@@ -363,6 +361,7 @@ export async function aggregateThreadList(input: {
         firstOfficialBackwardsPrefix = {
           cursor: cached.batchStart,
           count: pendingOfficialSkip,
+          ...(effectiveStateDbOnly !== undefined ? { useStateDbOnly: effectiveStateDbOnly } : {}),
         };
         firstOfficialBatchTokenForBackwards = start.officialBatchToken;
       }
@@ -403,15 +402,7 @@ export async function aggregateThreadList(input: {
       cursor === null &&
       officialRequestCount === 0;
     const requestStateDbOnly =
-      kind === "backwards_prefix"
-        ? input.autoStateDbOnly === true &&
-          query.params.useStateDbOnly === undefined &&
-          query.archived === false &&
-          query.searchTerm === null &&
-          direction === "desc"
-          ? true
-          : undefined
-        : effectiveStateDbOnly;
+      kind === "backwards_prefix" ? backwardsPrefixStateDbOnly : effectiveStateDbOnly;
 
     let page: OfficialThreadListPage;
     try {
@@ -432,6 +423,7 @@ export async function aggregateThreadList(input: {
         requestStateDbOnly === true &&
         isStateDbOnlyRejectionError(error)
       ) {
+        backwardsPrefixStateDbOnly = false;
         input.timing?.recordStateDbFallback();
         input.onStateDbFallback?.("unsupported");
         return issueOfficialRpc(cursor, limit, kind, {
@@ -515,7 +507,11 @@ export async function aggregateThreadList(input: {
         pendingOfficialSkip = 0;
         if (firstOfficialBackwardsCursor === undefined) {
           firstOfficialBackwardsCursor = page.backwardsCursor;
-          firstOfficialBackwardsPrefix = { cursor: officialBatchStart, count: landedSkip };
+          firstOfficialBackwardsPrefix = {
+            cursor: officialBatchStart,
+            count: landedSkip,
+            ...(effectiveStateDbOnly !== undefined ? { useStateDbOnly: effectiveStateDbOnly } : {}),
+          };
           if (input.officialRemainderCache) {
             officialBatchToken = input.officialRemainderCache.put({
               queryFingerprint: query.queryFingerprint,
@@ -599,6 +595,9 @@ export async function aggregateThreadList(input: {
     nextOfficialBackwardsPrefix = {
       cursor: backwardsPrefixCursor,
       count: remainingBackwardsPrefix,
+      ...(backwardsPrefixStateDbOnly !== undefined
+        ? { useStateDbOnly: backwardsPrefixStateDbOnly }
+        : {}),
     };
     nextOfficialBatchToken = backwardsPrefixCacheToken;
   } else {
@@ -667,6 +666,7 @@ export async function aggregateThreadList(input: {
           officialDone: false,
           officialSkip: start.officialBackwardsPrefix.count,
           officialBatchToken: backwardsPrefixCacheToken,
+          officialStateDbOnly: backwardsPrefixStateDbOnly,
           externalAnchor: backwardsAnchor,
           externalDone: false,
         })

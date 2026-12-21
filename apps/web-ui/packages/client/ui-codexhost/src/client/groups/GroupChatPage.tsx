@@ -1996,6 +1996,7 @@ export function GroupChatPage({
                 preview={previewControl}
                 room={room}
                 messages={messages}
+                steerReceiptsBySeq={state.steerReceiptsByRoom[room.roomId]}
                 hasMore={hasMore}
                 loadingOlder={loadingOlder}
                 liveObserver={liveObserver}

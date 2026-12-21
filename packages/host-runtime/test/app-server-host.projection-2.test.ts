@@ -1668,6 +1668,11 @@ describe("AppServerHost HarnessAdapter projection", () => {
     await answerOfficialAccountRead(fixture, null);
     await expect(replay).resolves.toMatchObject({ threadId: "fast-child", turnId: "fast-turn" });
     expect(fixture.official.stdin.readableLength).toBe(0);
+
+    const crossParent = delegationApi.start({ ...start, parentThreadId: "other-parent" });
+    await answerModelList();
+    await answerOfficialAccountRead(fixture, null);
+    await expect(crossParent).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     await stopFixture(fixture);
   });
 

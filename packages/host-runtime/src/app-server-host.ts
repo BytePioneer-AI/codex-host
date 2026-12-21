@@ -5757,45 +5757,53 @@ export class AppServerHost {
         .digest("hex");
     const digest = digestFor(explicitModel);
     // A ~fast/~ultrafast string only splits into model + tier while the
-    // catalog advertises that tier. After logout the catalog is withheld
-    // and the same string parses as a literal model ID, so a replay must
-    // also match the digest stored under the other reading. While the
-    // catalog is ready the current reading is authoritative: a literal
-    // "gpt~fast" entry must not let a priority replay return its child.
+    // catalog advertises that tier, and a legacy-encoded ID only stays
+    // literal while the catalog lists it. After logout the catalog is
+    // withheld and the same string parses the other way, so an explicit
+    // request-ID replay must also match the digest stored under the other
+    // reading. While the catalog is ready the current reading is
+    // authoritative: a literal "gpt~fast" entry must not let a priority
+    // replay return its child. Implicit dedup stays exact-digest only, so
+    // it never merges two different model configurations.
     const replayDigests = new Set([digest]);
-    if (typeof requestedModel === "string" && inspected?.inspection.status !== "ready") {
+    if (
+      input.requestId &&
+      typeof requestedModel === "string" &&
+      inspected?.inspection.status !== "ready"
+    ) {
       const suffix = /~(fast|ultrafast)$/u.exec(requestedModel);
-      if (suffix) {
-        for (const candidate of [
-          { id: requestedModel },
-          {
-            id: requestedModel.slice(0, suffix.index),
-            serviceTier: suffix[1] === "fast" ? "priority" : "ultrafast",
-          },
-        ]) {
-          const parsed = harnessModelRefSchema.safeParse(candidate);
-          if (parsed.success) replayDigests.add(digestFor(parsed.data));
-        }
+      for (const candidate of [
+        { id: requestedModel },
+        ...(suffix
+          ? [
+              {
+                id: requestedModel.slice(0, suffix.index),
+                serviceTier: suffix[1] === "fast" ? "priority" : "ultrafast",
+              },
+            ]
+          : []),
+      ]) {
+        const parsed = harnessModelRefSchema.safeParse(candidate);
+        if (parsed.success) replayDigests.add(digestFor(parsed.data));
       }
     }
     let existing = input.requestId
       ? await this.#repository.findDelegationByRequest(input.requestId)
       : null;
     if (!existing && !input.requestId) {
-      for (const taskDigest of replayDigests) {
-        existing = await this.#repository.findRecentDelegation({
-          parentHostThreadId: hostThreadIdSchema.parse(input.parentThreadId),
-          targetHarnessId: harnessIdSchema.parse("codex"),
-          taskDigest,
-          since: new Date(Date.now() - 30_000),
-        });
-        if (existing) break;
-      }
+      existing = await this.#repository.findRecentDelegation({
+        parentHostThreadId: hostThreadIdSchema.parse(input.parentThreadId),
+        targetHarnessId: harnessIdSchema.parse("codex"),
+        taskDigest: digest,
+        since: new Date(Date.now() - 30_000),
+      });
     }
     if (
       existing &&
       input.requestId &&
-      (existing.targetHarnessId !== "codex" || !replayDigests.has(existing.taskDigest))
+      (existing.targetHarnessId !== "codex" ||
+        existing.parentHostThreadId !== input.parentThreadId ||
+        !replayDigests.has(existing.taskDigest))
     ) {
       throw new DelegationControlError(
         "INVALID_ARGUMENT",

@@ -1124,6 +1124,25 @@ describe("codexhost/thread/handoff host routing and dual-channel injection", () 
       approvalPolicy: granularPolicy,
       approvalsReviewer: "user",
     });
+
+    // If source thread/resume lacks an explicit approvalPolicy, never fabricate "never".
+    officialState.threads.set("official-unknown-policy", {
+      ...officialState.threads.get("official-source")!,
+      id: "official-unknown-policy",
+      sandbox: { type: "dangerFullAccess" },
+    });
+    const codexUnknown = await callDesktop(fixture, 56, THREAD_HANDOFF_METHOD, {
+      sourceThreadId: "official-unknown-policy",
+      targetHarnessId: "codex",
+    });
+    expect(threadHandoffResultSchema.parse(codexUnknown.result).threadId).toBe(
+      "official-handoff-4",
+    );
+    expect(officialState.startedParams[3]).toMatchObject({
+      cwd: "/official-workspace",
+      permissions: ":danger-full-access",
+    });
+    expect(officialState.startedParams[3]).not.toHaveProperty("approvalPolicy");
     expect(officialState.renamed).toContainEqual({
       threadId: "official-handoff-2",
       name: "Official Plan Thread",

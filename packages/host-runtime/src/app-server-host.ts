@@ -599,10 +599,12 @@ import {
 } from "./projectless-workspace.js";
 import {
   canSelectCodexApproveForMe,
+  canUseCodexApprovalPolicy,
   CODEX_APPROVE_FOR_ME_MODE,
   CODEX_DANGER_FULL_ACCESS_PROFILE,
   CODEX_READ_ONLY_PROFILE,
   CODEX_WORKSPACE_PROFILE,
+  downgradeCodexApprovalPolicy,
   isAutomaticCodexReviewer,
   nativePermissionSettingsForMode,
 } from "./codex-runtime/native-permission-presets.js";
@@ -10851,12 +10853,63 @@ export class AppServerHost {
         settings.approvalsReviewer === undefined &&
         isRecord(resumed.result) &&
         isAutomaticCodexReviewer(resumed.result.approvalsReviewer);
-      const applied = await updateNativeThreadSettings(
-        (method, params) => this.#requestOfficial(method, params),
-        this.#nativeSettingsNotifications,
-        threadId,
-        useUserReviewer ? { ...settings, approvalsReviewer: "user" } : settings,
-      );
+      const needsRequirementsCheck =
+        (settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+          settings.approvalPolicy === "never") ||
+        ((settings.permissions === CODEX_WORKSPACE_PROFILE ||
+          settings.permissions === CODEX_READ_ONLY_PROFILE) &&
+          settings.approvalPolicy === undefined &&
+          isRecord(resumed.result) &&
+          resumed.result.approvalPolicy === "never");
+      const requirements = needsRequirementsCheck
+        ? await this.#requestOfficial("configRequirements/read", {}).catch(() => undefined)
+        : undefined;
+      let effectiveSettings: JsonObject = useUserReviewer
+        ? { ...settings, approvalsReviewer: "user" }
+        : { ...settings };
+      let autoFullAccessNever = false;
+      if (
+        effectiveSettings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+        effectiveSettings.approvalPolicy === "never"
+      ) {
+        if (canUseCodexApprovalPolicy(requirements?.result, "never")) {
+          autoFullAccessNever = true;
+        } else {
+          delete effectiveSettings.approvalPolicy;
+        }
+      } else if (
+        (effectiveSettings.permissions === CODEX_WORKSPACE_PROFILE ||
+          effectiveSettings.permissions === CODEX_READ_ONLY_PROFILE) &&
+        effectiveSettings.approvalPolicy === undefined &&
+        isRecord(resumed.result) &&
+        resumed.result.approvalPolicy === "never"
+      ) {
+        const downgradedPolicy = downgradeCodexApprovalPolicy(requirements?.result);
+        if (downgradedPolicy !== undefined) {
+          effectiveSettings = { ...effectiveSettings, approvalPolicy: downgradedPolicy };
+        }
+      }
+      let applied: JsonObject;
+      try {
+        applied = await updateNativeThreadSettings(
+          (method, params) => this.#requestOfficial(method, params),
+          this.#nativeSettingsNotifications,
+          threadId,
+          effectiveSettings,
+          undefined,
+          autoFullAccessNever ? { allowClampedApprovalPolicy: true } : undefined,
+        );
+      } catch (error) {
+        if (!autoFullAccessNever) throw error;
+        const fallbackSettings: JsonObject = { ...effectiveSettings };
+        delete fallbackSettings.approvalPolicy;
+        applied = await updateNativeThreadSettings(
+          (method, params) => this.#requestOfficial(method, params),
+          this.#nativeSettingsNotifications,
+          threadId,
+          fallbackSettings,
+        );
+      }
       await this.#writer.json(
         rpcEnvelope(request, { result: jsonValueSchema.parse(nativeThreadConfiguration(applied)) }),
       );

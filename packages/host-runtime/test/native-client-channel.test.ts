@@ -122,6 +122,60 @@ it("adds approvalPolicy: never when starting a native Thread with Full access un
     { permissions: ":danger-full-access", approvalPolicy: "never" },
     { permissions: ":danger-full-access", approvalPolicy: "on-request" },
   ]);
+
+  // Respects configRequirements allowedApprovalPolicies forbidding "never" and retries on RPC error.
+  const restrictedSeen: JsonObject[] = [];
+  const restrictedChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params) {
+      if (method === "configRequirements/read") {
+        return { result: { requirements: { allowedApprovalPolicies: ["on-request"] } } };
+      }
+      if (method !== "thread/start") throw new Error(`Unexpected native method ${method}`);
+      restrictedSeen.push(params);
+      return {
+        result: {
+          thread,
+          model: "gpt-5.4",
+          activePermissionProfile: { id: ":danger-full-access" },
+          approvalPolicy: "on-request",
+        },
+      };
+    },
+    respond: async () => {},
+  });
+  await restrictedChannel.request("thread/start", { permissions: ":danger-full-access" });
+  expect(restrictedSeen).toEqual([{ permissions: ":danger-full-access" }]);
+
+  const fallbackSeen: JsonObject[] = [];
+  const fallbackChannel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params) {
+      if (method === "configRequirements/read") return { result: { requirements: null } };
+      if (method !== "thread/start") throw new Error(`Unexpected native method ${method}`);
+      fallbackSeen.push(params);
+      if (params.approvalPolicy === "never") {
+        return { error: { code: -32602, message: "approvalPolicy never rejected" } };
+      }
+      return {
+        result: {
+          thread,
+          model: "gpt-5.4",
+          activePermissionProfile: { id: ":danger-full-access" },
+          approvalPolicy: "on-request",
+        },
+      };
+    },
+    respond: async () => {},
+  });
+  const fallbackReply = await fallbackChannel.request("thread/start", {
+    permissions: ":danger-full-access",
+  });
+  expect("result" in fallbackReply).toBe(true);
+  expect(fallbackSeen).toEqual([
+    { permissions: ":danger-full-access", approvalPolicy: "never" },
+    { permissions: ":danger-full-access" },
+  ]);
 });
 
 it("shows a Desktop Thread's confirmed legacy workspace sandbox and automatic reviewer", async () => {

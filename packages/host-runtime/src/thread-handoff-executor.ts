@@ -361,8 +361,9 @@ export async function executeThreadHandoff(
       ? thread.turns.filter((turn): turn is JsonObject => isRecord(turn))
       : [];
     if (targetHarnessId === "codex") {
-      let mergedSource: JsonObject = { ...thread, ...(result ?? {}) };
-      if (!hasCompleteNativePermissionSettings(mergedSource)) {
+      const readSource: JsonObject = { ...thread, ...(result ?? {}) };
+      let permissionSource = readSource;
+      if (!hasCompleteNativePermissionSettings(readSource)) {
         const resumed = await input
           .requestOfficial("thread/resume", {
             threadId: params.sourceThreadId,
@@ -370,10 +371,13 @@ export async function executeThreadHandoff(
           })
           .catch(() => null);
         if (resumed && isRecord(resumed.result) && !isRecord(resumed.error)) {
-          mergedSource = { ...mergedSource, ...resumed.result };
+          const resumedInherited = nativeInheritedPermissionSettings(resumed.result);
+          if (Object.keys(resumedInherited).length > 0) {
+            permissionSource = resumed.result;
+          }
         }
       }
-      const inherited = nativeInheritedPermissionSettings(mergedSource);
+      const inherited = nativeInheritedPermissionSettings(permissionSource);
       if (Object.keys(inherited).length > 0) {
         inheritedOfficialPermissions = inherited;
       }

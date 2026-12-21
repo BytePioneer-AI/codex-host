@@ -16,10 +16,15 @@ export const codexDangerFullAccessSettings = {
   approvalPolicy: "never",
 };
 
-export function nativePermissionSettingsForMode(permissionModeId: string): JsonObject {
+export function nativePermissionSettingsForMode(
+  permissionModeId: string,
+  options?: { readonly allowNeverApproval?: boolean },
+): JsonObject {
   if (permissionModeId === CODEX_APPROVE_FOR_ME_MODE) return codexApproveForMeSettings;
   if (permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE) {
-    return codexDangerFullAccessSettings;
+    return options?.allowNeverApproval === false
+      ? { permissions: CODEX_DANGER_FULL_ACCESS_PROFILE }
+      : codexDangerFullAccessSettings;
   }
   return { permissions: permissionModeId };
 }
@@ -55,6 +60,7 @@ export function hasCompleteNativePermissionSettings(source: JsonObject): boolean
 /**
  * Extracts official Codex permission & approval settings from a resumed/read source
  * Thread so a Codex -> Codex handoff preserves the source Thread's access policy.
+ * Never fabricates `"never"` when the source Thread did not report an explicit policy.
  */
 export function nativeInheritedPermissionSettings(source: JsonObject): JsonObject {
   if (nativePermissionModeId(source) === CODEX_APPROVE_FOR_ME_MODE) {
@@ -63,9 +69,7 @@ export function nativeInheritedPermissionSettings(source: JsonObject): JsonObjec
   const profile = source.activePermissionProfile;
   const profileId =
     (record(profile) ? nonEmptyText(profile.id) : undefined) ?? profileIdFromSandbox(source);
-  const approvalPolicy =
-    explicitApprovalPolicy(source.approvalPolicy) ??
-    (profileId === CODEX_DANGER_FULL_ACCESS_PROFILE ? "never" : undefined);
+  const approvalPolicy = explicitApprovalPolicy(source.approvalPolicy);
   const approvalsReviewer = nonEmptyText(source.approvalsReviewer);
   return {
     ...(profileId ? { permissions: profileId } : {}),
@@ -82,6 +86,26 @@ export function isAutomaticCodexReviewer(reviewer: unknown): boolean {
 
 function record(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function canUseCodexApprovalPolicy(result: unknown, policy: string): boolean {
+  if (!record(result)) return true;
+  const requirements = result.requirements;
+  if (requirements === null || requirements === undefined) return true;
+  if (!record(requirements)) return true;
+  const { allowedApprovalPolicies } = requirements;
+  if (allowedApprovalPolicies == null) return true;
+  return Array.isArray(allowedApprovalPolicies) && allowedApprovalPolicies.includes(policy);
+}
+
+export function downgradeCodexApprovalPolicy(result: unknown): string | undefined {
+  if (canUseCodexApprovalPolicy(result, "on-request")) return "on-request";
+  if (!record(result) || !record(result.requirements)) return undefined;
+  const { allowedApprovalPolicies } = result.requirements;
+  if (!Array.isArray(allowedApprovalPolicies)) return undefined;
+  return allowedApprovalPolicies.find(
+    (entry): entry is string => typeof entry === "string" && entry !== "never" && entry.length > 0,
+  );
 }
 
 export function canSelectCodexApproveForMe(result: unknown): boolean {

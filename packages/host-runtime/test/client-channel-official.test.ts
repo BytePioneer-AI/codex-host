@@ -637,6 +637,43 @@ it("uses official profiles and waits for settings confirmation; forwards command
   await expect(fullAccess).resolves.toMatchObject({
     result: { effectivePermissionModeId: ":danger-full-access" },
   });
+
+  // Downgrading from Full access ("never") back to :workspace explicitly resets approvalPolicy to "on-request".
+  let downgradeConfirmed = false;
+  const downgrade = selectPermission(":workspace").then((reply) => {
+    downgradeConfirmed = true;
+    return reply;
+  });
+  await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":workspace"));
+  expect(updates.shift()).toEqual({
+    threadId: "official",
+    permissions: ":workspace",
+    approvalPolicy: "on-request",
+  });
+  // Must not confirm while approvalPolicy is still "never".
+  settings = { ...settings, activePermissionProfile: { id: ":workspace" } };
+  notifySettings();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(downgradeConfirmed).toBe(false);
+  settings = { ...settings, approvalPolicy: "on-request" };
+  notifySettings();
+  await expect(downgrade).resolves.toMatchObject({
+    result: { effectivePermissionModeId: ":workspace" },
+  });
+
+  // When enterprise requirements forbid "never", selecting Full access must NOT inject approvalPolicy: "never".
+  requirements = { allowedApprovalPolicies: ["on-request"] };
+  const policyClamped = selectPermission(":danger-full-access");
+  await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":danger-full-access"));
+  expect(updates.shift()).toEqual({
+    threadId: "official",
+    permissions: ":danger-full-access",
+  });
+  settings = { ...settings, activePermissionProfile: { id: ":danger-full-access" } };
+  notifySettings();
+  await expect(policyClamped).resolves.toMatchObject({
+    result: { effectivePermissionModeId: ":danger-full-access" },
+  });
 });
 
 it("keeps writer-conflicted snapshots readable and falls back to queue IDs for missing client message IDs", async () => {

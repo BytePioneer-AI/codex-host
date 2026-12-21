@@ -157,6 +157,74 @@ describe("SessionInputShell draft persistence debouncing and IME trigger deferra
     }
   });
 
+  it.each([
+    { updates: ["a", "a g", "ag y"], key: "CapsLock", commit: "ag y", expected: "agy" },
+    {
+      updates: [
+        "c",
+        "co",
+        "co d",
+        "code",
+        "codex",
+        "codex h",
+        "codex ho",
+        "codex ho s",
+        "codex ho s t",
+      ],
+      key: "CapsLock",
+      commit: "codex ho s t",
+      expected: "codexhost",
+    },
+    { updates: ["a", "a g", "ag y"], key: "Enter", commit: "ag y", expected: "ag y" },
+    { updates: ["a", "a g", "ag y"], key: "CapsLock", commit: "阿姨", expected: "阿姨" },
+    { updates: ["a", "a ", "a b"], key: "CapsLock", commit: "a b", expected: "a b" },
+  ])(
+    "commits $commit as $expected after $key during macOS composition",
+    ({ updates, key, commit, expected }) => {
+      const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+      const { shell } = createShell();
+      const root = document.createElement("div");
+      root.contentEditable = "true";
+      document.body.append(root);
+      shell.editor.setRootElement(root);
+      try {
+        // WebKit deletes the preedit before committing it. The draft at insertion
+        // time already contains only the surrounding text.
+        shell.setDraft("keep spaces ");
+        root.dispatchEvent(new CompositionEvent("compositionstart"));
+        for (const data of updates) {
+          root.dispatchEvent(new CompositionEvent("compositionupdate", { data }));
+        }
+        root.dispatchEvent(new KeyboardEvent("keydown", { code: key, key, isComposing: true }));
+        const event = new InputEvent("beforeinput", {
+          inputType: "insertFromComposition",
+          data: commit,
+          isComposing: true,
+          cancelable: true,
+        });
+        shell.editor.update(
+          () => {
+            $getRoot().selectEnd();
+            shell.editor.dispatchCommand(BEFORE_INPUT_COMMAND, event);
+          },
+          { discrete: true },
+        );
+        root.dispatchEvent(new CompositionEvent("compositionend", { data: commit }));
+        expect(shell.snapshot.draft).toBe("keep spaces " + expected);
+        shell.editor.update(
+          () => {
+            shell.editor.dispatchCommand(UNDO_COMMAND, undefined);
+          },
+          { discrete: true },
+        );
+        expect(shell.snapshot.draft).toBe("keep spaces ");
+      } finally {
+        shell.dispose();
+        platform.mockRestore();
+      }
+    },
+  );
+
   it("applies beforeinput insertReplacementText to targetRanges even when selection is non-collapsed", () => {
     const { shell } = createShell();
     const root = document.createElement("div");

@@ -240,8 +240,8 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
         );
         continue;
       }
-      const dx = previousRow.rect.left - row.rect.left;
-      const dy = previousRow.rect.top - row.rect.top;
+      const dx = Math.round(previousRow.rect.left - row.rect.left);
+      const dy = Math.round(previousRow.rect.top - row.rect.top);
       if (dx === 0 && dy === 0 && previousRow.opacity === 1) continue;
       this.move(
         row.element,
@@ -264,10 +264,10 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
         margin: "0",
         transform: "none",
         boxSizing: "border-box",
-        left: `${String(row.rect.left - origin.left)}px`,
-        top: `${String(row.rect.top - origin.top)}px`,
-        width: `${String(row.rect.width)}px`,
-        height: `${String(row.rect.height)}px`,
+        left: `${String(Math.round(row.rect.left - origin.left))}px`,
+        top: `${String(Math.round(row.rect.top - origin.top))}px`,
+        width: `${String(Math.round(row.rect.width))}px`,
+        height: `${String(Math.round(row.rect.height))}px`,
       });
       overlay.append(element);
       try {
@@ -426,10 +426,10 @@ export class AnimatedRows extends Component<AnimatedRowsProps> {
       this.hideGlide();
       return;
     }
-    const x = rowRect.left - listRect.left + list.scrollLeft;
-    const y = rowRect.top - listRect.top + list.scrollTop;
-    const w = rowRect.width;
-    const h = rowRect.height;
+    const x = Math.round(rowRect.left - listRect.left + list.scrollLeft);
+    const y = Math.round(rowRect.top - listRect.top + list.scrollTop);
+    const w = Math.round(rowRect.width);
+    const h = Math.round(rowRect.height);
     const radius = getComputedStyle(row).borderRadius;
 
     const applyGeometry = (): void => {

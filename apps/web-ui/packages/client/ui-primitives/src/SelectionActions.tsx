@@ -21,8 +21,8 @@ import { createPortal } from "react-dom";
 import { isMobileDevice } from "./focus.ts";
 import { highlightResponseRanges, lastSelectionRect } from "./ResponseAnnotationMarks.tsx";
 import {
-  EXCLUDED_SELECTION,
   captureResponseAnnotationAnchor,
+  resolveAnswerSelectionRange,
   selectedText,
   type ResponseAnnotationAnchor,
 } from "./response-selection.ts";
@@ -81,43 +81,50 @@ function isMobileTouch(event: PointerEvent, origin: Element | null): boolean {
   );
 }
 
-function elementOf(node: Node): Element | null {
-  return node instanceof Element ? node : node.parentElement;
-}
+type SelectionReadResult =
+  | { readonly kind: "none" }
+  | { readonly kind: "streaming"; readonly host: Element }
+  | { readonly kind: "ready"; readonly selection: AnswerSelection };
 
 /**
  * Read the current selection when it belongs to exactly one answer body.
  * @param root - the scrolling transcript that holds every rendered answer.
  * @param mobileTouch - whether a finger started the selection on a phone or tablet.
- * @returns the selection, or null for a collapsed, empty, or cross-owner range.
+ * @returns the resolved selection, a streaming host to watch, or none.
  */
-function readSelection(root: Element | null, mobileTouch: boolean): AnswerSelection | null {
-  if (root === null || typeof window === "undefined") return null;
+function readSelection(root: Element | null, mobileTouch: boolean): SelectionReadResult {
+  if (root === null || typeof window === "undefined") return { kind: "none" };
   const selection = window.getSelection();
-  if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) return null;
-  const range = selection.getRangeAt(0);
-  const start = elementOf(range.startContainer);
-  const end = elementOf(range.endContainer);
-  const host = start?.closest("[data-selection-answer]");
-  if (
-    host === null ||
-    host === undefined ||
-    !root.contains(host) ||
-    end?.closest("[data-selection-answer]") !== host ||
-    host.hasAttribute("data-selection-answer-streaming") ||
-    start?.closest(EXCLUDED_SELECTION) != null ||
-    end?.closest(EXCLUDED_SELECTION) != null
-  )
-    return null;
+  if (selection === null || selection.rangeCount === 0 || selection.isCollapsed) {
+    return { kind: "none" };
+  }
+  const resolved = resolveAnswerSelectionRange(root, selection.getRangeAt(0));
+  if (resolved.kind === "none") return { kind: "none" };
+  if (resolved.kind === "streaming") return resolved;
+
+  const { host, range } = resolved;
   const text = selectedText(range);
   const rect = lastSelectionRect(range);
-  if (text === "" || rect === undefined) return null;
+  if (text === "" || rect === undefined) return { kind: "none" };
+  // Hide when the selected passage has scrolled completely out of the visible viewport/container.
+  const viewportTop = window.visualViewport?.offsetTop ?? 0;
+  const viewportBottom = viewportTop + (window.visualViewport?.height ?? window.innerHeight);
+  const rootRect = root.getBoundingClientRect();
+  const hasRootRect = rootRect.width > 0 || rootRect.height > 0;
+  const visibleTop = hasRootRect ? Math.max(viewportTop, rootRect.top) : viewportTop;
+  const visibleBottom = hasRootRect ? Math.min(viewportBottom, rootRect.bottom) : viewportBottom;
+  if (rect.bottom <= visibleTop || rect.top >= visibleBottom) {
+    return { kind: "none" };
+  }
   return {
-    text,
-    rect,
-    range: range.cloneRange(),
-    host,
-    ...(mobileTouch ? { touchBounds: range.getBoundingClientRect() } : {}),
+    kind: "ready",
+    selection: {
+      text,
+      rect,
+      range,
+      host,
+      ...(mobileTouch ? { touchBounds: range.getBoundingClientRect() } : {}),
+    },
   };
 }
 
@@ -220,6 +227,12 @@ export function SelectionActions({
   // Selection dismissed with Escape stays suppressed until the user clears or changes selection.
   const dismissedRef = useRef<{ host: Element; text: string } | null>(null);
   const visibleSelectionRef = useRef<AnswerSelection | null>(null);
+  const streamingObserverRef = useRef<{ host: Element; observer: MutationObserver } | null>(null);
+
+  const clearStreamingObserver = useCallback(() => {
+    streamingObserverRef.current?.observer.disconnect();
+    streamingObserverRef.current = null;
+  }, []);
 
   const updateSelection = useCallback((next: AnswerSelection | null) => {
     visibleSelectionRef.current = next;
@@ -231,12 +244,41 @@ export function SelectionActions({
     setComposing(null);
   }, []);
 
+  const scheduleRef = useRef<() => void>(() => {});
+
+  const watchStreamingHost = useCallback(
+    (host: Element) => {
+      if (streamingObserverRef.current?.host === host) return;
+      clearStreamingObserver();
+      if (typeof MutationObserver === "undefined") return;
+      const observer = new MutationObserver(() => {
+        if (!host.isConnected || !host.hasAttribute("data-selection-answer-streaming")) {
+          clearStreamingObserver();
+          scheduleRef.current();
+        }
+      });
+      observer.observe(host, {
+        attributes: true,
+        attributeFilter: ["data-selection-answer-streaming"],
+      });
+      streamingObserverRef.current = { host, observer };
+    },
+    [clearStreamingObserver],
+  );
+
   const sync = useCallback(() => {
     frameRef.current = null;
     if (suppressRef.current || composingRef.current) return;
     // Keep the latest range endpoints even when the selected text and line
     // remain unchanged; repeated prose can otherwise retain an old anchor.
-    const next = readSelection(container.current, mobileTouchRef.current);
+    const result = readSelection(container.current, mobileTouchRef.current);
+    if (result.kind === "streaming") {
+      watchStreamingHost(result.host);
+      updateSelection(null);
+      return;
+    }
+    clearStreamingObserver();
+    const next = result.kind === "ready" ? result.selection : null;
     const dismissed = dismissedRef.current;
     if (
       next !== null &&
@@ -256,18 +298,40 @@ export function SelectionActions({
       dismissedRef.current = null;
     }
     updateSelection(next);
-  }, [container, updateSelection]);
+  }, [clearStreamingObserver, container, updateSelection, watchStreamingHost]);
 
   const schedule = useCallback(() => {
     if (frameRef.current !== null) return;
-    frameRef.current = window.requestAnimationFrame(sync);
+    let ran = false;
+    const id = window.requestAnimationFrame(() => {
+      ran = true;
+      sync();
+    });
+    if (!ran) frameRef.current = id;
   }, [sync]);
 
   useEffect(() => {
+    scheduleRef.current = schedule;
+  }, [schedule]);
+
+  useEffect(() => {
+    const clearDragSuppression = (): void => {
+      if (!suppressRef.current) return;
+      suppressRef.current = false;
+      window.removeEventListener("pointermove", onPointerMoveWhileSuppressed, true);
+    };
+    // If a drag-selection release happens outside the window or is swallowed by
+    // native drag/context-menu handling, the first button-less move recovers it.
+    const onPointerMoveWhileSuppressed = (event: PointerEvent): void => {
+      if (event.buttons === 0) {
+        clearDragSuppression();
+        schedule();
+      }
+    };
     // A pointer release ends a drag selection; keyboard and double-click
     // selection settle without one.
     const onPointerUp = (): void => {
-      suppressRef.current = false;
+      clearDragSuppression();
       schedule();
     };
     const onPointerDown = (event: PointerEvent): void => {
@@ -277,9 +341,12 @@ export function SelectionActions({
       const origin =
         target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
       if (origin?.closest("[data-selection-actions]") != null) return;
+      // Right-click or secondary buttons do not start a drag selection.
+      if (event.button !== 0) return;
       // Long-press may end in pointercancel. Keep its input type through handle drags.
       mobileTouchRef.current = isMobileTouch(event, origin);
       suppressRef.current = true;
+      window.addEventListener("pointermove", onPointerMoveWhileSuppressed, true);
       dismissedRef.current = null;
       updateSelection(null);
       closeComposing();
@@ -287,6 +354,7 @@ export function SelectionActions({
     const onSelectionChange = (): void => {
       const live = window.getSelection();
       if (live === null || live.rangeCount === 0 || live.isCollapsed) {
+        clearStreamingObserver();
         dismissedRef.current = null;
         updateSelection(null);
         return;
@@ -298,22 +366,47 @@ export function SelectionActions({
       // the transcript moving away from the passage.
       const target = event.target;
       if (target instanceof Element && target.closest("[data-selection-actions]") !== null) return;
+      // Ignore scrolls in unrelated panes (e.g. sidebar or another split view) that
+      // cannot move the transcript container or the currently selected answer.
+      const anchorEl = visibleSelectionRef.current?.host ?? container.current;
+      if (
+        target instanceof Element &&
+        anchorEl !== null &&
+        !target.contains(anchorEl) &&
+        !anchorEl.contains(target)
+      ) {
+        return;
+      }
       // Opening the keyboard or incoming messages can also scroll the transcript.
       // Keep the card mounted while editing, focused inside the card, or holding a draft.
-      const field = commentFieldRef.current;
-      const card = field?.closest("[data-selection-actions]") ?? null;
-      if (
-        field !== null &&
-        (field === document.activeElement ||
-          card?.contains(document.activeElement) === true ||
-          field.value !== "")
-      )
+      if (composingRef.current) {
+        const field = commentFieldRef.current;
+        const card = field?.closest("[data-selection-actions]") ?? null;
+        if (
+          field !== null &&
+          (field === document.activeElement ||
+            card?.contains(document.activeElement) === true ||
+            field.value !== "")
+        )
+          return;
+        closeComposing();
         return;
-      updateSelection(null);
-      closeComposing();
+      }
+      // For a live selection popover, re-measure on the next frame instead of
+      // permanently dismissing it: minor streaming/layout scroll shifts keep the
+      // popover anchored, while scrolling the passage off-screen hides it and
+      // scrolling it back into view restores it.
+      const live = window.getSelection();
+      if (
+        visibleSelectionRef.current !== null ||
+        (live !== null && live.rangeCount > 0 && !live.isCollapsed)
+      ) {
+        schedule();
+      }
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       mobileTouchRef.current = false;
+      clearDragSuppression();
       const visible = visibleSelectionRef.current;
       if (
         event.key !== "Escape" ||
@@ -328,17 +421,25 @@ export function SelectionActions({
       updateSelection(null);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    document.addEventListener("pointerup", onPointerUp, true);
-    document.addEventListener("pointercancel", onPointerUp, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
+    window.addEventListener("mouseup", onPointerUp, true);
+    window.addEventListener("dragend", onPointerUp, true);
+    window.addEventListener("blur", onPointerUp);
     document.addEventListener("selectionchange", onSelectionChange);
     document.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", schedule);
     // Capture also observes non-bubbling scrolls in the containing chat scrollport.
     window.addEventListener("scroll", onScroll, true);
     return () => {
+      clearStreamingObserver();
+      window.removeEventListener("pointermove", onPointerMoveWhileSuppressed, true);
       document.removeEventListener("pointerdown", onPointerDown, true);
-      document.removeEventListener("pointerup", onPointerUp, true);
-      document.removeEventListener("pointercancel", onPointerUp, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerUp, true);
+      window.removeEventListener("mouseup", onPointerUp, true);
+      window.removeEventListener("dragend", onPointerUp, true);
+      window.removeEventListener("blur", onPointerUp);
       document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", schedule);
@@ -346,7 +447,7 @@ export function SelectionActions({
       if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     };
-  }, [schedule, closeComposing, updateSelection]);
+  }, [clearStreamingObserver, closeComposing, container, schedule, updateSelection]);
 
   const composingRect = composing?.rect;
   const composingRange = composing?.range;

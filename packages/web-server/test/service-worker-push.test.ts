@@ -1709,20 +1709,47 @@ it("refuses to cache 200 text/html SPA fallbacks as immutable assets and invalid
   assert.equal(f.buckets.has("codexhost-shell-v1"), false);
 
   // If a pre-existing poisoned text/html entry sits in ASSET_CACHE from before upgrade,
-  // serveImmutableAsset evicts it and refetches the real asset instead of serving cached HTML.
+  // areAssetsCached rejects the shell and serveImmutableAsset evicts the poisoned entry and refetches JS.
   htmlFallbackUrls = new Set();
-  assetsBucket.set(
-    "https://host.example/web/assets/index-v1.js",
-    f.makeResponse(200, "<html>poisoned</html>", "text/html"),
+  f.seedEntry(
+    "codexhost-shell-v1",
+    "https://host.example/web/",
+    shellHtmlForVersion("v1"),
+    "text/html",
   );
+  f.seedEntry(
+    "codexhost-assets-v1",
+    "https://host.example/web/assets/index-v1.js",
+    "<html>poisoned</html>",
+    "text/html",
+  );
+  // First verify serveImmutableAsset actually sees the seeded poisoned entry and replaces it with JS.
+  const fetchCountBefore = f.fetchCalls.length;
   const healed = await f.runFetch({
     mode: "cors",
     method: "GET",
     url: "https://host.example/web/assets/index-v1.js",
   });
+  assert.equal(f.fetchCalls.length, fetchCountBefore + 1);
   assert.equal(healed.response.headers.get("content-type"), "text/javascript");
   assert.equal(
     f.storedText("codexhost-assets-v1", "https://host.example/web/assets/index-v1.js"),
     "body:https://host.example/web/assets/index-v1.js",
   );
+
+  // Also verify areAssetsCached rejects a poisoned HTML asset so getUsableCachedShell does not serve it.
+  f.seedEntry(
+    "codexhost-assets-v1",
+    "https://host.example/web/assets/index-v1.js",
+    "<html>poisoned-again</html>",
+    "text/html",
+  );
+  const navWithPoisonedAsset = await f.runFetch({
+    mode: "navigate",
+    method: "GET",
+    url: "https://host.example/web/",
+    cache: "default",
+  });
+  // Navigation must not return cached v1 shell while index-v1.js is poisoned; it fetches live v2 shell.
+  assert.match(await navWithPoisonedAsset.response.text(), /index-v2\.js/u);
 });

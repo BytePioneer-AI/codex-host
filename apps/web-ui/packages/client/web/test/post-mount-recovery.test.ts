@@ -94,10 +94,12 @@ function createHarness(
     sessionData?: Map<string, string>;
     androidSwitcher?: () => void;
     language?: string;
+    onLine?: boolean;
   } = {},
 ) {
   let childCount = opts.initialChildren ?? 1;
   let visibilityState = opts.visibilityState ?? "visible";
+  let onLine = opts.onLine ?? true;
   let reloadCount = 0;
   let observerDisconnected = false;
   let observerCallback: (() => void) | null = null;
@@ -160,6 +162,9 @@ function createHarness(
     },
     navigator: {
       language: opts.language ?? "zh-CN",
+      get onLine() {
+        return onLine;
+      },
       serviceWorker: {
         controller: {
           postMessage: (msg) => swMessages.push(msg),
@@ -226,6 +231,9 @@ function createHarness(
     setVisibility(next: string) {
       visibilityState = next;
       for (const fn of [...(docListeners.get("visibilitychange") ?? [])]) fn();
+    },
+    setOnLine(next: boolean) {
+      onLine = next;
     },
     emitWindowEvent(type: string, extra?: Record<string, unknown>) {
       let prevented = false;
@@ -374,7 +382,41 @@ describe("installPostMountRecovery", () => {
     const overlay = findById(second.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID);
     expect(overlay).not.toBeNull();
     expect(overlay?.getAttribute("data-recovery-kind")).toBe("preload-error");
+    const dismissBtn = findByAttr(overlay!, "data-post-mount-action", "dismiss");
+    expect(dismissBtn).not.toBeNull();
+    for (const click of dismissBtn!.listeners.get("click") ?? []) click();
+    expect(findById(second.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).toBeNull();
     disposeSecond();
+
+    // While offline, vite:preloadError preserves local caches, skips auto-reload, and shows a dismissible notice.
+    const offline = createHarness({ onLine: false });
+    const disposeOffline = installPostMountRecovery({
+      container: offline.container,
+      document: offline.doc,
+      window: offline.win,
+    });
+    const evOffline = offline.emitWindowEvent("vite:preloadError");
+    expect(evOffline.prevented).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(offline.swMessages).toEqual([]);
+    expect(offline.deletedCaches).toEqual([]);
+    expect(offline.reloadCount).toBe(0);
+    expect(offline.sessionData.has(PRELOAD_RECOVERY_STORAGE_KEY)).toBe(false);
+    const offlineOverlay = findById(offline.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID);
+    expect(offlineOverlay?.getAttribute("data-recovery-offline")).toBe("true");
+    const offlineDismiss = findByAttr(offlineOverlay!, "data-post-mount-action", "dismiss");
+    expect(offlineDismiss).not.toBeNull();
+    for (const click of offlineDismiss!.listeners.get("click") ?? []) click();
+    expect(findById(offline.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).toBeNull();
+
+    // Once back online, a subsequent preload error performs the normal one-shot cache-clearing reload.
+    offline.setOnLine(true);
+    offline.emitWindowEvent("vite:preloadError");
+    await vi.runAllTimersAsync();
+    expect(offline.swMessages).toEqual([{ type: "codexhost/clear-shell-cache" }]);
+    expect(offline.deletedCaches).toEqual(["codexhost-shell-v1", "codexhost-assets-v1"]);
+    expect(offline.reloadCount).toBe(1);
+    disposeOffline();
 
     // A subsequent healthy mount clears the preload flag after a full stableClearMs window,
     // and resets the window if the root briefly empties mid-window.

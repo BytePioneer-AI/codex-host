@@ -45,6 +45,7 @@ export interface PostMountWindowLike {
   readonly location: { reload(): void };
   readonly navigator?: {
     readonly language?: string;
+    readonly onLine?: boolean;
     readonly serviceWorker?: {
       readonly controller?: {
         postMessage(message: unknown): void;
@@ -125,14 +126,27 @@ function isDarkMode(doc: PostMountDocumentLike, win: PostMountWindowLike): boole
 function copyFor(
   kind: PostMountRecoveryKind,
   zh: boolean,
-): { heading: string; message: string; reload: string; switchHost: string } {
+  offline: boolean,
+): { heading: string; message: string; reload: string; dismiss: string; switchHost: string } {
   if (kind === "preload-error") {
+    if (offline) {
+      return {
+        heading: zh ? "当前处于离线状态" : "You’re offline",
+        message: zh
+          ? "网络已断开，暂时无法加载该模块；当前页面仍可继续使用，联网后再重新加载。"
+          : "Couldn’t load this module while offline. You can dismiss this notice and keep using the loaded page, or reload once back online.",
+        reload: zh ? "重新加载" : "Reload",
+        dismiss: zh ? "关闭" : "Dismiss",
+        switchHost: zh ? "切换电脑" : "Switch computer",
+      };
+    }
     return {
       heading: zh ? "页面资源加载失败" : "Couldn’t load app update",
       message: zh
         ? "服务端可能已更新，请清除缓存并重新加载页面。"
         : "The server may have been updated. Reload to fetch the latest assets.",
       reload: zh ? "重新加载" : "Reload",
+      dismiss: zh ? "关闭" : "Dismiss",
       switchHost: zh ? "切换电脑" : "Switch computer",
     };
   }
@@ -142,6 +156,7 @@ function copyFor(
       ? "页面内容已清空，请重新加载以恢复显示。"
       : "The interface became blank after a runtime error. Reload to recover.",
     reload: zh ? "重新加载" : "Reload",
+    dismiss: zh ? "关闭" : "Dismiss",
     switchHost: zh ? "切换电脑" : "Switch computer",
   };
 }
@@ -151,11 +166,13 @@ function renderRecoveryOverlay(
   win: PostMountWindowLike,
   kind: PostMountRecoveryKind,
   cacheClearTimeoutMs: number,
+  options?: { readonly offline?: boolean; readonly onDismiss?: () => void },
 ): void {
   const host = doc.body ?? doc.documentElement;
   if (!host) return;
   const zh = (win.navigator?.language ?? "").toLowerCase().startsWith("zh");
-  const copy = copyFor(kind, zh);
+  const offline = options?.offline === true;
+  const copy = copyFor(kind, zh, offline);
   const existing = doc.getElementById(POST_MOUNT_RECOVERY_OVERLAY_ID);
   if (existing) {
     const h1 = existing.children[0]?.children?.[0];
@@ -170,6 +187,7 @@ function renderRecoveryOverlay(
   overlay.id = POST_MOUNT_RECOVERY_OVERLAY_ID;
   overlay.setAttribute("role", "alert");
   overlay.setAttribute("data-recovery-kind", kind);
+  if (offline) overlay.setAttribute("data-recovery-offline", "true");
   // Keep desktop window controls clickable above the recovery overlay.
   overlay.style.cssText =
     "position:fixed;inset:0;z-index:2147483635;display:grid;place-items:center;padding:24px;" +
@@ -208,7 +226,11 @@ function renderRecoveryOverlay(
   reloadButton.textContent = copy.reload;
   reloadButton.addEventListener("click", () => {
     reloadButton.disabled = true;
-    void clearShellCaches(win, cacheClearTimeoutMs).finally(() => {
+    const clearTask =
+      win.navigator?.onLine === false
+        ? Promise.resolve()
+        : clearShellCaches(win, cacheClearTimeoutMs);
+    void clearTask.finally(() => {
       try {
         win.location.reload();
       } catch {
@@ -217,6 +239,22 @@ function renderRecoveryOverlay(
     });
   });
   actions.append(reloadButton);
+
+  if (options?.onDismiss) {
+    const onDismiss = options.onDismiss;
+    const dismissButton = doc.createElement("button") as HTMLButtonElement;
+    dismissButton.type = "button";
+    dismissButton.setAttribute("data-post-mount-action", "dismiss");
+    dismissButton.style.cssText =
+      "min-height:40px;padding:10px 20px;border:1px solid " +
+      (dark ? "rgba(255,255,255,0.16)" : "rgba(0,0,0,0.14)") +
+      ";border-radius:10px;font:inherit;font-weight:500;cursor:pointer;background:transparent;color:inherit;";
+    dismissButton.textContent = copy.dismiss;
+    dismissButton.addEventListener("click", () => {
+      onDismiss();
+    });
+    actions.append(dismissButton);
+  }
 
   const androidBridge = win.__codexhostAndroidHostSwitcher;
   if (typeof androidBridge?.openHostSwitcher === "function") {
@@ -338,12 +376,26 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
     }
   };
 
+  const dismissPreloadOverlay = () => {
+    preloadRecovering = false;
+    removeOverlay();
+    scheduleEmptyCheck();
+  };
+
   const onPreloadError = (event: Event) => {
     if (disposed || unloading || preloadRecovering) return;
     event.preventDefault?.();
     preloadRecovering = true;
     clearEmptyTimer();
     clearStableTimer();
+    // Never wipe a working offline shell or force a failing reload while offline.
+    if (win.navigator?.onLine === false) {
+      renderRecoveryOverlay(doc, win, "preload-error", cacheClearTimeoutMs, {
+        offline: true,
+        onDismiss: dismissPreloadOverlay,
+      });
+      return;
+    }
     if (tryAutoReloadForPreload()) {
       void clearShellCaches(win, cacheClearTimeoutMs).finally(() => {
         if (disposed || unloading) return;
@@ -355,7 +407,9 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
       });
       return;
     }
-    renderRecoveryOverlay(doc, win, "preload-error", cacheClearTimeoutMs);
+    renderRecoveryOverlay(doc, win, "preload-error", cacheClearTimeoutMs, {
+      onDismiss: dismissPreloadOverlay,
+    });
   };
 
   const onVisibilityChange = () => {

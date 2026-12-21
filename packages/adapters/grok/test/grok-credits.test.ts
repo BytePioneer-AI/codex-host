@@ -186,6 +186,49 @@ describe("Grok account discovery", () => {
     }
   });
 
+  it.each([
+    { resetsAt: "2026-09-01T00:06:00Z", expiresAfter: 6 },
+    { resetsAt: "2026-09-08T00:00:00Z", expiresAfter: 12 },
+  ])(
+    "reuses quota for the same login on silent reads for at most $expiresAfter minutes",
+    async ({ resetsAt, expiresAfter }) => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "grok silent "));
+      try {
+        const fixture = await unifiedFixture(
+          home,
+          `
+        require("node:fs").appendFileSync(require("node:path").join(process.env.GROK_HOME, "runs"), "1");
+        console.log(JSON.stringify({ status:"ok", period:"weekly", usedPercent:21,
+          plan:"Premium", resetsAt:"${resetsAt}" }));
+      `,
+        );
+        const options = { ...fixture, unifiedCache: {} };
+        const silent = { ...options, allowCredentialRefresh: false };
+        expect(await fetchGrokAccount(silent)).toBeNull();
+        const fresh = await fetchGrokAccount(options);
+        expect(fresh?.credits?.usedPercent).toBe(21);
+        expect(
+          await fetchGrokAccount({ ...silent, now: new Date(now.getTime() + 30_000) }),
+        ).toEqual(fresh);
+        expect(
+          await fetchGrokAccount({
+            ...silent,
+            now: new Date(now.getTime() + expiresAfter * 60_000),
+          }),
+        ).toBeNull();
+        const file = path.join(home, "auth.json");
+        await writeFile(
+          file,
+          (await readFile(file, "utf8")).replace("fixture-only", "other-login"),
+        );
+        expect(await fetchGrokAccount(silent)).toBeNull();
+        expect(await readFile(path.join(home, "runs"), "utf8")).toBe("1");
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("returns only public identity and real quota, including zero usage", async () => {
     const input = fixture();
     expect(await fetchGrokAccount(input)).toEqual({

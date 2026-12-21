@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { FakeHarnessAdapter } from "@codexhost/harness-adapter/testing";
 import { harnessIdSchema, type AccountCreditsSnapshot } from "@codexhost/shared-contracts";
 import { BrokeredHarnessAdapter, startHarnessBrokerServer } from "../src/index.js";
+import * as framing from "../src/framing.js";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -58,8 +59,22 @@ it("preserves the credential refresh restriction for all account inspection path
 
   // A single-account plugin also serves list requests through inspectAccount.
   const refresh = { refresh: true, ...readOnly };
-  await adapter.inspectAccounts(refresh);
-  expect(inspectAccount).toHaveBeenLastCalledWith(refresh);
+  const frames = vi.spyOn(framing, "writeBrokerFrame");
+  try {
+    await adapter.inspectAccounts(refresh);
+    expect(inspectAccount).toHaveBeenLastCalledWith(refresh);
+    // A failed list RPC must not pass by retrying the single-account RPC.
+    expect(frames).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ method: "adapter.inspectAccounts" }),
+    );
+    expect(frames).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ method: "adapter.inspectAccount" }),
+    );
+  } finally {
+    frames.mockRestore();
+  }
 
   const inspectAccounts = vi.fn(async () => []);
   Object.assign(native, { inspectAccounts });

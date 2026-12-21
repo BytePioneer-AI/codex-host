@@ -142,7 +142,12 @@ import {
   stateForGrokModel,
   type GrokModelState,
 } from "./grok-models.js";
-import { fetchGrokAccount, fetchGrokCredits, type GrokCreditsSnapshot } from "./grok-credits.js";
+import {
+  fetchGrokAccount,
+  fetchGrokCredits,
+  type GrokCreditsSnapshot,
+  type UnifiedQuotaCache,
+} from "./grok-credits.js";
 import { GrokAuthCapability } from "./auth.js";
 import { resolveGrokExecutable } from "./command.js";
 import type { HarnessAccountSnapshot } from "@codexhost/shared-contracts";
@@ -1664,6 +1669,7 @@ export class GrokAdapter implements HarnessAdapter {
   #creditsGeneration = 0;
   readonly #accountAbort = new AbortController();
   readonly #quotaCommand: string | undefined;
+  #unifiedQuota: UnifiedQuotaCache = {};
 
   constructor(options: GrokAdapterOptions = {}, dependencies?: GrokAdapterDependencies) {
     this.#closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
@@ -1737,6 +1743,7 @@ export class GrokAdapter implements HarnessAdapter {
   }
 
   #invalidateAfterAuthMutation(): void {
+    this.#unifiedQuota = {};
     this.#credits = null;
     this.#creditsRefresh = null;
     this.#creditsGeneration++;
@@ -1748,6 +1755,7 @@ export class GrokAdapter implements HarnessAdapter {
     if (this.#closePromise) return null;
     const effectiveEnv = await this.#effectiveEnvironment();
     const account = await (this.#dependencies.fetchAccount ?? fetchGrokAccount)({
+      unifiedCache: this.#unifiedQuota,
       ...(input?.allowCredentialRefresh === false ? { allowCredentialRefresh: false } : {}),
       ...(this.#quotaCommand ? { command: this.#quotaCommand } : {}),
       ...(effectiveEnv ? { environment: effectiveEnv } : {}),
@@ -2156,6 +2164,7 @@ export class GrokAdapter implements HarnessAdapter {
   close(): Promise<void> {
     if (!this.#closePromise) {
       this.#accountAbort.abort();
+      this.#unifiedQuota = {};
       this.#credits = null;
       this.#creditsRefresh = null;
       this.#creditsGeneration++;

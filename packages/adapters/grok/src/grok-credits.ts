@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { commandInvocation } from "@codexhost/harness-discovery";
 import type { HarnessAccountSnapshot, HarnessLocalizations } from "@codexhost/shared-contracts";
@@ -13,6 +14,8 @@ export const GROK_SETTINGS_ENDPOINT = "https://cli-chat-proxy.grok.com/v1/settin
 const REQUEST_TIMEOUT_MS = 15_000;
 // Leave room for two bounded Windows cleanup attempts inside the Host's 12s inspection.
 const USAGE_TIMEOUT_MS = 8_000;
+// A silent notification can arrive after the Host cache expires, between orb polls.
+const ORB_REFRESH_MS = 12 * 60_000;
 /** The plan is optional decoration, so it never delays the quota for long. */
 const PLAN_TIMEOUT_MS = 2_000;
 
@@ -39,10 +42,15 @@ export interface FetchGrokCreditsInput {
   fetch?(url: string, init: RequestInit): Promise<Response>;
 }
 
+export interface UnifiedQuotaCache {
+  entry?: { login: string; until: number; account: HarnessAccountSnapshot };
+}
+
 export interface FetchGrokAccountInput extends FetchGrokCreditsInput {
   /** Also read the subscription name for the account page; Composer polling skips it. */
   includePlan?: boolean;
   allowCredentialRefresh?: boolean;
+  unifiedCache?: UnifiedQuotaCache;
   planTimeoutMs?: number;
 }
 
@@ -319,7 +327,6 @@ async function unifiedAccount(
   input: FetchGrokAccountInput,
 ): Promise<HarnessAccountSnapshot | null> {
   if (
-    input.allowCredentialRefresh === false ||
     input.signal?.aborted ||
     !isRecord(auth) ||
     !Object.values(auth).some(
@@ -383,7 +390,27 @@ export async function fetchGrokAccount(
       : await readFile(authPath, "utf8");
     const auth: unknown = JSON.parse(raw);
     const token = selectAccessToken(auth, now);
-    if (!token) return await unifiedAccount(auth, environment, input);
+    if (!token) {
+      const cache = input.unifiedCache;
+      const login = cache
+        ? createHash("sha256").update(authPath).update("\0").update(raw).digest("hex")
+        : "";
+      if (input.allowCredentialRefresh === false) {
+        const entry = cache?.entry;
+        return !input.signal?.aborted && entry?.login === login && entry.until > now.getTime()
+          ? structuredClone(entry.account)
+          : null;
+      }
+      const account = await unifiedAccount(auth, environment, input);
+      if (cache && account?.credits?.resetsAt && !input.signal?.aborted) {
+        cache.entry = {
+          login,
+          until: Math.min(Date.parse(account.credits.resetsAt), now.getTime() + ORB_REFRESH_MS),
+          account: structuredClone(account),
+        };
+      }
+      return account;
+    }
     const fetchImpl = input.fetch ?? fetch;
     const request = (url: string, timeoutMs: number): Promise<Response> =>
       fetchImpl(url, {

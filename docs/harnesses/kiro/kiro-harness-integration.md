@@ -35,7 +35,7 @@ Codexhost 主发行包预装 Kiro CLI Harness 插件（`packages/adapters/kiro-c
 - **原生 Subagent**：将 `_meta.kiro.kind === "agent-subtask"` 的工具调用投影为 `subagentDelegation`，并通过父会话作用域的只读摘要提供 `subagents.readSnapshot`（ACP 不暴露子任务内部工具流）。
 - **会话用量与账号额度**：
   - 会话级用量通过 `usage_summary`、`turn_completion` 与 `context_usage` 追踪原生 credits（按原生请求 ID 去重）与上下文占用比例。
-  - 账号级额度（`inspectAccount()` / `credits()` / `refreshCredits()`）通过免 Session 的 `_kiro/account/getUsage` 有界查询获取套餐名（`planName`）、计费周期重置日（`billingCycleReset`）与 `CREDIT` 额度窗口，支持冷却缓存、显式刷新及切号失效清理；未登录或异常时安全降级为 `null`。
+  - 账号级额度（`inspectAccount()` / `credits()` / `refreshCredits()`）通过免 Session 的 `_kiro/account/getUsage` 有界查询获取套餐名（`planName`）、计费周期重置日（`billingCycleReset`）与 `CREDIT` 额度窗口，支持冷却缓存、显式刷新及切号失效清理；未登录、强刷失败或无缓存异常时安全降级为 `null`，非强刷的瞬时错误保留已有缓存。
 
 ## 不支持的能力与已知限制
 

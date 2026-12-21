@@ -202,4 +202,88 @@ describe("KiroAccountQuota", () => {
 
     await quota.close();
   });
+
+  it("waits for superseded in-flight queries on close() and lets readProfile() settle when queryUsage() rejects", async () => {
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    let resolveFirstProfile!: (value: { email?: string }) => void;
+    let usageCall = 0;
+    let profileCall = 0;
+    let firstProfileSettled = false;
+
+    const quota = new KiroAccountQuota({
+      queryUsage: () => {
+        usageCall += 1;
+        if (usageCall === 1) {
+          return new Promise((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return new Promise((resolve) => {
+          resolveSecond = resolve;
+        });
+      },
+      readProfile: () => {
+        profileCall += 1;
+        if (profileCall === 1) {
+          return new Promise<{ email?: string }>((resolve) => {
+            resolveFirstProfile = (val) => {
+              firstProfileSettled = true;
+              resolve(val);
+            };
+          });
+        }
+        return Promise.resolve({ email: "second@example.com" });
+      },
+      cooldownMs: 0,
+    });
+
+    const first = quota.inspect({ refresh: true });
+    const second = quota.inspect({ refresh: true });
+
+    let closed = false;
+    const closing = quota.close().then(() => {
+      closed = true;
+    });
+
+    // Resolving only the newer query must not let close() return before the superseded query finishes.
+    resolveSecond(sampleUsage(10, 20));
+    await second;
+    await Promise.resolve();
+    expect(closed).toBe(false);
+
+    resolveFirst(sampleUsage(5, 10));
+    resolveFirstProfile({ email: "late@example.com" });
+    await Promise.all([first, closing]);
+    expect(closed).toBe(true);
+    expect(firstProfileSettled).toBe(true);
+
+    // When queryUsage() rejects immediately, readProfile() is still awaited before settling.
+    let rejectProfileSettled = false;
+    let releaseRejectProfile!: () => void;
+    const failingQuota = new KiroAccountQuota({
+      queryUsage: async () => {
+        throw new KiroTransportError("unavailable", "boom");
+      },
+      readProfile: () =>
+        new Promise((resolve) => {
+          releaseRejectProfile = () => {
+            rejectProfileSettled = true;
+            resolve({ email: "slow@example.com" });
+          };
+        }),
+      cooldownMs: 0,
+    });
+    let inspectSettled = false;
+    const failingInspect = failingQuota.inspect({ refresh: true }).then((val) => {
+      inspectSettled = true;
+      return val;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(inspectSettled).toBe(false);
+    releaseRejectProfile();
+    expect(await failingInspect).toBeNull();
+    expect(rejectProfileSettled).toBe(true);
+    await failingQuota.close();
+  });
 });

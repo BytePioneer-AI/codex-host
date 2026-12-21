@@ -108,6 +108,17 @@ describe("createKiroInstallation", () => {
     });
 
     await expect(installation("update")).rejects.toThrow(/package manager/i);
+
+    const caskInstallation = createKiroInstallation({}, "/usr/local/bin/kiro-cli", {
+      resolveExecutable: () => "/usr/local/bin/kiro-cli",
+      run,
+      resolveRealpath: async () => "/usr/local/Caskroom/kiro-cli/3.13.0/kiro-cli",
+      isWritablePath: async () => true,
+    });
+    await expect(caskInstallation("check")).resolves.toMatchObject({
+      canUpdate: false,
+      messageCode: "kiro-manual-update",
+    });
   });
 
   it("degrades safely with latestVersionKind unknown when update --check fails", async () => {

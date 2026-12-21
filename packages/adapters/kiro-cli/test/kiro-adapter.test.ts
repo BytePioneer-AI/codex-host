@@ -1702,6 +1702,117 @@ describe("KiroAdapter", () => {
       }
     });
 
+    it("preserves inherited env vars across availability, snapshot, inspectCwd, and readProfile when overrides are omitted or partial", async () => {
+      const savedEnv = {
+        KIRO_API_KEY: process.env.KIRO_API_KEY,
+        KIRO_HOME: process.env.KIRO_HOME,
+        XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+      };
+      process.env.KIRO_API_KEY = "ksk_inherited_test";
+      process.env.KIRO_HOME = "/tmp/inherited-kiro-home";
+      process.env.XDG_DATA_HOME = "/tmp/inherited-xdg";
+
+      const seenAvailability: NodeJS.ProcessEnv[] = [];
+      const seenLocate: NodeJS.ProcessEnv[] = [];
+      const seenInspectTransport: (NodeJS.ProcessEnv | undefined)[] = [];
+      const seenWhoami: NodeJS.ProcessEnv[] = [];
+
+      const makeAdapter = (environment?: NodeJS.ProcessEnv) =>
+        new KiroAdapter(
+          { command: dummyBin, ...(environment ? { environment } : {}) },
+          {
+            inspectInstallation: () => undefined,
+            checkAvailabilityAuth: async (env) => {
+              seenAvailability.push(env);
+              return true;
+            },
+            locateSession: async (opts) => {
+              seenLocate.push(opts.environment ?? {});
+              return null;
+            },
+            createTransport: (options) => {
+              seenInspectTransport.push(options.environment);
+              return new FakeKiroTransport();
+            },
+          },
+        );
+
+      try {
+        // No overrides: inherits KIRO_API_KEY, KIRO_HOME, XDG_DATA_HOME, HOME, PATH.
+        const defaultAdapter = makeAdapter();
+        const whoamiSpy = vi
+          .spyOn(defaultAdapter.auth, "queryWhoami")
+          .mockImplementation(async (env) => {
+            seenWhoami.push(env ?? {});
+            return { authenticated: true, email: "env@example.com" };
+          });
+        try {
+          await defaultAdapter.inspect({ purpose: "availability" });
+          await defaultAdapter.inspect({ refresh: true });
+          await defaultAdapter.readSnapshot({
+            nativeRef: nativeSessionRefSchema.parse({
+              harnessId: "kiro-cli",
+              nativeSessionId: "missing",
+              formatVersion: 1,
+            }),
+            cwd: process.cwd(),
+          });
+          await defaultAdapter.inspectAccount({ refresh: true });
+          expect(whoamiSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          await defaultAdapter.close();
+        }
+
+        for (const env of [
+          seenAvailability[0]!,
+          seenLocate[0]!,
+          seenInspectTransport[0]!,
+          seenWhoami[0]!,
+        ]) {
+          expect(env.KIRO_API_KEY).toBe("ksk_inherited_test");
+          expect(env.KIRO_HOME).toBe("/tmp/inherited-kiro-home");
+          expect(env.XDG_DATA_HOME).toBe("/tmp/inherited-xdg");
+          expect(env.PATH).toBe(process.env.PATH);
+          if (process.env.HOME !== undefined) {
+            expect(env.HOME).toBe(process.env.HOME);
+          }
+        }
+
+        // Partial override with explicit undefined deletes only the specified key.
+        const partialAdapter = makeAdapter({ KIRO_API_KEY: undefined, CUSTOM_FLAG: "1" });
+        try {
+          await partialAdapter.inspect({ purpose: "availability" });
+          await partialAdapter.readSnapshot({
+            nativeRef: nativeSessionRefSchema.parse({
+              harnessId: "kiro-cli",
+              nativeSessionId: "missing",
+              formatVersion: 1,
+            }),
+            cwd: process.cwd(),
+            environment: { KIRO_HOME: undefined },
+          });
+        } finally {
+          await partialAdapter.close();
+        }
+
+        expect(seenAvailability[1]).toMatchObject({
+          KIRO_HOME: "/tmp/inherited-kiro-home",
+          XDG_DATA_HOME: "/tmp/inherited-xdg",
+          CUSTOM_FLAG: "1",
+        });
+        expect("KIRO_API_KEY" in seenAvailability[1]!).toBe(false);
+        expect("KIRO_API_KEY" in seenLocate[1]!).toBe(false);
+        expect("KIRO_HOME" in seenLocate[1]!).toBe(false);
+        expect(seenLocate[1]?.XDG_DATA_HOME).toBe("/tmp/inherited-xdg");
+        expect(seenLocate[1]?.CUSTOM_FLAG).toBe("1");
+      } finally {
+        for (const [key, value] of Object.entries(savedEnv)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    });
+
     it("queries account quota via session-free queryAccountUsage() and exposes credits()/refreshCredits()", async () => {
       const fakeTransport = new FakeKiroTransport();
       const queryAccountUsage = vi.fn(async () => ({

@@ -87,6 +87,7 @@ import {
 import {
   KiroAcpTransport,
   KiroTransportError,
+  resolveTransportEnvironment,
   type KiroAcpTransportOptions,
   type KiroOpenInput,
   type KiroOpenResult,
@@ -418,8 +419,7 @@ export class KiroAdapter implements HarnessAdapter {
     this.#account = new KiroAccountQuota({
       queryUsage: async () => {
         const effectiveEnvironment = await this.#effectiveEnvironment();
-        const cwd =
-          effectiveEnvironment?.HOME ?? effectiveEnvironment?.USERPROFILE ?? process.cwd();
+        const cwd = effectiveEnvironment.HOME ?? effectiveEnvironment.USERPROFILE ?? process.cwd();
         const transport = this.#createTransport(cwd, effectiveEnvironment);
         try {
           if (!transport.queryAccountUsage) return null;
@@ -432,12 +432,12 @@ export class KiroAdapter implements HarnessAdapter {
         const slotProfile = await this.auth.readActiveSlotProfile();
         if (slotProfile.email) return slotProfile;
         const effectiveEnvironment = await this.#effectiveEnvironment();
-        const whoami = await this.auth.queryWhoami(effectiveEnvironment ?? process.env);
+        const whoami = await this.auth.queryWhoami(effectiveEnvironment);
         return whoami?.email ? { email: whoami.email } : {};
       },
     });
     this.auth = new KiroAuthController({
-      baseEnvironment: { ...process.env, ...options.environment },
+      baseEnvironment: resolveTransportEnvironment(options.environment),
       command: options.command,
       authSlotsDir: options.authSlotsDir,
       dependencies: options.authDependencies,
@@ -455,12 +455,24 @@ export class KiroAdapter implements HarnessAdapter {
     });
   }
 
-  async #effectiveEnvironment(): Promise<NodeJS.ProcessEnv | undefined> {
-    return this.#options.authSlotsDir
-      ? await this.auth.ensureEnvironmentLoaded()
-      : this.auth.hasActiveEnvOverride()
-        ? this.auth.effectiveEnvironment()
-        : this.#options.environment;
+  async #effectiveEnvironment(): Promise<NodeJS.ProcessEnv> {
+    if (this.#options.authSlotsDir) {
+      return await this.auth.ensureEnvironmentLoaded();
+    }
+    if (this.auth.hasActiveEnvOverride()) {
+      return this.auth.effectiveEnvironment();
+    }
+    return resolveTransportEnvironment(this.#options.environment);
+  }
+
+  async #openBaseEnvironment(): Promise<NodeJS.ProcessEnv | undefined> {
+    if (this.#options.authSlotsDir) {
+      return await this.auth.ensureEnvironmentLoaded();
+    }
+    if (this.auth.hasActiveEnvOverride()) {
+      return this.auth.effectiveEnvironment();
+    }
+    return this.#options.environment;
   }
 
   credits(): AccountCreditsSnapshot | null {
@@ -488,7 +500,7 @@ export class KiroAdapter implements HarnessAdapter {
     }
     try {
       const baseEnvironment = await this.#effectiveEnvironment();
-      const environment = { ...(baseEnvironment ?? {}), ...(input.environment ?? {}) };
+      const environment = resolveTransportEnvironment(input.environment, baseEnvironment);
       const locate = this.#deps.locateSession ?? locateKiroNativeSession;
       const location = await locate({ environment }, input.nativeRef.nativeSessionId);
       if (!location) {
@@ -542,7 +554,7 @@ export class KiroAdapter implements HarnessAdapter {
   }
 
   async #inspectAvailability(): Promise<HarnessInspection> {
-    const effectiveEnvironment = (await this.#effectiveEnvironment()) ?? process.env;
+    const effectiveEnvironment = await this.#effectiveEnvironment();
     let executable: string | undefined;
     try {
       if (this.#deps.inspectInstallation) {
@@ -633,18 +645,14 @@ export class KiroAdapter implements HarnessAdapter {
   }
 
   async #inspectCwd(cwd: string): Promise<HarnessInspection> {
-    const effectiveEnvironment = this.#options.authSlotsDir
-      ? await this.auth.ensureEnvironmentLoaded()
-      : this.auth.hasActiveEnvOverride()
-        ? this.auth.effectiveEnvironment()
-        : this.#options.environment;
+    const effectiveEnvironment = await this.#effectiveEnvironment();
     try {
       if (this.#deps.inspectInstallation) {
         this.#deps.inspectInstallation();
       } else {
         resolveKiroExecutable({
           ...(this.#options.command ? { command: this.#options.command } : {}),
-          environment: effectiveEnvironment ?? process.env,
+          environment: effectiveEnvironment,
         });
       }
     } catch (error) {
@@ -724,7 +732,7 @@ export class KiroAdapter implements HarnessAdapter {
       };
     }
 
-    const baseEnvironment = await this.#effectiveEnvironment();
+    const baseEnvironment = await this.#openBaseEnvironment();
     const environment = { ...(baseEnvironment ?? {}), ...(input.environment ?? {}) };
     let session: KiroSession | undefined;
     const usage = new KiroUsage();

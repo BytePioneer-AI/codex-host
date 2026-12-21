@@ -525,18 +525,30 @@ function isSqliteBuffer(buffer: Buffer): boolean {
 }
 
 export type KiroSqliteCredentialState =
-  "missing" | "authenticated" | "unauthenticated" | "non-sqlite";
+  "missing" | "authenticated" | "unauthenticated" | "non-sqlite" | "unknown";
+
+export type KiroSqliteClearResult = "cleared" | "non-sqlite" | "failed";
+
+function hasLiveKiroSqliteCredentials(state: KiroSqliteCredentialState): boolean {
+  return state === "authenticated" || state === "non-sqlite";
+}
 
 /**
  * Checks whether `data.sqlite3` contains live authentication rows in `auth_kv`.
  * An unauthenticated `kiro-cli` invocation still creates a populated schema
  * (`state`, `migrations`, etc.) with 0 rows in `auth_kv`, so file existence
- * alone is not proof of authentication.
+ * alone is not proof of authentication. Returns `"unknown"` if the file cannot
+ * be inspected (for example, locked or unreadable database).
  */
 export async function inspectKiroSqliteCredentials(
   sqliteFile: string,
 ): Promise<KiroSqliteCredentialState> {
-  const content = await readOptionalFile(sqliteFile).catch(() => null);
+  let content: Buffer | null;
+  try {
+    content = await readOptionalFile(sqliteFile);
+  } catch {
+    return "unknown";
+  }
   if (!content) return "missing";
   if (!isSqliteBuffer(content)) return "non-sqlite";
   try {
@@ -553,19 +565,28 @@ export async function inspectKiroSqliteCredentials(
       db.close();
     }
   } catch {
-    return "unauthenticated";
+    return "unknown";
   }
 }
 
 /**
  * Clears only `auth_kv` rows in a real SQLite database so local history tables
  * (`conversations_v2`, `history`, `state`) survive logout or API-key activation.
- * Returns `false` when the target is not a valid SQLite database with `auth_kv`,
- * allowing callers to fall back to removing the file bundle.
+ * Returns `"cleared"` when `data.sqlite3` is absent or `auth_kv` rows were deleted,
+ * `"non-sqlite"` when the target is not a SQLite file, and `"failed"` when a real
+ * SQLite file cannot be cleared (missing `auth_kv` table, locked, or unwritable).
  */
-export async function clearKiroSqliteAuthCredentials(sqliteFile: string): Promise<boolean> {
-  const content = await readOptionalFile(sqliteFile).catch(() => null);
-  if (!content || !isSqliteBuffer(content)) return false;
+export async function clearKiroSqliteAuthCredentials(
+  sqliteFile: string,
+): Promise<KiroSqliteClearResult> {
+  let content: Buffer | null;
+  try {
+    content = await readOptionalFile(sqliteFile);
+  } catch {
+    return "failed";
+  }
+  if (!content) return "cleared";
+  if (!isSqliteBuffer(content)) return "non-sqlite";
   try {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(sqliteFile);
@@ -573,21 +594,27 @@ export async function clearKiroSqliteAuthCredentials(sqliteFile: string): Promis
       const table = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'auth_kv'")
         .get();
-      if (!table) return false;
+      if (!table) return "failed";
       db.prepare("DELETE FROM auth_kv").run();
-      return true;
+      return "cleared";
     } finally {
       db.close();
     }
   } catch {
-    return false;
+    return "failed";
   }
 }
 
 async function clearOrRemoveLiveSqlite(sqliteFile: string): Promise<void> {
-  const cleared = await clearKiroSqliteAuthCredentials(sqliteFile);
-  if (!cleared) {
+  const result = await clearKiroSqliteAuthCredentials(sqliteFile);
+  if (result === "non-sqlite") {
     await removeLiveSqlite(sqliteFile);
+    return;
+  }
+  if (result === "failed") {
+    throw new Error(
+      "Failed to clear Kiro SQLite credentials (missing auth_kv table or database is locked/unwritable); preserving data.sqlite3.",
+    );
   }
 }
 
@@ -1035,7 +1062,7 @@ export class KiroAuthController implements HarnessAuthCapability {
     const env = this.effectiveEnvironment();
     const sqliteFile = this.#sqlitePath(env);
     const sqliteState = await inspectKiroSqliteCredentials(sqliteFile);
-    const hasLiveSqlite = sqliteState === "authenticated" || sqliteState === "non-sqlite";
+    const hasLiveSqlite = hasLiveKiroSqliteCredentials(sqliteState);
     const hasApiKey = Boolean(env.KIRO_API_KEY?.trim());
 
     const accounts: HarnessAuthAccount[] = index.slots.map((slot) => ({
@@ -1213,7 +1240,12 @@ export class KiroAuthController implements HarnessAuthCapability {
     const sqliteFile = this.#sqlitePath(this.effectiveEnvironment());
     const liveBundle = await readSqliteBundle(sqliteFile);
     const sqliteState = liveBundle ? await inspectKiroSqliteCredentials(sqliteFile) : "missing";
-    const hasCredentials = sqliteState === "authenticated" || sqliteState === "non-sqlite";
+    if (sqliteState === "unknown" && options.removeLive) {
+      throw new Error(
+        "Unable to inspect Kiro SQLite credentials (database may be locked or unreadable); refusing to overwrite or clear live credentials.",
+      );
+    }
+    const hasCredentials = hasLiveKiroSqliteCredentials(sqliteState);
     const clearLive = async () => {
       if (options.clearAuthOnly) {
         await clearOrRemoveLiveSqlite(sqliteFile);
@@ -1222,8 +1254,10 @@ export class KiroAuthController implements HarnessAuthCapability {
       }
     };
     if (!this.#store) {
-      if (options.removeLive && liveBundle) {
+      if (options.removeLive && liveBundle && hasCredentials) {
         await clearLive();
+      } else if (options.removeLive && liveBundle && !options.clearAuthOnly) {
+        await removeLiveSqlite(sqliteFile);
       }
       return { stashedSqlite: liveBundle, previousActiveSlotId: undefined };
     }
@@ -1653,7 +1687,10 @@ export class KiroAuthController implements HarnessAuthCapability {
         : undefined;
       if (!activeSlot || activeSlot.authKind !== "device-code") {
         const liveBundle = await readSqliteBundle(sqliteFile);
-        if (liveBundle) {
+        if (
+          liveBundle &&
+          hasLiveKiroSqliteCredentials(await inspectKiroSqliteCredentials(sqliteFile))
+        ) {
           await this.#preserveLiveSqliteUnlocked(liveBundle);
         }
       }
@@ -1669,6 +1706,9 @@ export class KiroAuthController implements HarnessAuthCapability {
         if (!previousSlot || previousSlot.authKind !== "device-code") return null;
         const bundle = await readSqliteBundle(sqliteFile);
         if (!bundle) return null;
+        if (!hasLiveKiroSqliteCredentials(await inspectKiroSqliteCredentials(sqliteFile))) {
+          return null;
+        }
         return { kind: "sqlite", files: bundle };
       },
       saveSlotPayload: async (slotId, payload) => {
@@ -1745,9 +1785,9 @@ export class KiroAuthController implements HarnessAuthCapability {
           return this.#buildStatus();
         }
         await this.#assertSafeToMutateSqlite(sqliteFile, { force });
-        await this.#store.deleteSlot(activeSlot.id);
         await this.#runNativeLogout(env);
-        await clearOrRemoveLiveSqlite(sqliteFile).catch(() => undefined);
+        await clearOrRemoveLiveSqlite(sqliteFile);
+        await this.#store.deleteSlot(activeSlot.id);
         this.#activeEnvOverride = { KIRO_API_KEY: undefined };
         this.#onAuthChanged();
         return this.#buildStatus();
@@ -1756,7 +1796,7 @@ export class KiroAuthController implements HarnessAuthCapability {
 
     await this.#assertSafeToMutateSqlite(sqliteFile, { force });
     await this.#runNativeLogout(env);
-    await clearOrRemoveLiveSqlite(sqliteFile).catch(() => undefined);
+    await clearOrRemoveLiveSqlite(sqliteFile);
     this.#activeEnvOverride = { KIRO_API_KEY: undefined };
     this.#onAuthChanged();
     return this.#buildStatus();

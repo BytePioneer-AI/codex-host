@@ -1088,8 +1088,163 @@ describe("KiroAdapter auth capability", () => {
 
       // 4. Direct logout on populated real SQLite clears auth_kv while preserving local tables.
       createRealDb(true);
-      expect(await clearKiroSqliteAuthCredentials(sqliteFile)).toBe(true);
+      expect(await clearKiroSqliteAuthCredentials(sqliteFile)).toBe("cleared");
       verifyPreserved();
+    } finally {
+      await adapter.close();
+    }
+  });
+
+  it("aborts API-key switch when data.sqlite3 is locked and preserves data.sqlite3 and active slot when clearing auth_kv fails", async () => {
+    const root = await makeTempDir();
+    const slotsDir = path.join(root, "auth-slots");
+    const sqliteFile = path.join(root, "xdg", "kiro-cli", "data.sqlite3");
+    await mkdir(path.dirname(sqliteFile), { recursive: true });
+
+    const populateDb = (withAuthKvTable: boolean, withAuthRow = false) => {
+      const db = new DatabaseSync(sqliteFile);
+      try {
+        db.exec(`
+          DROP TABLE IF EXISTS auth_kv;
+          CREATE TABLE IF NOT EXISTS conversations_v2 (id TEXT PRIMARY KEY, body TEXT);
+          CREATE TABLE IF NOT EXISTS history (id INTEGER PRIMARY KEY, entry TEXT);
+          CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT);
+        `);
+        if (withAuthKvTable) {
+          db.exec("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT);");
+          if (withAuthRow) {
+            db.prepare("INSERT INTO auth_kv (key, value) VALUES (?, ?)").run(
+              "kirocli:social:token",
+              "{}",
+            );
+          }
+        }
+        db.prepare("INSERT OR REPLACE INTO conversations_v2 (id, body) VALUES (?, ?)").run(
+          "conv-keep",
+          "important-history",
+        );
+        db.prepare("INSERT OR REPLACE INTO history (id, entry) VALUES (?, ?)").run(1, "cmd-keep");
+        db.prepare("INSERT OR REPLACE INTO state (key, value) VALUES (?, ?)").run("theme", "dark");
+      } finally {
+        db.close();
+      }
+    };
+
+    let proc: FakeProcess | undefined;
+    const adapter = new KiroAdapter({
+      environment: { HOME: root, XDG_DATA_HOME: path.join(root, "xdg"), PATH: "" },
+      authSlotsDir: slotsDir,
+      authDependencies: {
+        platform: "linux",
+        initialWaitMs: 200,
+        sqlitePath: () => sqliteFile,
+        resolveKiroCommand: () => "/usr/local/bin/kiro-cli",
+        runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        spawnLogin: () => {
+          proc = new FakeProcess();
+          setImmediate(() => {
+            proc?.stdout.write(
+              "Visit https://device.sso.us-east-1.amazonaws.com/ and enter ABCD-5678\n",
+            );
+          });
+          return proc;
+        },
+      },
+    });
+
+    try {
+      // Seed an active device-code slot backed by a real SQLite DB with populated auth_kv.
+      populateDb(true, true);
+      await adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "loginStart",
+        methodId: "kiro-device",
+        options: { accountType: "free" },
+      });
+      populateDb(true, true);
+      proc!.emit("exit", 0, null);
+      await waitForDeviceSuccess(adapter);
+      const seeded = await adapter.auth.handle({ harnessId: "kiro-cli", action: "status" });
+      const deviceSlotId = seeded.activeAccountId!;
+      populateDb(true, true);
+
+      // Major #1: exclusive lock makes credential inspection "unknown" and aborts API-key switch.
+      const locker = new DatabaseSync(sqliteFile);
+      try {
+        locker.exec("BEGIN EXCLUSIVE;");
+        expect(await inspectKiroSqliteCredentials(sqliteFile)).toBe("unknown");
+        await expect(
+          adapter.auth.handle({
+            harnessId: "kiro-cli",
+            action: "loginStart",
+            methodId: "kiro-api-key",
+            secrets: { apiKey: "ksk_should_abort_on_lock" },
+          }),
+        ).rejects.toThrow(/locked|unreadable/i);
+        expect(adapter.auth.effectiveEnvironment().KIRO_API_KEY).toBeUndefined();
+      } finally {
+        locker.exec("ROLLBACK;");
+        locker.close();
+      }
+
+      // Major #2: real SQLite missing auth_kv returns "failed", throws on logout/switch,
+      // preserves data.sqlite3 (and conversations_v2/history/state), and keeps the active slot.
+      populateDb(false);
+      expect(await clearKiroSqliteAuthCredentials(sqliteFile)).toBe("failed");
+      await expect(
+        adapter.auth.handle({ harnessId: "kiro-cli", action: "logout", force: true }),
+      ).rejects.toThrow(/preserving data\.sqlite3/i);
+      expect(await exists(sqliteFile)).toBe(true);
+      const afterFailedLogout = await adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "status",
+      });
+      expect(afterFailedLogout.activeAccountId).toBe(deviceSlotId);
+      const db = new DatabaseSync(sqliteFile, { readOnly: true });
+      try {
+        expect(
+          db.prepare("SELECT body FROM conversations_v2 WHERE id = 'conv-keep'").get(),
+        ).toEqual({ body: "important-history" });
+      } finally {
+        db.close();
+      }
+
+      // Minor #1: empty auth_kv DB is skipped by #handleSwitchAccount pre-save logic.
+      populateDb(true, true);
+      const afterApiKey = await adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "loginStart",
+        methodId: "kiro-api-key",
+        secrets: { apiKey: "ksk_minor_empty_db_check" },
+      });
+      const apiKeySlotId = afterApiKey.activeAccountId!;
+      const deviceSlotsBefore = afterApiKey.accounts.filter((a) => a.authKind === "device-code");
+      expect(await inspectKiroSqliteCredentials(sqliteFile)).toBe("unauthenticated");
+
+      // Switching from API key back to device slot while live DB has empty auth_kv must NOT create a new slot.
+      const backToDevice = await adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "switchAccount",
+        accountId: deviceSlotId,
+      });
+      expect(backToDevice.accounts.filter((a) => a.authKind === "device-code")).toHaveLength(
+        deviceSlotsBefore.length,
+      );
+      expect(await inspectKiroSqliteCredentials(sqliteFile)).toBe("authenticated");
+
+      // Switching from device slot to API key while live DB has empty auth_kv must NOT overwrite the saved slot.
+      populateDb(true, false);
+      await adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "switchAccount",
+        accountId: apiKeySlotId,
+      });
+      await adapter.auth.handle({
+        harnessId: "kiro-cli",
+        action: "switchAccount",
+        accountId: deviceSlotId,
+      });
+      expect(await inspectKiroSqliteCredentials(sqliteFile)).toBe("authenticated");
     } finally {
       await adapter.close();
     }

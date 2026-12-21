@@ -318,9 +318,12 @@ function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS
   }
 }
 
-function resolveTransportEnvironment(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
-  if (!overrides) return { ...process.env };
-  const merged: NodeJS.ProcessEnv = { ...process.env };
+export function resolveTransportEnvironment(
+  overrides: NodeJS.ProcessEnv | undefined,
+  base: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...base };
+  if (!overrides) return merged;
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) {
       delete merged[key];

@@ -15,6 +15,7 @@ import { resolveKiroExecutable } from "./command.js";
 const PACKAGE_MANAGER_PREFIXES = [
   "/opt/homebrew/",
   "/usr/local/cellar/",
+  "/usr/local/caskroom/",
   "/home/linuxbrew/",
   "/nix/store/",
   "/snap/",

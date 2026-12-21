@@ -151,6 +151,7 @@ export class KiroAccountQuota {
   #snapshot: HarnessAccountSnapshot | null = null;
   #fetchedAt = Number.NEGATIVE_INFINITY;
   #inFlight: Promise<HarnessAccountSnapshot | null> | undefined;
+  readonly #inFlightTasks = new Set<Promise<unknown>>();
   #generation = 0;
   #closed = false;
 
@@ -186,11 +187,13 @@ export class KiroAccountQuota {
     }
     const generation = this.#generation;
     const flight = this.#fetch(generation, force).finally(() => {
+      this.#inFlightTasks.delete(flight);
       if (this.#inFlight === flight) {
         this.#inFlight = undefined;
       }
     });
     this.#inFlight = flight;
+    this.#inFlightTasks.add(flight);
     const result = await flight;
     return result ? structuredClone(result) : null;
   }
@@ -210,20 +213,26 @@ export class KiroAccountQuota {
     this.#generation += 1;
     this.#snapshot = null;
     this.#fetchedAt = Number.NEGATIVE_INFINITY;
-    const pending = this.#inFlight;
     this.#inFlight = undefined;
-    await pending?.catch(() => undefined);
+    const pending = [...this.#inFlightTasks];
+    this.#inFlightTasks.clear();
+    await Promise.allSettled(pending);
   }
 
   async #fetch(generation: number, force: boolean): Promise<HarnessAccountSnapshot | null> {
     if (this.#closed || generation !== this.#generation) return null;
     this.#fetchedAt = this.#now();
     try {
-      const [rawUsage, profile] = await Promise.all([
+      const [usageResult, profileResult] = await Promise.allSettled([
         this.#options.queryUsage(),
         this.#options.readProfile?.().catch(() => ({})) ?? Promise.resolve({}),
       ]);
       if (this.#closed || generation !== this.#generation) return null;
+      if (usageResult.status === "rejected") {
+        throw usageResult.reason;
+      }
+      const rawUsage = usageResult.value;
+      const profile = profileResult.status === "fulfilled" ? profileResult.value : {};
       const snapshot = projectKiroAccountUsage(rawUsage, profile);
       if (snapshot) {
         this.#snapshot = snapshot;

@@ -755,7 +755,13 @@ export function GroupSettingsContent({
             className={css.pinBtn}
             onClick={() => {
               handleClose();
-              void openRouteInNewWindow(buildGroupRoomWindowRoute(room.roomId), room.title);
+              void openRouteInNewWindow(buildGroupRoomWindowRoute(room.roomId), room.title).then(
+                (result) => {
+                  if (!result.ok) {
+                    onNotify(t("settings.openInNewWindowFailed", { message: result.error }));
+                  }
+                },
+              );
             }}
           >
             <ExternalLink size={13} strokeWidth={1.7} aria-hidden="true" />

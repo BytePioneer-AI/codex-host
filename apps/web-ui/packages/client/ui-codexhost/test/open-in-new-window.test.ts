@@ -29,23 +29,31 @@ describe("open-in-new-window", () => {
     expect(canOpenSessionInNewWindow(undefined)).toBe(false);
   });
 
-  it("prefers the Desktop Shell multi-window bridge when available", async () => {
+  it("prefers the Desktop Shell multi-window bridge when available and surfaces errors", async () => {
     const openSession = vi.fn().mockResolvedValue("session-1");
     window.__codexhostWindows = { openSession };
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
 
-    const ok = await openRouteInNewWindow("/?session=thread-42", "Important Task");
-    expect(ok).toBe(true);
+    const res = await openRouteInNewWindow("/?session=thread-42", "Important Task");
+    expect(res).toEqual({ ok: true });
     expect(openSession).toHaveBeenCalledWith("/?session=thread-42", "Important Task");
     expect(openSpy).not.toHaveBeenCalled();
+
+    openSession.mockRejectedValueOnce(
+      new Error("Cannot open more than 12 separate session windows at once"),
+    );
+    const failed = await openRouteInNewWindow("/?session=thread-43", "Overflow");
+    expect(failed).toEqual({
+      ok: false,
+      error: "Cannot open more than 12 separate session windows at once",
+    });
   });
 
-  it("falls back to window.open in standalone browser mode", async () => {
-    const fakeWin = {} as Window;
-    const openSpy = vi.spyOn(window, "open").mockReturnValue(fakeWin);
+  it("falls back to window.open in standalone browser mode without failing on null noopener return", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
 
-    const ok = await openRouteInNewWindow("/?room=room-7", "Design Group");
-    expect(ok).toBe(true);
+    const res = await openRouteInNewWindow("/?room=room-7", "Design Group");
+    expect(res).toEqual({ ok: true });
     expect(openSpy).toHaveBeenCalledWith(
       new URL("/?room=room-7", window.location.href).toString(),
       "_blank",

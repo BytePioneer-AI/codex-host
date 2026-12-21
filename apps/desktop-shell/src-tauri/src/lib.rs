@@ -909,7 +909,8 @@ fn sync_dock_policy_with_notification_mode(app: &AppHandle) {
         let main_hidden = handle
             .get_window(MAIN)
             .is_some_and(|main| !main.is_visible().unwrap_or(true));
-        let preview_open = preview_window::has_open_preview_windows(&handle);
+        let preview_open = preview_window::has_open_preview_windows(&handle)
+            || session_window::has_open_session_windows(&handle);
         if dock_policy_follows_notification_mode(main_hidden, preview_open) {
             apply_dock_policy_while_hidden(&handle);
         }
@@ -940,7 +941,9 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let _ = window.hide();
         sync_window_hidden_explicit(app, true);
         #[cfg(target_os = "macos")]
-        if !preview_window::has_open_preview_windows(app) {
+        if !preview_window::has_open_preview_windows(app)
+            && !session_window::has_open_session_windows(app)
+        {
             apply_dock_policy_while_hidden(app);
         }
     }
@@ -1534,7 +1537,7 @@ fn window_open_session(
     route: String,
     title: Option<String>,
 ) -> Result<String, String> {
-    let current_url = require_active_web_window(&webview, &shell)?;
+    let current_url = require_shell_web_window(&webview, &shell)?;
     let base_url = {
         let view = shell.view.lock().unwrap();
         let home_login = view
@@ -1609,9 +1612,20 @@ async fn apply_zoom_update(
         }
         next
     };
-    webview
-        .set_zoom(percent_to_scale(next_percent))
-        .map_err(|error| error.to_string())?;
+    let scale = percent_to_scale(next_percent);
+    webview.set_zoom(scale).map_err(|error| error.to_string())?;
+    let caller_label = webview.label();
+    let app = webview.app_handle();
+    if caller_label != MAIN
+        && let Some(main) = app.get_webview(MAIN)
+    {
+        let _ = main.set_zoom(scale);
+    }
+    for (label, secondary) in app.webview_windows() {
+        if label != caller_label && session_window::is_session_window_label(&label) {
+            let _ = secondary.set_zoom(scale);
+        }
+    }
     let (state, changed) = shell.zoom.lock().unwrap().commit(next_percent);
     if changed {
         let zoom = shell.zoom.clone();
@@ -1653,7 +1667,7 @@ fn shortcut_recording_set(
     shell: State<'_, Shell>,
     active: bool,
 ) -> Result<(), String> {
-    require_active_web_window(&webview, &shell)?;
+    require_shell_web_window(&webview, &shell)?;
     #[cfg(target_os = "macos")]
     return menu::set_accelerators_suppressed(webview.app_handle(), active);
     #[cfg(not(target_os = "macos"))]
@@ -1823,7 +1837,7 @@ fn is_shell_web_window_label(label: &str) -> bool {
     label == MAIN || session_window::is_session_window_label(label)
 }
 
-fn require_active_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
+fn require_shell_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
     if !is_shell_web_window_label(webview.label()) {
         return Err("Desktop shell commands are only available on CodexHost web windows".into());
     }
@@ -1836,6 +1850,13 @@ fn require_active_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<
         &current_url,
     )?;
     Ok(current_url)
+}
+
+fn require_active_web_window(webview: &tauri::Webview, shell: &Shell) -> Result<Url, String> {
+    if webview.label() != MAIN {
+        return Err("Desktop shell commands are only available on the main window".into());
+    }
+    require_shell_web_window(webview, shell)
 }
 
 pub(crate) fn require_window_chrome_window(

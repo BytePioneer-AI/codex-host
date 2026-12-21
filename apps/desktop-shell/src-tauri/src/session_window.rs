@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PermissionResponse};
 use tauri::{AppHandle, Manager, Theme, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
@@ -22,6 +22,10 @@ static NEXT_SESSION_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn is_session_window_label(label: &str) -> bool {
     label.starts_with(SESSION_WINDOW_PREFIX)
+}
+
+pub(crate) fn has_open_session_windows(app: &AppHandle) -> bool {
+    open_session_window_count(app) > 0
 }
 
 #[cfg(target_os = "macos")]
@@ -136,7 +140,16 @@ pub(crate) fn open(
     }
 
     let window = builder
-        .on_permission_request(move |_, kind| {
+        .on_permission_request(move |webview, kind| {
+            let Ok(url) = webview.url() else {
+                return PermissionResponse::Deny;
+            };
+            if !matches!(
+                crate::navigation_for(&permission_app, &url),
+                Navigation::Web | Navigation::WebPreviewResource
+            ) {
+                return PermissionResponse::Deny;
+            }
             let shell = permission_app.state::<Shell>();
             let view = shell.view.lock().unwrap();
             crate::permission_response(&view.page, kind)

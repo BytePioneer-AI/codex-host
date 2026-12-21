@@ -126,6 +126,11 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       promise: Promise<RemoteResult<WorkspaceArchiveValue>>;
     }
   >();
+  /** Archive sequence when each Session was restored, so stale tree merges skip it. */
+  private readonly restoredArchiveSeq = new Map<
+    WorkspaceArchiveSessionRequest["sessionId"],
+    number
+  >();
   /** Latest pin-set request; a later request or a pushed set supersedes it. */
   private pinRequestSeq = 0;
   /** Latest pinned-workspace request; a later request or a pushed set supersedes it. */
@@ -262,7 +267,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
         .catch(() => undefined)
         .then(() => this.archiveSession(sessionId, options));
     }
-    this.archiveRequestSeq++;
+    const requestSeq = ++this.archiveRequestSeq;
     const request: {
       observed: boolean;
       scope: "single" | "tree";
@@ -279,19 +284,32 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
             scope,
             ...(stopActivity ? { stopActivity: true } : {}),
           });
-          if (result.ok && this.pendingArchives.get(sessionId) === request && !request.observed) {
+          if (result.ok && this.pendingArchives.get(sessionId) === request) {
             // Apply this write only: complete unary sets can predate other writes or frames.
             if (scope === "tree") {
               // A tree archive confirms descendants the sidebar never loaded; merge every
-              // confirmed id into the local set and drop their pins. A restored root is
-              // omitted from the response and must not be re-archived locally.
+              // confirmed id into the local set and drop their pins. A pushed root does not
+              // make the rest of the response stale: skip only sessions restored while the
+              // write was in flight, and keep a root re-archived by a newer push.
               const confirmed = result.value.archivedSessionIds;
-              if (confirmed.length > 0) {
-                this.installArchived([...new Set([...this.archivedSessionIds, ...confirmed])]);
-                const confirmedSet = new Set(confirmed);
-                this.installPinned(this.pinnedSessionIds.filter((id) => !confirmedSet.has(id)));
+              const restored = this.restoredSince(requestSeq);
+              let nextArchived = this.archivedSessionIds;
+              if (!confirmed.includes(sessionId) && !request.observed) {
+                nextArchived = nextArchived.filter((id) => id !== sessionId);
               }
-            } else if (result.value.archivedSessionIds.includes(sessionId)) {
+              const mergeable = confirmed.filter((id) => !restored.has(id));
+              if (mergeable.length > 0) {
+                nextArchived = [...new Set([...nextArchived, ...mergeable])];
+              }
+              if (!sameSessionIds(nextArchived, this.archivedSessionIds)) {
+                this.installArchived(nextArchived);
+              }
+              const mergeableSet = new Set(mergeable);
+              const nextPinned = this.pinnedSessionIds.filter((id) => !mergeableSet.has(id));
+              if (!sameSessionIds(nextPinned, this.pinnedSessionIds)) {
+                this.installPinned(nextPinned);
+              }
+            } else if (!request.observed && result.value.archivedSessionIds.includes(sessionId)) {
               this.installArchived([...new Set([...this.archivedSessionIds, sessionId])]);
               this.installPinned(this.pinnedSessionIds.filter((id) => id !== sessionId));
             }
@@ -397,11 +415,15 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    */
   replaceBaseline(baseline: WorkspaceBaseline): void {
     this.orderFrameGeneration++;
-    this.archiveRequestSeq++;
+    const archiveSeq = ++this.archiveRequestSeq;
     this.pinRequestSeq++;
     this.pinnedWorkspaceRequestSeq++;
     this.canStartProjectless = baseline.canStartProjectless === true;
     this.installViews(baseline.items);
+    this.markRestored(
+      this.archivedSessionIds.filter((id) => !baseline.archivedSessionIds.includes(id)),
+      archiveSeq,
+    );
     this.installArchived(baseline.archivedSessionIds);
     this.installPinned(baseline.pinnedSessionIds);
     this.installPinnedWorkspaces(baseline.pinnedWorkspaceIds ?? []);
@@ -486,7 +508,11 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    * @param archivedSessionIds - complete Host-confirmed archive set.
    */
   replaceArchived(archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"]): void {
-    this.archiveRequestSeq++;
+    const archiveSeq = ++this.archiveRequestSeq;
+    this.markRestored(
+      this.archivedSessionIds.filter((id) => !archivedSessionIds.includes(id)),
+      archiveSeq,
+    );
     this.installArchived(archivedSessionIds);
   }
 
@@ -579,6 +605,21 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       phase: this.phase,
       error: this.error,
     };
+  }
+
+  private markRestored(
+    sessionIds: readonly WorkspaceArchiveSessionRequest["sessionId"][],
+    requestSeq: number,
+  ): void {
+    for (const id of sessionIds) this.restoredArchiveSeq.set(id, requestSeq);
+  }
+
+  private restoredSince(requestSeq: number): Set<WorkspaceArchiveSessionRequest["sessionId"]> {
+    const restored = new Set<WorkspaceArchiveSessionRequest["sessionId"]>();
+    for (const [id, seq] of this.restoredArchiveSeq) {
+      if (seq > requestSeq) restored.add(id);
+    }
+    return restored;
   }
 
   private installArchived(archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"]): void {
@@ -712,6 +753,13 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.snapshotDirty = false;
     this.snapshotCache = this.buildSnapshot();
   }
+}
+
+function sameSessionIds(
+  left: readonly WorkspaceArchiveSessionRequest["sessionId"][],
+  right: readonly WorkspaceArchiveSessionRequest["sessionId"][],
+): boolean {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
 }
 
 function isRemoteWorkspaceId(workspaceId: WorkspaceId): boolean {

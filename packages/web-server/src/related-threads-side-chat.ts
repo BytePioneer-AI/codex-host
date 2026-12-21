@@ -81,15 +81,15 @@ function extractTextFromUserContent(content: unknown): string {
 function clipHead(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value;
   const budget = Math.max(0, maxChars - USER_TRUNCATED_MARKER.length);
-  const head = value.slice(0, budget).replace(/[\ud800-\udbff]$/u, "").trimEnd();
-  return `${head}${USER_TRUNCATED_MARKER}`;
+  const sliced = value.slice(0, budget).replace(/[\ud800-\udbff]$/u, "");
+  return `${sliced.trimEnd()}${USER_TRUNCATED_MARKER}`;
 }
 
 function clipTail(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value;
   const budget = Math.max(0, maxChars - ASSISTANT_TRUNCATED_MARKER.length);
-  const tail = value.slice(value.length - budget).replace(/^[\udc00-\udfff]/u, "").trimStart();
-  return `${ASSISTANT_TRUNCATED_MARKER}${tail}`;
+  const sliced = value.slice(value.length - budget).replace(/^[\udc00-\udfff]/u, "");
+  return `${ASSISTANT_TRUNCATED_MARKER}${sliced.trimStart()}`;
 }
 
 function extractTurnExcerpt(turn: ChTurn): { user?: string; assistant?: string } {
@@ -176,13 +176,17 @@ export async function buildParentSideChatContext(
   let totalChars = 0;
   let includedTurns = 0;
   let omittedByLimitOrBudget = false;
+  let skippedEmptyCompletedTurns = 0;
   for (const turn of completedTurnsDesc) {
     if (includedTurns >= MAX_SUMMARY_TURNS) {
       omittedByLimitOrBudget = true;
       break;
     }
     const excerpt = extractTurnExcerpt(turn);
-    if (!excerpt.user && !excerpt.assistant) continue;
+    if (!excerpt.user && !excerpt.assistant) {
+      skippedEmptyCompletedTurns += 1;
+      continue;
+    }
     const lines: string[] = [];
     if (excerpt.user) lines.push(`User: ${excerpt.user}`);
     if (excerpt.assistant) lines.push(`Assistant: ${excerpt.assistant}`);
@@ -198,6 +202,7 @@ export async function buildParentSideChatContext(
   const sections = sectionsNewestFirst.reverse();
   const hasConfirmedOmittedCompleted =
     omittedByLimitOrBudget ||
+    skippedEmptyCompletedTurns > 0 ||
     (totalCompletedTurns !== undefined && totalCompletedTurns > includedTurns);
 
   const headerLines = [
@@ -208,21 +213,22 @@ export async function buildParentSideChatContext(
       ? [`Main thread title: ${nonEmptyString(parentThread.name)}`]
       : []),
     ...(parentThread.cwd ? [`Workspace: ${parentThread.cwd}`] : []),
-    ...(inProgressTurnCount > 0
-      ? [
-          `Main thread status: ${String(inProgressTurnCount)} ${inProgressTurnCount === 1 ? "turn" : "turns"} in progress (omitted from snapshot).`,
-        ]
-      : []),
   ];
+  if (inProgressTurnCount > 0) {
+    const label = inProgressTurnCount === 1 ? "turn" : "turns";
+    headerLines.push(
+      `Main thread status: ${String(inProgressTurnCount)} ${label} in progress (omitted from snapshot).`,
+    );
+  }
   if (sections.length > 0) {
-    const turnsHeading =
-      totalCompletedTurns !== undefined && hasConfirmedOmittedCompleted
-        ? `Recent main conversation turns (${String(includedTurns)} of ${String(totalCompletedTurns)} completed; earlier turns omitted):`
-        : hasConfirmedOmittedCompleted
-          ? `Recent main conversation turns (${String(includedTurns)}; earlier completed turns omitted):`
-          : hasMorePages
-            ? `Recent main conversation turns (${String(includedTurns)}; earlier turns not read):`
-            : `Recent main conversation turns (${String(includedTurns)}):`;
+    let turnsHeading = `Recent main conversation turns (${String(includedTurns)}):`;
+    if (totalCompletedTurns !== undefined && hasConfirmedOmittedCompleted) {
+      turnsHeading = `Recent main conversation turns (${String(includedTurns)} of ${String(totalCompletedTurns)} completed; earlier turns omitted):`;
+    } else if (hasConfirmedOmittedCompleted) {
+      turnsHeading = `Recent main conversation turns (${String(includedTurns)}; earlier completed turns omitted):`;
+    } else if (hasMorePages) {
+      turnsHeading = `Recent main conversation turns (${String(includedTurns)}; earlier turns not read):`;
+    }
     headerLines.push(turnsHeading, "", sections.join("\n\n---\n\n"));
   } else if (totalCompletedTurns !== undefined && hasConfirmedOmittedCompleted) {
     const label = totalCompletedTurns === 1 ? "turn" : "turns";

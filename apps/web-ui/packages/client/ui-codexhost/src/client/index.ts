@@ -1116,7 +1116,7 @@ export function apply(ctx: ClientContext): void {
             groupStore.store.subscribe(() => {
               noteRoomHosts();
               const { activeRoomId } = groupStore.store.getSnapshot();
-              roomListReconciling = activeRoomId === seenActiveRoomId;
+              roomListReconciling = activeRoomId === seenActiveRoomId || seenActiveRoomId === null;
               seenActiveRoomId = activeRoomId;
               try {
                 listener();
@@ -1196,7 +1196,7 @@ export function apply(ctx: ClientContext): void {
       () =>
         scope.on("connection/reset", () => {
           recovery.syncPreferences();
-          void groupStore.refreshRooms().catch(() => undefined);
+          groupStore.handleReconnect();
         }),
       "ui-codexhost: refresh groups on reconnect",
     );

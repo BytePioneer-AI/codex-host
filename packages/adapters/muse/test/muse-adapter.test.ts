@@ -59,87 +59,96 @@ describe.skipIf(!REAL_MUSE_PATH)("muse live echo integration", () => {
       provider: "echo",
       disableSessionLog: true,
     });
+    let session: Awaited<ReturnType<MuseAdapter["open"]>> extends infer R
+      ? R extends { ok: true; value: infer S }
+        ? S | undefined
+        : undefined
+      : undefined;
 
-    const availability = await adapter.inspect({ purpose: "availability" });
-    expect(availability.status).toBe("ready");
-    harnessInspectionSchema.parse(availability);
+    try {
+      const availability = await adapter.inspect({ purpose: "availability" });
+      expect(availability.status).toBe("ready");
+      harnessInspectionSchema.parse(availability);
 
-    const fullInspection = await adapter.inspect({ cwd: process.cwd() });
-    expect(fullInspection.status).toBe("ready");
-    harnessInspectionSchema.parse(fullInspection);
+      const fullInspection = await adapter.inspect({ cwd: process.cwd() });
+      expect(fullInspection.status).toBe("ready");
+      harnessInspectionSchema.parse(fullInspection);
 
-    const openResult = await adapter.open({
-      kind: "create",
-      cwd: process.cwd(),
-      executionPolicy: "unattended-full-access",
-    });
-    expect(openResult.ok, openResult.ok ? "" : JSON.stringify(openResult.error)).toBe(true);
-    if (!openResult.ok) return;
-
-    const session = openResult.value;
-    expect(session.initialState.nativeRef).toBeTruthy();
-    expect(session.initialState.effectivePermissionModeId).toBe("allowAll");
-
-    const forkRes = await adapter.open({
-      kind: "fork",
-      sourceRef: session.initialState.nativeRef!,
-      checkpoint: "cp-1" as never,
-      cwd: process.cwd(),
-    });
-    expect(forkRes.ok).toBe(false);
-    if (!forkRes.ok) expect(forkRes.error.code).toBe("unsupported");
-
-    const rollbackRes = await adapter.open({
-      kind: "rollbackLastTurn",
-      sourceRef: session.initialState.nativeRef!,
-      cwd: process.cwd(),
-    });
-    expect(rollbackRes.ok).toBe(false);
-    if (!rollbackRes.ok) expect(rollbackRes.error.code).toBe("unsupported");
-
-    const events: Array<{ type: string; text?: string }> = [];
-    const iterator = session.outputs[Symbol.asyncIterator]();
-    const runTurn = async (turnIdStr: string, text: string) => {
-      const turnId = hostTurnIdSchema.parse(turnIdStr);
-      const start = await session.execute({
-        type: "turn.start",
-        turnId,
-        input: [{ type: "text", text }],
+      const openResult = await adapter.open({
+        kind: "create",
+        cwd: process.cwd(),
+        executionPolicy: "unattended-full-access",
       });
-      expect(start.ok).toBe(true);
-      let collected = "";
-      while (true) {
-        const next = await iterator.next();
-        if (next.done) break;
-        const output = next.value;
-        if (output.kind !== "event") continue;
-        const ev = output.event;
-        events.push({ type: ev.type });
-        if (ev.type === "item.updated" && ev.update.type === "text.append") {
-          collected += ev.update.text;
+      expect(openResult.ok, openResult.ok ? "" : JSON.stringify(openResult.error)).toBe(true);
+      if (!openResult.ok) return;
+
+      session = openResult.value;
+      expect(session.initialState.nativeRef).toBeTruthy();
+      expect(session.initialState.effectivePermissionModeId).toBe("allowAll");
+
+      const forkRes = await adapter.open({
+        kind: "fork",
+        sourceRef: session.initialState.nativeRef!,
+        checkpoint: "cp-1" as never,
+        cwd: process.cwd(),
+      });
+      expect(forkRes.ok).toBe(false);
+      if (!forkRes.ok) expect(forkRes.error.code).toBe("unsupported");
+
+      const rollbackRes = await adapter.open({
+        kind: "rollbackLastTurn",
+        sourceRef: session.initialState.nativeRef!,
+        cwd: process.cwd(),
+      });
+      expect(rollbackRes.ok).toBe(false);
+      if (!rollbackRes.ok) expect(rollbackRes.error.code).toBe("unsupported");
+
+      const events: Array<{ type: string; text?: string }> = [];
+      const iterator = session.outputs[Symbol.asyncIterator]();
+      const runTurn = async (turnIdStr: string, text: string) => {
+        const turnId = hostTurnIdSchema.parse(turnIdStr);
+        const start = await session!.execute({
+          type: "turn.start",
+          turnId,
+          input: [{ type: "text", text }],
+        });
+        expect(start.ok).toBe(true);
+        let collected = "";
+        while (true) {
+          const next = await iterator.next();
+          if (next.done) break;
+          const output = next.value;
+          if (output.kind !== "event") continue;
+          const ev = output.event;
+          events.push({ type: ev.type });
+          if (ev.type === "item.updated" && ev.update.type === "text.append") {
+            collected += ev.update.text;
+          }
+          if (ev.type === "turn.completed" && ev.turnId === turnId) {
+            expect(ev.outcome.status).toBe("succeeded");
+            break;
+          }
         }
-        if (ev.type === "turn.completed" && ev.turnId === turnId) {
-          expect(ev.outcome.status).toBe("succeeded");
-          break;
-        }
+        return collected;
+      };
+
+      const reply1 = await runTurn("turn-echo-1", "ping from codexhost");
+      expect(reply1).toContain("echo: ping from codexhost");
+
+      const reply2 = await runTurn("turn-echo-2", "second turn works");
+      expect(reply2).toContain("echo: second turn works");
+
+      const snapshot = await session.readSnapshot();
+      expect(snapshot.ok).toBe(true);
+      if (snapshot.ok) {
+        expect(snapshot.value.turns.length).toBe(2);
       }
-      return collected;
-    };
 
-    const reply1 = await runTurn("turn-echo-1", "ping from codexhost");
-    expect(reply1).toContain("echo: ping from codexhost");
-
-    const reply2 = await runTurn("turn-echo-2", "second turn works");
-    expect(reply2).toContain("echo: second turn works");
-
-    const snapshot = await session.readSnapshot();
-    expect(snapshot.ok).toBe(true);
-    if (snapshot.ok) {
-      expect(snapshot.value.turns.length).toBe(2);
+      await session.close();
+      await session.close(); // idempotent
+    } finally {
+      await session?.close();
+      await adapter.close();
     }
-
-    await session.close();
-    await session.close(); // idempotent
-    await adapter.close();
   }, 30_000);
 });

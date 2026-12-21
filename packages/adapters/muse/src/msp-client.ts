@@ -53,6 +53,7 @@ export interface MspClientOptions {
   environment?: NodeJS.ProcessEnv;
   requestTimeoutMs?: number;
   onNotification?: (method: string, params: unknown) => void;
+  onNotificationError?: (error: unknown, method: string) => void;
   onServerRequest?: (
     method: string,
     params: unknown,
@@ -132,6 +133,9 @@ export class MspClient {
     });
     this.#child = child;
 
+    child.stdin.on("error", (error) => {
+      this.#rejectAllPending(error);
+    });
     child.stderr.on("data", (chunk: Buffer) => {
       this.#stderrBuffer = (this.#stderrBuffer + chunk.toString("utf8")).slice(-MAX_STDERR_CHARS);
     });
@@ -232,12 +236,16 @@ export class MspClient {
   #handleLine(line: string): void {
     const trimmed = line.trim();
     if (!trimmed) return;
-    let payload: Record<string, unknown>;
+    let parsed: unknown;
     try {
-      payload = JSON.parse(trimmed) as Record<string, unknown>;
+      parsed = JSON.parse(trimmed);
     } catch {
       return;
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return;
+    }
+    const payload = parsed as Record<string, unknown>;
 
     const hasId = typeof payload.id === "number" || typeof payload.id === "string";
     const hasMethod = typeof payload.method === "string";
@@ -270,7 +278,12 @@ export class MspClient {
     }
 
     if (hasMethod) {
-      this.#options.onNotification?.(payload.method as string, payload.params);
+      const method = payload.method as string;
+      try {
+        this.#options.onNotification?.(method, payload.params);
+      } catch (error) {
+        this.#options.onNotificationError?.(error, method);
+      }
     }
   }
 

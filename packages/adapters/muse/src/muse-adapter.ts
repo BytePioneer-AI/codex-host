@@ -522,12 +522,25 @@ export class MuseAdapter implements HarnessAdapter {
       },
     });
 
+    this.#sessions.add(session);
     const openResult = await session.open(input);
     if (!openResult.ok) {
+      this.#sessions.delete(session);
       await session.close();
       return openResult;
     }
-    this.#sessions.add(session);
+    if (this.#closed) {
+      this.#sessions.delete(session);
+      await session.close();
+      return {
+        ok: false,
+        error: {
+          code: "unavailable",
+          message: "Muse adapter is closed",
+          retryable: false,
+        },
+      };
+    }
     return { ok: true, value: session };
   }
 
@@ -575,6 +588,7 @@ class MuseHarnessSession implements HarnessSession {
       environment: options.environment,
       requestTimeoutMs: options.requestTimeoutMs,
       onNotification: (method, params) => this.#handleNotification(method, params),
+      onNotificationError: (error, method) => this.#handleNotificationError(error, method),
       onServerRequest: (method, params) => this.#handleServerRequest(method, params),
       onExit: (info) => this.#handleProcessExit(info),
     });
@@ -701,7 +715,10 @@ class MuseHarnessSession implements HarnessSession {
           nativeTurnRef: this.#toNativeTurnRef(item.turnId),
           input: [],
           items: [],
-          outcome: { status: "succeeded" },
+          outcome: {
+            status: "unknown",
+            reason: "Historical turn outcome is unavailable from item list",
+          },
         };
         byTurn.set(item.turnId, turn);
       }
@@ -969,7 +986,7 @@ class MuseHarnessSession implements HarnessSession {
         const nativeTurnId = typeof params.turnId === "string" ? params.turnId : turn.nativeTurnId;
         const nativeTurnRef = nativeTurnId ? this.#toNativeTurnRef(nativeTurnId) : undefined;
         const outcome: TurnOutcome =
-          terminal === "cancelled" || turn.cancellationRequested
+          terminal === "cancelled"
             ? { status: "cancelled" }
             : terminal === "failed"
               ? {
@@ -1091,6 +1108,25 @@ class MuseHarnessSession implements HarnessSession {
   ): void {
     if (turn.settled) return;
     turn.settled = true;
+    const unfinishedOutcome: HostItemOutcome =
+      outcome.status === "failed"
+        ? { status: "failed", error: outcome.error }
+        : outcome.status === "cancelled"
+          ? { status: "cancelled", ...(outcome.reason ? { reason: outcome.reason } : {}) }
+          : { status: "succeeded" };
+    for (const entry of turn.items.values()) {
+      if (entry.completed) continue;
+      entry.completed = true;
+      const item =
+        entry.item.type === "agentMessage" || entry.item.type === "reasoning"
+          ? { ...entry.item, text: entry.text }
+          : entry.item.type === "commandExecution"
+            ? { ...entry.item, output: entry.text }
+            : entry.item;
+      const snapshot: HostItemSnapshot = { item, outcome: unfinishedOutcome };
+      turn.itemSnapshots.push(snapshot);
+      this.#emitEvent({ type: "item.completed", turnId: turn.hostTurnId, snapshot });
+    }
     this.#closePendingInteractionsForTurn(turn.hostTurnId, "cancelled");
     this.#activeTurn = null;
     if (nativeTurnRef) {
@@ -1108,6 +1144,22 @@ class MuseHarnessSession implements HarnessSession {
       outcome,
     });
     turn.resolveDone();
+  }
+
+  #handleNotificationError(error: unknown, method: string): void {
+    if (this.#closed || this.#faulted) return;
+    this.#faulted = true;
+    const harnessError: HarnessError = {
+      code: "protocolError",
+      message: `Failed to process MSP notification '${method}': ${error instanceof Error ? error.message : String(error)}`,
+      retryable: false,
+    };
+    const turn = this.#activeTurn;
+    if (turn) {
+      this.#settleTurn(turn, { status: "failed", error: harnessError });
+    }
+    this.#emitEvent({ type: "session.faulted", error: harnessError });
+    this.#outputs.end();
   }
 
   #closePendingInteractionsForTurn(
@@ -1450,11 +1502,11 @@ class MuseHarnessSession implements HarnessSession {
 
   async close(): Promise<void> {
     if (this.#closed) return;
-    this.#closed = true;
-    const sessionId = this.#sessionId;
     if (this.#activeTurn && !this.#activeTurn.settled) {
       this.#settleTurn(this.#activeTurn, { status: "cancelled", reason: "Session closed" });
     }
+    this.#closed = true;
+    const sessionId = this.#sessionId;
     if (sessionId && !this.#client.isClosed) {
       await this.#client
         .request("session/leave", { commandId: generateUuidV7(), sessionId }, 2_000)

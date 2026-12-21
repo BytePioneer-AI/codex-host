@@ -25,10 +25,10 @@
 | A3 | 检查 | 必做 | P0 | 受限 | `src/muse-adapter.ts` | 真实 `muse serve --provider echo` `initialize` + `model/list` | 支持 `purpose: "availability"`；`meta` 账号下非空模型目录待验证 |
 | A4 | 创建 Session | 必做 | P0 | 支持 | `src/muse-adapter.ts` | 真实 `muse serve --provider echo` `session/start` | 透传 `cwd` 与 `OpenSessionInput.environment` |
 | A5 | 执行 Turn | 必做 | P0 | 支持 | `src/muse-adapter.ts` | 真实 `muse serve --provider echo` `turn/start` → `item/delta` → `turn/completed` | 使用 UUIDv7 `commandId`，映射文本/推理/工具/压缩事件 |
-| A6 | 取消 | 必做 | P0 | 支持 | `src/muse-adapter.ts` | 单元测试 + `turn/cancel` / `turn/interrupt` | 仅取消当前活跃 Turn |
+| A6 | 取消 | 必做 | P0 | 支持 | `src/muse-adapter.ts` | 协议实现 `turn/cancel`（以原生终态为准），待补自动化用例 | 仅取消当前活跃 Turn |
 | A7 | 只读快照 | 必做 | P0 | 支持 | `src/muse-adapter.ts` | `readSnapshot()` + `session/read` / `view/page` 映射 | `no-session-log` 模式下返回当前内存回合快照 |
 | A8 | 持久身份 + resume | 必做 | P0 | 受限 | `src/muse-adapter.ts` | 协议实现 `session/resume`；真实持久化恢复待补验 | `echo` 持久模式与 `meta` 模式待进一步实测 |
-| A9 | 错误与并发 | 必做 | P0 | 支持 | `src/muse-adapter.ts`, `src/msp-client.ts` | 单元测试（忙碌返回 `sessionBusy`） | MSP `MspErrorDataKind` 映射到 `HarnessErrorCode` |
+| A9 | 错误与并发 | 必做 | P0 | 支持 | `src/muse-adapter.ts`, `src/msp-client.ts` | 协议实现（忙碌返回 `sessionBusy`），待补自动化用例 | MSP `MspErrorDataKind` 映射到 `HarnessErrorCode` |
 | A10 | 关闭 | 必做 | P0 | 支持 | `src/muse-adapter.ts`, `src/msp-client.ts` | 幂等 `close()`（`session/leave` + 子进程终止） | 清理 pending 请求与定时器 |
 | B1 | 切换 Model | 原生有则必做 | P1 | 待验证 | `src/muse-adapter.ts` | 协议映射 `session/setModel` | 需在 `meta` 非空模型目录下实测 |
 | B2 | 切换 Thinking | 原生有则必做 | P1 | 待验证 | `src/muse-adapter.ts` | 协议映射 `session/setReasoningEffort` | `none`..`ultra` 8 档 |

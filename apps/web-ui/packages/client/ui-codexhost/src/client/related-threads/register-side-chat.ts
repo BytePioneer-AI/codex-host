@@ -20,6 +20,7 @@ import {
   SIDE_CHAT_TAB_ID,
   SIDE_CHAT_TAB_KIND,
 } from "./related-threads-address.ts";
+import { SIDE_CHAT_MAX_QUOTE_CHARS } from "./SideChatComposer.tsx";
 import { RELATED_THREADS_LOCALE_NS } from "./related-threads-locales.ts";
 import { isEligibleLocalParent, type RelatedThreadsStore } from "./related-threads-store.ts";
 
@@ -143,6 +144,14 @@ export function registerSideChat(
       const parentId = typeof detail.sessionId === "string" ? detail.sessionId : "";
       const text = typeof detail.text === "string" ? detail.text.trim() : "";
       if (!isEligibleLocalParent(parentId) || text.length === 0) return;
+      if (text.length > SIDE_CHAT_MAX_QUOTE_CHARS) {
+        store.showNotice(
+          t("sidechat.composer.quoteTooLong", {
+            max: SIDE_CHAT_MAX_QUOTE_CHARS.toLocaleString(),
+          }),
+        );
+        return;
+      }
       store.enqueuePendingSideChatQuote(parentId, {
         id: randomUUID(),
         quote: {

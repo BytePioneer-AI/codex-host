@@ -313,11 +313,12 @@ export class RelatedThreadsStore {
     return this.pendingSideChatQuotes.get(parentId)?.[0] ?? null;
   }
 
-  clearPendingSideChatQuote(parentId: string, id: string): void {
+  /** Atomically claim one queued cross-pane quote so only a single Side Chat composer consumes it. */
+  claimPendingSideChatQuote(parentId: string, id: string): boolean {
     const current = this.pendingSideChatQuotes.get(parentId);
-    if (!current) return;
+    if (!current) return false;
     const next = current.filter((item) => item.id !== id);
-    if (next.length === current.length) return;
+    if (next.length === current.length) return false;
     if (next.length === 0) {
       this.pendingSideChatQuotes.delete(parentId);
     } else {
@@ -327,6 +328,7 @@ export class RelatedThreadsStore {
     if (listeners) {
       for (const listener of listeners) listener();
     }
+    return true;
   }
 
   subscribePendingSideChatQuote(parentId: string, listener: () => void): () => void {

@@ -88,6 +88,7 @@ export interface SideChatComposerProps {
   readonly onSubmit: (payload: SideChatComposerSubmitPayload) => Promise<boolean> | boolean;
   readonly onInterrupt?: () => Promise<void> | void;
   readonly incomingQuote?: SideChatPendingQuote | null;
+  readonly onClaimIncomingQuote?: (id: string) => boolean;
   readonly onIncomingQuoteHandled?: (id: string) => void;
   readonly onQuotesChange?: (quotes: readonly RelatedSideChatQuote[]) => void;
   readonly loadCatalog?: (signal?: AbortSignal) => Promise<SideChatModelCatalog>;
@@ -296,6 +297,7 @@ export function SideChatComposer({
   onSubmit,
   onInterrupt,
   incomingQuote,
+  onClaimIncomingQuote,
   onIncomingQuoteHandled,
   onQuotesChange,
   loadCatalog = loadSideChatModelCatalog,
@@ -364,6 +366,7 @@ export function SideChatComposer({
 
   useEffect(() => {
     if (!incomingQuote || incomingQuote.id === handledIncomingQuoteRef.current || locked) return;
+    if (onClaimIncomingQuote && !onClaimIncomingQuote(incomingQuote.id)) return;
     handledIncomingQuoteRef.current = incomingQuote.id;
     const trimmedText = incomingQuote.quote.text.trim();
     const trimmedSource = incomingQuote.quote.source?.trim();
@@ -410,7 +413,7 @@ export function SideChatComposer({
     setValidationError(null);
     textareaRef.current?.focus({ preventScroll: true });
     onIncomingQuoteHandled?.(incomingQuote.id);
-  }, [incomingQuote, locked, onIncomingQuoteHandled, t]);
+  }, [incomingQuote, locked, onClaimIncomingQuote, onIncomingQuoteHandled, t]);
 
   const quoteCardLabels = useMemo<ResponseAnnotationLabels>(
     () => ({

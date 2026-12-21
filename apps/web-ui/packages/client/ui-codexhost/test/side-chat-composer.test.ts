@@ -536,14 +536,14 @@ describe("Independent Side Chat vs read-only Subagents tab navigation", () => {
     // Both quotes stay queued in FIFO order until consumed.
     expect(store.getPendingSideChatQuote("parent-1")?.id).toBe("q1");
 
-    store.clearPendingSideChatQuote("parent-1", "q1");
+    expect(store.claimPendingSideChatQuote("parent-1", "q1")).toBe(true);
     expect(store.getPendingSideChatQuote("parent-1")?.id).toBe("q2");
 
-    // Clearing an already-consumed id must not drop the remaining quote.
-    store.clearPendingSideChatQuote("parent-1", "q1");
+    // A second composer or stale retry must not claim an already-consumed id.
+    expect(store.claimPendingSideChatQuote("parent-1", "q1")).toBe(false);
     expect(store.getPendingSideChatQuote("parent-1")?.id).toBe("q2");
 
-    store.clearPendingSideChatQuote("parent-1", "q2");
+    expect(store.claimPendingSideChatQuote("parent-1", "q2")).toBe(true);
     expect(store.getPendingSideChatQuote("parent-1")).toBeNull();
 
     unsubscribe();

@@ -528,9 +528,7 @@ function NewSideChatView({
         errorMessage={errorMessage}
         onDismissError={() => setErrorMessage(null)}
         incomingQuote={pendingQuote}
-        onIncomingQuoteHandled={(id) => {
-          store.clearPendingSideChatQuote(sessionId, id);
-        }}
+        onClaimIncomingQuote={(id) => store.claimPendingSideChatQuote(sessionId, id)}
         onSubmit={handleSubmit}
         t={t}
       />

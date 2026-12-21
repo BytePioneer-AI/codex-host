@@ -8,6 +8,8 @@ import androidx.core.app.NotificationManagerCompat
 import ai.bytepioneer.codexhost.android.core.DirectEvent
 import ai.bytepioneer.codexhost.android.core.HttpNetworkPins
 import ai.bytepioneer.codexhost.android.core.NotificationPolicy
+import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.RelayClientCertificateStore
 import java.util.concurrent.ConcurrentHashMap
 
 internal object TaskNotifications {
@@ -31,6 +33,7 @@ internal object TaskNotifications {
         private set
 
     val httpNetworks = HttpNetworkPins<Network>()
+    val relayClientCertificates = RelayClientCertificateStore<RelayClientCertificate>()
     private val invalidated = ConcurrentHashMap.newKeySet<String>()
 
     fun activeNetwork(context: Context): Network? =
@@ -58,9 +61,27 @@ internal object TaskNotifications {
         follow(context, current)
     }
 
+    fun rememberClientCertificate(
+        context: Context,
+        id: String,
+        relayOrigin: Origin,
+        identity: RelayClientCertificate,
+    ) {
+        relayClientCertificates.remember(id, relayOrigin, identity)
+        val target = NotificationPolicy.target(
+            current?.takeIf { it == id },
+            enabled(context),
+            NotificationManagerCompat.from(context).areNotificationsEnabled(),
+        )
+        if (target != null && !needsConfirmation(context) && !isInvalid(target)) {
+            DirectNotificationService.start(context, target)
+        }
+    }
+
     fun forget(id: String) {
         invalidated.remove(id)
         httpNetworks.forget(id)
+        relayClientCertificates.forget(id)
         if (current == id) current = null
     }
 

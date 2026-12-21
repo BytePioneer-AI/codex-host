@@ -64,11 +64,11 @@ internal class RelayV2EventSession private constructor(
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 runCatching { webSocket.close(NORMAL_CLOSE_CODE, null) }
-                terminate(classifyCloseCode(code))
+                terminate(classifyCloseCode(code, clientHelloSent = phase != Phase.AWAITING_PAIRED))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                terminate(classifyCloseCode(code))
+                terminate(classifyCloseCode(code, clientHelloSent = phase != Phase.AWAITING_PAIRED))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -316,8 +316,9 @@ internal class RelayV2EventSession private constructor(
             maxWsTextBytes = maxWsTextBytes,
         ).also { it.attach(client, request) }
 
-        fun classifyCloseCode(code: Int): RelayV2Termination = when (code) {
-            CLOSE_UNAUTHORIZED -> RelayV2Termination.INVALID_AUTH
+        fun classifyCloseCode(code: Int, clientHelloSent: Boolean = true): RelayV2Termination = when (code) {
+            CLOSE_UNAUTHORIZED ->
+                if (clientHelloSent) RelayV2Termination.INVALID_AUTH else RelayV2Termination.STOP
             CLOSE_FORBIDDEN -> RelayV2Termination.STOP
             else -> RelayV2Termination.RETRY
         }

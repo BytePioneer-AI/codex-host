@@ -14,14 +14,18 @@ import androidx.core.content.ContextCompat
 import ai.bytepioneer.codexhost.android.core.DirectEvent
 import ai.bytepioneer.codexhost.android.core.DirectEvents
 import ai.bytepioneer.codexhost.android.core.Origin
+import ai.bytepioneer.codexhost.android.core.RelayClientKeyManager
 import ai.bytepioneer.codexhost.android.core.RelayV2EventListener
 import ai.bytepioneer.codexhost.android.core.RelayV2EventSession
 import ai.bytepioneer.codexhost.android.core.RelayV2Profile
 import ai.bytepioneer.codexhost.android.core.RelayV2Termination
 import ai.bytepioneer.codexhost.android.core.SpkiPinVerifier
+import ai.bytepioneer.codexhost.android.core.systemDefaultTrustManager
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManager
 import okhttp3.*
 
 internal class DirectNotificationService : Service() {
@@ -134,16 +138,31 @@ internal class DirectNotificationService : Service() {
             val relayOrigin = SpkiPinVerifier.parseTlsOrigin(relayV2.relayUrl)
                 ?.takeIf { it.secure }
                 ?: return finishListening(R.string.notify_failed)
-            val pin = relayV2.pin
-            if (pin != null) {
-                if (!SpkiPinVerifier.isValidPin(pin)) return finishListening(R.string.notify_failed)
-                val trustManager = SpkiPinVerifier.createPinnedTrustManager(pin)
+            val rawPin = relayV2.pin
+            if (rawPin != null && !SpkiPinVerifier.isValidPin(rawPin)) {
+                return finishListening(R.string.notify_failed)
+            }
+            val pin = rawPin?.takeIf { SpkiPinVerifier.allowsCustomPinTrust(relayOrigin) }
+            val clientCert = TaskNotifications.relayClientCertificates.get(id, relayOrigin)
+            if (pin != null || clientCert != null) {
+                val trustManager = if (pin != null) {
+                    SpkiPinVerifier.createPinnedTrustManager(pin)
+                } else {
+                    runCatching { systemDefaultTrustManager() }.getOrNull()
+                        ?: return finishListening(R.string.notify_failed)
+                }
+                val keyManagers = clientCert?.let {
+                    arrayOf<KeyManager>(RelayClientKeyManager(relayOrigin, it.privateKey, it.chain))
+                }
                 val sslContext = runCatching {
-                    SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), null) }
+                    SSLContext.getInstance("TLS").apply {
+                        init(keyManagers, arrayOf<TrustManager>(trustManager), null)
+                    }
                 }.getOrNull() ?: return finishListening(R.string.notify_failed)
-                builder
-                    .sslSocketFactory(sslContext.socketFactory, trustManager)
-                    .hostnameVerifier(SpkiPinVerifier.createPinnedHostnameVerifier(relayOrigin, pin))
+                builder.sslSocketFactory(sslContext.socketFactory, trustManager)
+                if (pin != null) {
+                    builder.hostnameVerifier(SpkiPinVerifier.createPinnedHostnameVerifier(relayOrigin, pin))
+                }
             }
         } else {
             val origin = Origin.parse(profile.origin) ?: return finishListening(R.string.notify_failed)

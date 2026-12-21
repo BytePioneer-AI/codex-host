@@ -14,6 +14,7 @@ internal class NotificationBridge(
     private val pageVisible: () -> Boolean,
 ) {
     private var deliveryId: String? = null
+    val hasPendingDelivery: Boolean get() = deliveryId != null
     var supportsReceipt = false
         private set
     private var port: JavaScriptReplyProxy? = null
@@ -38,6 +39,7 @@ internal class NotificationBridge(
     }
 
     fun reset() {
+        deliveryId = null
         port = null
         supportsReceipt = false
         target = null
@@ -59,11 +61,20 @@ internal class NotificationBridge(
         val destination = destination(intent) ?: return false
         val listener = port ?: return false
         if (!pageVisible() || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
-        val message = if (supportsReceipt) "click:${beginDelivery(intent)}:$destination" else destination
-        return runCatching { listener.postMessage(message) }.isSuccess
+        val id = if (supportsReceipt) beginDelivery(intent) else null
+        val message = if (id != null) "click:$id:$destination" else destination
+        return runCatching { listener.postMessage(message) }
+            .onFailure { if (id != null && deliveryId == id) deliveryId = null }
+            .isSuccess
     }
 
-    fun install(view: WebView, origin: Origin, current: () -> Boolean, received: () -> Unit) {
+    fun install(
+        view: WebView,
+        origin: Origin,
+        current: () -> Boolean,
+        received: () -> Unit,
+        onListen: () -> Unit = {},
+    ) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         WebViewCompat.addWebMessageListener(
             view, "__codexhostAndroidNotifications", setOf(origin.address),
@@ -73,7 +84,10 @@ internal class NotificationBridge(
             ) return@addWebMessageListener
             when (val data = message.data.orEmpty()) {
                 "receipts:v2" -> supportsReceipt = true
-                "listen" -> port = proxy
+                "listen" -> {
+                    port = proxy
+                    onListen()
+                }
                 "unlisten" -> port = null
                 "settings" -> if (view.hasWindowFocus() && pageVisible()) activity.showNotificationSettings()
                 else -> {

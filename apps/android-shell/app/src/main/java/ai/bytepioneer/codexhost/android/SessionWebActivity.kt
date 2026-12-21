@@ -372,6 +372,15 @@ internal class SessionWebActivity : NativeActivity() {
         intent.removeExtra(DirectNotificationService.ROOM)
     }
 
+    /** Delivers pending Relay v2 notification clicks strictly via the local WebView bridge after E2EE boot. */
+    private fun deliverPendingRelayNotification() {
+        if (activeRelayV2 == null || intent.data?.scheme != "codexhost") return
+        if (notifications.hasPendingDelivery) return
+        if (notifications.open(intent) && !notifications.supportsReceipt) {
+            clearNotificationTarget()
+        }
+    }
+
     private fun switchToHost(targetId: String) {
         switcherSheet.dismiss()
         if (targetId == id && !revoked && !failed) {
@@ -492,22 +501,13 @@ internal class SessionWebActivity : NativeActivity() {
                 }
                 if (!isOnline()) return@launch showError(R.string.offline, retryOnNetwork = true)
                 val browser = web ?: createWebView(selected, relayV2, relayOrigin)
-                val notificationSession = intent.getStringExtra(DirectNotificationService.SESSION)
-                val notificationRoom = intent.getStringExtra(DirectNotificationService.ROOM)
-                val notificationDelivery = notifications.beginDelivery(intent)
-                val targetUrl = relayV2?.buildUrl(
-                    selected,
-                    key = token,
-                    name = stored.profile.name,
-                    session = notificationSession,
-                    room = notificationRoom,
-                    notificationClick = notificationDelivery,
-                ) ?: ai.bytepioneer.codexhost.android.core.DirectEvents.destination(
-                    selected,
-                    notificationSession,
-                    notificationRoom,
-                    notificationDelivery,
-                ).toString()
+                val targetUrl = relayV2?.buildUrl(selected, key = token, name = stored.profile.name)
+                    ?: ai.bytepioneer.codexhost.android.core.DirectEvents.destination(
+                        selected,
+                        intent.getStringExtra(DirectNotificationService.SESSION),
+                        intent.getStringExtra(DirectNotificationService.ROOM),
+                        notifications.beginDelivery(intent),
+                    ).toString()
                 browser.loadUrl(targetUrl)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -543,7 +543,13 @@ internal class SessionWebActivity : NativeActivity() {
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(true)
         }
-        notifications.install(view, selected, { web === view }, ::clearNotificationTarget)
+        notifications.install(
+            view,
+            selected,
+            { web === view },
+            ::clearNotificationTarget,
+            onListen = ::deliverPendingRelayNotification,
+        )
         view.addJavascriptInterface(AndroidHostSwitcherBridge(view, themeGeneration), BRIDGE_NAME)
         view.webViewClient = SessionClient(selected, relayV2, relayOrigin, themeGeneration)
         view.webChromeClient = object : WebChromeClient() {
@@ -658,6 +664,7 @@ internal class SessionWebActivity : NativeActivity() {
             view.isVisible = true
             if (!opened && !switcherSheet.isShowing) view.requestFocus()
             notifications.refresh()
+            deliverPendingRelayNotification()
             revealWebViewOverCover()
             chromeThemeState.onPageCommitVisible(themeGeneration)?.let(::applyWebChromeTheme)
             if (!themeSyncScriptInstalled || !chromeThemeState.hasAppliedTheme) {
@@ -682,8 +689,10 @@ internal class SessionWebActivity : NativeActivity() {
 
         override fun onPageFinished(view: WebView, url: String) {
             if (web !== view || failed || !opened || Origin.parse(url) != selected) return
-            // Legacy pages only acknowledge delivery by finishing the target URL.
-            if (!notifications.supportsReceipt && intent.data?.scheme == "codexhost") clearNotificationTarget()
+            // Legacy direct pages only acknowledge delivery by finishing the target URL.
+            if (relayV2 == null && !notifications.supportsReceipt && intent.data?.scheme == "codexhost") {
+                clearNotificationTarget()
+            }
             if (pageFinishedAtMillis == null) {
                 pageFinishedAtMillis = SystemClock.elapsedRealtime()
             }
@@ -748,6 +757,14 @@ internal class SessionWebActivity : NativeActivity() {
                     // Unlike cancel(), ignore() lets the user retry without restarting the app.
                     request.ignore()
                 } else {
+                    relayOrigin?.let { origin ->
+                        TaskNotifications.rememberClientCertificate(
+                            this@SessionWebActivity,
+                            id,
+                            origin,
+                            identity,
+                        )
+                    }
                     request.proceed(identity.privateKey, identity.chain)
                 }
             }

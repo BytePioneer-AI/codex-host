@@ -63,29 +63,5 @@ class HostProfileTest {
             "https://app.chost.dev/#v=2&relay=https%3A%2F%2Fws.chost.dev&host=$hostA&key=secretA&pin=$pin&name=Work%20Mac",
             bootUrl,
         )
-
-        val sessionDeepLink = profileA.relayV2!!.buildUrl(
-            linkA.origin,
-            key = "secretA",
-            name = "Work Mac",
-            session = "sess-1&x=2",
-            notificationClick = "click-9",
-        )
-        assertEquals(
-            "https://app.chost.dev/?session=sess-1%26x%3D2&notificationClick=click-9#v=2&relay=https%3A%2F%2Fws.chost.dev&host=$hostA&key=secretA&pin=$pin&name=Work%20Mac",
-            sessionDeepLink,
-        )
-
-        val roomDeepLink = profileA.relayV2!!.copy(entryPath = "/sub").buildUrl(
-            linkA.origin,
-            key = "secretA",
-            session = "ignored-session",
-            room = "room-7",
-            notificationClick = "click-10",
-        )
-        assertEquals(
-            "https://app.chost.dev/sub/?room=room-7&notificationClick=click-10#v=2&relay=https%3A%2F%2Fws.chost.dev&host=$hostA&key=secretA&pin=$pin",
-            roomDeepLink,
-        )
     }
 }

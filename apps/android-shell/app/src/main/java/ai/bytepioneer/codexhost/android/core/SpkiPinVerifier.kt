@@ -8,9 +8,16 @@ import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.X509TrustManager
 
 internal object SpkiPinVerifier {
+    private const val OFFICIAL_RELAY_V2_HOST = "ws.chost.dev"
     private val PIN_PATTERN = Regex("^[A-Za-z0-9_-]{43}$")
 
     fun isValidPin(pin: String): Boolean = PIN_PATTERN.matches(pin)
+
+    /** Official relay endpoints always rely on platform CA verification rather than custom SPKI pin trust. */
+    fun allowsCustomPinTrust(relayOrigin: Origin?): Boolean =
+        relayOrigin != null &&
+            relayOrigin.secure &&
+            !relayOrigin.url.host.equals(OFFICIAL_RELAY_V2_HOST, ignoreCase = true)
 
     fun computePin(certificate: X509Certificate): String =
         computePinFromSpki(certificate.publicKey.encoded)
@@ -42,6 +49,7 @@ internal object SpkiPinVerifier {
                 if (!matches(leaf, expectedPin)) {
                     throw CertificateException("Server certificate SPKI pin mismatch")
                 }
+                leaf.checkValidity()
             }
 
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
@@ -49,7 +57,9 @@ internal object SpkiPinVerifier {
     }
 
     fun createPinnedHostnameVerifier(expectedOrigin: Origin, expectedPin: String): HostnameVerifier {
-        require(expectedOrigin.secure) { "SPKI pinning requires an HTTPS/WSS origin" }
+        require(allowsCustomPinTrust(expectedOrigin)) {
+            "SPKI pinning is only supported for non-official HTTPS/WSS origins"
+        }
         require(isValidPin(expectedPin)) { "Invalid SPKI pin" }
         return HostnameVerifier { hostname, session ->
             val hostMatches = hostname.equals(expectedOrigin.url.host, ignoreCase = true) ||
@@ -77,7 +87,7 @@ internal object SpkiPinVerifier {
         relayOrigin: Origin?,
         expectedPin: String?,
     ): Boolean {
-        if (relayOrigin == null || expectedPin == null) return false
+        if (!allowsCustomPinTrust(relayOrigin) || expectedPin == null) return false
         val errorOrigin = parseTlsOrigin(errorUrl) ?: return false
         if (errorOrigin != relayOrigin) return false
         return matches(certificate, expectedPin)

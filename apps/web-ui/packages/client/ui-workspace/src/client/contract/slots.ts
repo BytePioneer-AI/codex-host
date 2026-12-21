@@ -146,7 +146,7 @@ export interface SidebarGroupMemberItem {
   /** Earlier Threads previously bound to this seat before reset/rebind, most recent last. */
   readonly formerThreadIds?: readonly SessionId[] | undefined;
   readonly displayName: string;
-  /** Only local Threads can be opened natively; remote members stay listed but disabled. */
+  /** Whether this member Thread can be opened from the Web sidebar (false for offline uncached or transitive foreign-peer members). */
   readonly openable: boolean;
   readonly remote?:
     | {

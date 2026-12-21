@@ -120,8 +120,10 @@
   --dsh-frame-top-clearance: max(0px, calc(var(--codexhost-surface-titlebar-height, 0px) - 20px));
 }
 
-/* Native Codex Desktop sidebar embedded Group Chats section — aligned to Codex's native
-   `置顶` / `项目` section heading (25px height, 50% muted label, no divider line) and 30px thread rows. */
+/* Native Codex Desktop sidebar embedded Group Chats section. The heading shares the workspace
+   sections' token-driven typography (--dsw-font-s-14 size, tertiary label, --dsw-tracking-ui
+   spacing), so all sidebar section headings read as one list of peers; the sidebar shell owns
+   the text face. 25px heading height, no divider line, 30px thread rows. */
 .sidebarHost {
   width: 100%;
   padding: 0 8px;
@@ -129,7 +131,6 @@
   border-bottom: 0;
   background: transparent;
   color: var(--dsw-alias-label-primary);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 .sidebarHeading {
@@ -137,14 +138,11 @@
   padding: 2px 8px;
   gap: 5px;
   border-radius: 8px;
-  font-size: 14px;
+  font-size: var(--dsw-font-s-14-font-size);
   font-weight: 500;
-  line-height: 21px;
-  color: rgba(26, 28, 31, 0.5);
-}
-
-:global(body[data-ds-dark-theme]) .sidebarHeading {
-  color: rgba(255, 255, 255, 0.5);
+  line-height: 20px;
+  letter-spacing: var(--dsw-tracking-ui, 0em);
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .sidebarHeading:hover {

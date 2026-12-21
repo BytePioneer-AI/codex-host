@@ -344,11 +344,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     if (result.ok) {
       this.markRestored([sessionId], requestSeq);
       if (requestSeq === this.archiveRequestSeq) {
-        this.markRestored(
-          this.archivedSessionIds.filter((id) => !result.value.archivedSessionIds.includes(id)),
-          requestSeq,
-        );
-        this.installArchived(result.value.archivedSessionIds);
+        this.installArchivedRecordingRestores(result.value.archivedSessionIds, requestSeq);
       }
     }
     return result;
@@ -427,11 +423,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.pinnedWorkspaceRequestSeq++;
     this.canStartProjectless = baseline.canStartProjectless === true;
     this.installViews(baseline.items);
-    this.markRestored(
-      this.archivedSessionIds.filter((id) => !baseline.archivedSessionIds.includes(id)),
-      archiveSeq,
-    );
-    this.installArchived(baseline.archivedSessionIds);
+    this.installArchivedRecordingRestores(baseline.archivedSessionIds, archiveSeq);
     this.installPinned(baseline.pinnedSessionIds);
     this.installPinnedWorkspaces(baseline.pinnedWorkspaceIds ?? []);
     this.threadSections = baseline.threadSections ?? [];
@@ -516,11 +508,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
    */
   replaceArchived(archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"]): void {
     const archiveSeq = ++this.archiveRequestSeq;
-    this.markRestored(
-      this.archivedSessionIds.filter((id) => !archivedSessionIds.includes(id)),
-      archiveSeq,
-    );
-    this.installArchived(archivedSessionIds);
+    this.installArchivedRecordingRestores(archivedSessionIds, archiveSeq);
   }
 
   /**
@@ -612,6 +600,22 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       phase: this.phase,
       error: this.error,
     };
+  }
+
+  /**
+   * Install a complete archived Session set and record, at `archiveSeq`, every Session
+   * the replacement restores so a stale tree merge skips it.
+   */
+  private installArchivedRecordingRestores(
+    archivedSessionIds: WorkspaceArchiveValue["archivedSessionIds"],
+    archiveSeq: number,
+  ): void {
+    const next = new Set(archivedSessionIds);
+    this.markRestored(
+      this.archivedSessionIds.filter((id) => !next.has(id)),
+      archiveSeq,
+    );
+    this.installArchived(archivedSessionIds);
   }
 
   private markRestored(

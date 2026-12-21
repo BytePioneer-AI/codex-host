@@ -23,6 +23,7 @@
     "packages/adapters/minimax-code",
     "packages/adapters/zcode",
     "packages/adapters/copilot",
+    "packages/adapters/muse",
     "packages/adapters/codex-usage"
   ],
   "runtimePackages": [

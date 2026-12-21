@@ -287,6 +287,47 @@ it("resumes an imported conversation only in its native workspace even when ping
   }
 });
 
+it("matches idle summaries to logical steps across streamed updates and numbering resets", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
+  try {
+    const id = randomUUID();
+    const file = transcriptPath(home, id);
+    await mkdir(dirname(file), { recursive: true });
+    const db = new DatabaseSync(join(home, ".gemini", "antigravity", "conversation_summaries.db"));
+    try {
+      db.exec(
+        "CREATE TABLE conversation_summaries(conversation_id,title,last_modified_time,workspace_uris,status,not_fully_idle,project_id,parent_conversation_id,killed,step_count)",
+      );
+      db.prepare(
+        "INSERT INTO conversation_summaries VALUES (?, 'test', ?, '[]', 'CASCADE_RUN_STATUS_IDLE', 0, ?, NULL, 0, 3)",
+      ).run(id, Date.now(), randomUUID());
+      const client = await connect(home, home, id);
+      const input = { type: "USER_INPUT", source: "USER_EXPLICIT" };
+      const model = { type: "PLANNER_RESPONSE", source: "MODEL", step_index: 1 };
+      for (const step_index of [2, 0]) {
+        const rows = [
+          { ...input, step_index: 0, content: "first" },
+          { ...model, status: "RUNNING" },
+          { ...model, status: "DONE", content: "answer" },
+          { ...input, step_index, content: "last" },
+        ];
+        await writeFile(file, rows.map((row) => JSON.stringify(row)).join("\n"));
+        db.exec("UPDATE conversation_summaries SET step_count=2");
+        expect((await client.history(id, home)).map((turn) => turn.text)).toEqual(["first"]);
+        db.exec("UPDATE conversation_summaries SET step_count=3");
+        expect((await client.history(id, home)).map((turn) => turn.text)).toEqual([
+          "first",
+          "last",
+        ]);
+      }
+    } finally {
+      db.close();
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 it("restores visible messages and preserves the live turn key on a fresh read", async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), "agd-import-")));
   try {

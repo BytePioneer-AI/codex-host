@@ -67,6 +67,7 @@ function startSidecar(
   onCreate?: () => Promise<void>,
   onFollow?: () => Promise<void>,
   send?: Awaited<ReturnType<typeof localHub>>,
+  executor = "helium",
 ) {
   requests.length = 0;
   return serve(
@@ -134,7 +135,7 @@ function startSidecar(
             experiments: [
               {
                 keyString: "orchestrator-model-roles",
-                string: JSON.stringify({ orchestrators: ["opus"], executors: ["helium"] }),
+                string: JSON.stringify({ orchestrators: ["opus"], executors: [executor] }),
               },
             ],
           },
@@ -327,6 +328,28 @@ it("filters the planner menu and sends Desktop's plan and execution models in on
     },
   ]);
   expect(await readdir(join(dataRoot(home), "unpaired"))).toEqual([]);
+});
+
+it("keeps the Orchestrator but uses one agent when both roles share a model", async () => {
+  await close();
+  close = await startSidecar(undefined, undefined, undefined, "opus");
+  const client = await connect(home, home);
+  const { conversationId: cascadeId } = await client.start(
+    { cwd: home, text: "test", model: "orchestrator", planner: "opus-low" },
+    AbortSignal.timeout(3000),
+  );
+  expect(requests).toMatchObject([
+    { method: "StartCascade", body: { cascadeId, requestedModel: "orch" } },
+    {
+      method: "SendUserCascadeMessage",
+      body: {
+        cascadeId,
+        cascadeConfig: { plannerConfig: { planModel: "planner" } },
+        customAgentSpec: { builtinAgent: { defaultAgent: { planExecute: false } } },
+      },
+    },
+  ]);
+  expect(requests[1]).not.toHaveProperty("body.cascadeConfig.plannerConfig.planExecuteConfig");
 });
 
 it("passes concrete IDs through both agentapi commands and rejects malformed IDs", async () => {

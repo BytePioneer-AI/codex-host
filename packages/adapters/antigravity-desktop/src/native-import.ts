@@ -161,7 +161,8 @@ async function readHistory(home: string, id: string, snapshot: boolean): Promise
     let turn: DesktopTurn | undefined;
     let hasReceipt = false;
     let pending: "input" | "active" | undefined;
-    let steps = 0;
+    let earlierSteps = 0;
+    const turnSteps = new Set<number>();
     const occurrences = new Map<string, number>();
     let prompts: Awaited<ReturnType<typeof savedPrompts>> | undefined;
     let freshTools = toolNames();
@@ -186,9 +187,17 @@ async function readHistory(home: string, id: string, snapshot: boolean): Promise
         const s = JSON.parse(line);
         const raw = typeof s.content === "string" ? s.content : "";
         if (!Number.isSafeInteger(s.step_index)) throw new Error("Invalid transcript index");
-        steps++;
         const system = s.type === "SYSTEM_MESSAGE" && s.source === "SYSTEM";
-        if (system || (s.type === "USER_INPUT" && s.source === "USER_EXPLICIT")) {
+        const user = s.type === "USER_INPUT" && s.source === "USER_EXPLICIT";
+        if (snapshot) {
+          // Stream updates share a logical index. Desktop may restart numbering on a new input.
+          if (user || (system && s.step_index === 0)) {
+            earlierSteps += turnSteps.size;
+            turnSteps.clear();
+          }
+          turnSteps.add(s.step_index);
+        }
+        if (system || user) {
           const wrapper = system
             ? /<SYSTEM_MESSAGE>\r?\n?([\s\S]*?)\r?\n?<\/SYSTEM_MESSAGE>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u
             : /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>(?=\s*(?:<ADDITIONAL_METADATA>|<USER_SETTINGS_CHANGE>|$))/u;
@@ -283,7 +292,7 @@ async function readHistory(home: string, id: string, snapshot: boolean): Promise
         if (
           row?.status === "CASCADE_RUN_STATUS_IDLE" &&
           row.not_fully_idle === 0 &&
-          row.step_count === steps
+          row.step_count === earlierSteps + turnSteps.size
         )
           return turns;
       }

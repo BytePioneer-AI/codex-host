@@ -278,6 +278,7 @@ export async function sendHubTurn(
   const requestedModel = planner ? coordinator : planModel;
   if (!inherit && (!planModel || !requestedModel || (planner && !executor)))
     throw new Error("Unavailable Desktop model selection.");
+  // Desktop 2.42 keeps the coordinator but uses a single agent when both roles share a model.
   const separate = !!planner && planModel !== executor;
   const cascadeConfig = inherit
     ? {}

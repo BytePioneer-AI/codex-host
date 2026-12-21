@@ -255,6 +255,8 @@ export async function serve(
             dispatch,
           )
         : await api(
+            // agentapi stops parsing flags at the first positional argument.
+            // The recipient already protects a follow-up body starting with "-".
             conversationId
               ? ["send-message", "--as-user", ...model, conversationId, prompt]
               : [

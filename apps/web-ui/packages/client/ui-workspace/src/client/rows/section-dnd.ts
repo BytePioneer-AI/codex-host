@@ -10,7 +10,7 @@ import { createSnapshotStore } from "@deepseek-ai/dsh-client-store";
 import type { WorkspaceThreadSection } from "@deepseek-ai/dsh-api-workspace-controller/types";
 import type { HostObservable } from "@deepseek-ai/dsh-client-ui-slots";
 import type { SessionId } from "@deepseek-ai/dsh-session/types";
-import type { ArchivedFilter } from "../tree.ts";
+import { orderByRecency, type ArchivedFilter, type SessionOrderBy } from "../tree.ts";
 
 /** Reserved built-in Pinned section ID in the native app-server protocol. */
 export const PINNED_THREAD_SECTION_ID = "01984de2-8f74-7c91-a3b2-5c5e937cf318";
@@ -239,6 +239,35 @@ export function canCommitSectionDrop(input: {
 }
 
 /**
+ * Project a custom section's member IDs for sidebar display without mutating `threadIds`.
+ * `manual` preserves the native order verbatim; `updated` sorts by subtree recency
+ * descending via `orderByRecency`.
+ */
+export function orderSectionThreadIds(
+  threadIds: readonly SessionId[],
+  orderBy: SessionOrderBy,
+  summaries: SessionListState["byId"],
+): readonly SessionId[] {
+  return orderBy === "updated" ? orderByRecency(threadIds, summaries) : threadIds;
+}
+
+/**
+ * Normalize a section drag target for the active sort mode.
+ * Under `updated` ordering, same-section targets are blocked (`null`) and
+ * cross-section row targets collapse to the destination section container
+ * (`section-end`) so hover feedback and drops match the recency-sorted result.
+ */
+export function normalizeSectionDropTarget(
+  source: SectionDragSource,
+  target: SectionDropTarget,
+  orderBy: SessionOrderBy = "manual",
+): SectionDropTarget | null {
+  if (orderBy !== "updated" || target.kind === "unsectioned") return target;
+  if (source.sourceSectionId === target.sectionId) return null;
+  return { kind: "section-end", sectionId: target.sectionId };
+}
+
+/**
  * Resolve a validated sidebar drop into a single authoritative section-move payload,
  * or `null` when the drop is invalid or results in no position change.
  */
@@ -247,8 +276,12 @@ export function resolveSectionDropMove(
   target: SectionDropTarget,
   sections: readonly WorkspaceThreadSection[],
   visibleSectionRows?: ReadonlyMap<string, readonly SessionId[]>,
+  orderBy: SessionOrderBy = "manual",
 ): SectionMovePayload | null {
-  if (target.kind === "unsectioned") {
+  const resolvedTarget = normalizeSectionDropTarget(source, target, orderBy);
+  if (resolvedTarget === null) return null;
+
+  if (resolvedTarget.kind === "unsectioned") {
     const section = sections.find((candidate) => candidate.id === source.sourceSectionId);
     if (
       section === undefined ||
@@ -260,10 +293,10 @@ export function resolveSectionDropMove(
     return { sessionId: source.sessionId, sectionId: null, expectedSourceSectionId: section.id };
   }
 
-  const section = sections.find((candidate) => candidate.id === target.sectionId);
+  const section = sections.find((candidate) => candidate.id === resolvedTarget.sectionId);
   if (section === undefined || !isManageableCustomSection(section)) return null;
 
-  if (target.kind === "section-end") {
+  if (resolvedTarget.kind === "section-end") {
     if (
       source.sourceSectionId === section.id &&
       section.threadIds.length > 0 &&
@@ -278,14 +311,14 @@ export function resolveSectionDropMove(
     };
   }
 
-  if (target.targetSessionId === source.sessionId) return null;
-  if (!section.threadIds.includes(target.targetSessionId)) return null;
+  if (resolvedTarget.targetSessionId === source.sessionId) return null;
+  if (!section.threadIds.includes(resolvedTarget.targetSessionId)) return null;
 
   const visibleIds = visibleSectionRows?.get(section.id) ?? section.threadIds;
-  const targetIndex = visibleIds.indexOf(target.targetSessionId);
+  const targetIndex = visibleIds.indexOf(resolvedTarget.targetSessionId);
   if (targetIndex === -1) return null;
 
-  if (target.half === "before") {
+  if (resolvedTarget.half === "before") {
     if (source.sourceSectionId === section.id) {
       const sourceIndex = visibleIds.indexOf(source.sessionId);
       if (sourceIndex !== -1 && targetIndex === sourceIndex + 1) return null;
@@ -293,7 +326,7 @@ export function resolveSectionDropMove(
     return {
       sessionId: source.sessionId,
       sectionId: section.id,
-      beforeSessionId: target.targetSessionId,
+      beforeSessionId: resolvedTarget.targetSessionId,
     };
   }
 
@@ -337,7 +370,9 @@ export function resolveSectionStepMove(
   direction: "up" | "down",
   section: WorkspaceThreadSection,
   visibleIds: readonly SessionId[],
+  orderBy: SessionOrderBy = "manual",
 ): SectionMovePayload | null {
+  if (orderBy === "updated") return null;
   if (!isManageableCustomSection(section)) return null;
   const index = visibleIds.indexOf(sessionId);
   if (index === -1) return null;

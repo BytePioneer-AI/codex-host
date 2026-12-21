@@ -6,13 +6,21 @@ import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { WebRelayV2Node, WebRelayV2NodeStatus } from "@codexhost/shared-contracts";
-import { normalizeRelayV2BaseUrl, OFFICIAL_RELAY_V2_URL } from "./links.ts";
+import {
+  createDirectConnectionOptions,
+  isEnvProxyActiveForUrl,
+  normalizeRelayV2BaseUrl,
+  OFFICIAL_RELAY_V2_URL,
+  type RelayV2TransportMode,
+} from "./links.ts";
 
-const DEFAULT_NODES_TIMEOUT_MS = 3_000;
-const DEFAULT_PROBE_TIMEOUT_MS = 2_500;
+export { isEnvProxyActiveForUrl, type RelayV2TransportMode };
+
+const DEFAULT_NODES_TIMEOUT_MS = 8_000;
+const DEFAULT_PROBE_TIMEOUT_MS = 8_000;
 const DEFAULT_PROBE_COUNT = 2;
 const DEFAULT_PROBE_CONCURRENCY = 6;
-const DEFAULT_RANK_TOTAL_BUDGET_MS = 6_000;
+const DEFAULT_RANK_TOTAL_BUDGET_MS = 12_000;
 const DEFAULT_SPEED_TIER_MS = 30;
 const PARTIAL_LOSS_PENALTY_MS = 600;
 const UNKNOWN_UTILIZATION = 0.5;
@@ -39,6 +47,8 @@ export interface RelayV2NodeProbeResult {
   readonly activeConns?: number | undefined;
   readonly capacity?: number | undefined;
   readonly reason?: string | undefined;
+  readonly transport?: RelayV2TransportMode | undefined;
+  readonly transportScores?: Partial<Record<RelayV2TransportMode, number>> | undefined;
   readonly successCount: number;
   readonly totalCount: number;
   readonly score: number;
@@ -62,7 +72,10 @@ export type RelayV2NodeFetcher = (
 ) => Promise<readonly RelayV2DirectoryNode[] | RelayV2NodesFetchResult>;
 export type RelayV2NodeProber = (
   url: string,
-  options?: { readonly timeoutMs?: number | undefined },
+  options?: {
+    readonly timeoutMs?: number | undefined;
+    readonly totalBudgetMs?: number | undefined;
+  },
 ) => Promise<RelayV2NodeProbeInput>;
 
 export const DEFAULT_OFFICIAL_NODE: RelayV2DirectoryNode = Object.freeze({
@@ -185,27 +198,12 @@ export function parseRelayV2NodesPayload(
   return out;
 }
 
-/**
- * Fetches `<webEntryUrl>/v2/nodes.json` and distinguishes a transport/parse failure (`ok: false`)
- * from a legitimate empty directory (`ok: true, nodes: []`).
- */
-export function fetchRelayV2NodesResult(
-  webEntryUrl: string,
-  options: {
-    readonly timeoutMs?: number | undefined;
-    readonly allowInsecureHttp?: boolean | undefined;
-  } = {},
+function fetchRelayV2NodesOnce(
+  targetUrl: URL,
+  timeoutMs: number,
+  allowInsecureHttp: boolean | undefined,
+  transport?: RelayV2TransportMode,
 ): Promise<RelayV2NodesFetchResult> {
-  let targetUrl: URL;
-  try {
-    targetUrl = new URL(
-      buildRelayV2NodesUrl(webEntryUrl, { allowInsecureHttp: options.allowInsecureHttp }),
-    );
-  } catch {
-    return Promise.resolve({ ok: false, nodes: [] });
-  }
-  const timeoutMs = options.timeoutMs ?? DEFAULT_NODES_TIMEOUT_MS;
-
   return new Promise((resolve) => {
     let settled = false;
     const finish = (result: RelayV2NodesFetchResult): void => {
@@ -215,10 +213,20 @@ export function fetchRelayV2NodesResult(
       resolve(result);
     };
 
+    const directOptions =
+      transport === "direct" ? createDirectConnectionOptions(targetUrl) : undefined;
     const req =
       targetUrl.protocol === "https:"
-        ? httpsRequest(targetUrl, { method: "GET", headers: { accept: "application/json" } })
-        : httpRequest(targetUrl, { method: "GET", headers: { accept: "application/json" } });
+        ? httpsRequest(targetUrl, {
+            method: "GET",
+            headers: { accept: "application/json" },
+            ...(directOptions ?? {}),
+          })
+        : httpRequest(targetUrl, {
+            method: "GET",
+            headers: { accept: "application/json" },
+            ...(directOptions ?? {}),
+          });
 
     const timer = setTimeout(() => {
       req.destroy();
@@ -260,9 +268,7 @@ export function fetchRelayV2NodesResult(
           }
           finish({
             ok: true,
-            nodes: parseRelayV2NodesPayload(parsed, {
-              allowInsecureHttp: options.allowInsecureHttp,
-            }),
+            nodes: parseRelayV2NodesPayload(parsed, { allowInsecureHttp }),
           });
         } catch {
           finish({ ok: false, nodes: [] });
@@ -272,6 +278,35 @@ export function fetchRelayV2NodesResult(
     });
     req.end();
   });
+}
+
+/**
+ * Fetches `<webEntryUrl>/v2/nodes.json` and distinguishes a transport/parse failure (`ok: false`)
+ * from a legitimate empty directory (`ok: true, nodes: []`). When an env proxy is active and the
+ * default proxy request fails, retries once directly so a broken/slow proxy cannot block discovery.
+ */
+export async function fetchRelayV2NodesResult(
+  webEntryUrl: string,
+  options: {
+    readonly timeoutMs?: number | undefined;
+    readonly allowInsecureHttp?: boolean | undefined;
+    readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  } = {},
+): Promise<RelayV2NodesFetchResult> {
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(
+      buildRelayV2NodesUrl(webEntryUrl, { allowInsecureHttp: options.allowInsecureHttp }),
+    );
+  } catch {
+    return { ok: false, nodes: [] };
+  }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_NODES_TIMEOUT_MS;
+  const primary = await fetchRelayV2NodesOnce(targetUrl, timeoutMs, options.allowInsecureHttp);
+  if (!primary.ok && isEnvProxyActiveForUrl(targetUrl.href, options.env)) {
+    return fetchRelayV2NodesOnce(targetUrl, timeoutMs, options.allowInsecureHttp, "direct");
+  }
+  return primary;
 }
 
 /**
@@ -381,6 +416,7 @@ export function computeRelayV2NodeScore(params: {
 function singleHealthzProbe(
   url: string,
   timeoutMs: number,
+  transport?: RelayV2TransportMode,
 ): Promise<SingleHealthzSample | undefined> {
   const base = toHttpOriginBase(url, { allowInsecureHttp: true });
   if (!base) return Promise.resolve(undefined);
@@ -402,16 +438,24 @@ function singleHealthzProbe(
     };
 
     const headers = { connection: "close", accept: "application/json" };
+    // When transport === "proxy", omit `agent` so Node's default proxy agent handles the request
+    // under NODE_USE_ENV_PROXY=1. When transport === "direct", bypass env proxy explicitly.
+    const transportOptions =
+      transport === "direct"
+        ? createDirectConnectionOptions(targetUrl)
+        : transport === "proxy"
+          ? {}
+          : { agent: false as const };
     const req =
       targetUrl.protocol === "https:"
         ? httpsRequest(targetUrl, {
             method: "GET",
-            agent: false,
+            ...transportOptions,
             headers,
           })
         : httpRequest(targetUrl, {
             method: "GET",
-            agent: false,
+            ...transportOptions,
             headers,
           });
 
@@ -462,25 +506,44 @@ function singleHealthzProbe(
   });
 }
 
-/**
- * Probes a candidate relay node's `/healthz` endpoint multiple times to measure RTT,
- * short-term connect instability, and optional JSON capacity/accepting/reason metadata.
- */
-export async function probeRelayV2Node(
+async function probeRelayV2NodeSingleTransport(
   url: string,
-  options: { probes?: number | undefined; timeoutMs?: number | undefined } = {},
+  options: {
+    probes?: number | undefined;
+    timeoutMs?: number | undefined;
+    totalBudgetMs?: number | undefined;
+  },
+  transport?: RelayV2TransportMode,
 ): Promise<RelayV2NodeProbeResult> {
   const totalCount = Math.max(1, options.probes ?? DEFAULT_PROBE_COUNT);
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const budgetDeadline =
+    options.totalBudgetMs !== undefined
+      ? performance.now() + Math.max(50, options.totalBudgetMs)
+      : undefined;
   const rttSamples: number[] = [];
   let lastMeta: Omit<SingleHealthzSample, "rttMs"> = { accepting: true };
+  let attemptedCount = 0;
 
   for (let i = 0; i < totalCount; i += 1) {
-    const sample = await singleHealthzProbe(url, timeoutMs);
+    let attemptTimeoutMs = timeoutMs;
+    if (budgetDeadline !== undefined) {
+      const remainingBudgetMs = budgetDeadline - performance.now();
+      if (remainingBudgetMs <= 0 || (rttSamples.length > 0 && remainingBudgetMs < 100)) {
+        break;
+      }
+      attemptTimeoutMs = Math.max(50, Math.min(timeoutMs, Math.floor(remainingBudgetMs)));
+    }
+    attemptedCount += 1;
+    const attemptStartedAt = performance.now();
+    const sample = await singleHealthzProbe(url, attemptTimeoutMs, transport);
     if (sample !== undefined) {
       rttSamples.push(sample.rttMs);
       const { rttMs: _rtt, ...meta } = sample;
       lastMeta = meta;
+    } else if (performance.now() - attemptStartedAt >= attemptTimeoutMs * 0.5) {
+      // Stop probing a timed-out/blackholed node instead of burning another full timeout.
+      break;
     }
   }
 
@@ -493,18 +556,90 @@ export async function probeRelayV2Node(
     };
   }
 
+  const effectiveTotalCount = Math.max(rttSamples.length, attemptedCount);
   rttSamples.sort((a, b) => a - b);
   const medianRtt = rttSamples[Math.floor(rttSamples.length / 2)]!;
-  const lostCount = totalCount - rttSamples.length;
+  const lostCount = effectiveTotalCount - rttSamples.length;
   const score = computeRelayV2NodeScore({ rttMs: medianRtt, lostCount });
   return {
     reachable: true,
     rttMs: medianRtt,
     ...lastMeta,
+    ...(transport !== undefined ? { transport } : {}),
     successCount: rttSamples.length,
-    totalCount,
+    totalCount: effectiveTotalCount,
     score,
   };
+}
+
+export function selectBetterTransportProbe(
+  direct: RelayV2NodeProbeResult,
+  proxy: RelayV2NodeProbeResult,
+): RelayV2NodeProbeResult {
+  const transportScores: Partial<Record<RelayV2TransportMode, number>> = {
+    direct: direct.score,
+    proxy: proxy.score,
+  };
+  const directUsable = direct.reachable && !isRelayV2ProbeUnusableReason(direct.reason);
+  const proxyUsable = proxy.reachable && !isRelayV2ProbeUnusableReason(proxy.reason);
+  const directAccepting = directUsable && direct.accepting !== false;
+  const proxyAccepting = proxyUsable && proxy.accepting !== false;
+
+  let winner: RelayV2NodeProbeResult;
+  if (directAccepting !== proxyAccepting) {
+    winner = directAccepting ? direct : proxy;
+  } else if (directUsable !== proxyUsable) {
+    winner = directUsable ? direct : proxy;
+  } else if (!directUsable && !proxyUsable) {
+    if (direct.reachable !== proxy.reachable) {
+      winner = direct.reachable ? direct : proxy;
+    } else {
+      return {
+        ...direct,
+        transport: undefined,
+        transportScores,
+      };
+    }
+  } else if (Math.abs(direct.score - proxy.score) <= DEFAULT_SPEED_TIER_MS) {
+    // Within 30ms tie window, prefer direct to save proxy bandwidth and avoid an extra hop.
+    winner = direct;
+  } else {
+    winner = direct.score < proxy.score ? direct : proxy;
+  }
+
+  return {
+    ...winner,
+    transportScores,
+  };
+}
+
+/**
+ * Probes a candidate relay node's `/healthz` endpoint multiple times to measure RTT,
+ * short-term connect instability, and optional JSON capacity/accepting/reason metadata.
+ * When Node env proxy is active for the URL, concurrently probes both `"direct"` and `"proxy"`
+ * paths and selects the winning transport (preferring `"direct"` within a 30ms tie window).
+ */
+export async function probeRelayV2Node(
+  url: string,
+  options: {
+    probes?: number | undefined;
+    timeoutMs?: number | undefined;
+    totalBudgetMs?: number | undefined;
+    transport?: RelayV2TransportMode | undefined;
+    env?: Readonly<Record<string, string | undefined>> | undefined;
+  } = {},
+): Promise<RelayV2NodeProbeResult> {
+  if (options.transport !== undefined) {
+    return probeRelayV2NodeSingleTransport(url, options, options.transport);
+  }
+  if (isEnvProxyActiveForUrl(url, options.env)) {
+    const [direct, proxy] = await Promise.all([
+      probeRelayV2NodeSingleTransport(url, options, "direct"),
+      probeRelayV2NodeSingleTransport(url, options, "proxy"),
+    ]);
+    return selectBetterTransportProbe(direct, proxy);
+  }
+  return probeRelayV2NodeSingleTransport(url, options, undefined);
 }
 
 function normalizeProbeResult(raw: RelayV2NodeProbeInput): RelayV2NodeProbeResult {
@@ -527,6 +662,14 @@ function normalizeProbeResult(raw: RelayV2NodeProbeInput): RelayV2NodeProbeResul
     raw.score !== undefined && Number.isFinite(raw.score)
       ? raw.score
       : computeRelayV2NodeScore({ rttMs: raw.rttMs ?? 0, lostCount });
+  const transport =
+    raw.transport === "direct" || raw.transport === "proxy" ? raw.transport : undefined;
+  const transportScores = raw.transportScores
+    ? {
+        ...(raw.transportScores.direct !== undefined ? { direct: raw.transportScores.direct } : {}),
+        ...(raw.transportScores.proxy !== undefined ? { proxy: raw.transportScores.proxy } : {}),
+      }
+    : undefined;
   return {
     reachable: true,
     ...(raw.rttMs !== undefined ? { rttMs: raw.rttMs } : {}),
@@ -535,6 +678,10 @@ function normalizeProbeResult(raw: RelayV2NodeProbeInput): RelayV2NodeProbeResul
     ...(activeConns !== undefined ? { activeConns } : {}),
     ...(capacity !== undefined ? { capacity } : {}),
     ...(reason !== undefined ? { reason } : {}),
+    ...(transport !== undefined ? { transport } : {}),
+    ...(transportScores !== undefined && Object.keys(transportScores).length > 0
+      ? { transportScores }
+      : {}),
     successCount: raw.successCount,
     totalCount: raw.totalCount,
     score,
@@ -564,10 +711,14 @@ async function runBoundedProbe(
   remainingMs: number,
 ): Promise<RelayV2NodeProbeResult> {
   const capMs = Math.max(50, Math.min(DEFAULT_PROBE_TIMEOUT_MS * DEFAULT_PROBE_COUNT, remainingMs));
+  const innerBudgetMs = capMs > 200 ? capMs - 100 : capMs;
   let timer: NodeJS.Timeout | undefined;
   try {
     const raw = await Promise.race<RelayV2NodeProbeInput | undefined>([
-      probeFn(url, { timeoutMs: Math.min(DEFAULT_PROBE_TIMEOUT_MS, capMs) }),
+      probeFn(url, {
+        timeoutMs: Math.min(DEFAULT_PROBE_TIMEOUT_MS, innerBudgetMs),
+        totalBudgetMs: innerBudgetMs,
+      }),
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), capMs);
         timer.unref();
@@ -770,12 +921,20 @@ function deriveNodeStatus(
 export function toWebRelayV2Nodes(
   nodes: readonly RelayV2DirectoryNode[],
   probeByUrl?: ReadonlyMap<string, RelayV2NodeProbeResult>,
+  options?: { readonly connectedRelayUrl?: string | undefined },
 ): WebRelayV2Node[] {
+  const connectedKey = options?.connectedRelayUrl
+    ? toHttpOriginBase(options.connectedRelayUrl, { allowInsecureHttp: true })?.toLowerCase()
+    : undefined;
   return nodes
     .filter((node) => node.tier === "official")
     .map((node) => {
       const probe = probeByUrl?.get(node.url);
-      const status = deriveNodeStatus(node, probe);
+      const isConnectedActive =
+        connectedKey !== undefined && node.url.toLowerCase() === connectedKey;
+      const derivedStatus = deriveNodeStatus(node, probe);
+      const status: WebRelayV2NodeStatus =
+        isConnectedActive && derivedStatus === "unavailable" ? "healthy" : derivedStatus;
       return {
         id: node.id,
         url: node.url,

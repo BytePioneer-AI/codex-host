@@ -54,6 +54,7 @@ function makeSummary(
     blank?: boolean;
     title?: string;
     cwd?: string;
+    remote?: { hostId: string; displayName: string; state: string; color?: string };
   } = {},
 ): SessionSummary {
   return {
@@ -67,7 +68,11 @@ function makeSummary(
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     projectionValues: {
       threadTreeParent: options.parent ?? null,
-      threadReference: { hostId: "local" },
+      threadReference: {
+        hostId: options.remote?.hostId ?? "local",
+        ...(options.remote ? { threadId: id } : {}),
+      },
+      ...(options.remote ? { remoteHost: options.remote } : {}),
     },
   };
 }
@@ -78,6 +83,7 @@ function makeRoom(
   members: ReadonlyArray<{
     readonly memberId: string;
     readonly threadId: string;
+    readonly hostId?: GroupRoom["members"][number]["hostId"];
     readonly displayName?: string;
     readonly showInSidebar?: boolean;
     readonly remote?: GroupRoom["members"][number]["remote"];
@@ -102,6 +108,7 @@ function makeRoom(
     members: members.map((member) => ({
       memberId: member.memberId,
       threadId: member.threadId,
+      ...(member.hostId !== undefined ? { hostId: member.hostId } : {}),
       handle: member.memberId,
       displayName: member.displayName ?? member.memberId,
       harnessId: "claude-code",
@@ -768,5 +775,136 @@ describe("PR #2297 sidebar group delegation tree regressions", () => {
 
     // showHost={false} hides the corner globe
     expect(rowEls[6]!.querySelector("[data-group-remote-globe]")).toBeNull();
+  });
+
+  it("renders expanded online remote group members from forestById with delegated children and clickable jump, while keeping offline and transitive fallbacks disabled", () => {
+    const peerHost = {
+      hostId: "remote-peer:peer-c",
+      displayName: "C",
+      state: "connected",
+      color: "blue",
+    };
+    const remoteRoom = makeRoom(
+      "remote:room-c",
+      "Remote Group Chat",
+      [
+        {
+          memberId: "m-online",
+          threadId: "web-remote:peer-c:t1",
+          displayName: "Member One",
+          showInSidebar: true,
+        },
+        {
+          memberId: "m-transitive",
+          threadId: "web-remote:peer-c:peer-d:t2",
+          hostId: "remote-peer:peer-d",
+          displayName: "Transitive Peer D",
+          showInSidebar: true,
+        },
+      ],
+      {
+        remote: {
+          hostId: "remote-peer:peer-c",
+          displayName: "C",
+          state: "connected",
+          color: "blue",
+        },
+        updatedAt: "2026-06-01T10:10:00.000Z",
+      },
+    );
+    const offlineRemoteRoom = makeRoom(
+      "remote:room-off",
+      "Offline Remote Room",
+      [
+        {
+          memberId: "m-off",
+          threadId: "web-remote:peer-off:t9",
+          displayName: "Offline Seat",
+          showInSidebar: true,
+        },
+      ],
+      {
+        remote: {
+          hostId: "remote-peer:peer-off",
+          displayName: "Offline Box",
+          state: "offline",
+          color: "rose",
+        },
+        updatedAt: "2026-06-01T10:02:00.000Z",
+      },
+    );
+    const sessions = [
+      makeSummary("web-remote:peer-c:t1", {
+        title: "Real Remote Session Title",
+        updatedAt: 500,
+        remote: peerHost,
+      }),
+      makeSummary("web-remote:peer-c:child-1", {
+        title: "Delegated Remote Child",
+        parent: "web-remote:peer-c:t1",
+        updatedAt: 550,
+        remote: peerHost,
+      }),
+    ];
+    const harness = createHarness({
+      rooms: [remoteRoom, offlineRemoteRoom],
+      sessions,
+      sectionExpansion: {
+        groups: true,
+        "workspace:": true,
+        "recent-group:remote:room-c": true,
+        "recent-group:remote:room-off": true,
+      },
+      threadExpansion: {
+        "web-remote:peer-c:t1": true,
+      },
+    });
+
+    const el = mount(createElement(WorkspaceBrowser, harness.props));
+
+    // Online remote member renders from forestById (real title, enabled, clickable) with its delegated child
+    const memberRow = el.querySelector<HTMLElement>(
+      '[data-row-key="recent-group:remote:room-c:web-remote:peer-c:t1"]',
+    );
+    expect(memberRow).not.toBeNull();
+    expect(memberRow?.getAttribute("aria-disabled")).toBeNull();
+    expect(memberRow?.textContent).toContain("Real Remote Session Title");
+
+    const childRow = el.querySelector<HTMLElement>(
+      '[data-row-key="recent-group:remote:room-c:web-remote:peer-c:child-1"]',
+    );
+    expect(childRow).not.toBeNull();
+    expect(childRow?.textContent).toContain("Delegated Remote Child");
+
+    // No duplicate extraMembers row below the expanded remote group
+    expect(el.querySelector('[data-row-key="recent:web-remote:peer-c:t1"]')).toBeNull();
+
+    // Clicking opens via jumpToMemberThread; Alt+Click opens in split pane
+    act(() => memberRow!.click());
+    expect(harness.openSpy).toHaveBeenLastCalledWith("web-remote:peer-c:t1");
+    expect(harness.groupStore.store.getSnapshot().returnToGroupRoomId).toBe("remote:room-c");
+
+    harness.groupStore.clearReturnToGroup();
+    act(() => {
+      memberRow!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true, altKey: true }),
+      );
+    });
+    expect(harness.openSpy).toHaveBeenLastCalledWith("web-remote:peer-c:t1", { split: true });
+    expect(harness.groupStore.store.getSnapshot().returnToGroupRoomId).toBeNull();
+
+    // Transitive foreign-peer member and offline unloaded member remain disabled fallbacks
+    const transitiveRow = el.querySelector<HTMLElement>(
+      '[data-row-key="recent-group:remote:room-c:web-remote:peer-c:peer-d:t2"]',
+    );
+    expect(transitiveRow?.getAttribute("aria-disabled")).toBe("true");
+    const offlineRow = el.querySelector<HTMLElement>(
+      '[data-row-key="recent-group:remote:room-off:web-remote:peer-off:t9"]',
+    );
+    expect(offlineRow?.getAttribute("aria-disabled")).toBe("true");
+    const callsBefore = harness.openSpy.mock.calls.length;
+    act(() => transitiveRow!.click());
+    act(() => offlineRow!.click());
+    expect(harness.openSpy.mock.calls.length).toBe(callsBefore);
   });
 });

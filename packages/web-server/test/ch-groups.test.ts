@@ -710,6 +710,28 @@ it("aggregates online remote peer group rooms, routes remote RPCs, and projects 
     (updateMemberResult.value as { room: GroupRoom }).room.members[0]?.showInSidebar,
     true,
   );
+  assert.deepEqual(groups.sidebarVisibility(), {
+    hiddenIds: new Set(),
+    visibleIds: new Set([MEMBER.threadId, PROJECTED_THREAD_ID]),
+  });
+
+  // Verify remoteRoomsCache also captured showInSidebar: true so a subsequent timeout fallback does not revert it.
+  let failRemoteListOnce = true;
+  const origRemoteRequest = peer.host.request;
+  peer.host.request = async <T>(method: string, params: Record<string, unknown>) => {
+    if (method === GROUPS_LIST_METHOD && failRemoteListOnce) {
+      failRemoteListOnce = false;
+      throw new RpcError("remote/timeout", "Remote peer groups list timed out.");
+    }
+    return origRemoteRequest<T>(method, params);
+  };
+  const fallbackListResult = await rpc.dispatch(GROUPS_LIST_METHOD, { args: {} });
+  peer.host.request = origRemoteRequest;
+  assert.ok(fallbackListResult.ok);
+  const fallbackRemoteRoom = (
+    fallbackListResult.value as { rooms: GroupRoom[]; failedHostIds?: string[] }
+  ).rooms.find((room) => room.roomId === PROJECTED_ROOM_ID);
+  assert.equal(fallbackRemoteRoom?.members[0]?.showInSidebar, true);
 
   const postResult = await rpc.dispatch(GROUPS_POST_MESSAGE_METHOD, {
     args: { roomId: PROJECTED_ROOM_ID, content: "hello remote" },

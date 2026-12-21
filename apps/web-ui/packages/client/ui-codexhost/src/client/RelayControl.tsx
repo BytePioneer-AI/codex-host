@@ -268,18 +268,28 @@ export function RelayControl({
             (state.relayUrl !== undefined && node.url === state.relayUrl),
         )
       : undefined;
+  const resolveDisplayNodeStatus = (
+    node: WebRelayV2Node,
+    isConnectedActive: boolean,
+  ): WebRelayV2NodeStatus => {
+    const resolved = resolveNodeStatus(node);
+    if (isConnectedActive && resolved === "unavailable") return "healthy";
+    return resolved;
+  };
   const activeRegionLabel =
     activeNode?.label ??
     activeNode?.region ??
     (current && state.status === "connected" ? (state.nodeLabel ?? state.nodeId) : undefined);
   const activeRttMs = activeNode?.rttMs !== undefined ? Math.round(activeNode.rttMs) : undefined;
   const summaryDotStatus: WebRelayV2NodeStatus = activeNode
-    ? resolveNodeStatus(activeNode)
-    : officialNodes.some((node) => resolveNodeStatus(node) === "healthy")
+    ? resolveDisplayNodeStatus(activeNode, true)
+    : current && state.status === "connected"
       ? "healthy"
-      : officialNodes.some((node) => resolveNodeStatus(node) === "busy")
-        ? "busy"
-        : "unavailable";
+      : officialNodes.some((node) => resolveNodeStatus(node) === "healthy")
+        ? "healthy"
+        : officialNodes.some((node) => resolveNodeStatus(node) === "busy")
+          ? "busy"
+          : "unavailable";
   const summaryText =
     activeRegionLabel !== undefined && activeRttMs !== undefined
       ? t("connectDevices.relay.v2NodesSummaryWithRtt", {
@@ -429,8 +439,8 @@ export function RelayControl({
         <div id={nodesPanelId} className={css.v2NodesPanel} data-relay-v2-nodes-panel="">
           <ul className={css.v2NodesList}>
             {officialNodes.map((node) => {
-              const nodeStatus = resolveNodeStatus(node);
               const isCurrentNode = activeNode?.id === node.id;
+              const nodeStatus = resolveDisplayNodeStatus(node, isCurrentNode);
               const buckets = healthHistory.get(node.id.toLowerCase());
               const statusLabel =
                 nodeStatus === "healthy"

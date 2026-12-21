@@ -60,19 +60,17 @@ function bootThemeBodyScript(
   const normalizedReducedMotion = normalizeReducedMotion(reducedMotion);
   const uiStack = buildUiFontFamilyStack(normalizedUiFont);
   const codeStack = buildCodeFontFamilyStack(normalizedCodeFont);
-  const extraLines: string[] = [];
-  if (normalizedReducedMotion !== DEFAULT_REDUCED_MOTION) {
-    extraLines.push(
-      `  document.documentElement.setAttribute(${safeScriptJson(REDUCED_MOTION_SOURCE_ATTRIBUTE)}, ${safeScriptJson(normalizedReducedMotion)})`,
-      `  document.documentElement.setAttribute(${safeScriptJson(REDUCED_MOTION_ATTRIBUTE)}, '')`,
-    );
-  } else {
-    extraLines.push(
-      `  document.documentElement.setAttribute(${safeScriptJson(REDUCED_MOTION_SOURCE_ATTRIBUTE)}, 'system')`,
-      `  const systemReducedMotion = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches`,
-      `  document.documentElement.toggleAttribute(${safeScriptJson(REDUCED_MOTION_ATTRIBUTE)}, systemReducedMotion)`,
-    );
-  }
+  const extraLines: string[] = [
+    `  let reducedMotion = ${safeScriptJson(normalizedReducedMotion)}`,
+    `  try {`,
+    `    const savedTheme = JSON.parse(localStorage.getItem('codexhost.web.preferences.v1:ui-theme') || 'null')`,
+    `    const savedReduced = savedTheme && typeof savedTheme === 'object' && savedTheme.user && typeof savedTheme.user === 'object' ? savedTheme.user.reducedMotion : undefined`,
+    `    if (savedReduced === 'reduce' || savedReduced === 'system') reducedMotion = savedReduced`,
+    `  } catch {}`,
+    `  document.documentElement.setAttribute(${safeScriptJson(REDUCED_MOTION_SOURCE_ATTRIBUTE)}, reducedMotion)`,
+    `  const reduceMotion = reducedMotion === 'reduce' || (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches)`,
+    `  document.documentElement.toggleAttribute(${safeScriptJson(REDUCED_MOTION_ATTRIBUTE)}, reduceMotion)`,
+  ];
   if (uiStack !== undefined) {
     extraLines.push(
       `  document.documentElement.dataset.dshUiFont = ${safeScriptJson(normalizedUiFont)}`,

@@ -123,9 +123,11 @@ describe("ui-theme font settings", () => {
     expect(systemBoot).toContain(REDUCED_MOTION_SOURCE_ATTRIBUTE);
     expect(systemBoot).toContain(REDUCED_MOTION_ATTRIBUTE);
     expect(systemBoot).toContain("prefers-reduced-motion: reduce");
+    expect(systemBoot).toContain("codexhost.web.preferences.v1:ui-theme");
 
     const forcedBoot = bootThemeInjections("dark", 15, "", "", "default", "reduce")[1]?.text ?? "";
-    expect(forcedBoot).toContain(`setAttribute("${REDUCED_MOTION_ATTRIBUTE}", '')`);
+    expect(forcedBoot).toContain('let reducedMotion = "reduce"');
+    expect(forcedBoot).toContain("reducedMotion === 'reduce'");
   });
 
   it("validates accent color presets and custom hex values", () => {

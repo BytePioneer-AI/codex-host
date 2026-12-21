@@ -528,3 +528,45 @@ it("triggers server pagination when expanding Recents crosses the paginated Code
   assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 45, watermark), true);
   assert.equal(recentExpandCrossesWatermark(rowsForWindow, [], 15, undefined), true);
 });
+
+it("counts idle group chats toward the Recents watermark but skips rooms with an active member", () => {
+  // Recency order: solo-0 (1000), room-1 (950), solo-1 (900), solo-2 (800), solo-3 (200).
+  // With limit 2 the room is inside the window in every case below and solo-3 stays hidden.
+  const rooms = [
+    {
+      roomId: "room-1",
+      updatedAt: 900,
+      memberThreadIds: ["g-visible", "g-hidden"],
+      hiddenMemberThreadIds: ["g-hidden"],
+    },
+  ];
+  type Activity = Parameters<typeof recentRow>[2];
+  const crosses = (visible: Activity, hidden: Activity, watermark: number): boolean =>
+    recentExpandCrossesWatermark(
+      [
+        recentRow("solo-0", 1000),
+        recentRow("g-visible", 930, visible),
+        recentRow("g-hidden", 950, hidden),
+        recentRow("solo-1", 900),
+        recentRow("solo-2", 800),
+        recentRow("solo-3", 200),
+      ],
+      rooms,
+      2,
+      watermark,
+    );
+
+  // An idle room is an ordinary entry: its own recency (950) decides whether the window crosses.
+  assert.equal(crosses({}, {}, 940), false);
+  assert.equal(crosses({}, {}, 960), true);
+  // A room with an active member takes no ordinary slot, so solo-1 (900) bounds the window instead.
+  assert.equal(crosses({ running: true }, {}, 940), true);
+  for (const activity of [
+    { running: true },
+    { runningSubagentCount: 1 },
+    { pendingInteraction: "approval" },
+    { blank: true },
+  ]) {
+    assert.equal(crosses({}, activity, 940), true);
+  }
+});

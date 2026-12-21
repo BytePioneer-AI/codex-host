@@ -75,13 +75,24 @@ export function filterVisibleSidebarSessions<
   return pruneThreadTree(sessions, (session) => !session.pinned && hiddenMemberIds.has(session.id));
 }
 
+/**
+ * One Recents entry. `alwaysVisible` entries are listed regardless of `limit`:
+ * active standalone sessions, and rooms with an active member, including
+ * members hidden from the list.
+ */
 export type RecentWindowEntry<T, R> =
-  | { readonly kind: "session"; readonly node: T; readonly updatedAt: number }
+  | {
+      readonly kind: "session";
+      readonly node: T;
+      readonly updatedAt: number;
+      readonly alwaysVisible: boolean;
+    }
   | {
       readonly kind: "group";
       readonly room: R;
       readonly members: readonly T[];
       readonly updatedAt: number;
+      readonly alwaysVisible: boolean;
     };
 
 export const GROUP_INITIAL_ROWS = 5;
@@ -263,9 +274,10 @@ export function recentSidebarWindow<T extends RecentSidebarRow, R extends Recent
             kind: "group",
             room: entry.room,
             members: entry.members,
+            alwaysVisible,
             updatedAt: entry.updatedAt,
           }
-        : entry,
+        : { ...entry, alwaysVisible },
     );
   }
 
@@ -358,12 +370,7 @@ export function recentExpandCrossesWatermark<
   if (nextWindow.hiddenCount === 0) return true;
   let oldestOrdinary = Infinity;
   for (const entry of nextWindow.entries) {
-    const alwaysVisible =
-      entry.kind === "session"
-        ? isAlwaysVisibleSession(entry.node, false)
-        : entry.members.some((member) => isAlwaysVisibleSession(member, false)) ||
-          entry.allMembers.some((member) => isOwnAlwaysVisibleSession(member, false));
-    if (alwaysVisible) continue;
+    if (entry.alwaysVisible) continue;
     if (entry.updatedAt < oldestOrdinary) oldestOrdinary = entry.updatedAt;
   }
   return oldestOrdinary <= watermark;

@@ -10,7 +10,7 @@ import type {
   WebRelayProtocol,
   WebRelayState,
 } from "@codexhost/shared-contracts";
-import { readServiceOptions } from "../background-service.ts";
+import { readServiceOptions, writeServiceOptions } from "../background-service.ts";
 import type { DataDir } from "../store.ts";
 import { relayIdentity } from "./identity.ts";
 import { connectRelay } from "./client.ts";
@@ -257,7 +257,7 @@ export class RemoteRelay {
         const saved = readServiceOptions(this.data);
         if (saved.relayRegistrations[host]?.hostname !== hostname) {
           saved.relayRegistrations[host] = { ...saved.relayRegistrations[host], hostname };
-          this.data.writeJson("service.json", saved, { mode: 0o600 });
+          writeServiceOptions(this.data, saved);
         }
         this.certificates.start(hostname, host, registration);
       },
@@ -280,7 +280,7 @@ export class RemoteRelay {
             const saved = readServiceOptions(this.data);
             const registration = saved.relayRegistrations[host];
             if (registration) delete registration.hostname;
-            this.data.writeJson("service.json", saved, { mode: 0o600 });
+            writeServiceOptions(this.data, saved);
           }
           this.state = { status: "off", reason };
         } else {
@@ -655,7 +655,7 @@ export class RemoteRelay {
         else next.relayV2Pin = pending.pin;
       }
     }
-    this.data.writeJson("service.json", next, { mode: 0o600 });
+    writeServiceOptions(this.data, next);
 
     // Detach v1 callbacks immediately so late v1 teardown events can never overwrite v2 state.
     this.v1Session += 1;
@@ -932,7 +932,7 @@ export class RemoteRelay {
         ...(next.relayKind === "official" ? { invite: registration.invite ?? "" } : {}),
       };
     }
-    this.data.writeJson("service.json", next, { mode: 0o600 });
+    writeServiceOptions(this.data, next);
     this.close();
     if (enabled) {
       if (nextProtocol === "v1") this.certificates.enable();

@@ -130,7 +130,7 @@ describe("resolveAnswerSelectionRange", () => {
     expect(resolveAnswerSelectionRange(root, inTextarea)).toEqual({ kind: "none" });
   });
 
-  it("reports streaming answers separately so SelectionActions can watch for completion", () => {
+  it("allows selecting inside streaming answers while flagging streaming=true", () => {
     root.innerHTML = `
       <div data-selection-answer='["a1",null]' data-selection-answer-streaming="true">
         <p>Streaming text</p>
@@ -141,7 +141,10 @@ describe("resolveAnswerSelectionRange", () => {
     range.setStart(text, 0);
     range.setEnd(text, 9);
     const resolved = resolveAnswerSelectionRange(root, range);
-    expect(resolved.kind).toBe("streaming");
+    expect(resolved.kind).toBe("ready");
+    if (resolved.kind !== "ready") return;
+    expect(resolved.streaming).toBe(true);
+    expect(selectedText(resolved.range)).toBe("Streaming");
   });
 });
 
@@ -351,12 +354,8 @@ describe("SelectionActions resilience", () => {
     outer.remove();
   });
 
-  it("automatically surfaces actions when a selected streaming answer finishes", async () => {
-    transcriptEl.innerHTML = `
-      <div data-selection-answer='["a1",null]' data-selection-answer-streaming="true">
-        <p>Live answer finishing soon</p>
-      </div>
-    `;
+  it("surfaces actions immediately on streaming answers and attaches text-only annotations without fragile anchors", async () => {
+    transcriptEl.innerHTML = `<div data-selection-answer='["a1",null]' data-selection-answer-streaming="true"><p>Live answer still running tool calls</p></div>`;
     const containerRef: RefObject<Element | null> = { current: transcriptEl };
     const onAdd = vi.fn(() => true);
 
@@ -375,13 +374,35 @@ describe("SelectionActions resilience", () => {
     await act(async () => {
       selectRange(range);
     });
-    expect(document.querySelector("[data-selection-actions]")).toBeNull();
+    const popover = document.querySelector("[data-selection-actions]");
+    expect(popover).not.toBeNull();
 
-    // Streaming completes and React removes `data-selection-answer-streaming`.
+    // Clicking "Add to chat" while streaming attaches text-only without an unstable anchor.
+    const addBtn = popover!.querySelector("button")!;
     await act(async () => {
-      answer.removeAttribute("data-selection-answer-streaming");
-      await Promise.resolve();
+      addBtn.click();
     });
-    expect(document.querySelector("[data-selection-actions]")).not.toBeNull();
+    expect(onAdd).toHaveBeenCalledWith({ text: "Live answer" }, answer);
+
+    // Once streaming completes, selecting again attaches with a full answer anchor.
+    answer.removeAttribute("data-selection-answer-streaming");
+    const settledRange = document.createRange();
+    settledRange.setStart(text, 0);
+    settledRange.setEnd(text, 11);
+    await act(async () => {
+      selectRange(settledRange);
+    });
+    const settledPopover = document.querySelector("[data-selection-actions]");
+    expect(settledPopover).not.toBeNull();
+    await act(async () => {
+      settledPopover!.querySelector("button")!.click();
+    });
+    expect(onAdd).toHaveBeenLastCalledWith(
+      {
+        text: "Live answer",
+        anchor: { answerKey: '["a1",null]', start: 0, end: 11 },
+      },
+      answer,
+    );
   });
 });

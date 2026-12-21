@@ -83,7 +83,6 @@ function isMobileTouch(event: PointerEvent, origin: Element | null): boolean {
 
 type SelectionReadResult =
   | { readonly kind: "none" }
-  | { readonly kind: "streaming"; readonly host: Element }
   | { readonly kind: "offscreen"; readonly host: Element; readonly text: string }
   | { readonly kind: "ready"; readonly selection: AnswerSelection };
 
@@ -146,7 +145,6 @@ function readSelection(root: Element | null, mobileTouch: boolean): SelectionRea
   }
   const resolved = resolveAnswerSelectionRange(root, selection.getRangeAt(0));
   if (resolved.kind === "none") return { kind: "none" };
-  if (resolved.kind === "streaming") return resolved;
 
   const { host, range } = resolved;
   const text = selectedText(range);
@@ -277,12 +275,6 @@ export function SelectionActions({
   // Selection dismissed with Escape stays suppressed until the user clears or changes selection.
   const dismissedRef = useRef<{ host: Element; text: string } | null>(null);
   const visibleSelectionRef = useRef<AnswerSelection | null>(null);
-  const streamingObserverRef = useRef<{ host: Element; observer: MutationObserver } | null>(null);
-
-  const clearStreamingObserver = useCallback(() => {
-    streamingObserverRef.current?.observer.disconnect();
-    streamingObserverRef.current = null;
-  }, []);
 
   const updateSelection = useCallback((next: AnswerSelection | null) => {
     visibleSelectionRef.current = next;
@@ -294,40 +286,12 @@ export function SelectionActions({
     setComposing(null);
   }, []);
 
-  const scheduleRef = useRef<() => void>(() => {});
-
-  const watchStreamingHost = useCallback(
-    (host: Element) => {
-      if (streamingObserverRef.current?.host === host) return;
-      clearStreamingObserver();
-      if (typeof MutationObserver === "undefined") return;
-      const observer = new MutationObserver(() => {
-        if (!host.isConnected || !host.hasAttribute("data-selection-answer-streaming")) {
-          clearStreamingObserver();
-          scheduleRef.current();
-        }
-      });
-      observer.observe(host, {
-        attributes: true,
-        attributeFilter: ["data-selection-answer-streaming"],
-      });
-      streamingObserverRef.current = { host, observer };
-    },
-    [clearStreamingObserver],
-  );
-
   const sync = useCallback(() => {
     frameRef.current = null;
     if (suppressRef.current || composingRef.current) return;
     // Keep the latest range endpoints even when the selected text and line
     // remain unchanged; repeated prose can otherwise retain an old anchor.
     const result = readSelection(container.current, mobileTouchRef.current);
-    if (result.kind === "streaming") {
-      watchStreamingHost(result.host);
-      updateSelection(null);
-      return;
-    }
-    clearStreamingObserver();
     if (result.kind === "offscreen") {
       // Preserve Escape dismissal across offscreen scroll; only hide the popover temporarily.
       const dismissed = dismissedRef.current;
@@ -360,7 +324,7 @@ export function SelectionActions({
       dismissedRef.current = null;
     }
     updateSelection(next);
-  }, [clearStreamingObserver, container, updateSelection, watchStreamingHost]);
+  }, [container, updateSelection]);
 
   const schedule = useCallback(() => {
     if (frameRef.current !== null) return;
@@ -371,10 +335,6 @@ export function SelectionActions({
     });
     if (!ran) frameRef.current = id;
   }, [sync]);
-
-  useEffect(() => {
-    scheduleRef.current = schedule;
-  }, [schedule]);
 
   useEffect(() => {
     const clearDragSuppression = (): void => {
@@ -416,7 +376,6 @@ export function SelectionActions({
     const onSelectionChange = (): void => {
       const live = window.getSelection();
       if (live === null || live.rangeCount === 0 || live.isCollapsed) {
-        clearStreamingObserver();
         dismissedRef.current = null;
         updateSelection(null);
         return;
@@ -494,7 +453,6 @@ export function SelectionActions({
     // Capture also observes non-bubbling scrolls in the containing chat scrollport.
     window.addEventListener("scroll", onScroll, true);
     return () => {
-      clearStreamingObserver();
       window.removeEventListener("pointermove", onPointerMoveWhileSuppressed, true);
       document.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("pointerup", onPointerUp, true);
@@ -509,7 +467,7 @@ export function SelectionActions({
       if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     };
-  }, [clearStreamingObserver, closeComposing, container, schedule, updateSelection]);
+  }, [closeComposing, container, schedule, updateSelection]);
 
   const composingRect = composing?.rect;
   const composingRange = composing?.range;
@@ -610,7 +568,11 @@ export function SelectionActions({
         className={css.action}
         onClick={() => {
           if (!stillInTranscript()) return;
-          const anchor = captureResponseAnnotationAnchor(selection.host, selection.range);
+          // Streaming answers can still append text while a long turn runs, so attach
+          // text-only annotations without fragile DOM offsets until the answer settles.
+          const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
+            ? undefined
+            : captureResponseAnnotationAnchor(selection.host, selection.range);
           const annotation: SelectionAnnotationDraft =
             anchor === undefined ? { text: selection.text } : { text: selection.text, anchor };
           if (!onAdd(annotation, selection.host)) return;
@@ -641,9 +603,11 @@ export function SelectionActions({
         onClick={() => {
           if (!stillInTranscript()) return;
           // Capture the live range before the card focuses its input and the
-          // browser collapses the page selection. A missing anchor is valid:
-          // the text-only comment remains attachable.
-          const anchor = captureResponseAnnotationAnchor(selection.host, selection.range);
+          // browser collapses the page selection. While streaming, omit the DOM
+          // offset anchor so text-only comments attach reliably even mid-turn.
+          const anchor = selection.host.hasAttribute("data-selection-answer-streaming")
+            ? undefined
+            : captureResponseAnnotationAnchor(selection.host, selection.range);
           clearSelection(selection.host);
           // Set before state so a selection frame already queued sees the card.
           composingRef.current = true;

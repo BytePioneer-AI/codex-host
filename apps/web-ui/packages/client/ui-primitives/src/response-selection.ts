@@ -26,8 +26,12 @@ const FILTER_SKIP = 3;
 
 export type ResolvedAnswerSelection =
   | { readonly kind: "none" }
-  | { readonly kind: "streaming"; readonly host: Element }
-  | { readonly kind: "ready"; readonly host: Element; readonly range: Range };
+  | {
+      readonly kind: "ready";
+      readonly host: Element;
+      readonly range: Range;
+      readonly streaming: boolean;
+    };
 
 /** Blocks whose edges are line breaks of their own, as Desktop's serializer reads them. */
 const BLOCK_TAGS = new Set([
@@ -89,10 +93,12 @@ export function resolveAnswerSelectionRange(root: Element, range: Range): Resolv
     if (parent === null || parent.closest(EXCLUDED_SELECTION) != null) return { kind: "none" };
     const host = parent.closest("[data-selection-answer]");
     if (host === null || !root.contains(host)) return { kind: "none" };
-    if (host.hasAttribute("data-selection-answer-streaming")) {
-      return { kind: "streaming", host };
-    }
-    return { kind: "ready", host, range: range.cloneRange() };
+    return {
+      kind: "ready",
+      host,
+      range: range.cloneRange(),
+      streaming: host.hasAttribute("data-selection-answer-streaming"),
+    };
   }
 
   const doc = root.ownerDocument;
@@ -148,14 +154,18 @@ export function resolveAnswerSelectionRange(root: Element, range: Range): Resolv
   if (ownerHost === null || firstNode === null || lastNode === null) {
     return { kind: "none" };
   }
-  if (ownerHost.hasAttribute("data-selection-answer-streaming")) {
-    return { kind: "streaming", host: ownerHost };
-  }
 
   const clamped = doc.createRange();
   clamped.setStart(firstNode, firstOffset);
   clamped.setEnd(lastNode, lastOffset);
-  return clamped.collapsed ? { kind: "none" } : { kind: "ready", host: ownerHost, range: clamped };
+  return clamped.collapsed
+    ? { kind: "none" }
+    : {
+        kind: "ready",
+        host: ownerHost,
+        range: clamped,
+        streaming: ownerHost.hasAttribute("data-selection-answer-streaming"),
+      };
 }
 
 /** Project the selection using the same block and line boundaries as Desktop. */

@@ -1,6 +1,8 @@
 import type { JsonObject } from "@codexhost/protocol-core";
 
 export const CODEX_WORKSPACE_PROFILE = ":workspace";
+export const CODEX_READ_ONLY_PROFILE = ":read-only";
+export const CODEX_DANGER_FULL_ACCESS_PROFILE = ":danger-full-access";
 export const CODEX_APPROVE_FOR_ME_MODE = ":codexhost-approve-for-me";
 
 export const codexApproveForMeSettings = {
@@ -8,6 +10,54 @@ export const codexApproveForMeSettings = {
   approvalPolicy: "on-request",
   approvalsReviewer: "auto_review",
 };
+
+export const codexDangerFullAccessSettings = {
+  permissions: CODEX_DANGER_FULL_ACCESS_PROFILE,
+  approvalPolicy: "never",
+};
+
+export function nativePermissionSettingsForMode(permissionModeId: string): JsonObject {
+  if (permissionModeId === CODEX_APPROVE_FOR_ME_MODE) return codexApproveForMeSettings;
+  if (permissionModeId === CODEX_DANGER_FULL_ACCESS_PROFILE) {
+    return codexDangerFullAccessSettings;
+  }
+  return { permissions: permissionModeId };
+}
+
+function nonEmptyText(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function profileIdFromSandbox(settings: JsonObject): string | undefined {
+  const sandbox = settings.sandboxPolicy ?? settings.sandbox;
+  if (!record(sandbox) || typeof sandbox.type !== "string") return undefined;
+  if (sandbox.type === "dangerFullAccess") return CODEX_DANGER_FULL_ACCESS_PROFILE;
+  if (sandbox.type === "readOnly") return CODEX_READ_ONLY_PROFILE;
+  if (sandbox.type === "workspaceWrite") return CODEX_WORKSPACE_PROFILE;
+  return undefined;
+}
+
+/**
+ * Extracts official Codex permission & approval settings from a resumed/read source
+ * Thread so a Codex -> Codex handoff preserves the source Thread's access policy.
+ */
+export function nativeInheritedPermissionSettings(source: JsonObject): JsonObject {
+  if (nativePermissionModeId(source) === CODEX_APPROVE_FOR_ME_MODE) {
+    return { ...codexApproveForMeSettings };
+  }
+  const profile = source.activePermissionProfile;
+  const profileId =
+    (record(profile) ? nonEmptyText(profile.id) : undefined) ?? profileIdFromSandbox(source);
+  const approvalPolicy =
+    nonEmptyText(source.approvalPolicy) ??
+    (profileId === CODEX_DANGER_FULL_ACCESS_PROFILE ? "never" : undefined);
+  const approvalsReviewer = nonEmptyText(source.approvalsReviewer);
+  return {
+    ...(profileId ? { permissions: profileId } : {}),
+    ...(approvalPolicy ? { approvalPolicy } : {}),
+    ...(approvalsReviewer ? { approvalsReviewer } : {}),
+  };
+}
 
 export function isAutomaticCodexReviewer(reviewer: unknown): boolean {
   return (

@@ -20,7 +20,9 @@ import { ClientChannelRequestError } from "./client-channel-error.js";
 import { compactClientSnapshot } from "./client-snapshot-compaction.js";
 import {
   CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
   codexApproveForMeSettings,
+  codexDangerFullAccessSettings,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import {
@@ -852,11 +854,17 @@ export class NativeClientChannel {
     }
     const approveForMe =
       method === "thread/start" && params.permissions === CODEX_APPROVE_FOR_ME_MODE;
+    const dangerFullAccess =
+      method === "thread/start" &&
+      params.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE &&
+      params.approvalPolicy === undefined;
     const nativeParams = approveForMe
       ? { ...params, ...codexApproveForMeSettings }
-      : method === "thread/resume"
-        ? { ...params, excludeTurns: true }
-        : params;
+      : dangerFullAccess
+        ? { ...params, ...codexDangerFullAccessSettings }
+        : method === "thread/resume"
+          ? { ...params, excludeTurns: true }
+          : params;
     let reply = await this.#host.request(method, nativeParams);
     if (generation !== this.#generationToken) return stale();
     if (

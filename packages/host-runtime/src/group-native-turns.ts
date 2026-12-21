@@ -7,8 +7,7 @@ import {
   type ThreadRoleSnapshot,
 } from "@codexhost/shared-contracts";
 import {
-  CODEX_APPROVE_FOR_ME_MODE,
-  codexApproveForMeSettings,
+  nativePermissionSettingsForMode,
   nativePermissionSettingsMatch,
 } from "./codex-runtime/native-permission-presets.js";
 import { DelegationControlError } from "./delegation-types.js";
@@ -61,12 +60,9 @@ export async function createOfficialGroupThread(
   input: NewGroupThread,
   saveRole: (threadId: string, snapshot: ThreadRoleSnapshot, instructions: string) => Promise<void>,
 ) {
-  const permissionSettings =
-    input.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
-      ? codexApproveForMeSettings
-      : input.permissionModeId
-        ? { permissions: input.permissionModeId }
-        : {};
+  const permissionSettings = input.permissionModeId
+    ? nativePermissionSettingsForMode(input.permissionModeId)
+    : {};
   const instructions = input.role && roleInstructions(input.role);
   const created = result(
     await request("thread/start", {

@@ -95,6 +95,35 @@ it.each([
   },
 );
 
+it("adds approvalPolicy: never when starting a native Thread with Full access unless overridden", async () => {
+  const seen: JsonObject[] = [];
+  const channel = new NativeClientChannel({
+    events: new ClientChannelEvents(),
+    async request(method, params) {
+      if (method !== "thread/start") throw new Error(`Unexpected native method ${method}`);
+      seen.push(params);
+      return {
+        result: {
+          thread,
+          model: "gpt-5.4",
+          activePermissionProfile: { id: ":danger-full-access" },
+          approvalPolicy: params.approvalPolicy ?? "never",
+        },
+      };
+    },
+    respond: async () => {},
+  });
+  await channel.request("thread/start", { permissions: ":danger-full-access" });
+  await channel.request("thread/start", {
+    permissions: ":danger-full-access",
+    approvalPolicy: "on-request",
+  });
+  expect(seen).toEqual([
+    { permissions: ":danger-full-access", approvalPolicy: "never" },
+    { permissions: ":danger-full-access", approvalPolicy: "on-request" },
+  ]);
+});
+
 it("shows a Desktop Thread's confirmed legacy workspace sandbox and automatic reviewer", async () => {
   const channel = new NativeClientChannel({
     events: new ClientChannelEvents(),

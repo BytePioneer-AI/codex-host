@@ -600,9 +600,11 @@ import {
 import {
   canSelectCodexApproveForMe,
   CODEX_APPROVE_FOR_ME_MODE,
+  CODEX_DANGER_FULL_ACCESS_PROFILE,
+  CODEX_READ_ONLY_PROFILE,
   CODEX_WORKSPACE_PROFILE,
-  codexApproveForMeSettings,
   isAutomaticCodexReviewer,
+  nativePermissionSettingsForMode,
 } from "./codex-runtime/native-permission-presets.js";
 import {
   nativeThreadConfiguration,
@@ -632,10 +634,9 @@ const OFFICIAL_THINKING_LABELS = new Map([
   ["max", "Max"],
   ["ultra", "Ultra"],
 ]);
-const CODEX_DANGER_FULL_ACCESS_PROFILE = ":danger-full-access";
 const OFFICIAL_PERMISSION_LABELS = new Map([
-  [":read-only", "Read only"],
-  [":workspace", "Workspace write"],
+  [CODEX_READ_ONLY_PROFILE, "Read only"],
+  [CODEX_WORKSPACE_PROFILE, "Workspace write"],
   [CODEX_DANGER_FULL_ACCESS_PROFILE, "Full access"],
 ]);
 // Native Codex account quota is still pulled through its official API; keep
@@ -10845,7 +10846,8 @@ export class AppServerHost {
       }
       const useUserReviewer =
         (settings.permissions === CODEX_WORKSPACE_PROFILE ||
-          settings.permissions === ":read-only") &&
+          settings.permissions === CODEX_READ_ONLY_PROFILE ||
+          settings.permissions === CODEX_DANGER_FULL_ACCESS_PROFILE) &&
         settings.approvalsReviewer === undefined &&
         isRecord(resumed.result) &&
         isAutomaticCodexReviewer(resumed.result.approvalsReviewer);
@@ -11177,9 +11179,7 @@ export class AppServerHost {
       await this.#selectOfficialThreadSettings(
         request,
         params.data.threadId,
-        params.data.permissionModeId === CODEX_APPROVE_FOR_ME_MODE
-          ? codexApproveForMeSettings
-          : { permissions: params.data.permissionModeId },
+        nativePermissionSettingsForMode(params.data.permissionModeId),
       );
       return;
     }

@@ -43,6 +43,7 @@ import type {
   ExternalThreadResolution,
   ExternalThreadRuntime,
 } from "./external-thread-runtime.js";
+import { nativeInheritedPermissionSettings } from "./codex-runtime/native-permission-presets.js";
 import { officialCodexModelSelection } from "./official-codex-model-ref.js";
 import { roleInstructions, roleSnapshot as buildRoleSnapshot } from "./role-threads.js";
 import { buildThreadHandoffPackage, type BuildThreadHandoffInput } from "./thread-handoff.js";
@@ -307,6 +308,7 @@ export async function executeThreadHandoff(
   let latestPlan: TodoPlan | null = null;
   let sourceRoleSnapshot: ThreadRoleSnapshot | undefined;
   let sourceProjectlessWorkspace: StoredThreadRecordV1["projectlessWorkspace"];
+  let inheritedOfficialPermissions: JsonObject | undefined;
 
   if (location.kind === "official") {
     let response: JsonObject;
@@ -355,6 +357,26 @@ export async function executeThreadHandoff(
     turns = Array.isArray(thread.turns)
       ? thread.turns.filter((turn): turn is JsonObject => isRecord(turn))
       : [];
+    if (targetHarnessId === "codex") {
+      let inherited = nativeInheritedPermissionSettings(result ?? {});
+      if (Object.keys(inherited).length === 0) {
+        inherited = nativeInheritedPermissionSettings(thread);
+      }
+      if (Object.keys(inherited).length === 0) {
+        const resumed = await input
+          .requestOfficial("thread/resume", {
+            threadId: params.sourceThreadId,
+            excludeTurns: true,
+          })
+          .catch(() => null);
+        if (resumed && isRecord(resumed.result) && !isRecord(resumed.error)) {
+          inherited = nativeInheritedPermissionSettings(resumed.result);
+        }
+      }
+      if (Object.keys(inherited).length > 0) {
+        inheritedOfficialPermissions = inherited;
+      }
+    }
   } else {
     const resolution = await input.resolveExternalThread(params.sourceThreadId);
     if (resolution.kind === "error") return { ok: false, error: resolution.error };
@@ -457,6 +479,7 @@ export async function executeThreadHandoff(
       ...(title ? { title } : {}),
       ...(targetModelRef ? { targetModelRef } : {}),
       ...(targetThinkingOptionId ? { targetThinkingOptionId } : {}),
+      ...(inheritedOfficialPermissions ? { permissionSettings: inheritedOfficialPermissions } : {}),
       ...(role ? { role } : {}),
       ...(roleSnapshot ? { roleSnapshot } : {}),
       contextText: built.value.contextText,
@@ -524,6 +547,7 @@ async function createOfficialHandoffTarget(input: {
   title?: string;
   targetModelRef?: HarnessModelRef;
   targetThinkingOptionId?: HarnessThinkingOptionId;
+  permissionSettings?: JsonObject;
   role?: AgentRole;
   roleSnapshot?: ThreadRoleSnapshot;
   contextText: string;
@@ -540,6 +564,7 @@ async function createOfficialHandoffTarget(input: {
   try {
     started = await input.requestOfficial("thread/start", {
       cwd: input.cwd,
+      ...input.permissionSettings,
       ...nativeSelection,
       ...(input.targetThinkingOptionId
         ? { config: { model_reasoning_effort: input.targetThinkingOptionId } }

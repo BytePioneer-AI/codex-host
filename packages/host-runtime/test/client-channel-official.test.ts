@@ -608,6 +608,35 @@ it("uses official profiles and waits for settings confirmation; forwards command
     permissions: ":workspace",
     approvalsReviewer: "user",
   });
+
+  // Selecting Full access must set approvalPolicy: "never" and reset automatic reviewer to "user".
+  settings = { ...settings, approvalPolicy: "on-request", approvalsReviewer: "auto_review" };
+  let fullAccessConfirmed = false;
+  const fullAccess = selectPermission(":danger-full-access").then((reply) => {
+    fullAccessConfirmed = true;
+    return reply;
+  });
+  await vi.waitFor(() => expect(updates[0]?.permissions).toBe(":danger-full-access"));
+  expect(updates.shift()).toEqual({
+    threadId: "official",
+    permissions: ":danger-full-access",
+    approvalPolicy: "never",
+    approvalsReviewer: "user",
+  });
+  // Profile update alone without approvalPolicy: "never" must not settle confirmation.
+  settings = {
+    ...settings,
+    activePermissionProfile: { id: ":danger-full-access" },
+    approvalsReviewer: "user",
+  };
+  notifySettings();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(fullAccessConfirmed).toBe(false);
+  settings = { ...settings, approvalPolicy: "never" };
+  notifySettings();
+  await expect(fullAccess).resolves.toMatchObject({
+    result: { effectivePermissionModeId: ":danger-full-access" },
+  });
 });
 
 it("keeps writer-conflicted snapshots readable and falls back to queue IDs for missing client message IDs", async () => {

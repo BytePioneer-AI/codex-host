@@ -265,7 +265,7 @@ async function areAssetsCached(store, assetUrls) {
         assetCache.match(assetUrl, { ignoreVary: true }).catch(() => undefined),
       ),
     );
-    return hits.every(Boolean);
+    return hits.every((hit) => Boolean(hit) && !isHtmlContentType(hit));
   } catch {
     return false;
   }
@@ -320,6 +320,7 @@ function clearShellCacheIfAssetRequired(store, assetUrl, scope) {
   return enqueueShellCache(async () => {
     const activeUrls = await getActiveShellAssetUrls(store, scope);
     if (!activeUrls.has(assetUrl)) return;
+    if (await areAssetsCached(store, [assetUrl])) return;
     invalidateShellInFlight();
     await store.delete(SHELL_CACHE).catch(() => false);
   });
@@ -396,7 +397,13 @@ async function precacheSingleAsset(store, assetUrl) {
     .open(ASSET_CACHE)
     .then((cache) => cache.match(assetUrl, { ignoreVary: true }))
     .catch(() => undefined);
-  if (cached) return "ok";
+  if (cached && !isHtmlContentType(cached)) return "ok";
+  if (cached) {
+    await store
+      .open(ASSET_CACHE)
+      .then((cache) => cache.delete(assetUrl, { ignoreVary: true }))
+      .catch(() => undefined);
+  }
 
   const existingWrite = inFlightAssetWrites.get(assetUrl);
   if (existingWrite) {
@@ -407,7 +414,7 @@ async function precacheSingleAsset(store, assetUrl) {
         .open(ASSET_CACHE)
         .then((cache) => cache.match(assetUrl, { ignoreVary: true }))
         .catch(() => undefined);
-      if (afterWrite) return "ok";
+      if (afterWrite && !isHtmlContentType(afterWrite)) return "ok";
     }
   }
 
@@ -586,7 +593,13 @@ async function serveImmutableAsset(event) {
     .open(ASSET_CACHE)
     .then((cache) => cache.match(request, { ignoreVary: true }))
     .catch(() => undefined);
-  if (cached) return cached;
+  if (cached && !isHtmlContentType(cached)) return cached;
+  if (cached) {
+    await store
+      .open(ASSET_CACHE)
+      .then((cache) => cache.delete(request, { ignoreVary: true }))
+      .catch(() => undefined);
+  }
 
   let resolveWrite;
   let writeSettled = false;

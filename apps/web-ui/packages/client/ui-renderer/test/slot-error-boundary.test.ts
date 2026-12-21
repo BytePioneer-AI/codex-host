@@ -154,13 +154,15 @@ describe("SlotErrorBoundary recovery and diagnostics", () => {
   it("abdicates to a surviving root entry first, then renders visible fallback when the last root entry crashes", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     const events: string[] = [];
+    let failFallback = true;
     const BrokenPrimary = () => {
       events.push("primary");
       throw new Error("primary root crashed");
     };
     const BrokenFallback = () => {
       events.push("fallback");
-      throw new Error("fallback root crashed");
+      if (failFallback) throw new Error("fallback root crashed");
+      return createElement("main", { "data-testid": "fallback-recovered" }, "Recovered");
     };
 
     const emptyBinding = { key: undefined, ctx: undefined, standard: {} };
@@ -187,6 +189,16 @@ describe("SlotErrorBoundary recovery and diagnostics", () => {
     expect(events).toContain("fallback");
     expect(container.querySelector('[data-slot-error="root"]')?.getAttribute("role")).toBe("alert");
     expect(container.querySelector('[data-slot-error-action="reload"]')).not.toBeNull();
+    const retryBtn = container.querySelector<HTMLButtonElement>('[data-slot-error-action="retry"]');
+    expect(retryBtn).not.toBeNull();
+
+    failFallback = false;
+    act(() => {
+      retryBtn?.click();
+    });
+    expect(container.querySelector('[data-testid="fallback-recovered"]')?.textContent).toBe(
+      "Recovered",
+    );
     expect(consoleError).toHaveBeenCalled();
 
     act(() => {

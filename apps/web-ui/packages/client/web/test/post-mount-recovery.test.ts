@@ -227,10 +227,11 @@ function createHarness(
       visibilityState = next;
       for (const fn of [...(docListeners.get("visibilitychange") ?? [])]) fn();
     },
-    emitWindowEvent(type: string) {
+    emitWindowEvent(type: string, extra?: Record<string, unknown>) {
       let prevented = false;
       const event = {
         type,
+        ...extra,
         preventDefault: () => {
           prevented = true;
         },
@@ -248,7 +249,10 @@ describe("installPostMountRecovery", () => {
 
   it("renders a recovery overlay with cache-clearing reload and Android host switcher when #root empties after mount", async () => {
     vi.useFakeTimers();
-    const openHostSwitcher = vi.fn();
+    let receiver: unknown;
+    const openHostSwitcher = vi.fn(function (this: unknown) {
+      receiver = this;
+    });
     const h = createHarness({ initialChildren: 1, androidSwitcher: openHostSwitcher });
     const dispose = installPostMountRecovery({
       container: h.container,
@@ -276,6 +280,7 @@ describe("installPostMountRecovery", () => {
     expect(switchBtn).not.toBeNull();
     for (const click of switchBtn!.listeners.get("click") ?? []) click();
     expect(openHostSwitcher).toHaveBeenCalledTimes(1);
+    expect(receiver).toBe(h.win.__codexhostAndroidHostSwitcher);
 
     const reloadBtn = findByAttr(overlay!, "data-post-mount-action", "reload");
     expect(reloadBtn).not.toBeNull();
@@ -325,6 +330,11 @@ describe("installPostMountRecovery", () => {
     h2.setChildCount(0);
     vi.advanceTimersByTime(1000);
     expect(findById(h2.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).toBeNull();
+
+    // BFCache restore via pageshow re-arms the watchdog.
+    h2.emitWindowEvent("pageshow", { persisted: true });
+    vi.advanceTimersByTime(400);
+    expect(findById(h2.documentElement, POST_MOUNT_RECOVERY_OVERLAY_ID)).not.toBeNull();
     dispose2();
   });
 
@@ -366,7 +376,8 @@ describe("installPostMountRecovery", () => {
     expect(overlay?.getAttribute("data-recovery-kind")).toBe("preload-error");
     disposeSecond();
 
-    // A subsequent healthy mount clears the preload flag after stableClearMs.
+    // A subsequent healthy mount clears the preload flag after a full stableClearMs window,
+    // and resets the window if the root briefly empties mid-window.
     const third = createHarness({ sessionData: sharedSession, initialChildren: 1 });
     const disposeThird = installPostMountRecovery({
       container: third.container,
@@ -375,7 +386,12 @@ describe("installPostMountRecovery", () => {
       stableClearMs: 5000,
     });
     expect(sharedSession.get(PRELOAD_RECOVERY_STORAGE_KEY)).toBe("1");
-    vi.advanceTimersByTime(5000);
+    vi.advanceTimersByTime(3000);
+    third.setChildCount(0);
+    third.setChildCount(1);
+    vi.advanceTimersByTime(2500);
+    expect(sharedSession.get(PRELOAD_RECOVERY_STORAGE_KEY)).toBe("1");
+    vi.advanceTimersByTime(2500);
     expect(sharedSession.has(PRELOAD_RECOVERY_STORAGE_KEY)).toBe(false);
     disposeThird();
   });

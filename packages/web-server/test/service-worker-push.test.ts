@@ -1707,4 +1707,22 @@ it("refuses to cache 200 text/html SPA fallbacks as immutable assets and invalid
   });
   assert.equal(assetsBucket.has("https://host.example/web/assets/index-v1.js"), false);
   assert.equal(f.buckets.has("codexhost-shell-v1"), false);
+
+  // If a pre-existing poisoned text/html entry sits in ASSET_CACHE from before upgrade,
+  // serveImmutableAsset evicts it and refetches the real asset instead of serving cached HTML.
+  htmlFallbackUrls = new Set();
+  assetsBucket.set(
+    "https://host.example/web/assets/index-v1.js",
+    f.makeResponse(200, "<html>poisoned</html>", "text/html"),
+  );
+  const healed = await f.runFetch({
+    mode: "cors",
+    method: "GET",
+    url: "https://host.example/web/assets/index-v1.js",
+  });
+  assert.equal(healed.response.headers.get("content-type"), "text/javascript");
+  assert.equal(
+    f.storedText("codexhost-assets-v1", "https://host.example/web/assets/index-v1.js"),
+    "body:https://host.example/web/assets/index-v1.js",
+  );
 });

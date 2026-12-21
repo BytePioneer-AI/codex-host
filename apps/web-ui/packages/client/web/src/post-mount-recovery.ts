@@ -218,8 +218,8 @@ function renderRecoveryOverlay(
   });
   actions.append(reloadButton);
 
-  const openHostSwitcher = win.__codexhostAndroidHostSwitcher?.openHostSwitcher;
-  if (typeof openHostSwitcher === "function") {
+  const androidBridge = win.__codexhostAndroidHostSwitcher;
+  if (typeof androidBridge?.openHostSwitcher === "function") {
     const switchButton = doc.createElement("button") as HTMLButtonElement;
     switchButton.type = "button";
     switchButton.setAttribute("data-post-mount-action", "switch-host");
@@ -230,7 +230,7 @@ function renderRecoveryOverlay(
     switchButton.textContent = copy.switchHost;
     switchButton.addEventListener("click", () => {
       try {
-        openHostSwitcher();
+        androidBridge.openHostSwitcher?.();
       } catch {
         // Ignore bridge invocation errors.
       }
@@ -311,6 +311,7 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
       return;
     }
     if (!hasMountedContent) return;
+    clearStableTimer();
     if (doc.visibilityState === "hidden") return;
     if (emptyTimer !== null) return;
     emptyTimer = setTimeout(() => {
@@ -354,7 +355,6 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
       });
       return;
     }
-    void clearShellCaches(win, cacheClearTimeoutMs);
     renderRecoveryOverlay(doc, win, "preload-error", cacheClearTimeoutMs);
   };
 
@@ -365,10 +365,24 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
     }
   };
 
-  const onUnload = () => {
+  const onPageHide = () => {
     unloading = true;
     clearEmptyTimer();
     clearStableTimer();
+  };
+
+  const onBeforeUnload = () => {
+    clearEmptyTimer();
+    clearStableTimer();
+  };
+
+  const onPageShow = (event: Event) => {
+    if (disposed) return;
+    const persisted = Boolean((event as { persisted?: boolean }).persisted);
+    if (persisted || unloading) {
+      unloading = false;
+      scheduleEmptyCheck();
+    }
   };
 
   const ObserverCtor =
@@ -390,8 +404,9 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
   }
 
   win.addEventListener("vite:preloadError", onPreloadError);
-  win.addEventListener("pagehide", onUnload);
-  win.addEventListener("beforeunload", onUnload);
+  win.addEventListener("pagehide", onPageHide);
+  win.addEventListener("pageshow", onPageShow);
+  win.addEventListener("beforeunload", onBeforeUnload);
   doc.addEventListener("visibilitychange", onVisibilityChange);
 
   if (hasMountedContent) {
@@ -408,8 +423,9 @@ export function installPostMountRecovery(options: InstallPostMountRecoveryOption
       observer = null;
     }
     win.removeEventListener("vite:preloadError", onPreloadError);
-    win.removeEventListener("pagehide", onUnload);
-    win.removeEventListener("beforeunload", onUnload);
+    win.removeEventListener("pagehide", onPageHide);
+    win.removeEventListener("pageshow", onPageShow);
+    win.removeEventListener("beforeunload", onBeforeUnload);
     doc.removeEventListener("visibilitychange", onVisibilityChange);
     removeOverlay();
   };

@@ -1678,9 +1678,12 @@ function RootOutlet({ ownerProps }: { ownerProps: object }) {
     throw new SlotAssemblyError("renderSlot('root') before any 'root' registration (boot order)");
   }
   // `entriesOfSlot` returns only the shadowing winner for single slots, so count
-  // live registrations on `entriesOf` to know whether another survivor can take over.
+  // live, non-abdicated registrations on `entriesOf` to know whether another survivor can take over.
   const hasFallbackSurvivor =
-    host.entriesOf("root").filter((candidate) => host.isLive(candidate)).length > 1;
+    host
+      .entriesOf("root")
+      .filter((candidate) => host.isLive(candidate) && !(host.isAbdicated?.(candidate) ?? false))
+      .length > 1;
   // Same anchor contract as SlotOutlet: 'root' is a slot like any other, and
   // display:contents keeps the wrapper out of the shell's layout.
   return (

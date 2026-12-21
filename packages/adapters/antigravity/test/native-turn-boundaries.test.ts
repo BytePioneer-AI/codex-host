@@ -3,7 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { observeNativeTurnCount } from "../src/native-turn-boundaries.js";
+import {
+  observeNativeSteerInput,
+  observeNativeTurnCount,
+  readNativeMaxStepIndex,
+} from "../src/native-turn-boundaries.js";
 import {
   createNativeHistoryDatabase,
   userStep,
@@ -255,6 +259,50 @@ describe("observeNativeTurnCount", () => {
       ).toBeNull();
       expect(performance.now() - started).toBeLessThan(200);
       expect(stderrWrite).not.toHaveBeenCalled();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("confirms delayed newly-appended step_type=14 inputs after beforeIdx and stops on abort or timeout", async () => {
+    const { db, dbPath } = await createDb();
+    try {
+      expect(await readNativeMaxStepIndex(dbPath)).toBe(-1);
+      userStep(db, 0, "initial prompt", "run-1");
+      expect(await readNativeMaxStepIndex(dbPath)).toBe(0);
+
+      // Must ignore older matching text at idx <= afterIdx and non-matching text after afterIdx.
+      const beforeIdx = await readNativeMaxStepIndex(dbPath);
+      expect(beforeIdx).toBe(0);
+      const waitConfirmed = observeNativeSteerInput(
+        dbPath,
+        beforeIdx!,
+        "check edge cases",
+        new AbortController().signal,
+        { timeoutMs: 500, pollIntervalsMs: [15, 25] },
+      );
+      setTimeout(() => {
+        userStep(db, 1, "different steer", "run-1");
+        userStep(db, 2, "check edge cases", "run-2");
+      }, 30);
+      await expect(waitConfirmed).resolves.toBe(true);
+
+      // Aborting signal stops polling immediately without waiting for timeoutMs.
+      const abort = new AbortController();
+      const abortedWait = observeNativeSteerInput(dbPath, 2, "never written", abort.signal, {
+        timeoutMs: 5_000,
+        pollIntervalsMs: [20],
+      });
+      setTimeout(() => abort.abort(), 20);
+      await expect(abortedWait).resolves.toBe(false);
+
+      // Timeout returns false when no matching step_type=14 row arrives.
+      await expect(
+        observeNativeSteerInput(dbPath, 2, "missing steer", new AbortController().signal, {
+          timeoutMs: 40,
+          pollIntervalsMs: [15],
+        }),
+      ).resolves.toBe(false);
     } finally {
       db.close();
     }

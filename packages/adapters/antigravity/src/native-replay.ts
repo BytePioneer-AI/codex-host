@@ -60,6 +60,23 @@ function textField(fields: readonly ProtoField[], number: number): string {
   return bytes ? Buffer.from(bytes).toString("utf8") : "";
 }
 
+/** Decode the committed user prompt text from a `step_type = 14` (`USER_INPUT`) protobuf payload. */
+export function decodeNativeUserInputText(payload: unknown): string | null {
+  try {
+    const step = message(payload);
+    const bodyPayload = messageField(step, 19);
+    if (!bodyPayload) return null;
+    const body = message(bodyPayload);
+    const items = body.flatMap((field) =>
+      field.number === 3 && field.wire === 2 ? [textField(message(field.value), 1)] : [],
+    );
+    const text = items.join("") || textField(body, 2) || textField(body, 1);
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
 function planContinuationType(step: readonly ProtoField[]): PlanDirection | undefined {
   const eventType = textField(nested(step, 114), 3);
   return eventType === "plan_mode_handoff" || eventType === "plan_mode_handback"
@@ -586,10 +603,7 @@ export function decodeNativeHistory(db: DatabaseSync, options?: DecodeNativeHist
       row.step_type === GENERIC_TOOL ? nested(step, 140) : message(messageField(step, number));
     switch (row.step_type) {
       case USER_INPUT: {
-        const items = body.flatMap((field) =>
-          field.number === 3 && field.wire === 2 ? [textField(message(field.value), 1)] : [],
-        );
-        const text = items.join("") || textField(body, 2) || textField(body, 1);
+        const text = decodeNativeUserInputText(row.step_payload);
         if (text && nativeTurnIndex !== undefined) {
           events.push({ type: "user.text", text, nativeTurnIndex });
           eventTimestamps.push(currentStepTimestampMs);

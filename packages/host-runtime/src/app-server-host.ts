@@ -3882,11 +3882,13 @@ export class AppServerHost {
       if (request.method === "thread/unarchive" && threadId) {
         this.#externalRuntime.idleRelease.cancelArchivedRelease(threadId);
       }
-      // Usage reads may wait on quota or history I/O. Track them for shutdown,
-      // but do not let that optional inspection hold the Thread's routing queue.
+      // Usage reads and native steer confirmation may wait on I/O or durable echoes.
+      // Do not let them hold the Thread's routing queue and block turn/interrupt or status reads.
       const sharedGroupNotification = isSharedGroupNotificationMethod(request.method);
       const queueThreadId =
-        request.method === "codexhost/thread/usage/inspect" || sharedGroupNotification
+        request.method === "codexhost/thread/usage/inspect" ||
+        request.method === "turn/steer" ||
+        sharedGroupNotification
           ? undefined
           : threadId;
       this.#dispatchDesktopRequest(() =>
@@ -6596,7 +6598,10 @@ export class AppServerHost {
         return "unconfirmed";
       }
     }
-    return this.#desktopRequests.run(threadId, async () => {
+    // Hold the per-Thread lock only through admission checks; release it before awaiting
+    // async steer confirmation so turn/interrupt and status reads on this Thread never stall.
+    // `insertNativeSteer` still tracks the in-flight operation in `thread.pendingSteerProjections`.
+    const admittedTurnId = await this.#desktopRequests.run(threadId, async () => {
       // A group correction must never take the cancel-and-restart fallback.
       if (
         !(await canConfirmGroupSteer(thread, imagePaths.length > 0)) ||
@@ -6604,20 +6609,22 @@ export class AppServerHost {
         thread.activeTurnId !== turnId ||
         this.#externalSteering.hasPending(threadId)
       )
-        return false;
-      try {
-        await this.#insertExternalInput(
-          thread,
-          { turnId: thread.activeTurnId, text: context, group: { imagePaths } },
-          true,
-        );
-        return true;
-      } catch (error) {
-        if (error instanceof ExternalSteerOutcomeUnknownError) return "unconfirmed" as const;
-        if (error instanceof ExternalSteerError && error.notStarted) return false;
-        throw error;
-      }
+        return null;
+      return thread.activeTurnId;
     });
+    if (!admittedTurnId) return false;
+    try {
+      await this.#insertExternalInput(
+        thread,
+        { turnId: admittedTurnId, text: context, group: { imagePaths } },
+        true,
+      );
+      return true;
+    } catch (error) {
+      if (error instanceof ExternalSteerOutcomeUnknownError) return "unconfirmed" as const;
+      if (error instanceof ExternalSteerError && error.notStarted) return false;
+      throw error;
+    }
   }
 
   async #startGroupTurn(

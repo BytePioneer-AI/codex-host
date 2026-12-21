@@ -966,4 +966,57 @@ describe("Native steering fallbacks", () => {
       await stopFixture(fixture);
     }
   });
+
+  it("does not block turn/interrupt behind a long-running native steer confirmation", async () => {
+    const fixture = createFixture();
+    fixture.adapter.supportsSteer = true;
+    try {
+      const threadId = await startPiThread(fixture);
+      const turnId = await startPiTurn(fixture, threadId);
+      const session = fixture.adapter.sessions[0]!;
+      const steerGate = Promise.withResolvers<void>();
+      let steerEntered = false;
+      const originalExecute = session.execute.bind(session);
+      session.execute = (async (command: Parameters<typeof session.execute>[0]) => {
+        if (command.type === "turn.steer") {
+          steerEntered = true;
+          await steerGate.promise;
+          throw new Error("steer confirmation aborted by turn interrupt");
+        }
+        return originalExecute(command);
+      }) as typeof session.execute;
+      session.completeCancellationOnRequest();
+
+      writeRequest(fixture.desktopInput, {
+        id: 47,
+        method: "turn/steer",
+        params: {
+          threadId,
+          expectedTurnId: turnId,
+          input: [{ type: "text", text: "slow confirmed steer" }],
+        },
+      });
+      await vi.waitFor(() => expect(steerEntered).toBe(true));
+
+      // While native steer confirmation is still awaiting, turn/interrupt must NOT stall
+      // behind the per-Thread Desktop request queue.
+      writeRequest(fixture.desktopInput, {
+        id: 48,
+        method: "turn/interrupt",
+        params: { threadId, turnId },
+      });
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 48)),
+      ).resolves.toMatchObject({ result: {} });
+
+      // Release the aborted steer wait so turn/completed drains pendingSteerProjections cleanly.
+      steerGate.resolve(undefined);
+      await expect(
+        fixture.collector.waitFor((message) => requestId(message, 47)),
+      ).resolves.toMatchObject({ error: { code: -32074 } });
+      await fixture.collector.waitFor((message) => turnEvent(message, "turn/completed", turnId));
+    } finally {
+      await stopFixture(fixture);
+    }
+  });
 });

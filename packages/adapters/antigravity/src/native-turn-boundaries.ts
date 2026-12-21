@@ -5,9 +5,78 @@ import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HarnessError } from "@codexhost/harness-adapter";
 import { nativeStepCreatedAtMs } from "./native-request-timing.js";
+import { decodeNativeUserInputText } from "./native-replay.js";
+
+export const ANTIGRAVITY_STEER_CONFIRMATION_TIMEOUT_MS = 15_000;
+const STEER_POLL_INTERVALS_MS = [25, 50, 100, 150, 250, 400, 500] as const;
 
 export function nativeConversationDbPath(id: string, home = os.homedir()): string {
   return path.join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`);
+}
+
+/** Read the current highest step index before dispatching a steer, or null if unreadable. */
+export async function readNativeMaxStepIndex(dbPath: string): Promise<number | null> {
+  try {
+    return await withReadSnapshot(dbPath, (db) => {
+      const row = db.prepare("SELECT MAX(idx) AS maxIdx FROM steps").get() as
+        { maxIdx?: unknown } | undefined;
+      return row?.maxIdx === null || row?.maxIdx === undefined ? -1 : Number(row.maxIdx);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Poll fresh read-only SQLite snapshots with progressive backoff until a newly appended
+ * `step_type = 14` (`USER_INPUT`) step after `afterIdx` matches `expectedText`, or until
+ * `signal` aborts / `timeoutMs` expires.
+ */
+export async function observeNativeSteerInput(
+  dbPath: string,
+  afterIdx: number,
+  expectedText: string,
+  signal: AbortSignal,
+  options?: {
+    timeoutMs?: number;
+    pollIntervalsMs?: readonly number[];
+  },
+): Promise<boolean> {
+  const timeoutMs = options?.timeoutMs ?? ANTIGRAVITY_STEER_CONFIRMATION_TIMEOUT_MS;
+  const intervals = options?.pollIntervalsMs ?? STEER_POLL_INTERVALS_MS;
+  const deadline = performance.now() + Math.max(0, timeoutMs);
+  let attempt = 0;
+
+  while (!signal.aborted) {
+    try {
+      const matched = await withReadSnapshot(dbPath, (db) => {
+        const rows = db
+          .prepare(
+            "SELECT idx, step_payload FROM steps WHERE idx > ? AND step_type = 14 ORDER BY idx",
+          )
+          .all(afterIdx) as Array<{ idx?: unknown; step_payload?: unknown }>;
+        for (const row of rows) {
+          const decoded = decodeNativeUserInputText(row.step_payload);
+          if (decoded !== null && decoded === expectedText) {
+            return true;
+          }
+        }
+        return false;
+      });
+      if (matched) return true;
+    } catch (error) {
+      if (!sqliteErrorInfo(error).transient) return false;
+    }
+
+    const remainingMs = deadline - performance.now();
+    if (remainingMs <= 0 || signal.aborted) break;
+    const stepDelayMs = intervals[Math.min(attempt, intervals.length - 1)] ?? 500;
+    attempt += 1;
+    await delay(Math.min(stepDelayMs, Math.ceil(remainingMs)), undefined, { signal }).catch(
+      () => undefined,
+    );
+  }
+  return false;
 }
 
 /** Read native user-input boundaries without creating or repairing a missing store. */

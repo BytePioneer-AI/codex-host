@@ -3539,85 +3539,103 @@ describe("ACP interaction round trips", () => {
   });
 
   it("keeps a prior Turn's detached question open and answerable when steering a later Turn", async () => {
-    const { adapter, transports } = fixture();
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "antigravity-detached-steer-"));
+    directories.push(home);
+    const { adapter, transports } = fixture({
+      environment: { HOME: home, USERPROFILE: home },
+    });
     const { session, outputs } = await sessionOf(
       await adapter.open({ kind: "create", cwd: process.cwd() }),
     );
     const transport = await start(session, transports, "t1");
-    transport.handler?.onEvent({
-      type: "tool.call",
-      toolCallId: "detached-question",
-      name: "ask_question",
-      args: { questions: [{ question: "Proceed?" }] },
-      status: "in_progress",
-    });
-    const questionReply = required(transport.handler).onElicitation({
-      mode: "form",
-      sessionId: required(transport.sessionId),
-      toolCallId: "detached-question",
-      message: "Proceed?",
-      requestedSchema: {
-        type: "object",
-        required: ["answer"],
-        properties: {
-          answer: { type: "string", oneOf: [{ const: "yes", title: "Yes" }] },
+    const db = await createNativeHistoryDatabase(home, required(transport.sessionId));
+    try {
+      userStep(db, 0, "first turn", "run-1");
+      transport.handler?.onEvent({
+        type: "tool.call",
+        toolCallId: "detached-question",
+        name: "ask_question",
+        args: { questions: [{ question: "Proceed?" }] },
+        status: "in_progress",
+      });
+      const questionReply = required(transport.handler).onElicitation({
+        mode: "form",
+        sessionId: required(transport.sessionId),
+        toolCallId: "detached-question",
+        message: "Proceed?",
+        requestedSchema: {
+          type: "object",
+          required: ["answer"],
+          properties: {
+            answer: { type: "string", oneOf: [{ const: "yes", title: "Yes" }] },
+          },
         },
-      },
-    });
-    await vi.waitFor(() =>
-      expect(outputs.filter((output) => output.kind === "interaction")).toHaveLength(1),
-    );
-    const questionInteractionId = required(
-      outputs.find((output) => output.kind === "interaction")?.interaction.interactionId,
-    );
-    transport.result.resolve({ stopReason: "end_turn" });
-    await completed(outputs, "t1");
-    expect(events(outputs)).toContainEqual(
-      expect.objectContaining({ type: "item.detached", turnId: "t1" }),
-    );
-    expect(events(outputs)).not.toContainEqual(
-      expect.objectContaining({ type: "interaction.closed", interactionId: questionInteractionId }),
-    );
+      });
+      await vi.waitFor(() =>
+        expect(outputs.filter((output) => output.kind === "interaction")).toHaveLength(1),
+      );
+      const questionInteractionId = required(
+        outputs.find((output) => output.kind === "interaction")?.interaction.interactionId,
+      );
+      transport.result.resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t1");
+      expect(events(outputs)).toContainEqual(
+        expect.objectContaining({ type: "item.detached", turnId: "t1" }),
+      );
+      expect(events(outputs)).not.toContainEqual(
+        expect.objectContaining({
+          type: "interaction.closed",
+          interactionId: questionInteractionId,
+        }),
+      );
 
-    transport.result = deferred();
-    await start(session, transports, "t2");
-    await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
-    const t2Permission = required(transport.handler).onPermission({
-      sessionId: required(transport.sessionId),
-      toolCall: { toolCallId: "t2-perm", title: "Run command" },
-      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
-    });
-    await vi.waitFor(() =>
-      expect(outputs.filter((output) => output.kind === "interaction")).toHaveLength(2),
-    );
+      transport.result = deferred();
+      await start(session, transports, "t2");
+      await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
+      userStep(db, 1, "second turn", "run-2");
+      const t2Permission = required(transport.handler).onPermission({
+        sessionId: required(transport.sessionId),
+        toolCall: { toolCallId: "t2-perm", title: "Run command" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+      await vi.waitFor(() =>
+        expect(outputs.filter((output) => output.kind === "interaction")).toHaveLength(2),
+      );
 
-    expect(
-      await session.execute({
+      const steerPromise = session.execute({
         type: "turn.steer",
         turnId: turnId("t2"),
         input: [{ type: "text", text: "steer turn 2" }],
-      }),
-    ).toEqual({ ok: true, value: { accepted: true } });
-    await expect(t2Permission).resolves.toEqual({ outcome: { outcome: "cancelled" } });
-    expect(events(outputs)).not.toContainEqual(
-      expect.objectContaining({ type: "interaction.closed", interactionId: questionInteractionId }),
-    );
+      });
+      await vi.waitFor(() => expect(transport.steer).toHaveBeenCalledTimes(1));
+      userStep(db, 2, "steer turn 2", "run-2");
+      expect(await steerPromise).toEqual({ ok: true, value: { accepted: true } });
+      await expect(t2Permission).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+      expect(events(outputs)).not.toContainEqual(
+        expect.objectContaining({
+          type: "interaction.closed",
+          interactionId: questionInteractionId,
+        }),
+      );
 
-    expect(
-      await session.execute({
-        type: "interaction.respond",
-        interactionId: questionInteractionId,
-        response: { type: "question", answers: { answer: ["yes"] } },
-      }),
-    ).toEqual({ ok: true, value: { accepted: true } });
-    await expect(questionReply).resolves.toEqual({
-      action: "accept",
-      content: { answer: "yes" },
-    });
+      expect(
+        await session.execute({
+          type: "interaction.respond",
+          interactionId: questionInteractionId,
+          response: { type: "question", answers: { answer: ["yes"] } },
+        }),
+      ).toEqual({ ok: true, value: { accepted: true } });
+      await expect(questionReply).resolves.toEqual({
+        action: "accept",
+        content: { answer: "yes" },
+      });
 
-    transport.result.resolve({ stopReason: "end_turn" });
-    required(transport.steerResults[0]).resolve({ stopReason: "end_turn" });
-    await completed(outputs, "t2");
+      transport.result.resolve({ stopReason: "end_turn" });
+      required(transport.steerResults[0]).resolve({ stopReason: "end_turn" });
+      await completed(outputs, "t2");
+    } finally {
+      db.close();
+    }
   });
 });
 
@@ -4766,15 +4784,16 @@ describe("Antigravity idle wake Turns", () => {
       handler.onEvent({ type: "agent.text", text: "FIRST" });
       handler.onEvent({ type: "agent.thought", text: "thinking" });
       answerStep(db, 2, "FIRST", "prompt");
-      expect(
-        await session.execute({
-          type: "turn.steer",
-          turnId: turnId("t1"),
-          input: [{ type: "text", text: "steer" }],
-        }),
-      ).toEqual({ ok: true, value: { accepted: true } });
+      const steerPromise = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        input: [{ type: "text", text: "steer" }],
+      });
+      await vi.waitFor(() => expect(transport.steer).toHaveBeenCalledTimes(1));
+      userStep(db, 3, "steer", "prompt");
+      expect(await steerPromise).toEqual({ ok: true, value: { accepted: true } });
       handler.onEvent({ type: "agent.text", text: "SECOND" });
-      answerStep(db, 3, "SECOND", "prompt");
+      answerStep(db, 4, "SECOND", "prompt");
       handler.onResponse?.();
       transport.result.resolve({ stopReason: "end_turn" });
       required(transport.steerResults[0]).resolve({ stopReason: "end_turn" });
@@ -5272,7 +5291,9 @@ describe("Antigravity idle wake Turns", () => {
   it("steers an active prompt via concurrent session/prompt without cancelling background work", async () => {
     const { session, outputs, transport, db } = await setup();
     try {
+      expect(session.capabilities.confirmedSteer).toBe("text");
       expect(session.capabilities.steer).toBe(true);
+      expect((await session.readCapabilities()).steer).toBe(true);
       const handler = required(transport.handler);
       handler.onEvent({ type: "agent.text", text: "waiting on timer" });
       // A pending approval from the superseded prompt closes cleanly when steer is accepted.
@@ -5284,12 +5305,12 @@ describe("Antigravity idle wake Turns", () => {
       await vi.waitFor(() =>
         expect(outputs.some((output) => output.kind === "interaction")).toBe(true),
       );
-      const steered = await session.execute({
+      const steerPromise = session.execute({
         type: "turn.steer",
         turnId: turnId("t1"),
         input: [{ type: "text", text: "follow-up B" }],
       });
-      expect(steered).toEqual({ ok: true, value: { accepted: true } });
+      await vi.waitFor(() => expect(transport.steer).toHaveBeenCalledTimes(1));
       expect(await stalePermission).toEqual({ outcome: { outcome: "cancelled" } });
       expect(events(outputs)).toContainEqual(
         expect.objectContaining({ type: "interaction.closed", reason: "cancelled" }),
@@ -5306,6 +5327,7 @@ describe("Antigravity idle wake Turns", () => {
       expect(events(outputs).some((event) => event.type === "turn.completed")).toBe(false);
       handler.onEvent({ type: "agent.text", text: "reply B" });
       userStep(db, 2, "follow-up B", "run-b");
+      expect(await steerPromise).toEqual({ ok: true, value: { accepted: true } });
       handler.onResponse?.();
       expect(session.capabilities.steer).toBe(false);
       // Late steer after the wire response is refused so Host can start a fresh Turn.
@@ -5371,24 +5393,24 @@ describe("Antigravity idle wake Turns", () => {
       db.exec("ALTER TABLE steps ADD COLUMN metadata BLOB");
       stampStep(db, 0, Date.now());
       await moment();
-      expect(
-        await session.execute({
-          type: "turn.steer",
-          turnId: turnId("t1"),
-          input: [{ type: "text", text: "delayed steer" }],
-        }),
-      ).toEqual({ ok: true, value: { accepted: true } });
+      const steerPromise = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        input: [{ type: "text", text: "delayed steer" }],
+      });
+      await vi.waitFor(() => expect(transport.steer).toHaveBeenCalledTimes(1));
       const steerCreatedAtMs = Date.now();
-      transport.result.resolve({ stopReason: "end_turn" });
-      required(transport.handler).onResponse?.();
-      required(transport.steerResults[0]).resolve({ stopReason: "end_turn" });
-      // Commit steer's USER_INPUT after observeNativeTurnCount's initial 0ms read,
+      // Commit steer's USER_INPUT asynchronously while steer confirmation polls SQLite,
       // along with a late compaction checkpoint belonging to the initial prompt's run.
       setTimeout(() => {
         userStep(db, 2, "delayed steer", "run-b");
         stampStep(db, 2, steerCreatedAtMs);
         checkpointStep(db, 3, { status: 3, run: "prompt", summary: "Late initial compaction" });
       }, 40);
+      expect(await steerPromise).toEqual({ ok: true, value: { accepted: true } });
+      transport.result.resolve({ stopReason: "end_turn" });
+      required(transport.handler).onResponse?.();
+      required(transport.steerResults[0]).resolve({ stopReason: "end_turn" });
       await completed(outputs, "t1");
       expect(
         events(outputs).find((event) => event.type === "turn.completed" && event.turnId === "t1"),
@@ -5415,21 +5437,33 @@ describe("Antigravity idle wake Turns", () => {
     }
   });
 
-  it("exposes dynamic steer capability across cancel and fails when a steered prompt rejects", async () => {
+  it("exposes dynamic steer capability across cancel and rejects unconfirmed steers as unknown when a steered prompt rejects or cancels", async () => {
     const { session, outputs, transport, db } = await setup();
     try {
+      expect(session.capabilities.confirmedSteer).toBe("text");
       expect(session.capabilities.steer).toBe(true);
-      expect(
-        await session.execute({
+      // Image attachments are refused before dispatch (notTaken).
+      await expect(
+        session.execute({
           type: "turn.steer",
           turnId: turnId("t1"),
-          input: [{ type: "text", text: "will fail" }],
+          input: [{ type: "text", text: "with image" }],
+          imagePaths: ["/tmp/img.png"],
         }),
-      ).toEqual({ ok: true, value: { accepted: true } });
+      ).resolves.toMatchObject({ ok: false, error: { code: "invalidState" } });
+      expect(transport.steer).not.toHaveBeenCalled();
+
+      const failingSteer = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        input: [{ type: "text", text: "will fail" }],
+      });
+      await vi.waitFor(() => expect(transport.steer).toHaveBeenCalledTimes(1));
       transport.result.resolve({ stopReason: "end_turn" });
       required(transport.steerResults[0]).reject(
         new AntigravityTransportError("unavailable", "steer prompt failed"),
       );
+      await expect(failingSteer).rejects.toThrow(/not confirmed in native history/u);
       await completed(outputs, "t1");
       expect(session.capabilities.steer).toBe(false);
       expect(
@@ -5438,25 +5472,25 @@ describe("Antigravity idle wake Turns", () => {
         outcome: { status: "failed", error: { message: "steer prompt failed" } },
       });
 
-      // Second turn: cancel flips capabilities.steer to false immediately and preserves prompt #0's checkpoint.
+      // Second turn: cancel flips capabilities.steer to false immediately and aborts unconfirmed steer wait.
       transport.result = deferred();
       transport.steerResults = [];
       await start(session, [transport], "t2");
       await vi.waitFor(() => expect(transport.prompt).toHaveBeenCalledTimes(2));
       expect(session.capabilities.steer).toBe(true);
       userStep(db, 2, "second prompt", "run-2");
-      expect(
-        await session.execute({
-          type: "turn.steer",
-          turnId: turnId("t2"),
-          input: [{ type: "text", text: "cancelled steer" }],
-        }),
-      ).toEqual({ ok: true, value: { accepted: true } });
+      const cancelledSteer = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t2"),
+        input: [{ type: "text", text: "cancelled steer" }],
+      });
+      await vi.waitFor(() => expect(transport.steer).toHaveBeenCalledTimes(2));
       expect(await session.execute({ type: "turn.cancel", turnId: turnId("t2") })).toEqual({
         ok: true,
         value: { cancellationRequested: true },
       });
       expect(session.capabilities.steer).toBe(false);
+      await expect(cancelledSteer).rejects.toThrow(/not confirmed in native history/u);
       transport.result.resolve({ stopReason: "end_turn" });
       required(transport.steerResults[0]).resolve({ stopReason: "cancelled" });
       await completed(outputs, "t2");
@@ -6010,13 +6044,12 @@ describe("Antigravity idle wake Turns", () => {
       handler.onEvent({ type: "agent.text", text: "hello there" });
 
       now = 2_000;
-      expect(
-        await session.execute({
-          type: "turn.steer",
-          turnId: turnId("t1"),
-          input: [{ type: "text", text: "steered follow-up" }],
-        }),
-      ).toEqual({ ok: true, value: { accepted: true } });
+      const steerPromise = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        input: [{ type: "text", text: "steered follow-up" }],
+      });
+      await vi.waitFor(() => expect(transport.steer).toHaveBeenCalledTimes(1));
       // Initial prompt settles early; the prompt chain stays open while the steered prompt runs.
       now = 2_100;
       transport.result.resolve({ stopReason: "end_turn" });
@@ -6024,6 +6057,7 @@ describe("Antigravity idle wake Turns", () => {
 
       userStep(db, 2, "steered follow-up", "run-b");
       stampStep(db, 2, 2_050);
+      expect(await steerPromise).toEqual({ ok: true, value: { accepted: true } });
       answerStep(db, 3, "steered reply", "run-b");
       stampStep(db, 3, 2_200);
       handler.onEvent({ type: "agent.text", text: "steered reply" });
@@ -6150,13 +6184,12 @@ describe("Antigravity idle wake Turns", () => {
       }
 
       await moment();
-      expect(
-        await session.execute({
-          type: "turn.steer",
-          turnId: turnId("t1"),
-          input: [{ type: "text", text: "steered after idle recycle" }],
-        }),
-      ).toEqual({ ok: true, value: { accepted: true } });
+      const steerPromise = session.execute({
+        type: "turn.steer",
+        turnId: turnId("t1"),
+        input: [{ type: "text", text: "steered after idle recycle" }],
+      });
+      await vi.waitFor(() => expect(transport.steer).toHaveBeenCalledTimes(1));
       const steerCreatedAtMs = Date.now();
       const userPayload = Buffer.concat([
         runField("run-after-recycle"),
@@ -6203,6 +6236,7 @@ describe("Antigravity idle wake Turns", () => {
           if (chunk.toString().includes("READY")) resolve();
         });
       });
+      expect(await steerPromise).toEqual({ ok: true, value: { accepted: true } });
 
       handler.onEvent({ type: "agent.text", text: "steered reply" });
       handler.onResponse?.();

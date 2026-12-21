@@ -119,7 +119,12 @@ import {
   readNativeTurnCompactions,
 } from "./native-replay.js";
 import { normalizeAntigravityNativeTitle, readNativeSessionTitle } from "./native-title.js";
-import { observeNativeTurnCount, readNativeTurnCount } from "./native-turn-boundaries.js";
+import {
+  observeNativeSteerInput,
+  observeNativeTurnCount,
+  readNativeMaxStepIndex,
+  readNativeTurnCount,
+} from "./native-turn-boundaries.js";
 import {
   isTimestampInPromptWindows,
   mergePromptWindows,
@@ -173,6 +178,7 @@ export const antigravitySessionCapabilities: HarnessSessionCapabilities = {
   history: { fork: true, forkAcrossCwd: true, rollbackLastTurn: true },
   subagents: { observe: true, readTranscript: true },
   autonomousTurns: { observe: true },
+  confirmedSteer: "text",
 };
 export interface AntigravityAdapterOptions {
   command?: string;
@@ -191,6 +197,7 @@ export interface AntigravityAdapterOptions {
   backgroundWaitSettleMs?: number;
   backgroundWaitFallbackMs?: number;
   backgroundWaitRetryDelaysMs?: readonly number[];
+  steerConfirmationTimeoutMs?: number;
   createTransport?: (options: AntigravityAcpTransportOptions) => AntigravityAcpTransportLike;
 }
 function antigravityTranscriptPath(nativeSessionId: string, home: string): string {
@@ -402,6 +409,7 @@ interface ActiveTurn {
   ended: boolean;
   promptPhase: "notSubmitted" | "submitted" | "returned";
   readonly accounting: AbortController;
+  readonly steerConfirmAbort: AbortController;
   submittedAtMs?: number;
   lastSubmittedAtMs?: number;
   expectedInputs?: number;
@@ -1448,6 +1456,14 @@ export class AntigravitySession implements HarnessSession {
     }
   }
 
+  readCapabilities(): Promise<HarnessSessionCapabilities> {
+    return Promise.resolve({
+      ...antigravitySessionCapabilities,
+      nativeAutoTitle: true,
+      steer: this.#canSteer(),
+    });
+  }
+
   execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>;
   execute(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>>;
   execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>;
@@ -1469,11 +1485,10 @@ export class AntigravitySession implements HarnessSession {
     >
   > {
     if (command.type === "turn.start") return this.#startTurn(command);
+    if (command.type === "turn.steer") return this.#steerTurn(command);
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
     try {
       switch (command.type) {
-        case "turn.steer":
-          return this.#steerTurn(command);
         case "turn.cancel": {
           const turn = this.#active;
           if (!turn || turn.turnId !== command.turnId)
@@ -1560,6 +1575,7 @@ export class AntigravitySession implements HarnessSession {
         ended: false,
         promptPhase: "notSubmitted",
         accounting: new AbortController(),
+        steerConfirmAbort: new AbortController(),
         detachedToolCallIds: new Map(),
         emittedCompactions: new Set(),
         replyItems: [],
@@ -1589,8 +1605,11 @@ export class AntigravitySession implements HarnessSession {
       !!turn.promptChain
     );
   }
-  #steerTurn(command: TurnSteerCommand): HarnessResult<TurnSteerAccepted> {
+  async #steerTurn(command: TurnSteerCommand): Promise<HarnessResult<TurnSteerAccepted>> {
     if (this.#closed || this.#faulted) return err("invalidState", "Session is closed");
+    if (command.imagePaths?.length) {
+      return err("invalidState", "Antigravity native steer does not support image attachments");
+    }
     if (
       !command.turnId ||
       !command.input.length ||
@@ -1604,13 +1623,33 @@ export class AntigravitySession implements HarnessSession {
       !turn ||
       !transport ||
       !turn.promptChain ||
+      !turn.dbPath ||
       turn.turnId !== command.turnId
     )
       return err("invalidState", "Antigravity steer target is not accepting input");
+
+    const dbPath = turn.dbPath;
+    const beforeIdx = (await readNativeMaxStepIndex(dbPath)) ?? -1;
+    if (
+      this.#closed ||
+      this.#faulted ||
+      !this.#canSteer() ||
+      this.#active !== turn ||
+      this.#transport !== transport ||
+      !turn.promptChain
+    ) {
+      return err("invalidState", "Antigravity steer target is not accepting input");
+    }
+
+    const parts = promptParts(command);
+    const expectedText = parts
+      .filter((part): part is { type: "text"; text: string } => part.type === "text")
+      .map((part) => part.text)
+      .join("");
+    let steered: Promise<AntigravityPromptResult>;
     try {
       const steerSubmittedAtMs = Date.now();
-      const parts = promptParts(command);
-      const steered = transport.steer(parts);
+      steered = transport.steer(parts);
       // Absorb eager rejections until #runTurn drains the chain in order.
       void steered.catch(() => undefined);
       this.#closeInteractions("cancelled", turn);
@@ -1621,10 +1660,34 @@ export class AntigravitySession implements HarnessSession {
       turn.expectedInputs = (turn.expectedInputs ?? 0) + 1;
       turn.promptChain.push(steered);
       turn.backgroundWait?.startTurn(this.#usage?.currentUsage()?.contextUsedTokens ?? null);
-      return ok({ accepted: true });
     } catch (error) {
       return err("invalidState", normalizeAntigravityError(error).message);
     }
+
+    // Dispatch is now admitted on ACP; wait for a matching newly-appended step_type = 14
+    // row in native SQLite while the target Turn remains live. Abort promptly on Turn end,
+    // cancellation, session close/fault, or rejection of the steered ACP prompt.
+    const promptRejected = new AbortController();
+    void steered.catch(() => {
+      promptRejected.abort();
+    });
+    const confirmationSignal = AbortSignal.any([
+      this.#abort.signal,
+      turn.accounting.signal,
+      turn.steerConfirmAbort.signal,
+      promptRejected.signal,
+    ]);
+    const confirmed = await observeNativeSteerInput(
+      dbPath,
+      beforeIdx,
+      expectedText,
+      confirmationSignal,
+      this.#options.adapter.steerConfirmationTimeoutMs !== undefined
+        ? { timeoutMs: this.#options.adapter.steerConfirmationTimeoutMs }
+        : undefined,
+    );
+    if (confirmed) return ok({ accepted: true });
+    throw new Error("Antigravity steer was dispatched but not confirmed in native history");
   }
   #knownCatalog(): HarnessModelCatalog | undefined {
     return this.#catalog ?? this.#options.knownCatalog?.();
@@ -2534,6 +2597,7 @@ export class AntigravitySession implements HarnessSession {
       }
     }
     turn.ended = true;
+    turn.steerConfirmAbort.abort();
     this.#active = undefined;
     const hasSubstantiveOutput =
       turn.hasToolCalls === true ||

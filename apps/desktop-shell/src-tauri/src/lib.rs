@@ -23,6 +23,8 @@ mod tray;
 mod visibility;
 mod web_content_recovery;
 mod window_state;
+#[cfg(any(target_os = "windows", test))]
+mod windows_badge;
 #[cfg(target_os = "windows")]
 mod windows_file_drop;
 mod zoom;
@@ -922,6 +924,16 @@ pub(crate) fn set_visible(app: &AppHandle, visible: bool) {
         let shown = window.show().is_ok();
         let _ = window.unminimize();
         let _ = window.set_focus();
+        #[cfg(target_os = "windows")]
+        if shown {
+            let badge_count = app
+                .state::<Shell>()
+                .notifications
+                .lock()
+                .unwrap()
+                .effective_badge_count();
+            notifications::set_badge_count(app, badge_count);
+        }
         app.state::<Shell>().window_state.set_shown(shown);
         sync_window_hidden_explicit(app, false);
     } else {
@@ -1962,8 +1974,13 @@ async fn notification_set_badge_count(
     count: u64,
 ) -> Result<bool, String> {
     require_live_web_window(&webview, &shell)?;
-    let active = shell.notifications.lock().unwrap().badge_enabled();
-    notifications::set_badge_count(&app, if active { count } else { 0 });
+    let (active, effective_count) = {
+        let mut controller = shell.notifications.lock().unwrap();
+        let active = controller.badge_enabled();
+        let effective = controller.set_badge_count(count);
+        (active, effective)
+    };
+    notifications::set_badge_count(&app, effective_count);
     Ok(active)
 }
 

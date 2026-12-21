@@ -19,6 +19,7 @@ import {
   fetchRelayV2Info,
   RELAY_V2_NO_CERT_CODE,
   RELAY_V2_PIN_MISMATCH_CODE,
+  type RelayV2TransportMode,
 } from "./links.ts";
 
 const CHALLENGE_TIMEOUT_MS = 10_000;
@@ -94,6 +95,7 @@ export interface ConnectRelayV2Options {
   platform?: string | undefined;
   region?: string | undefined;
   peerId?: string | undefined;
+  transport?: RelayV2TransportMode | undefined;
   localPort: () => number | undefined;
   getPskCandidates: () => readonly string[];
   connecting(reason?: RelayV2ConnectingReason, detail?: RelayV2ConnectingDetail): void;
@@ -122,6 +124,7 @@ export interface RelayV2ClientHandle {
    */
   drainForCutover?(): void;
   activeBridgeCount?(): number;
+  hasActiveTunnels?(): boolean;
   revokeInvalidSessions(): void;
 }
 
@@ -496,6 +499,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       createRelayV2WsOptions(standbyUrl, {
         pin: options.pin,
         maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+        transport: options.transport,
       }),
     );
     standbySockets.add(ws);
@@ -626,6 +630,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       createRelayV2WsOptions(acceptUrl, {
         pin: options.pin,
         maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+        transport: options.transport,
       }),
     );
     attachHandshakeHandler(acceptWs);
@@ -652,6 +657,7 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
       createRelayV2WsOptions(hostWsUrl, {
         pin: options.pin,
         maxPayload: RELAY_V2_MAX_FRAME_BYTES,
+        transport: options.transport,
       }),
     );
 
@@ -866,7 +872,10 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
         });
 
         // Query /v2/info asynchronously to detect server features (e.g. "standby-pool", "compact-link").
-        void fetchRelayV2Info(options.relayUrl, { pin: options.pin }).then((info) => {
+        void fetchRelayV2Info(options.relayUrl, {
+          pin: options.pin,
+          transport: options.transport,
+        }).then((info) => {
           if (closed || finished || attemptGeneration !== controlGeneration) return;
           if (info?.features) {
             options.featuresUpdated?.(info.features);
@@ -980,6 +989,9 @@ export function connectRelayV2(options: ConnectRelayV2Options): RelayV2ClientHan
     },
     activeBridgeCount(): number {
       return activeBridges.size;
+    },
+    hasActiveTunnels(): boolean {
+      return activeBridges.size > 0 || pendingAccepts.size > 0;
     },
     revokeInvalidSessions(): void {
       const valid = new Set(options.getPskCandidates().filter((v) => v.length > 0));

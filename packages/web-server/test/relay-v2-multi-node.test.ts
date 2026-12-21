@@ -9,13 +9,18 @@ import {
   DEFAULT_OFFICIAL_NODE,
   filterRelayV2CandidateNodes,
   findSiblingRelayV2Nodes,
+  isEnvProxyActiveForUrl,
   parseRelayV2NodesPayload,
   probeRelayV2Node,
   probeRelayV2Nodes,
   rankRelayV2Nodes,
+  selectBetterTransportProbe,
   stableRelayV2NodeTieHash,
+  toWebRelayV2Nodes,
   type RelayV2DirectoryNode,
+  type RelayV2TransportMode,
 } from "../src/remote-relay-v2/nodes.ts";
+import { createRelayV2WsOptions } from "../src/remote-relay-v2/links.ts";
 import { RemoteRelay } from "../src/remote-relay/state.ts";
 import {
   relayV2WebEntryUrl,
@@ -463,6 +468,160 @@ describe("Relay v2 multi-node catalog & zero-tuning capacity ranking", () => {
         new Promise<void>((r) => blackholeSrv.close(() => r())),
         new Promise<void>((r) => slowSrv.close(() => r())),
       ]);
+    }
+  });
+
+  it("supports env-proxy dual-path detection, transport tie-breaking, WS direct options, and skips dual probes without env proxy", async () => {
+    // 1) isEnvProxyActiveForUrl strictly requires NODE_USE_ENV_PROXY=1, matching scheme proxy, and non-matching NO_PROXY.
+    assert.equal(
+      isEnvProxyActiveForUrl("https://ws.chost.dev", {
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+      }),
+      false,
+    );
+    assert.equal(
+      isEnvProxyActiveForUrl("https://ws.chost.dev", {
+        NODE_USE_ENV_PROXY: "1",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+      }),
+      true,
+    );
+    assert.equal(
+      isEnvProxyActiveForUrl("wss://hk-1.n.chost.dev/v2/host", {
+        NODE_USE_ENV_PROXY: "1",
+        https_proxy: "http://127.0.0.1:7897",
+      }),
+      true,
+    );
+    assert.equal(
+      isEnvProxyActiveForUrl("http://example.com", {
+        NODE_USE_ENV_PROXY: "1",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+      }),
+      false,
+    );
+    assert.equal(
+      isEnvProxyActiveForUrl("https://ws.chost.dev", {
+        NODE_USE_ENV_PROXY: "1",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+        NO_PROXY: "localhost,127.0.0.1,.chost.dev",
+      }),
+      false,
+    );
+    assert.equal(
+      isEnvProxyActiveForUrl("https://hk-1.n.chost.dev", {
+        NODE_USE_ENV_PROXY: "1",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+        NO_PROXY: "localhost,ws.chost.dev",
+      }),
+      true,
+    );
+
+    // 2) selectBetterTransportProbe picks faster path, prefers direct within 30ms tie, and handles single-path failure.
+    const mk = (
+      transport: RelayV2TransportMode,
+      opts: { reachable?: boolean; rttMs?: number; accepting?: boolean; reason?: string } = {},
+    ) => ({
+      reachable: opts.reachable ?? true,
+      ...(opts.rttMs !== undefined ? { rttMs: opts.rttMs } : {}),
+      accepting: opts.accepting ?? true,
+      ...(opts.reason ? { reason: opts.reason } : {}),
+      transport,
+      successCount: opts.reachable === false ? 0 : 2,
+      totalCount: 2,
+      score: opts.reachable === false ? Number.POSITIVE_INFINITY : (opts.rttMs ?? 100),
+    });
+
+    const directFaster = selectBetterTransportProbe(
+      mk("direct", { rttMs: 164 }),
+      mk("proxy", { rttMs: 1100 }),
+    );
+    assert.equal(directFaster.transport, "direct");
+    assert.deepEqual(directFaster.transportScores, { direct: 164, proxy: 1100 });
+
+    const proxyFaster = selectBetterTransportProbe(
+      mk("direct", { rttMs: 320 }),
+      mk("proxy", { rttMs: 90 }),
+    );
+    assert.equal(proxyFaster.transport, "proxy");
+
+    const tiePrefersDirect = selectBetterTransportProbe(
+      mk("direct", { rttMs: 110 }),
+      mk("proxy", { rttMs: 85 }),
+    );
+    assert.equal(tiePrefersDirect.transport, "direct");
+
+    const proxyOnlyReachable = selectBetterTransportProbe(
+      mk("direct", { reachable: false }),
+      mk("proxy", { rttMs: 200 }),
+    );
+    assert.equal(proxyOnlyReachable.transport, "proxy");
+
+    // 3) createRelayV2WsOptions: direct sets createConnection without disabling TLS verification;
+    //    proxy attaches globalAgent so ws actually tunnels through NODE_USE_ENV_PROXY;
+    //    default omits both; SPKI pin path remains untouched.
+    const directWsOpts = createRelayV2WsOptions("wss://ws.chost.dev/v2/host", {
+      transport: "direct",
+    });
+    assert.equal(directWsOpts.agent, undefined);
+    assert.equal(typeof directWsOpts.createConnection, "function");
+    assert.notEqual(directWsOpts.rejectUnauthorized, false);
+
+    const proxyWsOpts = createRelayV2WsOptions("wss://ws.chost.dev/v2/host", {
+      transport: "proxy",
+    });
+    assert.ok(proxyWsOpts.agent !== undefined);
+    assert.equal(proxyWsOpts.createConnection, undefined);
+
+    const defaultWsOpts = createRelayV2WsOptions("wss://ws.chost.dev/v2/host");
+    assert.equal(defaultWsOpts.agent, undefined);
+    assert.equal(defaultWsOpts.createConnection, undefined);
+
+    const pinnedWsOpts = createRelayV2WsOptions("wss://1.2.3.4/v2/host", {
+      pin: "A".repeat(43),
+      transport: "direct",
+    });
+    assert.equal(pinnedWsOpts.rejectUnauthorized, false);
+    assert.equal(typeof pinnedWsOpts.createConnection, "function");
+
+    // 4) probeRelayV2Node skips dual-probe when no env proxy is active (1 request) and runs dual-probe
+    //    when env proxy is active (2 requests) without mutating process.env.
+    let requestCount = 0;
+    const srv = createServer((req, res) => {
+      if (req.url === "/healthz") {
+        requestCount += 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, accepting: true, activeConns: 1, capacity: 100 }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+    const port = (srv.address() as { port: number }).port;
+    const envSnapshot = { ...process.env };
+    try {
+      const noProxyProbe = await probeRelayV2Node(`http://127.0.0.1:${port}`, {
+        probes: 1,
+        env: {},
+      });
+      assert.equal(noProxyProbe.reachable, true);
+      assert.equal(noProxyProbe.transport, undefined);
+      assert.equal(requestCount, 1);
+
+      const dualProbe = await probeRelayV2Node(`http://127.0.0.1:${port}`, {
+        probes: 1,
+        env: { NODE_USE_ENV_PROXY: "1", HTTP_PROXY: "http://127.0.0.1:7897" },
+      });
+      assert.equal(dualProbe.reachable, true);
+      assert.equal(dualProbe.transport, "direct");
+      assert.equal(
+        requestCount,
+        3,
+        "expected dual-path probe to issue both direct and proxy probes",
+      );
+      assert.deepEqual({ ...process.env }, envSnapshot, "must never mutate process.env");
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
     }
   });
 });
@@ -998,6 +1157,211 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
       if (relay.state.status === "connected") {
         assert.equal(relay.state.relayUrl, "https://hk-1.n.chost.dev");
       }
+    } finally {
+      relay.close();
+      server.close();
+      cleanup();
+    }
+  });
+
+  it("propagates winning transport, runs idle background re-optimization with 2-win hysteresis & cooldown, and never marks connected active node unavailable", async () => {
+    const { data, cleanup } = makeTempDataDir();
+    const server = createServer();
+    const trust = new RequestTrust(undefined);
+    const catalog: RelayV2DirectoryNode[] = [
+      {
+        id: "hk-1",
+        url: "https://hk-1.n.chost.dev",
+        label: "Hong Kong",
+        tier: "official",
+        healthy: true,
+      },
+      {
+        id: "us-1",
+        url: "https://ws.chost.dev",
+        label: "US West",
+        tier: "official",
+        healthy: true,
+      },
+    ];
+
+    type Scenario =
+      | "initial-hk-proxy"
+      | "us-direct-dramatic"
+      | "hk-direct-dramatic-cooldown"
+      | "hk-probe-transient-timeout";
+    let scenario: Scenario = "initial-hk-proxy";
+    let activeTunnels = true;
+    const attempts: ConnectRelayV2Options[] = [];
+    const events: string[] = [];
+
+    const relay = new RemoteRelay(data, true, server, trust, undefined, {
+      fetchNodes: async () => ({ ok: true, nodes: catalog }),
+      optimizeIntervalMs: 35,
+      optimizeCooldownMs: 300,
+      probeNode: async (url) => {
+        const isHk = url.includes("hk-1");
+        if (scenario === "initial-hk-proxy") {
+          return isHk
+            ? {
+                reachable: true,
+                rttMs: 600,
+                accepting: true,
+                transport: "proxy",
+                transportScores: { direct: 1200, proxy: 600 },
+                successCount: 2,
+                totalCount: 2,
+              }
+            : {
+                reachable: true,
+                rttMs: 900,
+                accepting: true,
+                transport: "proxy",
+                transportScores: { direct: 1200, proxy: 900 },
+                successCount: 2,
+                totalCount: 2,
+              };
+        }
+        if (scenario === "us-direct-dramatic") {
+          return isHk
+            ? {
+                reachable: true,
+                rttMs: 600,
+                accepting: true,
+                transport: "proxy",
+                transportScores: { direct: 1200, proxy: 600 },
+                successCount: 2,
+                totalCount: 2,
+              }
+            : {
+                reachable: true,
+                rttMs: 120,
+                accepting: true,
+                transport: "direct",
+                transportScores: { direct: 120, proxy: 900 },
+                successCount: 2,
+                totalCount: 2,
+              };
+        }
+        if (scenario === "hk-direct-dramatic-cooldown") {
+          return isHk
+            ? {
+                reachable: true,
+                rttMs: 20,
+                accepting: true,
+                transport: "direct",
+                transportScores: { direct: 20, proxy: 600 },
+                successCount: 2,
+                totalCount: 2,
+              }
+            : {
+                reachable: true,
+                rttMs: 500,
+                accepting: true,
+                transport: "direct",
+                transportScores: { direct: 500, proxy: 900 },
+                successCount: 2,
+                totalCount: 2,
+              };
+        }
+        // hk-probe-transient-timeout: active us-1 times out on /healthz, hk-1 also times out.
+        return {
+          reachable: false,
+          successCount: 0,
+          totalCount: 2,
+        };
+      },
+      connectV2: (opts): RelayV2ClientHandle => {
+        attempts.push(opts);
+        const tag = `${opts.relayUrl.includes("hk-1") ? "hk" : "us"}:${opts.transport ?? "default"}`;
+        events.push(`dial:${tag}`);
+        queueMicrotask(() => {
+          events.push(`registered:${tag}`);
+          opts.registered({ hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa", heartbeatIntervalMs: 25_000 });
+        });
+        return {
+          close: () => {
+            events.push(`close:${tag}`);
+          },
+          drainForCutover: () => {
+            events.push(`drain:${tag}`);
+          },
+          activeBridgeCount: () => (activeTunnels ? 1 : 0),
+          hasActiveTunnels: () => activeTunnels,
+          revokeInvalidSessions: () => {},
+        };
+      },
+    });
+
+    try {
+      // 1) Initial connect picks hk-1 with winning transport "proxy".
+      relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(attempts.length, 1);
+      assert.equal(attempts[0]?.relayUrl, "https://hk-1.n.chost.dev");
+      assert.equal(attempts[0]?.transport, "proxy");
+      assert.equal(relay.state.status, "connected");
+
+      // 2) us-1 direct becomes dramatically faster (120ms vs 600ms), but active tunnels > 0 -> MUST NOT switch!
+      scenario = "us-direct-dramatic";
+      await new Promise((r) => setTimeout(r, 110));
+      assert.equal(attempts.length, 1, "must skip re-optimization while active tunnels exist");
+
+      // 3) Become idle: requires 2 consecutive wins (~70ms+ total) before graceful cutover!
+      activeTunnels = false;
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(attempts.length, 1, "must not switch after only 1 winning check (hysteresis)");
+
+      const cutoverDeadline = Date.now() + 400;
+      while (attempts.length < 2 && Date.now() < cutoverDeadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      assert.equal(attempts.length, 2, "expected graceful cutover after 2 consecutive wins");
+      assert.equal(attempts[1]?.relayUrl, "https://ws.chost.dev");
+      assert.equal(attempts[1]?.transport, "direct");
+      assert.ok(
+        events.indexOf("registered:us:direct") >= 0 &&
+          events.indexOf("drain:hk:proxy") > events.indexOf("registered:us:direct"),
+        `expected graceful cutover ordering, got ${events.join(", ")}`,
+      );
+
+      // 4) Cooldown prevents immediate flip-flop even when hk-1 becomes 20ms vs 500ms.
+      scenario = "hk-direct-dramatic-cooldown";
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(attempts.length, 2, "must respect optimizeCooldownMs after cutover");
+
+      // 5) Connected active node (us-1) must NEVER show status="unavailable" when transient /healthz fails,
+      //    while non-active unreachable node (hk-1) still shows status="unavailable".
+      scenario = "hk-probe-transient-timeout";
+      const probedUiNodes = await relay.probeV2Nodes();
+      const activeUiNode = probedUiNodes.find((n) => n.id === "us-1");
+      const inactiveUiNode = probedUiNodes.find((n) => n.id === "hk-1");
+      assert.equal(activeUiNode?.status, "healthy");
+      assert.equal(activeUiNode?.rttMs, undefined);
+      assert.equal(inactiveUiNode?.status, "unavailable");
+
+      const accessActiveNode = relay.access.v2Nodes?.find((n) => n.id === "us-1");
+      const accessInactiveNode = relay.access.v2Nodes?.find((n) => n.id === "hk-1");
+      assert.equal(accessActiveNode?.status, "healthy");
+      assert.equal(accessInactiveNode?.status, "unavailable");
+
+      // Direct unit check on toWebRelayV2Nodes helper as well.
+      const mapped = toWebRelayV2Nodes(
+        catalog,
+        new Map([
+          [
+            "https://ws.chost.dev",
+            { reachable: false, successCount: 0, totalCount: 2, score: Number.POSITIVE_INFINITY },
+          ],
+          [
+            "https://hk-1.n.chost.dev",
+            { reachable: false, successCount: 0, totalCount: 2, score: Number.POSITIVE_INFINITY },
+          ],
+        ]),
+        { connectedRelayUrl: "https://ws.chost.dev" },
+      );
+      assert.equal(mapped.find((n) => n.id === "us-1")?.status, "healthy");
+      assert.equal(mapped.find((n) => n.id === "hk-1")?.status, "unavailable");
     } finally {
       relay.close();
       server.close();

@@ -200,6 +200,14 @@ it("restores wrapped system prompts only with a matching Stop receipt", async ()
       { ...response, content: "original" },
       { ...system, content: `<SYSTEM_MESSAGE>\n[codexhost:${foreign}]\n</SYSTEM_MESSAGE>` },
       { ...response, content: "unrelated", tool_calls: [{ name: "private" }] },
+      {
+        ...system,
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] sender=other/task-3 content=quoted\n[codexhost:" +
+          first +
+          "]\n</SYSTEM_MESSAGE>",
+      },
+      { ...response, content: "unrelated", tool_calls: [{ name: "private" }] },
       { ...system, content: `<SYSTEM_MESSAGE>\n[codexhost:${first}]\n</SYSTEM_MESSAGE>` },
       { ...response, content: "progress", tool_calls: [{ name: "search" }] },
       {

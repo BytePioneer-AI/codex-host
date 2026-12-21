@@ -7,15 +7,21 @@ export function hasMarker(text: string, marker: string) {
   );
 }
 
+// Only the start of a native system body can contain a message envelope.
+// A prompt may paste the exact same line as an example further down.
+function messageHeader(text: string) {
+  const body = text.startsWith("The following is a <SYSTEM_MESSAGE>")
+    ? (text.split(/\r?\n<SYSTEM_MESSAGE>\r?\n/u, 2)[1] ?? text)
+    : text.replace(/^<SYSTEM_MESSAGE>\r?\n?/u, "");
+  return /^\[Message\] (?:timestamp=\S+ )?sender=(\S+) (?:priority=(\S+) )?content=/u.exec(body);
+}
+
 export function matchesInput(step: Step, marker: string) {
   return (
     ((step.type === "USER_INPUT" && step.source === "USER_EXPLICIT") ||
       (step.type === "SYSTEM_MESSAGE" && step.source === "SYSTEM")) &&
     typeof step.content === "string" &&
-    // A native message envelope can quote another request. An ordinary
-    // "[Message]" line inside a system prompt is still user text.
-    (step.type !== "SYSTEM_MESSAGE" ||
-      !/(?:^|\n)\[Message\] timestamp=\S+ sender=\S+ /u.test(step.content)) &&
+    (step.type !== "SYSTEM_MESSAGE" || !messageHeader(step.content)) &&
     hasMarker(step.content, marker)
   );
 }
@@ -44,9 +50,8 @@ export function taskNotification(step: Step, id: string) {
     step.content.includes("[codexhost:")
   )
     return false;
-  const message =
-    /(?:^|<SYSTEM_MESSAGE>\r?\n)\[Message\] timestamp=\S+ sender=(\S+)\/task-\d+ priority=MESSAGE_PRIORITY_HIGH content=/u.exec(
-      step.content,
-    );
-  return message?.[1] === id;
+  const header = messageHeader(step.content);
+  return (
+    header?.[2] === "MESSAGE_PRIORITY_HIGH" && /^(\S+)\/task-\d+$/u.exec(header[1]!)?.[1] === id
+  );
 }

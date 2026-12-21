@@ -17,7 +17,7 @@ import { result } from "./receipt.js";
 import { recheckStop } from "./stop.js";
 import { savedPrompts } from "./submission.js";
 import { toolNames } from "./tool-calls.js";
-import { taskNotification } from "./transcript-step.js";
+import { matchesInput, taskNotification } from "./transcript-step.js";
 import type { DesktopTurn } from "./bridge.js";
 
 export const transcriptLocator = "desktop-transcript-v1";
@@ -221,7 +221,10 @@ async function readHistory(
             ? /(?:^|(?:\r?\n){1,2})[ \t]*\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content)
             : /(?:\r?\n){2}\[codexhost:([a-f0-9-]+)\]\s*$/u.exec(content);
           const key = marker && isId(marker[1]) ? marker[1] : undefined;
-          const receipt = key ? await importedReceipt(home, id, key) : undefined;
+          const receipt =
+            key && (!system || matchesInput(s, "[codexhost:" + key + "]"))
+              ? await importedReceipt(home, id, key)
+              : undefined;
           if (system && !receipt) {
             // A task can wake the planner again after an apparent final answer.
             if (turn && !hasReceipt && taskNotification(s, id)) {

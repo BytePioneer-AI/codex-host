@@ -56,13 +56,34 @@ describe("terminalCardModel for description-less one-shot commandExecution calls
     expect(terminalFailed(model!)).toBe(true);
   });
 
-  it("normalizes POSIX meta.cwd segments and preserves codexhostOutput alongside meta.cwd", () => {
-    const block = makeSettledBashBlock({ command: "echo ok" }, "ok", {
-      meta: { cwd: "/srv/app/sub/..", codexhostOutput: [{ length: 2 }] },
+  it("normalizes POSIX meta.cwd segments and waits for valid codexhostOutput previews to resolve", () => {
+    const validPreview = {
+      reference: {
+        sessionId: "sess-1",
+        epoch: "epoch-1",
+        turn: 1,
+        seq: 2,
+        callId: "call-1",
+        part: 0,
+        version: "v1",
+      },
+      length: 40_000,
+      bytes: 40_000,
+    };
+    const previewBlock = makeSettledBashBlock({ command: "echo ok" }, "ok", {
+      meta: { cwd: "/srv/app/sub/..", codexhostOutput: [validPreview] },
     });
 
-    expect(isSettledPersistentShellCall(block)).toBe(false);
-    const model = terminalCardModel(block);
+    expect(isSettledPersistentShellCall(previewBlock)).toBe(false);
+    expect(isSpilledShellCall(previewBlock)).toBe(true);
+    expect(terminalCardModel(previewBlock)).toBeNull();
+
+    // Once LazyToolOutput resolves the full text and strips codexhostOutput,
+    // the preserved meta.cwd normalizes and renders as a terminal card.
+    const resolvedBlock = makeSettledBashBlock({ command: "echo ok" }, "ok", {
+      meta: { cwd: "/srv/app/sub/.." },
+    });
+    const model = terminalCardModel(resolvedBlock);
     expect(model?.card).toEqual({
       cwd: "/srv/app",
       output: "ok",

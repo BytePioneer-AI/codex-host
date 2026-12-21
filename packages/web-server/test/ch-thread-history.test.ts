@@ -801,6 +801,19 @@ it("passes truncateToolOutput: true on realtime snapshots and reloads full tool 
   assert.equal(diffs.length, 1);
   assert.equal(diffs[0]?.newText.split("\n").length, 1200);
 
+  // If loadTurn itself still returns a truncated item (with codexhostTruncated intact),
+  // readToolOutput must reject as stale rather than returning preview text stripped of [exit code: N].
+  const originalRequest = host.request.bind(host);
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "thread/turns/list") {
+      const snap = await host.snapshot(row.id, { truncateToolOutput: true });
+      return { data: snap.thread.turns, nextCursor: null } as T;
+    }
+    return originalRequest<T>(method, params);
+  };
+  await assert.rejects(view.readToolOutput(cmdRef), { code: "session/tool-output-stale" });
+  host.request = originalRequest;
+
   // Mutating the underlying Host output invalidates the Host-truncated version check.
   defined(defined(row.turns[0]).items.find((item) => item.id === "cmd-0")).aggregatedOutput =
     "MUTATED-" + "A".repeat(75_000);

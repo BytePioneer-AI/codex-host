@@ -772,8 +772,10 @@ export class ChThreadView {
           source?: { callId?: unknown };
           content?: Array<{ type?: string; text?: unknown }>;
         };
+        meta?: unknown;
       };
       if (String(data.message?.source?.callId) !== callId) continue;
+      if (webToolOutputPreviews(data.meta).length > 0) return undefined;
       const block = data.message?.content?.[part];
       return block?.type === "text" && typeof block.text === "string" ? block.text : undefined;
     }

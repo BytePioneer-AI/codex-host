@@ -210,7 +210,11 @@ describe("Antigravity Desktop public session", () => {
     await session.close();
     refresh.resolve(menu);
     expect(await selecting).toMatchObject({ error: { code: "invalidState" } });
-    expect(await session.outputs[Symbol.asyncIterator]().next()).toMatchObject({ done: true });
+    const output = session.outputs[Symbol.asyncIterator]();
+    expect((await output.next()).value).toMatchObject({
+      event: { type: "usage.history", complete: true },
+    });
+    expect(await output.next()).toMatchObject({ done: true });
     expect(submissions).toEqual([]);
     await adapter.close();
   });
@@ -255,6 +259,7 @@ describe("Antigravity Desktop public session", () => {
     const turn = snapshot.turns[0]!;
     expect(turn.input).toEqual(prompt.input);
     expect(live).toMatchObject([
+      { type: "usage.history", complete: true },
       { type: "turn.started", turnId: prompt.turnId },
       { type: "session.state.changed", state: { nativeRef: ref } },
       { type: "usage.history", complete: false },
@@ -319,7 +324,9 @@ describe("Antigravity Desktop public session", () => {
       );
       const live = await events(iterator);
       expect(live.filter((event) => event.type === "usage.history")).toEqual([
-        { type: "usage.history", complete },
+        ...(index === 0 ? [{ type: "usage.history", complete: true }] : []),
+        { type: "usage.history", complete: false },
+        ...(complete ? [{ type: "usage.history", complete: true }] : []),
       ]);
     }
     await adapter.close();
@@ -337,15 +344,41 @@ describe("Antigravity Desktop public session", () => {
     const previous = metered("previous");
     const history = [previous];
     bridge.history = async () => history;
+    const answer = Promise.withResolvers<void>();
     bridge.wait = async (requestId) => {
+      await answer.promise;
       const turn = metered(requestId);
       history.push(turn);
       return turn;
     };
     const session = accepted(await adapter.open({ kind: "resume", nativeRef: ref, cwd }));
     const iterator = session.outputs[Symbol.asyncIterator]();
+    const early = Promise.withResolvers<DesktopTurn[]>();
+    const late = Promise.withResolvers<DesktopTurn[]>();
+    bridge.history = () => early.promise;
+    const during = session.readSnapshot();
+    bridge.history = () => late.promise;
+    const after = session.readSnapshot();
+    bridge.history = async () => history;
     accepted(await session.execute(prompt));
-    await events(iterator);
+    const busy = { error: { code: "sessionBusy", retryable: true } };
+    expect(await session.readSnapshot()).toMatchObject(busy);
+    early.resolve([previous]);
+    expect(await during).toMatchObject(busy);
+    // The Host must see incomplete usage before a live request reports its tokens.
+    for (const event of [
+      { type: "usage.request", request: { requestId: "previous/0", historical: true } },
+      { type: "usage.history", complete: true },
+      { type: "turn.started" },
+      { type: "usage.history", complete: false },
+    ])
+      expect((await iterator.next()).value).toMatchObject({ event });
+    answer.resolve();
+    expect((await events(iterator)).filter((event) => event.type === "usage.history")).toEqual([
+      { type: "usage.history", complete: true },
+    ]);
+    late.resolve([previous]);
+    expect(await after).toMatchObject(busy);
     const native = metered("native");
     history.push(native);
     expect(accepted(await session.readSnapshot()).turns).toHaveLength(3);
@@ -417,7 +450,11 @@ describe("Antigravity Desktop public session", () => {
       error: { code: "unsupported" },
     });
     await adapter.close();
-    expect(await session.outputs[Symbol.asyncIterator]().next()).toMatchObject({ done: true });
+    const output = session.outputs[Symbol.asyncIterator]();
+    expect((await output.next()).value).toMatchObject({
+      event: { type: "usage.history", complete: true },
+    });
+    expect(await output.next()).toMatchObject({ done: true });
     expect(submissions).toEqual([]);
   });
 
@@ -503,6 +540,7 @@ describe("Antigravity Desktop public session", () => {
     pending.resolve({ status: "succeeded", reply: "late" });
     const iterator = session.outputs[Symbol.asyncIterator]();
     expect(await events(iterator)).toMatchObject([
+      { type: "usage.history", complete: true },
       { type: "turn.started" },
       { type: "session.state.changed" },
       { type: "usage.history", complete: false },

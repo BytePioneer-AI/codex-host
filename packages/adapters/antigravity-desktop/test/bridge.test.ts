@@ -33,6 +33,21 @@ import { localHub } from "../src/desktop-hub.js";
 import { submission } from "../src/submission.js";
 import { handleStop } from "../src/stop.js";
 
+// Simulate a Windows reader holding the registration open across an atomic replace.
+const locked = vi.hoisted(() => ({ directory: "", errors: [] as string[] }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    async rename(from: string, to: string) {
+      const code =
+        locked.errors.length && dirname(to) === locked.directory && locked.errors.shift();
+      if (code) throw Object.assign(new Error("Locked registration"), { code });
+      return fs.rename(from, to);
+    },
+  };
+});
+
 let home: string;
 let close: () => Promise<void>;
 let hooks: string;
@@ -1077,6 +1092,7 @@ it("keeps the original Host identity when the session closes during native accep
   for await (const out of session.outputs) if (out.kind === "event") events.push(out.event);
   const nativeRef = { nativeSessionId: app, harnessId: "antigravity-desktop", formatVersion: 1 };
   expect(events).toMatchObject([
+    { type: "usage.history", complete: true },
     { type: "turn.started", turnId },
     { type: "session.state.changed", state: { nativeRef } },
     { type: "usage.history", complete: false },
@@ -1258,6 +1274,35 @@ process.exit(0);`,
     vi.unstubAllEnvs();
   }
 });
+
+it.runIf(process.platform === "win32")(
+  "retries a locked registration without replaying a native message",
+  async () => {
+    const client = await connect(home, home, undefined, randomUUID());
+    const turnId = randomUUID();
+    const signal = AbortSignal.timeout(15000);
+    const input = { cwd: home, text: "once" };
+    locked.directory = join(dataRoot(home), "starts");
+    try {
+      locked.errors = Array<string>(20).fill("EPERM");
+      await expect(client.start(input, signal, turnId)).rejects.toThrow();
+      expect(prompts).toEqual([]);
+      expect(await readdir(locked.directory)).toEqual([]);
+      expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+
+      locked.errors = ["EPERM", "EBUSY", "EACCES", ...Array<string>(4).fill("EPERM")];
+      const receipt = await client.start(input, signal, turnId);
+      await finish();
+      expect(await client.start(input, signal, turnId)).toEqual(receipt);
+      expect(prompts).toHaveLength(1);
+      expect(await client.wait(receipt.requestId, signal)).toMatchObject({ status: "succeeded" });
+    } finally {
+      locked.errors = [];
+      locked.directory = "";
+    }
+  },
+  15000,
+);
 
 it("allows a retry in the same thread when agentapi cannot start", async () => {
   const exe = join(home, "Programs", "antigravity", "resources", "bin", "language_server.exe");

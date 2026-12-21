@@ -10,12 +10,34 @@ import { result } from "./receipt.js";
 
 export const submissionTimeout = 40_000;
 
+// Windows may briefly deny the replace while another process reads the file.
+// Keep the same staged bytes. Never retry the enclosing native submission.
+async function replace(tmp: string, file: string) {
+  const waits = [10, 30, 70, 150, 300, 500, 1000, 1500];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(tmp, file);
+      return;
+    } catch (error) {
+      const wait = waits[attempt];
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        process.platform !== "win32" ||
+        wait === undefined ||
+        !["EPERM", "EACCES", "EBUSY"].includes(code ?? "")
+      )
+        throw error;
+      await delay(wait);
+    }
+  }
+}
+
 export async function publish(file: string, body: string, exclusive = false) {
   const tmp = file + "." + randomUUID() + ".tmp";
   try {
     await writeFile(tmp, body, { flag: "wx", mode: 0o600 });
     if (exclusive) await link(tmp, file);
-    else await rename(tmp, file);
+    else await replace(tmp, file);
   } finally {
     await unlink(tmp).catch(() => {});
   }

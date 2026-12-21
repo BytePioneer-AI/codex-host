@@ -138,7 +138,8 @@ export class DesktopSession implements HarnessSession {
   #closing: Promise<void> | undefined;
   readonly #meteredRequests = new Map<string, HostUsageRequest>();
   readonly #observedTurns = new Set<string>();
-  #usageComplete = true;
+  #acceptedTurns = 0;
+  #usageComplete: boolean | undefined;
   #active: { turnId: HostTurnId; requestId: string; cancellation?: Promise<void> } | undefined;
   #ref: NativeSessionRef | undefined;
 
@@ -171,10 +172,14 @@ export class DesktopSession implements HarnessSession {
     }
     const ref = this.#ref;
     if (!ref) return { ok: true, value: { turns: [] } };
+    const accepted = this.#acceptedTurns;
     try {
       const history = await this.bridge.history(ref.nativeSessionId, this.cwd, "align");
       if (this.#lifetime.signal.aborted)
         return failure("invalidState", "Desktop session is closed.");
+      // An older read can finish after an entire intervening turn.
+      if (this.#starting || this.#acceptedTurns !== accepted)
+        return failure("sessionBusy", "Desktop history changed. Retry shortly.", true);
       const turns = history.map((turn) => projectTurn(ref, turn));
       this.#meter(history, true);
       return {
@@ -284,6 +289,7 @@ export class DesktopSession implements HarnessSession {
         return failure("protocolError", "Unexpected Antigravity Desktop submission identity.");
       }
       this.#active = { turnId, requestId };
+      this.#acceptedTurns++;
       this.#emit({ type: "turn.started", turnId });
       if (!this.#ref) {
         this.#ref = { harnessId, formatVersion: 1, nativeSessionId: conversationId };
@@ -292,6 +298,9 @@ export class DesktopSession implements HarnessSession {
           state: this.#state(),
         });
       }
+      // Hide stale costs while running. Preserve completeness of earlier turns
+      // so the new request's usage can restore the total when it arrives.
+      this.#emit({ type: "usage.history", complete: false });
       void this.#finish(turnId, this.#ref, requestId);
       return { ok: true, value: { turnId } };
     } catch (cause) {
@@ -306,8 +315,8 @@ export class DesktopSession implements HarnessSession {
     turns: Pick<DesktopTurn, "requestId" | "requests" | "incompleteUsage">[],
     historical: boolean,
   ) {
-    let complete = historical || this.#usageComplete;
-    let changed = !historical;
+    let complete = historical || this.#usageComplete === true;
+    let changed = false;
     let requests = 0;
     for (const turn of turns) {
       this.#observedTurns.add(turn.requestId);
@@ -334,7 +343,8 @@ export class DesktopSession implements HarnessSession {
       complete &&=
         turns.length === this.#observedTurns.size && requests === this.#meteredRequests.size;
     }
-    if (changed || complete !== this.#usageComplete)
+    // Replays announce added historical requests. Live turns already announced false.
+    if (historical ? changed || complete !== this.#usageComplete : complete)
       this.#emit({ type: "usage.history", complete });
     this.#usageComplete = complete;
   }
@@ -404,7 +414,6 @@ export class DesktopSession implements HarnessSession {
     if (this.#starting) await this.#starting;
     this.#lifetime.abort();
     if (this.#active && this.#ref) {
-      this.#meter([{ requestId: this.#active.requestId }], false);
       this.#emit({
         type: "turn.completed",
         turnId: this.#active.turnId,

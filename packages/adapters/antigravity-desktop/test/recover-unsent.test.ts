@@ -226,6 +226,35 @@ it.each(["equivalent path", "missing cache", "stale cache"])(
   },
 );
 
+it("accepts only the unfinished Stop publication link for a previous receipt without modifying it", () => {
+  const receipt = join(root, "completed", first + ".json");
+  const original = readFileSync(receipt);
+  const temporary = receipt + "." + randomUUID() + ".tmp";
+  const outside = join(home, first + ".json." + randomUUID() + ".tmp");
+  linkSync(receipt, outside);
+  expect(run().status).toBe(1);
+  // A lookalike temporary file with the same bytes cannot prove the link's identity.
+  writeFileSync(temporary, original);
+  expect(run().status).toBe(1);
+  rmSync(temporary);
+  const unrelated = receipt + ".other.tmp";
+  renameSync(outside, unrelated);
+  expect(run().status).toBe(1);
+  renameSync(unrelated, temporary);
+  // A concurrent publisher can also leave its own unlinked temporary file.
+  const orphan = receipt + "." + randomUUID() + ".tmp";
+  writeFileSync(orphan, "unpublished");
+  const token = preview();
+  expect(lstatSync(temporary).nlink).toBe(2);
+  linkSync(receipt, outside);
+  expect(run("--confirm-unsent", token).status).toBe(1);
+  rmSync(outside);
+  expect(run("--confirm-unsent", token).status).toBe(0);
+  expect(lstatSync(temporary).nlink).toBe(2);
+  expect(readFileSync(receipt)).toEqual(original);
+  expect(readFileSync(orphan, "utf8")).toBe("unpublished");
+});
+
 it.each(["new", "empty", "pending", "pending link", "start link"])(
   "resumes archive state %s after confirmation, keeping both records",
   async (state) => {

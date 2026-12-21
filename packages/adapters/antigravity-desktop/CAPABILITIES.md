@@ -65,16 +65,16 @@
 
 ## 插件外改动
 
-根 `tsconfig.json` 加入项目引用，`package-lock.json` 登记源码工作区。更新 `docs/index.md` 和 `docs/harnesses/capability-boundaries.md` 中的入口与限制。用户插件不加入预装清单。Host、Renderer、原有 Antigravity CLI 和公共协议均沿用现有实现。
+根 `tsconfig.json` 加入项目引用，`package-lock.json` 登记源码工作区。更新 `docs/index.md` 和 `docs/harnesses/capability-boundaries.md` 中的入口与限制。用户插件不加入预装清单。共享 Skill 库增加 Antigravity 来源。Host 通过可选目录字段 `partial` 和 Adapter 方法 `canRestoreUnlistedModel` 恢复暂缺或仅供续聊的选择。Renderer 和原有 Antigravity CLI 沿用现有实现。
 
 ## 验证记录
 
-下表的普通收发和群聊实发来自早期版本。原生新会话使用 Sidecar 的专用项目，Host 目录用于线程归档和准入。0.1.6 按原版菜单验收了模型和档位。Orchestrator 的规划与执行参数仅作离线验证。App 内工具调用名称在日志写入后按本轮标记读取，同一调用在流式日志和历史中分别去重。正常、取消和失败 Stop 均支持核对迟到日志。计量按步骤汇总终态用量。历史或新回合缺少用量、计数变化、等待失败或关闭活动轮次时，插件报告 `usage.history.complete=false`，后续单个回合的完整数据不会补齐先前缺口。
+下表的普通收发和群聊实发来自早期版本。原生新会话使用 Sidecar 的专用项目，Host 目录用于线程归档和准入。0.1.6 按原版菜单验收了模型和档位。Orchestrator 的规划与执行参数仅作离线验证。App 内工具调用名称在日志写入后按本轮标记读取，同一调用在流式日志和历史中分别去重。正常、取消和失败 Stop 均支持核对迟到日志。新轮受理后暂时标记用量不完整，结束时按步骤汇总并重新核对完整性。历史或新回合缺少用量、计数变化、等待失败或关闭活动轮次时，插件报告 `usage.history.complete=false`，后续单个回合的完整数据不会补齐先前缺口。
 
 | 层次 | 命令或方式 | 结果 |
 |---|---|---|
-| 公开会话契约 | `test/session.test.ts` | 10 项通过，含会话内刷新、刷新期间的并发保护、取消幂等与拒绝重试、重读时用量去重、用量缺失、模型与档位切换、首次提交、续聊、互斥、关闭、取消与权限拒绝 |
-| 原生边界 | `test/stop.test.ts` 和 `test/bridge.test.ts` | 90 项通过，含目录恢复后沿用原生型号、跨轮未结束的执行记录、数据库读取失败时拦截续聊、原生输入先于日志时的取消保护、目录不可用时的普通文本收发、大段日志后的工具进度、末尾 SDK 提醒、首次读日志时已跨轮、工具报错后取消、导入时还原 Skill 原文、无线程 ID 重试、重复 Stop、跨轮补发最终回复、SQLite 中跨轮取消的归属、无标记续聊的延迟回复、原生新输入后的取消与失败、Windows 命令行转义边界、首轮无标记 Stop、同型号 Orchestrator、无标记续聊的空回复、HTTP 400 后迟到的接收证据、旧型号带 Skill 提交、SDK 提醒、首轮登记超时后的 Stop、App 追加消息后的迟到回执、取消后续聊、原生插话、输入延迟、取消失败重试、延迟取消和失败、无正文终态、Orchestrator 候选记录、agentapi 启动失败、派发前退出、Hub 拒绝与接收不明、延迟回写、实时工具去重、首轮与续聊提交恢复、过期索引、无标记取消、早到与过期的 Stop、残留绑定、Orchestrator 参数、多工作区、App 追加、工具名、编号重置、非目标过滤、终态、工具内容过滤、并发回执、断线、禁用 Hook、管道鉴权与目录校验 |
+| 公开会话契约 | `test/session.test.ts` | 10 项通过，含活动轮次用量状态、会话内刷新、刷新期间的并发保护、取消幂等与拒绝重试、重读时用量去重、用量缺失、模型与档位切换、首次提交、续聊、互斥、关闭、取消与权限拒绝 |
+| 原生边界 | `test/stop.test.ts` 和 `test/bridge.test.ts` | 91 项通过，含 Windows 文件占用时的提交去重、目录恢复后沿用原生型号、跨轮未结束的执行记录、数据库读取失败时拦截续聊、原生输入先于日志时的取消保护、目录不可用时的普通文本收发、大段日志后的工具进度、末尾 SDK 提醒、首次读日志时已跨轮、工具报错后取消、导入时还原 Skill 原文、无线程 ID 重试、重复 Stop、跨轮补发最终回复、SQLite 中跨轮取消的归属、无标记续聊的延迟回复、原生新输入后的取消与失败、Windows 命令行转义边界、首轮无标记 Stop、同型号 Orchestrator、无标记续聊的空回复、HTTP 400 后迟到的接收证据、旧型号带 Skill 提交、SDK 提醒、首轮登记超时后的 Stop、App 追加消息后的迟到回执、取消后续聊、原生插话、输入延迟、取消失败重试、延迟取消和失败、无正文终态、Orchestrator 候选记录、agentapi 启动失败、派发前退出、Hub 拒绝与接收不明、延迟回写、实时工具去重、首轮与续聊提交恢复、过期索引、无标记取消、早到与过期的 Stop、残留绑定、Orchestrator 参数、多工作区、App 追加、工具名、编号重置、非目标过滤、终态、工具内容过滤、并发回执、断线、禁用 Hook、管道鉴权与目录校验 |
 | 导入历史 | `test/native-import.test.ts` | 6 项通过，含仅输入时的轮次映射、后台活动状态与任务唤醒、流式步骤计数、活动尾轮过滤、导入目录核对、回执前后的轮次 ID、流式工具去重、终态计量、仅有标记的系统输入、错配过滤、取消、无回执的工具步骤、重复编号和用量恢复 |
 | 原生提交确认 | `test/native-acceptance.test.ts` | 2 项通过，覆盖系统通知与正文引用、同名冲突、项目隔离、日志位置及路径校验 |
 | 模型目录 | `test/model-catalog.test.ts` | 6 项通过，覆盖角色配置缺失或不可用时的普通型号、多个协调器、High 的两种后缀和默认档位回退 |
@@ -82,7 +82,7 @@
 | 构建 | 当前工作区 `tsc -b` 和 `node build.mjs` | 通过，产出独立 ESM 插件、Sidecar 和 Stop Hook |
 | 插件加载 | 临时根、真实 Shared Host Loader 和 CLI | 无 Sidecar 时 unavailable，启用后 ready。安装接口读取 App 2.41.1.0 |
 | Skill | `test/skills.test.ts` 和 `test/bridge.test.ts` | 8 项技能与空目录测试及普通模型首轮和 Orchestrator 续聊。隔离 Shared Host 的技能列表与模拟 Hub 验证结构化提交，未调用真实模型 |
-| 离线恢复 | `test/recover-unsent.test.ts` | 13 项通过，忽略临时文件、摘要缺失时核对原生文件、归档复核、回滚中断后的双链接恢复、导入首次续聊、等价目录、缺失与滞后缓存、首轮与续聊预览、确认、中断后继续归档、并发变动与新活动保护 |
+| 离线恢复 | `test/recover-unsent.test.ts` | 14 项通过，核对回执发布中断留下的硬链接、忽略临时文件、摘要缺失时核对原生文件、归档复核、回滚中断后的双链接恢复、导入首次续聊、等价目录、缺失与滞后缓存、首轮与续聊预览、确认、中断后继续归档、并发变动与新活动保护 |
 | 隔离取消 | 0.1.10 打包插件、真实 Shared Host、CLI、Sidecar 和 Stop Hook，模拟 agentapi 与本机 HTTP Hub | `turn/interrupt` 和 `thread cancel` 各中断一轮，确认受理与终态分离，拒绝过期取消，重连后第三轮完成 |
 | 隔离收发 | 0.1.9 打包插件、真实 Shared Host 和 Sidecar，模拟 agentapi 与 Hub | 新建对话并续聊两次，第三轮前重连。三轮均完成，原生对话与历史轮次 ID 稳定，待处理记录清空 |
 | Host 集成 | 仅含测试插件的隔离 Host，通过原生客户端通道创建普通线程，CLI 两轮 send、watch、wait、read | 两轮状态 completed，回复与通知分别匹配，每轮一个客户端完成事件，工作目录保持为空 |

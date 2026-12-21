@@ -35,7 +35,7 @@ function regular(path, backup) {
   const info = lstatSync(path, { bigint: true });
   check(info.isFile() && !relative(path, realpathSync.native(path)));
   if (backup) {
-    // An interrupted rollback can leave exactly these two names for one record.
+    // An interrupted rollback or Stop publication can leave two names for one record.
     const other = lstatSync(backup, { bigint: true });
     check(
       other.isFile() &&
@@ -45,7 +45,7 @@ function regular(path, backup) {
         info.dev === other.dev &&
         info.ino !== 0n &&
         info.ino === other.ino,
-      "Conflicting active and backup records",
+      "Conflicting hard links for a Desktop record",
     );
   } else check(info.nlink === 1n);
   return path;
@@ -134,6 +134,28 @@ function importedWorkspace() {
   }
 }
 
+function previousReceipt(id) {
+  const dir = join(root, "completed");
+  const target = join(dir, id + ".json");
+  const info = lstatSync(target, { bigint: true });
+  if (info.nlink !== 2n) return JSON.parse(read(target));
+  // Stop publishes the complete receipt with link(temp, target) before unlinking temp.
+  // Another publisher's temporary file may have the same name pattern.
+  const prefix = id + ".json.";
+  const temp = readdirSync(dir).find((name) => {
+    if (
+      !name.startsWith(prefix) ||
+      !name.endsWith(".tmp") ||
+      !uuid.test(name.slice(prefix.length, -4))
+    )
+      return false;
+    const other = lstatSync(join(dir, name), { bigint: true });
+    return info.dev === other.dev && info.ino === other.ino;
+  });
+  check(temp, "Cannot identify the temporary Stop receipt");
+  return JSON.parse(read(target, join(dir, temp)));
+}
+
 // Verify the prefix without rewriting a stale cache or promoting unconfirmed journal entries.
 function history(row, key) {
   const file = join(root, "sessions", conversation + ".json");
@@ -188,7 +210,7 @@ function history(row, key) {
   }
   const receipts = turns.map((turn) => {
     check(uuid.test(turn.requestId) && turn.requestId !== request && typeof turn.text === "string");
-    const receipt = JSON.parse(read(join(root, "completed", turn.requestId + ".json")));
+    const receipt = previousReceipt(turn.requestId);
     check(
       receipt.requestId === turn.requestId &&
         receipt.conversationId === conversation &&

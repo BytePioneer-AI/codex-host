@@ -2496,7 +2496,8 @@ describe("Grok Adapter ACP projection", () => {
     await adapter.close();
   });
 
-  it("refreshes Grok account credits after a Turn settles", async () => {
+  it("refreshes Grok account credits without delaying Turn completion", async () => {
+    const pending = Promise.withResolvers<void>();
     let fetches = 0;
     let uuid = 0;
     const transport = new FakeGrokTransport();
@@ -2507,6 +2508,7 @@ describe("Grok Adapter ACP projection", () => {
         createTransport: () => transport,
         fetchCredits: async () => {
           fetches += 1;
+          if (fetches > 1) await pending.promise;
           return {
             usedPercent: Math.min(fetches * 10, 100),
             periodType: "weekly",
@@ -2537,12 +2539,17 @@ describe("Grok Adapter ACP projection", () => {
         costUsdTicks: 1000,
       },
     );
-    for (;;) {
-      if ((await nextEvent(iterator)).type === "turn.completed") break;
+    try {
+      for (;;) {
+        if ((await nextEvent(iterator)).type === "turn.completed") break;
+      }
+      await vi.waitFor(() => expect(fetches).toBeGreaterThan(fetchesAfterOpen));
+      pending.resolve();
+      await vi.waitFor(() => expect(adapter.credits()?.usedPercent).toBe(fetches * 10));
+    } finally {
+      pending.resolve();
+      await adapter.close();
     }
-    expect(fetches).toBeGreaterThan(fetchesAfterOpen);
-    expect(adapter.credits()?.usedPercent).toBe(Math.min(fetches * 10, 100));
-    await adapter.close();
   });
 
   it("forks an exact Native prefix at the requested Prompt Index", async () => {

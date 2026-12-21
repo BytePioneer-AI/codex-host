@@ -51,6 +51,22 @@ async function fixture(withCredits = true) {
   };
 }
 
+it("opens a session while an account inspection is pending on the same connection", async () => {
+  const { adapter, inspectAccount, native } = await fixture();
+  const pending = Promise.withResolvers<null>();
+  inspectAccount.mockReturnValueOnce(pending.promise);
+  const account = adapter.inspectAccounts({ refresh: true });
+  try {
+    await vi.waitFor(() => expect(inspectAccount).toHaveBeenCalledOnce());
+    const opened = adapter.open({ kind: "create", cwd: os.tmpdir() });
+    await vi.waitFor(() => expect(native.sessions).toHaveLength(1));
+    expect((await opened).ok).toBe(true);
+  } finally {
+    pending.resolve(null);
+    await account;
+  }
+});
+
 it("preserves the credential refresh restriction for all account inspection paths", async () => {
   const { adapter, native, inspectAccount } = await fixture();
   const readOnly = { allowCredentialRefresh: false };

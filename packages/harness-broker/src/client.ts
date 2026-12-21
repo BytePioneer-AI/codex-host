@@ -78,6 +78,7 @@ import {
   HARNESS_BROKER_REQUEST_TIMEOUT_MS,
   harnessBrokerDescriptorSchema,
   harnessBrokerServerFrameSchema,
+  isAccountRead,
   type HarnessBrokerDescriptorV1,
   type HarnessBrokerMethod,
 } from "./protocol.js";
@@ -344,6 +345,7 @@ class BrokerConnection {
   // the whole connection, so one slow native reply cannot kill every Session on it.
   readonly #abandoned = new Set<string>();
   #requestQueue: Promise<void> = Promise.resolve();
+  #accountQueue: Promise<void> = Promise.resolve();
   #requestCount = 0;
   #inputSequence = 1;
   #outputSequence = 0;
@@ -463,11 +465,13 @@ class BrokerConnection {
         this.#requestCount -= 1;
       }
     }
-    const previous = this.#requestQueue;
+    const account = isAccountRead(method);
+    const previous = account ? this.#accountQueue : this.#requestQueue;
     const next = Promise.withResolvers<void>();
-    this.#requestQueue = next.promise;
+    if (account) this.#accountQueue = next.promise;
+    else this.#requestQueue = next.promise;
     try {
-      // The server is serial too; queue waiting must not consume the request's budget.
+      // Both queues mirror the server. Waiting must not consume the request's budget.
       await previous;
       return await this.#sendRequest(method, params, timeoutMs);
     } finally {

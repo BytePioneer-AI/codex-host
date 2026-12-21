@@ -1489,8 +1489,8 @@ class GrokHarnessSession implements HarnessSession {
       });
     }
     const usage = sessionUsageFromHistory(history);
-    await this.#refreshCredits().catch(() => undefined);
     this.#finish(active, checkpoint ? { ...outcome, checkpoint } : outcome, usage, nativeTurnRef);
+    void this.#refreshCredits().catch(() => undefined);
   }
 
   #finish(
@@ -1656,6 +1656,7 @@ export class GrokAdapter implements HarnessAdapter {
   readonly #environment: NodeJS.ProcessEnv | undefined;
   readonly #fetchCredits: (input: {
     environment?: NodeJS.ProcessEnv;
+    unifiedCache: UnifiedQuotaCache;
   }) => Promise<GrokCreditsSnapshot | null>;
   readonly #inspectionCache = new Map<
     string,
@@ -1664,7 +1665,7 @@ export class GrokAdapter implements HarnessAdapter {
   readonly #sessions = new Set<GrokHarnessSession>();
   readonly #toolOutputLimit: number;
   #closePromise: Promise<void> | null = null;
-  #credits: GrokCreditsSnapshot | null = null;
+  #credits: { snapshot: GrokCreditsSnapshot; login: UnifiedQuotaCache["entry"] } | null = null;
   #creditsRefresh: Promise<GrokCreditsSnapshot | null> | null = null;
   #creditsGeneration = 0;
   readonly #accountAbort = new AbortController();
@@ -1687,6 +1688,7 @@ export class GrokAdapter implements HarnessAdapter {
       this.#dependencies.fetchCredits ??
       ((input) =>
         fetchGrokCredits({
+          unifiedCache: input.unifiedCache,
           ...(options.command ? { command: options.command } : {}),
           ...(input.environment
             ? { environment: input.environment }
@@ -1774,11 +1776,13 @@ export class GrokAdapter implements HarnessAdapter {
   }
 
   credits(): GrokCreditsSnapshot | null {
-    return this.#credits;
+    const login = this.#credits?.login;
+    if (login && (Date.now() >= login.until || !login.isCurrent())) this.#credits = null;
+    return this.#credits?.snapshot ?? null;
   }
 
   refreshCredits(): Promise<GrokCreditsSnapshot | null> {
-    if (this.#closePromise) return Promise.resolve(this.#credits);
+    if (this.#closePromise) return Promise.resolve(null);
     if (this.#creditsRefresh) return this.#creditsRefresh;
     const task = this.#loadCredits().finally(() => {
       if (this.#creditsRefresh === task) {
@@ -1797,14 +1801,20 @@ export class GrokAdapter implements HarnessAdapter {
     const generation = this.#creditsGeneration;
     try {
       const effectiveEnv = await this.#effectiveEnvironment();
-      const snapshot = await this.#fetchCredits(effectiveEnv ? { environment: effectiveEnv } : {});
-      if (snapshot && generation === this.#creditsGeneration && !this.#closePromise) {
-        this.#credits = snapshot;
-      }
+      if (generation !== this.#creditsGeneration || this.#closePromise) return null;
+      const unifiedCache: UnifiedQuotaCache = {};
+      const snapshot = await this.#fetchCredits({
+        ...(effectiveEnv ? { environment: effectiveEnv } : {}),
+        unifiedCache,
+      });
+      if (generation !== this.#creditsGeneration || this.#closePromise) return null;
+      if (snapshot) this.#credits = { snapshot, login: unifiedCache.entry };
+      else if (this.#credits?.login) this.#credits = null;
     } catch {
-      // Credits are optional account telemetry; keep the last good snapshot.
+      if (generation !== this.#creditsGeneration || this.#closePromise) return null;
+      if (this.#credits?.login) this.#credits = null;
     }
-    return this.#credits;
+    return this.credits();
   }
 
   #inspectionGeneration = 0;

@@ -35,6 +35,7 @@ import {
   harnessBrokerHelloSchema,
   harnessBrokerDescriptorSchema,
   harnessBrokerRequestSchema,
+  isAccountRead,
   protocolError,
   type HarnessBrokerDescriptorV1,
   type HarnessBrokerRequest,
@@ -90,6 +91,7 @@ interface ConnectionState {
   sessions: Set<string>;
   sessionImportCandidates?: readonly HarnessSessionImportCandidate[];
   queue: Promise<void>;
+  accountQueue: Promise<void>;
   queuedFrames: number;
   closed: boolean;
 }
@@ -357,6 +359,7 @@ export async function startHarnessBrokerServer(input: {
       outputSequence: 0,
       sessions: new Set(),
       queue: Promise.resolve(),
+      accountQueue: Promise.resolve(),
       queuedFrames: 0,
       closed: false,
     };
@@ -1258,7 +1261,8 @@ export async function startHarnessBrokerServer(input: {
             });
           return;
         }
-        state.queue = state.queue
+        const queue = isAccountRead(parsed.data.method) ? "accountQueue" : "queue";
+        state[queue] = state[queue]
           .then(() => dispatch(parsed.data))
           .finally(release)
           .catch(() => {

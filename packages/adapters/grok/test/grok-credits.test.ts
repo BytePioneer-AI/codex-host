@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { GrokAdapter } from "../src/grok-adapter.js";
 
 import {
   fetchGrokAccount,
@@ -228,6 +229,37 @@ describe("Grok account discovery", () => {
       }
     },
   );
+
+  it("rejects in-flight and cached quota when the native CLI changes login", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "grok switch "));
+    const file = path.join(home, "auth.json");
+    const fixture = await unifiedFixture(
+      home,
+      `
+      const fs = require("node:fs"), path = require("node:path");
+      const dir = process.env.GROK_HOME;
+      if (fs.existsSync(path.join(dir, "switch"))) {
+        fs.writeFileSync(path.join(dir, "auth.json"), "{}");
+      }
+      console.log(JSON.stringify({ status: "ok", period: "weekly", usedPercent: 21,
+        resetsAt: "2099-09-08T00:00:00Z" }));
+    `,
+    );
+    const adapter = new GrokAdapter({ command: fixture.command, environment: fixture.environment });
+    try {
+      const original = await readFile(file);
+      expect((await adapter.refreshCredits())?.usedPercent).toBe(21);
+      await writeFile(path.join(home, "switch"), "1");
+      expect(await adapter.inspectAccount()).toBeNull();
+      expect(adapter.credits()).toBeNull();
+      await writeFile(file, original);
+      expect(await adapter.refreshCredits()).toBeNull();
+      expect(adapter.credits()).toBeNull();
+    } finally {
+      await adapter.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 
   it("does not resurrect a previous quota after a failed active refresh", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "grok refresh "));

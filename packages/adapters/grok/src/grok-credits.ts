@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { commandInvocation } from "@codexhost/harness-discovery";
 import type { HarnessAccountSnapshot, HarnessLocalizations } from "@codexhost/shared-contracts";
@@ -34,6 +35,7 @@ export interface GrokCreditsSnapshot {
 }
 
 export interface FetchGrokCreditsInput {
+  unifiedCache?: UnifiedQuotaCache;
   command?: string;
   environment?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -44,14 +46,23 @@ export interface FetchGrokCreditsInput {
 
 export interface UnifiedQuotaCache {
   refresh?: symbol;
-  entry?: { login: string; until: number; account: HarnessAccountSnapshot };
+  entry?: { login: string; until: number; account: HarnessAccountSnapshot; isCurrent(): boolean };
+}
+
+// credits() is synchronous. Check only metadata there, never reload credentials or run a CLI.
+function authVersion(file: string): string | null {
+  try {
+    const info = statSync(file, { bigint: true });
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  } catch {
+    return null;
+  }
 }
 
 export interface FetchGrokAccountInput extends FetchGrokCreditsInput {
   /** Also read the subscription name for the account page; Composer polling skips it. */
   includePlan?: boolean;
   allowCredentialRefresh?: boolean;
-  unifiedCache?: UnifiedQuotaCache;
   planTimeoutMs?: number;
 }
 
@@ -390,9 +401,8 @@ export async function fetchGrokAccount(
       return null;
     const now = input.now ?? new Date();
     const authPath = path.join(grokHome(environment), "auth.json");
-    const raw = input.readAuthFile
-      ? await input.readAuthFile(authPath)
-      : await readFile(authPath, "utf8");
+    const readAuth = () => input.readAuthFile?.(authPath) ?? readFile(authPath, "utf8");
+    const raw = await readAuth();
     const auth: unknown = JSON.parse(raw);
     const token = selectAccessToken(auth, now);
     if (!token) {
@@ -406,11 +416,16 @@ export async function fetchGrokAccount(
           : null;
       }
       const account = await unifiedAccount(auth, environment, input);
-      if (cache && account?.credits?.resetsAt && !input.signal?.aborted) {
+      if (!account) return null;
+      // An external CLI login change bypasses the Adapter's auth generation.
+      const version = cache ? authVersion(authPath) : null;
+      if ((await readAuth()) !== raw || input.signal?.aborted) return null;
+      if (cache && account.credits?.resetsAt) {
         next = {
           login,
           until: Math.min(Date.parse(account.credits.resetsAt), now.getTime() + ORB_REFRESH_MS),
           account: structuredClone(account),
+          isCurrent: () => version !== null && authVersion(authPath) === version,
         };
       }
       return account;

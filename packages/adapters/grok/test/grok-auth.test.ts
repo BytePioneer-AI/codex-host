@@ -183,6 +183,8 @@ describe("GrokAdapter.auth capability", () => {
     const adapter = new GrokAdapter(
       { authSlotsDir, environment: { GROK_HOME: root } },
       {
+        randomUUID: () => "switch-test",
+        createTransport: () => createFakeGrokTransport(() => undefined),
         fetchAccount: async () => {
           started.resolve();
           await reply.promise;

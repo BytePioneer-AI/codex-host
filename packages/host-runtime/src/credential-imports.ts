@@ -34,12 +34,16 @@ export async function handleCredentialImports(
   }
   const targets: CredentialImportsResult["targets"] = [];
   for (const adapter of installed) {
-    if (!adapter.credentialImports) continue;
+    const target = adapter.credentialImports;
+    if (!target) continue;
     try {
+      const { providers, imports } = target.snapshot
+        ? await target.snapshot()
+        : { providers: target.providers, imports: await target.list() };
       targets.push({
         harnessId: adapter.harnessId,
-        providers: [...adapter.credentialImports.providers],
-        imports: await adapter.credentialImports.list(),
+        providers: [...providers],
+        imports,
         others: await listOthers(adapter),
       });
     } catch {

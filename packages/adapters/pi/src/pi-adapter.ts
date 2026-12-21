@@ -2596,9 +2596,7 @@ export class PiAdapter implements HarnessAdapter {
       invalidateInspection();
     };
     this.credentialImports = {
-      providers: imports.providers,
-      list: () => imports.list(),
-      listOthers: () => imports.listOthers?.() ?? Promise.resolve([]),
+      ...imports,
       add: (name, credential) => updateCatalog(imports.add(name, credential)),
       reimport: (name, credential) => updateCatalog(imports.reimport(name, credential)),
       remove: (name) => updateCatalog(imports.remove(name)),

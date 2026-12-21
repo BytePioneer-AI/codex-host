@@ -145,6 +145,7 @@ async function openPiStorage(
     pathToFileURL(path.join(directory, "dist/core/auth-storage.js")).href
   );
   const backend: LockBackend = new storage.FileAuthStorageBackend(authPath);
+  if (typeof backend.withLock !== "function") throw new Error("Pi auth storage lock unavailable");
   return { backend, directory, cliEntry, executable };
 }
 
@@ -229,9 +230,15 @@ export function createPiCredentialImports(
     path.join(extensionsDir, `${PREFIX}${credentialImportNameSchema.parse(name)}`);
   const readRecord = (name: string): RecordFile => {
     const dir = location(name);
-    if (lstatSync(dir).isSymbolicLink())
+    const metadata = path.join(dir, "import.json");
+    const entry = path.join(dir, "index.ts");
+    if (
+      lstatSync(dir).isSymbolicLink() ||
+      !lstatSync(metadata).isFile() ||
+      !lstatSync(entry).isFile()
+    )
       throw new Error("Imported configuration was changed; manage it in Pi");
-    const value = JSON.parse(readFileSync(path.join(dir, "import.json"), "utf8"));
+    const value = JSON.parse(readFileSync(metadata, "utf8"));
     if (
       value.version !== 1 ||
       typeof value.owner !== "string" ||
@@ -241,21 +248,21 @@ export function createPiCredentialImports(
     const record: unknown = value.record;
     if (!object(record)) throw new Error("Invalid import metadata");
     // Pick fields explicitly: metadata written by earlier versions carries extra keys.
-    value.record = credentialImportRecordSchema.parse({
+    const parsed = credentialImportRecordSchema.parse({
       name: record.name,
       source: record.source,
       importedAt: record.importedAt,
     });
-    if (value.record.name !== name) throw new Error("Import identity mismatch");
-    return value;
+    if (parsed.name !== name) throw new Error("Import identity mismatch");
+    // A rebind interrupted by process exit can leave either exact extension on disk.
+    const extension = readFileSync(entry, "utf8");
+    if (extension !== value.extension && extension !== value.pendingExtension)
+      throw new Error("Imported configuration was changed; manage it in Pi");
+    return { version: 1, owner: value.owner, record: parsed, extension };
   };
   const owned = (meta: RecordFile, auth: Record<string, unknown>) => {
     const credential = auth[meta.record.name];
-    const file = path.join(location(meta.record.name), "index.ts");
     return (
-      existsSync(file) &&
-      !lstatSync(file).isSymbolicLink() &&
-      readFileSync(file, "utf8") === meta.extension &&
       object(credential) &&
       credential.type === "oauth" &&
       credential.codexhostImportId === meta.owner
@@ -284,16 +291,24 @@ export function createPiCredentialImports(
     }
     return result;
   };
+  const providers = ["openai-codex", "xai"] as const;
+  const snapshot = async () => {
+    if (!existsSync(agentDir)) throw new Error("Pi has no configuration directory");
+    const imports = ownedRecords(readAuth());
+    try {
+      await resolve();
+      return { providers, imports };
+    } catch (error) {
+      // Cleanup still requires the native lock, but not a working Provider catalog.
+      if (!imports.length) throw error;
+      await storage();
+      return { providers: [], imports };
+    }
+  };
   return {
-    providers: ["openai-codex", "xai"],
-    async list() {
-      if (!existsSync(agentDir)) throw new Error("Pi has no configuration directory");
-      const records = ownedRecords(readAuth());
-      // Keep removal available after an upgrade, but hide an unusable empty target.
-      if (records.length) await storage();
-      else await resolve();
-      return records;
-    },
+    providers,
+    snapshot,
+    list: async () => (await snapshot()).imports,
     async listOthers() {
       // Provider, type, and a locally derived account label and vendor. No values, no expiries.
       const auth = readAuth();
@@ -403,30 +418,42 @@ export function createPiCredentialImports(
           name,
           meta.owner,
         );
-        const updated = {
+        const updated = JSON.stringify({
           ...meta,
           extension,
           record: { ...meta.record, importedAt: new Date().toISOString() },
-        };
-        let replaced = false;
+        });
+        const rebind = extension !== meta.extension;
+        const staged = rebind ? JSON.stringify({ ...meta, pendingExtension: extension }) : updated;
         sdk.assertCurrent?.();
-        writeAuth(metadataPath, JSON.stringify(updated));
+        writeAuth(metadataPath, staged);
         try {
-          if (extension !== meta.extension) {
-            writeAuth(extensionPath, extension);
-            replaced = true;
-          }
+          if (rebind) writeAuth(extensionPath, extension);
           saveAuth({
             ...auth,
             [name]: { type: "oauth", ...transfer.oauth, codexhostImportId: meta.owner },
           });
         } catch (error) {
           try {
-            if (replaced) writeAuth(extensionPath, meta.extension);
-          } finally {
+            if (readFileSync(metadataPath, "utf8") !== staged)
+              throw new Error("Import metadata changed during rollback");
+            if (rebind && readRecord(name).extension === extension)
+              writeAuth(extensionPath, meta.extension);
+            // Keep both versions recognizable if restoring the extension fails.
             writeAuth(metadataPath, previous);
+          } catch (rollbackError) {
+            throw new AggregateError([error, rollbackError], "Pi reimport and rollback failed");
           }
           throw error;
+        }
+        if (rebind) {
+          try {
+            writeAuth(metadataPath, updated);
+          } catch (error) {
+            throw new Error("Pi credentials saved. Retry reimport to finish updating metadata.", {
+              cause: error,
+            });
+          }
         }
         return { result: undefined };
       });

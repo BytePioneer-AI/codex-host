@@ -14,8 +14,8 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function temporaryRoot(): string {
-  const root = mkdtempSync(path.join(os.tmpdir(), "pi-discovery-test-"));
+function temporaryRoot(parent = os.tmpdir()): string {
+  const root = mkdtempSync(path.join(parent, "pi-discovery-test-"));
   roots.push(root);
   return root;
 }
@@ -93,10 +93,11 @@ exec "$pi_release_bin" "$@"
   });
 
   it("finds the package next to a version-manager npm shim", () => {
-    const versionRoot = path.join(temporaryRoot(), "nvm", "v24.13.1");
+    // Keep the shim on the cwd volume so Windows can form a relative path.
+    const versionRoot = path.join(temporaryRoot(process.cwd()), "nvm", "v24.13.1");
     mkdirSync(versionRoot, { recursive: true });
     const shim = path.join(versionRoot, "pi.cmd");
-    writeFileSync(shim, "@echo off\r\n");
+    writeFileSync(shim, "@echo off\r\n", { mode: 0o755, encoding: "utf8" });
     const packageDirectory = path.join(
       versionRoot,
       "node_modules",
@@ -106,6 +107,13 @@ exec "$pi_release_bin" "$@"
     writePiPackage(packageDirectory);
 
     expect(findPiPackageDirectory(shim)).toBe(packageDirectory);
+    const command = path.relative(process.cwd(), shim);
+    const resolved = resolvePiExecutable({ command, environment: {} });
+    expect(resolved).toBe(shim);
+    expect(findPiPackageDirectory(resolved)).toBe(packageDirectory);
+    expect(findPiPackageDirectory("pi.cmd")).toBeUndefined();
+    expect(findPiPackageDirectory(path.join(versionRoot, "missing"))).toBeUndefined();
+    expect(findPiPackageDirectory(path.join(versionRoot, "node_modules"))).toBeUndefined();
     const cliEntry = path.join(packageDirectory, "dist", "bundle", "cli.js");
     mkdirSync(path.dirname(cliEntry), { recursive: true });
     writeFileSync(cliEntry, "");

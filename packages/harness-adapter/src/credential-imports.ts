@@ -16,6 +16,11 @@ export interface HarnessCredentialExport {
 export interface HarnessCredentialImports {
   providers: readonly CredentialSource["provider"][];
   list(): Promise<CredentialImportRecord[]>;
+  /** Report writable Providers alongside existing imports when install capabilities can change. */
+  snapshot?(): Promise<{
+    providers: readonly CredentialSource["provider"][];
+    imports: CredentialImportRecord[];
+  }>;
   /** Read-only summary of the target's other logins (Provider and type only); no values. */
   listOthers?(): Promise<CredentialOtherLogin[]>;
   add(name: string, credential: HarnessCredentialTransfer): Promise<void>;

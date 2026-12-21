@@ -77,6 +77,17 @@ describe("credential import routing", () => {
     ).rejects.toThrow("Source login changed");
     expect(add).toHaveBeenCalledOnce();
   });
+  it("preserves a removal-only target without advertising import support", async () => {
+    const env = await setup();
+    const { adapter } = target();
+    const [login] = await readCodexCredential(env);
+    if (!login || !adapter.credentialImports) throw new Error("Expected a source and target");
+    const record = { name: "codex", source: login.source, importedAt: "2026-01-01T00:00:00Z" };
+    adapter.credentialImports.snapshot = async () => ({ providers: [], imports: [record] });
+    const result = await handleCredentialImports({ request: { action: "list" } }, [adapter], env);
+    expect(result.targets).toMatchObject([{ harnessId: "pi", providers: [], imports: [record] }]);
+    expect(result.sources).toEqual([login.source]);
+  });
   it("rejects unconfirmed operations and unknown fields", async () => {
     const env = await setup();
     const { adapter, add } = target();

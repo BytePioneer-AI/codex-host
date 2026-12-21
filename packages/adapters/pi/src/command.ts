@@ -61,7 +61,12 @@ export function resolvePiExecutable(
     },
     { ...(dependencies.isExecutable ? { isExecutable: dependencies.isExecutable } : {}) },
   );
-  return resolution?.executable ?? input.command ?? input.environment.PI_COMMAND ?? "pi";
+  if (!resolution) return input.command ?? input.environment.PI_COMMAND ?? "pi";
+  // Pin relative paths only after discovery has verified the executable in the Host cwd.
+  const paths = (dependencies.platform ?? process.platform) === "win32" ? path.win32 : path.posix;
+  return paths.isAbsolute(resolution.executable)
+    ? resolution.executable
+    : paths.resolve(resolution.executable);
 }
 
 function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {
@@ -232,6 +237,7 @@ export function findPiPackageDirectory(executable: string): string | undefined {
   if (!path.isAbsolute(executable)) return undefined;
   try {
     executable = fs.realpathSync(executable);
+    if (!fs.statSync(executable).isFile()) return undefined;
   } catch {
     return undefined;
   }

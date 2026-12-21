@@ -188,8 +188,13 @@ describe("Pi credential imports", () => {
     writeAi(prefix);
     await imports.add("codex", credential);
     rmSync(path.join(prefix, "node_modules/@earendil-works/pi-ai"), { recursive: true });
+    expect(await imports.snapshot?.()).toMatchObject({
+      providers: [],
+      imports: [{ name: "codex" }],
+    });
     expect(await imports.list()).toMatchObject([{ name: "codex" }]);
     await expect(imports.add("other", credential)).rejects.toThrow();
+    await expect(imports.reimport("codex", credential)).rejects.toThrow();
     await imports.remove("codex");
     expect(existsSync(path.join(home, "extensions/codexhost-account-codex"))).toBe(false);
     expect(JSON.parse(readFileSync(path.join(home, "auth.json"), "utf8"))).toEqual({
@@ -208,20 +213,65 @@ describe("Pi credential imports", () => {
     const before = readFileSync(entry, "utf8");
     const metadata = path.join(path.dirname(entry), "import.json");
     const previous = readFileSync(metadata, "utf8");
+    let interrupted = "";
     const failing = createPiCredentialImports({
       ...config,
       writeAuth: () => {
+        interrupted = readFileSync(metadata, "utf8");
         throw new Error("Disk full");
       },
     });
     await expect(failing.reimport("codex", credential)).rejects.toThrow("Disk full");
     expect(readFileSync(entry, "utf8")).toBe(before);
     expect(readFileSync(metadata, "utf8")).toBe(previous);
+    // Restart with the metadata already written but the extension still at its old path.
+    writeFileSync(metadata, interrupted, "utf8");
     const upgraded = createPiCredentialImports(config);
-    await upgraded.reimport("codex", credential);
-    expect(readFileSync(entry, "utf8")).toContain("/pi-ai/openai-codex.js");
     expect(await upgraded.list()).toMatchObject([{ name: "codex" }]);
+    await upgraded.reimport("codex", credential);
+    const rebound = readFileSync(entry, "utf8");
+    expect(rebound).toContain("/pi-ai/openai-codex.js");
+    expect(await upgraded.list()).toMatchObject([{ name: "codex" }]);
+    // After commit the old extension is no longer owned.
+    writeFileSync(entry, before, "utf8");
+    await expect(upgraded.remove("codex")).rejects.toThrow();
+    writeFileSync(entry, rebound, "utf8");
     await upgraded.remove("codex");
+    expect(existsSync(entry)).toBe(false);
+  });
+
+  it("keeps both errors and a removable import when reimport rollback fails", async () => {
+    const { home, imports, authPath } = setup();
+    await imports.add("codex", credential);
+    const before = readFileSync(authPath, "utf8");
+    const { prefix, command } = installedPi();
+    writeAi(prefix);
+    const dir = path.join(home, "extensions/codexhost-account-codex");
+    const parked = path.join(home, "unavailable");
+    const failed = createPiCredentialImports({
+      command,
+      environment: { PI_CODING_AGENT_DIR: home },
+      writeAuth: () => {
+        renameSync(dir, parked);
+        throw new Error("Disk full");
+      },
+    });
+    await expect(failed.reimport("codex", credential)).rejects.toMatchObject({
+      errors: [
+        expect.objectContaining({ message: "Disk full" }),
+        expect.objectContaining({ code: "ENOENT" }),
+      ],
+    });
+    renameSync(parked, dir);
+    expect(readFileSync(authPath, "utf8")).toBe(before);
+    expect(await imports.list()).toMatchObject([{ name: "codex" }]);
+    const entry = path.join(dir, "index.ts");
+    const rebound = readFileSync(entry, "utf8");
+    writeFileSync(entry, "// user edit", "utf8");
+    await expect(imports.reimport("codex", credential)).rejects.toThrow();
+    await expect(imports.remove("codex")).rejects.toThrow();
+    writeFileSync(entry, rebound, "utf8");
+    await imports.remove("codex");
     expect(existsSync(entry)).toBe(false);
   });
 

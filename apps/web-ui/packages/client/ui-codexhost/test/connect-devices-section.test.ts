@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConnectionCard } from "../src/client/ConnectionCard.tsx";
 import { RelayControl, parseRelayHealthHistory } from "../src/client/RelayControl.tsx";
 import { en, zh } from "../src/client/locales.ts";
 import {
@@ -163,7 +164,6 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
         createElement(RelayControl, {
           kind: "self-hosted",
           protocol: "v2",
-          onProtocolChange: () => {},
           busy: false,
           onChange,
           onRefresh: () => {},
@@ -317,7 +317,6 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
           createElement(RelayControl, {
             kind: "self-hosted",
             protocol: "v2",
-            onProtocolChange: () => {},
             busy: false,
             onChange: () => {},
             onRefresh: () => {},
@@ -376,7 +375,6 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
         createElement(RelayControl, {
           kind: "official",
           protocol: "v2",
-          onProtocolChange: () => {},
           busy: false,
           onChange: () => {},
           onRefresh: () => {},
@@ -414,7 +412,6 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
         createElement(RelayControl, {
           kind: "official",
           protocol: "v2",
-          onProtocolChange: () => {},
           busy: false,
           onChange: () => {},
           onRefresh: () => {},
@@ -512,5 +509,140 @@ describe("Self-hosted Relay v2 pairing submission contract", () => {
     });
     expect(parsed.get("sg-1")?.length).toBe(24);
     expect(parsed.get("sg-1")?.slice(-3)).toEqual(["ok", "down", "unknown"]);
+  });
+
+  it("defaults both Official and Self-Hosted cards to Relay v2 when relay is disabled even with saved legacy v1 fields", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string) => key) as Parameters<typeof ConnectionCard>[0]["t"];
+
+    act(() => {
+      root!.render(
+        createElement(ConnectionCard, {
+          data: {
+            secret: "test-secret",
+            lastUsedAt: null,
+            networkUrls: [],
+            tailscale: { status: "not-installed" },
+            relay: {
+              state: { status: "off" },
+              enabled: false,
+              kind: "self-hosted",
+              protocol: "v1",
+              officialHost: "relay.chost.dev",
+              officialHostname: "abc.r.chost.dev",
+              customHost: "relay.example.com",
+              customHostname: "mac.example.com",
+              v2OfficialUrl: "https://ws.chost.dev",
+              v2OfficialWebEntryUrl: "https://app.chost.dev",
+            },
+          },
+          busy: false,
+          restarting: false,
+          onEnable: () => {},
+          onRelay: () => {},
+          onRefresh: () => {},
+          t,
+        }),
+      );
+    });
+
+    // Official card starts selected and defaults to v2 despite saved officialHostname + protocol "v1".
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v2");
+
+    // Clicking Self-Hosted card renders v2 setup flow instead of the legacy v1 domain/name form.
+    const selfHostedRadio = container.querySelector(
+      '[data-connect-route="self-hosted-relay"] input[type="radio"]',
+    ) as HTMLInputElement;
+    expect(selfHostedRadio).not.toBeNull();
+    act(() => {
+      selfHostedRadio.click();
+    });
+
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v2");
+    expect(container.querySelector("[data-self-relay-v2-setup]")).not.toBeNull();
+    expect(container.querySelector('input[placeholder="example.com"]')).toBeNull();
+    expect(container.querySelector('input[placeholder="mycomputer"]')).toBeNull();
+    expect(container.querySelector("[data-self-relay-help]")).toBeNull();
+  });
+
+  it("keeps active Official v1 on v1 with upgrade path while showing v2 when switching to Self-Hosted", () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const t = ((key: string) => key) as Parameters<typeof ConnectionCard>[0]["t"];
+
+    act(() => {
+      root!.render(
+        createElement(ConnectionCard, {
+          data: {
+            secret: "test-secret",
+            lastUsedAt: null,
+            networkUrls: [{ kind: "relay", url: "https://abc.r.chost.dev/" }],
+            tailscale: { status: "not-installed" },
+            relay: {
+              state: { status: "connected", url: "https://abc.r.chost.dev/" },
+              enabled: true,
+              kind: "official",
+              protocol: "v1",
+              officialHost: "relay.chost.dev",
+              officialHostname: "abc.r.chost.dev",
+              customHost: "relay.example.com",
+              v2OfficialUrl: "https://ws.chost.dev",
+              v2OfficialWebEntryUrl: "https://app.chost.dev",
+            },
+          },
+          busy: false,
+          restarting: false,
+          onEnable: () => {},
+          onRelay: () => {},
+          onRefresh: () => {},
+          onOpenV2Migration: () => {},
+          t,
+        }),
+      );
+    });
+
+    // Active Official v1 remains on v1 with the v2 migration card visible.
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v1");
+    expect(container.querySelector("[data-relay-v2-upgrade-card]")).not.toBeNull();
+
+    // Switching to the inactive Self-Hosted card renders v2 setup instead of leaking v1.
+    const selfHostedRadio = container.querySelector(
+      '[data-connect-route="self-hosted-relay"] input[type="radio"]',
+    ) as HTMLInputElement;
+    expect(selfHostedRadio).not.toBeNull();
+    act(() => {
+      selfHostedRadio.click();
+    });
+
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v2");
+    expect(container.querySelector("[data-self-relay-v2-setup]")).not.toBeNull();
+    expect(container.querySelector('input[placeholder="example.com"]')).toBeNull();
+
+    // Switching back to Official returns to active v1.
+    const officialRadio = container.querySelector(
+      '[data-connect-route="relay"] input[type="radio"]',
+    ) as HTMLInputElement;
+    expect(officialRadio).not.toBeNull();
+    act(() => {
+      officialRadio.click();
+    });
+
+    expect(
+      container.querySelector("[data-relay-protocol]")?.getAttribute("data-relay-protocol"),
+    ).toBe("v1");
+    expect(container.querySelector("[data-relay-v2-upgrade-card]")).not.toBeNull();
   });
 });

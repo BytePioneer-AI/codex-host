@@ -1,5 +1,9 @@
 /** Lightweight observable store bridge feeding Web Group Chat & Roles UI from Codex Desktop Host IPC. */
 import { createSnapshotStore, type SnapshotStore } from "@deepseek-ai/dsh-client-store";
+import {
+  GROUPS_LIST_WORKSPACE_FILES_METHOD,
+  GROUPS_READ_WORKSPACE_FILE_METHOD,
+} from "@codexhost/shared-contracts";
 import type {
   AgentRole,
   GroupsListInteractionsResult,
@@ -57,6 +61,11 @@ import type {
 } from "../groups/GroupMemberHandoffModal.tsx";
 import type { GroupStopMemberTurnInput } from "../groups/GroupChatPage.tsx";
 import { GroupStore } from "../groups/store.ts";
+import {
+  createWorkspaceDrawerController,
+  relativeWorkspacePath,
+  type WorkspaceDrawerController,
+} from "./workspace-drawer.ts";
 import { setRoleAvatarUploadEnabled } from "../roles/api.ts";
 import type { RolesPageCatalogState, RolesPageStoreState } from "../roles/RolesPage.tsx";
 import type { PendingQuestionLike } from "../shared/PendingInteractionBody.tsx";
@@ -93,6 +102,8 @@ export interface DesktopStores {
   readonly handoffMember?:
     ((input: GroupMemberHandoffSubmitInput) => Promise<GroupMemberHandoffSubmitResult>) | undefined;
   readonly openFile: GroupOpenFileHandler;
+  /** Right-side workspace file browser and preview of the active local room. */
+  readonly workspaceDrawer: WorkspaceDrawerController;
   stopMemberTurn(input: GroupStopMemberTurnInput): Promise<boolean>;
   setGroupPanelActive(active: boolean): void;
   refreshThreadsAndWorkspaces(): Promise<void>;
@@ -322,6 +333,10 @@ export function createDesktopStores(
   options: { readonly enablePolling: boolean; readonly isGroupPanelActive?: () => boolean },
 ): DesktopStores {
   setGroupRpcTransport((method, args) => adapter.rpc(method, args));
+  const workspaceDrawer = createWorkspaceDrawerController({
+    list: (params) => adapter.rpc(GROUPS_LIST_WORKSPACE_FILES_METHOD, params),
+    read: (params) => adapter.rpc(GROUPS_READ_WORKSPACE_FILE_METHOD, params),
+  });
   setGroupAttachmentsEnabled(true);
   setRoleAvatarUploadEnabled(false);
 
@@ -1091,6 +1106,18 @@ export function createDesktopStores(
       openOptions.line > 0
         ? openOptions.line
         : undefined;
+    // Files below the room workspace preview in the right-side drawer; reveal, explicit
+    // external-open and paths outside the workspace keep using the system application.
+    const workspaceRelativePath = relativeWorkspacePath(room.defaultCwd, absolutePath);
+    if (
+      openOptions?.reveal !== true &&
+      openOptions?.external !== true &&
+      workspaceRelativePath !== undefined &&
+      workspaceRelativePath !== ""
+    ) {
+      await workspaceDrawer.openPath(room.roomId, workspaceRelativePath);
+      return;
+    }
     await groupsApi.openLocalFile({
       roomId: room.roomId,
       path: absolutePath,
@@ -1118,6 +1145,7 @@ export function createDesktopStores(
     loadModelCatalog,
     ...(handoffMember !== undefined ? { handoffMember } : {}),
     openFile,
+    workspaceDrawer,
     stopMemberTurn,
     setGroupPanelActive,
     refreshThreadsAndWorkspaces,

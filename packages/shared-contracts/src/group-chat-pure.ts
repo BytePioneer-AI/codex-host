@@ -137,6 +137,8 @@ export const GROUPS_CREATE_MEMBER_THREAD_METHOD = "codexhost/groups/member/threa
 export const GROUPS_UPLOAD_ATTACHMENT_METHOD = "codexhost/groups/attachment/upload";
 export const GROUPS_READ_ATTACHMENT_IMAGE_METHOD = "codexhost/groups/attachment/readImage";
 export const GROUPS_OPEN_LOCAL_FILE_METHOD = "codexhost/groups/file/open";
+export const GROUPS_LIST_WORKSPACE_FILES_METHOD = "codexhost/groups/workspace/list";
+export const GROUPS_READ_WORKSPACE_FILE_METHOD = "codexhost/groups/workspace/read";
 export const GROUPS_LIST_INTERACTIONS_METHOD = "codexhost/groups/interactions/list";
 export const GROUPS_RESPOND_INTERACTION_METHOD = "codexhost/groups/interactions/respond";
 export const GROUP_RECORD_INTERACTION_ANSWER_METHOD = "codexhost/groups/interactions/record-answer";
@@ -170,6 +172,8 @@ export const GROUPS_RPC_METHODS = [
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_WORKSPACE_FILES_METHOD,
+  GROUPS_READ_WORKSPACE_FILE_METHOD,
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
 ] as const;

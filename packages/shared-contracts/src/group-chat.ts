@@ -845,6 +845,39 @@ export const groupsOpenLocalFileResultSchema = z.object({
   opened: z.literal(true),
 });
 
+/** Read-only Group Chat workspace browsing and in-app preview limits (local rooms only). */
+export const GROUP_WORKSPACE_FILES_MAX_ENTRIES = 500;
+export const GROUP_WORKSPACE_TEXT_MAX_BYTES = 512 * 1024;
+export const GROUP_WORKSPACE_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+export const groupWorkspaceFileEntrySchema = z.object({
+  name: nonblankString.max(1024),
+  type: z.enum(["file", "directory", "other"]),
+  size: nonnegativeInteger.optional(),
+});
+export const groupsListWorkspaceFilesParamsSchema = z.strictObject({
+  ...roomIdentity,
+  path: z.string().max(4096).optional(),
+});
+export const groupsListWorkspaceFilesResultSchema = z.object({
+  roomId: groupRoomIdSchema,
+  path: z.string().max(4096),
+  entries: z.array(groupWorkspaceFileEntrySchema).max(GROUP_WORKSPACE_FILES_MAX_ENTRIES),
+});
+export const groupWorkspaceFileKindSchema = z.enum(["text", "image", "binary", "too-large"]);
+export const groupsReadWorkspaceFileParamsSchema = z.strictObject({
+  ...roomIdentity,
+  path: nonblankString.max(4096),
+});
+export const groupsReadWorkspaceFileResultSchema = z.object({
+  roomId: groupRoomIdSchema,
+  absolutePath: nonblankString.max(4096),
+  kind: groupWorkspaceFileKindSchema,
+  size: nonnegativeInteger.optional(),
+  mimeType: nonblankString.max(128).optional(),
+  text: z.string().optional(),
+  dataBase64: z.string().optional(),
+});
+
 export const groupMemberInteractionEntrySchema = z.object({
   memberId: groupMemberIdSchema,
   threadId: hostThreadIdSchema,
@@ -995,6 +1028,12 @@ export type GroupsReadAttachmentImageParams = z.infer<typeof groupsReadAttachmen
 export type GroupsReadAttachmentImageResult = z.infer<typeof groupsReadAttachmentImageResultSchema>;
 export type GroupsOpenLocalFileParams = z.infer<typeof groupsOpenLocalFileParamsSchema>;
 export type GroupsOpenLocalFileResult = z.infer<typeof groupsOpenLocalFileResultSchema>;
+export type GroupWorkspaceFileEntry = z.infer<typeof groupWorkspaceFileEntrySchema>;
+export type GroupsListWorkspaceFilesParams = z.infer<typeof groupsListWorkspaceFilesParamsSchema>;
+export type GroupsListWorkspaceFilesResult = z.infer<typeof groupsListWorkspaceFilesResultSchema>;
+export type GroupWorkspaceFileKind = z.infer<typeof groupWorkspaceFileKindSchema>;
+export type GroupsReadWorkspaceFileParams = z.infer<typeof groupsReadWorkspaceFileParamsSchema>;
+export type GroupsReadWorkspaceFileResult = z.infer<typeof groupsReadWorkspaceFileResultSchema>;
 export type GroupMemberInteractionEntry = z.infer<typeof groupMemberInteractionEntrySchema>;
 export type GroupsListInteractionsParams = z.infer<typeof groupsListInteractionsParamsSchema>;
 export type GroupsListInteractionsResult = z.infer<typeof groupsListInteractionsResultSchema>;

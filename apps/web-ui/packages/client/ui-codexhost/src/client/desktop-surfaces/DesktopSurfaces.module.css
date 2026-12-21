@@ -228,3 +228,173 @@
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
+
+/* Right-side workspace file browser and preview drawer (Desktop Group Chats). */
+.workspaceDrawer {
+  flex: 0 0 300px;
+  width: 300px;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid rgba(127, 127, 127, 0.28);
+  background: var(--dsw-alias-bg-layer-1, var(--color-background-default, #ffffff));
+  color: var(--dsw-alias-label-primary, var(--color-text-primary, #1a1c1f));
+  font-size: 13px;
+  overflow: hidden;
+}
+
+.workspaceDrawerHeader,
+.workspaceDrawerPreviewBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  flex: 0 0 auto;
+}
+
+.workspaceDrawerName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.workspaceDrawerButton,
+.workspaceDrawerCrumb,
+.workspaceDrawerRow {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.workspaceDrawerButton {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.workspaceDrawerButton:hover,
+.workspaceDrawerCrumb:hover,
+.workspaceDrawerRow:hover {
+  background: rgba(127, 127, 127, 0.12);
+}
+
+.workspaceDrawerButton:focus-visible,
+.workspaceDrawerCrumb:focus-visible,
+.workspaceDrawerRow:focus-visible {
+  outline: 2px solid var(--dsw-alias-label-primary, #1a1c1f);
+  outline-offset: -2px;
+}
+
+.workspaceDrawerBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspaceDrawerCrumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 10px;
+  flex: 0 0 auto;
+  font-size: 12px;
+}
+
+.workspaceDrawerCrumbs > :not(:first-child)::before {
+  content: "/";
+  margin-right: 2px;
+  opacity: 0.5;
+}
+
+.workspaceDrawerCrumb {
+  max-width: 120px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspaceDrawerList,
+.workspaceDrawerPreview {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 6px 10px;
+}
+
+.workspaceDrawerEntries {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspaceDrawerRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+
+.workspaceDrawerEntryIcon {
+  flex: 0 0 auto;
+  width: 16px;
+  text-align: center;
+}
+
+.workspaceDrawerEntryName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspaceDrawerEntrySize {
+  flex: 0 0 auto;
+  font-size: 11px;
+  opacity: 0.6;
+}
+
+.workspaceDrawerNote {
+  margin: 10px;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+.workspaceDrawerText {
+  margin: 0;
+  padding: 4px 2px;
+  font-family: var(--dsw-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.workspaceDrawerImage {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.workspaceDrawerFooter {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 10px;
+  flex: 0 0 auto;
+}

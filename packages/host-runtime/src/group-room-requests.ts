@@ -27,6 +27,8 @@ import {
   GROUPS_UPLOAD_ATTACHMENT_METHOD,
   GROUPS_READ_ATTACHMENT_IMAGE_METHOD,
   GROUPS_OPEN_LOCAL_FILE_METHOD,
+  GROUPS_LIST_WORKSPACE_FILES_METHOD,
+  GROUPS_READ_WORKSPACE_FILE_METHOD,
   GROUPS_LIST_INTERACTIONS_METHOD,
   GROUPS_RESPOND_INTERACTION_METHOD,
   GROUP_RECORD_INTERACTION_ANSWER_METHOD,
@@ -57,6 +59,8 @@ import {
   groupsUploadAttachmentParamsSchema,
   groupsReadAttachmentImageParamsSchema,
   groupsOpenLocalFileParamsSchema,
+  groupsListWorkspaceFilesParamsSchema,
+  groupsReadWorkspaceFileParamsSchema,
   groupsListInteractionsParamsSchema,
   groupsRespondInteractionParamsSchema,
   groupsRecordInteractionAnswerParamsSchema,
@@ -95,6 +99,8 @@ export type GroupRoomRpc = Pick<
   | "uploadAttachment"
   | "readAttachmentImage"
   | "openLocalFile"
+  | "listWorkspaceFiles"
+  | "readWorkspaceFile"
   | "listInteractions"
   | "respondInteraction"
   | "recordInteractionAnswer"
@@ -192,6 +198,14 @@ const handlers = {
   ),
   [GROUPS_OPEN_LOCAL_FILE_METHOD]: endpoint(groupsOpenLocalFileParamsSchema, (groups, params) =>
     groups.openLocalFile(params),
+  ),
+  [GROUPS_LIST_WORKSPACE_FILES_METHOD]: endpoint(
+    groupsListWorkspaceFilesParamsSchema,
+    (groups, params) => groups.listWorkspaceFiles(params),
+  ),
+  [GROUPS_READ_WORKSPACE_FILE_METHOD]: endpoint(
+    groupsReadWorkspaceFileParamsSchema,
+    (groups, params) => groups.readWorkspaceFile(params),
   ),
   [GROUPS_LIST_INTERACTIONS_METHOD]: endpoint(
     groupsListInteractionsParamsSchema,

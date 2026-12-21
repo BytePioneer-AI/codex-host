@@ -24,6 +24,7 @@ import {
   Tooltip,
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import { GroupChatPage } from "../groups/GroupChatPage.tsx";
+import { DesktopGroupWorkspaceDrawer } from "./DesktopGroupWorkspaceDrawer.tsx";
 import { GroupOverlays } from "../groups/GroupOverlays.tsx";
 import { GroupSidebarRowView } from "../groups/GroupSidebarRow.tsx";
 import sidebarCss from "../groups/GroupSidebar.module.css";
@@ -405,6 +406,19 @@ function DesktopGroupsMainApp({
 
   useEffect(() => stores.enterInteractiveSurface(), [stores]);
 
+  // The workspace drawer serves local rooms only; remote rooms keep the existing behavior.
+  const activeRoom = state.rooms.find((room) => room.roomId === state.activeRoomId);
+  const drawerRoom =
+    activeRoom !== undefined && activeRoom.remote === undefined ? activeRoom : null;
+  const drawerRoomId = drawerRoom?.roomId ?? null;
+  const drawerExpanded = useSyncExternalStore(
+    (fn) => stores.workspaceDrawer.expanded.subscribe(fn),
+    () => stores.workspaceDrawer.expanded.getSnapshot(),
+  );
+  useEffect(() => {
+    stores.workspaceDrawer.setRoom(drawerRoomId);
+  }, [stores, drawerRoomId]);
+
   useEffect(() => {
     if (modalOnly) return;
     void stores.groupStore.loadRooms().then((rooms) => {
@@ -443,10 +457,27 @@ function DesktopGroupsMainApp({
             loadModelCatalog={stores.loadModelCatalog}
             handoffMember={stores.handoffMember}
             openFile={stores.openFile}
+            workspaceSidebarExpanded={drawerRoom ? stores.workspaceDrawer.expanded : undefined}
+            openWorkspaceSidebar={
+              drawerRoom
+                ? (mode) =>
+                    mode === "files"
+                      ? stores.workspaceDrawer.openFiles(drawerRoom.roomId)
+                      : stores.workspaceDrawer.toggle(drawerRoom.roomId)
+                : undefined
+            }
             supportsMemberSidebarVisibility
             t={t}
           />
         </main>
+      )}
+      {!modalOnly && drawerRoom && drawerExpanded && (
+        <DesktopGroupWorkspaceDrawer
+          drawer={stores.workspaceDrawer}
+          room={drawerRoom}
+          openWithSystem={stores.openFile}
+          t={t}
+        />
       )}
       <GroupOverlays
         groupStore={stores.groupStore}

@@ -50,11 +50,15 @@ import {
   type GroupsInspectUsageResult,
   type GroupsListInteractionsParams,
   type GroupsListInteractionsResult,
+  type GroupsListWorkspaceFilesParams,
+  type GroupsListWorkspaceFilesResult,
   type GroupsOpenLocalFileParams,
   type GroupsOpenLocalFileResult,
   type GroupsPostMessageParams,
   type GroupsReadAttachmentImageParams,
   type GroupsReadAttachmentImageResult,
+  type GroupsReadWorkspaceFileParams,
+  type GroupsReadWorkspaceFileResult,
   type GroupsReadMemoryParams,
   type GroupsReadMemoryResult,
   type GroupsReadMessagesParams,
@@ -100,6 +104,7 @@ import { packGroupContextWithImages, type GroupMemberActivity } from "./group-co
 import { buildGroupQuestionAnswerWriteback } from "./group-interactions.js";
 import { readGroupAttachmentImage, uploadGroupAttachment } from "./group-attachments.js";
 import { openGroupLocalFile, type GroupLocalFileOpener } from "./group-local-files.js";
+import { listGroupWorkspaceFiles, readGroupWorkspaceFile } from "./group-workspace-files.js";
 import {
   backfillFormerSeatThreads,
   FORMER_SEAT_HISTORY_VERSION,
@@ -1363,6 +1368,20 @@ export class GroupRoomHost {
       column: input.column,
       opener: this.options.localFileOpener,
     });
+  }
+
+  async listWorkspaceFiles(
+    input: GroupsListWorkspaceFilesParams,
+  ): Promise<GroupsListWorkspaceFilesResult> {
+    const room = await this.#room(input.roomId);
+    return listGroupWorkspaceFiles({ room, path: input.path });
+  }
+
+  async readWorkspaceFile(
+    input: GroupsReadWorkspaceFileParams,
+  ): Promise<GroupsReadWorkspaceFileResult> {
+    const room = await this.#room(input.roomId);
+    return readGroupWorkspaceFile({ room, dataDir: this.#dataDir(), path: input.path });
   }
 
   async listInteractions(

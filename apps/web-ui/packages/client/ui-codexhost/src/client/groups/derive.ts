@@ -488,14 +488,10 @@ export function deriveSidebarGroupRooms(
           member.hostId !== room.remote.hostId;
         const memberHostId = isTransitiveRemote ? member.hostId! : remoteHostId;
         const memberHostDisplayName = isTransitiveRemote
-          ? (member.remote?.displayName ?? resolvedHost.displayName)
+          ? (member.remote?.displayName ?? remotePeerIdFromHostId(memberHostId) ?? memberHostId)
           : resolvedHost.displayName;
-        const memberHostColor = isTransitiveRemote
-          ? (member.remote?.color ?? resolvedHost.color)
-          : resolvedHost.color;
-        const memberHostState = isTransitiveRemote
-          ? (member.remote?.state ?? resolvedHost.state)
-          : resolvedHost.state;
+        const memberHostColor = isTransitiveRemote ? member.remote?.color : resolvedHost.color;
+        const memberHostState = isTransitiveRemote ? member.remote?.state : resolvedHost.state;
         const memberOnline = isTransitiveRemote ? false : resolvedHost.online;
         return {
           memberId: member.memberId,

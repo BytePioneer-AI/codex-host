@@ -248,7 +248,12 @@ describe("deriveSidebarGroupRooms", () => {
           },
         ],
         {
-          remote: { hostId: "remote-peer:p1", displayName: "Peer One", state: "connected" },
+          remote: {
+            hostId: "remote-peer:p1",
+            displayName: "Peer One",
+            state: "connected",
+            color: "#123456",
+          },
         },
       ),
       makeRoom(
@@ -296,6 +301,7 @@ describe("deriveSidebarGroupRooms", () => {
           hostId: "remote-peer:p1",
           displayName: "Peer One",
           state: "connected",
+          color: "#123456",
           online: true,
         },
       },
@@ -306,8 +312,7 @@ describe("deriveSidebarGroupRooms", () => {
         openable: false,
         remote: {
           hostId: "remote-peer:p2",
-          displayName: "Peer One",
-          state: "connected",
+          displayName: "p2",
           online: false,
         },
       },

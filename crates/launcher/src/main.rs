@@ -18,6 +18,8 @@ mod host_service;
 mod installation_layout;
 mod launch_preferences;
 mod loopback_http;
+#[cfg(any(target_os = "macos", test))]
+mod macos_desktop_screenshot;
 mod macos_signing;
 mod native_harness_broker;
 mod runtime_instance;
@@ -2138,21 +2140,27 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     match codexhost_platform::parse_desktop_screenshot_args(arguments)? {
         codexhost_platform::DesktopScreenshotCommand::ListDisplays => {
-            let displays = codexhost_platform::list_desktop_displays()?;
+            let displays = macos_desktop_screenshot::list_desktop_displays()?;
             let encoded = codexhost_platform::serialize_desktop_displays(&displays)?;
             std::io::stdout().lock().write_all(&encoded)?;
             Ok(())
         }
         codexhost_platform::DesktopScreenshotCommand::Capture { display_id } => {
-            let image = codexhost_platform::capture_desktop(display_id)?;
+            let image = macos_desktop_screenshot::capture_desktop(display_id)?;
             std::io::stdout().lock().write_all(&image)?;
             Ok(())
         }
     }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn run_desktop_screenshot(arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let _ = codexhost_platform::parse_desktop_screenshot_args(arguments)?;
+    Err(codexhost_platform::DesktopScreenshotError::Unsupported.into())
 }
 
 #[cfg(target_os = "windows")]
@@ -3665,5 +3673,18 @@ mod tests {
             .expect("Controller ready");
         controller.wait().expect("wait fake Controller");
         controller.disarm_cleanup();
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[test]
+    fn non_macos_non_windows_desktop_screenshot_is_unsupported() {
+        for arguments in [
+            vec![],
+            vec!["--list-displays".into()],
+            vec!["--display".into(), "1".into()],
+        ] {
+            let error = super::run_desktop_screenshot(&arguments).expect_err("must be unsupported");
+            assert_eq!(error.to_string(), "desktop-screenshot/unsupported");
+        }
     }
 }

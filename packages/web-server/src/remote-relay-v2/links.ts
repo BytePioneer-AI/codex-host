@@ -80,7 +80,7 @@ export function isEnvProxyActiveForUrl(
   }
   if (!proxyUrl || proxyUrl.trim().length === 0) return false;
 
-  const noProxy = env.no_proxy ?? env.NO_PROXY ?? "";
+  const noProxy = env.no_proxy || env.NO_PROXY || "";
   if (matchesNoProxy(parsed, noProxy)) return false;
   return true;
 }

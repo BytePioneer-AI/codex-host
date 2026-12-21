@@ -51,6 +51,21 @@ function makeTempDataDir(): { data: DataDir; cleanup: () => void } {
   };
 }
 
+/** Keeps the event loop alive while awaiting callbacks driven by `.unref()` timers. */
+async function waitWithTimeout(promise: Promise<void>, ms: number, label: string): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 describe("Relay v2 multi-node catalog & zero-tuning capacity ranking", () => {
   it("accepts only HTTPS official nodes, rejects community/unknown/plaintext http, and handles unhealthy default", () => {
     const parsed = parseRelayV2NodesPayload({
@@ -515,6 +530,15 @@ describe("Relay v2 multi-node catalog & zero-tuning capacity ranking", () => {
         NO_PROXY: "localhost,ws.chost.dev",
       }),
       true,
+    );
+    assert.equal(
+      isEnvProxyActiveForUrl("https://ws.chost.dev", {
+        NODE_USE_ENV_PROXY: "1",
+        HTTPS_PROXY: "http://127.0.0.1:7897",
+        no_proxy: "",
+        NO_PROXY: ".chost.dev",
+      }),
+      false,
     );
 
     // 2) selectBetterTransportProbe picks faster path, prefers direct within 30ms tie, and handles single-path failure.
@@ -1192,6 +1216,15 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
       | "hk-probe-transient-timeout";
     let scenario: Scenario = "initial-hk-proxy";
     let activeTunnels = true;
+    let idleWinHkProbes = 0;
+    let resolveSecondIdleProbeStarted!: () => void;
+    const secondIdleProbeStarted = new Promise<void>((r) => {
+      resolveSecondIdleProbeStarted = r;
+    });
+    let releaseSecondIdleProbe!: () => void;
+    const secondIdleProbeGate = new Promise<void>((r) => {
+      releaseSecondIdleProbe = r;
+    });
     const attempts: ConnectRelayV2Options[] = [];
     const events: string[] = [];
 
@@ -1201,6 +1234,13 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
       optimizeCooldownMs: 300,
       probeNode: async (url) => {
         const isHk = url.includes("hk-1");
+        if (!activeTunnels && scenario === "us-direct-dramatic" && isHk) {
+          idleWinHkProbes += 1;
+          if (idleWinHkProbes === 2) {
+            resolveSecondIdleProbeStarted();
+            await secondIdleProbeGate;
+          }
+        }
         if (scenario === "initial-hk-proxy") {
           return isHk
             ? {
@@ -1307,11 +1347,13 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
       await new Promise((r) => setTimeout(r, 110));
       assert.equal(attempts.length, 1, "must skip re-optimization while active tunnels exist");
 
-      // 3) Become idle: requires 2 consecutive wins (~70ms+ total) before graceful cutover!
+      // 3) Become idle: wait until round 2 starts (proving round 1 fully completed) while
+      //    pausing round 2 in probeNode, so the hysteresis assertion has zero wall-clock race.
       activeTunnels = false;
-      await new Promise((r) => setTimeout(r, 50));
+      await waitWithTimeout(secondIdleProbeStarted, 2_000, "second idle optimize probe");
       assert.equal(attempts.length, 1, "must not switch after only 1 winning check (hysteresis)");
 
+      releaseSecondIdleProbe();
       const cutoverDeadline = Date.now() + 400;
       while (attempts.length < 2 && Date.now() < cutoverDeadline) {
         await new Promise((r) => setTimeout(r, 15));
@@ -1363,9 +1405,269 @@ describe("RemoteRelay multi-node P1 fixes (graceful cutover, hot-update, trust b
       assert.equal(mapped.find((n) => n.id === "us-1")?.status, "healthy");
       assert.equal(mapped.find((n) => n.id === "hk-1")?.status, "unavailable");
     } finally {
+      releaseSecondIdleProbe();
       relay.close();
       server.close();
       cleanup();
+    }
+  });
+
+  it("discards a staged candidate safely when active slot changed or connection became stopped", async () => {
+    // Subcase A: old slot receives stopped("replaced") while candidate is staging -> must NOT resurrect stopped.
+    {
+      const { data, cleanup } = makeTempDataDir();
+      const server = createServer();
+      const trust = new RequestTrust(undefined);
+      const catalog: RelayV2DirectoryNode[] = [
+        {
+          id: "hk-1",
+          url: "https://hk-1.n.chost.dev",
+          label: "Hong Kong",
+          tier: "official",
+          healthy: true,
+        },
+        {
+          id: "us-1",
+          url: "https://ws.chost.dev",
+          label: "US West",
+          tier: "official",
+          healthy: true,
+        },
+      ];
+      const attempts: ConnectRelayV2Options[] = [];
+      const closed: boolean[] = [];
+      let resolveCandidateDialed!: () => void;
+      const candidateDialed = new Promise<void>((r) => {
+        resolveCandidateDialed = r;
+      });
+
+      const relay = new RemoteRelay(data, true, server, trust, undefined, {
+        fetchNodes: async () => ({ ok: true, nodes: catalog }),
+        optimizeIntervalMs: 0,
+        probeNode: async (url) => ({
+          reachable: true,
+          rttMs: url.includes("hk-1") ? 50 : 120,
+          accepting: true,
+          successCount: 2,
+          totalCount: 2,
+        }),
+        connectV2: (opts): RelayV2ClientHandle => {
+          const idx = attempts.length;
+          attempts.push(opts);
+          closed.push(false);
+          if (idx === 0) {
+            queueMicrotask(() =>
+              opts.registered({
+                hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                heartbeatIntervalMs: 25_000,
+              }),
+            );
+          } else {
+            resolveCandidateDialed();
+          }
+          return {
+            close: () => {
+              closed[idx] = true;
+            },
+            drainForCutover: () => {},
+            activeBridgeCount: () => 0,
+            hasActiveTunnels: () => false,
+            revokeInvalidSessions: () => {},
+          };
+        },
+      });
+
+      try {
+        relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+        const initDeadline = Date.now() + 500;
+        while (relay.state.status !== "connected" && Date.now() < initDeadline) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.equal(attempts.length, 1);
+        assert.equal(relay.state.status, "connected");
+
+        // Trigger graceful cutover staging of us-1 while hk-1 remains active.
+        attempts[0]!.quotaWarning?.({ retryAfterMs: 60_000 });
+        await waitWithTimeout(candidateDialed, 2_000, "graceful cutover candidate dial");
+        assert.equal(attempts.length, 2);
+
+        // Active slot receives 4409 replaced before staged candidate finishes registering.
+        attempts[0]!.stopped("replaced");
+        assert.deepEqual(relay.state, {
+          status: "stopped",
+          protocol: "v2",
+          reason: "replaced",
+        });
+
+        // Late registration from staged candidate must close it and keep status "stopped".
+        attempts[1]!.registered({
+          hostId: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+          heartbeatIntervalMs: 25_000,
+        });
+        assert.equal(closed[1], true, "staged candidate must be closed when connection is stopped");
+        assert.deepEqual(relay.state, {
+          status: "stopped",
+          protocol: "v2",
+          reason: "replaced",
+        });
+      } finally {
+        relay.close();
+        server.close();
+        cleanup();
+      }
+    }
+
+    // Subcase B: concurrent failover replaces oldSlot while optimize candidate is staging -> must NOT overwrite failover slot.
+    {
+      const { data, cleanup } = makeTempDataDir();
+      const server = createServer();
+      const trust = new RequestTrust(undefined);
+      const catalog: RelayV2DirectoryNode[] = [
+        {
+          id: "hk-1",
+          url: "https://hk-1.n.chost.dev",
+          label: "Hong Kong",
+          tier: "official",
+          healthy: true,
+        },
+        {
+          id: "us-1",
+          url: "https://ws.chost.dev",
+          label: "US West",
+          tier: "official",
+          healthy: true,
+        },
+        {
+          id: "sg-1",
+          url: "https://sg-1.n.chost.dev",
+          label: "Singapore",
+          tier: "official",
+          healthy: true,
+        },
+      ];
+      let usFast = false;
+      let failoverActive = false;
+      const attempts: ConnectRelayV2Options[] = [];
+      const closed: boolean[] = [];
+      let resolveStagedDialed!: () => void;
+      const stagedDialed = new Promise<void>((r) => {
+        resolveStagedDialed = r;
+      });
+      let resolveFailoverConnected!: () => void;
+      const failoverConnected = new Promise<void>((r) => {
+        resolveFailoverConnected = r;
+      });
+
+      const relay = new RemoteRelay(data, true, server, trust, undefined, {
+        fetchNodes: async () => ({ ok: true, nodes: catalog }),
+        optimizeIntervalMs: 15,
+        optimizeCooldownMs: 0,
+        failoverCooldownMs: 0,
+        failoverFailureThreshold: 1,
+        probeNode: async (url) => {
+          if (failoverActive) {
+            return {
+              reachable: true,
+              rttMs: url.includes("sg-1") ? 30 : 400,
+              accepting: true,
+              successCount: 2,
+              totalCount: 2,
+            };
+          }
+          if (!usFast) {
+            return {
+              reachable: true,
+              rttMs: url.includes("hk-1") ? 300 : 900,
+              accepting: true,
+              successCount: 2,
+              totalCount: 2,
+            };
+          }
+          return {
+            reachable: true,
+            rttMs: url.includes("ws.chost.dev") ? 40 : url.includes("hk-1") ? 400 : 900,
+            accepting: true,
+            successCount: 2,
+            totalCount: 2,
+          };
+        },
+        connectV2: (opts): RelayV2ClientHandle => {
+          const idx = attempts.length;
+          attempts.push(opts);
+          closed.push(false);
+          if (idx === 0) {
+            queueMicrotask(() =>
+              opts.registered({
+                hostId: "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                heartbeatIntervalMs: 25_000,
+              }),
+            );
+          } else if (idx === 1) {
+            // Staged optimize candidate for us-1: hold registered until failover finishes.
+            resolveStagedDialed();
+          } else {
+            // Concurrent failover connection to sg-1: register immediately.
+            queueMicrotask(() => {
+              opts.registered({
+                hostId: "cccccccccccccccccccccccccc",
+                heartbeatIntervalMs: 25_000,
+              });
+              resolveFailoverConnected();
+            });
+          }
+          return {
+            close: () => {
+              closed[idx] = true;
+            },
+            drainForCutover: () => {},
+            activeBridgeCount: () => 0,
+            hasActiveTunnels: () => false,
+            revokeInvalidSessions: () => {},
+          };
+        },
+      });
+
+      try {
+        relay.setEnabled(true, undefined, { kind: "official", protocol: "v2" });
+        const initDeadline = Date.now() + 500;
+        while (relay.state.status !== "connected" && Date.now() < initDeadline) {
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        assert.equal(attempts.length, 1);
+        assert.equal(attempts[0]?.relayUrl, "https://hk-1.n.chost.dev");
+
+        // Make us-1 dramatically faster so idle optimize stages us-1 (attempt #1).
+        usFast = true;
+        await waitWithTimeout(stagedDialed, 2_000, "staged optimize candidate dial");
+        assert.equal(attempts[1]?.relayUrl, "https://ws.chost.dev");
+
+        // Concurrent failover switches active slot from hk-1 to sg-1 (attempt #2).
+        failoverActive = true;
+        attempts[0]!.attemptFailed?.({ consecutiveFailures: 1, reason: "draining" });
+        await waitWithTimeout(failoverConnected, 2_000, "concurrent failover connection");
+        assert.equal(attempts[2]?.relayUrl, "https://sg-1.n.chost.dev");
+        assert.equal(relay.state.status, "connected");
+        if (relay.state.status === "connected") {
+          assert.equal(relay.state.relayUrl, "https://sg-1.n.chost.dev");
+        }
+
+        // Late registration from staged optimize candidate must be closed without clobbering sg-1.
+        attempts[1]!.registered({
+          hostId: "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+          heartbeatIntervalMs: 25_000,
+        });
+        assert.equal(closed[1], true, "stale staged candidate must be closed");
+        assert.equal(closed[2], false, "active failover slot must remain open");
+        assert.equal(relay.state.status, "connected");
+        if (relay.state.status === "connected") {
+          assert.equal(relay.state.relayUrl, "https://sg-1.n.chost.dev");
+          assert.equal(relay.state.hostId, "cccccccccccccccccccccccccc");
+        }
+      } finally {
+        relay.close();
+        server.close();
+        cleanup();
+      }
     }
   });
 });

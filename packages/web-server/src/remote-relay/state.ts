@@ -1210,7 +1210,12 @@ export class RemoteRelay {
           };
         },
         registered: ({ hostId, quotaDraining, quotaExceeded }) => {
-          if (session !== this.v2Session || detached) {
+          if (
+            session !== this.v2Session ||
+            detached ||
+            this.state.status === "stopped" ||
+            (!promoted && this.v2ActiveSlot !== oldSlot)
+          ) {
             finish(false);
             return;
           }

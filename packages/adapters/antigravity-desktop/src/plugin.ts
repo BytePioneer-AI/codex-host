@@ -220,6 +220,9 @@ export class DesktopAdapter implements HarnessAdapter {
     if (!connected.ok) return connected;
     const { bridge, models } = connected.value;
     const selection = models.resolve(input.model, input.thinkingOptionId);
+    if (!selection && models.catalog.partial) {
+      return failure("unavailable", "Desktop model catalog is incomplete. Retry shortly.", true);
+    }
     if (!selection) return failure("unsupported", "Unknown Desktop model or effort.");
     let turns: DesktopTurn[] = [];
     try {

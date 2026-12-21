@@ -61,6 +61,24 @@ it.each([
   expect(executor).toBe("MODEL_NEON_" + expected.toUpperCase() + "_EFFORT");
 });
 
+it.each(["empty flags", "offline"])(
+  "retains ordinary models with %s role discovery",
+  async (mode) => {
+    const { clientModelConfigs, groupedModels } = hub(["high"]);
+    const { menu } = await readMenu(process.cwd(), async (method) => {
+      if (method === "GetCascadeModelConfigData") return { clientModelConfigs, groupedModels };
+      if (mode === "offline") throw Error("Mendel unavailable");
+      return { experimentConfig: {} };
+    });
+    const models = new DesktopModels(menu);
+    expect(models.catalog).toMatchObject({
+      partial: true,
+      models: [{ ref: { id: "neon" } }, { ref: { id: "carbon" } }],
+    });
+    expect(models.resolve()?.id).toBe("neon-high-effort");
+  },
+);
+
 it("also recognizes High from a Sidecar that supplied only planner IDs", () => {
   const models = new DesktopModels({
     selected: "orchestrator",

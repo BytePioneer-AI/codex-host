@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
 import type { Receipt } from "./bridge.js";
-import { executorConfirms } from "./cancel.js";
+import { executorConfirms, latestInput } from "./cancel.js";
 import { dataRoot, isId, transcriptPath } from "./paths.js";
 import { result } from "./receipt.js";
 import { recoverStop, submissionTimeout } from "./submission.js";
@@ -277,7 +277,8 @@ export async function canCancel(home: string, receipt: Receipt) {
     if (!turn) continue;
     if (turn.nextInput !== undefined || turn.terminal === "CANCELED" || turn.terminal === "ERROR")
       return false;
-    return !(await result(root, receipt, ""));
+    if (await result(root, receipt, "")) return false;
+    return latestInput(home, pending, turn.inputStep);
   }
   return false;
 }

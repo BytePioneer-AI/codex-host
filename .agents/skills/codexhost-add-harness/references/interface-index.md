@@ -48,6 +48,8 @@
 | `inspectAccount()` / `inspectAccounts()` | | 新鲜的账号额度查询 | [用量](spec-usage-accounts.md#账号额度与-credits) |
 | `credits()` / `refreshCredits()` | | 同步读取 / 异步刷新账号额度缓存 | 同上 |
 
+`inspect()` 的可选结果字段 `catalog.partial?: true` 表示模型发现不完整。已列出的选项仍可选择。恢复 Thread 时，插件验证暂未列出的原 Model 和 Thinking 档位，暂时无法验证时返回可重试的 `unavailable`。完整目录省略该字段，恢复规则不变。
+
 ## HarnessSession（TS）
 
 | 成员 | 必需 | 语义 | 规范 |

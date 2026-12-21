@@ -58,6 +58,7 @@ export class DesktopModels {
     const active = menu.rows.find((r) => r.id === menu.selected);
     if (!models.length) throw new Error("No Desktop models.");
     this.catalog = harnessModelCatalogSchema.parse({
+      ...(menu.partial ? { partial: true } : {}),
       models,
       defaultModel: { id: active?.base ?? models[0]!.ref.id },
       thinkingOptions: Array.from(options, ([id, label]) => ({ id, label })),

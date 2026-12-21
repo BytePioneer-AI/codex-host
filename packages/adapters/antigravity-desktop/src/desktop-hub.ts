@@ -6,7 +6,7 @@ import { isModelId } from "./paths.js";
 import { skillItems, type ConversationMetadata } from "./skills.js";
 
 export type Row = { base: string; label: string; id: string; level?: string; effort?: string };
-export type Menu = { rows: Row[]; selected?: string; defaultPlanner?: string };
+export type Menu = { partial?: true; rows: Row[]; selected?: string; defaultPlanner?: string };
 type Roles = { orchestrators: string[]; executors: string[] };
 type Config = {
   clientModelConfigs: {
@@ -126,9 +126,9 @@ async function rolesOf(config: Config, call: HubCall): Promise<Roles | undefined
   )
     return config.orchestratorModelRoles;
   const flags = (await call("GetMendelFlags")) as {
-    experimentConfig?: { experiments: { keyString: string; string?: string }[] };
+    experimentConfig?: { experiments?: { keyString: string; string?: string }[] };
   };
-  const value = flags.experimentConfig?.experiments.find(
+  const value = flags.experimentConfig?.experiments?.find(
     (x) => x.keyString === "orchestrator-model-roles",
   )?.string;
   if (value) return JSON.parse(value);
@@ -180,7 +180,7 @@ export async function readMenu(home: string, call: HubCall) {
   for (const { modelId: id, label } of configs) {
     if (coordinator && isCoordinator(id)) {
       if (id !== coordinator.modelId) continue;
-      const roles = await rolesOf(data, call);
+      const roles = await rolesOf(data, call).catch(() => undefined);
       const families = [...new Set(grouped.values())];
       const choices = (ids: string[]) =>
         ids
@@ -202,8 +202,8 @@ export async function readMenu(home: string, call: HubCall) {
             effort: row.label + " " + row.effort,
           });
         }
-        continue;
       }
+      continue;
     }
     const group = grouped.get(id);
     if (!group) {
@@ -223,6 +223,7 @@ export async function readMenu(home: string, call: HubCall) {
   const selected = last ? configs.find((c) => c.modelOrAlias?.model === last)?.modelId : undefined;
   const menu: Menu = {
     rows,
+    ...(coordinator && !defaultPlanner ? { partial: true } : {}),
     ...(defaultPlanner ? { defaultPlanner } : {}),
     ...(selected
       ? { selected: isCoordinator(selected) && defaultPlanner ? "orchestrator" : selected }

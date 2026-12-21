@@ -151,7 +151,8 @@ function history(row, key) {
   const commits = new Map();
   for (const name of readdirSync(join(root, "starts"))) {
     if (name === key + ".json") continue;
-    const follow = name.startsWith(conversation + ".");
+    const follow =
+      name.startsWith(conversation + ".") && /^[a-f0-9]{64}\.json$/u.test(name.slice(37));
     if (!follow && (cached !== undefined || !/^[a-f0-9]{64}\.json$/u.test(name))) continue;
     const prior = JSON.parse(read(join(root, "starts", name)));
     if (!follow && prior.conversationId !== conversation) continue;

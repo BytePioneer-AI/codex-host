@@ -20,7 +20,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { DesktopAdapter } from "../src/plugin.js";
-import { hostTurnIdSchema } from "@codexhost/shared-contracts";
+import { harnessThinkingOptionIdSchema, hostTurnIdSchema } from "@codexhost/shared-contracts";
 import { connect, pipeName } from "../src/bridge.js";
 import { dataRoot, sidecarId, transcriptPath } from "../src/paths.js";
 import { nativeApi, serve } from "../src/sidecar.js";
@@ -355,12 +355,20 @@ it("keeps agentapi available without a Hub menu and refreshes when it returns", 
     const inspection = await adapter.inspect({ cwd: home });
     expect(inspection).toMatchObject({
       status: "ready",
-      catalog: { models: [{ ref: { id: "default" } }] },
+      catalog: { partial: true, models: [{ ref: { id: "default" } }] },
     });
     const create = { kind: "create", cwd: home } as const;
-    expect(await adapter.open({ ...create, model: { id: "orchestrator" } })).toMatchObject({
-      ok: false,
-    });
+    const offline = { ok: false, error: { code: "unavailable", retryable: true } };
+    expect(await adapter.open({ ...create, model: { id: "orchestrator" } })).toMatchObject(offline);
+    expect(
+      await adapter.open({
+        kind: "resume",
+        cwd: home,
+        nativeRef: { nativeSessionId: app, harnessId: adapter.harnessId, formatVersion: 1 },
+        model: { id: "orchestrator" },
+        thinkingOptionId: harnessThinkingOptionIdSchema.parse("opus-low"),
+      }),
+    ).toMatchObject(offline);
     const opened = await adapter.open(create);
     if (!opened.ok) throw new Error(opened.error.message);
     expect(opened.value.initialState.effectiveModel).toEqual({ id: "default" });
@@ -381,10 +389,12 @@ it("keeps agentapi available without a Hub menu and refreshes when it returns", 
     expect(nativeCommands.map((args) => args[0])).toEqual(["new-conversation", "send-message"]);
     expect(nativeCommands.flat().some((arg) => arg.startsWith("--model="))).toBe(false);
     available = true;
-    expect(await adapter.inspect({ cwd: home })).toMatchObject({
+    const restored = await adapter.inspect({ cwd: home });
+    expect(restored).toMatchObject({
       status: "ready",
       catalog: { models: [{ ref: { id: "helium" } }] },
     });
+    expect(restored).not.toHaveProperty("catalog.partial");
   } finally {
     await adapter.close();
   }
@@ -657,6 +667,102 @@ it("refuses to interrupt a manual native input that superseded the Host request"
   expect(requests).toEqual([]);
   expect(await readdir(join(dataRoot(home), "completed"))).toEqual([]);
 });
+
+async function nativeConversation() {
+  const dir = join(home, ".gemini", "antigravity", "conversations");
+  await mkdir(dir);
+  const db = new DatabaseSync(join(dir, app + ".db"));
+  db.exec(`
+    CREATE TABLE trajectory_meta(cascade_id TEXT);
+    CREATE TABLE executor_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+    CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_payload BLOB, step_type INTEGER);
+  `);
+  db.prepare("INSERT INTO trajectory_meta VALUES (?)").run(app);
+  return db;
+}
+
+it("retries a follow-up only after its native executor boundary can be read", async () => {
+  const client = await connect(home, home);
+  const signal = AbortSignal.timeout(5000);
+  await client.start({ cwd: home, text: "first" }, signal);
+  await finish();
+  indexNativeConversation();
+  const follow = { cwd: home, conversationId: app, text: "second" };
+  const turnId = randomUUID();
+  const blocked = async () => {
+    await expect(client.start(follow, signal, turnId).catch(bridgeError)).resolves.toMatchObject({
+      code: "sessionBusy",
+      retryable: true,
+    });
+    expect(prompts).toHaveLength(1);
+    expect(await readdir(join(dataRoot(home), "pending"))).toEqual([]);
+    expect(await readdir(join(dataRoot(home), "starts"))).toHaveLength(1);
+  };
+  // An existing summary alone is not a transcript-only profile.
+  await blocked();
+  const db = await nativeConversation();
+  try {
+    db.exec("INSERT INTO executor_metadata VALUES(7,NULL)");
+    db.exec("BEGIN EXCLUSIVE");
+    await blocked();
+    db.exec("COMMIT");
+    const turn = await client.start(follow, signal, turnId);
+    expect(prompts).toHaveLength(2);
+    const file = join(dataRoot(home), "pending", turn.requestId + ".json");
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ executorBoundary: 7 });
+  } finally {
+    db.close();
+  }
+});
+
+it.each(["first", "follow-up"])(
+  "checks the latest native input before interrupting a %s turn",
+  async (when) => {
+    const client = await connect(home, home);
+    const signal = AbortSignal.timeout(5000);
+    let turn = await client.start({ cwd: home, text: "first" }, signal);
+    const db = await nativeConversation();
+    try {
+      if (when === "follow-up") {
+        await finish();
+        turn = await client.start({ cwd: home, conversationId: app, text: "second" }, signal);
+      }
+      const file = transcriptPath(home, app);
+      await mkdir(dirname(file), { recursive: true });
+      const idx = when === "first" ? 0 : 2;
+      const content = prompts.at(-1)!;
+      const user = { step_index: idx, type: "USER_INPUT", source: "USER_EXPLICIT", content };
+      await writeFile(file, (idx ? "\n" : "") + JSON.stringify(user), { flag: "a" });
+      const insert = db.prepare("INSERT OR REPLACE INTO steps VALUES(?,?,14)");
+      insert.run(idx, Buffer.from(content));
+      // A manual request can quote the original marker before the log catches up.
+      insert.run(idx + 1, Buffer.from("manual\n" + content));
+      const refused = async () => {
+        await expect(client.cancel(turn.requestId, signal)).rejects.toMatchObject({
+          code: "invalidState",
+        });
+        expect(requests).toEqual([]);
+      };
+      await refused();
+      db.prepare(
+        "UPDATE steps SET step_type=101, step_payload='[codexhost:other]' WHERE idx > ?",
+      ).run(idx);
+      await refused();
+      db.prepare("DELETE FROM steps WHERE idx > ?").run(idx);
+      insert.run(idx, Buffer.from("different input at the same index"));
+      await refused();
+      insert.run(idx, Buffer.from(content));
+      db.exec("BEGIN EXCLUSIVE");
+      await refused();
+      db.exec("COMMIT");
+      db.prepare("INSERT INTO steps VALUES(?, 'task notification', 101)").run(idx + 1);
+      await client.cancel(turn.requestId, signal);
+      expect(requests).toEqual([{ method: "CancelCascadeInvocation", body: { cascadeId: app } }]);
+    } finally {
+      db.close();
+    }
+  },
+);
 
 it("keeps the request pending when cancellation fails and allows a retry", async () => {
   await close();

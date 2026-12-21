@@ -18,7 +18,7 @@ import {
 import { localHub, sendHubTurn, readMenu, type HubCall } from "./desktop-hub.js";
 import { discardAbandonedPreparations, publish, submission } from "./submission.js";
 import { hasSkillReference, type ConversationMetadata } from "./skills.js";
-import { executorBoundary } from "./cancel.js";
+import { executorBoundary, transcriptOnly } from "./cancel.js";
 import { canCancel, finishBinding, recheckStop } from "./stop.js";
 import { result } from "./receipt.js";
 import { findSource } from "./native-import.js";
@@ -170,6 +170,7 @@ async function probeMenu(home: string, hub?: HubCall) {
     ]);
   } catch {
     return {
+      partial: true as const,
       rows: [
         { base: "default", id: "default", label: "agentapi default (Desktop catalog unavailable)" },
       ],
@@ -265,7 +266,12 @@ export async function serve(
         resumed = { id: conversationId, metadata };
         boundary = await lastStep(transcriptPath(home, conversationId));
       }
-      const before = conversationId ? await executorBoundary(home, conversationId) : undefined;
+      let before: number | undefined;
+      if (conversationId && !(await transcriptOnly(home, conversationId))) {
+        before = await executorBoundary(home, conversationId);
+        // A missing pre-dispatch boundary cannot be reconstructed after sending.
+        if (before === undefined) throw failure("sessionBusy");
+      }
       record = await entry.reserve(
         requestId,
         imported?.projectId ?? projectId,

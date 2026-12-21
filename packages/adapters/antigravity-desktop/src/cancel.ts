@@ -1,4 +1,4 @@
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isId } from "./paths.js";
@@ -107,20 +107,43 @@ function confirmedReminders(db: DatabaseSync, planner: number, reminders: number
 
 // Legacy transcript-only profiles have no native databases. Only the live
 // fullyIdle hook can confirm their visible planner, never an old saved notice.
-async function transcriptOnly(home: string, id: string) {
+export async function transcriptOnly(home: string, id: string) {
   const app = join(home, ".gemini", "antigravity");
   for (const path of [
     join(app, "conversations", id + ".db"),
     join(app, "conversation_summaries.db"),
   ]) {
     try {
-      await stat(path);
+      await lstat(path);
       return false;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
     }
   }
   return true;
+}
+
+// The Hub interrupt targets the whole conversation. SQLite can already contain
+// a newer input while the visible transcript still ends in the Host's turn.
+export async function latestInput(
+  home: string,
+  pending: { conversationId: string; marker: string; executorBoundary?: number },
+  inputStep: number,
+) {
+  if (!Number.isSafeInteger(inputStep) || inputStep < 0) return false;
+  const { conversationId, marker } = pending;
+  if (pending.executorBoundary === undefined && (await transcriptOnly(home, conversationId)))
+    return true;
+  const matched = await withConversation(home, conversationId, (db) =>
+    db
+      .prepare(
+        "SELECT 1 FROM steps WHERE idx = ? AND step_type IN (14,101) AND instr(step_payload, ?) > 0 " +
+          "AND NOT EXISTS (SELECT 1 FROM steps WHERE idx > ? AND " +
+          "(step_type = 14 OR (step_type = 101 AND instr(step_payload, ?) > 0)))",
+      )
+      .get(inputStep, Buffer.from(marker), inputStep, Buffer.from("[codexhost:")),
+  );
+  return matched !== undefined;
 }
 
 async function idleAt(home: string, id: string, step: number) {

@@ -201,6 +201,13 @@ it.each(["equivalent path", "missing cache", "stale cache"])(
           reply: "next reply",
         }),
       );
+      // A second published registration conflicts. An interrupted publish can
+      // leave the same bytes under the temporary name beside the real record.
+      const journal = join(root, "starts", entry.key + ".json");
+      const duplicate = join(root, "starts", conversation + "." + "0".repeat(64) + ".json");
+      writeFileSync(duplicate, readFileSync(journal));
+      expect(run().status).toBe(1);
+      renameSync(duplicate, journal + "." + randomUUID() + ".tmp");
     }
     const token = preview();
     writeFileSync(cache, JSON.stringify({ ...cached, cwd: dirname(home) }));

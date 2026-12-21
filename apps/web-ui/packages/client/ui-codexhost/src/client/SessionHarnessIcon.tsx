@@ -17,8 +17,8 @@ import {
 } from "@deepseek-ai/dsh-client-ui-primitives";
 import roleBadgeCss from "./SessionRoleBadge.module.css";
 
-const SIDEBAR_ICON_SIZE = 14;
-const DEFAULT_ROLE_ICON_SIZE = 22;
+const SIDEBAR_ICON_SIZE = 15;
+const DEFAULT_ROLE_ICON_SIZE = 18;
 
 declare module "@deepseek-ai/dsh-session-projection/types" {
   interface SessionProjectionMap {

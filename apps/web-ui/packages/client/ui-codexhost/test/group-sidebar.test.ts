@@ -158,6 +158,27 @@ describe("deriveSessionGroupPrefixes", () => {
 });
 
 describe("deriveSidebarGroupRooms", () => {
+  it("flags unread group messages only when a recorded read cursor is behind and the room is not selected", () => {
+    const rooms = [
+      makeRoom("room-no-cursor", "No cursor", [{ memberId: "m1", threadId: "t1" }]),
+      makeRoom("room-behind", "Behind", [{ memberId: "m2", threadId: "t2" }], { lastSeq: 9 }),
+      makeRoom("room-caught-up", "Caught up", [{ memberId: "m3", threadId: "t3" }], { lastSeq: 4 }),
+      makeRoom("room-selected", "Selected", [{ memberId: "m4", threadId: "t4" }], { lastSeq: 9 }),
+    ];
+    const items = deriveSidebarGroupRooms(rooms, undefined, {
+      lastReadSeqByRoom: { "room-behind": 5, "room-caught-up": 4, "room-selected": 5 },
+      selectedRoomId: "room-selected",
+    });
+    expect(Object.fromEntries(items.map((item) => [item.roomId, item.hasUnreadMessages]))).toEqual({
+      "room-no-cursor": false,
+      "room-behind": true,
+      "room-caught-up": false,
+      "room-selected": false,
+    });
+    // Callers that do not pass read cursors keep the legacy projection shape.
+    expect(deriveSidebarGroupRooms(rooms)[0]).not.toHaveProperty("hasUnreadMessages");
+  });
+
   it("keeps legacy members without showInSidebar visible and hides only explicit showInSidebar: false", () => {
     expect(isGroupMemberVisibleInSidebar({})).toBe(true);
     expect(isGroupMemberVisibleInSidebar({ showInSidebar: true })).toBe(true);
@@ -195,6 +216,7 @@ describe("deriveSidebarGroupRooms", () => {
       {
         memberId: "m-hidden",
         threadId: SessionId("t-hidden"),
+        formerThreadIds: [SessionId("t-former")],
         displayName: "m-hidden",
         openable: true,
       },
@@ -1144,6 +1166,55 @@ describe("groups timeout, recovery, and remote capability gates", () => {
         remote: { hostId: "h2", displayName: "Legacy" },
       }),
     ).toBe(false);
+  });
+});
+
+describe("GroupStore group message read cursor", () => {
+  it("projects unread group messages from the read cursor and selected room, and advances the cursor on batch mark read", () => {
+    let panelActive = false;
+    const room1 = makeRoom("room-1", "Room 1", [{ memberId: "m1", threadId: "t1" }], {
+      lastSeq: 5,
+    });
+    const room2 = makeRoom("room-2", "Room 2", [{ memberId: "m2", threadId: "t2" }], {
+      lastSeq: 7,
+    });
+    const store = makeGroupStore([room1, room2], true, {
+      isGroupPanelActive: () => panelActive,
+    });
+    const unreadFlags = () =>
+      Object.fromEntries(
+        store.sidebarRooms.getSnapshot().map((room) => [room.roomId, room.hasUnreadMessages]),
+      );
+
+    // Without a recorded read cursor a room is never reported unread (matches GroupSidebarRow).
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": false });
+    store.store.update((draft) => {
+      draft.lastReadSeqByRoom = { "room-1": 5, "room-2": 7 };
+    });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": false });
+
+    // A background reply bumps room-2's lastSeq while it is not being viewed.
+    store.store.update((draft) => {
+      draft.rooms = [room1, { ...room2, lastSeq: 10 }];
+    });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": true });
+
+    // Selecting the room in an active Group Chat panel hides its unread flag without moving the cursor.
+    panelActive = true;
+    store.store.update((draft) => {
+      draft.activeRoomId = "room-2";
+    });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": false });
+    expect(store.store.getSnapshot().lastReadSeqByRoom["room-2"]).toBe(7);
+    store.store.update((draft) => {
+      draft.activeRoomId = "room-1";
+    });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": true });
+
+    // "Mark all read" advances the cursor to the latest sequence, ignoring duplicate and unknown ids.
+    store.markGroupRoomsRead(["room-2", "room-2", "missing-room"]);
+    expect(store.store.getSnapshot().lastReadSeqByRoom).toEqual({ "room-1": 5, "room-2": 10 });
+    expect(unreadFlags()).toEqual({ "room-1": false, "room-2": false });
   });
 });
 

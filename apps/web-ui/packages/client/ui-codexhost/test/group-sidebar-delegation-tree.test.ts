@@ -130,7 +130,6 @@ function createHarness(options: {
   rooms: GroupRoom[];
   sessions: SessionSummary[];
   workspaces?: WorkspaceView[];
-  groupBy?: "workspace" | "flat";
   sectionExpansion?: Record<string, boolean>;
   threadExpansion?: Record<string, boolean>;
   dismissedReturnKeys?: string[];
@@ -162,7 +161,6 @@ function createHarness(options: {
   });
   const viewStore = createWorkspaceViewStore().create();
   viewStore.actions.setGroupExpanded("", true);
-  if (options.groupBy !== undefined) viewStore.actions.setGroupBy(options.groupBy);
   if (options.sectionExpansion !== undefined) {
     for (const [key, expanded] of Object.entries(options.sectionExpansion)) {
       viewStore.actions.setSectionExpanded(key, expanded);
@@ -346,7 +344,7 @@ describe("PR #2297 sidebar group delegation tree regressions", () => {
     return container;
   }
 
-  it("calls jumpToMemberThread across Recent, Pinned, Group Chats, and Flat views (and uses open for Split)", () => {
+  it("calls jumpToMemberThread across Recent, Pinned, and Group Chats (and uses open for Split)", () => {
     const sharedRoom = makeRoom(
       "room-pinned",
       "Pinned Room",
@@ -364,7 +362,6 @@ describe("PR #2297 sidebar group delegation tree regressions", () => {
     const workspaceHarness = createHarness({
       rooms: [sharedRoom, recentRoom],
       sessions,
-      groupBy: "workspace",
       sectionExpansion: {
         pinned: true,
         groups: true,
@@ -423,40 +420,6 @@ describe("PR #2297 sidebar group delegation tree regressions", () => {
     });
     expect(workspaceHarness.openSpy).toHaveBeenLastCalledWith("t-member", { split: true });
     expect(workspaceHarness.groupStore.store.getSnapshot().returnToGroupRoomId).toBeNull();
-
-    // 4. Flat view click
-    const flatHarness = createHarness({
-      rooms: [sharedRoom, recentRoom],
-      sessions,
-      groupBy: "flat",
-      sectionExpansion: {
-        pinned: true,
-        groups: true,
-        "pinned-group:room-pinned": true,
-        "group:room-recent": true,
-      },
-      dismissedReturnKeys: ["room-pinned:t-member", "room-recent:t-member"],
-    });
-    const flatEl = mount(createElement(WorkspaceBrowser, flatHarness.props));
-    const flatPinnedMember = flatEl.querySelector<HTMLElement>(
-      '[data-row-key="pinned-group:room-pinned:t-member"]',
-    );
-    expect(flatPinnedMember).not.toBeNull();
-    act(() => flatPinnedMember!.click());
-    expect(flatHarness.groupStore.store.getSnapshot().returnToGroupRoomId).toBe("room-pinned");
-    expect(flatHarness.groupStore.store.getSnapshot().dismissedReturnKeys).not.toContain(
-      "room-pinned:t-member",
-    );
-
-    const flatSectionMember = flatEl.querySelector<HTMLElement>(
-      '[data-row-key="group:room-recent:t-member"]',
-    );
-    expect(flatSectionMember).not.toBeNull();
-    act(() => flatSectionMember!.click());
-    expect(flatHarness.groupStore.store.getSnapshot().returnToGroupRoomId).toBe("room-recent");
-    expect(flatHarness.groupStore.store.getSnapshot().dismissedReturnKeys).not.toContain(
-      "room-recent:t-member",
-    );
   });
 
   it("keeps fallback rows clickable for blank/unloaded local members, disabled for remote members, and excludes hidden-member descendants from Recent extraMembers", () => {
@@ -495,7 +458,6 @@ describe("PR #2297 sidebar group delegation tree regressions", () => {
     const harness = createHarness({
       rooms: [room],
       sessions,
-      groupBy: "workspace",
       sectionExpansion: {
         groups: true,
         "workspace:": true,

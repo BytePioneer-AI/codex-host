@@ -478,6 +478,8 @@ describe("console updates", () => {
       const operation = path.join(stateDirectory, "update-result");
       await mkdir(operation, { recursive: true });
       const serviceStopOutput = "Shared Host stopped; interrupted 7 running task(s)\n";
+      const recovery =
+        phase === "failed" ? { rollback: "restored", serviceRecovery: "failed" } : {};
       await writeFile(
         path.join(operation, "status-v1.json"),
         JSON.stringify({
@@ -487,6 +489,7 @@ describe("console updates", () => {
           phase,
           updatedAt: Math.floor(Date.now() / 1000),
           serviceStopOutput,
+          ...recovery,
         }),
       );
       const updates = createConsoleUpdates({
@@ -496,10 +499,10 @@ describe("console updates", () => {
         fetchLatest: async () => release,
       });
       await expect(updates.check(target)).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       await expect(updates.status()).resolves.toMatchObject({
-        status: { phase, serviceStopOutput },
+        status: { phase, serviceStopOutput, ...recovery },
       });
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86_401_000);
       try {

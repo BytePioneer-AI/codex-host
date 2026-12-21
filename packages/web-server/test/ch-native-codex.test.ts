@@ -600,3 +600,91 @@ it("falls back to existing external Thread catalog on session/modelCatalog witho
     true,
   );
 });
+
+it("refreshes external Thread modelCatalog when refresh: true is requested even if live session catalog is stale", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "web-session-catalog-refresh-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const host = nativeCodex(new FakeChChannel());
+  const native = host.request.bind(host);
+  let upgraded = false;
+  const inspectRefreshes: boolean[] = [];
+  host.request = async <T>(method: string, params: Record<string, unknown>): Promise<T> => {
+    if (method === "codexhost/harness/inspect" && params.harnessId === "fake") {
+      inspectRefreshes.push(params.refresh === true);
+      return {
+        status: "ready",
+        catalog: {
+          models: [
+            { ref: { id: "session-model-a" }, label: "Session Model A" },
+            { ref: { id: "session-model-b" }, label: "Session Model B" },
+            ...(upgraded ? [{ ref: { id: "session-model-c" }, label: "Session Model C" }] : []),
+          ],
+          defaultModel: { id: "session-model-a" },
+          thinkingOptions: [],
+        },
+        permissionModes: host.inspection.permissionModes,
+        capabilities: host.inspection.permissionModes
+          ? host.inspection.capabilities
+          : {
+              ...host.inspection.capabilities,
+              configuration: {
+                ...host.inspection.capabilities.configuration,
+                selectPermissionMode: false,
+              },
+            },
+      } as T;
+    }
+    if (method === "codexhost/thread/inspect" && params.threadId === "external-existing") {
+      return {
+        owner: "external",
+        locked: true,
+        harnessId: "fake",
+        transportModelId: "codexhost/fake-native",
+        effectiveModel: { id: "session-model-a" },
+        history: { fork: true, forkAcrossCwd: false, rollbackLastTurn: true },
+        catalog: {
+          models: [
+            { ref: { id: "session-model-a" }, label: "Session Model A" },
+            { ref: { id: "session-model-b" }, label: "Session Model B" },
+          ],
+          defaultModel: { id: "session-model-a" },
+          thinkingOptions: [],
+        },
+      } as T;
+    }
+    return native<T>(method, params);
+  };
+  const sessions = new ChSessions(
+    host,
+    new Workspaces(new DataDir(root), root),
+    new EventHub(root),
+  );
+  t.after(() => sessions.close());
+  const rpc = new RpcRegistry();
+  sessions.register(rpc, new StreamRegistry());
+  const call = async <T>(method: string, request?: object): Promise<T> => {
+    const result = await rpc.dispatch(method, { args: { request } });
+    assert.ok(result.ok, result.ok ? undefined : result.error.message);
+    return result.value as T;
+  };
+
+  const initial = await call<{ groups: Array<{ id: string; models: Array<{ id: string }> }> }>(
+    "session/modelCatalog",
+    { sessionId: "external-existing" },
+  );
+  assert.deepEqual(
+    initial.groups.find((group) => group.id === "fake")?.models.map((model) => model.id),
+    ["session-model-a", "session-model-b"],
+  );
+
+  upgraded = true;
+  const refreshed = await call<{ groups: Array<{ id: string; models: Array<{ id: string }> }> }>(
+    "session/modelCatalog",
+    { sessionId: "external-existing", refresh: true, harnessId: "fake" },
+  );
+  assert.equal(inspectRefreshes.at(-1), true);
+  assert.deepEqual(
+    refreshed.groups.find((group) => group.id === "fake")?.models.map((model) => model.id),
+    ["session-model-a", "session-model-b", "session-model-c"],
+  );
+});

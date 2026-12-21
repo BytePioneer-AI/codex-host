@@ -3,6 +3,7 @@
  * must gate a sensitive action behind an explicit checkbox.
  */
 import { Button } from "./Button.tsx";
+import { Checkbox } from "./Checkbox.tsx";
 import { IconWarningOutlineRegular } from "./icons/index.tsx";
 import { Modal } from "./Modal.tsx";
 import css from "./RiskConfirmation.module.css";
@@ -68,18 +69,14 @@ export function RiskConfirmation({
         <IconWarningOutlineRegular size={18} className={css.warningIcon} />
         <p>{description}</p>
       </div>
-      <label className={css.acknowledgement}>
-        <input
-          type="checkbox"
-          checked={acknowledged}
-          disabled={disabled}
-          data-modal-autofocus
-          onChange={(event) => {
-            onAcknowledgedChange(event.currentTarget.checked);
-          }}
-        />
-        <span>{acknowledgeLabel}</span>
-      </label>
+      <Checkbox
+        checked={acknowledged}
+        disabled={disabled}
+        label={acknowledgeLabel}
+        className={css.acknowledgement}
+        inputProps={{ "data-modal-autofocus": true }}
+        onChange={onAcknowledgedChange}
+      />
     </Modal>
   );
 }

@@ -9,6 +9,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   classifyDeepSeekVersionOutput,
+  DEEPSEEK_NEWEST_VERIFIED_VERSION,
+  DEEPSEEK_VERIFIED_VERSIONS,
   hasDeepSeekModernAuthenticationFingerprint,
   parseDeepSeekEndpoint,
   probeDeepSeekExecutableGeneration,
@@ -88,6 +90,11 @@ afterEach(() => {
 });
 
 describe("DeepSeek executable generation probe", () => {
+  it("includes the live-tested 0.3.0-rc.4 release in the verified list", () => {
+    expect(DEEPSEEK_VERIFIED_VERSIONS).toContain("0.3.0-rc.4");
+    expect(DEEPSEEK_NEWEST_VERIFIED_VERSION).toBe("0.3.0-rc.4");
+  });
+
   it("matches an exact Modern authentication fingerprint split across body chunks", async () => {
     const bytes = new TextEncoder().encode(MODERN_AUTHENTICATION_BODY);
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -213,6 +220,7 @@ describe("DeepSeek executable generation probe", () => {
     ["0.3.0-rc.1", "modern", "0.3.0-rc.1"],
     ["0.3.0-rc.2", "modern", "0.3.0-rc.2"],
     ["0.3.0-rc.3", "modern", "0.3.0-rc.3"],
+    ["0.3.0-rc.4", "modern", "0.3.0-rc.4"],
     ["0.2.0-rc.2\n", "modern", "0.2.0-rc.2"],
     ["0.2.0-rc.2\r\n", "modern", "0.2.0-rc.2"],
     ["0.1.7-rc.1\n", "modern", "0.1.7-rc.1"],
@@ -271,12 +279,12 @@ describe("DeepSeek executable generation probe", () => {
     expect(failure).toMatchObject({ code: "unsupported", retryable: false, cleanupFailed: false });
     expect((failure as Error).message).toBe(
       `当前 DeepSeek Harness 版本 ${output} 低于最低版本 0.1.7-rc.1，不受支持。` +
-        "codexhost 支持的 DSH 版本为 0.1.7-rc.1、0.1.7-rc.2、0.2.0-rc.1、0.2.0-rc.2、0.2.1-rc.1、0.2.1-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.2.2-rc.4、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2 和 0.3.0-rc.3；" +
-        "高于 0.3.0-rc.3 的版本可以尝试连接，但适配度可能有限。" +
+        "codexhost 支持的 DSH 版本为 0.1.7-rc.1、0.1.7-rc.2、0.2.0-rc.1、0.2.0-rc.2、0.2.1-rc.1、0.2.1-rc.2、0.2.1-rc.3、0.2.1-rc.4、0.2.1-rc.5、0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.2.2-rc.4、0.2.2-rc.5、0.3.0-rc.1、0.3.0-rc.2、0.3.0-rc.3 和 0.3.0-rc.4；" +
+        "高于 0.3.0-rc.4 的版本可以尝试连接，但适配度可能有限。" +
         "请运行 `npm install -g @deepseek-ai/dsh@latest` 升级，然后重新运行连接诊断。\n" +
         `DeepSeek Harness ${output} is older than the minimum version 0.1.7-rc.1 and is not supported. ` +
-        "Supported DSH versions are 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.1, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.2-rc.4, 0.2.2-rc.5, 0.3.0-rc.1, 0.3.0-rc.2 and 0.3.0-rc.3; " +
-        "versions newer than 0.3.0-rc.3 can be tried, but compatibility may be limited. " +
+        "Supported DSH versions are 0.1.7-rc.1, 0.1.7-rc.2, 0.2.0-rc.1, 0.2.0-rc.2, 0.2.1-rc.1, 0.2.1-rc.2, 0.2.1-rc.3, 0.2.1-rc.4, 0.2.1-rc.5, 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.2.2-rc.4, 0.2.2-rc.5, 0.3.0-rc.1, 0.3.0-rc.2, 0.3.0-rc.3 and 0.3.0-rc.4; " +
+        "versions newer than 0.3.0-rc.4 can be tried, but compatibility may be limited. " +
         "Run `npm install -g @deepseek-ai/dsh@latest` to upgrade, then run connection diagnostics again.",
     );
   });
@@ -434,6 +442,43 @@ describe("DeepSeek executable generation probe", () => {
     child.stderr.emit(
       "data",
       "(Use `node --trace-warnings ...` to show where the warning was created)\n",
+    );
+    child.stderr.emit("data", "EADDRINUSE port 3080 is taken\n");
+    close(child, 0);
+    await expect(pending).rejects.toMatchObject({
+      code: "protocolError",
+      stderrTail: "EADDRINUSE port 3080 is taken\n",
+    });
+  });
+
+  it("accepts version probes whose only stderr is the macOS Electron codesign log", async () => {
+    const child = childProcess();
+    const pending = probeDeepSeekExecutableGeneration(
+      { command: executable() },
+      dependencies(child),
+    );
+    child.stdout.emit("data", "0.3.0-rc.4\n");
+    child.stderr.emit(
+      "data",
+      '[1220/115556.982747:ERROR:electron/shell/common/mac/codesign_util.cc:131] SecCodeCopyGuestWithAttributes: Error Domain=NSOSStatusErrorDomain Code=100002 "ENOENT: No such file or directory" (100002)\n',
+    );
+    close(child, 0);
+    await expect(pending).resolves.toMatchObject({
+      generation: "modern",
+      version: "0.3.0-rc.4",
+    });
+  });
+
+  it("still rejects when real stderr accompanies the macOS Electron codesign log", async () => {
+    const child = childProcess();
+    const pending = probeDeepSeekExecutableGeneration(
+      { command: executable() },
+      dependencies(child),
+    );
+    child.stdout.emit("data", "0.3.0-rc.4\n");
+    child.stderr.emit(
+      "data",
+      '[1220/115556.982747:ERROR:electron/shell/common/mac/codesign_util.cc:131] SecCodeCopyGuestWithAttributes: Error Domain=NSOSStatusErrorDomain Code=100002 "ENOENT: No such file or directory" (100002)\n',
     );
     child.stderr.emit("data", "EADDRINUSE port 3080 is taken\n");
     close(child, 0);

@@ -71,7 +71,7 @@
 
 以下变量用于覆写对应外部 Harness 的 CLI、可执行文件或接入参数，未设置时由 `@codexhost/harness-discovery` 自动发现。
 
-标注“支持 UI 配置”的 5 个插件已在桌面设置页与 Console「连接」页提供路径配置项（持久化在 `<数据目录>/harness-launch-settings/<插件>.json`），**界面中保存的路径优先级高于环境变量**。
+标注“支持 UI 配置”的 6 个插件已在桌面设置页与 Console「连接」页提供路径配置项（持久化在 `<数据目录>/harness-launch-settings/<插件>.json`），**界面中保存的路径优先级高于环境变量**。
 
 | 变量名 | 对应 Harness | 用途 | UI 配置支持 |
 | --- | --- | --- | --- |
@@ -79,6 +79,7 @@
 | `CODEXHOST_CLAUDE_COMMAND` | Claude Code | 覆写 `claude` 可执行文件路径 | 否 |
 | `CODEXHOST_CLAUDE_CODE_ENTRYPOINT` | Claude Code | 设为 `cli` 时改用 `cli` 启动入口 | 否 |
 | `CODEXHOST_CODEBUDDY_COMMAND` | CodeBuddy | 覆写 `codebuddy` 可执行文件路径 | 否 |
+| `CODEXHOST_COMMAND_CODE_COMMAND` | Command Code | 覆写 `command-code` / `cmdc` CLI 路径或安装目录 | 支持 UI 配置（推荐） |
 | `CODEXHOST_COPILOT_COMMAND` | GitHub Copilot | 覆写 `copilot` 可执行文件路径 | 否 |
 | `CODEXHOST_CURSOR_COMMAND` | Cursor CLI | 覆写 `agent` / Cursor CLI 可执行文件路径 | 否 |
 | `CODEXHOST_DEEPSEEK_HARNESS_COMMAND` | DeepSeek Harness | 覆写 `dsh` 可执行文件路径 | 支持 UI 配置（推荐） |

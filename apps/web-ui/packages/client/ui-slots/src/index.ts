@@ -283,6 +283,7 @@ export type PropsRuntime<
 export interface RenderOpts<EntryKey extends string = string> {
   entryKey?: EntryKey;
   only?: string;
+  exclude?: string;
   fallback?: ReactNode;
   /** Type-erased runtime seat; PropsRenderSlots narrows or removes it per slot declaration. */
   hookContext?: unknown;

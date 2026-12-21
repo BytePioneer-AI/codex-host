@@ -11,9 +11,12 @@ export interface EditReceipt {
   message?: string;
 }
 
-/** Prevent overlapping edits of one Thread; other operations keep their existing Host checks. */
+/** Prevent overlapping edits/rewinds of one Thread; other operations keep their existing Host checks. */
 export class ChThreadEditing {
-  private readonly busy = new Set<string>();
+  private readonly busy: Set<string>;
+  constructor(busy: Set<string> = new Set<string>()) {
+    this.busy = busy;
+  }
   async edit(input: {
     host: ChHostClient;
     threadId: string;

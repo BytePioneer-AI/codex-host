@@ -384,6 +384,21 @@ export const relatedSideChatQuoteSchema = z.object({
 });
 export type RelatedSideChatQuote = z.infer<typeof relatedSideChatQuoteSchema>;
 
+/** Raster image media types a Side Chat message accepts; the same set as the main conversation. */
+export const relatedSideChatImageMediaTypes = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+] as const;
+
+/** One inline image of a Side Chat message: canonical base64 bytes and their media type. */
+export const relatedSideChatImageSchema = z.object({
+  data: z.string().min(4),
+  mediaType: z.enum(relatedSideChatImageMediaTypes),
+});
+export type RelatedSideChatImage = z.infer<typeof relatedSideChatImageSchema>;
+
 export const relatedSideChatSendRequestSchema = z
   .object({
     hostId: z.string().min(1),
@@ -391,6 +406,7 @@ export const relatedSideChatSendRequestSchema = z
     childId: z.string().min(1),
     text: z.string().max(64_000),
     quotes: z.array(relatedSideChatQuoteSchema).max(12).optional(),
+    images: z.array(relatedSideChatImageSchema).optional(),
     model: z.string().min(1).optional(),
     reasoningEffort: z.string().min(1).optional(),
     requestId: z.string().min(1).max(128).optional(),
@@ -398,8 +414,9 @@ export const relatedSideChatSendRequestSchema = z
   .refine(
     (value) =>
       value.text.trim().length > 0 ||
-      (value.quotes !== undefined && value.quotes.some((quote) => quote.text.trim().length > 0)),
-    { message: "Side chat message must include text or at least one quote." },
+      (value.quotes !== undefined && value.quotes.some((quote) => quote.text.trim().length > 0)) ||
+      (value.images !== undefined && value.images.length > 0),
+    { message: "Side chat message must include text, at least one quote, or at least one image." },
   );
 export type RelatedSideChatSendRequest = z.infer<typeof relatedSideChatSendRequestSchema>;
 

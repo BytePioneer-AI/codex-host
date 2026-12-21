@@ -11,6 +11,7 @@ import {
   remotePeerEnableRelayResultSchema,
   remotePeerPairingReportSchema,
   remotePeerRemoveResultSchema,
+  remotePeerSetLocalNameResultSchema,
   remotePeerTestResultSchema,
   remotePeerUpgradeResultSchema,
   webAccessStateSchema,
@@ -24,6 +25,7 @@ import {
   type RemotePeerEnableRelayResult,
   type RemotePeerPairingReport,
   type RemotePeerRemoveResult,
+  type RemotePeerSetLocalNameResult,
   type RemotePeerSyncLinksParams,
   type RemotePeerSyncMeshParams,
   type RemotePeerTestParams,
@@ -79,7 +81,7 @@ export interface DesktopConnectDevicesBridge {
 export interface ConnectDevicesAccessTokenApi {
   get(): Promise<WebAccessState>;
   regenerate(): Promise<WebAccessState>;
-  lan(enabled: boolean): Promise<{ changed: boolean }>;
+  lan(enabled: boolean): Promise<{ changed: boolean; restarting?: boolean }>;
   autostart(enabled: boolean): Promise<WebAutostartState>;
   serve(enabled: boolean): Promise<WebServeResult>;
   relay(enabled: boolean, settings?: WebRelaySetSettings): Promise<WebRelayState>;
@@ -88,6 +90,7 @@ export interface ConnectDevicesAccessTokenApi {
 
 export interface ConnectDevicesRemotePeersApi {
   list(options?: { refreshLatest?: boolean }): Promise<RemotePeerListResultWithSsh>;
+  setLocalName(name: string | null): Promise<RemotePeerSetLocalNameResult>;
   upgrade(input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult>;
   add(input: RemotePeerAddParams): Promise<{
     peer: RemotePeerSummaryWithSsh;
@@ -197,7 +200,8 @@ export function createDesktopConnectDevicesHostAdapter(
       get: async () => webAccessStateSchema.parse(await call("codexhost/accessTokenGet", {})),
       regenerate: async () =>
         webAccessStateSchema.parse(await call("codexhost/accessTokenRegenerate", {})),
-      lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
+      lan: (enabled: boolean) =>
+        call<{ changed: boolean; restarting?: boolean }>("codexhost/lanSet", { enabled }),
       autostart: async (enabled: boolean) =>
         webAutostartStateSchema.parse(await call("codexhost/autostartSet", { enabled })),
       serve: async (enabled: boolean) =>
@@ -214,6 +218,10 @@ export function createDesktopConnectDevicesHostAdapter(
             REMOTE_PEERS_METHODS.list,
             options?.refreshLatest ? { refreshLatest: true } : {},
           ),
+        ),
+      setLocalName: async (name) =>
+        remotePeerSetLocalNameResultSchema.parse(
+          await call(REMOTE_PEERS_METHODS.setLocalName, { name }),
         ),
       upgrade: async (input) =>
         remotePeerUpgradeResultSchema.parse(

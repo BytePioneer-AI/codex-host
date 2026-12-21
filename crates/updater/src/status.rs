@@ -10,6 +10,29 @@ use crate::request::UpdateRequest;
 
 const STATUS_SCHEMA_VERSION: u8 = 1;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Rollback {
+    Restored,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ServiceRecovery {
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecoveryOutcomes {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rollback: Option<Rollback>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) service_recovery: Option<ServiceRecovery>,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateStatus<'a> {
@@ -22,6 +45,8 @@ struct UpdateStatus<'a> {
     error: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     service_stop_output: Option<&'a str>,
+    #[serde(flatten)]
+    recovery: &'a RecoveryOutcomes,
 }
 
 pub(crate) fn unix_seconds() -> u64 {
@@ -36,6 +61,7 @@ pub(crate) fn write_status(
     phase: &str,
     error: Option<&str>,
     service_stop_output: Option<&str>,
+    recovery: &RecoveryOutcomes,
 ) -> Result<(), Box<dyn Error>> {
     let parent = request
         .status_path
@@ -55,6 +81,7 @@ pub(crate) fn write_status(
         updated_at: unix_seconds(),
         error,
         service_stop_output,
+        recovery,
     };
     let result = (|| -> Result<(), Box<dyn Error>> {
         let mut file = OpenOptions::new()

@@ -39,7 +39,7 @@ import type {
   ThreadHandoffReboundGroup,
 } from "@codexhost/shared-contracts";
 import { GroupRequestError, groupsApi } from "./api.ts";
-import type { GroupComposerDraftStore } from "./composer-drafts.ts";
+import type { GroupComposerDraftStore, GroupDraftAnnotationInput } from "./composer-drafts.ts";
 import {
   deriveSessionGroupPrefixes,
   deriveSidebarGroupRooms,
@@ -161,12 +161,18 @@ export interface GroupStoreState {
   readonly createModalOpen: boolean;
   readonly renameRoomId: string | null;
   readonly deleteRoomId: string | null;
+  /** True while dissolve-triggered member archival is in flight so LazyGroupOverlays stays mounted. */
+  readonly deleteArchiving: boolean;
   /** Whether Group Chats are shown in the sidebar (togglable from sidebar or Settings -> Appearance). */
   readonly showInSidebar: boolean;
   /** Monotonic sequence for the one-shot "Hidden, re-enable in Settings" toast. */
   readonly hideToastSeq: number | null;
   /** Shell-overlay notice toast that survives main-panel unmount (e.g. thread jumps). */
-  readonly noticeToast: { readonly seq: number; readonly text: string } | null;
+  readonly noticeToast: {
+    readonly seq: number;
+    readonly text: string;
+    readonly holdMs?: number | undefined;
+  } | null;
 }
 
 export interface GroupSidebarMetaSnapshot {
@@ -298,6 +304,8 @@ export interface GroupScrollState {
   readonly followingTail: boolean;
   readonly anchorSeq?: number | undefined;
   readonly anchorOffsetTop?: number | undefined;
+  readonly anchorKey?: string | undefined;
+  readonly offsetInRow?: number | undefined;
 }
 
 export interface GroupStoreCallbacks {
@@ -341,6 +349,7 @@ export class GroupStoreCore {
     createModalOpen: false,
     renameRoomId: null,
     deleteRoomId: null,
+    deleteArchiving: false,
     showInSidebar: readPersistedShowInSidebar(),
     hideToastSeq: null,
     noticeToast: null,
@@ -388,6 +397,12 @@ export class GroupStoreCore {
   private readonly leaderErrorRawByRoom = new Map<string, unknown>();
   private readonly notifiedLeaderErrorSeqByRoom = new Map<string, number>();
   private readonly deletedRoomIds = new Set<string>();
+  private readonly pendingMemberVisibility = new Map<
+    string,
+    { readonly seq: number; readonly showInSidebar: boolean; baseline: boolean }
+  >();
+  private readonly memberVisibilityChains = new Map<string, Promise<void>>();
+  private memberVisibilitySeq = 0;
   /** Per-room reading scroll memory so revisiting a group restores where the reader left off. */
   private scrollStateByRoom = new Map<string, GroupScrollState>();
   private followingTailByRoom = new Map<string, boolean>();
@@ -402,10 +417,24 @@ export class GroupStoreCore {
   constructor(private readonly callbacks: GroupStoreCallbacks) {
     this.syncSidebarMeta();
     this.syncMemberPrefixes(this.store.getSnapshot().rooms, this.store.getSnapshot().showInSidebar);
+    let prevLastReadSeqByRoom = this.store.getSnapshot().lastReadSeqByRoom;
+    let prevActiveRoomId = this.store.getSnapshot().activeRoomId;
+    let prevRooms = this.store.getSnapshot().rooms;
     this.unsubDerivedStores = this.store.subscribe(() => {
       const snap = this.store.getSnapshot();
       this.syncSidebarMeta();
       this.syncMemberPrefixes(snap.rooms, snap.showInSidebar);
+      // The sidebar projection also depends on the read cursor, the selected room, and the room list.
+      if (
+        snap.lastReadSeqByRoom !== prevLastReadSeqByRoom ||
+        snap.activeRoomId !== prevActiveRoomId ||
+        snap.rooms !== prevRooms
+      ) {
+        prevLastReadSeqByRoom = snap.lastReadSeqByRoom;
+        prevActiveRoomId = snap.activeRoomId;
+        prevRooms = snap.rooms;
+        this.syncSidebarRooms(snap.rooms);
+      }
     });
   }
 
@@ -418,6 +447,11 @@ export class GroupStoreCore {
       },
     });
     return this.chatRuntime;
+  }
+
+  /** File previews can be restored before the lazy group composer has mounted. */
+  addFileAnnotation(roomId: string, draft: GroupDraftAnnotationInput): boolean {
+    return this.chatRuntime?.composerDrafts.addAnnotation(roomId, draft) ?? false;
   }
 
   get composerDrafts(): GroupComposerDraftStore {
@@ -966,9 +1000,73 @@ export class GroupStoreCore {
   }
 
   async updateMember(params: GroupsUpdateMemberParams): Promise<GroupRoom> {
-    const { room } = await groupsApi.updateMember(params);
-    this.upsertRoom(room);
-    return room;
+    if (params.showInSidebar === undefined) {
+      const { room } = await groupsApi.updateMember(params);
+      this.upsertRoom(room);
+      return room;
+    }
+    const key = `${params.roomId}\0${params.memberId}`;
+    const existingPending = this.pendingMemberVisibility.get(key);
+    const prevRoom = this.store.getSnapshot().rooms.find((item) => item.roomId === params.roomId);
+    const prevMember = prevRoom?.members.find((member) => member.memberId === params.memberId);
+    const baseline =
+      existingPending !== undefined
+        ? existingPending.baseline
+        : prevMember?.showInSidebar !== false;
+    const seq = ++this.memberVisibilitySeq;
+    this.pendingMemberVisibility.set(key, {
+      seq,
+      showInSidebar: params.showInSidebar,
+      baseline,
+    });
+    this.patchMemberVisibilityLocal(params.roomId, params.memberId, params.showInSidebar);
+
+    const prevChain = this.memberVisibilityChains.get(key);
+    let releaseChain!: () => void;
+    const currentChain = new Promise<void>((resolve) => {
+      releaseChain = resolve;
+    });
+    const nextChain = prevChain !== undefined ? prevChain.then(() => currentChain) : currentChain;
+    this.memberVisibilityChains.set(key, nextChain);
+
+    if (prevChain !== undefined) {
+      await prevChain;
+    }
+    try {
+      if (this.deletedRoomIds.has(params.roomId)) {
+        const latest = this.pendingMemberVisibility.get(key);
+        if (latest !== undefined && latest.seq === seq) {
+          this.pendingMemberVisibility.delete(key);
+        }
+        throw new Error("Group room was deleted");
+      }
+      const { room } = await groupsApi.updateMember(params);
+      const latest = this.pendingMemberVisibility.get(key);
+      if (latest !== undefined) {
+        if (latest.seq === seq) {
+          this.pendingMemberVisibility.delete(key);
+        } else {
+          const confirmed = room.members.find((member) => member.memberId === params.memberId);
+          if (confirmed !== undefined) {
+            latest.baseline = confirmed.showInSidebar !== false;
+          }
+        }
+      }
+      this.upsertRoom(room);
+      return room;
+    } catch (error: unknown) {
+      const latest = this.pendingMemberVisibility.get(key);
+      if (latest !== undefined && latest.seq === seq) {
+        this.pendingMemberVisibility.delete(key);
+        this.patchMemberVisibilityLocal(params.roomId, params.memberId, latest.baseline);
+      }
+      throw error;
+    } finally {
+      releaseChain();
+      if (this.memberVisibilityChains.get(key) === nextChain) {
+        this.memberVisibilityChains.delete(key);
+      }
+    }
   }
 
   async removeMember(roomId: string, memberId: string): Promise<GroupRoom> {
@@ -1259,6 +1357,13 @@ export class GroupStoreCore {
     });
   }
 
+  setDeleteArchiving(active: boolean): void {
+    if (this.store.getSnapshot().deleteArchiving === active) return;
+    this.store.update((draft) => {
+      draft.deleteArchiving = active;
+    });
+  }
+
   setShowInSidebar(
     visible: boolean,
     options?: { readonly notify?: boolean; readonly fromSync?: boolean },
@@ -1295,11 +1400,12 @@ export class GroupStoreCore {
   }
 
   /** Show a shell-level toast that stays visible even after jumping from Group Chat to a member Thread. */
-  showNotice(text: string): void {
+  showNotice(text: string, options?: { readonly holdMs?: number | undefined }): void {
     this.noticeToastCounter += 1;
     const seq = this.noticeToastCounter;
+    const holdMs = options?.holdMs;
     this.store.update((draft) => {
-      draft.noticeToast = { seq, text };
+      draft.noticeToast = holdMs !== undefined ? { seq, text, holdMs } : { seq, text };
     });
   }
 
@@ -1443,9 +1549,15 @@ export class GroupStoreCore {
   }
 
   private syncSidebarRooms(rooms: readonly GroupRoom[], showInSidebar?: boolean): void {
-    const visible = showInSidebar ?? this.store.getSnapshot().showInSidebar;
+    const snap = this.store.getSnapshot();
+    const visible = showInSidebar ?? snap.showInSidebar;
     this.syncMemberPrefixes(rooms, visible);
-    const next = visible ? deriveSidebarGroupRooms(rooms, this.latestSessionList) : [];
+    const next = visible
+      ? deriveSidebarGroupRooms(rooms, this.latestSessionList, {
+          lastReadSeqByRoom: snap.lastReadSeqByRoom,
+          selectedRoomId: this.callbacks.isGroupPanelActive() ? snap.activeRoomId : null,
+        })
+      : [];
     const prev = this.sidebarRooms.getSnapshot();
     if (sameJsonValue(prev, next)) return;
     this.sidebarRooms.set(next);
@@ -1505,6 +1617,15 @@ export class GroupStoreCore {
     const targetRooms = rooms ?? state.rooms;
     const activeRoomId = state.activeRoomId ?? targetRooms[0]?.roomId ?? null;
     return activeRoomId === roomId && this.callbacks.isGroupPanelActive();
+  }
+
+  /** Advance each room's read cursor to its latest message sequence (sidebar "Mark all read"). */
+  markGroupRoomsRead(roomIds: readonly string[]): void {
+    const rooms = this.store.getSnapshot().rooms;
+    for (const roomId of new Set(roomIds)) {
+      const room = rooms.find((item) => item.roomId === roomId);
+      if (room !== undefined) this.markRoomRead(roomId, room.lastSeq);
+    }
   }
 
   private markRoomRead(roomId: string, seq: number): void {
@@ -1570,12 +1691,56 @@ export class GroupStoreCore {
     this.replaceRooms(merged, failedHostIds);
   }
 
+  private applyPendingMemberVisibility(room: GroupRoom): GroupRoom {
+    if (this.pendingMemberVisibility.size === 0) return room;
+    let changed = false;
+    const members = room.members.map((member) => {
+      const pending = this.pendingMemberVisibility.get(`${room.roomId}\0${member.memberId}`);
+      if (pending === undefined || member.showInSidebar === pending.showInSidebar) {
+        return member;
+      }
+      changed = true;
+      return { ...member, showInSidebar: pending.showInSidebar };
+    });
+    return changed ? { ...room, members } : room;
+  }
+
+  private patchMemberVisibilityLocal(
+    roomId: string,
+    memberId: string,
+    showInSidebar: boolean,
+  ): void {
+    const snap = this.store.getSnapshot();
+    const existing = snap.rooms.find((item) => item.roomId === roomId);
+    if (existing === undefined) return;
+    let changed = false;
+    const members = existing.members.map((member) => {
+      if (member.memberId !== memberId || member.showInSidebar === showInSidebar) {
+        return member;
+      }
+      changed = true;
+      return { ...member, showInSidebar };
+    });
+    if (!changed) return;
+    const patched: GroupRoom = { ...existing, members };
+    const next = snap.rooms.map((item) => (item.roomId === roomId ? patched : item));
+    this.store.update((draft) => {
+      draft.rooms = next;
+    });
+    this.syncSidebarRooms(next);
+    this.syncSidebarMeta();
+  }
+
   private replaceRooms(rooms: readonly GroupRoom[], failedHostIds: readonly string[] = []): void {
     const snap = this.store.getSnapshot();
     const prevRooms = snap.rooms;
-    this.trackGroupMemberActivity(prevRooms, rooms);
+    const overlaid =
+      this.pendingMemberVisibility.size === 0
+        ? rooms
+        : rooms.map((room) => this.applyPendingMemberVisibility(room));
+    this.trackGroupMemberActivity(prevRooms, overlaid);
     const prevById = new Map(prevRooms.map((room) => [room.roomId, room] as const));
-    const stabilized = rooms.map((room) => {
+    const stabilized = overlaid.map((room) => {
       const prev = prevById.get(room.roomId);
       return prev !== undefined && sameJsonValue(prev, room) ? prev : room;
     });
@@ -1628,7 +1793,7 @@ export class GroupStoreCore {
     const snap = this.store.getSnapshot();
     const current = snap.rooms;
     const existing = current.find((item) => item.roomId === room.roomId);
-    const merged = mergeRoomSnapshot(existing, room);
+    const merged = this.applyPendingMemberVisibility(mergeRoomSnapshot(existing, room));
     this.trackGroupMemberActivity(current, [merged]);
     const next = sortRooms([...current.filter((item) => item.roomId !== merged.roomId), merged]);
     const roomsUnchanged = sameRoomArrayRefs(current, next);
@@ -1660,6 +1825,12 @@ export class GroupStoreCore {
 
   private removeRoomLocal(roomId: string): void {
     this.deletedRoomIds.add(roomId);
+    for (const key of this.pendingMemberVisibility.keys()) {
+      if (key.startsWith(`${roomId}\0`)) this.pendingMemberVisibility.delete(key);
+    }
+    for (const key of this.memberVisibilityChains.keys()) {
+      if (key.startsWith(`${roomId}\0`)) this.memberVisibilityChains.delete(key);
+    }
     this.chatRuntime?.leaderQueue.clearRoom(roomId);
     this.leaderErrorRawByRoom.delete(roomId);
     this.notifiedLeaderErrorSeqByRoom.delete(roomId);

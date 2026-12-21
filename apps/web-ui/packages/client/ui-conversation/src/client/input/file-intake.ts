@@ -7,7 +7,11 @@
  * inert subtree, behind the foreground modal dialog or menu, or outside an
  * active Group Chat surface is never addressed.
  */
-import { topModal } from "@deepseek-ai/dsh-client-ui-primitives";
+import {
+  ANNOTATED_IMAGE_INSERT_EVENT,
+  topModal,
+  type AnnotatedImageInsertDetail,
+} from "@deepseek-ai/dsh-client-ui-primitives";
 import type { ComposerFileIntake, ComposerFileIntakeTarget } from "../contract/slots.ts";
 
 /** Controls that own their own paste; the document-level route never takes it from them. */
@@ -135,11 +139,56 @@ export function createComposerFileIntake(): ComposerFileIntake {
       event.preventDefault();
       target.add(files, directories.size === 0 ? undefined : directories);
     };
+    const insertAnnotated = (event: Event): void => {
+      if (event.defaultPrevented || !(event instanceof CustomEvent)) return;
+      const detail = event.detail as AnnotatedImageInsertDetail | undefined;
+      if (detail?.file === undefined) return;
+      const firstTarget = event.composedPath()[0];
+      const origin =
+        firstTarget instanceof Element
+          ? firstTarget
+          : firstTarget instanceof Node
+            ? firstTarget.parentElement
+            : null;
+      const originContent = origin?.closest("[data-conversation-content]") ?? null;
+      const originPane = origin?.closest("[data-split-pane-id]") ?? null;
+      if (detail.scoped === true || originContent !== null || originPane !== null) {
+        const candidates = addressable(document, origin);
+        const scopedTarget =
+          originContent !== null
+            ? candidates.find(
+                (candidate) =>
+                  candidate.card.closest("[data-conversation-content]") === originContent,
+              )
+            : originPane !== null
+              ? candidates.find(
+                  (candidate) =>
+                    candidate.card.closest("[data-split-pane-id]") === originPane &&
+                    candidate.occurrence === "main",
+                )
+              : undefined;
+        event.preventDefault();
+        if (scopedTarget === undefined || !scopedTarget.accepts()) {
+          detail.accepted = false;
+          return;
+        }
+        const result = scopedTarget.add([detail.file]);
+        detail.accepted = result instanceof Promise ? result : result === true;
+        return;
+      }
+      const target = pasteTarget(document, origin);
+      if (target === undefined) return;
+      event.preventDefault();
+      const result = target.add([detail.file]);
+      detail.accepted = result instanceof Promise ? result : result === true;
+    };
     document.addEventListener("focusin", focusin, true);
     document.addEventListener("paste", paste);
+    document.addEventListener(ANNOTATED_IMAGE_INSERT_EVENT, insertAnnotated);
     return () => {
       document.removeEventListener("focusin", focusin, true);
       document.removeEventListener("paste", paste);
+      document.removeEventListener(ANNOTATED_IMAGE_INSERT_EVENT, insertAnnotated);
     };
   };
 

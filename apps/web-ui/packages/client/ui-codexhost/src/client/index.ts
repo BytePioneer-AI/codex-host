@@ -39,6 +39,7 @@ import { registerDroppedFolders } from "./dropped-folders.ts";
 import { registerThreadReferenceAction } from "./thread-reference-action.ts";
 import { registerSplitPaneSidebarAction } from "./split-pane-action.tsx";
 import { registerCopyConversationMarkdownAction } from "./copy-conversation-markdown-action.tsx";
+import { registerDetachThreadParentAction } from "./detach-thread-parent-action.tsx";
 import { registerPreviewFloatingChat } from "./preview-floating-chat/register.ts";
 import { GIT_TAB_KIND, registerGitSidebar } from "./git/register-git-sidebar.ts";
 import { LazyGitWorkbenchStore } from "./git/git-store-loader.ts";
@@ -78,6 +79,7 @@ import {
   desktopScreenshotApi,
   handoffApi,
   interruptedTurnResumeApi,
+  messageRewindApi,
   queueMessageEditApi,
   sentMessageEditApi,
   turnDiffsApi,
@@ -221,7 +223,12 @@ import {
   stopShellBadge,
   type ShellBadgeSource,
 } from "./shell-badge.ts";
-import { getShellNotificationBridge, isNativeShell } from "./shell-notifications.ts";
+import {
+  getAndroidNotificationPort,
+  getShellNotificationBridge,
+  isNativeShell,
+  type ShellNotificationClickPayload,
+} from "./shell-notifications.ts";
 import { LazyWallpaperController, type WallpaperHandle } from "./wallpaper-loader.ts";
 import {
   formatZoomShortcutHint,
@@ -238,7 +245,7 @@ import { LazyHostSettingsSection } from "./LazyHostSettingsSection.tsx";
 import { SettingsLauncher, type SettingsLauncherFace } from "./SettingsLauncher.tsx";
 import type { QuotaFloatingOrbFace } from "./QuotaFloatingOrb.tsx";
 import { LazyQuotaFloatingOrb } from "./LazyQuotaFloatingOrb.tsx";
-import { AndroidHostSwitcherAction } from "./AndroidHostSwitcherAction.tsx";
+import { ComputerSwitcher, type ComputerSwitcherFace } from "./ComputerSwitcher.tsx";
 import { SidebarStarCard, type SidebarStarCardFace } from "./SidebarStarCard.tsx";
 import { getCodexDesktopBridge, type CodexDesktopRowFace } from "./codex-desktop-bridge.ts";
 import {
@@ -502,6 +509,7 @@ export function apply(ctx: ClientContext): void {
   });
   ctx.provide("interruptedTurnResume", interruptedTurnResumeApi);
   ctx.provide("chatMessageEditing", sentMessageEditApi);
+  ctx.provide("chatMessageRewind", messageRewindApi);
   ctx.provide("chatFileMentions", chatFileMentions);
   ctx.provide("queueMessageEditing", queueMessageEditApi);
   ctx.provide("chatTurnDiffs", turnDiffsApi);
@@ -757,9 +765,13 @@ export function apply(ctx: ClientContext): void {
     input: string | RelatedThreadTarget,
     navigation = ctx.layout.beginNavigation(),
     onUnavailable?: (offline?: { message: string }) => void,
+    receipt?: (cancelled?: boolean) => void,
+    retryOffline = true,
   ): void => {
-    void navigateRelatedLink(input, AbortSignal.any([navigation, relatedLifetime.signal]), {
-      openSession: (id) => face.openSession(id),
+    const signal = AbortSignal.any([navigation, relatedLifetime.signal]);
+    let retrying = false;
+    void navigateRelatedLink(input, signal, {
+      openSession: (id) => ctx.uiWorkspace.openSession(id as SessionId, signal),
       openRelated,
       showUnavailable: (offline) => {
         if (offline && typeof input === "string") {
@@ -775,9 +787,28 @@ export function apply(ctx: ClientContext): void {
             catalog.ids.includes(id) &&
             catalog.byId[id]?.origin !== "subagent"
           ) {
-            face.openSession(id);
+            ctx.uiWorkspace.openSession(id, signal);
             return;
           }
+        }
+        if (offline && retryOffline && receipt && typeof input === "string") {
+          // Keep one retry with the original navigation. A newer selection wins.
+          const state = (ctx.get("connection") as ConnectionHandle).state;
+          retrying = true;
+          const finish = () => {
+            unsubscribe();
+            window.clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            if (signal.aborted) receipt(true);
+            else navigateRelated(input, navigation, undefined, receipt, false);
+          };
+          const retry = () => {
+            if (state.getSnapshot() === "connected") finish();
+          };
+          const timer = window.setTimeout(finish, 1500);
+          const unsubscribe = state.subscribe(retry);
+          signal.addEventListener("abort", finish, { once: true });
+          return;
         }
         onUnavailable?.(
           offline
@@ -786,12 +817,15 @@ export function apply(ctx: ClientContext): void {
         );
         showRelatedUnavailable(offline);
       },
+    }).then(() => {
+      if (!retrying) receipt?.(signal.aborted);
     });
   };
   ctx.inject(["conversation", "uiSession"], registerThreadReferenceAction);
   ctx.inject(["conversation", "uiSession", "layout"], registerSplitPaneSidebarAction);
   const summaryController = createSessionSummaryIslandController();
   registerCopyConversationMarkdownAction(ctx);
+  registerDetachThreadParentAction(ctx);
   registerPreviewFloatingChat(ctx);
   ctx.inject(["sidebarRight", "sidebarRightTabs"], (scope) => {
     registerGitSidebar(scope, gitStore);
@@ -1051,6 +1085,57 @@ export function apply(ctx: ClientContext): void {
       },
     });
     activeGroupStore = groupStore;
+    // Back/Forward revisit Group Chat rooms; the key is the room the page shows.
+    const shownRoomId = (): string | null => {
+      const snap = groupStore.store.getSnapshot();
+      return snap.activeRoomId ?? snap.rooms[0]?.roomId ?? null;
+    };
+    // Only opening a room is navigation. A shown room that changes while the
+    // opened room stays the same (the room list loading or reordering) replaces
+    // the history entry.
+    let seenActiveRoomId = groupStore.store.getSnapshot().activeRoomId;
+    let roomListReconciling = false;
+    // Host of each room seen, so a room missing only because its Host failed
+    // to list stays revisitable instead of being treated as deleted.
+    const roomHosts = new Map<string, string>();
+    const noteRoomHosts = (): void => {
+      for (const room of groupStore.store.getSnapshot().rooms)
+        roomHosts.set(room.roomId, room.remote?.hostId ?? "local");
+    };
+    noteRoomHosts();
+    scope.effect(
+      () =>
+        scope.uiWorkspace.registerPanelSubView?.(GROUP_CHAT_PANEL_ID, {
+          getKey: shownRoomId,
+          subscribe: (listener) =>
+            groupStore.store.subscribe(() => {
+              noteRoomHosts();
+              const { activeRoomId } = groupStore.store.getSnapshot();
+              roomListReconciling = activeRoomId === seenActiveRoomId;
+              seenActiveRoomId = activeRoomId;
+              try {
+                listener();
+              } finally {
+                roomListReconciling = false;
+              }
+            }),
+          isReconciling: () => roomListReconciling,
+          restore: (roomId) => {
+            if (roomId !== null && roomId !== shownRoomId()) groupStore.openRoom(roomId);
+          },
+          isValid: (roomId) => {
+            const snap = groupStore.store.getSnapshot();
+            if (snap.listStatus !== "ready" || snap.rooms.some((room) => room.roomId === roomId))
+              return true;
+            // Absent from a partial list is unverified, not deleted.
+            const hostId = roomHosts.get(roomId);
+            return hostId === undefined
+              ? snap.failedHostIds.length > 0
+              : snap.failedHostIds.includes(hostId);
+          },
+        }) ?? (() => {}),
+      "ui-codexhost: group room history",
+    );
     scope.effect(
       () =>
         groupStore.store.subscribe(() => {
@@ -1119,18 +1204,20 @@ export function apply(ctx: ClientContext): void {
           (roomId, threadId) => {
             groupStore.jumpToMemberThread(roomId, threadId);
           },
+          (roomIds) => {
+            groupStore.markGroupRoomsRead(roomIds);
+          },
         ),
       "ui-codexhost: bind group sidebar source",
     );
+    const mainSessionId = (list: ReturnType<typeof scope.sessions.list.getSnapshot>) =>
+      Object.values(list.byId).find((item) => (item.retainedBy.mainView ?? 0) > 0)?.id;
     scope.effect(
       () =>
         scope.sessions.list.subscribe(() => {
           const list = scope.sessions.list.getSnapshot();
           groupStore.reconcileSessionList(list);
-          const activeSessionId = Object.values(list.byId).find(
-            (item) => (item.retainedBy.mainView ?? 0) > 0,
-          )?.id;
-          groupStore.reconcileActiveSession(activeSessionId);
+          groupStore.reconcileActiveSession(mainSessionId(list));
         }),
       "ui-codexhost: reconcile group return banner and hidden subsessions",
     );
@@ -1208,6 +1295,44 @@ export function apply(ctx: ClientContext): void {
       const activeId = snap.activeRoomId ?? snap.rooms[0]?.roomId ?? null;
       return activeId === null ? undefined : snap.rooms.find((r) => r.roomId === activeId);
     };
+    scope.effect(() => {
+      const bridge = getAndroidNotificationPort();
+      if (!bridge) return () => {};
+      let last: string | undefined;
+      const sync = () => {
+        let target = "";
+        if (document.visibilityState === "visible" && document.hasFocus()) {
+          const room = getActiveGroupRoom();
+          if (room && groupStore.isViewingRoom(room.roomId)) {
+            target = `room:${room.roomId}`;
+          } else if (
+            !isMainViewCoveredByPanel(scope.layout.panelInfo.getSnapshot().activePanelId)
+          ) {
+            const session = mainSessionId(scope.sessions.list.getSnapshot());
+            if (session) target = `session:${session}`;
+          }
+        }
+        if (target === last) return;
+        bridge.postMessage(target);
+        last = target;
+      };
+      const offSessions = scope.sessions.list.subscribe(sync);
+      const offPanel = scope.layout.panelInfo.subscribe(sync);
+      const offGroups = groupStore.store.subscribe(sync);
+      window.addEventListener("focus", sync);
+      window.addEventListener("blur", sync);
+      document.addEventListener("visibilitychange", sync);
+      sync();
+      return () => {
+        offSessions();
+        offPanel();
+        offGroups();
+        window.removeEventListener("focus", sync);
+        window.removeEventListener("blur", sync);
+        document.removeEventListener("visibilitychange", sync);
+        bridge.postMessage("");
+      };
+    }, "ui-codexhost: Android notification visibility");
     const getSessionCwd = (sessionId: SessionId) =>
       scope.sessions.list.getSnapshot().byId[sessionId]?.cwd;
     const isSessionKnown = (sessionId: SessionId): boolean =>
@@ -1328,6 +1453,29 @@ export function apply(ctx: ClientContext): void {
         unsubGroup();
       };
     };
+    // A member Session supplies the workspace, never the destination of a group file quote.
+    const groupText = scope.locale.bind(GROUPS_NS);
+    scope.provide("previewPanelComposer", {
+      subscribe: subscribeGroupNavigation,
+      getSnapshot: () =>
+        scope.layout.panelInfo.getSnapshot().activePanelId === GROUP_CHAT_PANEL_ID
+          ? getActiveGroupRoom()?.roomId
+          : null,
+      add: (roomId, sessionId, draft) => {
+        const room = getActiveGroupRoom();
+        if (room?.roomId !== roomId || groupSidebarSession.getSnapshot() !== sessionId)
+          return false;
+        const added = groupStore.addFileAnnotation(roomId, draft);
+        if (added) {
+          groupStore.showNotice(groupText("selection.addedToGroup", { title: room.title }), {
+            holdMs: 1800,
+          });
+        } else if (!draft.annotation) {
+          groupStore.showNotice(groupText("selection.commentUnavailable"));
+        }
+        return added;
+      },
+    });
     const selectGroupSidebarSession = (roomId: string | undefined, sessionId: SessionId): void => {
       if (roomId !== undefined) sidebarSessionByRoom.set(roomId, sessionId);
       syncGroupSidebarSession();
@@ -1484,6 +1632,7 @@ export function apply(ctx: ClientContext): void {
           name: "main",
           key: GROUP_CHAT_PANEL_ID,
           locale: GROUPS_NS,
+          children: { "conversation.chat.preview": { kind: "single", scope: "session" } },
           inject: (): GroupChatPageFace => ({
             groupStore,
             sessions: scope.sessions,
@@ -1545,6 +1694,8 @@ export function apply(ctx: ClientContext): void {
             searchSessions: searchLocalSessions,
             loadSessionSummary,
             loadMoreSessions,
+            archiveSession: (sessionId, options) =>
+              scope.workspaces.archiveSession(sessionId, options),
           }),
         },
         LazyGroupOverlays,
@@ -1680,6 +1831,22 @@ export function apply(ctx: ClientContext): void {
   const { locale, colorScheme } = webExtensionAppearance(ctx);
   const plugins = createPluginsNavigation(document, () => ctx.layout.selectPanel(PLUGINS_PANEL_ID));
   ctx.effect(() => plugins.dispose, "ui-codexhost: plugin navigation snapshot");
+  // Back/Forward revisit the plugin center and each extension page opened in it.
+  ctx.effect(
+    () =>
+      ctx.uiWorkspace.registerPanelSubView?.(PLUGINS_PANEL_ID, {
+        getKey: () => plugins.store.getSnapshot().selectedPage?.id ?? null,
+        subscribe: (listener) => plugins.store.subscribe(listener),
+        restore: (pageId) => {
+          const page = plugins.store.getSnapshot().pages.find(({ id }) => id === pageId);
+          plugins.selectPage(page ?? null);
+        },
+        // Pages list only enabled extensions that declare one.
+        isValid: (pageId) => plugins.store.getSnapshot().pages.some(({ id }) => id === pageId),
+        isReconciling: () => plugins.reconciling,
+      }) ?? (() => {}),
+    "ui-codexhost: plugin page history",
+  );
   ctx.slots.inject("sidebar.primary.action", () =>
     ctx.slots.register(
       {
@@ -1981,11 +2148,18 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.register(
       {
         name: "sidebar.footer.action",
-        id: "codexhost-android-host-switcher",
+        id: "codexhost-computer-switcher",
         order: 10,
         locale: NS,
+        inject: (): ComputerSwitcherFace => ({
+          connection: ctx.connection,
+          openConnectDevices: () => {
+            setConnectDevicesTab("peers");
+            openHostSettingsSection?.("codexhost-connect-devices");
+          },
+        }),
       },
-      AndroidHostSwitcherAction,
+      ComputerSwitcher,
     ),
   );
 
@@ -2048,7 +2222,7 @@ export function apply(ctx: ClientContext): void {
   });
 
   for (const [name, roleSize] of [
-    ["sidebar.session.row.identity", 22],
+    ["sidebar.session.row.identity", 18],
     ["workspace.recent.shortcut.identity", 22],
   ] as const) {
     ctx.slots.inject(name, () =>
@@ -2206,6 +2380,10 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: suppress main auto-read while covered by a panel",
     );
   });
+  const openNotification = ({ roomId, sessionId }: ShellNotificationClickPayload): void => {
+    if (typeof roomId === "string" && roomId.length > 0) openGroupRoom(roomId);
+    else if (typeof sessionId === "string" && sessionId.length > 0) navigateRelated(sessionId);
+  };
   const shellNotifications = getShellNotificationBridge();
   if (shellNotifications !== undefined) {
     const mainViewSource = {
@@ -2299,12 +2477,7 @@ export function apply(ctx: ClientContext): void {
       "ui-codexhost: shell notifications delivery",
     );
     ctx.effect(
-      () =>
-        shellNotifications.onClick(({ sessionId, roomId }) => {
-          if (typeof roomId === "string" && roomId.length > 0) openGroupRoom(roomId);
-          else if (typeof sessionId === "string" && sessionId.length > 0)
-            navigateRelated(sessionId);
-        }),
+      () => shellNotifications.onClick(openNotification),
       "ui-codexhost: shell notification clicks",
     );
   }
@@ -2321,6 +2494,18 @@ export function apply(ctx: ClientContext): void {
       }),
     "ui-codexhost: release announcement",
   );
+  const androidPort = getAndroidNotificationPort();
+  androidPort?.postMessage("receipts:v2");
+  const openAndroidTarget = (target: string, deliveryId: string): void => {
+    const receipt = (cancelled = false) =>
+      androidPort?.postMessage((cancelled ? "cancelled:" : "received:") + deliveryId);
+    if (target.startsWith("room:") && target.length > 5) {
+      openNotification({ roomId: target.slice(5) });
+      receipt();
+    } else if (target.startsWith("session:") && target.length > 8) {
+      navigateRelated(target.slice(8), ctx.layout.beginNavigation(), undefined, receipt);
+    }
+  };
   const openFromUrl = (): void => {
     const url = new URL(window.location.href);
     const parsed = parseRelatedDeepLink(url, isNativeShell());
@@ -2346,6 +2531,8 @@ export function apply(ctx: ClientContext): void {
       }
       return;
     }
+    const deliveryId = androidPort && url.searchParams.get("notificationClick");
+    if (deliveryId) url.searchParams.delete("notificationClick");
     url.searchParams.delete("room");
     url.searchParams.delete("session");
     url.searchParams.delete("relatedKind");
@@ -2360,7 +2547,8 @@ export function apply(ctx: ClientContext): void {
     }
     window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
     if (parsed.kind === "room") {
-      openGroupRoom(parsed.roomId);
+      if (deliveryId) openAndroidTarget("room:" + parsed.roomId, deliveryId);
+      else openGroupRoom(parsed.roomId);
       return;
     }
     if (parsed.kind === "explicit-related") {
@@ -2371,18 +2559,29 @@ export function apply(ctx: ClientContext): void {
       showRelatedUnavailable(false);
       return;
     }
-    navigateRelated(parsed.sessionId);
+    if (deliveryId) openAndroidTarget("session:" + parsed.sessionId, deliveryId);
+    else navigateRelated(parsed.sessionId);
   };
   openFromUrl();
+  ctx.effect(() => {
+    const port = androidPort;
+    if (!port) return () => {};
+    port.onmessage = ({ data }) => {
+      const separator = data.indexOf(":", 6);
+      if (data.startsWith("click:") && separator > 6) {
+        openAndroidTarget(data.slice(separator + 1), data.slice(6, separator));
+      } else if (data.startsWith("room:")) openNotification({ roomId: data.slice(5) });
+      else if (data.startsWith("session:")) openNotification({ sessionId: data.slice(8) });
+    };
+    port.postMessage("listen");
+    return () => {
+      port.postMessage("unlisten");
+      port.onmessage = null;
+    };
+  }, "ui-codexhost: Android notification clicks");
   const onMessage = (event: MessageEvent): void => {
     const data = event.data as { type?: string; sessionId?: string; roomId?: string } | undefined;
-    if (data?.type === "codexhost/open-session") {
-      if (typeof data.roomId === "string" && data.roomId.length > 0) {
-        openGroupRoom(data.roomId);
-      } else if (typeof data.sessionId === "string" && data.sessionId.length > 0) {
-        navigateRelated(data.sessionId);
-      }
-    }
+    if (data?.type === "codexhost/open-session") openNotification(data);
   };
   if (getShellNotificationBridge() === undefined && "serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("message", onMessage);

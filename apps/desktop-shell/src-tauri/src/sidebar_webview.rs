@@ -411,6 +411,10 @@ impl SidebarBrowserManager {
         }
     }
 
+    pub(crate) fn has_active_tab(&self) -> bool {
+        !self.state.lock().unwrap().tabs.is_empty()
+    }
+
     pub(crate) fn ensure(
         &self,
         app: &AppHandle,
@@ -423,7 +427,7 @@ impl SidebarBrowserManager {
             return Err("Native sidebar Webview is not supported on this platform".into());
         }
         validate_tab_id(&tab_id)?;
-        let app_login = shell.view.lock().unwrap().last_login.clone();
+        let app_login = shell.view.lock().unwrap().home_login.clone();
         let validated_initial = match initial_url {
             Some(raw) => Some(validate_sidebar_navigation_url(&raw, app_login.as_ref())?),
             None => None,
@@ -483,7 +487,7 @@ impl SidebarBrowserManager {
             .on_navigation(move |url| {
                 let login = nav_app
                     .try_state::<Shell>()
-                    .and_then(|shell| shell.view.lock().unwrap().last_login.clone());
+                    .and_then(|shell| shell.view.lock().unwrap().home_login.clone());
                 let loaded = nav_loaded.load(Ordering::Relaxed);
                 match classify_sidebar_navigation(url, login.as_ref(), loaded) {
                     SidebarNavigation::Allow => {
@@ -501,7 +505,7 @@ impl SidebarBrowserManager {
                 }
                 let login = load_app
                     .try_state::<Shell>()
-                    .and_then(|shell| shell.view.lock().unwrap().last_login.clone());
+                    .and_then(|shell| shell.view.lock().unwrap().home_login.clone());
                 if classify_sidebar_navigation(url, login.as_ref(), true)
                     != SidebarNavigation::Allow
                 {
@@ -539,7 +543,7 @@ impl SidebarBrowserManager {
             .on_new_window(move |popup_url, _| {
                 let login = popup_app
                     .try_state::<Shell>()
-                    .and_then(|shell| shell.view.lock().unwrap().last_login.clone());
+                    .and_then(|shell| shell.view.lock().unwrap().home_login.clone());
                 if classify_sidebar_navigation(&popup_url, login.as_ref(), true)
                     == SidebarNavigation::Allow
                 {
@@ -598,7 +602,7 @@ impl SidebarBrowserManager {
         raw_url: &str,
     ) -> Result<(), String> {
         validate_tab_id(tab_id)?;
-        let app_login = shell.view.lock().unwrap().last_login.clone();
+        let app_login = shell.view.lock().unwrap().home_login.clone();
         let target = validate_sidebar_navigation_url(raw_url, app_login.as_ref())?;
         let label = self
             .state
@@ -708,11 +712,7 @@ fn apply_bounds_and_visibility(
         return Ok(());
     };
     let rect = resolve_window_logical_rect(&main_window, shell, bounds);
-    if !bounds.visible {
-        let _ = child.hide();
-        return Ok(());
-    }
-    let Some(logical_rect) = rect else {
+    let Some(logical_rect) = rect.filter(|_| bounds.visible) else {
         let _ = child.hide();
         return Ok(());
     };
@@ -1098,6 +1098,23 @@ mod tests {
         assert_eq!(registry.tabs.len(), 2);
         assert!(registry.tabs.contains_key("tab-1"));
         assert!(registry.tabs.contains_key("tab-3"));
+    }
+
+    #[test]
+    fn reports_active_tab_whenever_any_sidebar_tab_is_open() {
+        let manager = SidebarBrowserManager::new();
+        assert!(!manager.has_active_tab());
+
+        manager.state.lock().unwrap().record_insert(
+            "tab-1".into(),
+            "sidebar-browser-1".into(),
+            Arc::new(AtomicBool::new(false)),
+            Instant::now(),
+        );
+        assert!(manager.has_active_tab());
+
+        manager.state.lock().unwrap().remove("tab-1");
+        assert!(!manager.has_active_tab());
     }
 
     #[test]

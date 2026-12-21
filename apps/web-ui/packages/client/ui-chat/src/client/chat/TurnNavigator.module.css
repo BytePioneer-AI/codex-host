@@ -3,30 +3,24 @@
   position: absolute;
   top: 0;
   right: 0;
+  bottom: 0;
   left: 0;
   /* Above transcript CodeBlock banners (z-index 6). The rail band excludes
      the composer, so its preview never needs to cross the footer. */
   z-index: 7;
-  height: 100%;
   /* Query the transcript's usable width while keeping the rail full-bleed. */
   padding-inline: calc(var(--dsh-composer-side-clearance) + 16px);
   container-type: size;
   pointer-events: none;
 }
 
-:global([data-conversation-scroll]) .slot {
-  position: sticky;
-  height: 0;
-  container-type: inline-size;
-}
-
 .frame {
-  /* The band a reader actually sees: the scrollport minus the sticky composer
-     stack covering its floor. ConversationRoot publishes both measurements on
-     the scrollport; the fallbacks carry the first paint before its observer
+  /* The band a reader actually sees: the scrollport minus the overlaid composer
+     stack covering its floor. ConversationContent publishes both measurements on
+     the scroll host; the fallbacks carry the first paint before its observer
      fires. */
   --turn-rail-band: calc(
-    var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px)
+    var(--dsh-conversation-viewport-height, 100cqh) - var(--dsh-composer-height, 152px)
   );
   --turn-preview-height: 104px;
 
@@ -46,7 +40,7 @@
 
 /* Side Chat's slot already excludes the composer. Use a length so the scroller
    inherits the cap without resolving a percentage against the auto-sized frame. */
-.slot:not(:global([data-conversation-scroll]) *) .frame {
+.slot[data-variant="side"] .frame {
   --turn-rail-band: 100cqh;
 }
 
@@ -65,7 +59,7 @@
 /* Retain the existing space requirement on touch screens. */
 @media (pointer: coarse) {
   .frame[data-compact],
-  .slot:not(:global([data-conversation-scroll]) *) .frame {
+  .slot[data-variant="side"] .frame {
     display: none;
   }
 }

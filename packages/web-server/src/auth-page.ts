@@ -12,7 +12,6 @@ const COPY = {
     limited: "Too many attempts. Try again in a minute.",
     expired:
       "This sign-in is no longer valid. The token may have been regenerated: scan the new QR code or enter it.",
-    queryToken: "That link is not valid here. Sign in with a token link or enter the token.",
     pairingHint:
       "A local token only works through a direct connection to the Web service on its original local port. For LAN access or an SSH forward to another port, run codexhost web pair on the host to get a remote access token.",
     unreachable: "Could not reach the server. Try again.",
@@ -25,14 +24,13 @@ const COPY = {
     invalid: "访问令牌无效。",
     limited: "尝试次数过多，请一分钟后再试。",
     expired: "登录已失效，令牌可能已重新生成。请重新扫码或输入新令牌。",
-    queryToken: "此链接在这里无效。请用令牌链接登录，或手动输入令牌。",
     pairingHint:
       "本机令牌仅适用于直连 Web 服务的本机监听端口。通过局域网或 SSH 转发到其他端口访问时，请在运行 Web 的主机上执行 codexhost web pair 获取远程访问令牌。",
     unreachable: "无法连接服务器，请重试。",
   },
 } as const;
 
-export type SignInNotice = "invalid" | "limited" | "expired" | "queryToken";
+export type SignInNotice = "invalid" | "limited" | "expired";
 
 function copyFor(request: IncomingMessage): (typeof COPY)[keyof typeof COPY] {
   return /^\s*zh\b/iu.test(request.headers["accept-language"] ?? "") ? COPY.zh : COPY.en;
@@ -42,11 +40,19 @@ export function remotePairingHint(request: IncomingMessage): string | undefined 
   return isLocalConnection(request) ? undefined : copyFor(request).pairingHint;
 }
 
+const RETURN_TARGET_STORAGE_KEY = "codexhost.computerSwitcher.returnTarget.v1";
+
+/**
+ * Helper snippet inlined into auth landing scripts to capture an optional credential-free
+ * `return` origin from a `#token=...&return=...` switch link into `sessionStorage`.
+ */
+const SAVE_RETURN_TARGET_FN = `const saveReturn=(p)=>{try{const raw=p.get("return");if(!raw)return;const r=new URL(raw);if((r.protocol!=="http:"&&r.protocol!=="https:")||r.username||r.password||r.origin===location.origin)return;const name=(p.get("returnName")||"").trim().slice(0,120);const platform=(p.get("returnPlatform")||"").trim().slice(0,64);sessionStorage.setItem(${JSON.stringify(RETURN_TARGET_STORAGE_KEY)},JSON.stringify({origin:r.origin,...(name?{name}:{}),...(platform?{platform}:{})}))}catch{}};`;
+
 /**
  * Runs first in the app document: another token's link switches this browser to that token. A link
  * opened in a tab already showing this page only changes the fragment, so that is watched as well.
  */
-export const SWITCH_TOKEN_SCRIPT = `<script>(()=>{const take=()=>{const u=new URL(location.href);if(!u.hash.startsWith("#token="))return;const token=new URLSearchParams(u.hash.slice(1)).get("token");u.hash="";history.replaceState(null,"",u.href);fetch("api/auth/login",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({token})}).then(r=>{if(r.ok)location.reload()}).catch(()=>{})};addEventListener("hashchange",take);take()})();</script>`;
+export const SWITCH_TOKEN_SCRIPT = `<script>(()=>{${SAVE_RETURN_TARGET_FN}const take=()=>{const u=new URL(location.href);if(!u.hash.startsWith("#token="))return;const p=new URLSearchParams(u.hash.slice(1));const token=p.get("token");saveReturn(p);u.hash="";history.replaceState(null,"",u.href);fetch("api/auth/login",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({token})}).then(r=>{if(r.ok)location.reload()}).catch(()=>{})};addEventListener("hashchange",take);take()})();</script>`;
 
 export function signInDocument(request: IncomingMessage, notice?: SignInNotice): string {
   const copy = copyFor(request);
@@ -107,7 +113,10 @@ document.getElementById("form").addEventListener("submit",(event)=>{
   if(token!=="")void signIn(token);
 });
 const take=()=>{
-  const linked=location.hash.startsWith("#token=")?new URLSearchParams(location.hash.slice(1)).get("token"):null;
+  ${SAVE_RETURN_TARGET_FN}
+  const params=location.hash.startsWith("#token=")?new URLSearchParams(location.hash.slice(1)):null;
+  const linked=params?params.get("token"):null;
+  if(params)saveReturn(params);
   history.replaceState(null,"",url.href);
   if(linked)void signIn(linked);
 };

@@ -81,6 +81,11 @@ export class ThemePresenter {
       root.style.removeProperty(CODE_FONT_FAMILY_VARIABLE);
       delete root.dataset.dshCodeFont;
     }
+    if (snapshot.accentColor !== "default") {
+      root.dataset.dshAccentColor = snapshot.accentColor;
+    } else {
+      delete root.dataset.dshAccentColor;
+    }
     const body = document.body;
     if (scheme === "dark") body.setAttribute(DARK_ATTRIBUTE, "");
     else body.removeAttribute(DARK_ATTRIBUTE);
@@ -116,6 +121,7 @@ export class ThemePresenter {
     root.style.removeProperty(CODE_FONT_FAMILY_VARIABLE);
     delete root.dataset.dshUiFont;
     delete root.dataset.dshCodeFont;
+    delete root.dataset.dshAccentColor;
     const body = document.body;
     body.removeAttribute(DARK_ATTRIBUTE);
     body.style.removeProperty(CONTENT_FONT_SIZE_VARIABLE);

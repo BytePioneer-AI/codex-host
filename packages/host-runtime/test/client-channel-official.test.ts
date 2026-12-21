@@ -1369,6 +1369,100 @@ it("routes thread/revert for official Codex threads through ClientChannelHost", 
   );
 });
 
+it("routes codexhost/thread/rewind for official Codex and external threads through ClientChannelHost", async () => {
+  const fixture = createFixture();
+  cleanup.push(() => stopFixture(fixture));
+  const external = await startPiThread(fixture);
+  const record = await fixture.mappingStore.getThread(hostThreadIdSchema.parse(external));
+  if (!record) throw new Error("Missing fixture Thread");
+  const home = mkdtempSync(path.join(tmpdir(), "official-rewind-"));
+  cleanup.push(() => rmSync(home, { recursive: true, force: true }));
+  const calls: Array<{ method: string; params: JsonObject }> = [];
+  const nativeReply: NativeClientReply = {
+    result: {
+      thread: { id: "official", cwd: "/workspace", turns: [] },
+      turnsBackwardsCursor: null,
+      itemsBackwardsCursor: null,
+    },
+  };
+  const request = vi.fn(async (method: string, params: JsonObject): Promise<NativeClientReply> => {
+    calls.push({ method, params });
+    if (method === "thread/resume")
+      return { result: { thread: { id: "official", cwd: "/workspace" } } };
+    if (method === "thread/read")
+      return {
+        result: { thread: { id: "official", cwd: "/workspace", status: { type: "idle" } } },
+      };
+    if (method === "thread/queue/list") return { result: { data: [], nextCursor: null } };
+    if (method === "thread/turns/list")
+      return {
+        result: {
+          data: [
+            { id: "turn-2", status: "completed", items: [] },
+            { id: "turn-1", status: "completed", items: [] },
+          ],
+          nextCursor: null,
+        },
+      };
+    if (method === "thread/revert") return nativeReply;
+    return { result: {} };
+  });
+  const submit = vi.fn(async () => ({ result: { thread: { id: external, turns: [] } } }));
+  const events = new ClientChannelEvents();
+  const changed = vi.spyOn(events, "changed");
+  const host = new ClientChannelHost({
+    events,
+    environment: () => ({ HOME: home, USERPROFILE: home }),
+    waitForPlugins: async () => {},
+    listRecords: async () => [],
+    listSectionPlacements: async () => [],
+    locateExternalThread: async (id) =>
+      id === external ? { kind: "external", record, thread: null } : { kind: "official" },
+    loadedThread: () => undefined,
+    clientHistoryTurns: () => [],
+    queueSnapshot: () => ({ items: [], pausedReason: null }),
+    interactions: {
+      approvals: new Map(),
+      questions: () => new Map(),
+      isApprovalRequestId: (value): value is number => typeof value === "number",
+      isQuestionRequestId: (value): value is number => typeof value === "number",
+      respondApproval: async () => false,
+      respondQuestion: async () => false,
+    },
+    native: { events, request, respond: async () => {} },
+    submit,
+  });
+
+  const missingThreadId = await host.handleClientRequest("codexhost/thread/rewind", {
+    beforeTurnId: "turn-1",
+  });
+  expect(missingThreadId).toEqual({
+    error: { code: -32602, message: "threadId is required" },
+  });
+
+  const reply = await host.handleClientRequest("codexhost/thread/rewind", {
+    threadId: "official",
+    beforeTurnId: "turn-1",
+  });
+  expect(reply).toEqual(nativeReply);
+  expect(submit).not.toHaveBeenCalled();
+  expect(calls).toContainEqual({
+    method: "thread/revert",
+    params: { threadId: "official", beforeTurnId: "turn-1" },
+  });
+  expect(changed).toHaveBeenCalledWith("official", "thread/reverted");
+
+  await host.handleClientRequest("codexhost/thread/rewind", {
+    threadId: external,
+    beforeTurnId: "turn-1",
+  });
+  expect(submit).toHaveBeenLastCalledWith(
+    "codexhost/thread/rewind",
+    { threadId: external, beforeTurnId: "turn-1" },
+    undefined,
+  );
+});
+
 it("dispatches thread/read, thread/turns/list, and thread/queue/list in parallel during snapshot", async () => {
   const arrived = new Set<string>();
   const barrier = Promise.withResolvers<void>();

@@ -10,18 +10,22 @@ import {
   buildCodeFontFamilyStack,
   buildUiFontFamilyStack,
   CODE_FONT_VARIABLE,
+  DEFAULT_ACCENT_COLOR,
   DEFAULT_CODE_FONT,
   DEFAULT_FONT_SIZE,
   DEFAULT_PREFERENCE,
   DEFAULT_UI_FONT,
+  normalizeAccentColor,
   normalizeFontName,
+  resolveAccentColorTokens,
   UI_FONT_OVERRIDE_VARIABLE,
   UI_FONT_VARIABLE,
+  type AccentColorPreference,
   type ThemePreference,
 } from "./theme-settings.ts";
 
 const LIGHT_BACKGROUND = "#fff";
-const DARK_BACKGROUND = "#151517";
+const DARK_BACKGROUND = "#181818";
 
 /** CSS that colors the document canvas before any script executes. */
 function bootThemeStyle(preference: ThemePreference): string {
@@ -36,29 +40,40 @@ function safeScriptJson(value: unknown): string {
   return JSON.stringify(value).replaceAll("<", "\\u003c");
 }
 
-/** Build the body script that installs the palette selector, content size, and custom fonts. */
+/** Build the body script that installs the palette selector, content size, fonts, and accent color. */
 function bootThemeBodyScript(
   preference: ThemePreference,
   fontSize: number,
   uiFont: string,
   codeFont: string,
+  accentColor: AccentColorPreference,
 ): string {
   const normalizedUiFont = normalizeFontName(uiFont);
   const normalizedCodeFont = normalizeFontName(codeFont);
+  const normalizedAccent = normalizeAccentColor(accentColor);
   const uiStack = buildUiFontFamilyStack(normalizedUiFont);
   const codeStack = buildCodeFontFamilyStack(normalizedCodeFont);
-  const fontLines: string[] = [];
+  const extraLines: string[] = [];
   if (uiStack !== undefined) {
-    fontLines.push(
+    extraLines.push(
       `  document.documentElement.dataset.dshUiFont = ${safeScriptJson(normalizedUiFont)}`,
       `  document.documentElement.style.setProperty(${safeScriptJson(UI_FONT_VARIABLE)}, ${safeScriptJson(uiStack)})`,
       `  document.documentElement.style.setProperty(${safeScriptJson(UI_FONT_OVERRIDE_VARIABLE)}, ${safeScriptJson(uiStack)})`,
     );
   }
   if (codeStack !== undefined) {
-    fontLines.push(
+    extraLines.push(
       `  document.documentElement.dataset.dshCodeFont = ${safeScriptJson(normalizedCodeFont)}`,
       `  document.documentElement.style.setProperty(${safeScriptJson(CODE_FONT_VARIABLE)}, ${safeScriptJson(codeStack)})`,
+    );
+  }
+  if (normalizedAccent !== DEFAULT_ACCENT_COLOR) {
+    const lightAccentTokens = resolveAccentColorTokens(normalizedAccent, "light");
+    const darkAccentTokens = resolveAccentColorTokens(normalizedAccent, "dark");
+    extraLines.push(
+      `  document.documentElement.dataset.dshAccentColor = ${safeScriptJson(normalizedAccent)}`,
+      `  const accentTokens = dark ? ${safeScriptJson(darkAccentTokens)} : ${safeScriptJson(lightAccentTokens)}`,
+      `  for (const [k, v] of Object.entries(accentTokens)) document.body.style.setProperty(k, v)`,
     );
   }
   return `(() => {
@@ -70,18 +85,19 @@ function bootThemeBodyScript(
   document.documentElement.dataset.dsThemeSource = preference
   document.body.toggleAttribute('data-ds-dark-theme', dark)
   document.body.style.setProperty('--dsh-content-font-size', ${safeScriptJson(`${fontSize}px`)})
-${fontLines.join("\n")}
+${extraLines.join("\n")}
 })()`;
 }
 
 /**
  * Theme bootstrap rows: head CSS colors the document canvas before
  * first paint, then the body script installs the palette selector, font
- * size, and custom fonts before the shell mount and module script.
+ * size, custom fonts, and accent color before the shell mount and module script.
  * @param preference - Current Host-backed built-in preference.
  * @param fontSize - Current Host-backed content font size in px.
  * @param uiFont - Current Host-backed local interface font name.
  * @param codeFont - Current Host-backed local code font name.
+ * @param accentColor - Current Host-backed accent color preset or `#rrggbb`.
  * @returns head and body script rows in execution order.
  */
 export function bootThemeInjections(
@@ -89,13 +105,14 @@ export function bootThemeInjections(
   fontSize: number = DEFAULT_FONT_SIZE,
   uiFont: string = DEFAULT_UI_FONT,
   codeFont: string = DEFAULT_CODE_FONT,
+  accentColor: AccentColorPreference = DEFAULT_ACCENT_COLOR,
 ): IndexInjection[] {
   return [
     { kind: "style", text: bootThemeStyle(preference) },
     {
       kind: "script",
       placement: "body",
-      text: bootThemeBodyScript(preference, fontSize, uiFont, codeFont),
+      text: bootThemeBodyScript(preference, fontSize, uiFont, codeFont, accentColor),
     },
   ];
 }

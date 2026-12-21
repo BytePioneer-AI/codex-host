@@ -60,7 +60,28 @@ function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-/** Native Turn text that leads with held injected text, and how to recognize it on replay. */
+/** Desktop's request heading, which closes the attachment context that may open a Turn. */
+const REQUEST_HEADING = /(?:^|\n)## My request:[ \t]*(?:\r?\n|$)/u;
+
+/**
+ * Split a Turn text that opens with Desktop's attachment context into that context, through its
+ * request heading, and the request that follows. The heading only counts behind a context that
+ * opens the text, the rule every attachment parser applies.
+ */
+function splitAttachmentContext(text: string): { context: string; request: string } | undefined {
+  if (!/^\s*# Files mentioned by the user:/u.test(text)) return undefined;
+  const heading = REQUEST_HEADING.exec(text);
+  if (!heading) return undefined;
+  const end = heading.index + heading[0].length;
+  return { context: text.slice(0, end), request: text.slice(end) };
+}
+
+/**
+ * Native Turn text that carries the held injected text ahead of the user's message, and how to
+ * recognize that text on replay. It opens the Turn, unless the Turn opens with Desktop's
+ * attachment context: Harnesses read attached images only from a context that opens the Turn, so
+ * the injected text then follows the context's request heading. Nothing the user wrote moves.
+ */
 export function withInjectedText(
   held:
     Pick<StoredThreadRecordV1, "pendingInjectedText" | "releasedInjectedTexts"> | null | undefined,
@@ -70,12 +91,24 @@ export function withInjectedText(
   const pending = held?.pendingInjectedText ?? [];
   const released = held?.releasedInjectedTexts ?? 0;
   const heldPrefix = pending.length ? `${pending.join("\n\n")}\n\n` : "";
-  const delivered = heldPrefix + text;
-  const prefix = hideInput ? delivered : heldPrefix;
+  const attachmentContext = splitAttachmentContext(text);
+  // A request heading at the very end has no newline for the held text to follow. Supply one so
+  // the heading still closes the attachment context, and include it in the prefix so replay
+  // removes both.
+  const eofHeading =
+    attachmentContext !== undefined &&
+    attachmentContext.request.length === 0 &&
+    !attachmentContext.context.endsWith("\n");
+  const injectedPrefix = eofHeading && heldPrefix.length > 0 ? `\n${heldPrefix}` : heldPrefix;
+  const delivered = attachmentContext
+    ? attachmentContext.context + injectedPrefix + attachmentContext.request
+    : injectedPrefix + text;
+  const prefix = hideInput ? delivered : injectedPrefix;
+  const offset = !hideInput && attachmentContext ? attachmentContext.context.length : 0;
   return {
     text: delivered,
     through: released + pending.length,
-    ...(prefix && { prefix: { length: prefix.length, sha256: sha256(prefix) } }),
+    ...(prefix && { prefix: { length: prefix.length, sha256: sha256(prefix), offset } }),
   };
 }
 
@@ -120,7 +153,7 @@ export function withRoleOnlyInjectedText(
     return {
       text: `${prefix}${text}`,
       through: count,
-      prefix: { length: prefix.length, sha256: sha256(prefix) },
+      prefix: { length: prefix.length, sha256: sha256(prefix), offset: 0 },
     };
   }
   return { text, through: released };
@@ -141,15 +174,47 @@ export async function releaseInjectedText(input: {
   );
 }
 
-/** A replayed Turn shows the user's own message: drop the delivered prefix it starts with. */
+/**
+ * A replayed Turn shows the user's own message: drop the injected text delivered with it, at the
+ * offset recorded with the Turn. Older records try the input start and the attachment context's
+ * request heading instead.
+ */
 export function withoutInjectedText(
   input: HostTextInput[],
   prefix: InjectedTurnPrefix | undefined,
 ): HostTextInput[] {
   const first = input[0];
   if (!prefix || !first || first.text.length < prefix.length) return input;
-  if (sha256(first.text.slice(0, prefix.length)) !== prefix.sha256) return input;
-  const remaining = first.text.slice(prefix.length);
+  let start: number | undefined;
+  if (prefix.offset !== undefined) {
+    const offset = prefix.offset;
+    if (
+      offset < 0 ||
+      offset > first.text.length - prefix.length ||
+      sha256(first.text.slice(offset, offset + prefix.length)) !== prefix.sha256
+    ) {
+      return input;
+    }
+    start = offset;
+  } else {
+    const attachmentContext = splitAttachmentContext(first.text);
+    const candidates = new Set([0]);
+    if (attachmentContext) {
+      // An EOF heading's separator newline belongs to the prefix, so it starts right before the
+      // heading end that splitAttachmentContext reports for the delivered text.
+      for (const offset of [
+        attachmentContext.context.length,
+        attachmentContext.context.length - 1,
+      ]) {
+        if (offset >= 0 && offset <= first.text.length - prefix.length) candidates.add(offset);
+      }
+    }
+    start = [...candidates].find(
+      (offset) => sha256(first.text.slice(offset, offset + prefix.length)) === prefix.sha256,
+    );
+    if (start === undefined) return input;
+  }
+  const remaining = first.text.slice(0, start) + first.text.slice(start + prefix.length);
   return remaining ? [{ ...first, text: remaining }, ...input.slice(1)] : input.slice(1);
 }
 

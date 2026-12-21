@@ -99,7 +99,7 @@ describe("delegation watch handoff", () => {
       refs: ["result"],
       title: "Queued task",
     });
-    const running = record("running", { harnessId: "pi" });
+    const running = record("running", { harnessId: "pi", skipQuestions: ["q-skipped"] });
     const mail = mailbox("follow-up", "recipient", true);
     const history = record("failed", { state: "undeliverable", reason: "unknown send outcome" });
     const ordinary = mailbox("personal mail", "old");

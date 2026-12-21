@@ -46,6 +46,41 @@ export function isInputlessInterruptedTaskResume(params: Record<string, unknown>
   );
 }
 
+function externalTurnToolOutputText(toolOutput: unknown): string | undefined {
+  if (!record(toolOutput)) return undefined;
+  if (typeof toolOutput.name !== "string" || !toolOutput.name.trim()) return undefined;
+  if (
+    toolOutput.namespace !== undefined &&
+    toolOutput.namespace !== null &&
+    typeof toolOutput.namespace !== "string"
+  ) {
+    return undefined;
+  }
+  if (
+    toolOutput.retain !== undefined &&
+    toolOutput.retain !== null &&
+    typeof toolOutput.retain !== "boolean"
+  ) {
+    return undefined;
+  }
+  if (typeof toolOutput.output !== "string" || !toolOutput.output.trim()) return undefined;
+  return toolOutput.output;
+}
+
+/**
+ * Resolve turn input items, accepting a valid `toolOutput` payload as a text item when
+ * `params.input` is empty (as emitted by built-in `codex_app` tools such as
+ * `send_message_to_thread`).
+ */
+export function resolveExternalTurnInput(params: Record<string, unknown>): JsonObject[] {
+  if (!Array.isArray(params.input) || params.input.some((item) => !record(item))) {
+    throw new Error("turn/start input must be an array of input objects");
+  }
+  if (params.input.length > 0) return params.input as JsonObject[];
+  const output = externalTurnToolOutputText(params.toolOutput);
+  return output !== undefined ? [{ type: "text", text: output }] : [];
+}
+
 /** Desktop's serialized attachment context, before the user's request. */
 function imageReferences(text: string): string[] {
   const context = text.split(/^## My request:[ \t]*\r?$/mu)[0] ?? "";

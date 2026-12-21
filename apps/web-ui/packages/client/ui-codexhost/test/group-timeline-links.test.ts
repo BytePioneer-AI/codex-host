@@ -7,6 +7,10 @@ import { RemoteError, type RemoteResult } from "@deepseek-ai/dsh-typert-protocol
 import { canUploadGroupAttachments, setGroupAttachmentsEnabled } from "../src/client/groups/api.ts";
 import { resolveGroupFileImageUrl } from "../src/client/groups/GroupTimeline.tsx";
 import {
+  estimateGroupMessageSize,
+  groupRowSizeCache,
+} from "../src/client/groups/use-group-timeline-scroll.ts";
+import {
   GroupFileOpenTimeoutError,
   GroupSidebarUnavailableError,
   openGroupMemorySidebar,
@@ -1280,5 +1284,40 @@ describe("openGroupWorkspaceFile", () => {
     expect(parseThreadIdFromMemoryLink("thread://session-42#top")).toBe("session-42");
     expect(parseThreadIdFromMemoryLink("https://example.com/docs")).toBeUndefined();
     expect(parseThreadIdFromMemoryLink("codex://threads/nested/path")).toBeUndefined();
+  });
+
+  it("estimates content-aware group message heights and retains measured heights across room switches", () => {
+    const shortMsg = {
+      roomId: "room-1",
+      seq: 1,
+      messageId: "m-1",
+      senderType: "user" as const,
+      content: "Hi",
+      mentionedMemberIds: [],
+      hopCount: 0,
+      createdAt: "2026-06-01T10:00:00.000Z",
+    };
+    const longMsg = {
+      ...shortMsg,
+      seq: 2,
+      messageId: "m-2",
+      senderType: "agent" as const,
+      replyToSeq: 1,
+      content: Array.from({ length: 18 }, (_, i) => `Line ${String(i + 1)} of analysis`).join("\n"),
+    };
+    expect(estimateGroupMessageSize(longMsg)).toBeGreaterThan(estimateGroupMessageSize(shortMsg));
+
+    groupRowSizeCache.clear();
+    groupRowSizeCache.capture(
+      "room-1",
+      748,
+      new Map([
+        ["room-1:m-1", 84],
+        ["room-1:m-2", 412.5],
+      ]),
+    );
+    expect(groupRowSizeCache.getSize("room-1", "m-2", 748)).toBe(412.5);
+    expect(groupRowSizeCache.getSize("room-1", "m-2", 390)).toBeUndefined();
+    groupRowSizeCache.clear();
   });
 });

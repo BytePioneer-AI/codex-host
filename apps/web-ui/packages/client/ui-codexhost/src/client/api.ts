@@ -61,6 +61,8 @@ import type {
   RemotePeerPairingReport,
   RemotePeerRemoveResult,
   RemotePeerRenameWorkspaceParams,
+  RemotePeerSetLocalNameResult,
+  RemotePeerSwitchTargetResult,
   RemotePeerSyncLinksParams,
   RemotePeerSyncMeshParams,
   RemotePeerTestParams,
@@ -73,8 +75,11 @@ import type {
   ThreadCommandExecuteResult,
   ThreadHandoffExpectedGroupMember,
   ThreadHandoffGroupRebindFailure,
+  ThreadHandoffInFlightWatch,
   ThreadHandoffMetadata,
   ThreadHandoffReboundGroup,
+  ThreadHandoffReboundWatch,
+  ThreadHandoffWatchRebindFailure,
   UpdateCheckResult,
   VoiceConfigSnapshot,
   VoiceConfigUpdateParams,
@@ -86,6 +91,7 @@ import type {
   WebRelayState,
   WebTailscaleState,
   WebThreadMarkdownResult,
+  WebThreadTreeDetachResult,
 } from "@codexhost/shared-contracts";
 
 import type { RestoredQueuedMessage } from "@deepseek-ai/dsh-client-ui-conversation/client";
@@ -716,7 +722,8 @@ export const accessTokenApi = {
       RELAY_MIGRATE_TO_V2_METHOD,
       params as unknown as Record<string, unknown>,
     ),
-  lan: (enabled: boolean) => call<{ changed: boolean }>("codexhost/lanSet", { enabled }),
+  lan: (enabled: boolean) =>
+    call<{ changed: boolean; restarting?: boolean }>("codexhost/lanSet", { enabled }),
   autostart: async (enabled: boolean): Promise<WebBackgroundState["autostart"]> =>
     call<WebBackgroundState["autostart"]>("codexhost/autostartSet", { enabled }),
   serve: async (enabled: boolean): Promise<{ state: WebTailscaleState; error?: string }> =>
@@ -790,6 +797,14 @@ export const threadMarkdownApi = {
     }),
 };
 
+/** Detach a delegated child Thread from its parent so it stands as a top-level root. */
+export const threadTreeApi = {
+  detachParent: (sessionId: string): Promise<WebThreadTreeDetachResult> =>
+    call<WebThreadTreeDetachResult>("codexhost/detachThreadParent", {
+      request: { sessionId },
+    }),
+};
+
 /** Edits address a displayed occurrence; the gateway resolves its native identity. */
 export const sentMessageEditApi = {
   send: (sessionId: string, atSeq: number, text: string) =>
@@ -797,6 +812,19 @@ export const sentMessageEditApi = {
       "codexhost/editMessage",
       { request: { sessionId, atSeq, text } },
     ),
+};
+
+/** In-place rewind withdraws the target Turn (and later Turns) and returns its text for composer refill. */
+export const messageRewindApi = {
+  rewind: (sessionId: string, atSeq: number) =>
+    call<{
+      status: "rewound" | "rejected" | "unconfirmed";
+      text?: string;
+      rpcId?: string;
+      interrupted?: boolean;
+      turnsRemoved?: number;
+      message?: string;
+    }>("codexhost/rewindMessage", { request: { sessionId, atSeq } }),
 };
 
 /** Cross-Harness context handoff: creates a new target Thread with packaged context. */
@@ -814,6 +842,7 @@ export const handoffApi = {
     targetThinkingOptionId?: string;
     targetRoleSlug?: string;
     rebindGroupMembers?: boolean;
+    rebindWatches?: boolean;
     expectedGroupMember?: ThreadHandoffExpectedGroupMember;
   }) =>
     call<{
@@ -821,6 +850,9 @@ export const handoffApi = {
       handoff: ThreadHandoffMetadata;
       reboundGroups?: ThreadHandoffReboundGroup[];
       groupRebindFailures?: ThreadHandoffGroupRebindFailure[];
+      reboundWatches?: ThreadHandoffReboundWatch[];
+      inFlightWatches?: ThreadHandoffInFlightWatch[];
+      watchRebindFailures?: ThreadHandoffWatchRebindFailure[];
     }>("session/handoff", {
       request,
     }),
@@ -890,6 +922,10 @@ export const remotePeersApi = {
         options?.refreshLatest ? { refreshLatest: true } : {},
       ),
     ),
+  setLocalName: async (name: string | null): Promise<RemotePeerSetLocalNameResult> =>
+    call<RemotePeerSetLocalNameResult>(REMOTE_PEERS_METHODS.setLocalName, { name }),
+  switchTarget: async (peerId: string): Promise<RemotePeerSwitchTargetResult> =>
+    call<RemotePeerSwitchTargetResult>(REMOTE_PEERS_METHODS.switchTarget, { peerId }),
   upgrade: async (input: RemotePeerUpgradeParams): Promise<RemotePeerUpgradeResult> =>
     call<RemotePeerUpgradeResult>(
       REMOTE_PEERS_METHODS.upgrade,

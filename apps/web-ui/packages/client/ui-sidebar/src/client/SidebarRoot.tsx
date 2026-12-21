@@ -28,10 +28,8 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import { ChevronDown, PanelLeft, SquarePen } from "lucide-react";
 import {
-  IconNewChatOutlineMedium,
-  IconNewChatOutlineRegular,
-  IconPanelLeftOutlineRegular,
   isDarwinDesktop,
   ShortcutKeys,
   Tooltip,
@@ -44,6 +42,7 @@ import type {
   SidebarRootInjected,
   SidebarSectionOwnerProps,
 } from "./contract/slots.ts";
+import { HistoryNavigation } from "./HistoryNavigation.tsx";
 import { NavigationVisibilityContextMenu } from "./NavigationVisibility.tsx";
 import css from "./SidebarRoot.module.css";
 
@@ -152,6 +151,9 @@ export function SidebarRoot({
   toggleSidebar,
   selectPanel,
   toggleHiddenEntry,
+  goBack,
+  goForward,
+  useNavigationHistory,
   usePanels,
   usePrimaryActions,
   useHiddenEntries,
@@ -394,26 +396,48 @@ export function SidebarRoot({
           toggleSidebar();
         }}
       >
-        <IconPanelLeftOutlineRegular
+        <PanelLeft
           className={css.panelIcon}
-          size={wide || windowsTitlebar ? 16 : 18}
+          size={wide || windowsTitlebar ? 15 : 17}
+          strokeWidth={1.7}
+          aria-hidden="true"
         />
         {!wide && renderSlot("sidebar.toggle.badge", {})}
       </button>
     </Tooltip>
   );
 
+  // Back/Forward ride the toggle's row: the macOS strip beside the traffic
+  // lights, the Windows caption row, or the expanded browser logo row. The
+  // browser's collapsed rail and compact (< 180px) sidebar have no room and
+  // keep the shortcuts and mouse buttons; the phone drawer leaves Back to the
+  // system gesture.
+  const history = (className: string) =>
+    phoneSidebar === null && (
+      <HistoryNavigation
+        className={className}
+        goBack={goBack}
+        goForward={goForward}
+        useNavigationHistory={useNavigationHistory}
+        useShortcuts={useShortcuts}
+        t={t}
+        tooltipSide="bottom"
+      />
+    );
+
+  const expandedWidth = collapsed ? lastWideWidth.current : width;
   return (
     <div
       ref={column}
       className={clsx(
         css.root,
         !wide && css.collapsed,
+        wide && expandedWidth < 180 && css.compact,
         !wide && everWide.current && css.railIn,
         collapsed && wide && css.fading,
         !pointerInside && css.quietBars,
       )}
-      style={wide ? { width: collapsed ? lastWideWidth.current : width } : undefined}
+      style={wide ? { width: expandedWidth } : undefined}
       onPointerEnter={() => {
         cancelLinger();
         setPointerInside(true);
@@ -428,6 +452,7 @@ export function SidebarRoot({
       {darwinDesktop && (
         <div className={css.topStrip} data-window-drag>
           {toggle}
+          {history(css.topStripHistory)}
         </div>
       )}
       <div className={css.logoRow} data-window-drag>
@@ -475,6 +500,7 @@ export function SidebarRoot({
               </button>
             );
           })()}
+        {!darwinDesktop && (windowsTitlebar || wide) && history(css.logoRowHistory)}
         {!darwinDesktop && toggle}
       </div>
 
@@ -505,11 +531,11 @@ export function SidebarRoot({
           >
             <span className={css.newSessionLabelMask}>
               <span className={css.newSessionContent}>
-                {wide ? (
-                  <IconNewChatOutlineMedium size={18} />
-                ) : (
-                  <IconNewChatOutlineRegular size={windowsTitlebar ? 16 : 18} />
-                )}
+                <SquarePen
+                  size={wide ? 15 : windowsTitlebar ? 15 : 17}
+                  strokeWidth={1.7}
+                  aria-hidden="true"
+                />
                 {wide && (
                   <span className={clsx(css.newSessionLabel, css.wide)}>{t("session.new")}</span>
                 )}
@@ -531,25 +557,15 @@ export function SidebarRoot({
               aria-expanded={panelsExpanded}
               onClick={togglePanelsExpanded}
             >
-              <svg
+              <ChevronDown
                 className={clsx(
                   css.panelToggleChevron,
                   panelsExpanded && css.panelToggleChevronOpen,
                 )}
-                width="14"
-                height="14"
-                viewBox="0 0 14 14"
-                fill="none"
+                size={13}
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                <path
-                  d="M3.75 5.5L7 8.75L10.25 5.5"
-                  stroke="currentColor"
-                  strokeWidth="1.45"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
+              />
             </button>
           </Tooltip>
         )}

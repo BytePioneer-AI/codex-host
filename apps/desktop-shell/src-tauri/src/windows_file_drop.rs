@@ -5,8 +5,9 @@
 
 use std::path::PathBuf;
 
+use tauri::{AppHandle, Manager};
 use webview2_com::{
-    ExecuteScriptCompletedHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, ExecuteScriptCompletedHandler,
     Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2Controller, ICoreWebView2File,
         ICoreWebView2WebMessageReceivedEventArgs, ICoreWebView2WebMessageReceivedEventArgs2,
@@ -15,7 +16,8 @@ use webview2_com::{
 };
 use windows::core::{HSTRING, Interface, PWSTR};
 
-use crate::drop_paths::{is_loopback_page, settle_path_script};
+use crate::Shell;
+use crate::drop_paths::{matches_home_origin, settle_path_script};
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,14 +27,17 @@ struct PathRequest {
 
 /// Answer the page's path requests. Tauri's IPC handler also receives these
 /// messages; it runs no command and logs one console error per request.
-pub(crate) fn install(controller: &ICoreWebView2Controller) -> windows::core::Result<()> {
+pub(crate) fn install(
+    controller: &ICoreWebView2Controller,
+    app: AppHandle,
+) -> windows::core::Result<()> {
     unsafe {
         let webview = controller.CoreWebView2()?;
         let mut token = 0;
         webview.add_WebMessageReceived(
-            &WebMessageReceivedEventHandler::create(Box::new(|sender, args| {
+            &WebMessageReceivedEventHandler::create(Box::new(move |sender, args| {
                 if let (Some(sender), Some(args)) = (sender, args) {
-                    answer(&sender, &args);
+                    answer(&sender, &args, &app);
                 }
                 Ok(())
             })),
@@ -41,10 +46,42 @@ pub(crate) fn install(controller: &ICoreWebView2Controller) -> windows::core::Re
     }
 }
 
-unsafe fn answer(webview: &ICoreWebView2, args: &ICoreWebView2WebMessageReceivedEventArgs) {
+pub(crate) fn add_document_start_script(
+    controller: &ICoreWebView2Controller,
+    script: &str,
+    on_complete: impl FnOnce() + Send + 'static,
+) -> windows::core::Result<()> {
+    unsafe {
+        let webview = controller.CoreWebView2()?;
+        let js = HSTRING::from(script);
+        let mut on_complete = Some(on_complete);
+        let handler =
+            AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| {
+                if let Some(done) = on_complete.take() {
+                    done();
+                }
+                Ok(())
+            }));
+        webview.AddScriptToExecuteOnDocumentCreated(&js, &handler)
+    }
+}
+
+unsafe fn answer(
+    webview: &ICoreWebView2,
+    args: &ICoreWebView2WebMessageReceivedEventArgs,
+    app: &AppHandle,
+) {
     unsafe {
         let mut source = PWSTR::null();
-        if args.Source(&mut source).is_err() || !is_loopback_page(&take_pwstr(source)) {
+        if args.Source(&mut source).is_err() {
+            return;
+        }
+        let source_url = take_pwstr(source);
+        let allowed = app.try_state::<Shell>().is_some_and(|shell| {
+            let view = shell.view.lock().unwrap();
+            matches_home_origin(&source_url, view.home_login.as_ref())
+        });
+        if !allowed {
             return;
         }
         let mut message = PWSTR::null();

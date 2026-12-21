@@ -75,13 +75,14 @@ async function start(
   t: TestContext,
   args: string[] = [],
   environment?: NodeJS.ProcessEnv,
+  localToken = LOCAL_TOKEN,
 ): Promise<{ base: URL; data: string; access(): Promise<AccessState> }> {
   const data = mkdtempSync(join(tmpdir(), "codexhost-auth-http-"));
   const url = await startServer(
     t,
     resolve(import.meta.dirname, ".."),
     ["--import", "tsx", "src/main.ts"],
-    ["--data", data, "--token", LOCAL_TOKEN, ...args],
+    ["--data", data, "--token", localToken, ...args],
     { authenticated: true, ...(environment === undefined ? {} : { environment }) },
   );
   t.after(() => rmSync(data, { recursive: true, force: true }));
@@ -92,7 +93,7 @@ async function start(
     data,
     access: async () => {
       const result = resultOf(
-        await rpcCall(base, "codexhost/accessTokenGet", {}, bearer(LOCAL_TOKEN)),
+        await rpcCall(base, "codexhost/accessTokenGet", {}, bearer(localToken)),
       );
       assert.equal(result.ok, true, JSON.stringify(result));
       return result.value as unknown as AccessState;
@@ -181,12 +182,23 @@ it("signs in with links, cookies, and bearer tokens, keeping the access token ou
     assert.equal(login.status, 401);
   }
 
-  // The access token in the query string is invalid even on this computer.
-  const queried = await send(base, `/?token=${secret}`);
-  assert.equal(queried.status, 401);
-  assert.equal(queried.headers["set-cookie"], undefined);
-  assert.match(queried.body, /not valid here/u);
-  assert.doesNotMatch(queried.body, /codexhost web pair/u);
+  // The access token also works through `?token=` from both LAN/remote and loopback addresses.
+  for (const headers of [remote, {}]) {
+    const queried = await send(base, `/?token=${secret}&session=s`, { headers });
+    assert.equal(queried.status, 302);
+    assert.equal(queried.headers.location, "/?session=s");
+    const queriedCookie = String(queried.headers["set-cookie"]);
+    assert.match(queriedCookie, /HttpOnly; SameSite=Lax/u);
+    const queriedStatus = await send(base, "/api/auth/status", {
+      headers: { cookie: queriedCookie.split(";")[0] as string, ...headers },
+    });
+    assert.deepEqual(JSON.parse(queriedStatus.body), { authenticated: true, local: false });
+  }
+  const invalidQueried = await send(base, "/?token=not-a-token");
+  assert.equal(invalidQueried.status, 401);
+  assert.equal(invalidQueried.headers["set-cookie"], undefined);
+  assert.match(invalidQueried.body, /not valid/u);
+  assert.doesNotMatch(invalidQueried.body, /codexhost web pair/u);
 
   // Login from any address, with the cookie then good for documents and the status probe.
   const login = await send(base, "/api/auth/login", {
@@ -654,4 +666,114 @@ it("serves only raster images from local files", async (t) => {
     assert.equal(reply.status, 404, name);
     assert.equal(reply.body.includes("<script>"), false, name);
   }
+});
+
+it("isolates loopback cookies across SSH tunnel ports without breaking legacy sessions", async (t) => {
+  const localHost = await start(t, [], undefined, "local-host-a-token-for-cookie-test");
+  const remoteHost = await start(t, [], undefined, "remote-host-b-token-for-cookie-test");
+  const remoteAccess = await remoteHost.access();
+
+  // RFC 6265 host-scoped browser cookie jar shared across all ports on 127.0.0.1.
+  const jar = new Map<string, string>();
+  const applySetCookies = (header: string | string[] | undefined): void => {
+    const entries = header === undefined ? [] : Array.isArray(header) ? header : [header];
+    for (const entry of entries) {
+      const [pair, ...attrs] = entry.split(";").map((part) => part.trim());
+      const eq = pair?.indexOf("=") ?? -1;
+      if (!pair || eq <= 0) continue;
+      const name = pair.slice(0, eq);
+      const value = pair.slice(eq + 1);
+      const expired = attrs.some((attr) => attr.toLowerCase() === "max-age=0");
+      if (expired || value === "") jar.delete(name);
+      else jar.set(name, value);
+    }
+  };
+  const cookieHeader = (): Record<string, string> =>
+    jar.size === 0
+      ? {}
+      : { cookie: [...jar.entries()].map(([name, value]) => `${name}=${value}`).join("; ") };
+
+  // 1. Sign into local host A on 127.0.0.1:<localPort>.
+  const localSignIn = await send(localHost.base, "/?token=local-host-a-token-for-cookie-test");
+  assert.equal(localSignIn.status, 302);
+  applySetCookies(localSignIn.headers["set-cookie"]);
+  assert.equal(jar.size, 1);
+  const [localCookieName] = [...jar.keys()];
+  assert.match(localCookieName ?? "", /^codexhost_token_[0-9a-f]{12}$/u);
+
+  // 2. Switch to SSH peer B on 127.0.0.1:<sshTunnelPort> and sign in via /api/auth/login.
+  const sshTunnelHost = `127.0.0.1:${Number(remoteHost.base.port) + 1}`;
+  const remoteLogin = await send(remoteHost.base, "/api/auth/login", {
+    method: "POST",
+    headers: { ...cookieHeader(), host: sshTunnelHost },
+    body: JSON.stringify({ token: remoteAccess.secret }),
+  });
+  assert.equal(remoteLogin.status, 200);
+  applySetCookies(remoteLogin.headers["set-cookie"]);
+  assert.equal(jar.size, 2);
+  const remoteCookieName = [...jar.keys()].find((name) => name !== localCookieName);
+  assert.match(remoteCookieName ?? "", /^codexhost_token_[0-9a-f]{12}$/u);
+
+  // 3. Switch back to local host A — local cookie was never overwritten.
+  const backToLocal = await send(localHost.base, "/api/auth/status", { headers: cookieHeader() });
+  assert.equal(backToLocal.status, 200);
+  assert.deepEqual(JSON.parse(backToLocal.body), { authenticated: true, local: true });
+
+  // Remote host B also stays signed in even if the SSH tunnel later rebinds to another port.
+  const remoteStatus = await send(remoteHost.base, "/api/auth/status", {
+    headers: { ...cookieHeader(), host: `127.0.0.1:${Number(remoteHost.base.port) + 2}` },
+  });
+  assert.equal(remoteStatus.status, 200);
+  assert.deepEqual(JSON.parse(remoteStatus.body), { authenticated: true, local: false });
+
+  // 4. Even an older remote host writing legacy `codexhost_token=` cannot log out local host A.
+  jar.set("codexhost_token", "older-remote-token");
+  const localWithOlderRemote = await send(localHost.base, "/api/auth/status", {
+    headers: cookieHeader(),
+  });
+  assert.equal(localWithOlderRemote.status, 200);
+  assert.deepEqual(JSON.parse(localWithOlderRemote.body), { authenticated: true, local: true });
+
+  // 5. Logging out of local host A clears only A's cookie and keeps remote host B intact.
+  const localLogout = await send(localHost.base, "/api/auth/logout", {
+    method: "POST",
+    headers: cookieHeader(),
+  });
+  assert.equal(localLogout.status, 200);
+  applySetCookies(localLogout.headers["set-cookie"]);
+  assert.equal(jar.has(localCookieName!), false);
+  const remoteStillAlive = await send(remoteHost.base, "/api/auth/status", {
+    headers: { ...cookieHeader(), host: sshTunnelHost },
+  });
+  assert.equal(remoteStillAlive.status, 200);
+
+  // 6. Legacy single-machine browser cookie still authenticates and migrates to the scoped cookie.
+  jar.clear();
+  jar.set("codexhost_token", "local-host-a-token-for-cookie-test");
+  const legacyRes = await send(localHost.base, "/api/auth/status", { headers: cookieHeader() });
+  assert.equal(legacyRes.status, 200);
+  applySetCookies(legacyRes.headers["set-cookie"]);
+  assert.equal(jar.has(localCookieName!), true);
+
+  // 7. Non-loopback LAN hosts with an explicit port keep the standard `codexhost_token` cookie
+  // for existing Android/mobile clients, while still accepting any previously scoped cookie.
+  const lanLogin = await send(remoteHost.base, "/api/auth/login", {
+    method: "POST",
+    headers: { host: "192.168.1.5:4400" },
+    body: JSON.stringify({ token: remoteAccess.secret }),
+  });
+  assert.equal(lanLogin.status, 200);
+  const lanCookie = String(lanLogin.headers["set-cookie"]);
+  assert.match(lanCookie, /^codexhost_token=/u);
+
+  // A stale standard cookie must not shadow a valid instance-scoped fallback cookie on LAN HTTP.
+  const lanFallbackRes = await send(remoteHost.base, "/api/auth/status", {
+    headers: {
+      host: "192.168.1.5:4400",
+      cookie: `codexhost_token=stale-invalid-token; ${remoteCookieName}=${encodeURIComponent(remoteAccess.secret)}`,
+    },
+  });
+  assert.equal(lanFallbackRes.status, 200);
+  assert.deepEqual(JSON.parse(lanFallbackRes.body), { authenticated: true, local: false });
+  assert.match(String(lanFallbackRes.headers["set-cookie"]), /^codexhost_token=/u);
 });

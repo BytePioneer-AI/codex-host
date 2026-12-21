@@ -7,6 +7,18 @@ import org.junit.Test
 class OriginTest {
     private val selected = Origin.parse("https://desktop.example:4400")!!
 
+    @Test fun `client certificate challenges must match the HTTPS relay host and port`() {
+        val relay = Origin.parse("https://relay.example")!!
+        assertTrue(relay.matchesClientCertRequest("RELAY.example", 443))
+        assertFalse(relay.matchesClientCertRequest("relay.example", 8443))
+        assertFalse(relay.matchesClientCertRequest("relay.example.invalid", 443))
+        assertFalse(Origin.parse("http://relay.example:443")!!.matchesClientCertRequest("relay.example", 443))
+
+        val ipv6 = Origin.parse("https://[2001:db8::1]:8443")!!
+        assertTrue(ipv6.matchesClientCertRequest("2001:db8::1", 8443))
+        assertTrue(ipv6.matchesClientCertRequest("[2001:db8::1]", 8443))
+    }
+
     @Test fun `only subframes can navigate to a local blob preview`() {
         val preview = "blob:${selected.address}/550e8400-e29b-41d4-a716-446655440000"
         assertTrue(selected.allowsWebNavigation(preview, isMainFrame = false))
